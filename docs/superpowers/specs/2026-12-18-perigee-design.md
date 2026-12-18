@@ -140,20 +140,27 @@ Android: perigee-compose        iOS: PerigeeSwiftUI
 ### Repository
 
 ```
-crates/perigee-vm       ScriptVm trait + Luau implementation: sandbox, budgets, module loader
-crates/perigee-ui       node tree, reactive host API for Lua, prop schemas, batches
-crates/perigee-layout   styles → Taffy, measurement classes, measure cache, Place ops
-crates/perigee-pack     pack format, PackSource / PackVerifier / UpdatePolicy traits
-crates/perigee-core     engine thread, event loop, tasks, module & native-component registries
-crates/perigee-ffi      BoltFFI exports (Kotlin, Swift)
-crates/perigee-cli      `perigee` CLI: dev server, pack, check, test
-schema/                 one definition per native component (generates Luau types, Rust, Kotlin, Swift)
+crates/perigee-types    data only: IDs, schemas, geometry, env, events, revisions, wire records
+crates/perigee-sdk      extension contracts: module descriptors and factories, calls, grants, handles
+crates/perigee-vm       the language-neutral ScriptVm and Host ports
+crates/perigee-luau     the Luau implementation (mlua): sandbox, budgets, imports, conversion
+crates/perigee-pack     manifests, PackSource / PackVerifier / UpdatePolicy
+crates/perigee-ui       validated tree transactions, owners, op production
+crates/perigee-layout   persistent Taffy tree, measurement classes, snapping, cache
+crates/perigee-core     engine loop, mailboxes, grants, disposal, registries
+crates/perigee-ffi      BoltFFI exports (Kotlin, Swift); the only unsafe
+crates/perigee-cli      `perigee` CLI: generate, check, test (dev later)
+crates/perigee-test     fakes and harnesses (dev-dependency only)
+schema/                 one descriptor per component and built-in module
 lua/perigee.d.luau      the Lua API's types (generated in part from schema/; also its docs)
-lua/std/                Lua runtime: signals, components, Show/For/Catch, nav
+lua/std/                Lua runtime: signals, owners, components, Show/For/Catch
 android/                perigee-compose renderer + host
-ios/                    PerigeeSwiftUI package
-samples/cards/          the milestone app (Lua + Android + iOS shells)
+ios/                    PerigeeSwiftUI package (milestone 4)
+samples/cards/          the milestone app: lua/, android/, and bridge/ (its composition root)
 ```
+
+The crate rules, the extension model and the modularity rules are in
+[ARCHITECTURE.md](../../ARCHITECTURE.md).
 
 ### The Lua side
 
