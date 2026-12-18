@@ -285,6 +285,15 @@ engine and its renderers live in this one repo and change together. Batches carr
 version so a mismatch fails loudly in development. Freezing it is a later, explicit decision,
 made after the milestone gates pass.
 
+**Binary, never JSON.** Each batch crosses JNI as one call carrying a binary encoding:
+- Milestone 1 uses BoltFFI's typed records (its own compact binary format, with generated Kotlin
+  decoders).
+- If traces show encoding cost, it switches to one packed little-endian buffer per batch, read in
+  place by generated Kotlin.
+- Props are numbered (`PropId`), not named, on the wire.
+- JSON appears only at build time and in tests: component descriptors in `schema/`, test vectors and
+  snapshots, so diffs stay readable.
+
 - **Engine → native:** `Batch { surface, mount_gen, base_rev, rev, env_rev, ops }` with ops
   `Create { id, kind }`, `Set { id, props }`, `Reset { id, prop }`, `Insert { parent, id, index }`,
   `Move`, `Remove { id }`, `Place { id, rect }`.
