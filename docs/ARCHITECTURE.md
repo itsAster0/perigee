@@ -1,0 +1,266 @@
+# Perigee architecture and modularity rules
+
+This is the rulebook for keeping Perigee modular. The [design](superpowers/specs/2026-12-18-perigee-design.md)
+says what Perigee is. This file says how the code is split, how apps plug features in, and which rules
+keep it that way.
+
+**The core rule: Perigee provides mechanisms, never features.** An HTML parser, a protocol client, a
+secrets vault, storage, a captcha solver: these are app features. Perigee gives apps a clean way to
+plug them in, but contains none of them.
+
+## What we learned from vitapmate's script engine
+
+vitapmate's `rust/vmate-script` is Perigee's predecessor. It works, but it shows what to keep and what
+to avoid.
+
+**Keep:**
+- **The sandbox and budgets.** Memory limit, instruction budget per call, source-only packs (bytecode
+  only from the local compiler, `LocalBytecode`) and path validation (`sandbox.rs`, `loader.rs`).
+- **Opaque handles.** `SecretHandle` is userdata that Lua can hold and pass back but never read or
+  print (`protocol/secret.rs`). Every privileged resource should work this way.
+- **Capability gating.** `Capabilities { allow_captcha }` decides what a VM gets (`sandbox.rs`). The
+  idea is right; the hard-coded struct isn't.
+- **Host-supplied context.** The log sink fills in `flow` and account from the host, never from the
+  script (`host/mod.rs`). Time comes from `ScriptClock`.
+- **Bounded conversions.** `html.rs` pushes results into the Lua table one at a time so a big page
+  can't overflow the stack.
+
+**Avoid:**
+- **A generic engine that depends on the app's domain.** `vmate-script` depends on `vtop-proto` for
+  its HTML parser, HTTP helpers and captcha, so the script engine can't exist without VTOP
+  (`Cargo.toml`, `host/mod.rs`).
+- **Hard-coded globals.** `text`, `html`, `json`, `log`, `captcha`, `ui`, `reactive`, `store`,
+  `vtop_page`, ... are installed by `install_*_globals` functions inside the engine. Adding a feature
+  means editing the engine.
+- **One flag per feature.** `Capabilities` grows a boolean for every feature (`allow_captcha`,
+  `allow_auth`). It should be a list of names that modules declare and packs request.
+- **App protocols inside the engine.** VTOP's page, auth and source state machines
+  (`protocol/machine.rs`) live in the script crate.
+- **UI nodes as a closed engine enum.** About 50 node kinds in `UiNodeKind`, each one an engine change.
+- **VM types everywhere.** Host functions take `&Lua` and build `mlua` tables directly, so the
+  language can't change and every feature is tied to `mlua`'s API.
+
+## Layers
+
+```
+        app bridge crate (the composition root, one per app)
+        links perigee-ffi + perigee-luau + the extensions the app chose
+              │                         │
+              ▼                         ▼
+        perigee-ffi              app extension crates (outside Perigee)
+              │                  e.g. myapp-html, myapp-storage
+              ▼                         │ depend only on
+        perigee-core                    ▼
+   ┌────┬─────┼──────┬────────┐     perigee-sdk  (extension contracts)
+   ▼    ▼     ▼      ▼        ▼         │
+  vm   pack   ui   layout   sdk         ▼
+   └────┴─────┴──────┴──────────► perigee-types (data only)
+
+perigee-luau: implements perigee-vm with mlua; linked only by final consumers (bridge, cli, tests)
+android/ (Kotlin), ios/ (Swift): renderers and hosts; never in Rust crates
+```
+
+Arrows mean "may depend on". Everything else is forbidden.
+
+| Crate | May depend on | Owns | Must not know about |
+|---|---|---|---|
+| `perigee-types` | `serde` | IDs, schemas, geometry, env, events, revisions, wire records | Every other Perigee crate, `mlua`, Taffy |
+| `perigee-sdk` | `types` | Module descriptors and factories, scoped calls, grants, resources (handles) | The engine loop, `mlua`, Taffy, BoltFFI |
+| `perigee-vm` | `types`, `sdk` | The language-neutral `ScriptVm` and `Host` ports | Luau. A fake VM must build without it |
+| `perigee-luau` | `vm`, `sdk`, `types`, `mlua` | Compilation, sandbox, imports, value conversion | UI tree internals, layout, platforms |
+| `perigee-pack` | `types` | Manifests, `PackSource`/`PackVerifier`/`UpdatePolicy`, bounded reads | `mlua`, UI, layout, network |
+| `perigee-ui` | `types` | Validated tree transactions, owner IDs, op production | `mlua`, Taffy, platforms |
+| `perigee-layout` | `types` | The persistent Taffy tree, measurement classes, snapping, cache | `mlua`, platforms. Taffy stays private |
+| `perigee-core` | `vm`, `sdk`, `types`, `pack`, `ui`, `layout` | The engine loop, mailboxes, grants, disposal, registries | Luau (it takes a `ScriptVm`), Kotlin, Swift |
+| `perigee-ffi` | `core`, `types`, `boltffi` | Thin exports, generated conversions, the only `unsafe` | App features, a global engine singleton |
+| `perigee-cli` | `core`, `luau`, `pack`, `types` | `generate`, `check`, `test`, later `dev` | App features |
+| `perigee-test` | `types`, `sdk`, `vm`, `core` | Fakes: `FakeMeasurer`, `ManualClock`, `RecordingHost`, `FakeVm` | Dev-dependency only, never in a production graph |
+
+**The app's bridge crate is the composition root.** Rust extensions can't be added from Kotlin to a
+prebuilt library. So each app builds its own native library: a small bridge crate that links
+`perigee-ffi`, `perigee-luau` and the extensions it chose, and exports one constructor. The sample
+app does this in `samples/cards/bridge/`. Perigee never ships a prebuilt engine with a private default
+setup, and no Rust trait objects or pointers cross between separately loaded libraries.
+
+## The extension model
+
+Apps add three kinds of things, and all three go through the same public path that Perigee's own
+built-ins use.
+
+### 1. Modules (Lua libraries backed by Rust)
+
+A module is a **descriptor** (data) plus a **factory** (code), both in an app crate that depends only
+on `perigee-sdk`:
+
+```rust
+/// Linked into the app's bridge crate and registered on the engine builder.
+pub trait ModuleFactory: Send + Sync {
+    fn spec(&self) -> &'static ModuleSpec;                                // name, version, ops, grants, limits
+    fn open(&self, scope: MountScope) -> Result<Box<dyn Module>, Fault>;  // one instance per mount
+}
+pub trait Module {
+    fn call(&mut self, cx: &mut Call<'_>, op: OpId, args: Args) -> Result<Reply, Fault>;
+}
+pub enum Reply { Ready(Value), Pending(LocalFuture<Result<Value, Fault>>) }
+```
+
+- **`ModuleSpec`** is data: the qualified name (`"@myapp/html"`), version, and each operation with its
+  argument and result schemas, sync or async mode, required grants, limits, documented errors and
+  an example. It generates the Luau types and typed Rust dispatch around the erased `call`.
+- **One instance per mount.** No module state is shared between packs or mounts.
+- **Values** cross as a bounded `Value`: null, bool, finite number, UTF-8 string, bytes, arrays,
+  records, and handle references. Depth, entries and bytes are charged while converting, and cycles,
+  unknown fields and metatables are rejected. Functions and VM values never cross. Modules never
+  see `mlua`, so the language behind `perigee-vm` can change.
+- **Sync operations** have bounded CPU and memory, and no I/O, cross-thread locks, re-entry into the
+  VM or UI access. A sync operation returning `Pending` is rejected.
+- **Async operations** always return an awaitable. Heavy or blocking work goes to bounded workers
+  with owned inputs. Results come back through a mailbox tagged with mount generation, owner, task
+  and grant epoch, and stale results are dropped and cleaned up.
+- **Handles** are opaque tokens bound to pack, mount, owner, provider, type, slot and generation. Only
+  the providing module can resolve one, and every use checks liveness. Lua can't index, concatenate,
+  serialize or print one. A secrets module offers purpose-specific operations, never a generic
+  "reveal".
+- **Grants:** what a pack may use is the intersection of its manifest's requests, the app's policy for
+  that pack, the user's grants and platform availability. Deny by default, including in debug.
+  Grants are checked at `require`, at each call, and before results are returned. Revoking one
+  cancels tasks and disposes resources.
+- **Imports:** a pack's manifest lists required and optional modules with version ranges. A missing
+  required module fails the mount. Optional ones can be checked with a read-only feature query.
+  `@perigee/` and `@app/` names are reserved and resolved apart from the pack's own files.
+- **Errors** use stable codes (`Denied`, `InvalidArgument`, `StaleHandle`, `Cancelled`, `Deadline`,
+  `Limit`) with safe metadata. They never include arguments or field values.
+
+**An HTML parser, done this way:** a crate `myapp-html` outside Perigee depends on `perigee-sdk` and an
+HTML library. It ships its descriptor, generated Luau types, fixtures and tests. Its factory exports
+`@myapp/html` 1.0:
+- `parse(source)` is async. It parses on a worker into a bounded, owned document, registered as a
+  handle only if its owner is still alive.
+- `title(document)` and `close(document)` are sync.
+
+The app's bridge links the factory, and its policy grants `html.parse` to chosen packs. Lua writes
+`local doc = await(require("@myapp/html").parse(source))` inside a task. No parser code, URL loading
+or network access enters Perigee. Perigee tests the same mechanics with a synthetic module.
+
+### 2. Native components
+
+A component is a schema plus platform code:
+
+- **Schema** (a descriptor in `schema/`, read by `perigee generate`): a qualified ID, props (type,
+  default, reset behavior, docs), events and their order, allowed children, accessibility, required
+  grants, supported platforms, lifecycle and measurement. Measurement is one of `Container`
+  (Taffy), `Text(recipe)`, `Fixed(metric key)` or `Island(estimate)`. There are no arbitrary
+  synchronous native measure callbacks. The schema generates:
+  - the Luau types,
+  - the Rust validation,
+  - the Kotlin (later Swift) prop decoders.
+- **Android:** a Kotlin `PerigeeComponent`:
+  - decodes props,
+  - draws (`@Composable`),
+  - supplies fixed sizes per environment,
+  - connects and disconnects listeners,
+  - resets state when reused.
+- **iOS (later):** the same contract in Swift.
+- **Built-ins** (`View`, `Text`, `Button`, ...) register through this same registry. If the built-ins
+  can't be written with the public API, the API is incomplete.
+
+### 3. Host services (platform capabilities)
+
+Features only the platform has (camera, notifications, biometrics) are modules whose functions are
+implemented in Kotlin or Swift. The Rust side is a generic proxy module. Calls go to the platform
+asynchronously over the event channel and come back as resolved promises. Nothing waits on the main
+thread.
+
+## Rules
+
+Each rule is one line, with its reason.
+
+### Boundaries
+
+1. **No app or domain crate in the workspace.** Perigee must build and test without any app. *A
+   generic engine that needs one app can't serve two.*
+2. **Extensions depend only on `perigee-sdk`** (and `perigee-types`). *Internals can change without
+   breaking apps.*
+3. **Dependencies follow the layer picture.** An architecture test in CI reads `cargo metadata` and
+   fails on a forbidden edge, as vitapmate's `arch_tests.rs` does. *Layering decays silently unless a
+   machine checks it.*
+4. **`mlua` only in `perigee-luau`; `taffy` only in `perigee-layout`; `boltffi` only in `perigee-ffi`.**
+   *Each third-party engine sits behind one owner, so it can be replaced.*
+5. **`unsafe` only in `perigee-ffi`.** Every other crate has `#![forbid(unsafe_code)]`. *Memory-safety
+   review stays in one place.*
+6. **No platform code in Rust crates.** Kotlin lives in `android/`, Swift in `ios/`. Rust has no
+   `target_os` branches except in `perigee-ffi`. *The engine stays renderer-neutral.*
+
+### Extension path
+
+7. **The app's bridge crate is the composition root.** Only final consumers (an app bridge, the CLI,
+   tests) pick implementations: the VM, extensions, pack sources. *Library crates stay
+   reusable.*
+8. **Built-ins use the public extension path.** `View`, `Text` and Perigee's own Lua modules register
+   like app ones. *This proves the path is complete.*
+9. **No new globals.** Lua gets features only through `require`. *Globals are how vitapmate's engine
+   grew features it couldn't remove.*
+10. **Grants are named and declared, never boolean fields.** *Adding a feature must not edit
+   the engine.*
+11. **Privileged things reach Lua only as opaque handles.** *Lua can't leak what it can't read.*
+12. **Every handle, task and listener has an owner that disposes it.** *Remounts and hot reloads must
+    not leak.*
+
+### Data and time
+
+13. **One owner per concept.** Time comes from `Clock`, layout from `perigee-layout`, measurement
+    from the `Measurer` trait. *Two owners drift.*
+14. **No wall-clock reads or sleeps in engine logic or tests.** Inject `Clock`, use a manual clock in
+    tests. *Tests stay deterministic.*
+15. **Cross-thread data is owned and immutable.** Batches and events are values, never shared
+    mutable trees. *Threading bugs can't hide in shared state.*
+16. **Parse untrusted input once, at the boundary,** into typed values (props, manifests, events).
+    *Inner code never re-validates or guesses.*
+
+### Code style
+
+17. **Generated code is never hand-edited.** That covers bindings, Luau types and decoders; regenerate
+    them. *Hand edits get overwritten.*
+18. **Feature flags are additive and only select optional backends** (Luau codegen, dev server, OTA
+    sources), never behavior. Codegen is opt-in per supported target and off on iOS. The dev
+    transport is absent from release builds. *Behavior forks multiply test cases, and Cargo feature
+    unification can't express user permissions.*
+19. **Errors are typed per crate and converted at boundaries.** No panic crosses FFI (`catch_unwind` in
+    `perigee-ffi`). *A bug in one layer shows up as an error, not a crash.*
+20. **Tables over branches.** Component and module registries, not `match` over kinds in renderers.
+    *Adding a case adds a row, not a branch in five places.*
+21. **Comments say why.** Files have one responsibility. A deferred limit is marked
+    `// shortcut: <limit>, <when to upgrade>`. *The next reader needs the reason, not a recap.*
+
+### Testing
+
+22. **Every crate tests alone,** using fakes from `perigee-test` (`FakeMeasurer`, `ManualClock`,
+    `RecordingHost`). *A failure points at one layer.*
+23. **Every module and component ships tests:** a headless Lua test for modules, and a conformance test
+    for components (props decode, lifecycle, reuse reset). *Extensions stay as trustworthy as
+    built-ins.*
+24. **Snapshot tests for ops and rects; parity tests on devices for text.** *Snapshots prove
+    determinism; only devices prove measurement.*
+25. **The protocol isn't frozen,** but every change updates its version and the snapshot tests in the
+    same change. *Unfrozen doesn't mean untracked.*
+
+26. **Compose in Lua first.** Add a native component only for native behavior (input, scrolling,
+    platform controls) or a measured performance need. *This keeps the native set from growing into
+    vitapmate's 50 widgets.*
+27. **A new component or module lands complete:** descriptor, generated outputs, platform binding,
+    measurement, accessibility, lifecycle tests and abuse fixtures. *A missing part should fail
+    before mount, not in production.*
+
+### Guards (CI)
+
+- An architecture test reads `cargo metadata` (normal, build and dev edges, per target) against an
+  allowlist and checks transitive closures for forbidden crates. It enforces rules 1–6.
+- A synthetic external extension crate, outside the workspace's production graph, builds against
+  the public API only and registers a module and a component. It proves an extension needs no
+  engine edit.
+- CI builds a minimal configuration, the interpreter, supported codegen and release.
+- `#![forbid(unsafe_code)]` is checked in every crate except `perigee-ffi`.
+- `clippy.toml` `disallowed-methods` bans `SystemTime::now`, `std::thread::sleep` and `Instant::now`
+  outside named exceptions.
+- A generated-code check regenerates bindings and types and fails on a diff.
+- `cargo deny` bans app or domain crates and duplicate heavy dependencies.
