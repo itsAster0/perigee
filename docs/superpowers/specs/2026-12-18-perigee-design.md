@@ -390,11 +390,20 @@ Built-ins use the same public `perigee-sdk` as third-party plugins. If a built-i
 hook, extend the public SDK while preserving the engine's guarantees.
 
 A native plugin is a Cargo crate, plus a Kotlin module (and later a Swift package) when it has a
-platform half. The app's bridge crate picks plugins with `.plugin(...)`. [ARCHITECTURE.md](../../ARCHITECTURE.md)
-has the extension points and rules.
+platform half. The app's bridge crate picks plugins with `.plugin(...)`. A plugin may expose
+public platform functionality that Perigee has never seen, including Android-only or iOS-only
+features. The host opts into native dependencies, OS registrations, permissions and entitlements.
+Lua can check availability and use optional alternatives.
+
+Plugins can receive application lifecycle hooks and send typed native events to Lua without a
+mounted screen. The host owns event routing and can run a headless plugin within OS limits.
+See [native integrations](../../ARCHITECTURE.md#native-integrations) for ownership and cancellation.
 
 ### Packs (modular)
 
+- Future OTA packs can change Lua screens, libraries and behavior using installed capabilities.
+  New native code, platform registrations, permission declarations or entitlements require a new
+  app build. Runtime access remains subject to app policy, grants and OS authorization.
 - A pack contains source and assets or data only. Its identity is the BLAKE3 hash of its canonical
   manifest. A bundle names one entry pack and its exact set of member hashes.
 - The installed binary supplies `lua/std` and exports capabilities. A manifest declares
@@ -482,16 +491,19 @@ Not planned yet. These are the known questions, so nothing in the engine closes 
   Cards pack headless. Require parity, bounded stall recovery, TalkBack and benchmark evidence.
 - **M1.5 · Extensions.** Prove independent schema generation, a native component, a module, worker
   execution and subscriptions from an external plugin. Installing it requires no engine edits.
-  Require bounded queues, correct rebinding and cleanup under load.
+  Require bounded queues, correct rebinding and cleanup under load. Exercise an opt-in Android
+  plugin through lifecycle changes and native events with no surface.
 - **M2 · Android interaction.** Navigation, gestures, transitions, restore, virtualized lists,
   images, input, switches, sliders, debug reload and inspector. Test IME, cancelled predictive
   back, missing restored routes after an update, a fast fling under stall and protocol recovery.
 - **M3 · Applications.** Validate named grants, revocation, opaque handles and trust isolation
-  before exposing privileged services. Pilot one vitapmate screen with a native fallback.
+  before exposing privileged services. Test OS permission denial and revocation during headless
+  work. Pilot one vitapmate screen with a native fallback.
   Require release traces and an accessibility walkthrough.
 - **M4 · iOS.** SwiftUI host, navigation, text parity, VoiceOver and sample and pilot screens
   on the simulator. Build the renderer without the Swift adapter and run the common transport
-  suite against the real adapter.
+  suite against the real adapter. Test app and scene delegate forwarding, plugin build requirements
+  and fallback when an Android-only capability is absent.
 - **Later.** OTA delivery plugins, migration and offline recovery tests, and a web experiment.
   The protocol and public APIs remain unfrozen until an explicit decision.
 
