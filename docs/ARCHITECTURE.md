@@ -327,8 +327,9 @@ app policy + audience + installed capabilities + current bundle hash
   `MountHealthy` after the host confirms usability, `MountFailed` and `Disposed`, each scoped to
   the mount generation. An acknowledgement alone cannot prove health. The host owns any durable
   launch marker before mount, promotion criteria, quarantine and recovery policy.
-- **Later OTA.** Introduce specialized interfaces only when actual implementations demonstrate a
-  need. Channels, per-user selection, rollouts and whole-file or binary deltas can live in provider
+- **Later OTA.** Decide which changes can ship remotely when the first remote provider is designed.
+  Introduce specialized interfaces only when real implementations need them.
+  Channels, per-user selection, rollouts and whole-file or binary deltas can live in provider
   plugins. Validate reconstructed bytes, authorized bundle composition and freshness against
   persistent trust state. A valid signature on an old pack alone cannot establish freshness.
   Plan atomic activation, offline recovery and data migration compatibility together. Switching
@@ -451,9 +452,6 @@ through its Perigee API. Switching transports should change only the adapters an
 37. **Apps opt into native capabilities.** Plugins use public platform APIs through host-owned
     registration, lifecycle and event hooks. *New platform features require no app-specific
     engine changes.*
-38. **Packs use installed capabilities only.** Adding native code, OS registrations, permission
-    declarations or entitlements requires a new app build. *A pack update cannot expand the
-    binary's native capabilities or grant itself access.*
 
 ### Guards (CI)
 

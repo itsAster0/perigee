@@ -401,9 +401,6 @@ See [native integrations](../../ARCHITECTURE.md#native-integrations) for ownersh
 
 ### Packs (modular)
 
-- Future OTA packs can change Lua screens, libraries and behavior using installed capabilities.
-  New native code, platform registrations, permission declarations or entitlements require a new
-  app build. Runtime access remains subject to app policy, grants and OS authorization.
 - A pack contains source and assets or data only. Its identity is the BLAKE3 hash of its canonical
   manifest. A bundle names one entry pack and its exact set of member hashes.
 - The installed binary supplies `lua/std` and exports capabilities. A manifest declares
