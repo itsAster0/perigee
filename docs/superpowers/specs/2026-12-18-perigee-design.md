@@ -190,12 +190,10 @@ New rows, handler responses and layout updates still depend on engine progress.
     }
   end
   ```
-- `signal`, `computed`, `effect`, `batch`, `untrack`, plus control flow: `Show` (conditional),
-  `For` (keyed list), `Catch` (error boundary with a fallback).
-- Every effect, task, handler and native resource has an owner that disposes it when its node or
-  component goes away. Derived values run before effects, repeated writes are deduplicated, and
-  cyclic flushes are capped. A failing subtree's changes are staged, so `Catch` can drop them
-  cleanly.
+- The six primitives are `signal`, `computed`, `effect`, `batch`, `untrack` and `on_cleanup`.
+  `Show`, keyed `For` and `Catch` provide control flow. Keep dependency tracking in Luau, next
+  to the closures. The [graph rules](../../ARCHITECTURE.md#reactive-graph) define scheduling,
+  cleanup and failure behavior.
 - Luau types mark which props take a plain value and which take a signal or function. Debug builds
   warn when a signal is read outside any tracking scope during setup (SolidJS's common trap).
 - The runtime talks to Rust through a small host API: `create(kind)`, `set(id, prop, value)`,
@@ -205,11 +203,50 @@ New rows, handler responses and layout updates still depend on engine progress.
 - A host can update a bounded, read-only input signal scoped to the current mount. This lets
   an embedded surface receive fresh data without routing it through a UI event or remounting.
 - Apps provide modules (`require("@app/...")`) and native components. Async module calls return
-  promises that Lua awaits inside tasks (coroutines). Subscriptions feed owner-bound signals,
-  with latest-value or ordered delivery. Revocation and disposal cancel producers and invalidate
-  queued results. Privileged native objects stay behind opaque handles.
+  promises that Lua awaits inside owned tasks. State subscriptions expose the latest value.
+  Ordered subscriptions deliver every item to a consumer, including consecutive identical items.
+  Revocation and disposal cancel producers and invalidate queued results. Privileged native
+  objects stay behind opaque handles.
 - Per-platform files (`screen.android.luau`, `screen.ios.luau`) and a `platform` table (`os`,
   `version`, feature checks) are the escape hatch for platform-only behavior.
+
+### State ownership
+
+Each fact has one authoritative owner. Share read access and send actions back to that owner.
+
+| State | Owner | Lifetime |
+|---|---|---|
+| Expanded card, temporary input draft | Local Luau signal | Component |
+| Shared filter, selection, draft that survives row reuse | Luau store at the nearest shared owner | Feature or route instance, keyed by item ID where needed |
+| Route stack, tabs, sheets | Luau navigation | Session and scene |
+| Shared records, cached queries and pending writes | App repository exposed through a plugin | Authorized account, persistent when needed |
+| Credentials | Host secret service | App policy, opaque handles in scripts |
+| Tree, layout, revisions and delivery | Rust engine | Mount and environment |
+| Cursor, composition, selection, focus, scroll and animation | Native control | Live interaction |
+
+A store is an ordinary Luau factory with private writable signals, getters and named actions.
+Create it once in the owning scope and pass it to readers. Each route instance gets its own
+draft even when two routes display the same saved record.
+
+```luau
+local function newSelection()
+    local selected = signal(nil)
+    return {
+        title = computed(function()
+            local id = selected()
+            return if id == nil then "Cards" else "Card " .. tostring(id)
+        end),
+        pick = function(id) selected(id) end,
+        clear = function() selected(nil) end,
+    }
+end
+```
+
+For workflows with races or retries, use a pure `update(state, event) -> nextState, command?`.
+Publish the next state before running a command. An owned task sends the result back as a new
+event with the operation ID. Keep stores, reducers and caching policy in app code. Defer global
+stores, deep proxies, custom equality, actor runtimes and time-travel debugging until measured
+needs justify them. See the [research and examples](../../research/reports/State%20management%20for%20Perigee.md).
 
 ### Native components (v0 set)
 
@@ -262,11 +299,15 @@ restoration and modal isolation. Pressable views are keyboard-activatable with a
   stack.
 - Every screen in a stack is its own layout root. Screens under the top stay mounted, up to a
   bound, and their layout updates are deferred until shown.
-- The route stack and params are saved whenever the app goes to the background (no code runs once
-  the process has died) and restored at launch. Screen state beyond that is the app's (a storage
-  module). On restore, validate saved routes against the active pack and fall back to a valid
-  root for removed routes. Queue deep links until the target mount is ready. Reconcile any
-  pending native transition before applying a conflicting stack mutation.
+- On background, save a small versioned set of non-sensitive route names and parameters per
+  account and scene. After process death or pack replacement, start with fresh identities and
+  validate routes against the active pack and current grants. Fall back to a valid root for
+  invalid routes. Queue deep links until ready and settle pending native transitions before
+  conflicting stack changes.
+- Recreate signals, effects and subscriptions on remount. Recover durable drafts and reconcile
+  pending writes through app storage. Never restore VM memory, live handles, tasks or gestures.
+  On logout, retire the session and hide its surfaces before attaching the next account, even
+  when signing back into the same account.
 
 ### Layout and measurement
 
@@ -325,18 +366,25 @@ invalid input and extension without FFI edits before choosing the representation
 component, prop and event IDs on the wire. Keep qualified IDs in manifests. JSON descriptors and
 test vectors remain readable build inputs.
 
-- **Engine → native:** `Batch { protocol, surface, mount_gen, base_rev, rev, env_rev, ops }` with ops
+- **Renderer attachment.** A retained mount can outlive an Android activity. The host assigns a
+  fresh `AttachmentId` on each attach, retires the old attachment and sends the new environment.
+  Begin with a full snapshot. Scope both directions of renderer traffic to the attachment,
+  including environment updates, callbacks, resync requests, detach and health confirmations.
+  Reject retired traffic before changing state. Mount-owned inputs and headless jobs remain
+  independent of renderer lifetime.
+- **Engine → native:** `Batch { protocol, surface, mount_gen, attachment, base_rev, rev, env_rev, ops }` with ops
   `Create { id, kind }`, `Set { id, props }`, `Reset { id, prop }`, `Insert { parent, id, index }`,
   `Move`, `Remove { id }`, `Bind { id, binding_gen }`, `Place { id, rect }`.
-  - Native validates references before applying and applies one coherent state per surface. It
-    acknowledges the revisions it applied.
+  - Native validates the entire batch before committing one coherent revision on the UI thread.
+    Queue listener callbacks until publication completes. Acknowledge commit separately from
+    frame presentation.
   - A gap (a lost or out-of-order batch) triggers a full snapshot of that surface.
   - In-flight bytes are bounded. Replaceable values coalesce, but structure changes, input commits
     and actions keep their order.
-- **Native → engine:** `Event { surface, mount_gen, node, binding_gen, observed_rev, name, seq,
-  payload }`, `Env`, `Ack { surface, mount_gen, rev }`, lifecycle and island size reports.
+- **Native → engine:** `Event { surface, mount_gen, attachment, node, binding_gen, observed_rev,
+  name, seq, payload }`, `Env`, `Ack { surface, mount_gen, attachment, rev }`, lifecycle and island size reports.
   Publish the binding generation atomically with the handler and data identity, including in
-  snapshots. Drop events from old mounts or bindings. Validate sequence within a binding.
+  snapshots. Drop events from old mounts or bindings. Sequence events per attachment and binding.
   A newer unrelated revision alone never invalidates a press. Require a matching geometry
   revision for coordinate-sensitive events. Keep editor replacement sequences separate.
 - **Sync calls:** only `measure_text`, from the engine thread. The engine never waits on the main
@@ -347,7 +395,9 @@ test vectors remain readable build inputs.
 - **Text input:** native owns composing text, selection, cursor, undo, autofill and keyboard
   actions. Lua gets edits with a sequence number and a documented offset encoding (UTF-16 at the
   boundary, converted to Luau byte ranges). Lua may replace the text, but native ignores
-  replacements based on an older sequence.
+  replacements based on an older sequence. Check editor identity, validate offsets against the
+  corresponding text and defer replacements during composition. Recheck on commit and resync
+  stale replacements.
 - **Gestures and animation:** ripple, fling, drag, slider progress, keyboard-inset animation and
   sheet dismissal run natively. Animations are declared in Lua (`animate = { opacity = spring{...} }`,
   enter/exit and layout transitions between old and new rects) and run by the platform. Lua gets
@@ -370,8 +420,8 @@ test vectors remain readable build inputs.
 
 ### Renderers
 
-- **Android (Compose):** one state object per node (props + rect). Changing one node recomposes only
-  that node. A single custom `Layout` per parent places children at their rects with fixed
+- **Android (Compose):** one state object per node (props + rect). Measure which readers actually
+  recompose. A single custom `Layout` per parent places children at their rects with fixed
   constraints. The text measurer and the renderer share one function that turns a text spec into a
   `TextStyle`.
 - **iOS (SwiftUI, milestone 4):** one `@Observable` object per node. A custom `Layout` (the SwiftUI
@@ -439,7 +489,8 @@ See [native integrations](../../ARCHITECTURE.md#native-integrations) for ownersh
   never field values.
 - An inspector over the dev WebSocket (milestone 2): tree, props, dependencies, rects overlaid on the
   device, constraints, semantics, pending tasks.
-- Record and replay of event streams with deterministic time.
+- Replay synthetic events, IDs and completions with a manual clock and fake command runner.
+  Compare emitted commands and UI operations. Never replay writes against live services.
 
 ### Web, later
 
