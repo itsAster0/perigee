@@ -1,7 +1,8 @@
 # Perigee: design
 
-Perigee runs app UI written in Luau on a Rust engine, lays it out with Taffy, and draws it with
-native toolkits: Jetpack Compose on Android, SwiftUI on iOS. It follows React Native's model, with
+Perigee is a cross-platform UI engine. It runs app UI written in Luau on a Rust engine, lays it
+out with Taffy, and draws it with each platform's native toolkit: Jetpack Compose on Android first,
+SwiftUI on iOS next, and possibly the web later. It follows React Native's model, with
 Rust in place of the C++ core and Luau in place of JavaScript.
 
 *Perigee is the moon's closest point to Earth ("Lua" means moon): Lua as close to native as it gets.*
@@ -17,6 +18,9 @@ the whole tree on every event, and leaves layout to Compose. Perigee is the gene
 - The engine knows a small, fixed set of general building blocks. Anything app-specific is a Lua
   component, or a native component the app registers.
 - UI ships over the air as signed Lua packs.
+
+**Platforms:** Android first, then iOS, maybe the web later. The engine and its protocol must not
+assume any one toolkit, so a new platform is one more renderer and host, not an engine change.
 
 **Audience:** the author's own apps first (the reference app is the first consumer). It may be open-sourced
 later, so the engine never depends on app code and its Lua API is versioned from the start. No
@@ -34,10 +38,12 @@ packaging, docs site or API stability promises until then.
 - The engine runs headless on a desktop for tests: the same Lua produces the same ops and rects
   with a fake measurer.
 - Signed packs with an `api` version, and a bundled pack fallback.
+- A renderer-neutral engine: ops, events, measurement and environment are plain data, with no
+  Compose or SwiftUI concepts. Platform specifics live only in the renderers and hosts.
 
 ## Non-goals (for now)
 
-- Web or desktop renderers.
+- A web renderer, for now. The door stays open (see "Web, later"). No desktop renderer.
 - Animation APIs beyond the native components' own transitions.
 - Navigation (stacks, tabs, sheets). Planned for milestone 4 as native components.
 - Packaging (Maven, SwiftPM registry, crates.io), a docs site, API freeze.
@@ -53,7 +59,7 @@ packaging, docs site or API stability promises until then.
 
 - Luau through `mlua` (sandbox, budgets and JIT as in the reference app's `app-script`). Rust edition
   2024, Taffy for layout, BoltFFI for Kotlin and Swift bindings.
-- Android: Compose, minSdk 28. iOS: SwiftUI, iOS 17 minimum, Liquid Glass behind
+- Android: Compose, minSdk 28. iOS (milestone 4): SwiftUI, iOS 17 minimum, Liquid Glass behind
   `if #available(iOS 26, *)`.
 - Toolchains through `mise`. Kotlin builds with the Kotlin Toolchain (no Gradle), as the reference app does,
   so the reference app can use the Android renderer as a source module. iOS uses a Swift package plus an
@@ -183,11 +189,22 @@ theme may override them.
   only that node. A single custom `Layout` per parent places children at their rects with fixed
   constraints. The text measurer and the renderer share one function that turns a text spec into
   a `TextStyle`.
-- **iOS (SwiftUI):** one `@Observable` object per node. A custom `Layout` (the SwiftUI protocol)
+- **iOS (SwiftUI, milestone 4):** one `@Observable` object per node. A custom `Layout` (the SwiftUI protocol)
   places subviews at their rects. The text measurer (TextKit) and the renderer share one function
   that turns a text spec into font attributes. **Gate in milestone 1:** a parity test compares
   SwiftUI `Text` sizes with TextKit measurements across sample strings and Dynamic Type sizes. If
   they disagree, positioned text draws with TextKit through a representable view.
+
+### Web, later
+
+Not planned yet. These are the known questions, so nothing in the engine closes the door:
+
+- Luau is C++, so the VM needs a wasm build (Emscripten or WASI). Check that `mlua`'s Luau
+  builds and runs there before committing to the web.
+- The engine would run in a Web Worker. Text can't be laid out by the DOM from a worker, so
+  measurement needs either a main-thread round trip or canvas `measureText` with the engine's own
+  line breaking. That is the web's version of the text-parity gate.
+- The renderer would apply ops to absolutely positioned DOM elements.
 
 ### Packs and dev loop
 
@@ -214,18 +231,24 @@ theme may override them.
 - Platform parity tests: Android (emulator) and iOS (simulator) measure a fixed corpus and draw it
   in the measured rects. No line may be clipped at text scales 1.0 and 2.0 (largest Dynamic Type
   on iOS).
-- The sample app runs on the Android emulator and iOS simulator for each milestone.
+- The sample app runs on the Android emulator for each milestone, and on the iOS simulator from
+  milestone 4.
 
 ## Milestones
 
-1. **Cards:** engine thread, Luau runtime with signals, `View`/`Text`/`Scroll`/`Button`, Taffy layout
-   with host measurement, Compose and SwiftUI renderers, and the sample: a counter plus a scrolling
-   list of text cards that update live and relayout on rotation and text-size changes. It also
-   includes the iOS text parity gate.
-2. `List` virtualization, `Image`, `TextInput`, `Switch`, `Slider`, packs and signing, the
-   `perigee dev` hot reload.
-3. Native-component and module registries, async modules. the reference app moves one screen to Perigee.
-4. Navigation: stack, tabs and sheets as native components.
+1. **Cards (Android):** engine thread, Luau runtime with signals, `View`/`Text`/`Scroll`/`Button`, Taffy
+   layout with host measurement, and the Compose renderer. The sample is a counter plus a scrolling
+   list of text cards that update live and relayout on rotation and text-size changes. It runs
+   headless on desktop too.
+2. **Android, complete set:** `List` virtualization, `Image`, `TextInput`, `Switch`, `Slider`, packs and
+   signing, the `perigee dev` hot reload.
+3. **Apps:** native-component and module registries, async modules. the reference app moves one screen to
+   Perigee on Android.
+4. **iOS:** the SwiftUI renderer and host with the iOS text-parity gate. The samples and the reference app's
+   screen run on the simulator.
+5. **Navigation:** stack, tabs and sheets as native components on both platforms.
+
+Web: a spike to answer the "Web, later" questions, only when wanted.
 
 ## Starting points from the reference app
 
