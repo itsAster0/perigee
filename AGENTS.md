@@ -11,7 +11,7 @@ Status: **planning only. Start at M0, Task 1.** No code exists yet.
 | Doc | What it holds |
 |---|---|
 | `docs/superpowers/specs/2026-12-18-perigee-design.md` | What Perigee is: goals, protocol, layout, navigation, packs, milestones |
-| `docs/ARCHITECTURE.md` | The binding rules: crate layers, the plugin model, pack delivery, 32 rules and CI guards |
+| `docs/ARCHITECTURE.md` | Crate layers, plugins, pack delivery, engine transport, 36 rules and CI guards |
 | `docs/superpowers/plans/2026-12-18-m1-cards.md` | M0 experiments (1–4b), M1 Cards (5–16) and M1.5 extensions (17–19) |
 | `docs/research/2026-12-18-prior-art.md` | What other engines got right and wrong, and why the design looks this way |
 
@@ -47,6 +47,8 @@ If docs disagree, the design spec wins, then ARCHITECTURE.md, then the plan. The
 - **Keep app features outside the engine.** Perigee owns the mechanisms and guarantees. Apps
   extend it through public APIs. If a built-in plugin needs a private hook, improve the public SDK
   for everyone and test it with an outside plugin. See [rule 8](docs/ARCHITECTURE.md#extension-path).
+- **Keep the transport replaceable.** Confine BoltFFI to `perigee-ffi` and the native adapters.
+  Follow the [transport rules](docs/ARCHITECTURE.md#engine-transport) for every backend.
 - **Docs** don't mention AI tools or models, and stay plain and short.
 
 ## Commands

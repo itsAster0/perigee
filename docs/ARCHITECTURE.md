@@ -242,7 +242,7 @@ A component is a schema plus platform code:
   component IDs deterministically from sorted names for this build. Prop and event numbers are
   explicit within a descriptor. Reject collisions, incompatible versions and divergent binding
   fingerprints. Packs and persisted data never depend on the build's numeric IDs.
-- **Binary transport** uses a shared BoltFFI envelope. Each descriptor generates codecs for its
+- **Binary transport** carries Perigee batches. Each descriptor generates codecs for its
   own properties and events. Validate sizes, types, IDs and lengths before applying a batch.
   Adding a plugin must leave the shared FFI definitions and Perigee sources unchanged.
 - **Measurement** uses declarative recipes first. Compose text, icon and padding metrics for
@@ -399,6 +399,23 @@ Each rule is one line, with its reason.
     Generalize delivery interfaces when concrete implementations need them. *Mounting stays
     independent of the distribution policy.*
 
+### Engine transport
+
+Rule 4 confines the Rust dependency on BoltFFI to `perigee-ffi`. The app bridge links that crate
+through its Perigee API. Switching transports should change only the adapters and build wiring.
+
+33. **Perigee owns the binary protocol.** Define records, versions and payload formats in
+    `perigee-types` and plugin schemas. Keep binding-generator types, handles and buffer lifetimes
+    inside adapters. *A generator upgrade cannot silently redefine the protocol.*
+34. **Plugins use the SDK and platform component APIs.** Keep descriptor generation independent
+    of transport bindings. *Plugins can ship unchanged across transports.*
+35. **Renderers depend on Perigee interfaces.** Only the Kotlin and Swift adapters import generated
+    FFI bindings. They translate commands, callbacks, errors and ownership in both directions.
+    *Compose and SwiftUI can run against a fake engine without a native library.*
+36. **Every adapter passes the same conformance suite.** Replay shared protocol vectors and
+    lifecycle scenarios through each implementation. *A replacement must preserve observable
+    behavior, including failures and teardown.*
+
 ### Guards (CI)
 
 - An architecture test reads `cargo metadata` (normal, build and dev edges, per target) against an
@@ -411,6 +428,8 @@ Each rule is one line, with its reason.
 - `clippy.toml` `disallowed-methods` bans `SystemTime::now`, `std::thread::sleep` and `Instant::now`
   outside named exceptions.
 - A generated-code check regenerates bindings and types and fails on a diff.
+- Compile each renderer and plugin against the public interfaces with the transport adapter and
+  generated FFI bindings absent. Run the common suite against each supported real adapter.
 - `cargo deny` bans app or domain crates and duplicate heavy dependencies.
 - A second local fixture provider proves replacement and explicit fallback. Check that an
   incompatible or corrupt candidate leaves the active snapshot intact.
