@@ -4,9 +4,17 @@ This is the rulebook for keeping Perigee modular. The [design](superpowers/specs
 says what Perigee is. This file says how the code is split, how apps plug features in, and which rules
 keep it that way.
 
-**The core rule: Perigee provides mechanisms, never features.** An HTML parser, a protocol client, a
-secrets vault, storage, a captcha solver: these are app features. Perigee gives apps a clean way to
-plug them in, but contains none of them.
+**Perigee owns the mechanisms and guarantees. Everything app-specific must be possible through
+public APIs. First-party and third-party extensions have equal access.**
+
+- **The engine** owns execution, scheduling, lifecycle, layout and transaction consistency. It
+  enforces isolation and capability checks regardless of which plugins the app chooses.
+- **The SDK** exposes extension points that preserve those guarantees.
+- **Plugins** implement features, integrations and policies, such as an HTML parser or a bundle provider.
+- **The app** chooses, configures and composes plugins in its bridge crate.
+
+For example, a provider can choose a bundle for a user. The engine still requires a verified,
+immutable snapshot before mounting it.
 
 ## What we learned from the reference app's script engine
 
@@ -60,38 +68,60 @@ perigee-luau: implements perigee-vm with mlua; linked only by final consumers (b
 android/ (Kotlin), ios/ (Swift): renderers and hosts; never in Rust crates
 ```
 
-Arrows mean "may depend on". Everything else is forbidden.
+The table lists permitted production edges between Perigee crates and the owners of restricted
+libraries. Test targets may use `perigee-test`. Integration harnesses can link concrete backends
+without adding them to the production graph. Check those edges separately.
 
 | Crate | May depend on | Owns | Must not know about |
 |---|---|---|---|
 | `perigee-types` | `serde` | IDs, schemas, geometry, env, events, revisions, wire records | Every other Perigee crate, `mlua`, Taffy |
-| `perigee-sdk` | `types` | Every extension point: `Plugin`, `Registrar`, module factories, component specs, host services, delivery stages, observers, scoped calls, grants, handles | The engine loop, `mlua`, Taffy, BoltFFI |
-| `perigee-vm` | `types`, `sdk` | The language-neutral `ScriptVm` and `Host` ports | Luau. A fake VM must build without it |
+| `perigee-sdk` | `types` | Public contracts for plugins, component specs, bundle providers, observers, modules, subscriptions and host services | The engine loop, `mlua`, Taffy, BoltFFI |
+| `perigee-vm` | `types`, `sdk` | `VmFactory`, `ScriptVm` and `Host` ports | Luau. A fake VM must build without it |
 | `perigee-luau` | `vm`, `sdk`, `types`, `mlua` | Compilation, sandbox, imports, value conversion | UI tree internals, layout, platforms |
-| `perigee-pack` | `types`, `sdk` | The delivery pipeline runner, content hashing, bounded reads, the first-party bundled and dev stages | `mlua`, UI, layout, network |
+| `perigee-pack` | `types`, `sdk` | Content hashes, bounded local reads, compatibility checks and verified snapshots | `mlua`, UI, layout, network |
+| `perigee-builtins` | `sdk`, `types` | Built-in component descriptors, validators and bundled asset provider | Core, pack implementation, VM, layout, FFI |
 | `perigee-ui` | `types` | Validated tree transactions, owner IDs, op production | `mlua`, Taffy, platforms |
 | `perigee-layout` | `types` | The persistent Taffy tree, measurement classes, snapping, cache | `mlua`, platforms. Taffy stays private |
-| `perigee-core` | `vm`, `sdk`, `types`, `pack`, `ui`, `layout` | The engine loop, mailboxes, grants, disposal, registries | Luau (it takes a `ScriptVm`), Kotlin, Swift |
+| `perigee-core` | `vm`, `sdk`, `types`, `pack`, `ui`, `layout` | The engine loop, mailboxes, grants, disposal, registries | Luau (it takes a `VmFactory`), Kotlin, Swift |
 | `perigee-ffi` | `core`, `types`, `boltffi` | Thin exports, generated conversions, the only `unsafe` | App features, a global engine singleton |
-| `perigee-cli` | `core`, `luau`, `pack`, `types` | `generate`, `check`, `test`, later `dev` | App features |
+| `perigee-cli` | `core`, `luau`, `pack`, `types`, `builtins`, `sdk` | `generate`, `check`, `test`, later `dev` | App features |
 | `perigee-plugin-*` (later, optional) | `sdk`, `types` | First-party plugins such as channels, delta transfer and signing, built exactly like third-party ones | Every other Perigee crate |
-| `perigee-test` | `types`, `sdk`, `vm`, `core`, `pack` | Fakes: `FakeMeasurer`, `ManualClock`, `RecordingHost`, `FakeVm`, `MemStore` | Dev-dependency only, never in a production graph |
+| `perigee-test` | `types`, `sdk`, `vm` | Fakes: `FakeMeasurer`, `ManualClock`, `RecordingHost`, `FakeVm`, local bundle fixtures | Dev-dependency only, never in a production graph |
 
 **The app's bridge crate is the composition root.** Rust extensions can't be added from Kotlin to a
 prebuilt library. So each app builds its own native library: a small bridge crate that links
 `perigee-ffi`, `perigee-luau` and the extensions it chose, and exports one constructor. The sample
 app does this in `samples/cards/bridge/`. Perigee never ships a prebuilt engine with a private default
 setup, and no Rust trait objects or pointers cross between separately loaded libraries.
+Test app and engine exports in one library. Once the bridge pattern repeats, consider generating
+the bridge from the app's plugin list while retaining hand-written composition as an option.
 
-## The extension model: everything is a plugin
+## Execution and ownership
 
-**A plugin is the only way to add anything to Perigee.** An app, an outside developer and Perigee
-itself all write plugins the same way, against the same public API in `perigee-sdk`. Perigee's own
-features (built-in components, bundled delivery, the dev server) and optional ones it may ship
-later (channels, delta updates, signing) are plugins in their own crates. They get no private hooks.
-If a first-party plugin needs something the SDK lacks, the SDK gains it for everyone.
+A **pack** distributes files. An **execution context** owns a VM, budgets, grants and a failure
+boundary. A **surface** is a rendered tree with a mount generation. A pack update, a VM restart and
+an activity recreation are distinct operations. A binding generation identifies a handler and its
+data within a mount. Rebinding changes it even if the node survives.
 
-A plugin is an ordinary Cargo crate that depends only on `perigee-sdk`. When it has a platform half,
+Pass a `Send + Sync` VM factory into the engine. Construct, run and drop each VM on its engine thread,
+including during reload and failed initialization. Only commands and owned data cross threads.
+Start with one trusted context per mount. Sharing later requires compatible trust and grant policies.
+Separate different trust domains into different VMs and restrict cross-context messages to validated
+data. Native plugins run with app privileges. The script sandbox cannot contain arbitrary native code.
+
+The platform UI thread owns rendering, scrolling, gestures and editing. It never waits for Lua.
+The engine schedules ready work fairly with bounded turns, reserves capacity for control messages
+and prioritizes cancellation and disposal. Each plugin has queue, byte and work limits. Post
+observer notifications through bounded queues. Drop or coalesce telemetry before delaying the UI.
+A deadline can discard a late result but cannot preempt a blocking native function.
+
+## The extension model
+
+**If a first-party plugin needs a private engine hook, the public SDK is incomplete.** Expose the
+smallest general operation that preserves the engine's guarantees and prove an outside plugin can
+use it. Built-in components, bundled delivery and the dev server follow this same rule.
+
+A native plugin uses only `perigee-sdk` and optionally `perigee-types` from Perigee. When it has a platform half,
 it also ships a Kotlin module (and later a Swift package) with the same ID. It fills one or more
 **extension points**:
 
@@ -100,7 +130,7 @@ it also ships a Kotlin module (and later a Swift package) with the same ID. It f
 | Lua module | `ModuleFactory` | none | HTML parser, storage, crypto, date math |
 | Native component | `ComponentSpec` descriptor | `ComponentBinding` | map, video, chart, platform picker |
 | Host service | `ModuleSpec` with a platform implementation | `HostService` | camera, notifications, biometrics, network fetch |
-| Pack delivery stage | `Resolver`, `Transfer`, `PackVerifier`, `PackStore`, `UpdatePolicy` | none (network comes through a host service) | channels, per-user bundles, rollouts, delta updates, signing |
+| Bundle provider | `BundleProvider` | optional asset access | bundled assets, local selection, later remote selection |
 | Observer | `Observer` (trace spans, faults, lifecycle) | none | crash reporting, performance export, a dev inspector |
 | Lua library | a pack with no UI that others `require` | none | shared Lua helpers, a design system written in Lua |
 
@@ -110,28 +140,24 @@ pub trait Plugin: Send + Sync {
     fn api(&self) -> ApiRange;                          // SDK versions it supports
     fn register(&self, r: &mut Registrar) -> Result<(), PluginError>;
 }
-// Registrar: module, component, host_service, resolver, transfer, verifier,
-// store, update_policy, observer
-
-// In the app's bridge crate (the composition root):
-Perigee::builder()
-    .plugin(perigee_builtins::Plugin)       // View, Text, Button, Scroll
-    .plugin(perigee_bundled::Plugin)        // packs shipped in the app
+// Example app bridge. Register available providers, then explicitly select one.
+EngineBuilder::new(config)
+    .vm_factory(luau_factory)
+    .plugin(perigee_builtins::Components)
+    .plugin(perigee_builtins::BundledAssets::new(assets))
     .plugin(myapp_html::Plugin)
-    .plugin(acme_channels::Plugin::new(config))
+    .provider("@perigee/bundled")
     .build()?
 ```
 
-- **Slots are "many" or "one".** Modules, components, host services, observers and transfers can
-  have many (transfers are tried in order). The resolver, the store and the update policy have one
-  each. If two plugins fill the same "one" slot, the build fails and names both. The app then picks,
-  or adds a plugin that combines the two.
-- **Both halves are checked before mount.** Every component descriptor and host service must have a
-  platform binding with the same plugin ID and version, or the engine refuses to start. It never
-  fails halfway through drawing a screen.
-- **Plugins are versioned against the SDK** (`api`), not against Perigee's internals. The SDK
-  is the only surface that needs to stay stable.
-- Each extension point is described below.
+- Register implementations by qualified ID. Reject duplicate IDs within an extension point and
+  report both plugins. The app can omit, replace, wrap or explicitly compose providers and other
+  services. Registering a second provider never silently changes the active one. Validate the
+  selection at build time. A wrapper can implement the same public contract and delegate to others.
+- Before mount, match the registered descriptors to platform bindings by ID, version and descriptor
+  fingerprint. Reject missing halves or incompatible SDK ranges before any component draws.
+- Plugin SDK versions, pack requirements and the internal wire protocol evolve independently.
+  None is frozen during development.
 
 ### 1. Modules (Lua libraries backed by Rust)
 
@@ -147,22 +173,33 @@ pub trait ModuleFactory: Send + Sync {
 pub trait Module {
     fn call(&mut self, cx: &mut Call<'_>, op: OpId, args: Args) -> Result<Reply, Fault>;
 }
-pub enum Reply { Ready(Value), Pending(LocalFuture<Result<Value, Fault>>) }
+pub enum Reply {
+    Ready(Value),
+    Pending(WorkerJob),
+    Stream(Subscription),
+}
 ```
 
 - **`ModuleSpec`** is data: the qualified name (`"@myapp/html"`), version, and each operation with its
-  argument and result schemas, sync or async mode, required grants, limits, documented errors and
+  argument and result schemas, sync, async or subscription mode, required grants, limits, documented errors and
   an example. It generates the Luau types and typed Rust dispatch around the erased `call`.
 - **One instance per mount.** No module state is shared between packs or mounts.
 - **Values** cross as a bounded `Value`: null, bool, finite number, UTF-8 string, bytes, arrays,
   records, and handle references. Depth, entries and bytes are charged while converting, and cycles,
   unknown fields and metatables are rejected. Functions and VM values never cross. Modules never
   see `mlua`, so the language behind `perigee-vm` can change.
-- **Sync operations** have bounded CPU and memory, and no I/O, cross-thread locks, re-entry into the
-  VM or UI access. A sync operation returning `Pending` is rejected.
-- **Async operations** always return an awaitable. Heavy or blocking work goes to bounded workers
-  with owned inputs. Results come back through a mailbox tagged with mount generation, owner, task
-  and grant epoch, and stale results are dropped and cleaned up.
+- **Dispatch** must return promptly. Sync is opt-in for bounded, pure, small operations with no
+  I/O, blocking locks, UI access or VM re-entry. Reject replies that disagree with the declared mode.
+- **Async** is the default for expensive work. Dispatch owned inputs to a bounded worker pool.
+  An async function can still block when polled. Only short coordination and delivery run on the
+  engine executor. Return a typed overload error when a queue is full.
+- **Subscriptions** deliver a signal with explicit initial, value, error and closed states. State
+  streams retain the latest value. Ordered streams use bounded backpressure or terminate with a
+  visible overflow error. Never silently drop an ordered item. Cancel the producer exactly once
+  on owner disposal, context teardown or grant revocation.
+- **Completions** carry context, mount generation, owner, task or subscription ID and grant epoch.
+  Check liveness and permissions before delivering each update. Release stale results without
+  touching the VM. Workers never retain VM references or call Lua directly.
 - **Handles** are opaque tokens bound to pack, mount, owner, provider, type, slot and generation. Only
   the providing module can resolve one, and every use checks liveness. Lua can't index, concatenate,
   serialize or print one. A secrets module offers purpose-specific operations, never a generic
@@ -192,7 +229,7 @@ or network access enters Perigee. Perigee tests the same mechanics with a synthe
 
 A component is a schema plus platform code:
 
-- **Schema** (a descriptor in `schema/`, read by `perigee generate`): a qualified ID, props (type,
+- **Schema** (a descriptor in the plugin’s own `schema/` directory): a qualified ID, props (type,
   default, reset behavior, docs), events and their order, allowed children, accessibility, required
   grants, supported platforms, lifecycle and measurement. Measurement is one of `Container`
   (Taffy), `Text(recipe)`, `Fixed(metric key)` or `Island(estimate)`. There are no arbitrary
@@ -200,7 +237,19 @@ A component is a schema plus platform code:
   - the Luau types,
   - the Rust validation,
   - the Kotlin (later Swift) prop decoders.
-- **Android:** a Kotlin `PerigeeComponent`:
+- **Generation** writes into the plugin's own build outputs. The app assembles a registry from
+  the selected packages. Permanent identities use qualified names and versions. Assign compact
+  component IDs deterministically from sorted names for this build. Prop and event numbers are
+  explicit within a descriptor. Reject collisions, incompatible versions and divergent binding
+  fingerprints. Packs and persisted data never depend on the build's numeric IDs.
+- **Binary transport** uses a shared BoltFFI envelope. Each descriptor generates codecs for its
+  own properties and events. Validate sizes, types, IDs and lengths before applying a batch.
+  Adding a plugin must leave the shared FFI definitions and Perigee sources unchanged.
+- **Measurement** uses declarative recipes first. Compose text, icon and padding metrics for
+  `Button`. Test the platform metrics against the actual control at each font scale. Consider
+  bounded Rust calculations over `TextPort` and immutable metrics only if a real component needs
+  more. Never expose an unrestricted synchronous callback into the platform.
+- **Android:** a Kotlin `ComponentBinding`:
   - decodes props,
   - draws (`@Composable`),
   - supplies fixed sizes per environment,
@@ -214,55 +263,46 @@ A component is a schema plus platform code:
 
 Features only the platform has (camera, notifications, biometrics) are modules whose functions are
 implemented in Kotlin or Swift. The Rust side is a generic proxy module. Calls go to the platform
-asynchronously over the event channel and come back as resolved promises. Nothing waits on the main
-thread.
+asynchronously and return a promise or an owner-bound subscription. Platform listeners disconnect
+when cancelled. The UI thread never waits for a reply.
 
 ### 4. Pack delivery
 
-The engine never fetches anything. It mounts from one immutable `BundleSnapshot` read from the local
-pack store. Getting packs onto the device is a pipeline of swappable stages outside the engine:
+The only delivery extension in M1 is `BundleProvider`. The app selects it in the bridge and runs
+it outside the engine loop. A provider offers a local candidate. Only `perigee-pack` validates it
+and constructs a verified, immutable `BundleSnapshot`. Its constructor is private. No provider can
+skip the checks by returning a trusted flag.
 
 ```
-Audience ─► Resolve ─► Transfer ─► Verify ─► Store ─► Activate ─► BundleSnapshot ─► engine
-app data    which      move the    check     blobs    when to     immutable
-            bundle     bytes       result    by hash  switch
+app policy + audience + installed capabilities + current bundle hash
+    → chosen provider → local candidate → validation → BundleSnapshot → mount
 ```
 
-Three ideas make every later delivery feature small:
-
-- **Packs are content-addressed.** A manifest lists every file as `{ path, hash, size }` (BLAKE3).
-  A pack's identity is its manifest's hash. `version` is only a label. Blobs are stored once by
-  hash and shared across packs, versions and users.
-- **A bundle is a set of packs.** It is a manifest of pack manifest hashes: one app state, such as
-  a base pack plus feature packs. The engine runs one bundle at a time. Activation swaps the whole
-  bundle atomically and keeps the previous one for rollback.
-- **The audience is app data.** It is a bag of string attributes the app supplies (`channel`,
-  `user`, `cohort`, `app_version`, `platform`, anything else). Perigee never interprets them. Only
-  resolvers read them.
-
-| Stage | Trait | First-party plugin now | Plugins anyone can write later (us included) |
-|---|---|---|---|
-| Resolve | `Resolver`: audience → bundle hash | `Bundled`: the bundle shipped in the app. `Dev` (debug): the latest from `perigee dev` | Channels (stable, beta, dev), per-user or per-cohort bundles, percentage rollouts, pinning one device to a build |
-| Transfer | `Transfer`: wanted manifests + blobs already held → missing blobs | Copy from app assets. Dev: WebSocket | Whole archive, missing blobs only (a file-level delta that hashing gives for free), binary deltas against blobs already held (zstd dictionary or bsdiff), mirrors |
-| Verify | `PackVerifier`: result + proof → trusted | Trust the app bundle. Dev: debug builds only | Signatures, key rotation, revocation |
-| Store | `PackStore` | A directory, garbage-collected by the bundles still reachable | Encrypted or quota-limited stores |
-| Activate | `UpdatePolicy`: when to switch | Always the bundled one. Dev: immediately | Next launch, on a quiet screen, staged, crash-loop rollback, halt switch |
-
-What each future feature touches:
-
-- **Channels and per-user bundles** change only which bundle hash the resolver returns. Nothing
-  downstream changes. Signatures cover pack manifests. A per-user bundle can be an unsigned set of
-  signed packs, as long as the app's policy allows that combination. So the server never has to sign
-  per user.
-- **Deltas** change only how bytes arrive. Trust never depends on the transfer: the verifier checks
-  the rebuilt blobs against the signed hashes, so a broken or hostile delta can't yield a trusted
-  pack.
-- **Large packs** download only the blobs they lack. Assets shared between versions download once.
-- **Rollback** moves the active bundle pointer back.
-
-The stage traits are in `perigee-sdk`, and the data they pass (manifests, hashes, bundles,
-`Audience`) is in `perigee-types`. So a delivery plugin, ours or anyone's, depends only on the SDK.
-`perigee-pack` runs the pipeline and holds the first-party bundled and dev stages.
+- **Identity.** Hash canonical manifests with BLAKE3. Each file has a path, hash and byte size.
+  A bundle identifies its entry pack and exact member hashes. Reject duplicate names or paths,
+  missing members and invalid entry points. Validate all members before changing the active bundle.
+- **Compatibility.** The binary ships `lua/std` and advertises its version, engine API, SDK,
+  platform and versioned component and module IDs. Each pack declares `kind` (code or data),
+  required version ranges and optional imports. Data packs cannot supply executable entries.
+  Compare required IDs individually so adding an unrelated component preserves compatibility.
+  Capability availability never grants permission. Recheck against the installed binary at
+  activation and on restart. Keep a compatible current bundle on failure. At startup fall back
+  to the shipped bundle if the previously active one is incompatible.
+- **Resolution.** Local providers can choose bundled assets or offline alternatives. Later, remote
+  providers may ask a server to select a bundle, then stage it locally outside startup. The app
+  controls which audience fields it shares. It can compose remote and local providers with explicit
+  fallback on unavailability. A rejected candidate never bypasses trust checks. M1 ships bundled
+  assets and uses a local fixture for tests. M2 adds debug reload.
+- **Health.** Core reports `MountStarted`, `FirstFrameApplied` after the renderer's first commit,
+  `MountHealthy` after the host confirms usability, `MountFailed` and `Disposed`, each scoped to
+  the mount generation. An acknowledgement alone cannot prove health. The host owns any durable
+  launch marker before mount, promotion criteria, quarantine and recovery policy.
+- **Later OTA.** Introduce specialized interfaces only when actual implementations demonstrate a
+  need. Channels, per-user selection, rollouts and whole-file or binary deltas can live in provider
+  plugins. Validate reconstructed bytes, authorized bundle composition and freshness against
+  persistent trust state. A valid signature on an old pack alone cannot establish freshness.
+  Plan atomic activation, offline recovery and data migration compatibility together. Switching
+  bundle hashes cannot reverse a data migration. Signing and update infrastructure are deferred.
 
 ## Rules
 
@@ -289,10 +329,9 @@ Each rule is one line, with its reason.
 7. **The app's bridge crate is the composition root.** Only final consumers (an app bridge, the CLI,
    tests) pick implementations: the VM, extensions, pack sources. *Library crates stay
    reusable.*
-8. **Everything is a plugin, built-ins included.** `View`, `Text`, bundled delivery and the dev
-   server register through `Plugin` like any outside crate. There are no private hooks: if a
-   first-party plugin needs one, it becomes an SDK extension point for everyone. *This proves
-   outside developers can build anything we can.*
+8. **All plugins use the same public API.** Built-ins such as `View`, `Text` and bundled delivery
+   register through `Plugin` with no private hooks. *Outside developers can build the same
+   extensions while the engine enforces the same guarantees for everyone.*
 9. **No new globals.** Lua gets features only through `require`. *Globals are how the reference app's engine
    grew features it couldn't remove.*
 10. **Grants are named and declared, never boolean fields.** *Adding a feature must not edit
@@ -304,7 +343,7 @@ Each rule is one line, with its reason.
 ### Data and time
 
 13. **One owner per concept.** Time comes from `Clock`, layout from `perigee-layout`, measurement
-    from the `Measurer` trait. *Two owners drift.*
+    from the `TextPort` trait. *Two owners drift.*
 14. **No wall-clock reads or sleeps in engine logic or tests.** Inject `Clock`, use a manual clock in
     tests. *Tests stay deterministic.*
 15. **Cross-thread data is owned and immutable.** Batches and events are values, never shared
@@ -356,24 +395,22 @@ Each rule is one line, with its reason.
     stays safe without its own trust rules.*
 31. **Targeting is app data.** Perigee never interprets `user`, `channel` or `cohort`. *Each app
     decides what a channel means. Perigee stays featureless.*
-32. **Each delivery feature is a plugin.** Channels, per-user bundles, rollouts and deltas are
-    plugins chosen in the composition root, by us or anyone else. Adding one never edits
-    `perigee-core`, `perigee-pack` or the stage traits. *If it does, the seam is wrong; fix the
-    seam first.*
+32. **Apps compose bundle providers.** Keep local and remote selection outside the engine.
+    Generalize delivery interfaces when concrete implementations need them. *Mounting stays
+    independent of the distribution policy.*
 
 ### Guards (CI)
 
 - An architecture test reads `cargo metadata` (normal, build and dev edges, per target) against an
   allowlist and checks transitive closures for forbidden crates. It enforces rules 1–6.
-- A synthetic external plugin (`tests/external-plugin/`), outside the workspace, depends on
-  `perigee-sdk` only. It registers a module, a component, an observer and a delivery resolver,
-  and a test mounts a pack through it. It proves an outside plugin can reach every extension point
-  without an engine edit.
+- Enforce the SDK/types dependency limit for `perigee-builtins`. In M1.5, build an external
+  plugin in its own workspace, generate its bindings locally and exercise its component, module,
+  subscription and observer through a separate sample host. Verify no Perigee file changes.
 - CI builds a minimal configuration, the interpreter, supported codegen and release.
 - `#![forbid(unsafe_code)]` is checked in every crate except `perigee-ffi`.
 - `clippy.toml` `disallowed-methods` bans `SystemTime::now`, `std::thread::sleep` and `Instant::now`
   outside named exceptions.
 - A generated-code check regenerates bindings and types and fails on a diff.
 - `cargo deny` bans app or domain crates and duplicate heavy dependencies.
-- The external plugin's resolver acts as a fake channel over a `MemStore`. The test checks that the
-  engine remounts the new bundle and can roll back, with no engine code aware of channels.
+- A second local fixture provider proves replacement and explicit fallback. Check that an
+  incompatible or corrupt candidate leaves the active snapshot intact.
