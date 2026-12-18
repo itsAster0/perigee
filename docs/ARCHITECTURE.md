@@ -130,6 +130,7 @@ it also ships a Kotlin module (and later a Swift package) with the same ID. It f
 | Lua module | `ModuleFactory` | none | HTML parser, storage, crypto, date math |
 | Native component | `ComponentSpec` descriptor | `ComponentBinding` | map, video, chart, platform picker |
 | Host service | `ModuleSpec` with a platform implementation | `HostService` | camera, notifications, biometrics, network fetch |
+| Native integration | platform requirements and event schemas | application lifecycle hooks and platform registrations | background work, incoming OS events |
 | Bundle provider | `BundleProvider` | optional asset access | bundled assets, local selection, later remote selection |
 | Observer | `Observer` (trace spans, faults, lifecycle) | none | crash reporting, performance export, a dev inspector |
 | Lua library | a pack with no UI that others `require` | none | shared Lua helpers, a design system written in Lua |
@@ -154,8 +155,10 @@ EngineBuilder::new(config)
   report both plugins. The app can omit, replace, wrap or explicitly compose providers and other
   services. Registering a second provider never silently changes the active one. Validate the
   selection at build time. A wrapper can implement the same public contract and delegate to others.
-- Before mount, match the registered descriptors to platform bindings by ID, version and descriptor
-  fingerprint. Reject missing halves or incompatible SDK ranges before any component draws.
+- Before starting a context, match descriptors for the current platform to bindings by ID,
+  version and fingerprint. Reject missing declared bindings or incompatible SDK ranges.
+  A plugin may support just one platform. Omit unsupported capabilities from the registry so
+  optional imports can fall back and required imports fail before activation.
 - Plugin SDK versions, pack requirements and the internal wire protocol evolve independently.
   None is frozen during development.
 
@@ -168,7 +171,7 @@ on `perigee-sdk`:
 /// Linked into the app's bridge crate and registered on the engine builder.
 pub trait ModuleFactory: Send + Sync {
     fn spec(&self) -> &'static ModuleSpec;                                // name, version, ops, grants, limits
-    fn open(&self, scope: MountScope) -> Result<Box<dyn Module>, Fault>;  // one instance per mount
+    fn open(&self, scope: ContextScope) -> Result<Box<dyn Module>, Fault>;
 }
 pub trait Module {
     fn call(&mut self, cx: &mut Call<'_>, op: OpId, args: Args) -> Result<Reply, Fault>;
@@ -183,7 +186,8 @@ pub enum Reply {
 - **`ModuleSpec`** is data: the qualified name (`"@myapp/html"`), version, and each operation with its
   argument and result schemas, sync, async or subscription mode, required grants, limits, documented errors and
   an example. It generates the Luau types and typed Rust dispatch around the erased `call`.
-- **One instance per mount.** No module state is shared between packs or mounts.
+- **One instance per pack and execution context.** A UI context lives with its mount. A headless
+  context has an explicit host owner and no surface. Neither shares Lua state with other contexts.
 - **Values** cross as a bounded `Value`: null, bool, finite number, UTF-8 string, bytes, arrays,
   records, and handle references. Depth, entries and bytes are charged while converting, and cycles,
   unknown fields and metatables are rejected. Functions and VM values never cross. Modules never
@@ -197,7 +201,8 @@ pub enum Reply {
   streams retain the latest value. Ordered streams use bounded backpressure or terminate with a
   visible overflow error. Never silently drop an ordered item. Cancel the producer exactly once
   on owner disposal, context teardown or grant revocation.
-- **Completions** carry context, mount generation, owner, task or subscription ID and grant epoch.
+- **Completions** carry context generation, owner, task or subscription ID, grant epoch and,
+  for UI work, mount generation.
   Check liveness and permissions before delivering each update. Release stale results without
   touching the VM. Workers never retain VM references or call Lua directly.
 - **Handles** are opaque tokens bound to pack, mount, owner, provider, type, slot and generation. Only
@@ -265,6 +270,31 @@ Features only the platform has (camera, notifications, biometrics) are modules w
 implemented in Kotlin or Swift. The Rust side is a generic proxy module. Calls go to the platform
 asynchronously and return a promise or an owner-bound subscription. Platform listeners disconnect
 when cancelled. The UI thread never waits for a reply.
+
+#### Native integrations
+
+A plugin can expose any public platform API available to its host app, including capabilities
+unknown to Perigee. The app chooses which plugins to compile, register and expose to each pack.
+Native code remains trusted. Check app policy, script grants and current OS authorization before
+performing protected operations or delivering their results.
+
+- **Build.** The plugin declares supported targets, native dependencies, manifest entries,
+  permissions, usage descriptions and entitlements. The host explicitly accepts the requirements
+  for each target. Report missing configuration or conflicting registrations with the plugin IDs.
+  Build declarations alone never grant runtime access.
+- **Registration.** The host wires Android activities, services and receivers or forwards iOS
+  app and scene delegate callbacks. It owns shared entry points and dispatches to opted-in
+  plugins. Register application hooks once per process and scope activity or scene listeners
+  to their owners. Handle startup, foreground, background and teardown independently of screens.
+- **Events.** Route validated OS events through the host to the intended live context and
+  subscription. Never call Lua on the OS callback thread. Without a consumer, discard the event
+  or use an explicit bounded queue with expiry. Recheck identity, scope and grants on delivery.
+  Never replay a disposed screen's callbacks into a new mount.
+- **Headless work.** A plugin may run entirely in native code. If Lua is needed, the host may
+  start a bounded context without creating a renderer. Give it an owner, deadline and cancellation
+  path. Respect OS scheduling and expiration. UI-only operations return a typed unavailable error.
+  Headless jobs report completion or failure to their host. They cannot acknowledge a UI frame
+  or mark a mount healthy. The OS determines when background execution is available.
 
 ### 4. Pack delivery
 
@@ -416,6 +446,15 @@ through its Perigee API. Switching transports should change only the adapters an
     lifecycle scenarios through each implementation. *A replacement must preserve observable
     behavior, including failures and teardown.*
 
+### Native plugins
+
+37. **Apps opt into native capabilities.** Plugins use public platform APIs through host-owned
+    registration, lifecycle and event hooks. *New platform features require no app-specific
+    engine changes.*
+38. **Packs use installed capabilities only.** Adding native code, OS registrations, permission
+    declarations or entitlements requires a new app build. *A pack update cannot expand the
+    binary's native capabilities or grant itself access.*
+
 ### Guards (CI)
 
 - An architecture test reads `cargo metadata` (normal, build and dev edges, per target) against an
@@ -430,6 +469,8 @@ through its Perigee API. Switching transports should change only the adapters an
 - A generated-code check regenerates bindings and types and fails on a diff.
 - Compile each renderer and plugin against the public interfaces with the transport adapter and
   generated FFI bindings absent. Run the common suite against each supported real adapter.
+- Test a platform-only plugin with no surface, repeated lifecycle transitions, missing build
+  requirements, event expiry, cancellation and optional fallback on unsupported platforms.
 - `cargo deny` bans app or domain crates and duplicate heavy dependencies.
 - A second local fixture provider proves replacement and explicit fallback. Check that an
   incompatible or corrupt candidate leaves the active snapshot intact.
