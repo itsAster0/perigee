@@ -433,7 +433,8 @@ Not planned yet. These are the known questions, so nothing in the engine closes 
 1. **Cards (Android):** engine thread, Luau runtime with signals, `View`/`Text`/`Scroll`/`Button`, Taffy
    layout with text measurement and pixel snapping, the revisioned protocol, and the Compose
    renderer. The sample is a counter plus a scrolling list of text cards that update live and
-   relayout on rotation and text-size changes. It runs headless on desktop too.
+   relayout on rotation and text-size changes. It runs headless on desktop too. A throwaway iOS
+   text-measurement spike checks that the `Text` contract fits iOS too, before it settles.
    - *Gate:* the text parity corpus passes on Android at real pixels. A stalled UI thread never
      blocks the engine. Baseline numbers are recorded.
 2. **Android, complete set:** navigation (`Stack`, `Screen`, `Tabs`, `Sheet`, predictive back,
