@@ -155,8 +155,8 @@ crates/perigee-ffi      BoltFFI exports (Kotlin, Swift); the only unsafe
 crates/perigee-cli      `perigee` CLI: generate, check, test (dev later)
 crates/perigee-test     fakes and harnesses (dev-dependency only)
 <plugin>/schema/        component and module descriptors owned by each plugin
-lua/perigee.d.luau      standard library types, combined with plugin declarations at app build
-lua/std/                Lua runtime: signals, owners, components, Show/For/Catch
+<plugin>/generated/     typed Luau modules, Rust validators and platform codecs
+lua/std/                @perigee/std runtime: signals, owners, components, Show/For/Catch
 android/                perigee-compose renderer + host
 ios/                    PerigeeSwiftUI package (milestone 4)
 samples/cards/          the milestone app: lua/, android/, and bridge/ (its composition root)
@@ -179,23 +179,44 @@ New rows, handler responses and layout updates still depend on engine progress.
 
 ### The Lua side
 
-- Components are functions that run once and return nodes. Props that change are functions or
-  signals, which the runtime binds with an effect:
-  ```lua
-  local function Counter()
-    local n = signal(0)
-    return View { style = { gap = 8, direction = "row", align = "center" },
-      Text { text = function() return "Count " .. n() end, role = "title" },
-      Button { label = "Add", on_press = function() n(n() + 1) end },
+Write strict Luau with ordinary functions and tables. A screen exports a setup function.
+Run it once per mount and update individual bindings as their dependencies change. Import
+the public module with a literal `require`. Only the runtime may import `@perigee/ui`.
+
+```luau
+--!strict
+local ui = require("@perigee/std")
+
+local function Counter()
+    local count, setCount = ui.signal(0)
+    return ui.View {
+        style = { gap = 8, direction = "row", align = "center" },
+        ui.Text { text = function() return `Count {count()}` end, role = "title" },
+        ui.Button { label = "Add", on_press = function() setCount(count() + 1) end },
     }
-  end
-  ```
+end
+
+return Counter
+```
+
 - The six primitives are `signal`, `computed`, `effect`, `batch`, `untrack` and `on_cleanup`.
-  `Show`, keyed `For` and `Catch` provide control flow. Keep dependency tracking in Luau, next
-  to the closures. The [graph rules](../../ARCHITECTURE.md#reactive-graph) define scheduling,
-  cleanup and failure behavior.
-- Luau types mark which props take a plain value and which take a signal or function. Debug builds
-  warn when a signal is read outside any tracking scope during setup (SolidJS's common trap).
+  `signal(initial)` returns a getter and setter. Bind both to locals before forwarding either.
+  Annotate nullable initial values. Keep setters private to their owner. The
+  [graph rules](../../ARCHITECTURE.md#reactive-graph) define scheduling and cleanup.
+- Named props and dense positional children share one table. Generate read-only input fields.
+  A reactive data prop accepts a constant or a getter (`Value<T> = T | (() -> T)` for
+  non-callable data). Pass a getter directly or wrap an expression as above. Event handlers
+  run only on delivery. The schema distinguishes them. Reject unknown keys before conversion.
+- `text = tostring(count())` captures a snapshot. In debug builds warn at untracked setup
+  reads and suggest a getter. Exclude handlers and explicit `untrack`. Use `computed` for
+  shared or expensive derivations.
+- Ordinary helper functions inherit the nearest owner. Pass typed props, getters and named
+  actions explicitly. Inject services at the entry point so tests can supply fakes. Consider
+  scoped providers for ambient dependencies only if repeated forwarding warrants them.
+- Luau evaluates arguments eagerly. Use `Show { when = visible, render = Details }`,
+  `For { each = items, key = keyOf, render = Row }` and `Catch { render = App, fallback = ErrorView }`.
+  Establish ownership and error handling before calling builders. A hidden branch does no work.
+  Dispose its resources when it disappears. See the [examples and analyzer probes](../../research/reports/Luau%20developer%20experience%20for%20Perigee.md).
 - The runtime talks to Rust through a small host API: `create(kind)`, `set(id, prop, value)`,
   `reset(id, prop)`, `bind`, `insert(parent, child, before)`, `move`, `remove(id)`. Rust validates each prop
   against the kind's schema when it is set and raises a Lua error naming the prop and the caller's
@@ -229,15 +250,17 @@ Create it once in the owning scope and pass it to readers. Each route instance g
 draft even when two routes display the same saved record.
 
 ```luau
+local ui = require("@perigee/std")
+
 local function newSelection()
-    local selected = signal(nil)
+    local selected, setSelected = ui.signal(nil :: number?)
     return {
-        title = computed(function()
+        title = ui.computed(function()
             local id = selected()
             return if id == nil then "Cards" else "Card " .. tostring(id)
         end),
-        pick = function(id) selected(id) end,
-        clear = function() selected(nil) end,
+        pick = function(id: number) setSelected(id) end,
+        clear = function() setSelected(nil) end,
     }
 end
 ```
@@ -257,7 +280,7 @@ needs justify them. See the [research and examples](../../research/reports/State
 | `Image` | App asset or URL; fit; tint | Fixed (given size or aspect) |
 | `Scroll` | Vertical or horizontal scrolling, not virtualized | Taffy; native owns the offset |
 | `List` | Virtualized vertical list (below; milestone 2) | Taffy per item; native owns scrolling |
-| `Button` | Native button: label, icon, style (filled, tonal, plain, glass on iOS 26) | Text + platform padding |
+| `Button` | Native button: label, `on_press`, icon, style (filled, tonal, plain, glass on iOS 26) | Text + platform padding |
 | `Switch`, `Slider` | Native controls (milestone 2) | Fixed (platform sizes per environment) |
 | `TextInput` | Native editor (milestone 2) | Island |
 | `Native` | A component the app registers (milestone 1.5) | Declared at registration |
@@ -269,7 +292,7 @@ theme may override them.
 
 **One schema per component.** Each component's props (name, type, default, docs), events,
 measurement class and lifecycle (connect, disconnect, reset on reuse) are defined once in
-the plugin's own `schema/`. Generate Luau types, Rust validators and platform codecs there.
+the plugin's own `schema/`. Generate typed Luau modules, Rust validators and platform codecs there.
 The app combines qualified names and versions into a deterministic registry, checking both
 halves before mount. No external plugin writes into Perigee's source tree.
 Registered `Native` components declare the same things and ship conformance tests.
@@ -412,9 +435,10 @@ test vectors remain readable build inputs.
 - It prefetches in the direction of travel by velocity × measured preparation time, plus a margin.
   Rows and bytes are capped, and stale windows are cancelled.
 - Data identity, cell identity and binding generation are separate, so a recycled cell never shows
-  or acts on the wrong record. `For` and `List` pass a reactive item accessor to run-once
-  components. Reusing a cell resets item-local state and listeners and advances its binding
-  generation before exposing the new item.
+  or acts on the wrong record. In `For` and `List`, `key` takes an item snapshot. Reject
+  duplicate keys. Pass `render` a live getter per key. Keep it on moves and replacements,
+  and dispose its owner on removal. Reusing a cell resets item-local state and listeners
+  and advances its binding generation before exposing the new item.
 - The first visible item and its offset stay put through inserts, image loads and height
   corrections. A focused editor is pinned.
 
@@ -466,15 +490,23 @@ See [native integrations](../../ARCHITECTURE.md#native-integrations) for ownersh
   host owns promotion, recovery and state migration policy. Keep signing, channels, per-user
   delivery and deltas deferred. [Pack delivery](../../ARCHITECTURE.md#4-pack-delivery) defines
   the checks and when to introduce specialized interfaces.
-- `perigee dev` watches the Lua sources and pushes changes over a WebSocket to debug builds. These
-  tear down the old VM and listeners and remount.
-- `perigee check` type-checks with `luau-analyze` against `perigee.d.luau`. `perigee test` runs Lua
-  tests headless and snapshots ops and rects.
+- `perigee check` checks generated modules for drift and runs strict `luau-analyze`.
+  Use the same import names in the editor, CLI, headless tests and native app. Resolve
+  them against allowed modules in the VM. `perigee test` runs Luau tests headless and
+  snapshots ops and rects.
+- `perigee dev` sends source edits over a debug-only WebSocket in M2. Check syntax, imports
+  and compatibility before replacing a mount. On rejection keep the last working build
+  visible and mark it stale. On success retire listeners and remount with a fresh VM and
+  fresh local state. A setup failure shows a recoverable native error screen. Native changes
+  require a rebuild. Defer state-preserving reload.
 
 ### Errors and budgets
 
-- A Lua error inside a component is caught by the nearest `Catch`. Its fallback renders, and the
-  error goes to the host's log callback with the stack and source line.
+- The nearest `Catch` handles setup and binding errors. A failing fallback ends the mount
+  with a native error screen. Send the host a safe stack with pack-relative source locations.
+  In debug builds identify the component and prop, expected and received types, binding site
+  when available and a suggested fix. Omit private values. Expected service failures belong
+  in page state.
 - Budgets cover VM heap, nodes, native resources, pending tasks, recursion and callbacks. Host calls
   have their own timeouts, because interrupt checks can't stop a blocking host call.
 - Globals are frozen. Modules are scoped. There is no raw filesystem, library loading or
@@ -488,7 +520,7 @@ See [native integrations](../../ARCHITECTURE.md#native-integrations) for ownersh
   cache misses) → encode → native apply → composition and draw. Markers carry revision and node,
   never field values.
 - An inspector over the dev WebSocket (milestone 2): tree, props, dependencies, rects overlaid on the
-  device, constraints, semantics, pending tasks.
+  device, constraints, semantics, pending tasks. Trace a binding back to its signal reads.
 - Replay synthetic events, IDs and completions with a manual clock and fake command runner.
   Compare emitted commands and UI operations. Never replay writes against live services.
 
@@ -564,7 +596,6 @@ Not planned yet. These are the known questions, so nothing in the engine closes 
 
 ## Left to the builder
 
-- Exact Lua syntax sugar for props and children (tables vs call chains), within the example above.
 - Plugin payload encoding, based on the M0 comparison.
 - Taffy style coverage beyond the props listed for `View`.
 - Which complex components need more than declarative measurement recipes.

@@ -10,15 +10,15 @@ The examples use proposed Luau syntax with the standard library names already in
 
 ```luau
 local function newSelection()
-    local selected = signal(nil)
+    local selected, setSelected = signal(nil :: number?)
     local title = computed(function()
         local id = selected()
         return if id == nil then "Cards" else "Card " .. tostring(id)
     end)
     return {
         title = title,
-        pick = function(id) selected(id) end,
-        clear = function() selected(nil) end,
+        pick = function(id: number) setSelected(id) end,
+        clear = function() setSelected(nil) end,
     }
 end
 
@@ -41,7 +41,7 @@ Selecting card 17 changes the header text. No row reads the selection while draw
 
 Adapt the reference app’s graph in Luau so dependency tracking stays beside the closures it observes. Moving the graph into Rust would require coordinating these reads across the VM boundary. A write marks direct readers dirty and downstream readers for checking. When an effect needs a computed value, the graph refreshes its dependencies first, skipping the effect if its inputs stayed equal. Rebuild dependencies on each run so a branch that stops reading a source stops receiving its updates. Rust can then lay out dirty nodes and send changed properties and rectangles after the effects settle (the reference app’s graph in `rust/app-script/src/ui/reactive.luau` lines 36–137, [layout](../../superpowers/specs/2026-12-18-perigee-design.md#layout-and-measurement)).
 
-Use callable signals as in Vide. Count arguments so `s()` reads and `s(nil)` clears. Keep raw equality and replace every changed table along a modified path. Mutating a child and writing back the same outer table can leave a cached answer stale. Luau’s table cloning is shallow. Fusion treats an ordinary mutable table as changed when written back ([Fusion comparison](https://github.com/dphfox/Fusion/blob/main/src/Utility/isSimilar.luau#L12-L26)). Explicit replacement gives Perigee readers stable snapshots at the price of copying ([Vide sources](https://centau.github.io/vide/api/reactivity-core.html), the reference app’s setter in `rust/app-script/src/ui/reactive.luau` lines 192–216, [Luau tables](https://luau.org/library/#table-library)).
+Use separate getters and setters. The [Luau analyzer probes](Luau%20developer%20experience%20for%20Perigee.md#two-small-tool-probes-change-the-public-contract) found ambiguous reads with the single-function API for nullable values. Require exactly one setter argument so `setSelected(nil)` clears and `setSelected()` fails. Keep raw equality and replace every changed table along a modified path. Mutating a child and writing back the same outer table can leave a cached answer stale. Luau’s table cloning is shallow. Fusion treats an ordinary mutable table as changed when written back ([Fusion comparison](https://github.com/dphfox/Fusion/blob/main/src/Utility/isSimilar.luau#L12-L26)). Explicit replacement gives Perigee readers stable snapshots at the price of copying ([Vide sources](https://centau.github.io/vide/api/reactivity-core.html), the reference app’s setter in `rust/app-script/src/ui/reactive.luau` lines 192–216, [Luau tables](https://luau.org/library/#table-library)).
 
 Wrap each event and task resumption in a synchronous `batch`. Reads see writes immediately, including refreshed computed values. Queue effects, including first runs, until the outer batch exits. Run them in creation order with a cap on feedback rounds. Give each run a child scope and run its `on_cleanup` callbacks once before rerun or disposal. Let `untrack` suppress dependency collection while preserving ownership and the ban on writes in a computed. Keep suspension inside owned tasks so another callback cannot inherit a suspended listener or batch ([Preact batching](https://preactjs.com/guide/v10/signals/), [Vide scopes](https://centau.github.io/vide/api/reactivity-core.html), [planned primitives](../../superpowers/plans/2026-12-18-m1-cards.md#task-10-luastd-runtime-and-luau-ui-bindings)).
 
@@ -71,10 +71,10 @@ local function update(panel, event)
 end
 
 local function newSavePanel(run, nextId)
-    local panel = signal({ kind = "idle" })
+    local panel, setPanel = signal({ kind = "idle" })
     local function send(event)
         local state, command = update(panel(), event)
-        panel(state)
+        setPanel(state)
         if command then run(command, send) end
     end
     return {

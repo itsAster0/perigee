@@ -124,12 +124,18 @@ to each feature. The Luau standard library supplies six primitives.
 
 | Primitive | Contract |
 |---|---|
-| `signal(initial)` | Count arguments. `s()` reads, `s(value)` writes and `s(nil)` clears. Use raw equality. Replace changed tables along the entire modified path. |
+| `signal(initial)` | Return `get, set`. Read with `get()`. Require exactly one argument to `set`. Explicit `set(nil)` clears a nullable value. Use raw equality. Replace changed tables along the entire modified path. |
 | `computed(fn)` | Pure lazy getter. Cache its result. Reject writes, effect creation and recursive reads while deriving. |
 | `effect(fn)` | Track reads on each run. Give each execution a child scope. Dispose that scope before rerunning or retiring the effect. |
 | `batch(fn)` | Writes are visible immediately. Defer effects, including first runs, until the outer synchronous batch exits. |
 | `untrack(fn)` | Suppress dependency collection while preserving the current owner and purity restrictions. |
 | `on_cleanup(fn)` | Register once with the current scope. Run untracked exactly once when that scope ends. |
+
+Bind the pair to locals before forwarding either function. Annotate empty state, for example
+`local selected, setSelected = signal(nil :: string?)`. Luau can accept a missing argument for
+a nullable parameter, so check setter arity before mutation. A helper inherits its caller's owner.
+`Show`, keyed `For` and `Catch` install child scopes before running their lazy builders. A hidden
+branch has no live effects or subscriptions. Removing a key retires its scope exactly once.
 
 1. Rebuild dependencies on each evaluation. Mark direct readers dirty on change and downstream
    readers for checking. Refresh computed dependencies on demand before their consumers run.
@@ -268,7 +274,9 @@ pub enum Reply {
   cancels tasks and disposes resources.
 - **Imports:** a pack's manifest lists required and optional modules with version ranges. A missing
   required module fails the mount. Optional ones can be checked with a read-only feature query.
-  `@perigee/` and `@app/` names are reserved and resolved apart from the pack's own files.
+  Choose the fallback before importing an absent optional module. Reserve `@perigee/` and `@app/`
+  names separately from pack files. Scripts use `@perigee/std`. Keep `@perigee/ui` private to
+  the bundled runtime. Editor aliases confer no runtime access.
 - **Errors** use stable codes (`Denied`, `InvalidArgument`, `StaleHandle`, `Cancelled`, `Deadline`,
   `Limit`) with safe metadata. They never include arguments or field values.
 
@@ -292,7 +300,7 @@ A component is a schema plus platform code:
   grants, supported platforms, lifecycle and measurement. Measurement is one of `Container`
   (Taffy), `Text(recipe)`, `Fixed(metric key)` or `Island(estimate)`. There are no arbitrary
   synchronous native measure callbacks. The schema generates:
-  - the Luau types,
+  - typed Luau modules with read-only props, event signatures and ordered child types,
   - the Rust validation,
   - the Kotlin (later Swift) prop decoders.
 - **Generation** writes into the plugin's own build outputs. The app assembles a registry from
@@ -300,6 +308,14 @@ A component is a schema plus platform code:
   component IDs deterministically from sorted names for this build. Prop and event numbers are
   explicit within a descriptor. Reject collisions, incompatible versions and divergent binding
   fingerprints. Packs and persisted data never depend on the build's numeric IDs.
+- **Luau imports.** Generate ordinary strict `.luau` modules for built-ins and plugins. Match
+  literal imports across the editor, CLI, test host and embedded loader. Prefer real adapters.
+  Keep analysis-only stubs out of packs and check their exports and schema fingerprints against
+  the shipped modules. Pure type modules must never start services.
+- **Validation.** A wider Luau table can contain misspelled keys. Check all keys before the
+  constructor drops or converts anything. Validate dense child positions and allowed node kinds.
+  Bind getters and handlers by descriptor. Never call a function to infer its role. Rust validates
+  the resulting values independently.
 - **Binary transport** carries Perigee batches. Each descriptor generates codecs for its
   own properties and events. Validate sizes, types, IDs and lengths before applying a batch.
   Adding a plugin must leave the shared FFI definitions and Perigee sources unchanged.
@@ -528,7 +544,10 @@ through its Perigee API. Switching transports should change only the adapters an
 - `#![forbid(unsafe_code)]` is checked in every crate except `perigee-ffi`.
 - `clippy.toml` `disallowed-methods` bans `SystemTime::now`, `std::thread::sleep` and `Instant::now`
   outside named exceptions.
-- A generated-code check regenerates bindings and types and fails on a diff.
+- Check generated bindings for drift before strict analysis and headless tests. Pin the Luau
+  analyzer and solver. Run a known type error as a negative control and require nonzero exit.
+  Verify typed imports and completions with the [tool probes](research/reports/Luau%20developer%20experience%20for%20Perigee.md#two-small-tool-probes-change-the-public-contract)
+  when changing the toolchain or generator.
 - Compile each renderer and plugin against the public interfaces with the transport adapter and
   generated FFI bindings absent. Run the common suite against each supported real adapter.
 - Test a platform-only plugin with no surface, repeated lifecycle transitions, missing build
