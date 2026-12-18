@@ -69,7 +69,7 @@ the engine.
 ## Constraints
 
 - Luau through `mlua` (sandbox, budgets and native codegen as in vitapmate's `vmate-script`). Rust
-  edition 2024, Taffy for layout, BoltFFI for Kotlin and Swift bindings.
+  edition 2024, Taffy for layout, BoltFFI as the first transport for Kotlin and Swift.
 - Android: Compose, minSdk 28. iOS (milestone 4): SwiftUI, iOS 17 minimum, Liquid Glass behind
   `if #available(iOS 26, *)`.
 - Toolchains through `mise`. Kotlin builds with the Kotlin Toolchain (no Gradle), as vitapmate does,
@@ -132,7 +132,9 @@ perigee-ui: tree, props, ops                 │ engine thread
 perigee-layout: Taffy + measure cache        │
 perigee-core: loop, tasks, modules, packs ───┘
         │ batches (revisioned)              ▲ events, env, acks, (sync) text measure
-perigee-ffi (BoltFFI)
+perigee-ffi + native adapters (initially BoltFFI)
+        │
+Perigee engine and callback interfaces
         │
 Android: perigee-compose        iOS: PerigeeSwiftUI
 ```
@@ -311,7 +313,12 @@ engine and its renderers live in this one repo and change together. Batches carr
 version so a mismatch fails loudly in development. Freezing it is a later, explicit decision,
 made after the milestone gates pass.
 
-**Binary, never JSON at runtime on the bridge.** Send a single typed BoltFFI envelope per batch.
+**Replaceable transport.** Perigee owns the binary protocol. BoltFFI carries each batch in one
+typed call. Only the adapters know its generated types and memory conventions. Renderers use
+Perigee engine and callback interfaces. Plugins use the SDK and platform APIs. Any replacement
+must pass the same [transport checks](../../ARCHITECTURE.md#engine-transport).
+
+**Binary, never JSON at runtime on the bridge.**
 The shared wire types never enumerate plugin-specific props or events. Compare bounded tagged
 values with length-delimited binary payloads decoded by generated plugin codecs. Test size, speed,
 invalid input and extension without FFI edits before choosing the representation. Use numeric
@@ -483,7 +490,8 @@ Not planned yet. These are the known questions, so nothing in the engine closes 
   before exposing privileged services. Pilot one vitapmate screen with a native fallback.
   Require release traces and an accessibility walkthrough.
 - **M4 · iOS.** SwiftUI host, navigation, text parity, VoiceOver and sample and pilot screens
-  on the simulator.
+  on the simulator. Build the renderer without the Swift adapter and run the common transport
+  suite against the real adapter.
 - **Later.** OTA delivery plugins, migration and offline recovery tests, and a web experiment.
   The protocol and public APIs remain unfrozen until an explicit decision.
 
