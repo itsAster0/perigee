@@ -144,7 +144,7 @@ crates/perigee-types    data only: IDs, schemas, geometry, env, events, revision
 crates/perigee-sdk      extension contracts: module descriptors and factories, calls, grants, handles
 crates/perigee-vm       the language-neutral ScriptVm and Host ports
 crates/perigee-luau     the Luau implementation (mlua): sandbox, budgets, imports, conversion
-crates/perigee-pack     manifests, PackSource / PackVerifier / UpdatePolicy
+crates/perigee-pack     content-addressed manifests, bundles, store, delivery stage traits
 crates/perigee-ui       validated tree transactions, owners, op production
 crates/perigee-layout   persistent Taffy tree, measurement classes, snapping, cache
 crates/perigee-core     engine loop, mailboxes, grants, disposal, registries
@@ -338,16 +338,15 @@ made after the milestone gates pass.
 
 ### Packs (modular)
 
-- A pack is a directory or archive of Lua sources (or bytecode the app itself compiled) and assets,
-  plus a manifest: `{ id, version, api_range, entry, schema_hash, capabilities }`.
-- `perigee-pack` defines three traits so delivery can change without touching the engine:
-  - `PackSource` — where packs come from. **Now:** `Bundled` (in the app) and `DevServer` (debug
-    builds). **Later:** a remote source.
-  - `PackVerifier` — what is trusted. **Now:** `Bundled` trusts the app bundle; the dev server is
-    debug-only. **Later:** signatures, key rotation and revocation.
-  - `UpdatePolicy` — when a new pack becomes active. **Now:** always the bundled pack. **Later:**
-    staged install, crash-loop recovery, rollout and a halt switch. The prior-art report lists
-    the requirements.
+- A pack is Lua sources (or bytecode the app itself compiled) and assets, plus a manifest: `{ id,
+  version, api_range, entry, schema_hash, requires, files: [{ path, hash, size }] }`. Its identity is
+  the manifest's hash. A **bundle** is the set of packs one app state runs.
+- The engine mounts only an immutable, verified `BundleSnapshot` from the local store. Delivery is a
+  pipeline of swappable stages around it: Resolve → Transfer → Verify → Store → Activate. **Now:**
+  bundled and dev only. **Later**, each as one stage impl without engine changes: channels, per-user
+  bundles, rollouts, missing-blob and binary deltas, signatures, staged activation, crash-loop
+  rollback. [ARCHITECTURE.md, "Pack delivery"](../../ARCHITECTURE.md#4-pack-delivery) has the
+  stages and rules. The prior-art report lists the later requirements.
 - The engine refuses packs whose `api_range` doesn't include its own version.
 - `perigee dev` watches the Lua sources and pushes changes over a WebSocket to debug builds. These
   tear down the old VM and listeners and remount.
@@ -430,7 +429,7 @@ Not planned yet. These are the known questions, so nothing in the engine closes 
 4. **iOS:** the SwiftUI renderer and host, navigation included, with the iOS text-parity gate. The
    samples and the reference app's screen run on the simulator.
 
-Later, when wanted: OTA delivery (remote `PackSource`, signatures, `UpdatePolicy`), and a web spike.
+Later, when wanted: OTA delivery (`perigee-update`: remote resolvers, delta transfer, signatures, update policies), and a web spike.
 
 ## Starting points from the reference app
 

@@ -68,13 +68,14 @@ Arrows mean "may depend on". Everything else is forbidden.
 | `perigee-sdk` | `types` | Module descriptors and factories, scoped calls, grants, resources (handles) | The engine loop, `mlua`, Taffy, BoltFFI |
 | `perigee-vm` | `types`, `sdk` | The language-neutral `ScriptVm` and `Host` ports | Luau. A fake VM must build without it |
 | `perigee-luau` | `vm`, `sdk`, `types`, `mlua` | Compilation, sandbox, imports, value conversion | UI tree internals, layout, platforms |
-| `perigee-pack` | `types` | Manifests, `PackSource`/`PackVerifier`/`UpdatePolicy`, bounded reads | `mlua`, UI, layout, network |
+| `perigee-pack` | `types` | Content-addressed manifests, bundles, the pack store, the delivery stage traits, bounded reads | `mlua`, UI, layout, network |
 | `perigee-ui` | `types` | Validated tree transactions, owner IDs, op production | `mlua`, Taffy, platforms |
 | `perigee-layout` | `types` | The persistent Taffy tree, measurement classes, snapping, cache | `mlua`, platforms. Taffy stays private |
 | `perigee-core` | `vm`, `sdk`, `types`, `pack`, `ui`, `layout` | The engine loop, mailboxes, grants, disposal, registries | Luau (it takes a `ScriptVm`), Kotlin, Swift |
 | `perigee-ffi` | `core`, `types`, `boltffi` | Thin exports, generated conversions, the only `unsafe` | App features, a global engine singleton |
 | `perigee-cli` | `core`, `luau`, `pack`, `types` | `generate`, `check`, `test`, later `dev` | App features |
-| `perigee-test` | `types`, `sdk`, `vm`, `core` | Fakes: `FakeMeasurer`, `ManualClock`, `RecordingHost`, `FakeVm` | Dev-dependency only, never in a production graph |
+| `perigee-update` (later) | `pack`, `types` | Remote stage impls: channel and audience resolvers, delta transfer, signature checks. Network comes from an app-supplied `Fetch` port | The engine, `mlua`, UI |
+| `perigee-test` | `types`, `sdk`, `vm`, `core`, `pack` | Fakes: `FakeMeasurer`, `ManualClock`, `RecordingHost`, `FakeVm`, `MemStore`, `FakeResolver` | Dev-dependency only, never in a production graph |
 
 **The app's bridge crate is the composition root.** Rust extensions can't be added from Kotlin to a
 prebuilt library. So each app builds its own native library: a small bridge crate that links
@@ -171,6 +172,49 @@ implemented in Kotlin or Swift. The Rust side is a generic proxy module. Calls g
 asynchronously over the event channel and come back as resolved promises. Nothing waits on the main
 thread.
 
+### 4. Pack delivery
+
+The engine never fetches anything. It mounts from one immutable `BundleSnapshot` read from the local
+pack store. Getting packs onto the device is a pipeline of swappable stages outside the engine:
+
+```
+Audience ─► Resolve ─► Transfer ─► Verify ─► Store ─► Activate ─► BundleSnapshot ─► engine
+app data    which      move the    check     blobs    when to     immutable
+            bundle     bytes       result    by hash  switch
+```
+
+Three ideas make every later delivery feature small:
+
+- **Packs are content-addressed.** A manifest lists every file as `{ path, hash, size }` (BLAKE3).
+  A pack's identity is its manifest's hash. `version` is only a label. Blobs are stored once by
+  hash and shared across packs, versions and users.
+- **A bundle is a set of packs.** It is a manifest of pack manifest hashes: one app state, such as
+  a base pack plus feature packs. The engine runs one bundle at a time. Activation swaps the whole
+  bundle atomically and keeps the previous one for rollback.
+- **The audience is app data.** It is a bag of string attributes the app supplies (`channel`,
+  `user`, `cohort`, `app_version`, `platform`, anything else). Perigee never interprets them. Only
+  resolvers read them.
+
+| Stage | Trait | Now | Later, each one impl |
+|---|---|---|---|
+| Resolve | `Resolver`: audience → bundle hash | `Bundled`: the bundle shipped in the app. `Dev` (debug): the latest from `perigee dev` | Channels (stable, beta, dev), per-user or per-cohort bundles, percentage rollouts, pinning one device to a build |
+| Transfer | `Transfer`: wanted manifests + blobs already held → missing blobs | Copy from app assets. Dev: WebSocket | Whole archive, missing blobs only (a file-level delta that hashing gives for free), binary deltas against blobs already held (zstd dictionary or bsdiff), mirrors |
+| Verify | `PackVerifier`: result + proof → trusted | Trust the app bundle. Dev: debug builds only | Signatures, key rotation, revocation |
+| Store | `PackStore` | A directory, garbage-collected by the bundles still reachable | Encrypted or quota-limited stores |
+| Activate | `UpdatePolicy`: when to switch | Always the bundled one. Dev: immediately | Next launch, on a quiet screen, staged, crash-loop rollback, halt switch |
+
+What each future feature touches:
+
+- **Channels and per-user bundles** change only which bundle hash the resolver returns. Nothing
+  downstream changes. Signatures cover pack manifests. A per-user bundle can be an unsigned set of
+  signed packs, as long as the app's policy allows that combination. So the server never has to sign
+  per user.
+- **Deltas** change only how bytes arrive. Trust never depends on the transfer: the verifier checks
+  the rebuilt blobs against the signed hashes, so a broken or hostile delta can't yield a trusted
+  pack.
+- **Large packs** download only the blobs they lack. Assets shared between versions download once.
+- **Rollback** moves the active bundle pointer back.
+
 ## Rules
 
 Each rule is one line, with its reason.
@@ -251,6 +295,20 @@ Each rule is one line, with its reason.
     measurement, accessibility, lifecycle tests and abuse fixtures. *A missing part should fail
     before mount, not in production.*
 
+### Delivery
+
+28. **The engine mounts only a local, verified, immutable `BundleSnapshot`.** There's no network and no
+    half-installed state on the mount path. *A bad network can't break startup.*
+29. **Pack identity is a content hash, never a version string.** *Deltas, dedup, caching and rollback
+    follow from it.*
+30. **Trust is checked on the result, never on the transport.** *Any transfer (deltas, mirrors, peers)
+    stays safe without its own trust rules.*
+31. **Targeting is app data.** Perigee never interprets `user`, `channel` or `cohort`. *Each app
+    decides what a channel means. Perigee stays featureless.*
+32. **Each delivery feature is one stage impl chosen in the composition root.** Adding channels,
+    per-user bundles or deltas never edits `perigee-core` or `perigee-pack`'s traits. *If it does,
+    the seam is wrong; fix the seam first.*
+
 ### Guards (CI)
 
 - An architecture test reads `cargo metadata` (normal, build and dev edges, per target) against an
@@ -264,3 +322,6 @@ Each rule is one line, with its reason.
   outside named exceptions.
 - A generated-code check regenerates bindings and types and fails on a diff.
 - `cargo deny` bans app or domain crates and duplicate heavy dependencies.
+- A delivery seam test in `perigee-test` swaps a `FakeResolver` (a fake channel) over a `MemStore`.
+  It checks that the engine remounts the new bundle and can roll back, with no engine code
+  aware of channels.
