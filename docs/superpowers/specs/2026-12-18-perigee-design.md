@@ -336,6 +336,15 @@ made after the milestone gates pass.
 - Embedded native surfaces (maps, video, web views) follow the same tree for clipping, z-order, focus
   and modals. Test one under a sheet before promising general embedding.
 
+### Plugins
+
+Everything added to Perigee is a plugin: Lua modules, native components, host services, pack delivery
+stages, observers and Lua libraries. Perigee's own built-ins and any optional features it ships
+later are plugins too, written against the same public `perigee-sdk` as an outside developer's. A
+plugin is a Cargo crate, plus a Kotlin module (and later a Swift package) when it has a platform
+half. The app's bridge crate picks plugins with `.plugin(...)`. [ARCHITECTURE.md](../../ARCHITECTURE.md)
+has the extension points and rules.
+
 ### Packs (modular)
 
 - A pack is Lua sources (or bytecode the app itself compiled) and assets, plus a manifest: `{ id,
@@ -429,7 +438,7 @@ Not planned yet. These are the known questions, so nothing in the engine closes 
 4. **iOS:** the SwiftUI renderer and host, navigation included, with the iOS text-parity gate. The
    samples and vitapmate's screen run on the simulator.
 
-Later, when wanted: OTA delivery (`perigee-update`: remote resolvers, delta transfer, signatures, update policies), and a web spike.
+Later, when wanted: OTA delivery as plugins (channels, per-user bundles, delta transfer, signing, update policies), and a web spike.
 
 ## Starting points from vitapmate
 
