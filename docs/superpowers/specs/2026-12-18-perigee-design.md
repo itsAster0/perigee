@@ -34,8 +34,8 @@ the engine.
 
 ## Goals
 
-- Lua, layout and text measurement never run on the main thread. The main thread runs only the
-  toolkit's own work (composition, placement, drawing) and applies batches.
+- Lua, Taffy and engine text queries run off the main thread. The toolkit still measures,
+  places and draws native controls. Trace both paths to catch duplicate text work.
 - Fine-grained updates: a changed value updates only the nodes bound to it, with no tree diff.
 - Rust owns each node's outer box (Taffy flexbox and grid). The platform measures text and owns the
   inside of its native controls, so what is measured always matches what is drawn.
@@ -45,8 +45,8 @@ the engine.
   with a fake measurer.
 - A renderer-neutral engine: ops, events, measurement and environment are plain data, with no
   Compose or SwiftUI concepts. Platform specifics live only in the renderers and hosts.
-- Modular edges: the script VM, pack sources, pack verification and update policy are each behind
-  a trait, so they can change without touching the engine.
+- A VM factory and a replaceable bundle provider keep runtime and delivery choices in the app.
+  Add narrower delivery interfaces once real implementations establish the need.
 
 ## Non-goals (for now)
 
@@ -142,17 +142,18 @@ Android: perigee-compose        iOS: PerigeeSwiftUI
 ```
 crates/perigee-types    data only: IDs, schemas, geometry, env, events, revisions, wire records
 crates/perigee-sdk      extension contracts: module descriptors and factories, calls, grants, handles
-crates/perigee-vm       the language-neutral ScriptVm and Host ports
+crates/perigee-vm       the language-neutral VmFactory, ScriptVm and Host ports
 crates/perigee-luau     the Luau implementation (mlua): sandbox, budgets, imports, conversion
-crates/perigee-pack     content-addressed manifests, bundles, store, delivery stage traits
+crates/perigee-pack     content-addressed manifests, compatibility checks, verified snapshots
+crates/perigee-builtins  components and bundled asset provider built against the public SDK
 crates/perigee-ui       validated tree transactions, owners, op production
 crates/perigee-layout   persistent Taffy tree, measurement classes, snapping, cache
 crates/perigee-core     engine loop, mailboxes, grants, disposal, registries
 crates/perigee-ffi      BoltFFI exports (Kotlin, Swift); the only unsafe
 crates/perigee-cli      `perigee` CLI: generate, check, test (dev later)
 crates/perigee-test     fakes and harnesses (dev-dependency only)
-schema/                 one descriptor per component and built-in module
-lua/perigee.d.luau      the Lua API's types (generated in part from schema/; also its docs)
+<plugin>/schema/        component and module descriptors owned by each plugin
+lua/perigee.d.luau      standard library types, combined with plugin declarations at app build
 lua/std/                Lua runtime: signals, owners, components, Show/For/Catch
 android/                perigee-compose renderer + host
 ios/                    PerigeeSwiftUI package (milestone 4)
@@ -161,6 +162,18 @@ samples/cards/          the milestone app: lua/, android/, and bridge/ (its comp
 
 The crate rules, the extension model and the modularity rules are in
 [ARCHITECTURE.md](../../ARCHITECTURE.md).
+
+### Threads and isolation
+
+The app supplies a `VmFactory`. The engine thread creates, uses and drops each VM locally.
+A pack is a distribution unit, a context owns a VM and its budgets, and a surface owns a mounted
+tree. Start with a single trusted context per mount. Never combine scripts from different trust
+domains in one VM. Native extensions are trusted application code.
+
+The engine bounds work per turn and reserves capacity for disposal and cancellation. Expensive
+plugin work runs in a bounded worker pool. Workers post owned results to the engine and never
+enter the VM. Native scrolling, animations and editing can continue during a stalled engine.
+New rows, handler responses and layout updates still depend on engine progress.
 
 ### The Lua side
 
@@ -184,12 +197,15 @@ The crate rules, the extension model and the modularity rules are in
 - Luau types mark which props take a plain value and which take a signal or function. Debug builds
   warn when a signal is read outside any tracking scope during setup (SolidJS's common trap).
 - The runtime talks to Rust through a small host API: `create(kind)`, `set(id, prop, value)`,
-  `reset(id, prop)`, `insert(parent, child, before)`, `move`, `remove(id)`. Rust validates each prop
+  `reset(id, prop)`, `bind`, `insert(parent, child, before)`, `move`, `remove(id)`. Rust validates each prop
   against the kind's schema when it is set and raises a Lua error naming the prop and the caller's
   source line.
+- A host can update a bounded, read-only input signal scoped to the current mount. This lets
+  an embedded surface receive fresh data without routing it through a UI event or remounting.
 - Apps provide modules (`require("@app/...")`) and native components. Async module calls return
-  promises that Lua awaits inside tasks (coroutines). Rust futures are driven by the engine
-  thread's own executor. Privileged native objects never reach Lua.
+  promises that Lua awaits inside tasks (coroutines). Subscriptions feed owner-bound signals,
+  with latest-value or ordered delivery. Revocation and disposal cancel producers and invalidate
+  queued results. Privileged native objects stay behind opaque handles.
 - Per-platform files (`screen.android.luau`, `screen.ios.luau`) and a `platform` table (`os`,
   `version`, feature checks) are the escape hatch for platform-only behavior.
 
@@ -205,7 +221,7 @@ The crate rules, the extension model and the modularity rules are in
 | `Button` | Native button: label, icon, style (filled, tonal, plain, glass on iOS 26) | Text + platform padding |
 | `Switch`, `Slider` | Native controls (milestone 2) | Fixed (platform sizes per environment) |
 | `TextInput` | Native editor (milestone 2) | Island |
-| `Native` | A component the app registers (milestone 3) | Declared at registration |
+| `Native` | A component the app registers (milestone 1.5) | Declared at registration |
 | `Stack`, `Screen`, `Tabs`, `Sheet` | Navigation, drawn natively (below; milestone 2) | Native chrome; content is Taffy |
 
 Colours and type are semantic by default: `role = "body"` maps to Material `bodyMedium` and to
@@ -214,7 +230,9 @@ theme may override them.
 
 **One schema per component.** Each component's props (name, type, default, docs), events,
 measurement class and lifecycle (connect, disconnect, reset on reuse) are defined once in
-`schema/`. From that come the Luau types, the Rust validation and the Kotlin and Swift decoders.
+the plugin's own `schema/`. Generate Luau types, Rust validators and platform codecs there.
+The app combines qualified names and versions into a deterministic registry, checking both
+halves before mount. No external plugin writes into Perigee's source tree.
 Registered `Native` components declare the same things and ship conformance tests.
 
 **Accessibility** is part of `View` and every component: names, values, states (checked, selected,
@@ -244,7 +262,9 @@ restoration and modal isolation. Pressable views are keyboard-activatable with a
   bound, and their layout updates are deferred until shown.
 - The route stack and params are saved whenever the app goes to the background (no code runs once
   the process has died) and restored at launch. Screen state beyond that is the app's (a storage
-  module).
+  module). On restore, validate saved routes against the active pack and fall back to a valid
+  root for removed routes. Queue deep links until the target mount is ready. Reconcile any
+  pending native transition before applying a conflicting stack mutation.
 
 ### Layout and measurement
 
@@ -265,10 +285,16 @@ restoration and modal isolation. Pressable views are keyboard-activatable with a
   - **Islands** (text input, complex `Native` components) get a slot from Taffy and lay out their own
     contents natively. When their size must flow back, native reports it asynchronously with a
     revision. The engine ignores stale reports and bounds retries.
+- **Plugin measurement** starts with declarative recipes over text and platform metrics. Calibrate
+  control sizes against native widgets. Test a size-changing native control beside a sibling before
+  committing to size animations. Consider a bounded Rust measurement extension only if needed.
 - **Pixel snapping:** the engine snaps absolute edges to physical pixels once, using the
   environment's density. Each node's width is the difference of its snapped edges, and text is
   measured at exactly that width and drawn at it. Rounding a measured size up isn't enough, because
   a one-pixel difference moves a word to the next line.
+- Limit relayout to two passes. On nonconvergence, return a typed fault and keep a coherent
+  previous frame only when still valid for this environment. Otherwise show a native fallback.
+  Never commit rectangles known to disagree with the text they contain.
 - The cache is keyed by request and width, bounded by memory, and invalidated when the environment
   changes or a font finishes loading (its ancestors too).
 - **Environment:** `Env { viewport, insets, density, font_scale, locale, direction, contrast,
@@ -285,26 +311,27 @@ engine and its renderers live in this one repo and change together. Batches carr
 version so a mismatch fails loudly in development. Freezing it is a later, explicit decision,
 made after the milestone gates pass.
 
-**Binary, never JSON.** Each batch crosses JNI as one call carrying a binary encoding:
-- Milestone 1 uses BoltFFI's typed records (its own compact binary format, with generated Kotlin
-  decoders).
-- If traces show encoding cost, it switches to one packed little-endian buffer per batch, read in
-  place by generated Kotlin.
-- Props are numbered (`PropId`), not named, on the wire.
-- JSON appears only at build time and in tests: component descriptors in `schema/`, test vectors and
-  snapshots, so diffs stay readable.
+**Binary, never JSON at runtime on the bridge.** Send a single typed BoltFFI envelope per batch.
+The shared wire types never enumerate plugin-specific props or events. Compare bounded tagged
+values with length-delimited binary payloads decoded by generated plugin codecs. Test size, speed,
+invalid input and extension without FFI edits before choosing the representation. Use numeric
+component, prop and event IDs on the wire. Keep qualified IDs in manifests. JSON descriptors and
+test vectors remain readable build inputs.
 
-- **Engine → native:** `Batch { surface, mount_gen, base_rev, rev, env_rev, ops }` with ops
+- **Engine → native:** `Batch { protocol, surface, mount_gen, base_rev, rev, env_rev, ops }` with ops
   `Create { id, kind }`, `Set { id, props }`, `Reset { id, prop }`, `Insert { parent, id, index }`,
-  `Move`, `Remove { id }`, `Place { id, rect }`.
+  `Move`, `Remove { id }`, `Bind { id, binding_gen }`, `Place { id, rect }`.
   - Native validates references before applying and applies one coherent state per surface. It
     acknowledges the revisions it applied.
   - A gap (a lost or out-of-order batch) triggers a full snapshot of that surface.
   - In-flight bytes are bounded. Replaceable values coalesce, but structure changes, input commits
     and actions keep their order.
-- **Native → engine:** `Event { surface, id, name, payload, seq }` (press, edit, toggle, scroll window,
-  transition begin/commit/cancel), `Env`, `Ack { rev }`, `Lifecycle` (foreground/background), and
-  island size reports. These are queued to the engine thread.
+- **Native → engine:** `Event { surface, mount_gen, node, binding_gen, observed_rev, name, seq,
+  payload }`, `Env`, `Ack { surface, mount_gen, rev }`, lifecycle and island size reports.
+  Publish the binding generation atomically with the handler and data identity, including in
+  snapshots. Drop events from old mounts or bindings. Validate sequence within a binding.
+  A newer unrelated revision alone never invalidates a press. Require a matching geometry
+  revision for coordinate-sensitive events. Keep editor replacement sequences separate.
 - **Sync calls:** only `measure_text`, from the engine thread. The engine never waits on the main
   thread while the main thread could be waiting on it.
 
@@ -328,7 +355,9 @@ made after the milestone gates pass.
 - It prefetches in the direction of travel by velocity × measured preparation time, plus a margin.
   Rows and bytes are capped, and stale windows are cancelled.
 - Data identity, cell identity and binding generation are separate, so a recycled cell never shows
-  or acts on the wrong record. Lua component instances are recycled by item type.
+  or acts on the wrong record. `For` and `List` pass a reactive item accessor to run-once
+  components. Reusing a cell resets item-local state and listeners and advances its binding
+  generation before exposing the new item.
 - The first visible item and its offset stay put through inserts, image loads and height
   corrections. A focused editor is pinned.
 
@@ -347,25 +376,33 @@ made after the milestone gates pass.
 
 ### Plugins
 
-Everything added to Perigee is a plugin: Lua modules, native components, host services, pack delivery
-stages, observers and Lua libraries. Perigee's own built-ins and any optional features it ships
-later are plugins too, written against the same public `perigee-sdk` as an outside developer's. A
-plugin is a Cargo crate, plus a Kotlin module (and later a Swift package) when it has a platform
-half. The app's bridge crate picks plugins with `.plugin(...)`. [ARCHITECTURE.md](../../ARCHITECTURE.md)
+The engine owns execution, scheduling, lifecycle, isolation, layout and transaction consistency.
+Apps build their features through public APIs and choose, configure and compose plugins for Lua
+modules, native components, host services, bundle providers, observers and Lua libraries.
+Built-ins use the same public `perigee-sdk` as third-party plugins. If a built-in needs a private
+hook, extend the public SDK while preserving the engine's guarantees.
+
+A native plugin is a Cargo crate, plus a Kotlin module (and later a Swift package) when it has a
+platform half. The app's bridge crate picks plugins with `.plugin(...)`. [ARCHITECTURE.md](../../ARCHITECTURE.md)
 has the extension points and rules.
 
 ### Packs (modular)
 
-- A pack is Lua sources (or bytecode the app itself compiled) and assets, plus a manifest: `{ id,
-  version, api_range, entry, schema_hash, requires, files: [{ path, hash, size }] }`. Its identity is
-  the manifest's hash. A **bundle** is the set of packs one app state runs.
-- The engine mounts only an immutable, verified `BundleSnapshot` from the local store. Delivery is a
-  pipeline of swappable stages around it: Resolve → Transfer → Verify → Store → Activate. **Now:**
-  bundled and dev only. **Later**, each as one stage impl without engine changes: channels, per-user
-  bundles, rollouts, missing-blob and binary deltas, signatures, staged activation, crash-loop
-  rollback. [ARCHITECTURE.md, "Pack delivery"](../../ARCHITECTURE.md#4-pack-delivery) has the
-  stages and rules. The prior-art report lists the later requirements.
-- The engine refuses packs whose `api_range` doesn't include its own version.
+- A pack contains source and assets or data only. Its identity is the BLAKE3 hash of its canonical
+  manifest. A bundle names one entry pack and its exact set of member hashes.
+- The installed binary supplies `lua/std` and exports capabilities. A manifest declares
+  `{ id, version, kind, entry?, api_range, sdk_range, std_range, components, modules, files }`.
+  Component and module requirements use qualified IDs and version ranges. Optional imports may
+  be absent. Check compatibility at selection and again before activation, independently of grants.
+  Additive changes to unrelated components must not invalidate packs.
+- One public `BundleProvider` offers a local candidate. The app can select, replace, wrap or
+  compose providers. Local resolution works offline. Future remote resolution can consult a server
+  and stage results locally. Only the pack loader can produce the immutable `BundleSnapshot`
+  the engine mounts. Verification or compatibility failure leaves the previous bundle intact.
+- The engine reports launch, first frame applied, confirmed health, failure and disposal. The
+  host owns promotion, recovery and state migration policy. Keep signing, channels, per-user
+  delivery and deltas deferred. [Pack delivery](../../ARCHITECTURE.md#4-pack-delivery) defines
+  the checks and when to introduce specialized interfaces.
 - `perigee dev` watches the Lua sources and pushes changes over a WebSocket to debug builds. These
   tear down the old VM and listeners and remount.
 - `perigee check` type-checks with `luau-analyze` against `perigee.d.luau`. `perigee test` runs Lua
@@ -422,33 +459,33 @@ Not planned yet. These are the known questions, so nothing in the engine closes 
   Lua; cancelled predictive back; a fast fling while the engine is stalled.
 - **Accessibility:** TalkBack (and VoiceOver from milestone 4) through a recycled list, a validation
   error and a cancelled pop.
-- **Baseline:** plain Compose vs an empty engine vs a Perigee screen, measuring size, memory, cold
-  start, frame times (p50/p95/p99) and input latency. Run on a low-end and a 120 Hz phone with
-  Macrobenchmark and Perfetto, with and without Luau codegen.
-- The sample app runs on the Android emulator for each milestone, and on the iOS simulator from
-  milestone 4.
+- **Baseline.** Compare plain Compose, an empty engine and populated Cards with identical shell
+  settings. Measure first usable frame, input to presentation, frame percentiles, memory, size,
+  idle cost, allocations, startup stages, JNI calls and native versus engine text work. Compare
+  interpreter and supported codegen. Use the emulator and simulator only. Hardware conclusions
+  remain provisional.
 
 ## Milestones and exit gates
 
-1. **Cards (Android):** engine thread, Luau runtime with signals, `View`/`Text`/`Scroll`/`Button`, Taffy
-   layout with text measurement and pixel snapping, the revisioned protocol, and the Compose
-   renderer. The sample is a counter plus a scrolling list of text cards that update live and
-   relayout on rotation and text-size changes. It runs headless on desktop too. A throwaway iOS
-   text-measurement spike checks that the `Text` contract fits iOS too, before it settles.
-   - *Gate:* the text parity corpus passes on Android at real pixels. A stalled UI thread never
-     blocks the engine. Baseline numbers are recorded.
-2. **Android, complete set:** navigation (`Stack`, `Screen`, `Tabs`, `Sheet`, predictive back,
-   restore), `List` virtualization, `Image`, `TextInput`, `Switch`, `Slider`, the `perigee dev` hot
-   reload and the inspector. The sample gains tabs, a detail screen, a sheet and a form.
-   - *Gate:* live IME, cancelled predictive back and a fast fling all work under a stalled engine.
-     No recycled cell acts on the wrong record. Protocol replay and gap recovery pass.
-3. **Apps:** native-component and module registries, async modules. vitapmate moves one screen to
-   Perigee on Android, with its native screen kept as a fallback.
-   - *Gate:* release traces and an accessibility walkthrough. Any regression has a measured cause.
-4. **iOS:** the SwiftUI renderer and host, navigation included, with the iOS text-parity gate. The
-   samples and vitapmate's screen run on the simulator.
-
-Later, when wanted: OTA delivery as plugins (channels, per-user bundles, delta transfer, signing, update policies), and a web spike.
+- **M0 · Experiments.** Check Android and iOS text parity, arm64 Luau and combined BoltFFI exports.
+  Establish the Compose reference before measuring a disposable Android counter through Luau,
+  Taffy, BoltFFI and Compose. Stop if a core assumption fails.
+- **M1 · Cards.** Ship the first sample locally with signals, a VM factory, a built-ins crate,
+  a registry, a bundled provider, the revisioned protocol and native rendering. Run the same
+  Cards pack headless. Require parity, bounded stall recovery, TalkBack and benchmark evidence.
+- **M1.5 · Extensions.** Prove independent schema generation, a native component, a module, worker
+  execution and subscriptions from an external plugin. Installing it requires no engine edits.
+  Require bounded queues, correct rebinding and cleanup under load.
+- **M2 · Android interaction.** Navigation, gestures, transitions, restore, virtualized lists,
+  images, input, switches, sliders, debug reload and inspector. Test IME, cancelled predictive
+  back, missing restored routes after an update, a fast fling under stall and protocol recovery.
+- **M3 · Applications.** Validate named grants, revocation, opaque handles and trust isolation
+  before exposing privileged services. Pilot one vitapmate screen with a native fallback.
+  Require release traces and an accessibility walkthrough.
+- **M4 · iOS.** SwiftUI host, navigation, text parity, VoiceOver and sample and pilot screens
+  on the simulator.
+- **Later.** OTA delivery plugins, migration and offline recovery tests, and a web experiment.
+  The protocol and public APIs remain unfrozen until an explicit decision.
 
 ## Starting points from vitapmate
 
@@ -460,7 +497,6 @@ Later, when wanted: OTA delivery as plugins (channels, per-user bundles, delta t
 ## Left to the builder
 
 - Exact Lua syntax sugar for props and children (tables vs call chains), within the example above.
-- Op wire encoding (BoltFFI records vs one packed byte buffer per batch).
+- Plugin payload encoding, based on the M0 comparison.
 - Taffy style coverage beyond the props listed for `View`.
-- The engine thread's executor (smol-style local executor or hand-rolled).
-- The schema format in `schema/` and its code generator.
+- Which complex components need more than declarative measurement recipes.

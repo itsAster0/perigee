@@ -2,10 +2,9 @@
 
 Perigee is a cross-platform UI engine, like React Native, built with Rust and Luau. Screens and
 features live in Lua packs. A Rust engine thread runs the VM, the UI tree and Taffy layout. Native
-renderers draw the result: Compose on Android now, SwiftUI on iOS later, maybe web. Rust is only an
-engine: it never contains app features. Everything is added through plugins.
+renderers draw the result: Compose on Android now, SwiftUI on iOS later, maybe web.
 
-Status: **design done; milestone 1 (Cards, Android) not started.** No code exists yet.
+Status: **planning only. Start at M0, Task 1.** No code exists yet.
 
 ## Read first
 
@@ -13,7 +12,7 @@ Status: **design done; milestone 1 (Cards, Android) not started.** No code exist
 |---|---|
 | `docs/superpowers/specs/2026-12-18-perigee-design.md` | What Perigee is: goals, protocol, layout, navigation, packs, milestones |
 | `docs/ARCHITECTURE.md` | The binding rules: crate layers, the plugin model, pack delivery, 32 rules and CI guards |
-| `docs/superpowers/plans/2026-12-18-m1-cards.md` | The milestone 1 plan: 17 tasks (1, 1b, 2–16), with tests and steps |
+| `docs/superpowers/plans/2026-12-18-m1-cards.md` | M0 experiments (1–4b), M1 Cards (5–16) and M1.5 extensions (17–19) |
 | `docs/research/2026-12-18-prior-art.md` | What other engines got right and wrong, and why the design looks this way |
 
 If docs disagree, the design spec wins, then ARCHITECTURE.md, then the plan. The plan's
@@ -22,19 +21,18 @@ If docs disagree, the design spec wins, then ARCHITECTURE.md, then the plan. The
 ## How to pick up work
 
 1. Find the first task in the plan whose steps aren't ticked (`- [ ]`). Do tasks in order: the
-   spikes (1, 1b, 2, 3) can change the design, so they come first.
+   experiments include a disposable end-to-end counter before the production workspace.
 2. Read that task, the plan's Global Constraints and its Pre-flight rulings. Nothing else in the
    plan is needed.
 3. Do the task test-first as written. Tick its steps in the plan, and commit the ticks with the work.
 4. **Stop after each task** and hand it to the user for review. Don't start the next task until the
    user says so.
-5. If a spike's verdict is "doesn't work" (option c), stop and bring it to the user. Don't
-   redesign on your own.
+5. If an experiment invalidates an assumption, stop and bring the evidence to the user.
 
 ## Rules
 
 - **Version control is `jj`**, colocated with git. Always pass `--no-pager`. No mutating `git`
-  commands. Milestone 1 work goes on the bookmark `m1-cards` (`jj bookmark set m1-cards -r @-`
+  commands. Cards plan work goes on the bookmark `m1-cards` (`jj --no-pager bookmark set m1-cards -r @-`
   after each commit), not on `main`. Conventional Commits, subject under 72 characters. Never push
   unless the user asks.
 - **Dependencies:** only those in the plan's Tech Stack. Any other crate or library needs the
@@ -46,11 +44,13 @@ If docs disagree, the design spec wins, then ARCHITECTURE.md, then the plan. The
 - **Toolchains** come from `mise`: Rust, the Kotlin Toolchain (no Gradle), Java. Use `pnpm` for JS,
   `uv` for Python, `brew` for global tools. Never `sudo`.
 - **No secrets** in commits or logs.
-- **No app features in Perigee.** Anything app-specific (an HTML parser, a protocol client) is an
-  outside plugin. Perigee only gets mechanisms. See ARCHITECTURE.md.
+- **Keep app features outside the engine.** Perigee owns the mechanisms and guarantees. Apps
+  extend it through public APIs. If a built-in plugin needs a private hook, improve the public SDK
+  for everyone and test it with an outside plugin. See [rule 8](docs/ARCHITECTURE.md#extension-path).
 - **Docs** don't mention AI tools or models, and stay plain and short.
 
 ## Commands
 
-None yet. Task 5 adds `mise run check` (fmt, clippy, tests, the architecture test, the generated-code
-check, the external plugin build). After that, run it before saying a task is done.
+None yet. Task 5 adds `mise run check` for formatting, lint, tests and architecture checks.
+Task 6 adds generation checks. Task 17 adds the external plugin build and tests. Run the checks
+once available before saying a task is done.
