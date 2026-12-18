@@ -45,7 +45,6 @@ packaging, docs site or API stability promises until then.
 
 - A web renderer, for now. The door stays open (see "Web, later"). No desktop renderer.
 - Animation APIs beyond the native components' own transitions.
-- Navigation (stacks, tabs, sheets). Planned for milestone 4 as native components.
 - Packaging (Maven, SwiftPM registry, crates.io), a docs site, API freeze.
 
 ## Anti-goals
@@ -150,10 +149,33 @@ samples/cards/          the milestone app (Lua + Android + iOS shells)
 | `Button` | Native button: label, icon, style (filled, tonal, plain, glass on iOS 26) |
 | `TextInput`, `Switch`, `Slider` | Native controls, sized by the platform (milestone 2) |
 | `Native` | A component the app registers: name, prop schema, renderer, measurer (milestone 3) |
+| `Stack`, `Screen`, `Tabs`, `Sheet` | Navigation, drawn natively (below; milestone 2) |
 
 Colours and type are semantic by default: `role = "body"` maps to Material `bodyMedium` and to
 SwiftUI `.body`, and colour tokens map to Material dynamic colour and iOS system colours. A Lua
 theme may override them.
+
+### Navigation
+
+- **The engine owns navigation state; native draws it.** The route stack, the selected tab and open
+  sheets are Lua signals. They behave the same on every platform, can be saved and restored after
+  the process dies, and deep links resolve in Lua.
+- Lua API: `Stack { routes = { home = Home, course = Course }, initial = "home" }` and
+  `nav.push(route, params)`, `nav.pop()`, `nav.replace(...)`, `nav.reset(...)`. `Tabs { tabs = {...} }`
+  gives each tab its own stack. `Sheet { open = signal, detents = {...} }` is a modal sheet.
+  `Screen { title, actions, large_title }` sets the screen's native top bar.
+- Native renders each platform's own navigation:
+  - Android: Material top app bar, navigation bar, `ModalBottomSheet`, and platform transitions.
+    System back and predictive back send a `back` event.
+  - iOS (milestone 4): `NavigationStack` with swipe-back, `TabView`, `.sheet` with detents. Liquid
+    Glass bars on iOS 26.
+- A `back` event pops the stack unless the screen's `on_back` handles it, for example to close an
+  open editor first.
+- Every screen in a stack is its own layout root (window width). Screens under the top stay
+  mounted, so their state survives, and their layout updates are deferred until they are shown.
+- After the process dies, the engine saves the route stack and params through the host's
+  saved-state hook and restores them at launch. Screen state beyond that is the app's (a storage
+  module).
 
 ### Layout
 
@@ -240,13 +262,14 @@ Not planned yet. These are the known questions, so nothing in the engine closes 
    layout with host measurement, and the Compose renderer. The sample is a counter plus a scrolling
    list of text cards that update live and relayout on rotation and text-size changes. It runs
    headless on desktop too.
-2. **Android, complete set:** `List` virtualization, `Image`, `TextInput`, `Switch`, `Slider`, packs and
-   signing, the `perigee dev` hot reload.
+2. **Android, complete set:** navigation (`Stack`, `Screen`, `Tabs`, `Sheet`, back and predictive back,
+   restore after process death), `List` virtualization, `Image`, `TextInput`, `Switch`, `Slider`,
+   packs and signing, the `perigee dev` hot reload. The sample gains tabs, a detail screen and a
+   sheet.
 3. **Apps:** native-component and module registries, async modules. the reference app moves one screen to
    Perigee on Android.
-4. **iOS:** the SwiftUI renderer and host with the iOS text-parity gate. The samples and the reference app's
-   screen run on the simulator.
-5. **Navigation:** stack, tabs and sheets as native components on both platforms.
+4. **iOS:** the SwiftUI renderer and host, navigation included, with the iOS text-parity gate. The
+   samples and the reference app's screen run on the simulator.
 
 Web: a spike to answer the "Web, later" questions, only when wanted.
 
