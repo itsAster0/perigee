@@ -100,8 +100,10 @@ the bridge from the app's plugin list while retaining hand-written composition a
 
 A **pack** distributes files. An **execution context** owns a VM, budgets, grants and a failure
 boundary. A **surface** is a rendered tree with a mount generation. A pack update, a VM restart and
-an activity recreation are distinct operations. A binding generation identifies a handler and its
-data within a mount. Rebinding changes it even if the node survives.
+an activity recreation are distinct operations. A renderer attachment identifies the current
+native consumer of a surface. Replacing that consumer invalidates its callbacks even if the mount
+survives. A binding generation identifies a handler and its data within a mount. Rebinding changes
+it even if the node survives.
 
 Pass a `Send + Sync` VM factory into the engine. Construct, run and drop each VM on its engine thread,
 including during reload and failed initialization. Only commands and owned data cross threads.
@@ -114,6 +116,52 @@ The engine schedules ready work fairly with bounded turns, reserves capacity for
 and prioritizes cancellation and disposal. Each plugin has queue, byte and work limits. Post
 observer notifications through bounded queues. Drop or coalesce telemetry before delaying the UI.
 A deadline can discard a late result but cannot preempt a blocking native function.
+
+### Reactive graph
+
+Keep the graph in `lua/std` on the engine thread. Apply the [ownership model](superpowers/specs/2026-12-18-perigee-design.md#state-ownership)
+to each feature. The Luau standard library supplies six primitives.
+
+| Primitive | Contract |
+|---|---|
+| `signal(initial)` | Count arguments. `s()` reads, `s(value)` writes and `s(nil)` clears. Use raw equality. Replace changed tables along the entire modified path. |
+| `computed(fn)` | Pure lazy getter. Cache its result. Reject writes, effect creation and recursive reads while deriving. |
+| `effect(fn)` | Track reads on each run. Give each execution a child scope. Dispose that scope before rerunning or retiring the effect. |
+| `batch(fn)` | Writes are visible immediately. Defer effects, including first runs, until the outer synchronous batch exits. |
+| `untrack(fn)` | Suppress dependency collection while preserving the current owner and purity restrictions. |
+| `on_cleanup(fn)` | Register once with the current scope. Run untracked exactly once when that scope ends. |
+
+1. Rebuild dependencies on each evaluation. Mark direct readers dirty on change and downstream
+   readers for checking. Refresh computed dependencies on demand before their consumers run.
+   Skip downstream work when the result stays equal. A diamond produces one settled result.
+2. Batch each event, input update and task resumption. Deduplicate pending effects per round,
+   run them in creation order and cap feedback rounds. Only owned tasks may suspend. Restore
+   tracking, owner and batch state on every exit, including errors. Close the synchronous batch
+   before yielding. Resume under the same live task owner with fresh tracking state.
+3. Batching schedules work. It does not roll back signal writes. Stage tree operations separately
+   for each error boundary. On failure discard that subtree's operations, release its resources,
+   run the fallback and finish healthy siblings in the same turn. A failed fallback terminates
+   the mount. Publish only after effects and layout settle.
+
+### Application data
+
+Choose one inbound path per fact. Cards uses read-only mount input. Apps can expose a shared
+repository through a public module. A module instance holds only that context's authorized view.
+Keep cache keys, domain rules and persistence in the app.
+
+- Scope shared reads by authorized account, endpoint and canonical arguments. Keep the last good
+  snapshot during refresh and evict idle entries under a byte limit. For overlapping editable
+  views, separate ordered IDs from records. Preserve fields omitted by partial responses.
+  Reconcile a bounded window in one batch, keep stable accessors by ID and release unused ones.
+- Ignore stale successes and failures by query generation. Compare record versions across
+  queries, including deletions. Without comparable versions, invalidate overlapping reads and
+  fetch authoritative state. A late summary must never resurrect a deleted record.
+- Use pure reducers for multi-step UI workflows. Serialize conflicting writes per record in the
+  repository. Track operation IDs independently of query and record versions. Once accepted,
+  durable writes survive screen disposal. For reversible changes, overlay pending intents on
+  confirmed state and remove only the rejected intent. Confirm consequential changes before
+  displaying success. Reconcile unknown outcomes before retrying unless the server deduplicates
+  that operation ID.
 
 ## The extension model
 
@@ -197,14 +245,19 @@ pub enum Reply {
 - **Async** is the default for expensive work. Dispatch owned inputs to a bounded worker pool.
   An async function can still block when polled. Only short coordination and delivery run on the
   engine executor. Return a typed overload error when a queue is full.
-- **Subscriptions** deliver a signal with explicit initial, value, error and closed states. State
-  streams retain the latest value. Ordered streams use bounded backpressure or terminate with a
-  visible overflow error. Never silently drop an ordered item. Cancel the producer exactly once
-  on owner disposal, context teardown or grant revocation.
+- **Subscriptions** declare state or ordered delivery in the descriptor. Expose initial, value,
+  error and closed status. Register the subscriber and take its first versioned snapshot atomically,
+  or subscribe first and reread with version checks. Cancel once on owner disposal, context
+  teardown or grant revocation.
+  - State readers observe a signal. A newer complete snapshot may replace an older one. Apply
+    patches only to their declared base version and request a fresh snapshot on a gap.
+  - Ordered consumers receive one callback per item or iterate an explicit ordered batch. Preserve
+    equal items through the final Lua consumer. Bound queues by count and bytes. Apply backpressure
+    off the UI thread or terminate with a visible overflow error.
 - **Completions** carry context generation, owner, task or subscription ID, grant epoch and,
-  for UI work, mount generation.
-  Check liveness and permissions before delivering each update. Release stale results without
-  touching the VM. Workers never retain VM references or call Lua directly.
+  for UI work, mount generation. Include the attachment for renderer-owned work only.
+  Retire delivery tokens before cancellation. Recheck liveness and permissions before entering
+  Luau for each update. Release stale results without touching the VM. Workers never retain VM references or call Lua directly.
 - **Handles** are opaque tokens bound to pack, mount, owner, provider, type, slot and generation. Only
   the providing module can resolve one, and every use checks liveness. Lua can't index, concatenate,
   serialize or print one. A secrets module offers purpose-specific operations, never a generic
@@ -453,6 +506,17 @@ through its Perigee API. Switching transports should change only the adapters an
     registration, lifecycle and event hooks. *New platform features require no app-specific
     engine changes.*
 
+### State management
+
+38. **Each fact has one owner.** Expose getters and named actions from scoped Luau stores.
+    Keep confirmed shared data in the app repository and live interactions in native controls.
+    *A mirror cannot race its source to decide the next value.*
+39. **Separate snapshots from ordered events.** Coalesce replaceable state and preserve each
+    ordered item through consumption. *An equality check can erase a repeated action.*
+40. **Validate the lifetime that produced each message.** Retire stale renderer attachments,
+    bindings, contexts and subscriptions independently. *Rotation can replace a renderer while
+    its mount stays alive.*
+
 ### Guards (CI)
 
 - An architecture test reads `cargo metadata` (normal, build and dev edges, per target) against an
@@ -469,6 +533,8 @@ through its Perigee API. Switching transports should change only the adapters an
   generated FFI bindings absent. Run the common suite against each supported real adapter.
 - Test a platform-only plugin with no surface, repeated lifecycle transitions, missing build
   requirements, event expiry, cancellation and optional fallback on unsupported platforms.
+- Replay graph failures, duplicate ordered items, stale renderer callbacks and out-of-order
+  completions using fake hosts and injected time. Assert clean disposal after repeated mounts.
 - `cargo deny` bans app or domain crates and duplicate heavy dependencies.
 - A second local fixture provider proves replacement and explicit fallback. Check that an
   incompatible or corrupt candidate leaves the active snapshot intact.
