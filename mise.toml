@@ -1,0 +1,20 @@
+[tools]
+java = "26"
+kotlin-toolchain = "0.13.0"
+uv = "0.14.0"
+
+[tasks.reference-build]
+description = "Build the signed release APK of the plain Compose reference"
+run = "uv run --no-project samples/bench/bench.py build reference"
+
+[tasks.bench-cold]
+description = "Cold start and in-host mount. Pass one or more targets, e.g. `reference reference`"
+run = "uv run --no-project samples/bench/bench.py cold"
+
+[tasks.bench-frames]
+description = "Scroll frames, taps, updates, memory and idle cost"
+run = "uv run --no-project samples/bench/bench.py frames"
+
+[tasks.bench-size]
+description = "APK, estimated download and native library sizes"
+run = "uv run --no-project samples/bench/bench.py size"
