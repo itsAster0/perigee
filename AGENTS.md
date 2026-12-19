@@ -13,6 +13,7 @@ Status: **planning only. Start at M0, Task 1.** No code exists yet.
 | `docs/superpowers/specs/2026-12-18-perigee-design.md` | What Perigee is: goals, protocol, layout, navigation, packs, milestones |
 | `docs/ARCHITECTURE.md` | Crate layers, plugins, pack delivery, engine transport, 40 rules and CI guards |
 | `docs/superpowers/plans/2026-12-18-m1-cards.md` | M0 experiments (1–4b), M1 Cards (5–16) and M1.5 extensions (17–20) |
+| `docs/research/reports/Styling and theming for Perigee.md` | Typed styles, nested themes, native defaults and palette benchmarks |
 | `docs/research/reports/Luau developer experience for Perigee.md` | Typed modules, analyzer probes, counter, todo and attendance examples |
 | `docs/research/reports/State management for Perigee.md` | Signal semantics, store and reducer examples, subscription and lifecycle tests |
 | `docs/research/2026-12-18-prior-art.md` | What other engines got right and wrong, and why the design looks this way |
@@ -52,6 +53,9 @@ If docs disagree, the design spec wins, then ARCHITECTURE.md, then the plan. The
 - **Use [strict Luau](docs/superpowers/specs/2026-12-18-perigee-design.md#the-lua-side).** Import
   `@perigee/std`, bind the getter and setter separately, and pass lazy builders to boundaries.
   Keep imports identical in the editor, CLI, headless tests and packaged app.
+- **Keep [theme roles](docs/superpowers/specs/2026-12-18-perigee-design.md#styling-and-theming)
+  symbolic.** Native controls resolve paint. Rust resolves geometry. Share typography inputs
+  between measurement and drawing. A palette change alone must skip engine layout.
 - **Give state one owner.** Use [scoped signals](docs/ARCHITECTURE.md#reactive-graph) and
   named actions in Luau, pure reducers for workflows and app repositories for shared records.
   Preserve ordered events through delivery. Keep renderer attachment and mount lifetimes separate.
