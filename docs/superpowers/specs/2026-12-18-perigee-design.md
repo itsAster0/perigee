@@ -50,7 +50,8 @@ the engine.
 
 ## Non-goals (for now)
 
-- A web renderer (see "Web, later"). No desktop renderer.
+- A web renderer (see "Web, later"). Desktop support is outside the milestones.
+  GPUI is an optional portability experiment.
 - Downloading packs over the air, and the store-policy review it needs. Packs come only from the app
   bundle and, in debug builds, the dev server.
 - Animation scripting beyond declarative specs run natively.
@@ -172,9 +173,12 @@ A pack is a distribution unit, a context owns a VM and its budgets, and a surfac
 tree. Start with a single trusted context per mount. Never combine scripts from different trust
 domains in one VM. Native extensions are trusted application code.
 
-The engine bounds work per turn and reserves capacity for disposal and cancellation. Expensive
-plugin work runs in a bounded worker pool. Workers post owned results to the engine and never
-enter the VM. Native scrolling, animations and editing can continue during a stalled engine.
+The engine bounds work per turn and reserves capacity for disposal and cancellation. A private
+production driver and a deterministic driver use the same scheduling logic. Short jobs use
+bounded workers. Long-lived services run on their own or borrowed runtimes and post owned
+results without parking workers. Only the owner thread resumes the VM. A caller can time out
+before the job exits. Keep charging the job until exit. See [service lifetimes](../../ARCHITECTURE.md#external-service-lifetimes).
+Native scrolling, animations and editing can continue during a stalled engine.
 New rows, handler responses and layout updates still depend on engine progress.
 
 ### The Lua side
@@ -429,10 +433,11 @@ return Preview
 
 ### Engine ↔ native protocol
 
-**Not frozen.** The protocol will change freely while the engine is tested and built out. The
-engine and its renderers live in this one repo and change together. Batches carry a protocol
-version so a mismatch fails loudly in development. Freezing it is a later, explicit decision,
-made after the milestone gates pass.
+**Experimental protocol.** Require exact protocol versions and compatible schema fingerprints.
+Built-in renderers evolve with the engine. Independently built adapters declare their tested
+versions and capabilities. Check these before starting pack services. Prove an external
+upgrade and rollback before offering compatibility guarantees. Freezing the protocol or a
+binary ABI requires a separate decision.
 
 **Replaceable transport.** Perigee owns the binary protocol. BoltFFI carries each batch in one
 typed call. Only the adapters know its generated types and memory conventions. Renderers use
@@ -507,6 +512,18 @@ test vectors remain readable build inputs.
   corrections. A focused editor is pinned.
 
 ### Renderers
+
+The Renderer SDK consists of the protocol, component schemas, measurement and environment
+contracts, lifecycle rules and shared tests. Each toolkit owns its event loop, interaction,
+accessibility and painting. Perigee owns component identity, geometry, ordering and publication
+rules. A Rust adapter can exchange owned records directly and run the same checks as a foreign
+adapter. Keep toolkit handles and generated binding types local.
+
+At host assembly, choose the renderer and its compatible design system. Start with platform
+defaults. Change branding through tokens, replace one control through a provider or select a
+complete provider set. Keep a portable Luau pack unchanged wherever its declared behavior is
+available. Replacing the toolkit requires a new host integration. Live migration of toolkit
+objects and IME sessions is outside this contract. See [renderer compatibility](../../ARCHITECTURE.md#renderer-compatibility).
 
 - **Android (Compose):** one state object per node (props + rect). Measure which readers actually
   recompose. A single custom `Layout` per parent places children at their rects with fixed
@@ -689,14 +706,18 @@ Not planned yet. These are the known questions, so nothing in the engine closes 
   Prove a palette switch on 200 cards skips engine layout and a font change reflows correctly.
   Require bounded snapshot repair and a reachable native exit with a silent engine.
   Require bounded retained resources under churn, complete mount cleanup and idle silence.
+  Run the same button behavior tests against Material 3 and a custom Compose provider.
 - **M1.5 · Extensions.** Prove independent schema generation, a native component, a module, worker
   execution, theme resolution and subscriptions from an external plugin. Installing it requires no engine edits.
   Require one observed submission across a failed result panel, reset and rotation.
+  Prove deferred service completion without holding a worker. Run the public compatibility
+  fixtures from an independent host.
   Require bounded queues, correct rebinding and cleanup under load. Exercise an opt-in Android
   plugin through lifecycle changes and native events with no surface.
 - **M2 · Android interaction.** Navigation, gestures, transitions, restore, virtualized lists,
   images, input, switches, sliders, debug reload and inspector. Test IME, cancelled predictive
   back, missing restored routes after an update, a fast fling under stall and protocol recovery.
+  Replace a complete control set and stress renderer reattachment during navigation and reload.
 - **M3 · Applications.** Validate named grants, revocation, opaque handles and trust isolation
   before exposing privileged services. Test OS permission denial and revocation during headless
   work. Pilot one vitapmate screen with a native fallback.
@@ -705,6 +726,8 @@ Not planned yet. These are the known questions, so nothing in the engine closes 
   on the simulator. Build the renderer without the Swift adapter and run the common transport
   suite against the real adapter. Test app and scene delegate forwarding, plugin build requirements
   and fallback when an Android-only capability is absent.
+- **Optional proofs.** Test GPUI and Iroh independently before combining them. Keep both
+  dependencies outside the default host. Follow the [portability checks](../plans/2026-12-18-m1-cards.md#optional-portability-experiments).
 - **Later.** OTA delivery plugins, migration and offline recovery tests, and a web experiment.
   The protocol and public APIs remain unfrozen until an explicit decision.
 
