@@ -333,6 +333,38 @@ A component is a schema plus platform code:
 - **Built-ins** (`View`, `Text`, `Button`, ...) register through this same registry. If the built-ins
   can't be written with the public API, the API is incomplete.
 
+#### Theme resolution
+
+Follow the [style and scope rules](superpowers/specs/2026-12-18-perigee-design.md#styling-and-theming).
+Built-ins and external components use the same typed descriptors, role lookup and platform
+metrics. Classify effects per field. Treat an unclassified plugin change as layout-affecting.
+
+| Input | Owner | Work |
+|---|---|---|
+| Colour pairs, inset decorative strokes | Native renderer | Resolve symbolic roles at the consumer and repaint |
+| Logical lengths, reserved border space | Rust layout | Resolve spacing and apply density once before Taffy |
+| Text roles and control variants | Host metric snapshot | Share immutable recipes with measurement and drawing. Remeasure changed metrics |
+| Live interaction states | Native control | Keep feedback running during engine stalls |
+
+Keep overrides on the logical tree. Encode them through shared node data so snapshots recover
+the scope, including nested overrides on the same root. Validate keys and kinds before merging
+in Luau. Validate role IDs, types and availability again in Rust. Keep the last valid theme on
+failure. Changes to scope membership still matter when resolved values happen to be equal.
+
+Stage host snapshots by surface, mount, attachment and environment revision. Bound pending
+snapshots, retire old attachments and resync if matching inputs are missing. Publish foreground
+and background together with coherent metrics and geometry. First test a normal revision with
+empty operations for a host-only palette change. Measure latency under stall before adding any
+independent paint channel. Keep native resources out of the wire format and the engine thread.
+
+Apps own theme selection, storage, previews and special renderers. Compose existing roles in
+typed modules first. Defer a general registry until independent plugins need new roles. Then
+use namespaced IDs with kinds, fallbacks and layout effects. Reject duplicates, wrong types,
+missing required references and alias cycles before activation. If design tools become inputs,
+use a build plugin for [DTCG interchange](research/reports/Styling%20and%20theming%20for%20Perigee.md#let-cards-and-one-outside-plugin-decide-the-scope).
+Apply contexts before resolving aliases, validate every shipped combination and preserve
+colour spaces and symbolic platform roles. Flag ambiguous unit conversions.
+
 ### 3. Host services (platform capabilities)
 
 Features only the platform has (camera, notifications, biometrics) are modules whose functions are
@@ -552,6 +584,9 @@ through its Perigee API. Switching transports should change only the adapters an
   generated FFI bindings absent. Run the common suite against each supported real adapter.
 - Test a platform-only plugin with no surface, repeated lifecycle transitions, missing build
   requirements, event expiry, cancellation and optional fallback on unsupported platforms.
+- Check theme scope replay, reset after reuse, colour-only updates with no engine measurement
+  or layout, and a font change that invalidates the right ancestors. Exercise an external
+  component under two scopes using public APIs.
 - Replay graph failures, duplicate ordered items, stale renderer callbacks and out-of-order
   completions using fake hosts and injected time. Assert clean disposal after repeated mounts.
 - `cargo deny` bans app or domain crates and duplicate heavy dependencies.

@@ -280,15 +280,11 @@ needs justify them. See the [research and examples](../../research/reports/State
 | `Image` | App asset or URL; fit; tint | Fixed (given size or aspect) |
 | `Scroll` | Vertical or horizontal scrolling, not virtualized | Taffy; native owns the offset |
 | `List` | Virtualized vertical list (below; milestone 2) | Taffy per item; native owns scrolling |
-| `Button` | Native button: label, `on_press`, icon, style (filled, tonal, plain, glass on iOS 26) | Text + platform padding |
+| `Button` | Native button: label, `on_press`, icon, `variant` (filled, tonal, plain, glass on iOS 26) | Text + platform padding |
 | `Switch`, `Slider` | Native controls (milestone 2) | Fixed (platform sizes per environment) |
 | `TextInput` | Native editor (milestone 2) | Island |
 | `Native` | A component the app registers (milestone 1.5) | Declared at registration |
 | `Stack`, `Screen`, `Tabs`, `Sheet` | Navigation, drawn natively (below; milestone 2) | Native chrome; content is Taffy |
-
-Colours and type are semantic by default: `role = "body"` maps to Material `bodyMedium` and to
-SwiftUI `.body`, and colour tokens map to Material dynamic colour and iOS system colours. A Lua
-theme may override them.
 
 **One schema per component.** Each component's props (name, type, default, docs), events,
 measurement class and lifecycle (connect, disconnect, reset on reuse) are defined once in
@@ -300,6 +296,61 @@ Registered `Native` components declare the same things and ship conformance test
 **Accessibility** is part of `View` and every component: names, values, states (checked, selected,
 disabled), headings, collection positions, adjustable actions, grouping, live announcements, focus
 restoration and modal isolation. Pressable views are keyboard-activatable with a usable hit area.
+
+### Styling and theming
+
+Use typed Luau tables for `style` (box properties) and `variant` for native control presentation.
+Keep destructive intent separate from appearance. Start with `surface`, `accent` and `critical`
+colour pairs, `body` and `title` typography, and a small spacing scale including `ui.md`.
+Keep numeric logical lengths available. An embedded surface inherits its host theme.
+
+```luau
+--!strict
+local ui = require("@perigee/std")
+local brand = require("@app/theme")
+
+local card: ui.ViewStyle = { padding = ui.md, background = ui.accent.fill }
+
+local function Preview()
+    return ui.Theme {
+        override = { accent = brand.campus },
+        render = function()
+            return ui.View {
+                style = card,
+                ui.Text { text = "Preview", role = "title", color = ui.accent.ink },
+            }
+        end,
+    }
+end
+
+return Preview
+```
+
+- Validate each layer before a shallow merge. Apply component defaults, then the app base
+  style, then the selected variant and finally explicit instance overrides. Expand logical
+  edge shorthands inside each layer and reject conflicting aliases. Replace composite values as units. Preserve `0` and `false`. Removing a
+  field reveals the previous layer or emits `Reset` when no layer supplies it. Copy validated
+  data or deeply freeze owned constants. Leave caller tables untouched.
+- Resolve a role at the consuming node, starting with the nearest override, then ancestors,
+  app theme and host defaults. Only roles inherit. Keep `fill` and `ink` together as a
+  background and its readable foreground. In the example, `brand.campus` supplies a validated
+  pair for each appearance. Nested controls keep their own state colours.
+- `Theme` sets up a scope before calling `render` and adds no layout box. `override` accepts a
+  table or getter. Replace the local map on change without rebuilding children. Returning `{}`
+  restores inheritance even when today's colours match. Preserve the distinction between an
+  explicit override and inheritance. Later branches, recycled rows and sheets use their
+  current logical scope. See the [two-card example](../../research/reports/Styling%20and%20theming%20for%20Perigee.md#one-card-can-follow-two-themes).
+- Native resolves paint locally, including press, focus, disabled feedback and motion. Use
+  Material 3 dynamic colour on eligible Android 12+ hosts when enabled, with light and dark
+  fallbacks. Resolve SwiftUI colours per scene. Keep materials such as iOS 26 glass on suitable
+  controls and navigation with ordinary native fallbacks. Map `body` to Material `bodyMedium`
+  and SwiftUI `.body`. Apps choose brands, presets, custom typography and saved preferences.
+- Check light, dark and higher-contrast palettes after compositing. Target 4.5:1 for regular
+  text and 3:1 for qualifying large text and essential control cues, subject to the
+  [contrast criteria and exceptions](../../research/reports/Styling%20and%20theming%20for%20Perigee.md#native-defaults-protect-interaction-and-accessibility).
+  Use an opaque verified fallback on uncertain backgrounds. Add labels or symbols for warnings.
+  Respect reduced motion, reduced transparency and non-colour cues. Reserve button hit areas
+  in layout, targeting 48 dp on Android and 44 pt on iOS.
 
 ### Navigation
 
@@ -361,12 +412,17 @@ restoration and modal isolation. Pressable views are keyboard-activatable with a
 - Limit relayout to two passes. On nonconvergence, return a typed fault and keep a coherent
   previous frame only when still valid for this environment. Otherwise show a native fallback.
   Never commit rectangles known to disagree with the text they contain.
-- The cache is keyed by request and width, bounded by memory, and invalidated when the environment
-  changes or a font finishes loading (its ancestors too).
-- **Environment:** `Env { viewport, insets, density, font_scale, locale, direction, contrast,
-  reduced_motion, theme_rev, font_rev }`. The viewport is the real content area (after bars, safe
-  areas, split screen and keyboard). A change re-runs layout only, not Lua, unless Lua reads that
-  value (for example to switch a row to a column at large text sizes).
+- **Environment.** Keep viewport, insets, density, font scale, locale, direction, accessibility
+  preferences, theme and font revisions and immutable metrics in `Env`. Use the real content
+  area after bars, safe areas, split screen and keyboard. Update only explicit Luau readers.
+  `env_rev` orders updates. Host palette changes alone skip engine measurement and layout.
+- Resolve spacing, padding and reserved border widths in Rust before Taffy. Share one immutable
+  typography recipe for measurement and drawing. Use platform scaling for the effective text
+  role, including nonlinear Android sizes and Dynamic Type. A scalar `font_scale` is insufficient.
+- Bound the cache by memory. Key by text, metric spans, effective typography including font load
+  generation, density, shaping inputs, constraints, query mode and snapped width. Exclude paint
+  and unrelated revisions. Different scopes in one revision may have different metrics. When
+  metrics change, invalidate affected measurements, layout ancestors and stale island reports.
 - RTL: layout uses logical start/end. Renderers mirror once. Bidirectional text is part of the
   parity corpus.
 
@@ -402,6 +458,10 @@ test vectors remain readable build inputs.
     Queue listener callbacks until publication completes. Acknowledge commit separately from
     frame presentation.
   - A gap (a lost or out-of-order batch) triggers a full snapshot of that surface.
+  - Keep symbolic role references and scope overrides in recoverable tree data. Stage the host
+    palette and metrics per attachment and `env_rev`. For a host palette change alone, try an
+    acknowledged batch with no node ops. For combined changes, publish the matching palette,
+    metrics and rectangles atomically. See the [theme contract](../../ARCHITECTURE.md#theme-resolution).
   - In-flight bytes are bounded. Replaceable values coalesce, but structure changes, input commits
     and actions keep their order.
 - **Native → engine:** `Event { surface, mount_gen, attachment, node, binding_gen, observed_rev,
@@ -430,8 +490,8 @@ test vectors remain readable build inputs.
 ### Lists
 
 - Native owns scrolling, so a fling never waits for Lua.
-- The engine keeps a height index: exact sizes keyed by item, width and content revision, per-type
-  estimates for rows not yet laid out, and prefix sums for offsets.
+- Key exact row heights by item, width, content revision and effective metrics. Refresh affected
+  offscreen estimates and prefix sums on metric changes. Preserve the scroll anchor.
 - It prefetches in the direction of travel by velocity × measured preparation time, plus a margin.
   Rows and bytes are capped, and stale windows are cancelled.
 - Data identity, cell identity and binding generation are separate, so a recycled cell never shows
@@ -521,6 +581,7 @@ See [native integrations](../../ARCHITECTURE.md#native-integrations) for ownersh
   never field values.
 - An inspector over the dev WebSocket (milestone 2): tree, props, dependencies, rects overlaid on the
   device, constraints, semantics, pending tasks. Trace a binding back to its signal reads.
+  Show each style field's winning layer, role, scope and resolved palette or metrics.
 - Replay synthetic events, IDs and completions with a manual clock and fake command runner.
   Compare emitted commands and UI operations. Never replay writes against live services.
 
@@ -569,8 +630,9 @@ Not planned yet. These are the known questions, so nothing in the engine closes 
 - **M1 · Cards.** Ship the first sample locally with signals, a VM factory, a built-ins crate,
   a registry, a bundled provider, the revisioned protocol and native rendering. Run the same
   Cards pack headless. Require parity, bounded stall recovery, TalkBack and benchmark evidence.
+  Prove a palette switch on 200 cards skips engine layout and a font change reflows correctly.
 - **M1.5 · Extensions.** Prove independent schema generation, a native component, a module, worker
-  execution and subscriptions from an external plugin. Installing it requires no engine edits.
+  execution, theme resolution and subscriptions from an external plugin. Installing it requires no engine edits.
   Require bounded queues, correct rebinding and cleanup under load. Exercise an opt-in Android
   plugin through lifecycle changes and native events with no surface.
 - **M2 · Android interaction.** Navigation, gestures, transitions, restore, virtualized lists,
