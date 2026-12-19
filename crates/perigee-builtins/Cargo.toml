@@ -7,4 +7,5 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+perigee-sdk.workspace = true
 perigee-types.workspace = true

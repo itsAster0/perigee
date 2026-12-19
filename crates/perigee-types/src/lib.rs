@@ -7,9 +7,11 @@ pub mod env;
 pub mod error;
 pub mod geometry;
 pub mod ids;
+pub mod pack;
 pub mod schema;
 pub mod shared;
 pub mod value;
+pub mod version;
 pub mod wire;
 
 pub use clock::Clock;
@@ -18,3 +20,4 @@ pub use error::Fault;
 pub use geometry::PxRect;
 pub use ids::*;
 pub use value::{PropValue, Value};
+pub use version::{Version, VersionRange};

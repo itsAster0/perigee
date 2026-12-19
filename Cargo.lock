@@ -114,6 +114,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 name = "perigee-builtins"
 version = "0.0.0"
 dependencies = [
+ "perigee-sdk",
  "perigee-types",
 ]
 
@@ -148,10 +149,19 @@ version = "0.0.0"
 [[package]]
 name = "perigee-pack"
 version = "0.0.0"
+dependencies = [
+ "blake3",
+ "perigee-builtins",
+ "perigee-sdk",
+ "perigee-types",
+]
 
 [[package]]
 name = "perigee-sdk"
 version = "0.0.0"
+dependencies = [
+ "perigee-types",
+]
 
 [[package]]
 name = "perigee-test"
@@ -171,6 +181,9 @@ version = "0.0.0"
 [[package]]
 name = "perigee-vm"
 version = "0.0.0"
+dependencies = [
+ "perigee-types",
+]
 
 [[package]]
 name = "proc-macro2"

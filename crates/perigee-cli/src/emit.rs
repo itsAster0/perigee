@@ -649,6 +649,7 @@ pub fn provider_fixtures(plugin: &Plugin) -> String {
         let provider = |fingerprint: u64, behaviors: &[_], names: &[_]| {
             json!({
                 "id": format!("{}-fixture", spec.name),
+                "design": "@fixture/design",
                 "component": spec.name,
                 "fingerprint": format!("{fingerprint:016x}"),
                 "behaviors": behaviors,

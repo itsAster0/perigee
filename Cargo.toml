@@ -12,6 +12,7 @@ rust-version = "1.100"
 
 [workspace.dependencies]
 perigee-builtins = { path = "crates/perigee-builtins" }
+perigee-sdk = { path = "crates/perigee-sdk" }
 perigee-types = { path = "crates/perigee-types" }
 
 argh = "0.1"

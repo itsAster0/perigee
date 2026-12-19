@@ -1,0 +1,483 @@
+//! Only complete, unchanged and compatible bundles become snapshots.
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use perigee_builtins::{BundledAssets, Components};
+use perigee_pack::*;
+use perigee_sdk::{BundleRequest, ProviderError, RegistryBuilder};
+use perigee_types::pack::*;
+use perigee_types::schema::Platform;
+use perigee_types::{Version, VersionRange};
+
+fn range(text: &str) -> VersionRange {
+    text.parse().expect("a range")
+}
+
+fn installed() -> Installed {
+    Installed {
+        api: Version::new(0, 1),
+        sdk: Version::new(0, 1),
+        std: Version::new(1, 2),
+        platform: Platform::Android,
+        components: [("@perigee/view".to_owned(), Version::new(1, 0))].into(),
+        modules: [("@acme/html".to_owned(), Version::new(2, 1))].into(),
+    }
+}
+
+fn manifest(id: &str) -> PackManifest {
+    PackManifest {
+        id: id.to_owned(),
+        version: Version::new(1, 0),
+        kind: PackKind::Code,
+        entry: Some("main.luau".to_owned()),
+        api: range("0.1..1.0"),
+        sdk: range("0.1..1.0"),
+        std: range("1.0..2.0"),
+        components: [("@perigee/view".to_owned(), range("1.0..2.0"))].into(),
+        modules: BTreeMap::new(),
+        optional: BTreeMap::new(),
+        files: vec![],
+    }
+}
+
+fn cards() -> PackSource {
+    PackSource {
+        manifest: manifest("cards"),
+        files: vec![
+            (
+                "main.luau".to_owned(),
+                b"return require(\"./lib/row\")\n".to_vec(),
+            ),
+            ("lib/row.luau".to_owned(), b"return nil\n".to_vec()),
+            ("logo.png".to_owned(), vec![0, 159, 146, 150]),
+        ],
+    }
+}
+
+fn with(change: impl FnOnce(&mut PackSource)) -> Candidate {
+    let mut source = cards();
+    change(&mut source);
+    bundle("cards", vec![source])
+}
+
+/// Changes a manifest after it was built, and seals the result again.
+fn forged(change: impl FnOnce(&mut PackManifest)) -> Candidate {
+    let mut candidate = with(|_| {});
+    let mut manifest = PackManifest::decode(&candidate.packs[0].manifest).expect("valid");
+    change(&mut manifest);
+    candidate.packs[0].manifest = manifest.encode();
+    candidate.manifest = BundleManifest {
+        entry: "cards".to_owned(),
+        packs: vec![BundleMember {
+            id: "cards".to_owned(),
+            hash: hash(&candidate.packs[0].manifest),
+        }],
+    }
+    .encode();
+    candidate
+}
+
+fn refused(candidate: Candidate) -> PackError {
+    verify(candidate, &installed()).expect_err("an invalid bundle")
+}
+
+#[test]
+fn a_complete_bundle_becomes_a_program() {
+    let snapshot = verify(with(|_| {}), &installed()).expect("a valid bundle");
+    let program = snapshot.program(&installed());
+    assert_eq!(
+        (program.pack.as_str(), program.entry.as_str()),
+        ("cards", "main.luau")
+    );
+    // Only sources reach the VM.
+    assert_eq!(
+        program.sources.keys().collect::<Vec<_>>(),
+        ["lib/row.luau", "main.luau"]
+    );
+    assert_eq!(
+        snapshot.file("cards", "logo.png").map(|bytes| bytes.len()),
+        Some(4)
+    );
+}
+
+#[test]
+fn hashes_are_fixed_and_ignore_order() {
+    let hash_of = |candidate: Candidate| verify(candidate, &installed()).expect("valid").hash();
+    let first = hash_of(with(|_| {}));
+    assert_eq!(first, hash_of(with(|source| source.files.reverse())));
+    // Changing this changes the identity of every bundle that exists.
+    assert_eq!(
+        first.to_string(),
+        "61b286436be50ec05fb6d01094bf5ab812fdb7bb942a4efc7bc61a6497e640ee"
+    );
+    let changed = hash_of(with(|source| source.files[1].1.push(b' ')));
+    assert_ne!(first, changed);
+    let candidate = with(|_| {});
+    assert_eq!(Candidate::decode(&candidate.encode()), Ok(candidate));
+}
+
+#[test]
+fn unrelated_additions_do_not_matter() {
+    let mut newer = installed();
+    newer
+        .components
+        .insert("@acme/map".to_owned(), Version::new(3, 0));
+    newer
+        .components
+        .insert("@perigee/view".to_owned(), Version::new(1, 4));
+    assert!(verify(with(|_| {}), &newer).is_ok());
+}
+
+#[test]
+fn every_requirement_is_checked_by_name() {
+    type Change = fn(&mut PackManifest);
+    let cases: [(&str, Change); 7] = [
+        (
+            "cards needs engine API 0.2..1.0, but this app has 0.1",
+            |m| m.api = range("0.2..1.0"),
+        ),
+        ("cards needs SDK 0.2..1.0, but this app has 0.1", |m| {
+            m.sdk = range("0.2..1.0")
+        }),
+        (
+            "cards needs standard library 1.0..1.2, but this app has 1.2",
+            |m| m.std = range("1.0..1.2"),
+        ),
+        (
+            "cards needs @perigee/view 2.0..3.0, but this app has 1.0",
+            |m| {
+                m.components
+                    .insert("@perigee/view".to_owned(), range("2.0..3.0"));
+            },
+        ),
+        (
+            "cards needs @acme/map 1.0..2.0, which this app doesn't have",
+            |m| {
+                m.components
+                    .insert("@acme/map".to_owned(), range("1.0..2.0"));
+            },
+        ),
+        (
+            "cards needs @acme/html 1.0..2.0, but this app has 2.1",
+            |m| {
+                m.modules.insert("@acme/html".to_owned(), range("1.0..2.0"));
+            },
+        ),
+        (
+            "cards needs @acme/pdf 1.0..2.0, which this app doesn't have",
+            |m| {
+                m.modules.insert("@acme/pdf".to_owned(), range("1.0..2.0"));
+            },
+        ),
+    ];
+    for (message, change) in cases {
+        let error = refused(with(|source| change(&mut source.manifest)));
+        assert_eq!(error.to_string(), message);
+    }
+}
+
+#[test]
+fn optional_modules_may_be_absent() {
+    let candidate = with(|source| {
+        source.manifest.optional = [
+            ("@acme/html".to_owned(), range("2.0..3.0")),
+            ("@acme/pdf".to_owned(), range("1.0..2.0")),
+        ]
+        .into();
+    });
+    let snapshot = verify(candidate, &installed()).expect("both are optional");
+    assert_eq!(snapshot.program(&installed()).modules, ["@acme/html"]);
+}
+
+#[test]
+fn paths_that_could_escape_are_refused() {
+    for path in [
+        "/main.luau",
+        "../main.luau",
+        "a/../main.luau",
+        "a\\b.luau",
+        "a\0b",
+        "",
+        "a//b",
+        "./a",
+        "c:/a",
+        "a/",
+    ] {
+        let candidate = with(|source| source.files[2].0 = path.to_owned());
+        let bad = PackError::BadPath {
+            pack: "cards".to_owned(),
+            path: path.to_owned(),
+        };
+        assert_eq!(refused(candidate), bad, "{path:?}");
+    }
+}
+
+#[test]
+fn missing_extra_duplicate_and_damaged_files_are_refused() {
+    let at = |path: &str| ("cards".to_owned(), path.to_owned());
+    let mut missing = with(|_| {});
+    missing.packs[0].files.remove(0);
+    let (pack, path) = at("lib/row.luau");
+    assert_eq!(refused(missing), PackError::MissingFile { pack, path });
+
+    let mut extra = with(|_| {});
+    extra.packs[0].files.push(("notes.txt".to_owned(), vec![]));
+    let (pack, path) = at("notes.txt");
+    assert_eq!(refused(extra), PackError::UnlistedFile { pack, path });
+
+    let (pack, path) = at("logo.png");
+    let twice = with(|source| source.files.push(source.files[2].clone()));
+    assert_eq!(refused(twice), PackError::DuplicatePath { pack, path });
+    let (pack, path) = at("lib/row.luau");
+    let listed_twice = forged(|manifest| manifest.files.push(manifest.files[0].clone()));
+    assert_eq!(
+        refused(listed_twice),
+        PackError::DuplicatePath { pack, path }
+    );
+
+    for change in [
+        |bytes: &mut Vec<u8>| bytes[0] ^= 1,
+        |bytes: &mut Vec<u8>| bytes.push(0),
+    ] {
+        let mut damaged = with(|_| {});
+        change(&mut damaged.packs[0].files[2].1);
+        let (pack, path) = at("main.luau");
+        let found = refused(damaged);
+        let logo = PackError::Corrupt {
+            pack: pack.clone(),
+            path: "logo.png".to_owned(),
+        };
+        assert!(
+            found == logo || found == PackError::Corrupt { pack, path },
+            "{found:?}"
+        );
+    }
+}
+
+#[test]
+fn bundle_membership_is_exact() {
+    let mut altered = with(|_| {});
+    let last = altered.packs[0].manifest.len() - 1;
+    altered.packs[0].manifest[last] ^= 1;
+    assert_eq!(refused(altered), PackError::MissingPack("cards".to_owned()));
+
+    let mut extra = with(|_| {});
+    let other = bundle(
+        "other",
+        vec![PackSource {
+            manifest: manifest("other"),
+            ..cards()
+        }],
+    );
+    let hash = hash(&other.packs[0].manifest);
+    extra.packs.extend(other.packs);
+    assert_eq!(refused(extra), PackError::UnlistedPack(hash));
+
+    let elsewhere = bundle("home", vec![cards()]);
+    assert_eq!(
+        refused(elsewhere),
+        PackError::MissingPack("home".to_owned())
+    );
+
+    let mut named = with(|_| {});
+    let member = BundleMember {
+        id: "cards2".to_owned(),
+        hash: self::hash_of(&named),
+    };
+    named.manifest = BundleManifest {
+        entry: "cards2".to_owned(),
+        packs: vec![member],
+    }
+    .encode();
+    assert_eq!(refused(named), PackError::MissingPack("cards2".to_owned()));
+
+    let mut broken = with(|_| {});
+    broken.manifest.truncate(5);
+    assert!(matches!(refused(broken), PackError::Malformed { .. }));
+}
+
+fn hash_of(candidate: &Candidate) -> Hash {
+    hash(&candidate.packs[0].manifest)
+}
+
+#[test]
+fn entries_and_data_packs_are_checked() {
+    let why = |candidate| match refused(candidate) {
+        PackError::BadEntry { why, .. } => why,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        why(with(|s| s.manifest.entry = None)),
+        "a code pack needs an entry"
+    );
+    assert_eq!(
+        why(with(|s| s.manifest.entry = Some("home.luau".to_owned()))),
+        "the entry isn't in the pack"
+    );
+    assert_eq!(
+        why(with(|s| s.manifest.entry = Some("logo.png".to_owned()))),
+        "the entry isn't a Luau file"
+    );
+
+    let data = |files: Vec<(String, Vec<u8>)>, entry: Option<String>| {
+        let manifest = PackManifest {
+            kind: PackKind::Data,
+            entry,
+            ..manifest("art")
+        };
+        bundle("cards", vec![cards(), PackSource { manifest, files }])
+    };
+    let logo = || vec![cards().files.remove(2)];
+    assert!(verify(data(logo(), None), &installed()).is_ok());
+    assert_eq!(
+        why(data(logo(), Some("logo.png".to_owned()))),
+        "a data pack can't have an entry"
+    );
+    let (pack, path) = ("art".to_owned(), "main.luau".to_owned());
+    assert_eq!(
+        refused(data(vec![cards().files.remove(0)], None)),
+        PackError::NotSource { pack, path }
+    );
+    let mut first = data(logo(), None);
+    let manifest = BundleManifest::decode(&first.manifest).expect("valid");
+    first.manifest = BundleManifest {
+        entry: "art".to_owned(),
+        ..manifest
+    }
+    .encode();
+    assert_eq!(why(first), "a data pack can't be the entry");
+}
+
+#[test]
+fn bytecode_is_refused() {
+    // Luau's format starts with its version, 6 today.
+    for bytes in [
+        vec![6, 3, 0],
+        vec![0, b'x'],
+        vec![0xFF, 0xFE],
+        b"return 1\0".to_vec(),
+    ] {
+        let candidate = with(|source| source.files[1].1 = bytes);
+        let (pack, path) = ("cards".to_owned(), "lib/row.luau".to_owned());
+        assert_eq!(refused(candidate), PackError::NotSource { pack, path });
+    }
+}
+
+#[test]
+fn sizes_are_limited_at_the_edge() {
+    let module = |size| with(move |source| source.files[1].1 = vec![b' '; size]);
+    assert!(verify(module(MAX_MODULE_BYTES), &installed()).is_ok());
+    assert!(matches!(
+        refused(module(MAX_MODULE_BYTES + 1)),
+        PackError::TooLarge { .. }
+    ));
+
+    let file = |size| {
+        with(move |source| {
+            source.files = vec![source.files.remove(0), ("a.bin".to_owned(), vec![0; size])]
+        })
+    };
+    let main = cards().files[0].1.len();
+    assert!(verify(file(MAX_PACK_BYTES - main), &installed()).is_ok());
+    assert!(matches!(
+        refused(file(MAX_PACK_BYTES - main + 1)),
+        PackError::TooLarge { .. }
+    ));
+
+    let count = |count: usize| {
+        with(move |source| {
+            source.files.truncate(1);
+            source
+                .files
+                .extend((1..count).map(|index| (format!("{index}.txt"), vec![])));
+        })
+    };
+    assert!(verify(count(MAX_FILES), &installed()).is_ok());
+    assert!(matches!(
+        refused(count(MAX_FILES + 1)),
+        PackError::TooLarge { .. }
+    ));
+
+    let packs = |count: usize| {
+        let pack = |index| PackSource {
+            manifest: manifest(&if index == 0 {
+                "cards".to_owned()
+            } else {
+                format!("p{index}")
+            }),
+            ..cards()
+        };
+        bundle("cards", (0..count).map(pack).collect())
+    };
+    assert!(verify(packs(MAX_PACKS), &installed()).is_ok());
+    assert!(matches!(
+        refused(packs(MAX_PACKS + 1)),
+        PackError::TooLarge { .. }
+    ));
+}
+
+#[test]
+fn a_failed_activation_keeps_the_bundle_in_use() {
+    let mut active = Active::default();
+    let first = active
+        .activate(with(|_| {}), &installed())
+        .expect("bundle A");
+    let incompatible = with(|source| source.manifest.api = range("9.0..10.0"));
+    let mut corrupt = with(|source| source.files[1].1 = b"return 2\n".to_vec());
+    corrupt.packs[0].files[0].1[0] ^= 1;
+    for candidate in [incompatible, corrupt] {
+        let error = active
+            .activate(candidate.clone(), &installed())
+            .expect_err("refused");
+        assert_ne!(error, PackError::AlreadyRejected);
+        // The same bytes aren't worth a second look, however often they come back.
+        for _ in 0..3 {
+            let again = active.activate(candidate.clone(), &installed());
+            assert_eq!(again, Err(PackError::AlreadyRejected));
+        }
+        assert!(Arc::ptr_eq(active.current().expect("still A"), &first));
+    }
+    let next = with(|source| source.files[1].1 = b"return 2\n".to_vec());
+    let second = active
+        .activate(next, &installed())
+        .expect("the undamaged bundle");
+    assert_ne!(second.hash(), first.hash());
+}
+
+#[test]
+fn compatibility_is_checked_again_at_activation() {
+    let snapshot = verify(with(|_| {}), &installed()).expect("valid when verified");
+    let mut updated = installed();
+    updated.std = Version::new(2, 0);
+    assert!(matches!(
+        snapshot.check(&updated),
+        Err(PackError::Incompatible { .. })
+    ));
+}
+
+#[test]
+fn bundled_assets_reach_the_verifier_through_the_public_sdk() {
+    let resolve = |bytes: Vec<u8>| {
+        let registry = RegistryBuilder::new(Platform::Android)
+            .plugin(Arc::new(Components))
+            .plugin(Arc::new(BundledAssets::new(bytes)))
+            .bundles_from(BundledAssets::PROVIDER)
+            .build()
+            .expect("a registry");
+        let installed = registry.installed(Version::new(1, 0));
+        let targeting = BTreeMap::new();
+        let request = BundleRequest {
+            installed: &installed,
+            targeting: &targeting,
+            current: None,
+        };
+        (registry.bundles().resolve(&request), installed)
+    };
+    let (candidate, installed) = resolve(with(|_| {}).encode());
+    assert!(verify(candidate.expect("the shipped bundle"), &installed).is_ok());
+    let (broken, _) = resolve(vec![1, 2, 3]);
+    assert!(matches!(broken, Err(ProviderError::Failed(_))));
+}

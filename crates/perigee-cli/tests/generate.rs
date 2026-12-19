@@ -261,6 +261,7 @@ fn provider(json: &Value) -> ProviderSpec {
     };
     ProviderSpec {
         id: text(&json["id"]).into(),
+        design: text(&json["design"]).into(),
         component: text(&json["component"]).into(),
         fingerprint: u64::from_str_radix(&text(&json["fingerprint"]), 16).expect("hexadecimal"),
         behaviors: list(&json["behaviors"]),

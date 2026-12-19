@@ -11,6 +11,7 @@
             "press"
           ],
           "component": "@perigee/button",
+          "design": "@fixture/design",
           "fingerprint": "29a5f84a7ee6842b",
           "id": "@perigee/button-fixture",
           "variants": [
@@ -29,6 +30,7 @@
             "press"
           ],
           "component": "@perigee/button",
+          "design": "@fixture/design",
           "fingerprint": "29a5f84a7ee6842b",
           "id": "@perigee/button-fixture",
           "variants": [
@@ -50,6 +52,7 @@
               "press"
             ],
             "component": "@perigee/button",
+            "design": "@fixture/design",
             "fingerprint": "29a5f84a7ee6842a",
             "id": "@perigee/button-fixture",
             "variants": [
@@ -70,6 +73,7 @@
               "press"
             ],
             "component": "@perigee/button",
+            "design": "@fixture/design",
             "fingerprint": "29a5f84a7ee6842b",
             "id": "@perigee/button-fixture",
             "variants": [
@@ -90,6 +94,7 @@
               "press"
             ],
             "component": "@perigee/button",
+            "design": "@fixture/design",
             "fingerprint": "29a5f84a7ee6842b",
             "id": "@perigee/button-fixture",
             "variants": [
@@ -110,6 +115,7 @@
               "press"
             ],
             "component": "@perigee/button",
+            "design": "@fixture/design",
             "fingerprint": "29a5f84a7ee6842b",
             "id": "@perigee/button-fixture",
             "variants": [
@@ -130,6 +136,7 @@
               "press"
             ],
             "component": "@perigee/button",
+            "design": "@fixture/design",
             "fingerprint": "29a5f84a7ee6842b",
             "id": "@perigee/button-fixture",
             "variants": [
@@ -150,6 +157,7 @@
               "keyboard"
             ],
             "component": "@perigee/button",
+            "design": "@fixture/design",
             "fingerprint": "29a5f84a7ee6842b",
             "id": "@perigee/button-fixture",
             "variants": [
@@ -171,6 +179,7 @@
               "press"
             ],
             "component": "@perigee/button",
+            "design": "@fixture/design",
             "fingerprint": "29a5f84a7ee6842b",
             "id": "@perigee/button-fixture",
             "variants": [
@@ -191,6 +200,7 @@
               "press"
             ],
             "component": "@perigee/button",
+            "design": "@fixture/design",
             "fingerprint": "29a5f84a7ee6842b",
             "id": "@perigee/button-fixture",
             "variants": [
@@ -211,6 +221,7 @@
               "press"
             ],
             "component": "@perigee/button",
+            "design": "@fixture/design",
             "fingerprint": "29a5f84a7ee6842b",
             "id": "@perigee/button-fixture",
             "variants": [
@@ -230,6 +241,7 @@
             "scroll"
           ],
           "component": "@perigee/scroll",
+          "design": "@fixture/design",
           "fingerprint": "2cb963cf1e08fcfb",
           "id": "@perigee/scroll-fixture",
           "variants": []
@@ -243,6 +255,7 @@
               "scroll"
             ],
             "component": "@perigee/scroll",
+            "design": "@fixture/design",
             "fingerprint": "2cb963cf1e08fcfa",
             "id": "@perigee/scroll-fixture",
             "variants": []
@@ -253,6 +266,7 @@
           "provider": {
             "behaviors": [],
             "component": "@perigee/scroll",
+            "design": "@fixture/design",
             "fingerprint": "2cb963cf1e08fcfb",
             "id": "@perigee/scroll-fixture",
             "variants": []
@@ -268,6 +282,7 @@
             "accessible_name"
           ],
           "component": "@perigee/text",
+          "design": "@fixture/design",
           "fingerprint": "44985d18b90c92b0",
           "id": "@perigee/text-fixture",
           "variants": []
@@ -281,6 +296,7 @@
               "accessible_name"
             ],
             "component": "@perigee/text",
+            "design": "@fixture/design",
             "fingerprint": "44985d18b90c92b1",
             "id": "@perigee/text-fixture",
             "variants": []
@@ -291,6 +307,7 @@
           "provider": {
             "behaviors": [],
             "component": "@perigee/text",
+            "design": "@fixture/design",
             "fingerprint": "44985d18b90c92b0",
             "id": "@perigee/text-fixture",
             "variants": []
@@ -310,6 +327,7 @@
             "press"
           ],
           "component": "@perigee/view",
+          "design": "@fixture/design",
           "fingerprint": "5b66fcc25081d957",
           "id": "@perigee/view-fixture",
           "variants": []
@@ -327,6 +345,7 @@
               "press"
             ],
             "component": "@perigee/view",
+            "design": "@fixture/design",
             "fingerprint": "5b66fcc25081d956",
             "id": "@perigee/view-fixture",
             "variants": []
@@ -342,6 +361,7 @@
               "press"
             ],
             "component": "@perigee/view",
+            "design": "@fixture/design",
             "fingerprint": "5b66fcc25081d957",
             "id": "@perigee/view-fixture",
             "variants": []
@@ -357,6 +377,7 @@
               "press"
             ],
             "component": "@perigee/view",
+            "design": "@fixture/design",
             "fingerprint": "5b66fcc25081d957",
             "id": "@perigee/view-fixture",
             "variants": []
@@ -372,6 +393,7 @@
               "press"
             ],
             "component": "@perigee/view",
+            "design": "@fixture/design",
             "fingerprint": "5b66fcc25081d957",
             "id": "@perigee/view-fixture",
             "variants": []
@@ -387,6 +409,7 @@
               "press"
             ],
             "component": "@perigee/view",
+            "design": "@fixture/design",
             "fingerprint": "5b66fcc25081d957",
             "id": "@perigee/view-fixture",
             "variants": []
@@ -402,6 +425,7 @@
               "keyboard"
             ],
             "component": "@perigee/view",
+            "design": "@fixture/design",
             "fingerprint": "5b66fcc25081d957",
             "id": "@perigee/view-fixture",
             "variants": []
