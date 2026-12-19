@@ -117,6 +117,41 @@ and prioritizes cancellation and disposal. Each plugin has queue, byte and work 
 observer notifications through bounded queues. Drop or coalesce telemetry before delaying the UI.
 A deadline can discard a late result but cannot preempt a blocking native function.
 
+### Resource accounting
+
+Expose validated limits through the host SDK. Rust shares admission across engines in the
+same host. Subdivide capacity before creating another engine so multiplying engines cannot
+multiply the host allowance. Reserve each VM ceiling logically at creation and return it
+after destruction. The [Cards trials](research/reports/Memory%20and%20performance%20budgets%20for%20Perigee.md)
+start with these configurable limits. Enforce the first applicable limit reached.
+
+| Owner | Initial allowance | At capacity |
+|---|---|---|
+| Host | 32 MiB total VM ceilings, up to two UI contexts and one headless | Defer or refuse creation before replacing a healthy mount |
+| Context | 12 MiB UI or 8 MiB headless heap | Record hard denial outside Luau and retire the affected context |
+| Surface | 64 data messages or 256 KiB | Coalesce replaceable state, refuse ordered work before acceptance |
+| Engine | 1 MiB queued data, 16 separate control slots | Preserve persistent disposal and cancellation flags even when full |
+| Engine repair | One in flight per surface, 2 MiB shared wire buffers | Keep a dirty marker while waiting, route oversized repair to native recovery |
+| Engine text cache | 1,024 entries or 2 MiB estimated retention | Evict obsolete metric generations then least recently used entries |
+| Worker pool | Four shared running jobs, two per plugin | Bound queued requests and results by count and bytes, charge until actual return |
+
+- Reserve before accepting, copying or decoding. Check arithmetic, dimensions, depth, node
+  count and scratch bounds. Size these last limits from valid fixtures before opening packs
+  to external input. The pack byte cap alone cannot bound the expanded tree.
+- Charge backing capacity once per distinct allocation. Transfer ownership on moves and count
+  simultaneous copies, waiting producers, staged trees, bridge buffers, compiler scratch,
+  decoded assets and retained results. A timeout or a cleared vector may release no memory.
+  Track current and peak bytes, refusals, evictions and live handles per owner. Label estimates
+  and measure process memory separately to expose opaque native, graphics and plugin costs.
+- Stop prefetch and drop unpinned caches when hidden. On backgrounding or memory warnings
+  shed inactive reconstructible views and decoded assets, lower concurrency and refill on
+  demand. Preserve active editors, drafts and durable operations. Purge revoked data immediately.
+- Dispose descendants child-first. Release callback roots, subscriptions, jobs and native
+  handles explicitly. Retire delivery rights immediately and account for late workers until
+  completion. Drop a wholly owned layout tree and retire the VM on its engine thread.
+- Use automatic incremental GC. Avoid forced full collections on input and idle GC timers.
+  Require profiling evidence before tuning collection, adding pools or replacing allocators.
+
 ### Failure containment
 
 - Rust records hard budget exhaustion outside script control. Keep the budget exhausted,
@@ -630,6 +665,11 @@ through its Perigee API. Switching transports should change only the adapters an
     its mount stays alive.*
 
 ### Guards (CI)
+
+- Exercise [resource limits](#resource-accounting) at capacity and one over, including shared
+  reservations, rejected allocations, cancellation, stalled consumers and failed replacement.
+  Assert zero leaked owners after draining and no unsolicited engine turns or batches at idle.
+  Keep timing and process measurements in benchmark reports until calibrated.
 
 - An architecture test reads `cargo metadata` (normal, build and dev edges, per target) against an
   allowlist and checks transitive closures for forbidden crates. It enforces rules 1–6.
