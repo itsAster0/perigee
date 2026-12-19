@@ -4,7 +4,7 @@ Perigee is a standalone application framework built with Rust and Luau. Screens 
 features live in Lua packs. A Rust engine thread runs the VM, the UI tree and Taffy layout. Native
 renderers draw the result: Compose on Android now, SwiftUI on iOS later, maybe web.
 
-Status: **planning only. Start at M0, Task 1.** No code exists yet.
+Status: **M0 is done. M1 is in progress.** Results of the experiments are in `docs/spikes/`.
 
 ## Read first
 
@@ -84,6 +84,7 @@ If docs disagree, the design spec wins, then ARCHITECTURE.md, then the plan. The
 
 ## Commands
 
-None yet. Task 5 adds `mise run check` for formatting, lint, tests and architecture checks.
+`mise install` sets up the tools. `mise run check` runs formatting, lint, tests, architecture and
+dependency checks. Run it before saying a task is done.
+
 Task 6 adds generation and strict Luau checks. Task 17 adds the external plugin build and tests.
-Run the checks once available before saying a task is done.
