@@ -8,9 +8,17 @@ allow-wildcard-paths = true
 deny = [
   { crate = "tokio", reason = "the engine thread has its own executor" },
 ]
+# Runs while compiling and never ships.
+skip = [{ crate = "syn", reason = "derive macros move between major versions at their own pace" }]
 
 [licenses]
 allow = ["MIT", "Apache-2.0", "Unicode-3.0"]
+# Only the command line tool uses it.
+exceptions = [
+  { crate = "argh", allow = ["BSD-3-Clause"] },
+  { crate = "argh_derive", allow = ["BSD-3-Clause"] },
+  { crate = "argh_shared", allow = ["BSD-3-Clause"] },
+]
 
 [sources]
 unknown-registry = "deny"

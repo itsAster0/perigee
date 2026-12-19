@@ -1,0 +1,17 @@
+{
+  "component": "@perigee/view",
+  "luau": "View",
+  "version": "1.0",
+  "doc": "A box that lays out its children in a row or a column.",
+  "style": ["container", "item", "decoration"],
+  "children": "many",
+  "measure": "container",
+  "a11y": { "role": "none" },
+  "behaviors": ["accessible_name", "disabled", "focus", "keyboard", "press"],
+  "props": [
+    { "id": 1, "name": "disabled", "type": "bool", "default": false, "effect": "paint", "doc": "Ignores presses and tells assistive tools so." }
+  ],
+  "events": [
+    { "id": 1, "name": "on_press", "doc": "Makes the whole box one button." }
+  ]
+}

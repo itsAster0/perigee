@@ -1,0 +1,109 @@
+//! Failures in the form that is safe to show. Details stay in separate diagnostics.
+
+use std::fmt;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FaultCode {
+    Script,
+    InvalidProp,
+    InvalidChild,
+    DuplicateKey,
+    Limit,
+    Denied,
+    InvalidArgument,
+    StaleHandle,
+    Cancelled,
+    Deadline,
+    Unavailable,
+    Internal,
+}
+
+impl FaultCode {
+    /// The stable name that scripts see.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Script => "script",
+            Self::InvalidProp => "invalid_prop",
+            Self::InvalidChild => "invalid_child",
+            Self::DuplicateKey => "duplicate_key",
+            Self::Limit => "limit",
+            Self::Denied => "denied",
+            Self::InvalidArgument => "invalid_argument",
+            Self::StaleHandle => "stale_handle",
+            Self::Cancelled => "cancelled",
+            Self::Deadline => "deadline",
+            Self::Unavailable => "unavailable",
+            Self::Internal => "internal",
+        }
+    }
+}
+
+/// What was running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Phase {
+    Setup,
+    Getter,
+    Effect,
+    Event,
+    Task,
+    Subscription,
+    Layout,
+    Renderer,
+}
+
+impl Phase {
+    /// The stable name that scripts see.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Setup => "setup",
+            Self::Getter => "getter",
+            Self::Effect => "effect",
+            Self::Event => "event",
+            Self::Task => "task",
+            Self::Subscription => "subscription",
+            Self::Layout => "layout",
+            Self::Renderer => "renderer",
+        }
+    }
+}
+
+/// All a fallback screen gets. It holds no message, value or source line, so it can't leak one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fault {
+    pub code: FaultCode,
+    pub phase: Phase,
+    /// Finds the matching [`Diagnostic`]. It carries no meaning of its own.
+    pub incident: u64,
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (code, phase) = (self.code.name(), self.phase.name());
+        write!(f, "{code} in {phase} ({:016x})", self.incident)
+    }
+}
+
+impl std::error::Error for Fault {}
+
+/// For logs and developer tools. Never reaches a script or a fallback.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub incident: u64,
+    message: String,
+}
+
+impl Diagnostic {
+    pub const MAX_BYTES: usize = 1024;
+
+    pub fn new(incident: u64, message: &str) -> Self {
+        let end = message.floor_char_boundary(Self::MAX_BYTES);
+        Self {
+            incident,
+            message: message[..end].to_owned(),
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}

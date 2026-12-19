@@ -1,0 +1,10 @@
+{
+  "id": "@perigee/builtins",
+  "version": "1.0",
+  "platforms": ["android", "ios"],
+  "rust": "perigee_builtins::Components",
+  "android": {
+    "package": "dev.perigee.builtins.generated",
+    "plugin": "dev.perigee.builtins.BuiltinsPlatformPlugin"
+  }
+}

@@ -3,6 +3,8 @@ java = "26"
 kotlin-toolchain = "0.13.0"
 uv = "0.14.0"
 cargo-deny = "0.22.3"
+luau = "0.751"
+"github:JohnnyMorganz/luau-lsp" = "1.71.0"
 
 # Rust's version and components live in rust-toolchain.toml.
 [settings]
@@ -12,13 +14,32 @@ idiomatic_version_file_enable_tools = ["rust"]
 description = "Formatting, lint, tests, architecture and dependency checks"
 run = """
 set -eu
+# The architecture test reads the dependencies of every platform without network access.
+cargo fetch --quiet --locked
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 # One crate at a time: in a workspace build, one crate can borrow features another one enabled.
 for crate in crates/*; do cargo check --quiet --locked -p "$(basename "$crate")"; done
 cargo deny --log-level error check bans licenses sources
+perigee() { cargo run --quiet --locked -p perigee-cli -- "$@"; }
+perigee generate --plugin crates/perigee-builtins --check
+perigee generate --app tests/luau-tools
+perigee check tests/luau-tools/valid
 """
+
+[tasks.generate]
+description = "Regenerate everything that follows from descriptors"
+run = """
+set -eu
+perigee() { cargo run --quiet -p perigee-cli -- "$@"; }
+perigee generate --plugin crates/perigee-builtins
+perigee generate --app tests/luau-tools
+"""
+
+[tasks.check-completions]
+description = "What the editor offers. Run after changing the generator, lua/std or the Luau tools"
+run = "uv run --no-project tests/luau-tools/completions.py"
 
 [tasks.reference-build]
 description = "Build the signed release APK of the plain Compose reference"

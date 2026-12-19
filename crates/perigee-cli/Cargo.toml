@@ -9,3 +9,13 @@ publish = false
 [[bin]]
 name = "perigee"
 path = "src/main.rs"
+
+[dependencies]
+argh.workspace = true
+blake3.workspace = true
+perigee-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+perigee-builtins.workspace = true

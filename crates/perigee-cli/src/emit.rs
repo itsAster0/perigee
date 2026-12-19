@@ -1,0 +1,691 @@
+//! The files generated for a plugin. Each language gets its own function.
+
+use std::fmt::Write;
+
+use perigee_types::schema::{
+    ChildRule, Effect, EventSpec, Kind, Measure, PropSpec, RoleSource, TextRecipe,
+};
+use perigee_types::shared::{self, Field, Group, SHORTHANDS};
+use perigee_types::value::{Length, PropValue};
+use perigee_types::{PropId, shared::Shorthand};
+use serde_json::json;
+
+use crate::descriptor::Component;
+use crate::outputs::MARK;
+use crate::plugin::Plugin;
+
+/// Formats into a string, which can't fail.
+macro_rules! line {
+    ($out:expr, $($arg:tt)*) => {
+        writeln!($out, $($arg)*).expect("write to a string")
+    };
+}
+
+// Rust
+
+pub fn rust(plugin: &Plugin) -> String {
+    let mut out = format!("//! {MARK}. Edit `schema/` instead.\n\n");
+    out += "#![allow(dead_code, unused_imports, clippy::all)]\n\n";
+    out += "use perigee_types::schema::*;\nuse perigee_types::shared::Group;\n";
+    out += "use perigee_types::value::{Length, PropValue};\n";
+    out += "use perigee_types::{EventId, PropId};\n\n";
+    out += "/// Every component of this plugin.\n";
+    out += "pub fn components() -> Vec<ComponentSpec> {\n    vec![";
+    let names: Vec<_> = plugin.components.iter().map(module).collect();
+    out += &names
+        .iter()
+        .map(|n| format!("{n}::spec()"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    out += "]\n}\n";
+    for component in &plugin.components {
+        rust_component(&mut out, component);
+    }
+    out
+}
+
+fn module(component: &Component) -> String {
+    let name = &component.spec.name;
+    name.split('/')
+        .next_back()
+        .unwrap_or(name)
+        .replace('-', "_")
+}
+
+fn rust_component(out: &mut String, component: &Component) {
+    let spec = &component.spec;
+    line!(out, "\n/// {}", component.doc);
+    line!(out, "pub mod {} {{\n    use super::*;\n", module(component));
+    line!(out, "    pub const NAME: &str = {:?};", spec.name);
+    for prop in &spec.props {
+        let name = prop.name.to_uppercase();
+        line!(out, "    pub const {name}: PropId = PropId({});", prop.id.0);
+    }
+    for event in &spec.events {
+        let name = event.name.to_uppercase();
+        line!(
+            out,
+            "    pub const {name}: EventId = EventId({});",
+            event.id.0
+        );
+    }
+    line!(
+        out,
+        "\n    pub fn spec() -> ComponentSpec {{\n        ComponentSpec {{"
+    );
+    line!(out, "            name: NAME.into(),");
+    let version = spec.version;
+    line!(
+        out,
+        "            version: Version::new({}, {}),",
+        version.major,
+        version.minor
+    );
+    line!(out, "            fingerprint: {:#018x},", spec.fingerprint);
+    let groups: Vec<_> = spec
+        .groups
+        .iter()
+        .map(|g| format!("Group::{g:?}"))
+        .collect();
+    line!(out, "            groups: vec![{}],", groups.join(", "));
+    line!(out, "            props: vec![");
+    for prop in &spec.props {
+        line!(out, "                {},", rust_prop(prop));
+    }
+    line!(out, "            ],\n            events: vec![");
+    for event in &spec.events {
+        let payload: Vec<_> = event.payload.iter().map(rust_prop).collect();
+        line!(
+            out,
+            "                EventSpec {{ id: EventId({}), name: {:?}.into(), payload: vec![{}] }},",
+            event.id.0,
+            event.name,
+            payload.join(", ")
+        );
+    }
+    line!(out, "            ],");
+    line!(out, "            children: ChildRule::{:?},", spec.children);
+    line!(out, "            measure: {},", rust_measure(&spec.measure));
+    let (role, name) = (spec.a11y.role, rust_id(spec.a11y.name_from));
+    line!(
+        out,
+        "            a11y: A11ySpec {{ role: A11yRole::{role:?}, name_from: {name} }},"
+    );
+    let platforms: Vec<_> = spec
+        .platforms
+        .iter()
+        .map(|p| format!("Platform::{p:?}"))
+        .collect();
+    line!(
+        out,
+        "            platforms: vec![{}],",
+        platforms.join(", ")
+    );
+    let behaviors: Vec<_> = spec
+        .behaviors
+        .iter()
+        .map(|b| format!("{b:?}.into()"))
+        .collect();
+    line!(
+        out,
+        "            behaviors: vec![{}],",
+        behaviors.join(", ")
+    );
+    match &spec.variants {
+        None => line!(out, "            variants: None,"),
+        Some(variants) => {
+            let fallbacks: Vec<_> = (variants.fallbacks.iter())
+                .map(|(from, to)| format!("({from:?}.into(), {to:?}.into())"))
+                .collect();
+            line!(
+                out,
+                "            variants: Some(Variants {{ prop: PropId({}), fallbacks: vec![{}] }}),",
+                variants.prop.0,
+                fallbacks.join(", ")
+            );
+        }
+    }
+    line!(out, "        }}\n    }}\n}}");
+}
+
+fn rust_id(id: Option<PropId>) -> String {
+    id.map_or("None".to_owned(), |id| format!("Some(PropId({}))", id.0))
+}
+
+fn rust_prop(prop: &PropSpec) -> String {
+    let kind = match &prop.kind {
+        Kind::Bool => "Kind::Bool".to_owned(),
+        Kind::Str => "Kind::Str".to_owned(),
+        Kind::Text => "Kind::Text".to_owned(),
+        Kind::Color => "Kind::Color".to_owned(),
+        Kind::Scopes => "Kind::Scopes".to_owned(),
+        Kind::Int { min, max } => format!("Kind::Int {{ min: {min}, max: {max} }}"),
+        Kind::Number { min, max } => format!("Kind::Number {{ min: {min:?}, max: {max:?} }}"),
+        Kind::Length {
+            auto,
+            percent,
+            signed,
+        } => format!("Kind::Length {{ auto: {auto}, percent: {percent}, signed: {signed} }}"),
+        Kind::Choice(names) => {
+            let names: Vec<_> = names
+                .iter()
+                .map(|name| format!("{name:?}.into()"))
+                .collect();
+            format!("Kind::Choice(vec![{}])", names.join(", "))
+        }
+    };
+    let mut out = format!("PropSpec::new({}, {:?}, {kind})", prop.id.0, prop.name);
+    if prop.required {
+        out += ".required()";
+    }
+    if prop.effect == Effect::Paint {
+        out += ".paint()";
+    }
+    if let Some(default) = &prop.default {
+        let value = match default {
+            PropValue::Str(text) => format!("PropValue::Str({text:?}.into())"),
+            PropValue::Length(Length::Space(space)) => {
+                format!("PropValue::Length(Length::Space(perigee_types::value::Space::{space:?}))")
+            }
+            PropValue::Length(length) => format!("PropValue::Length(Length::{length:?})"),
+            // The rest print as the code that builds them.
+            other => format!("PropValue::{other:?}"),
+        };
+        write!(out, ".default({value})").expect("write to a string");
+    }
+    out
+}
+
+fn rust_measure(measure: &Measure) -> String {
+    match measure {
+        Measure::Container => "Measure::Container".to_owned(),
+        Measure::Fixed(metric) => format!("Measure::Fixed({metric:?}.into())"),
+        Measure::Island { width, height } => {
+            format!("Measure::Island {{ width: {width:?}, height: {height:?} }}")
+        }
+        Measure::Text(recipe) => rust_recipe(recipe),
+    }
+}
+
+fn rust_recipe(recipe: &TextRecipe) -> String {
+    let role = match recipe.role {
+        RoleSource::Fixed(role) => format!("RoleSource::Fixed(TextRole::{role:?})"),
+        RoleSource::Prop(id) => format!("RoleSource::Prop(PropId({}))", id.0),
+    };
+    let frame = recipe.frame.as_ref().map_or("None".to_owned(), |frame| {
+        let by = rust_id(frame.by);
+        format!(
+            "Some(Frame {{ metric: {:?}.into(), by: {by} }})",
+            frame.metric
+        )
+    });
+    let mut out = format!(
+        "Measure::Text(TextRecipe {{ text: PropId({}), role: {role}, ",
+        recipe.text.0
+    );
+    for (name, id) in [
+        ("size", recipe.size),
+        ("weight", recipe.weight),
+        ("tracking", recipe.tracking),
+        ("leading", recipe.leading),
+        ("direction", recipe.direction),
+        ("max_lines", recipe.max_lines),
+        ("ellipsis", recipe.ellipsis),
+    ] {
+        write!(out, "{name}: {}, ", rust_id(id)).expect("write to a string");
+    }
+    out + &format!("frame: {frame} }})")
+}
+
+// Luau
+
+pub fn luau(plugin: &Plugin) -> String {
+    let mut out = format!("--!strict\n-- {MARK}. Edit `schema/` instead.\n\n");
+    out += "local component = require(\"@perigee/component\")\n\n";
+    out += "export type A11y = {\n";
+    for field in group(&[Group::A11y]) {
+        luau_field(
+            &mut out,
+            &field.prop.name,
+            &luau_type(&field.prop.kind),
+            true,
+        );
+    }
+    out += "}\n";
+    for component in &plugin.components {
+        luau_types(&mut out, component);
+    }
+    out += "\nreturn table.freeze({\n";
+    for component in &plugin.components {
+        luau_constructor(&mut out, component);
+    }
+    out + "})\n"
+}
+
+fn group(groups: &[Group]) -> Vec<&'static Field> {
+    let fields = shared::fields().iter();
+    fields
+        .filter(|field| groups.contains(&field.group))
+        .collect()
+}
+
+fn shorthands(groups: &[Group]) -> impl Iterator<Item = &'static Shorthand> {
+    SHORTHANDS
+        .iter()
+        .filter(|short| groups.contains(&short.group))
+}
+
+fn luau_field(out: &mut String, name: &str, kind: &str, optional: bool) {
+    let mark = if optional { "?" } else { "" };
+    // `A | B?` would make only B optional.
+    let kind = if optional && kind.contains(" | ") && !kind.ends_with('>') {
+        format!("({kind})")
+    } else {
+        kind.to_owned()
+    };
+    line!(out, "\tread {name}: {kind}{mark},");
+}
+
+fn luau_note(out: &mut String, doc: Option<&String>) {
+    if let Some(doc) = doc.filter(|doc| !doc.is_empty()) {
+        line!(out, "\t-- {doc}");
+    }
+}
+
+fn luau_type(kind: &Kind) -> String {
+    match kind {
+        Kind::Bool => "boolean".to_owned(),
+        Kind::Int { .. } | Kind::Number { .. } => "number".to_owned(),
+        Kind::Str => "string".to_owned(),
+        Kind::Text => "string | { component.Span }".to_owned(),
+        Kind::Color => "component.Color".to_owned(),
+        Kind::Choice(names) => {
+            let names: Vec<_> = names.iter().map(|name| format!("{name:?}")).collect();
+            names.join(" | ")
+        }
+        Kind::Length {
+            auto: false,
+            percent: false,
+            ..
+        } => "number | component.Space".to_owned(),
+        Kind::Length { .. } => "number | string | component.Space".to_owned(),
+        Kind::Scopes => "never".to_owned(),
+    }
+}
+
+fn luau_types(out: &mut String, component: &Component) {
+    let (name, spec) = (&component.luau, &component.spec);
+    if !spec.groups.is_empty() {
+        line!(out, "\nexport type {name}Style = {{");
+        for short in shorthands(&spec.groups) {
+            let kind = shared::field(short.fields[0]).map(|field| luau_type(&field.prop.kind));
+            luau_field(out, short.name, &kind.unwrap_or_default(), true);
+        }
+        for field in group(&spec.groups) {
+            luau_field(out, &field.prop.name, &luau_type(&field.prop.kind), true);
+        }
+        line!(out, "}}");
+    }
+    line!(out, "\n-- {}", component.doc);
+    line!(out, "export type {name}Props = {{");
+    for prop in &spec.props {
+        luau_note(out, component.docs.get(prop.name.as_ref()));
+        let kind = format!("component.Value<{}>", luau_type(&prop.kind));
+        luau_field(out, &prop.name, &kind, !prop.required);
+    }
+    for event in &spec.events {
+        luau_note(out, component.docs.get(event.name.as_ref()));
+        luau_field(
+            out,
+            &event.name,
+            &format!("({})", luau_handler(event)),
+            true,
+        );
+    }
+    if !spec.groups.is_empty() {
+        luau_field(out, "style", &format!("component.Value<{name}Style>"), true);
+    }
+    luau_field(out, "a11y", "component.Value<A11y>", true);
+    if spec.children != ChildRule::None {
+        line!(out, "\tread [number]: component.Node,");
+    }
+    line!(out, "}}");
+}
+
+fn luau_handler(event: &EventSpec) -> String {
+    if event.payload.is_empty() {
+        return "() -> ()".to_owned();
+    }
+    let fields: Vec<_> = (event.payload.iter())
+        .map(|field| {
+            let mark = if field.required { "" } else { "?" };
+            format!("read {}: ({}){mark}", field.name, luau_type(&field.kind))
+        })
+        .collect();
+    format!("({{ {} }}) -> ()", fields.join(", "))
+}
+
+fn luau_ids(out: &mut String, name: &str, entries: &[(String, Vec<u16>)]) {
+    if entries.is_empty() {
+        return line!(out, "\t\t{name} = {{}},");
+    }
+    line!(out, "\t\t{name} = {{");
+    for (name, ids) in entries {
+        let ids: Vec<_> = ids.iter().map(u16::to_string).collect();
+        line!(out, "\t\t\t{name} = {{ {} }},", ids.join(", "));
+    }
+    line!(out, "\t\t}},");
+}
+
+fn luau_constructor(out: &mut String, component: &Component) {
+    let (name, spec) = (&component.luau, &component.spec);
+    let own: Vec<_> = (spec.props.iter())
+        .map(|prop| (prop.name.to_string(), vec![prop.id.0]))
+        .collect();
+    let shared = |groups: &[Group]| -> Vec<_> {
+        let short = shorthands(groups).map(|short| {
+            (
+                short.name.to_owned(),
+                short.fields.iter().map(|id| id.0).collect(),
+            )
+        });
+        let long = group(groups)
+            .into_iter()
+            .map(|field| (field.prop.name.to_string(), vec![field.prop.id.0]));
+        short.chain(long).collect()
+    };
+    let required: Vec<_> = (spec.props.iter())
+        .filter(|prop| prop.required)
+        .map(|prop| format!("{:?}", prop.name))
+        .collect();
+    let children = match spec.children {
+        ChildRule::None => "none",
+        ChildRule::One => "one",
+        ChildRule::Many => "many",
+    };
+    line!(out, "\t{name} = component.define({{");
+    line!(out, "\t\tname = {:?},", spec.name);
+    line!(out, "\t\tfingerprint = \"{:016x}\",", spec.fingerprint);
+    line!(out, "\t\tchildren = {children:?},");
+    luau_ids(out, "props", &own);
+    line!(out, "\t\trequired = {{ {} }},", required.join(", "));
+    luau_ids(out, "style", &shared(&spec.groups));
+    luau_ids(out, "a11y", &shared(&[Group::A11y]));
+    let events: Vec<_> = (spec.events.iter())
+        .map(|event| format!("{} = {}", event.name, event.id.0))
+        .collect();
+    line!(out, "\t\tevents = {{ {} }},", events.join(", "));
+    line!(out, "\t}}) :: ({name}Props) -> component.Node,");
+}
+
+// Kotlin
+
+pub fn kotlin(plugin: &Plugin, package: &str) -> String {
+    let mut out = format!("// {MARK}. Edit `schema/` instead.\n");
+    out += "@file:Suppress(\"RedundantVisibilityModifier\")\n\n";
+    line!(out, "package {package}\n");
+    out += "import dev.perigee.api.ColorValue\nimport dev.perigee.api.ComponentCodec\n";
+    out += "import dev.perigee.api.EventPayload\nimport dev.perigee.api.LengthValue\n";
+    out += "import dev.perigee.api.PropValue\nimport dev.perigee.api.RichText\n";
+    out += "import dev.perigee.api.UnknownPropException\n";
+    for component in &plugin.components {
+        kotlin_component(&mut out, component);
+    }
+    out
+}
+
+fn camel(name: &str, first_upper: bool) -> String {
+    let mut out = String::new();
+    for (index, part) in name.split('_').enumerate() {
+        let mut letters = part.chars();
+        let first = letters.next().into_iter();
+        if index == 0 && !first_upper {
+            out.extend(first);
+        } else {
+            out.extend(first.map(|c| c.to_ascii_uppercase()));
+        }
+        out.extend(letters);
+    }
+    out
+}
+
+/// A prop as a Kotlin member. Some prop names are keywords there.
+fn kotlin_name(name: &str) -> String {
+    const KEYWORDS: &[&str] = &[
+        "as",
+        "class",
+        "fun",
+        "interface",
+        "is",
+        "null",
+        "object",
+        "package",
+        "super",
+        "this",
+        "throw",
+        "try",
+        "typealias",
+        "typeof",
+        "val",
+        "var",
+        "when",
+    ];
+    let name = camel(name, false);
+    if KEYWORDS.contains(&name.as_str()) {
+        format!("`{name}`")
+    } else {
+        name
+    }
+}
+
+/// The type, and the call on `PropValue` that checks and unwraps it.
+fn kotlin_type(prefix: &str, prop: &PropSpec) -> (String, String) {
+    let plain = |kind: &str, call: &str| (kind.to_owned(), format!("{call}()"));
+    match &prop.kind {
+        Kind::Bool => plain("Boolean", "bool"),
+        Kind::Int { .. } => plain("Int", "int"),
+        Kind::Number { .. } => plain("Double", "number"),
+        Kind::Str => plain("String", "string"),
+        Kind::Text => plain("RichText", "text"),
+        Kind::Color => plain("ColorValue", "color"),
+        Kind::Length { .. } => plain("LengthValue", "length"),
+        Kind::Choice(_) => {
+            let name = format!("{prefix}{}", camel(&prop.name, true));
+            let call = format!("choice({name}.entries)");
+            (name, call)
+        }
+        // Only Perigee's own shared field has this kind.
+        Kind::Scopes => unreachable!("a descriptor can't declare scopes"),
+    }
+}
+
+fn kotlin_default(kind: &str, prop: &PropSpec) -> Option<String> {
+    match (&prop.default, &prop.kind) {
+        (Some(PropValue::Bool(value)), _) => Some(value.to_string()),
+        (Some(PropValue::Int(value)), _) => Some(value.to_string()),
+        (Some(PropValue::Number(value)), _) => Some(format!("{value:?}")),
+        (Some(PropValue::Str(text)), Kind::Text) => Some(format!("RichText({})", quoted(text))),
+        (Some(PropValue::Str(text)), _) => Some(quoted(text)),
+        (Some(PropValue::Choice(index)), Kind::Choice(names)) => Some(format!(
+            "{kind}.{}",
+            camel(&names[usize::from(*index)], true)
+        )),
+        (Some(PropValue::Length(Length::Auto)), _) => Some("LengthValue.Auto".to_owned()),
+        (Some(PropValue::Length(Length::Fixed(value))), _) => {
+            Some(format!("LengthValue.Fixed({value:?})"))
+        }
+        // The engine refuses a node without it, so this value never reaches the screen.
+        (None, Kind::Str) if prop.required => Some("\"\"".to_owned()),
+        (None, Kind::Text) if prop.required => Some("RichText(\"\")".to_owned()),
+        // Nothing to write down here. The engine sends the value.
+        _ => None,
+    }
+}
+
+fn quoted(text: &str) -> String {
+    // Kotlin reads `$` inside a string as a template.
+    json!(text).to_string().replace('$', "\\$")
+}
+
+fn kotlin_component(out: &mut String, component: &Component) {
+    let (name, spec) = (&component.luau, &component.spec);
+    let payloads = spec.events.iter().flat_map(|event| {
+        let prefix = format!("{name}{}", camel(&event.name, true));
+        event
+            .payload
+            .iter()
+            .map(move |field| (prefix.clone(), field))
+    });
+    for (prefix, prop) in (spec.props.iter().map(|p| (name.clone(), p))).chain(payloads) {
+        if let Kind::Choice(names) = &prop.kind {
+            let names: Vec<_> = names.iter().map(|name| camel(name, true)).collect();
+            let (kind, _) = kotlin_type(&prefix, prop);
+            line!(out, "\npublic enum class {kind} {{ {} }}", names.join(", "));
+        }
+    }
+    line!(out, "\n/** {} */", component.doc);
+    if spec.props.is_empty() {
+        line!(out, "public data object {name}Props");
+    } else {
+        line!(out, "public data class {name}Props(");
+        for prop in &spec.props {
+            let (kind, _) = kotlin_type(name, prop);
+            let member = kotlin_name(&prop.name);
+            match kotlin_default(&kind, prop) {
+                Some(default) => line!(out, "    val {member}: {kind} = {default},"),
+                None => line!(out, "    val {member}: {kind}? = null,"),
+            }
+        }
+        line!(out, ")");
+    }
+    let initial = if spec.props.is_empty() { "" } else { "()" };
+    line!(
+        out,
+        "\npublic object {name}Codec : ComponentCodec<{name}Props> {{"
+    );
+    line!(out, "    override val name: String = {:?}", spec.name);
+    line!(
+        out,
+        "    override val version: String = \"{}\"",
+        spec.version
+    );
+    line!(
+        out,
+        "    override val fingerprint: Long = {}L",
+        spec.fingerprint
+    );
+    line!(
+        out,
+        "    override val initial: {name}Props = {name}Props{initial}"
+    );
+    for event in &spec.events {
+        let constant = event.name.to_uppercase();
+        line!(out, "    public const val {constant}: Int = {}", event.id.0);
+    }
+    for (function, value, unwrap) in [("set", ", value: PropValue", true), ("reset", "", false)] {
+        line!(
+            out,
+            "\n    override fun {function}(props: {name}Props, id: Int{value}): {name}Props = when (id) {{"
+        );
+        for prop in &spec.props {
+            let member = kotlin_name(&prop.name);
+            let from = if unwrap {
+                format!("value.{}", kotlin_type(name, prop).1)
+            } else {
+                format!("initial.{member}")
+            };
+            line!(
+                out,
+                "        {} -> props.copy({member} = {from})",
+                prop.id.0
+            );
+        }
+        line!(
+            out,
+            "        else -> throw UnknownPropException(name, id)\n    }}"
+        );
+    }
+    for event in &spec.events {
+        kotlin_event(out, name, event);
+    }
+    line!(out, "}}");
+}
+
+fn kotlin_event(out: &mut String, component: &str, event: &EventSpec) {
+    let prefix = format!("{component}{}", camel(&event.name, true));
+    let mut parameters = Vec::new();
+    let mut values = Vec::new();
+    for field in &event.payload {
+        let (kind, _) = kotlin_type(&prefix, field);
+        let member = kotlin_name(&field.name);
+        let mark = if field.required { "" } else { "?" };
+        parameters.push(format!("{member}: {kind}{mark}"));
+        values.push(format!("{} to {member}", field.id.0));
+    }
+    let (function, constant) = (camel(&event.name, false), event.name.to_uppercase());
+    let values = values
+        .iter()
+        .map(|value| format!(", {value}"))
+        .collect::<String>();
+    line!(
+        out,
+        "\n    public fun {function}({}): EventPayload = EventPayload.of({constant}{values})",
+        parameters.join(", ")
+    );
+}
+
+// Fixtures
+
+/// One provider that fits each component, and one for each way that it can fail to fit.
+pub fn provider_fixtures(plugin: &Plugin) -> String {
+    let cases = plugin.components.iter().map(|component| {
+        let spec = &component.spec;
+        let variants = spec.variants.as_ref().and_then(|variants| {
+            let Kind::Choice(names) = &spec.prop(variants.prop)?.kind else {
+                return None;
+            };
+            Some((variants, names))
+        });
+        let provider = |fingerprint: u64, behaviors: &[_], names: &[_]| {
+            json!({
+                "id": format!("{}-fixture", spec.name),
+                "component": spec.name,
+                "fingerprint": format!("{fingerprint:016x}"),
+                "behaviors": behaviors,
+                "variants": names,
+            })
+        };
+        let names = variants.map_or(&[][..], |(_, names)| names);
+        let mut refused = vec![json!({
+            "why": "fingerprint",
+            "provider": provider(spec.fingerprint ^ 1, &spec.behaviors, names),
+        })];
+        for (index, behavior) in spec.behaviors.iter().enumerate() {
+            let mut fewer = spec.behaviors.clone();
+            fewer.remove(index);
+            refused.push(json!({
+                "why": format!("behavior {behavior}"),
+                "provider": provider(spec.fingerprint, &fewer, names),
+            }));
+        }
+        let mut accepted = vec![provider(spec.fingerprint, &spec.behaviors, names)];
+        for (index, name) in names.iter().enumerate() {
+            let mut fewer = names.to_vec();
+            fewer.remove(index);
+            let provider = provider(spec.fingerprint, &spec.behaviors, &fewer);
+            let declared = variants.is_some_and(|(v, _)| v.fallbacks.iter().any(|f| f.0 == *name));
+            if declared {
+                accepted.push(provider);
+            } else {
+                refused.push(json!({ "why": format!("variant {name}"), "provider": provider }));
+            }
+        }
+        json!({ "component": spec.name, "accepted": accepted, "refused": refused })
+    });
+    let cases: Vec<_> = cases.collect();
+    pretty(&json!({ "note": format!("{MARK}."), "cases": cases }))
+}
+
+pub fn pretty(value: &serde_json::Value) -> String {
+    serde_json::to_string_pretty(value).expect("plain JSON") + "\n"
+}

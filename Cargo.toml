@@ -11,6 +11,12 @@ license = "MIT"
 rust-version = "1.100"
 
 [workspace.dependencies]
+perigee-builtins = { path = "crates/perigee-builtins" }
+perigee-types = { path = "crates/perigee-types" }
+
+argh = "0.1"
+blake3 = "1"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 # The baseline for every app. Unwinding stays on because exports and engine turns catch panics.

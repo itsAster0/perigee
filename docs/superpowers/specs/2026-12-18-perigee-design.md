@@ -212,7 +212,9 @@ return Counter
   [graph rules](../../ARCHITECTURE.md#reactive-graph) define scheduling and cleanup.
 - Named props and dense positional children share one table. Generate read-only input fields.
   A reactive data prop accepts a constant or a getter (`Value<T> = T | (() -> T)` for
-  non-callable data). Pass a getter directly or wrap an expression as above. Event handlers
+  non-callable data). Pass a getter directly or wrap an expression as above. Annotate a table
+  kept in a local, as in `local add: ui.ButtonProps = { ... }`. Strict Luau otherwise refuses it
+  for leaving out optional fields. Event handlers
   run only on delivery. The schema distinguishes them. Reject unknown keys before conversion.
 - `text = tostring(count())` captures a snapshot. In debug builds warn at untracked setup
   reads and suggest a getter. Exclude handlers and explicit `untrack`. Use `computed` for

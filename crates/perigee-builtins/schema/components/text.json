@@ -1,0 +1,36 @@
+{
+  "component": "@perigee/text",
+  "luau": "Text",
+  "version": "1.0",
+  "doc": "A string, or spans with their own styles.",
+  "style": ["item"],
+  "children": "none",
+  "measure": {
+    "text": {
+      "text": "text",
+      "role": { "prop": "role" },
+      "size": "size",
+      "weight": "weight",
+      "tracking": "tracking",
+      "leading": "leading",
+      "direction": "direction",
+      "max_lines": "max_lines",
+      "ellipsis": "ellipsis"
+    }
+  },
+  "a11y": { "role": "text", "name_from": "text" },
+  "behaviors": ["accessible_name"],
+  "props": [
+    { "id": 1, "name": "text", "type": "text", "required": true },
+    { "id": 2, "name": "role", "type": { "choice": ["body", "title"] }, "default": "body", "doc": "The platform's own style for this kind of text." },
+    { "id": 3, "name": "size", "type": { "number": { "min": 1, "max": 1000 } }, "doc": "Replaces the role's size. Still follows the user's text size." },
+    { "id": 4, "name": "weight", "type": { "int": { "min": 100, "max": 900 } } },
+    { "id": 5, "name": "tracking", "type": { "number": { "min": -100, "max": 100 } }, "doc": "Extra space between letters." },
+    { "id": 6, "name": "leading", "type": { "number": { "min": 1, "max": 2000 } }, "doc": "Height of one line." },
+    { "id": 7, "name": "color", "type": "color", "effect": "paint" },
+    { "id": 8, "name": "align", "type": { "choice": ["start", "center", "end", "justify"] }, "default": "start", "effect": "paint" },
+    { "id": 9, "name": "direction", "type": { "choice": ["content", "ltr", "rtl"] }, "default": "content", "doc": "`content` follows the first strong letter." },
+    { "id": 10, "name": "max_lines", "type": { "int": { "min": 1, "max": 100000 } } },
+    { "id": 11, "name": "ellipsis", "type": "bool", "default": true, "doc": "Ends cut text with an ellipsis." }
+  ]
+}
