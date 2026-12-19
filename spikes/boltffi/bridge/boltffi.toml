@@ -1,0 +1,29 @@
+[package]
+name = "perigee_app"
+crate = "bridge"
+
+[targets.apple]
+enabled = false
+
+[targets.android]
+output = "dist/android"
+min_sdk = 28
+ndk_version = "28.2.13676358"
+architectures = ["arm64"]
+
+[targets.android.kotlin]
+package = "dev.perigee.spike.ffi"
+output = "../android/src/generated"
+library_name = "perigee_app"
+desktop_loader = "none"
+
+[targets.android.pack]
+output = "../android/jniLibs"
+
+[targets.android.link]
+export_c_symbols = false
+extra_args = ["-Wl,--build-id=sha1", "-Wl,-z,defs"]
+
+[targets.android.debug_symbols]
+enabled = true
+output = "dist/symbols"

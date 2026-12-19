@@ -1,0 +1,7 @@
+/target/
+/bridge/target/
+/bridge/dist/
+/android/build/
+/android/jniLibs/
+/android/src/generated/
+/artifacts/
