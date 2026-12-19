@@ -1,9 +1,8 @@
 # Perigee: design
 
-Perigee is a cross-platform UI engine. It runs app UI written in Luau on a Rust engine, lays it
-out with Taffy, and draws it with each platform's native toolkit: Jetpack Compose on Android first,
-SwiftUI on iOS next, and possibly the web later. It follows React Native's model, with Rust in place
-of the C++ core and Luau in place of JavaScript.
+Perigee is a standalone, performance-first application framework for new projects. Its Rust
+engine runs strict Luau screens, lays them out with Taffy and draws them through platform
+renderers. Start with Compose on Android and SwiftUI on iOS.
 
 *Perigee is the moon's closest point to Earth ("Lua" means moon): Lua as close to native as it gets.*
 
@@ -11,9 +10,15 @@ Background research: [prior art and recommendations](../../research/2026-12-18-p
 
 ## Intent
 
-The idea comes from vitapmate's script UI. It already runs Luau screens on a Rust thread and sends
-keyed patches to Compose. But it grew about 50 widgets built for single screens, re-runs and diffs
-the whole tree on every event, and leaves layout to Compose. Perigee is the general version:
+Design the first screen for someone starting from scratch. The default project supplies the
+driver, VM, renderer, controls and build settings. Developers can choose their application
+structure and replace providers through explicit contracts. Perigee owns scheduling, identity,
+lifetimes, isolation, resource accounting and consistent updates across those choices.
+
+Consumers adapt to Perigee. Existing apps can supply test cases and reusable code. Embedding
+in a legacy framework and preserving an earlier app's APIs are outside the goals. Correct
+experimental abstractions when evidence warrants it. Honor documented support windows once
+we offer them.
 
 - Screens are written once in Luau and look and feel native on each platform: Material 3 on
   Android, SwiftUI with Liquid Glass on iOS 26.
@@ -24,9 +29,9 @@ the whole tree on every event, and leaves layout to Compose. Perigee is the gene
 **Platforms:** Android first, then iOS, maybe the web later. The engine and its protocol must not
 assume any one toolkit, so a new platform is one more renderer and host, not an engine change.
 
-**Audience:** the author's own apps first (vitapmate is the first consumer). It may be open-sourced
-later, so the engine never depends on app code and its Lua API is versioned from the start. No
-packaging, docs site or API stability promises until then.
+**Audience.** New applications come first. Cards proves the standalone path. The later
+vitapmate pilot tests a consumer adapter. Keep dependencies pointing from apps to Perigee
+and version the Luau API from the start.
 
 **Stage:** in development. Anything not needed yet (OTA delivery, store-policy review, public
 packaging) sits behind a module boundary so it can be added or replaced later without touching
@@ -69,13 +74,12 @@ the engine.
 
 ## Constraints
 
-- Luau through `mlua` (sandbox, budgets and native codegen as in vitapmate's `vmate-script`). Rust
+- Luau through `mlua` with sandboxing, budgets and the interpreter by default. Rust
   edition 2024, Taffy for layout, BoltFFI as the first transport for Kotlin and Swift.
 - Android: Compose, minSdk 28. iOS (milestone 4): SwiftUI, iOS 17 minimum, Liquid Glass behind
   `if #available(iOS 26, *)`.
-- Toolchains through `mise`. Kotlin builds with the Kotlin Toolchain (no Gradle), as vitapmate does,
-  so vitapmate can use the Android renderer as a source module. iOS uses a Swift package plus an
-  Xcode sample app.
+- Toolchains through `mise`. Use the Kotlin Toolchain without project Gradle files on Android
+  and a Swift package plus an Xcode sample app on iOS.
 - MIT license.
 
 ## Why Luau
@@ -581,6 +585,19 @@ See [native integrations](../../ARCHITECTURE.md#native-integrations) for ownersh
   fresh local state. A setup failure shows a recoverable native error screen. Native changes
   require a rebuild. Defer state-preserving reload.
 
+### Release builds
+
+Aim for one command, `perigee build --release`, with no profile or executor choices required.
+Resolve selected capabilities before compilation. Exclude unused integrations and development
+tools from the shipped product. Initialize selected services on demand unless their platform
+contract requires an earlier hook. Explain every exception and measure its cost.
+
+Use one default [release configuration](../../ARCHITECTURE.md#release-composition). Compare
+alternatives internally on real workloads. Record compressed download, installed footprint,
+startup, idle activity and first use separately. Publish the dependency reasons and measured
+costs through the [release checks](../plans/2026-12-18-m1-cards.md#release-evidence).
+Keep authorization, validation, bounded execution, recovery and safe diagnostics in every build.
+
 ### Memory and performance
 
 The host sets shared limits through the public SDK. Rust admits work across engines, including
@@ -700,6 +717,7 @@ Not planned yet. These are the known questions, so nothing in the engine closes 
   Establish the Compose reference before measuring a disposable Android counter through Luau,
   Taffy, BoltFFI and Compose. Stop if a core assumption fails.
   Prove that Rust observes caught heap denials in every enabled VM mode.
+  Measure Luau compiler choices and verify callbacks in a shrunk Android release.
 - **M1 · Cards.** Ship the first sample locally with signals, a VM factory, a built-ins crate,
   a registry, a bundled provider, the revisioned protocol and native rendering. Run the same
   Cards pack headless. Require parity, bounded stall recovery, TalkBack and benchmark evidence.
@@ -707,11 +725,13 @@ Not planned yet. These are the known questions, so nothing in the engine closes 
   Require bounded snapshot repair and a reachable native exit with a silent engine.
   Require bounded retained resources under churn, complete mount cleanup and idle silence.
   Run the same button behavior tests against Material 3 and a custom Compose provider.
+  Check the generated release manifest against the shipped application and compare compiler profiles.
 - **M1.5 · Extensions.** Prove independent schema generation, a native component, a module, worker
   execution, theme resolution and subscriptions from an external plugin. Installing it requires no engine edits.
   Require one observed submission across a failed result panel, reset and rotation.
   Prove deferred service completion without holding a worker. Run the public compatibility
   fixtures from an independent host.
+  Prove exclusion, idle cost and removal for an optional plugin.
   Require bounded queues, correct rebinding and cleanup under load. Exercise an opt-in Android
   plugin through lifecycle changes and native events with no surface.
 - **M2 · Android interaction.** Navigation, gestures, transitions, restore, virtualized lists,

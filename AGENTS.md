@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Perigee is a cross-platform UI engine, like React Native, built with Rust and Luau. Screens and
+Perigee is a standalone application framework built with Rust and Luau. Screens and
 features live in Lua packs. A Rust engine thread runs the VM, the UI tree and Taffy layout. Native
 renderers draw the result: Compose on Android now, SwiftUI on iOS later, maybe web.
 
@@ -13,6 +13,7 @@ Status: **planning only. Start at M0, Task 1.** No code exists yet.
 | `docs/superpowers/specs/2026-12-18-perigee-design.md` | What Perigee is: goals, protocol, layout, navigation, packs, milestones |
 | `docs/ARCHITECTURE.md` | Crate layers, plugins, pack delivery, engine transport, 40 rules and CI guards |
 | `docs/superpowers/plans/2026-12-18-m1-cards.md` | M0 experiments (1–4b), M1 Cards (5–16) and M1.5 extensions (17–20) |
+| `docs/research/reports/Release optimization for Perigee.md` | Compiler probes, capability selection and shipped size |
 | `docs/research/reports/Perigee extension lessons from history.md` | Control replacement, renderer compatibility and upgrades |
 | `docs/research/reports/Perigee runtime and extensibility.md` | Owner loop, external runtimes, service lifetimes and Iroh |
 | `docs/research/reports/Memory and performance budgets for Perigee.md` | VM probes, memory accounting and native benchmark targets |
@@ -51,6 +52,10 @@ If docs disagree, the design spec wins, then ARCHITECTURE.md, then the plan. The
 - **Toolchains** come from `mise`: Rust, the Kotlin Toolchain (no Gradle), Java. Use `pnpm` for JS,
   `uv` for Python, `brew` for global tools. Never `sudo`.
 - **No secrets** in commits or logs.
+- **Design for new applications.** Consumers adapt to Perigee. Use earlier projects as evidence
+  and fixtures. Correct experimental APIs when needed instead of preserving legacy constraints.
+- **[Keep releases lean](docs/ARCHITECTURE.md#release-composition).** Exclude unused packages and
+  development tools, defer selected work and verify the final artifact. Preserve safety checks.
 - **Keep app features outside the engine.** Perigee owns the mechanisms and guarantees. Apps
   extend it through public APIs. If a built-in plugin needs a private hook, improve the public SDK
   for everyone and test it with an outside plugin. See [rule 8](docs/ARCHITECTURE.md#extension-path).
