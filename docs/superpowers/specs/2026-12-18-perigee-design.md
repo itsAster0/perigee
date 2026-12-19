@@ -409,9 +409,10 @@ return Preview
   environment's density. Each node's width is the difference of its snapped edges, and text is
   measured at exactly that width and drawn at it. Rounding a measured size up isn't enough, because
   a one-pixel difference moves a word to the next line.
-- Limit relayout to two passes. On nonconvergence, return a typed fault and keep a coherent
-  previous frame only when still valid for this environment. Otherwise show a native fallback.
-  Never commit rectangles known to disagree with the text they contain.
+- Limit relayout to two passes. On nonconvergence discard the candidate and disable affected
+  actions. Keep a coherent previous frame only while its data, grants and environment remain
+  valid. Otherwise show native recovery. Allow island estimates only by explicit contract.
+  Wait for changed inputs and a validated full snapshot before resuming. Keep host Back available.
 - **Environment.** Keep viewport, insets, density, font scale, locale, direction, accessibility
   preferences, theme and font revisions and immutable metrics in `Env`. Use the real content
   area after bars, safe areas, split screen and keyboard. Update only explicit Luau readers.
@@ -457,7 +458,10 @@ test vectors remain readable build inputs.
   - Native validates the entire batch before committing one coherent revision on the UI thread.
     Queue listener callbacks until publication completes. Acknowledge commit separately from
     frame presentation.
-  - A gap (a lost or out-of-order batch) triggers a full snapshot of that surface.
+  - Pause deltas on a confirmed base-revision gap. Allow one snapshot repair per incident
+    across renderer replacements. A delayed acknowledgement alone can mean a busy UI. For
+    a verified duplicate on the same attachment, acknowledge again without repeating listeners.
+    Follow the [repair limits](../../ARCHITECTURE.md#renderer-recovery).
   - Keep symbolic role references and scope overrides in recoverable tree data. Stage the host
     palette and metrics per attachment and `env_rev`. For a host palette change alone, try an
     acknowledged batch with no node ops. For combined changes, publish the matching palette,
@@ -562,11 +566,38 @@ See [native integrations](../../ARCHITECTURE.md#native-integrations) for ownersh
 
 ### Errors and budgets
 
-- The nearest `Catch` handles setup and binding errors. A failing fallback ends the mount
-  with a native error screen. Send the host a safe stack with pack-relative source locations.
-  In debug builds identify the component and prop, expected and received types, binding site
-  when available and a suggested fix. Omit private values. Expected service failures belong
-  in page state.
+**Rebuilding UI must never repeat a business action.** Each failure has one owner that can
+decide what is safe to repeat. See the [failure matrix and experiments](../../research/reports/Error%20handling%20and%20recovery%20for%20Perigee.md).
+
+| Owner | Recovery |
+|---|---|
+| App repository and screen | Model expected service failures as typed outcomes. Keep authorized cached content on refresh failure and offer retry on first-load failure. Hide revoked data immediately. Check status after an uncertain write. |
+| Luau | Route unexpected setup, getter, effect, event, task and subscription errors to the nearest live `Catch` for that attempt. Drop retired results silently. Headless tasks report to their host. |
+| Rust | Bound work and repair renderer gaps from a trusted tree. A hard VM budget breach or broken graph invariant retires the context and its surfaces. Suspect shared engine state retires the entire engine. |
+| Native host | Provide an offline exit independent of the VM, plugins, theme, bridge and renderer. A blocked UI thread, process abort or fatal native failure can prevent in-process recovery. Restore validated durable state on a fresh launch. |
+
+```luau
+return ui.Catch {
+    render = SummaryPanel,
+    fallback = function(_fault, reset)
+        return ui.Button { label = "Reopen summary", on_press = reset }
+    end,
+}
+```
+
+- Place `Catch` around an independently useful branch. Keep valuable drafts above it.
+  Discard failed tree changes, release the attempt and show the fallback in a fresh scope.
+  Preserve earlier state writes and accepted commands. A live fallback action can queue one
+  manual reset for a later turn. Recheck its identity and ignore duplicates. Repeated failure
+  waits for another user action. Never dispatch consequential writes during setup.
+- An uncaught root error or a failed fallback, even in a later binding, ends the mount.
+  Stop script execution. The host offers Back, Close or an available native route without
+  waiting for the engine. For a transient failure allow one user-requested fresh mount.
+  If the same failure recurs, wait for changed inputs. Never retry incompatible bytes.
+- A host may declare a silent engine unavailable independently. Report `MountFailed` once
+  when the engine can still respond. Confirm health only after presentation of a usable
+  root on the current attachment. A usable offline page counts. A spinner or failed-root
+  fallback does not. See [health and restoration](../../ARCHITECTURE.md#4-pack-delivery).
 - Budgets cover VM heap, nodes, native resources, pending tasks, recursion and callbacks. Host calls
   have their own timeouts, because interrupt checks can't stop a blocking host call.
 - Globals are frozen. Modules are scoped. There is no raw filesystem, library loading or
@@ -576,6 +607,13 @@ See [native integrations](../../ARCHITECTURE.md#native-integrations) for ownersh
 
 ### Observability
 
+- Expose a safe code, phase and opaque incident ID. Localize the action in the app. In debug
+  builds include safe stack locations relative to the pack, component, prop, type mismatch,
+  binding site and suggested fix where available. Allowlist diagnostic fields including
+  generations and recovery decision. Exclude raw exceptions, panic payloads, private values,
+  URLs and operation keys. Bound and aggregate repeats. Observer failure cannot block recovery.
+- Keep validation messages inline. Announce stale content once without moving focus. If
+  recovery replaces the focused panel, move focus to an accessible recovery action.
 - Perfetto trace markers for each stage: input → queue → Lua/effects/GC → layout → measure (calls and
   cache misses) → encode → native apply → composition and draw. Markers carry revision and node,
   never field values.
@@ -631,8 +669,10 @@ Not planned yet. These are the known questions, so nothing in the engine closes 
   a registry, a bundled provider, the revisioned protocol and native rendering. Run the same
   Cards pack headless. Require parity, bounded stall recovery, TalkBack and benchmark evidence.
   Prove a palette switch on 200 cards skips engine layout and a font change reflows correctly.
+  Require bounded snapshot repair and a reachable native exit with a silent engine.
 - **M1.5 · Extensions.** Prove independent schema generation, a native component, a module, worker
   execution, theme resolution and subscriptions from an external plugin. Installing it requires no engine edits.
+  Require one observed submission across a failed result panel, reset and rotation.
   Require bounded queues, correct rebinding and cleanup under load. Exercise an opt-in Android
   plugin through lifecycle changes and native events with no surface.
 - **M2 · Android interaction.** Navigation, gestures, transitions, restore, virtualized lists,
@@ -651,8 +691,9 @@ Not planned yet. These are the known questions, so nothing in the engine closes 
 
 ## Starting points from the reference app
 
-- `app-script`: Luau VM, sandbox, budgets, `reactive.luau` signals and `layout.rs` (Taffy). Copy
-  these in and remove the external backends host functions and the reference app's `UiNodeKind` set.
+- `app-script`: Luau VM, sandbox, budgets, `reactive.luau` signals and `layout.rs` (Taffy). Adapt
+  these behind regression tests for protected calls, sibling progress and yielded batches.
+  Exclude external backends host functions and the reference app's `UiNodeKind` set.
 - the reference app's pack format (`factory_pack`, sha256, `key_id`) as a starting point for `perigee-pack`.
 - BoltFFI setup and the `gen-kmp-ffi.py` approach to Kotlin bindings.
 
