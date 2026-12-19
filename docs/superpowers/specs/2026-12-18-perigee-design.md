@@ -564,6 +564,23 @@ See [native integrations](../../ARCHITECTURE.md#native-integrations) for ownersh
   fresh local state. A setup failure shows a recoverable native error screen. Native changes
   require a rebuild. Defer state-preserving reload.
 
+### Memory and performance
+
+The host sets shared limits through the public SDK. Rust admits work across engines, including
+headless tasks and overlapping replacements. A context has a separate VM heap ceiling. A
+surface owns its queued deliveries and mounted resources. Plugins have independent limits
+within the shared pool. See [resource accounting](../../ARCHITECTURE.md#resource-accounting).
+
+Keep automatic incremental GC. A VM limit cannot bound Rust buffers or native memory. Track
+allocation denial at the point it happens, even if the script catches it. Release reconstructible
+resources under pressure while preserving active edits and accepted operations. The host must
+stay bounded without advance warning from the OS.
+
+Enforce deterministic limits and cleanup from the first applicable task. Compare startup,
+input latency, frame deadlines, memory, idle cost and download size with equal work in native
+UI. The [Cards thresholds](../plans/2026-12-18-m1-cards.md#cards-performance-targets) trigger
+investigation. Promote a threshold to a CI gate only after establishing repeatability.
+
 ### Errors and budgets
 
 **Rebuilding UI must never repeat a business action.** Each failure has one owner that can
@@ -665,11 +682,13 @@ Not planned yet. These are the known questions, so nothing in the engine closes 
 - **M0 · Experiments.** Check Android and iOS text parity, arm64 Luau and combined BoltFFI exports.
   Establish the Compose reference before measuring a disposable Android counter through Luau,
   Taffy, BoltFFI and Compose. Stop if a core assumption fails.
+  Prove that Rust observes caught heap denials in every enabled VM mode.
 - **M1 · Cards.** Ship the first sample locally with signals, a VM factory, a built-ins crate,
   a registry, a bundled provider, the revisioned protocol and native rendering. Run the same
   Cards pack headless. Require parity, bounded stall recovery, TalkBack and benchmark evidence.
   Prove a palette switch on 200 cards skips engine layout and a font change reflows correctly.
   Require bounded snapshot repair and a reachable native exit with a silent engine.
+  Require bounded retained resources under churn, complete mount cleanup and idle silence.
 - **M1.5 · Extensions.** Prove independent schema generation, a native component, a module, worker
   execution, theme resolution and subscriptions from an external plugin. Installing it requires no engine edits.
   Require one observed submission across a failed result panel, reset and rotation.
