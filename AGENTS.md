@@ -13,6 +13,7 @@ Status: **planning only. Start at M0, Task 1.** No code exists yet.
 | `docs/superpowers/specs/2026-12-18-perigee-design.md` | What Perigee is: goals, protocol, layout, navigation, packs, milestones |
 | `docs/ARCHITECTURE.md` | Crate layers, plugins, pack delivery, engine transport, 40 rules and CI guards |
 | `docs/superpowers/plans/2026-12-18-m1-cards.md` | M0 experiments (1–4b), M1 Cards (5–16) and M1.5 extensions (17–20) |
+| `docs/research/reports/Error handling and recovery for Perigee.md` | Failure ownership, isolated probes, retry limits and recovery tests |
 | `docs/research/reports/Styling and theming for Perigee.md` | Typed styles, nested themes, native defaults and palette benchmarks |
 | `docs/research/reports/Luau developer experience for Perigee.md` | Typed modules, analyzer probes, counter, todo and attendance examples |
 | `docs/research/reports/State management for Perigee.md` | Signal semantics, store and reducer examples, subscription and lifecycle tests |
@@ -56,6 +57,9 @@ If docs disagree, the design spec wins, then ARCHITECTURE.md, then the plan. The
 - **Keep [theme roles](docs/superpowers/specs/2026-12-18-perigee-design.md#styling-and-theming)
   symbolic.** Native controls resolve paint. Rust resolves geometry. Share typography inputs
   between measurement and drawing. A palette change alone must skip engine layout.
+- **[Recover at the smallest trustworthy scope](docs/superpowers/specs/2026-12-18-perigee-design.md#errors-and-budgets).**
+  A UI reset must never repeat a command. Apps reconcile uncertain writes. Keep an independent
+  native exit for terminal failures.
 - **Give state one owner.** Use [scoped signals](docs/ARCHITECTURE.md#reactive-graph) and
   named actions in Luau, pure reducers for workflows and app repositories for shared records.
   Preserve ordered events through delivery. Keep renderer attachment and mount lifetimes separate.

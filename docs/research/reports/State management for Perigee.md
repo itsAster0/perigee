@@ -57,15 +57,18 @@ Borrow Elm’s **next state plus command** for a save panel. A second tap while 
 
 ```luau
 local function update(panel, event)
-    if event.kind == "save" and panel.kind ~= "saving" then
+    if event.kind == "save" and (panel.kind == "idle" or panel.kind == "failed") then
         return { kind = "saving", op = event.op, id = event.id },
             { kind = "setSaved", id = event.id, value = true,
               expected = event.version, op = event.op }
     end
-    if event.kind == "result" and panel.kind == "saving"
+    if event.kind == "result" and (panel.kind == "saving" or panel.kind == "unknown")
         and event.op == panel.op then
-        if event.ok then return { kind = "idle" }, nil end
-        return { kind = "failed", id = panel.id, code = event.code }, nil
+        if event.outcome == "confirmed" then return { kind = "idle" }, nil end
+        if event.outcome == "not_sent" or event.outcome == "rejected" then
+            return { kind = "failed", id = panel.id, code = event.code }, nil
+        end
+        return { kind = "unknown", op = panel.op, id = panel.id }, nil
     end
     return panel, nil
 end
@@ -98,11 +101,17 @@ local again, duplicate = update(busy, {
     kind = "save", id = 17, version = 8, op = "D",
 })
 assert(again == busy and duplicate == nil)
-assert(update(busy, { kind = "result", op = "B", ok = true }) == busy)
-assert(update(busy, { kind = "result", op = "C", ok = true }).kind == "idle")
+assert(update(busy, { kind = "result", op = "B", outcome = "confirmed" }) == busy)
+local pending = update(busy, { kind = "result", op = "C", outcome = "unknown" })
+local blocked, resend = update(pending, tap)
+assert(blocked == pending and resend == nil)
+assert(update(pending, { kind = "result", op = "C", outcome = "confirmed" }).kind == "idle")
+local refused = update(busy, { kind = "result", op = "C", outcome = "not_sent" })
+local _, retry = update(refused, { kind = "save", id = 17, version = 8, op = "D" })
+assert(retry.op == "D")
 ```
 
-The app supplies `nextId` and `run`. A detail route creates `local panel = newSavePanel(run, nextId)` and its button calls `panel.save(item())`. The runner starts an owned task, invokes the typed module and returns a matching `result` after reconciliation, including a safe error code on failure. Once the repository accepts a durable write, it tracks that operation even if the panel’s task is cancelled. The panel permits one active operation. Other panels can act independently. The record’s saved flag comes from the repository, so closing the panel cannot undo a confirmed save. This is a sample app workflow beyond the local Cards milestone ([async module contract](../../ARCHITECTURE.md#1-modules-lua-libraries-backed-by-rust), [milestone scope](../../superpowers/plans/2026-12-18-m1-cards.md#pre-flight-rulings)).
+The app supplies `nextId` and `run`. A detail route creates `local panel = newSavePanel(run, nextId)` and its button calls `panel.save(item())`. The runner starts an owned task, invokes the typed module and delivers outcomes for the same operation. An [unknown outcome](Error%20handling%20and%20recovery%20for%20Perigee.md#a-timeout-cannot-tell-you-whether-a-write-committed) blocks another save until the repository reconciles it. The repository enforces this across panel resets and remounts. Once the repository accepts a durable write, it tracks that operation even if the panel’s task is cancelled. The panel permits one active operation. Other panels can act independently. The record’s saved flag comes from the repository, so closing the panel cannot undo a confirmed save. This is a sample app workflow beyond the local Cards milestone ([async module contract](../../ARCHITECTURE.md#1-modules-lua-libraries-backed-by-rust), [milestone scope](../../superpowers/plans/2026-12-18-m1-cards.md#pre-flight-rulings)).
 
 ## Live data needs separate rules for snapshots and events
 
@@ -135,7 +144,7 @@ For card 17, send “set saved to true” with expected version 8 and operation 
 
 ## Native controls keep working while Luau stalls
 
-Rust owns the tree, layout, permissions and delivery checks. Validate a batch’s surface, mount, renderer attachment, base revision, environment and references before publishing one coherent revision on the UI thread. Use per-node Compose state and later SwiftUI observable nodes. Guard against listener reentry during publication. Acknowledge application separately from presentation. Repair gaps with a full snapshot and ignore duplicates. Check presses against mount, renderer attachment, binding and sequence. An unrelated revision change leaves the press valid, while a coordinate-sensitive event also needs matching geometry ([wire protocol](../../superpowers/specs/2026-12-18-perigee-design.md#engine--native-protocol), [renderers](../../superpowers/specs/2026-12-18-perigee-design.md#renderers)).
+Rust owns the tree, layout, permissions and delivery checks. Validate a batch’s surface, mount, renderer attachment, base revision, environment and references before publishing one coherent revision on the UI thread. Use per-node Compose state and later SwiftUI observable nodes. Guard against listener reentry during publication. Acknowledge application separately from presentation. Repair a confirmed gap once with a full snapshot. Re-acknowledge a verified duplicate on the same attachment without reapplying it. Check presses against mount, renderer attachment, binding and sequence. An unrelated revision change leaves the press valid, while a coordinate-sensitive event also needs matching geometry ([wire protocol](../../superpowers/specs/2026-12-18-perigee-design.md#engine--native-protocol), [renderers](../../superpowers/specs/2026-12-18-perigee-design.md#renderers)).
 
 Native owns cursor, composition, undo, focus and motion. Send committed edits with editor identity, sequence and UTF-16 offsets. Convert ranges against the matching text and reject invalid boundaries. If edit 42 arrives before a clear based on 41, reject the clear and resynchronize. Defer replacements during composition and check again afterward. Keep the focused row pinned. Publish dismissal policy before a back gesture and reconcile exactly one commit or cancel per transition token ([interaction](../../superpowers/specs/2026-12-18-perigee-design.md#interaction-ownership), [Compose text fields](https://developer.android.com/develop/ui/compose/text/user-input), [navigation](../../superpowers/specs/2026-12-18-perigee-design.md#navigation)).
 

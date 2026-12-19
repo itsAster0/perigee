@@ -117,6 +117,35 @@ and prioritizes cancellation and disposal. Each plugin has queue, byte and work 
 observer notifications through bounded queues. Drop or coalesce telemetry before delaying the UI.
 A deadline can discard a late result but cannot preempt a blocking native function.
 
+### Failure containment
+
+- Rust records hard budget exhaustion outside script control. Keep the budget exhausted,
+  revoke delivery tokens, reject further host calls and discard pending output even on an
+  apparent success. Bypass script recovery and retire the context. Release host resources
+  independently. Drop the VM on its owner thread once control returns.
+- Test return of control separately from rejection of output. Never join from the UI thread,
+  free an executing VM from another thread or start unbounded replacements. Shared-process
+  plugins can block indefinitely. Charge a running job until it returns, even after timeout.
+  Bound slots and bytes globally and per plugin. Reserve capacity for unrelated work and control.
+- Contain a worker panic locally only if all mutated state was private and disposable. Retire a
+  suspect plugin instance. Discard the engine and its mounts if shared engine state is suspect.
+  Check the linked release panic strategy and callback conversions in both directions.
+
+### Renderer recovery
+
+- Validate identity, lengths, schemas and protocol before publication. Drop retired traffic.
+  Reject incompatible messages without success acknowledgement or same-input retry. On a
+  recoverable gap, pause deltas and coalesce requests into one authoritative snapshot for
+  the current attachment and last good revision. Reconcile the last committed revision when
+  the UI resumes. A replacement attachment always starts with a full snapshot.
+- If native state may be partially applied, disable input and retire that attachment. Spend
+  the same repair allowance on a fresh renderer only when the tree and contract remain sound.
+  An invalid repair snapshot, timeout or failed repair leads to native recovery.
+- Track the repair allowance on the mount across rotations. Close an incident only after
+  validated publication and resumed progress. Bound recurrent incidents over a rolling window
+  with the injected clock. Calibrate deadlines and limits from release traces including slow
+  measurement and stalls. Never replay an action to reconstruct state.
+
 ### Reactive graph
 
 Keep the graph in `lua/std` on the engine thread. Apply the [ownership model](superpowers/specs/2026-12-18-perigee-design.md#state-ownership)
@@ -149,6 +178,23 @@ branch has no live effects or subscriptions. Removing a key retires its scope ex
    run the fallback and finish healthy siblings in the same turn. A failed fallback terminates
    the mount. Publish only after effects and layout settle.
 
+#### Boundary attempts
+
+Capture the nearest boundary and its attempt identity at registration. Check both before
+each callback and task resumption. Protect each entry independently. Use explicit outcome
+tags even for `nil` and `false`. Check both the protected call and coroutine resume result,
+then completion versus a scheduler-issued yield. Reject suspension in setup, getters, effects,
+handlers, explicit batches, fallbacks and cleanup. Never format arbitrary thrown objects.
+
+Cache a failed computed result until a dependency changes. Deliver it to each affected reader
+while deduplicating diagnostics. A key failure belongs to the list owner. An enclosing failure
+supersedes staged descendant fallbacks. Before cleanup retire delivery tokens. Release children
+first and run each scope's cleanups in reverse registration order, untracked and individually
+protected. Continue releases after errors. Preserve the primary fault and bound secondary
+reports. A failed pre-rerun cleanup cancels the rerun. Never revive a closing owner. Restore
+tracking, theme and batch state before running a fresh fallback or draining healthy siblings.
+Follow the [manual reset contract](superpowers/specs/2026-12-18-perigee-design.md#errors-and-budgets).
+
 ### Application data
 
 Choose one inbound path per fact. Cards uses read-only mount input. Apps can expose a shared
@@ -166,8 +212,16 @@ Keep cache keys, domain rules and persistence in the app.
   repository. Track operation IDs independently of query and record versions. Once accepted,
   durable writes survive screen disposal. For reversible changes, overlay pending intents on
   confirmed state and remove only the rejected intent. Confirm consequential changes before
-  displaying success. Reconcile unknown outcomes before retrying unless the server deduplicates
-  that operation ID.
+  displaying success. Distinguish `not_sent`, `rejected`, `confirmed` and `unknown`. Cancellation
+  or a deadline after dispatch may leave an unknown outcome. Reconcile with authoritative
+  status before resubmitting unless the server guarantees deduplication for the same payload,
+  key scope and retention period. A missing cached row or local ID alone proves nothing.
+- Persist the minimum authorized intent and operation ID before a write that must survive
+  interruption. Stop if persistence fails. Reconcile only under current authorization.
+- Perigee never retries services implicitly. The app shares one deadline and retry budget
+  across reconnect, session renewal and route fallback. Coalesce refresh triggers. A sample
+  foreground read may retry once with jitter for transient failures. Respect `Retry-After`
+  or defer. Stop while offline or unauthorized.
 
 ## The extension model
 
@@ -260,6 +314,9 @@ pub enum Reply {
   - Ordered consumers receive one callback per item or iterate an explicit ordered batch. Preserve
     equal items through the final Lua consumer. Bound queues by count and bytes. Apply backpressure
     off the UI thread or terminate with a visible overflow error.
+  - A refresh failure can be state on a live subscription. Close a broken transport and retire
+    its generation before reconnecting. If an ordered consumer throws, end delivery visibly.
+    A snapshot restores current state but cannot recover a missed action.
 - **Completions** carry context generation, owner, task or subscription ID, grant epoch and,
   for UI work, mount generation. Include the attachment for renderer-owned work only.
   Retire delivery tokens before cancellation. Recheck liveness and permissions before entering
@@ -418,7 +475,8 @@ app policy + audience + installed capabilities + current bundle hash
   Compare required IDs individually so adding an unrelated component preserves compatibility.
   Capability availability never grants permission. Recheck against the installed binary at
   activation and on restart. Keep a compatible current bundle on failure. At startup fall back
-  to the shipped bundle if the previously active one is incompatible.
+  to the shipped bundle only when it is compatible with both the binary and current stored
+  data. Use native recovery if no compatible bundle remains.
 - **Resolution.** Local providers can choose bundled assets or offline alternatives. Later, remote
   providers may ask a server to select a bundle, then stage it locally outside startup. The app
   controls which audience fields it shares. It can compose remote and local providers with explicit
@@ -426,8 +484,13 @@ app policy + audience + installed capabilities + current bundle hash
   assets and uses a local fixture for tests. M2 adds debug reload.
 - **Health.** Core reports `MountStarted`, `FirstFrameApplied` after the renderer's first commit,
   `MountHealthy` after the host confirms usability, `MountFailed` and `Disposed`, each scoped to
-  the mount generation. An acknowledgement alone cannot prove health. The host owns any durable
-  launch marker before mount, promotion criteria, quarantine and recovery policy.
+  the mount generation. Require presentation and a usable root with a reachable action or
+  navigation before confirmation. Rotation preserves a healthy mount. Pending confirmation
+  must come from the new attachment. An acknowledgement alone cannot prove health.
+- **Later launch recovery.** The host owns durable markers, promotion and quarantine. An
+  unfinished launch indicates interruption. Never erase accounts or blacklist a pack on this
+  alone. Evaluate reversible native safe start after two correlated pre-health failures of
+  the same build and bundle. Reset the count on health. Defer durable journals with OTA.
 - **Later OTA.** Decide which changes can ship remotely when the first remote provider is designed.
   Introduce specialized interfaces only when real implementations need them.
   Channels, per-user selection, rollouts and whole-file or binary deltas can live in provider
@@ -491,8 +554,9 @@ Each rule is one line, with its reason.
     sources), never behavior. Codegen is opt-in per supported target and off on iOS. The dev
     transport is absent from release builds. *Behavior forks multiply test cases, and Cargo feature
     unification can't express user permissions.*
-19. **Errors are typed per crate and converted at boundaries.** No panic crosses FFI (`catch_unwind` in
-    `perigee-ffi`). *A bug in one layer shows up as an error, not a crash.*
+19. **Convert typed errors at each boundary.** Prevent unwinding across FFI. Guard exports,
+    callbacks, engine and worker entry points separately. `catch_unwind` only catches unwinding
+    in the protected call. Abort and fatal native failures need next-launch handling.
 20. **Tables over branches.** Component and module registries, not `match` over kinds in renderers.
     *Adding a case adds a row, not a branch in five places.*
 21. **Comments say why.** Files have one responsibility. A deferred limit is marked
@@ -587,6 +651,8 @@ through its Perigee API. Switching transports should change only the adapters an
 - Check theme scope replay, reset after reuse, colour-only updates with no engine measurement
   or layout, and a font change that invalidates the right ancestors. Exercise an external
   component under two scopes using public APIs.
+- Inject lost acknowledgements, failed repair, stale resets, a throwing observer and an
+  unanswered write. Require bounded recovery, redaction and one submission in the fixture.
 - Replay graph failures, duplicate ordered items, stale renderer callbacks and out-of-order
   completions using fake hosts and injected time. Assert clean disposal after repeated mounts.
 - `cargo deny` bans app or domain crates and duplicate heavy dependencies.
