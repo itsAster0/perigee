@@ -1,0 +1,5 @@
+# Tools for this throwaway spike only. Task 4 creates the repository's root mise.toml.
+[tools]
+java = "26"
+kotlin-toolchain = "0.13.0"
+rust = { version = "1.100.1", targets = "aarch64-linux-android" }

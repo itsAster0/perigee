@@ -1,0 +1,28 @@
+[package]
+name = "luau-arm64"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "probe"
+path = "src/main.rs"
+
+[features]
+codegen = ["mlua/luau-jit"]
+
+[dependencies]
+mlua = { version = "=0.11.6", features = ["luau"] }
+blake3 = "1"
+
+# The baseline from ARCHITECTURE.md "Release composition".
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+strip = "symbols"
+
+[workspace]
