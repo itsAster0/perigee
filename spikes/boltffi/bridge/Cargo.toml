@@ -1,0 +1,13 @@
+[package]
+name = "bridge"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+# No `boltffi` here on purpose: the bridge may only use what the facade re-exports.
+[dependencies]
+facade = { path = "../facade" }
+appffi = { path = "../appffi" }
