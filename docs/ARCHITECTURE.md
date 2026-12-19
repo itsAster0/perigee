@@ -117,6 +117,20 @@ and prioritizes cancellation and disposal. Each plugin has queue, byte and work 
 observer notifications through bounded queues. Drop or coalesce telemetry before delaying the UI.
 A deadline can discard a late result but cannot preempt a blocking native function.
 
+### Engine driver
+
+Use one private scheduling turn for the default owner thread and deterministic test driver.
+Process shutdown, revocation and expired deadlines promptly. Rotate fairly among ready
+contexts, preserve stream order and flush dirty bindings before layout. Never wait on an
+external job or renderer acknowledgement. Arm the wakeup and recheck readiness before sleeping
+until the next input or deadline. Check elapsed monotonic time within turns. Keep wall time
+for application timestamps. Revalidate sessions after resume.
+
+Use concrete types inside hot loops and dispatch once per operation or batch at extension
+boundaries. Keep the driver, worker pool, Taffy internals, graph and allocator private. Require
+measured benefit and two independent host needs before publishing a worker executor. Keep
+runtime-specific adapters in optional packages. See [runtime evidence](research/reports/Perigee%20runtime%20and%20extensibility.md).
+
 ### Resource accounting
 
 Expose validated limits through the host SDK. Rust shares admission across engines in the
@@ -321,7 +335,7 @@ pub trait Module {
 }
 pub enum Reply {
     Ready(Value),
-    Pending(WorkerJob),
+    Pending(PendingWork),
     Stream(Subscription),
 }
 ```
@@ -337,9 +351,10 @@ pub enum Reply {
   see `mlua`, so the language behind `perigee-vm` can change.
 - **Dispatch** must return promptly. Sync is opt-in for bounded, pure, small operations with no
   I/O, blocking locks, UI access or VM re-entry. Reject replies that disagree with the declared mode.
-- **Async** is the default for expensive work. Dispatch owned inputs to a bounded worker pool.
-  An async function can still block when polled. Only short coordination and delivery run on the
-  engine executor. Return a typed overload error when a queue is full.
+- **Async** is the default for expensive work. `PendingWork` represents a short owned worker
+  job or an externally completed request. Reuse one pending mechanism if it supports both
+  without blocking. Only short coordination and delivery run on the engine executor.
+  Return a typed overload error when a queue is full.
 - **Subscriptions** declare state or ordered delivery in the descriptor. Expose initial, value,
   error and closed status. Register the subscriber and take its first versioned snapshot atomically,
   or subscribe first and reread with version checks. Cancel once on owner disposal, context
@@ -383,6 +398,27 @@ The app's bridge links the factory, and its policy grants `html.parse` to chosen
 `local doc = await(require("@myapp/html").parse(source))` inside a task. No parser code, URL loading
 or network access enters Perigee. Perigee tests the same mechanics with a synthetic module.
 
+#### External service lifetimes
+
+- Capture a typed client in the module factory. Prefer an existing client, then a borrowed
+  active runtime or a lazily started bounded runtime owned by the adapter. Check readiness
+  with a deadline. Start once per owner and bound waiters. Keep runtime types inside adapters.
+  Add a discovery registry only if independent plugins repeat lifecycle or lookup work that
+  factory injection cannot cover.
+- Reserve request bytes, a bounded result slot and execution capacity before submission.
+  A refusal returns all reservations. Acceptance transfers a one-use reply token and a
+  separate job exit guard. Enqueue even inline completions for a later owner turn. Never
+  reenter the VM. A failed submission cannot also deliver a reply.
+- Resolve the caller once. Retire delivery rights before requesting cancellation. Recheck
+  context, owner, session generation and grants at delivery. Ignore late replies. Release
+  execution capacity only on actual exit, even after timeout. An external job consumes
+  plugin capacity without occupying a Perigee worker. Preserve uncertain write outcomes.
+- Give each mount its own authorized subscription. Keep shared clients alive for surviving
+  owners. On session change revoke the old generation before cancellation. On service failure
+  fail pending callers once and restart only by explicit policy. On host exit stop admission,
+  drain owned services and then release owned runtimes away from UI and VM threads. Never
+  shut down borrowed infrastructure. Report stuck work and retain its charge until it exits.
+
 ### 2. Native components
 
 A component is a schema plus platform code:
@@ -424,6 +460,27 @@ A component is a schema plus platform code:
 - **iOS (later):** the same contract in Swift.
 - **Built-ins** (`View`, `Text`, `Button`, ...) register through this same registry. If the built-ins
   can't be written with the public API, the API is incomplete.
+
+#### Renderer compatibility
+
+- The [protocol](superpowers/specs/2026-12-18-perigee-design.md#engine--native-protocol)
+  and behavior tests define compatibility across Rust, Kotlin and Swift. Supply a minimal
+  reference host. Run built-ins, independent adapters and direct Rust transports through
+  the same revision, failure, environment, input and disposal vectors.
+- Keep one semantic descriptor per qualified component. A host selects exactly one matching
+  control provider per required component before mount, independent of registration order.
+  Distinguish provider IDs from component IDs and bundle providers. Reject duplicate IDs,
+  ambiguous selections and incompatible fingerprints. A design system supplies a compatible
+  set of providers, roles and defaults. Allow explicit per-control replacement.
+- Providers supply rendering and measurement together. Key metric caches by selected provider
+  and metric generation. Reflow on changed metrics. Keep activation, focus, disabled behavior,
+  accessible role, name and event order stable. A behavior change needs a different contract.
+  Use only declared optional fallbacks. Report component, provider and missing capability
+  before pack services start. Never silently substitute a label for a required editor.
+- Publish tested engine and adapter versions, named maintainers, shared fixtures and migration
+  instructions before outside adoption. Require an overlap release and rollback exercise for
+  breaking changes to supported contracts. Keep experimental pairings exact. Consider a stable
+  binary ABI only for independent binary distribution. See [historical evidence](research/reports/Perigee%20extension%20lessons%20from%20history.md).
 
 #### Theme resolution
 

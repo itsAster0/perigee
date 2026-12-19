@@ -13,6 +13,8 @@ Status: **planning only. Start at M0, Task 1.** No code exists yet.
 | `docs/superpowers/specs/2026-12-18-perigee-design.md` | What Perigee is: goals, protocol, layout, navigation, packs, milestones |
 | `docs/ARCHITECTURE.md` | Crate layers, plugins, pack delivery, engine transport, 40 rules and CI guards |
 | `docs/superpowers/plans/2026-12-18-m1-cards.md` | M0 experiments (1–4b), M1 Cards (5–16) and M1.5 extensions (17–20) |
+| `docs/research/reports/Perigee extension lessons from history.md` | Control replacement, renderer compatibility and upgrades |
+| `docs/research/reports/Perigee runtime and extensibility.md` | Owner loop, external runtimes, service lifetimes and Iroh |
 | `docs/research/reports/Memory and performance budgets for Perigee.md` | VM probes, memory accounting and native benchmark targets |
 | `docs/research/reports/Error handling and recovery for Perigee.md` | Failure ownership, isolated probes, retry limits and recovery tests |
 | `docs/research/reports/Styling and theming for Perigee.md` | Typed styles, nested themes, native defaults and palette benchmarks |
@@ -66,6 +68,9 @@ If docs disagree, the design spec wins, then ARCHITECTURE.md, then the plan. The
 - **Give state one owner.** Use [scoped signals](docs/ARCHITECTURE.md#reactive-graph) and
   named actions in Luau, pure reducers for workflows and app repositories for shared records.
   Preserve ordered events through delivery. Keep renderer attachment and mount lifetimes separate.
+- **Prove portability one change at a time.** Use the [renderer contract](docs/ARCHITECTURE.md#renderer-compatibility)
+  for built-ins and external controls. Inject typed service clients. Track caller cancellation
+  separately from [job exit](docs/ARCHITECTURE.md#external-service-lifetimes).
 - **Keep the transport replaceable.** Confine BoltFFI to `perigee-ffi` and the native adapters.
   Follow the [transport rules](docs/ARCHITECTURE.md#engine-transport) for every backend.
 - **Native capabilities are opt-in.** Use the public [native integration hooks](docs/ARCHITECTURE.md#native-integrations)
