@@ -1,0 +1,17 @@
+product: android/app
+
+settings:
+  android:
+    applicationId: dev.perigee.spike.measure
+    namespace: dev.perigee.spike.measure
+    minSdk: 28
+  compose:
+    enabled: true
+  jvm:
+    jdk:
+      version: 26
+
+dependencies:
+  - androidx.activity:activity-compose:1.13.0
+  - $compose.foundation
+  - $compose.material3
