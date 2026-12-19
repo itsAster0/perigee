@@ -6,9 +6,9 @@ They reflect the design at the time of each investigation. For current decisions
 the [design](../superpowers/specs/2026-12-18-perigee-design.md), then the
 [architecture rules](../ARCHITECTURE.md) and the [implementation plan](../superpowers/plans/2026-12-18-m1-cards.md).
 
-The runtime notes include an earlier the reference app integration study. The standalone runtime
-report supersedes that proposal. The reference app links use a fixed revision where the source
-matched. Plain source paths refer to the the reference app checkout used during research.
+Research is history, not requirements. Some notes cite an earlier app-specific script engine as
+evidence. Its paths and links may not be reachable, and nothing in Perigee depends on it. The
+runtime notes include an earlier integration study that the standalone runtime report supersedes.
 
 | Report | Supporting notes |
 |---|---|
