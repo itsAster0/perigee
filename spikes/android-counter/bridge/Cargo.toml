@@ -1,0 +1,13 @@
+[package]
+name = "bridge"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+boltffi = "=0.32.1"
+engine = { path = "../engine" }
+async-channel = "2"
