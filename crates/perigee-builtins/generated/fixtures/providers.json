@@ -1,0 +1,415 @@
+{
+  "cases": [
+    {
+      "accepted": [
+        {
+          "behaviors": [
+            "accessible_name",
+            "disabled",
+            "focus",
+            "keyboard",
+            "press"
+          ],
+          "component": "@perigee/button",
+          "fingerprint": "29a5f84a7ee6842b",
+          "id": "@perigee/button-fixture",
+          "variants": [
+            "filled",
+            "tonal",
+            "outlined",
+            "plain"
+          ]
+        },
+        {
+          "behaviors": [
+            "accessible_name",
+            "disabled",
+            "focus",
+            "keyboard",
+            "press"
+          ],
+          "component": "@perigee/button",
+          "fingerprint": "29a5f84a7ee6842b",
+          "id": "@perigee/button-fixture",
+          "variants": [
+            "filled",
+            "tonal",
+            "plain"
+          ]
+        }
+      ],
+      "component": "@perigee/button",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/button",
+            "fingerprint": "29a5f84a7ee6842a",
+            "id": "@perigee/button-fixture",
+            "variants": [
+              "filled",
+              "tonal",
+              "outlined",
+              "plain"
+            ]
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "disabled",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/button",
+            "fingerprint": "29a5f84a7ee6842b",
+            "id": "@perigee/button-fixture",
+            "variants": [
+              "filled",
+              "tonal",
+              "outlined",
+              "plain"
+            ]
+          },
+          "why": "behavior accessible_name"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/button",
+            "fingerprint": "29a5f84a7ee6842b",
+            "id": "@perigee/button-fixture",
+            "variants": [
+              "filled",
+              "tonal",
+              "outlined",
+              "plain"
+            ]
+          },
+          "why": "behavior disabled"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/button",
+            "fingerprint": "29a5f84a7ee6842b",
+            "id": "@perigee/button-fixture",
+            "variants": [
+              "filled",
+              "tonal",
+              "outlined",
+              "plain"
+            ]
+          },
+          "why": "behavior focus"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "press"
+            ],
+            "component": "@perigee/button",
+            "fingerprint": "29a5f84a7ee6842b",
+            "id": "@perigee/button-fixture",
+            "variants": [
+              "filled",
+              "tonal",
+              "outlined",
+              "plain"
+            ]
+          },
+          "why": "behavior keyboard"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard"
+            ],
+            "component": "@perigee/button",
+            "fingerprint": "29a5f84a7ee6842b",
+            "id": "@perigee/button-fixture",
+            "variants": [
+              "filled",
+              "tonal",
+              "outlined",
+              "plain"
+            ]
+          },
+          "why": "behavior press"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/button",
+            "fingerprint": "29a5f84a7ee6842b",
+            "id": "@perigee/button-fixture",
+            "variants": [
+              "tonal",
+              "outlined",
+              "plain"
+            ]
+          },
+          "why": "variant filled"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/button",
+            "fingerprint": "29a5f84a7ee6842b",
+            "id": "@perigee/button-fixture",
+            "variants": [
+              "filled",
+              "outlined",
+              "plain"
+            ]
+          },
+          "why": "variant tonal"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/button",
+            "fingerprint": "29a5f84a7ee6842b",
+            "id": "@perigee/button-fixture",
+            "variants": [
+              "filled",
+              "tonal",
+              "outlined"
+            ]
+          },
+          "why": "variant plain"
+        }
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "behaviors": [
+            "scroll"
+          ],
+          "component": "@perigee/scroll",
+          "fingerprint": "2cb963cf1e08fcfb",
+          "id": "@perigee/scroll-fixture",
+          "variants": []
+        }
+      ],
+      "component": "@perigee/scroll",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "scroll"
+            ],
+            "component": "@perigee/scroll",
+            "fingerprint": "2cb963cf1e08fcfa",
+            "id": "@perigee/scroll-fixture",
+            "variants": []
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [],
+            "component": "@perigee/scroll",
+            "fingerprint": "2cb963cf1e08fcfb",
+            "id": "@perigee/scroll-fixture",
+            "variants": []
+          },
+          "why": "behavior scroll"
+        }
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "behaviors": [
+            "accessible_name"
+          ],
+          "component": "@perigee/text",
+          "fingerprint": "44985d18b90c92b0",
+          "id": "@perigee/text-fixture",
+          "variants": []
+        }
+      ],
+      "component": "@perigee/text",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name"
+            ],
+            "component": "@perigee/text",
+            "fingerprint": "44985d18b90c92b1",
+            "id": "@perigee/text-fixture",
+            "variants": []
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [],
+            "component": "@perigee/text",
+            "fingerprint": "44985d18b90c92b0",
+            "id": "@perigee/text-fixture",
+            "variants": []
+          },
+          "why": "behavior accessible_name"
+        }
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "behaviors": [
+            "accessible_name",
+            "disabled",
+            "focus",
+            "keyboard",
+            "press"
+          ],
+          "component": "@perigee/view",
+          "fingerprint": "5b66fcc25081d957",
+          "id": "@perigee/view-fixture",
+          "variants": []
+        }
+      ],
+      "component": "@perigee/view",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/view",
+            "fingerprint": "5b66fcc25081d956",
+            "id": "@perigee/view-fixture",
+            "variants": []
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "disabled",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/view",
+            "fingerprint": "5b66fcc25081d957",
+            "id": "@perigee/view-fixture",
+            "variants": []
+          },
+          "why": "behavior accessible_name"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/view",
+            "fingerprint": "5b66fcc25081d957",
+            "id": "@perigee/view-fixture",
+            "variants": []
+          },
+          "why": "behavior disabled"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/view",
+            "fingerprint": "5b66fcc25081d957",
+            "id": "@perigee/view-fixture",
+            "variants": []
+          },
+          "why": "behavior focus"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "press"
+            ],
+            "component": "@perigee/view",
+            "fingerprint": "5b66fcc25081d957",
+            "id": "@perigee/view-fixture",
+            "variants": []
+          },
+          "why": "behavior keyboard"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard"
+            ],
+            "component": "@perigee/view",
+            "fingerprint": "5b66fcc25081d957",
+            "id": "@perigee/view-fixture",
+            "variants": []
+          },
+          "why": "behavior press"
+        }
+      ]
+    }
+  ],
+  "note": "Generated by `perigee generate`."
+}

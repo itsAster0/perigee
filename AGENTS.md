@@ -85,6 +85,9 @@ If docs disagree, the design spec wins, then ARCHITECTURE.md, then the plan. The
 ## Commands
 
 `mise install` sets up the tools. `mise run check` runs formatting, lint, tests, architecture and
-dependency checks. Run it before saying a task is done.
+dependency checks, generated code and strict Luau. Run it before saying a task is done.
 
-Task 6 adds generation and strict Luau checks. Task 17 adds the external plugin build and tests.
+- `mise run generate` after changing a descriptor or `lua/std`.
+- `mise run check-completions` after changing the generator or the Luau tools.
+
+Task 17 adds the external plugin build and tests.

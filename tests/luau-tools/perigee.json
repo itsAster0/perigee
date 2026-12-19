@@ -1,0 +1,9 @@
+{
+  "id": "luau-tools",
+  "targets": {
+    "android": { "renderer": "@perigee/compose" },
+    "ios": { "renderer": "@perigee/swiftui" }
+  },
+  "packs": ["valid", "invalid"],
+  "plugins": ["../../crates/perigee-builtins"]
+}

@@ -1,0 +1,27 @@
+{
+  "component": "@perigee/button",
+  "luau": "Button",
+  "version": "1.0",
+  "doc": "The platform's own button.",
+  "style": ["item"],
+  "children": "none",
+  "measure": {
+    "text": {
+      "text": "label",
+      "role": { "fixed": "label" },
+      "frame": { "metric": "button", "by": "variant" }
+    }
+  },
+  "a11y": { "role": "button", "name_from": "label" },
+  "behaviors": ["accessible_name", "disabled", "focus", "keyboard", "press"],
+  "variants": { "prop": "variant", "fallbacks": { "outlined": "tonal" } },
+  "props": [
+    { "id": 1, "name": "label", "type": "string", "required": true },
+    { "id": 2, "name": "variant", "type": { "choice": ["filled", "tonal", "outlined", "plain"] }, "default": "filled" },
+    { "id": 3, "name": "disabled", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 4, "name": "destructive", "type": "bool", "default": false, "effect": "paint", "doc": "The action deletes or can't be undone. Any variant can be destructive." }
+  ],
+  "events": [
+    { "id": 1, "name": "on_press" }
+  ]
+}

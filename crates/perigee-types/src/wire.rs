@@ -1,0 +1,570 @@
+//! The messages between the engine and a renderer, and their bytes.
+//!
+//! The format is little-endian and never names a component's props, so a plugin adds its own
+//! without changes here. Every length is checked against what is left before anything is
+//! allocated. Decoding proves that a message is well formed. Only `ComponentSpec::check` proves
+//! that its props are right.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::sync::Arc;
+
+use crate::env::{Contrast, ControlMetrics, Env, Metrics};
+use crate::geometry::{Edges, PxRect};
+use crate::ids::{
+    AttachmentId, BindingGen, ComponentId, EnvRev, EventId, EventSet, MountGen, NodeId, PropId,
+    Rev, SurfaceId,
+};
+use crate::schema::{MAX_SCOPES, MAX_SPANS, MAX_TEXT, PropSet};
+use crate::value::{Color, ColorPart, ColorRole, Length, Palette, PropValue, Scope, Space, Span};
+
+/// Leads every message. Increase it with every change to the bytes. A renderer with another number is refused.
+pub const PROTOCOL_VERSION: u16 = 1;
+
+/// One encoded message.
+pub const MAX_MESSAGE: usize = 8 * 1024 * 1024;
+
+/// The renderer connection that a message belongs to. Anything from a retired one is dropped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Target {
+    pub surface: SurfaceId,
+    pub mount_gen: MountGen,
+    pub attachment: AttachmentId,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Op {
+    Create {
+        id: NodeId,
+        kind: ComponentId,
+    },
+    Set {
+        id: NodeId,
+        props: PropSet,
+    },
+    Reset {
+        id: NodeId,
+        prop: PropId,
+    },
+    Insert {
+        parent: NodeId,
+        id: NodeId,
+        index: u32,
+    },
+    /// The index counts after the node has left its old place.
+    Move {
+        parent: NodeId,
+        id: NodeId,
+        index: u32,
+    },
+    /// Takes the children along.
+    Remove {
+        id: NodeId,
+    },
+    /// Publishes which events have handlers, together with the generation they belong to.
+    Bind {
+        id: NodeId,
+        binding_gen: BindingGen,
+        events: EventSet,
+    },
+    Place {
+        id: NodeId,
+        rect: PxRect,
+    },
+}
+
+/// What a turn changed, for layout and the renderer alike.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Changes {
+    pub ops: Vec<Op>,
+    pub dirty: DirtySet,
+}
+
+/// Live nodes whose own size or place may have changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DirtySet {
+    pub geometry: BTreeSet<NodeId>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Batch {
+    pub target: Target,
+    /// The revision this one builds on. The renderer asks for a snapshot if it has another.
+    pub base_rev: Rev,
+    pub rev: Rev,
+    pub env_rev: EnvRev,
+    pub ops: Vec<Op>,
+}
+
+/// Everything about one node, so a renderer can start from nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeRecord {
+    pub id: NodeId,
+    pub kind: ComponentId,
+    /// Listed before its children. `None` for the root.
+    pub parent: Option<NodeId>,
+    pub props: PropSet,
+    pub binding_gen: BindingGen,
+    pub events: EventSet,
+    pub rect: PxRect,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Snapshot {
+    pub target: Target,
+    pub rev: Rev,
+    pub env_rev: EnvRev,
+    /// Parents before children, siblings in order.
+    pub nodes: Vec<NodeRecord>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ToRenderer {
+    Batch(Batch),
+    Snapshot(Snapshot),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Event {
+    pub target: Target,
+    pub node: NodeId,
+    pub binding_gen: BindingGen,
+    /// What was on screen when it happened.
+    pub observed_rev: Rev,
+    pub name: EventId,
+    /// Counts up within one attachment and binding.
+    pub seq: u64,
+    pub payload: PropSet,
+}
+
+/// The renderer published this revision. It says nothing about what the user has seen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ack {
+    pub target: Target,
+    pub rev: Rev,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ControlKind {
+    /// Wants a full snapshot first.
+    Attach,
+    Detach,
+    /// Lost its place, and stays paused until a snapshot arrives.
+    Resync,
+    /// The host saw a usable root on screen.
+    ConfirmHealthy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Control {
+    pub target: Target,
+    pub kind: ControlKind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnvUpdate {
+    pub target: Target,
+    pub env_rev: EnvRev,
+    pub env: Env,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ToEngine {
+    Event(Event),
+    Ack(Ack),
+    Control(Control),
+    Env(EnvUpdate),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WireError {
+    Protocol { expected: u16, found: u16 },
+    Truncated,
+    TrailingBytes,
+    TooLarge,
+    NotUtf8,
+    NotFinite,
+    UnorderedKeys,
+    UnknownTag { what: &'static str, tag: u8 },
+}
+
+impl fmt::Display for WireError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Protocol { expected, found } => {
+                write!(f, "protocol {found}, but this side speaks {expected}")
+            }
+            Self::Truncated => f.write_str("message ends too early"),
+            Self::TrailingBytes => f.write_str("bytes after the end of the message"),
+            Self::TooLarge => f.write_str("message over its limit"),
+            Self::NotUtf8 => f.write_str("text is not UTF-8"),
+            Self::NotFinite => f.write_str("number is not finite"),
+            Self::UnorderedKeys => f.write_str("keys out of order"),
+            Self::UnknownTag { what, tag } => write!(f, "unknown {what} {tag}"),
+        }
+    }
+}
+
+impl std::error::Error for WireError {}
+
+type Result<T> = std::result::Result<T, WireError>;
+
+#[derive(Default)]
+struct Writer(Vec<u8>);
+
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, count: usize) -> Result<&'a [u8]> {
+        let (head, rest) = self.0.split_at_checked(count).ok_or(WireError::Truncated)?;
+        self.0 = rest;
+        Ok(head)
+    }
+
+    fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let (head, rest) = self.0.split_first_chunk().ok_or(WireError::Truncated)?;
+        self.0 = rest;
+        Ok(*head)
+    }
+
+    /// A count of items that each take at least `smallest` bytes, so a lie can't reserve memory.
+    fn count(&mut self, smallest: usize, limit: usize) -> Result<usize> {
+        let count = u32::read(self)? as usize;
+        if count > limit {
+            return Err(WireError::TooLarge);
+        }
+        if count > self.0.len() / smallest {
+            return Err(WireError::Truncated);
+        }
+        Ok(count)
+    }
+}
+
+/// Symmetric by construction: each type writes and reads its fields in one place.
+trait Wire: Sized {
+    fn write(&self, out: &mut Writer);
+    fn read(input: &mut Reader<'_>) -> Result<Self>;
+}
+
+macro_rules! wire_numbers {
+    ($($type:ty)*) => {$(
+        impl Wire for $type {
+            fn write(&self, out: &mut Writer) {
+                out.0.extend(self.to_le_bytes());
+            }
+            fn read(input: &mut Reader<'_>) -> Result<Self> {
+                input.array().map(Self::from_le_bytes)
+            }
+        }
+    )*};
+}
+wire_numbers!(u8 u16 u32 u64 i32);
+
+macro_rules! wire_floats {
+    ($($type:ty)*) => {$(
+        impl Wire for $type {
+            fn write(&self, out: &mut Writer) {
+                out.0.extend(self.to_le_bytes());
+            }
+            fn read(input: &mut Reader<'_>) -> Result<Self> {
+                let value = input.array().map(Self::from_le_bytes)?;
+                if value.is_finite() { Ok(value) } else { Err(WireError::NotFinite) }
+            }
+        }
+    )*};
+}
+wire_floats!(f32 f64);
+
+macro_rules! wire_structs {
+    ($($type:ident { $($field:ident),* })*) => {$(
+        impl Wire for $type {
+            fn write(&self, out: &mut Writer) {
+                $(self.$field.write(out);)*
+            }
+            fn read(input: &mut Reader<'_>) -> Result<Self> {
+                Ok(Self { $($field: Wire::read(input)?),* })
+            }
+        }
+    )*};
+}
+
+macro_rules! wire_ids {
+    ($($type:ident)*) => {$(
+        impl Wire for $type {
+            fn write(&self, out: &mut Writer) {
+                self.0.write(out);
+            }
+            fn read(input: &mut Reader<'_>) -> Result<Self> {
+                Wire::read(input).map(Self)
+            }
+        }
+    )*};
+}
+
+/// Enums as one byte, then the fields of the variant.
+macro_rules! wire_enums {
+    ($($type:ident, $what:literal { $($tag:literal => $variant:ident $({ $($field:ident),* })? $(($($item:ident),*))?,)* })*) => {$(
+        impl Wire for $type {
+            fn write(&self, out: &mut Writer) {
+                match self {
+                    $(Self::$variant $({ $($field),* })? $(($($item),*))? => {
+                        out.0.push($tag);
+                        $($($field.write(out);)*)?
+                        $($($item.write(out);)*)?
+                    })*
+                }
+            }
+            fn read(input: &mut Reader<'_>) -> Result<Self> {
+                Ok(match u8::read(input)? {
+                    $($tag => {
+                        $($(let $field = Wire::read(input)?;)*)?
+                        $($(let $item = Wire::read(input)?;)*)?
+                        Self::$variant $({ $($field),* })? $(($($item),*))?
+                    })*
+                    tag => return Err(WireError::UnknownTag { what: $what, tag }),
+                })
+            }
+        }
+    )*};
+}
+
+wire_ids! {
+    NodeId SurfaceId MountGen AttachmentId BindingGen Rev EnvRev ComponentId PropId EventId EventSet
+}
+
+wire_structs! {
+    PxRect { x, y, w, h }
+    Target { surface, mount_gen, attachment }
+    Palette { light, dark, light_contrast, dark_contrast }
+    Span { text, size, weight, italic, color }
+    NodeRecord { id, kind, parent, props, binding_gen, events, rect }
+    Batch { target, base_rev, rev, env_rev, ops }
+    Snapshot { target, rev, env_rev, nodes }
+    Event { target, node, binding_gen, observed_rev, name, seq, payload }
+    Ack { target, rev }
+    Control { target, kind }
+    EnvUpdate { target, env_rev, env }
+    ControlMetrics { inset, min_width, min_height }
+    Metrics { generation, controls }
+    Env {
+        viewport_px, insets_px, density, font_scale, locale, rtl, contrast, reduced_motion,
+        reduced_transparency, differentiate_without_color, font_rev, theme_rev, metrics
+    }
+}
+
+wire_enums! {
+    Contrast, "contrast" { 0 => Standard, 1 => Medium, 2 => High, }
+    ColorRole, "color role" { 1 => Surface, 2 => Accent, 3 => Critical, }
+    ColorPart, "color part" { 1 => Fill, 2 => Ink, }
+    Color, "color" { 1 => Role(role, part), 2 => Literal(palette), }
+    Space, "space" { 1 => Xs, 2 => Sm, 3 => Md, 4 => Lg, 5 => Xl, }
+    Length, "length" { 0 => Auto, 1 => Fixed(value), 2 => Percent(value), 3 => Space(space), }
+    PropValue, "value" {
+        1 => Bool(value),
+        2 => Int(value),
+        3 => Number(value),
+        4 => Str(value),
+        5 => Choice(value),
+        6 => Color(value),
+        7 => Length(value),
+        8 => Spans(value),
+        9 => Scopes(value),
+    }
+    Op, "operation" {
+        1 => Create { id, kind },
+        2 => Set { id, props },
+        3 => Reset { id, prop },
+        4 => Insert { parent, id, index },
+        5 => Move { parent, id, index },
+        6 => Remove { id },
+        7 => Bind { id, binding_gen, events },
+        8 => Place { id, rect },
+    }
+    ControlKind, "control" { 1 => Attach, 2 => Detach, 3 => Resync, 4 => ConfirmHealthy, }
+    ToRenderer, "message" { 1 => Batch(value), 2 => Snapshot(value), }
+    ToEngine, "message" { 1 => Event(value), 2 => Ack(value), 3 => Control(value), 4 => Env(value), }
+}
+
+impl Wire for bool {
+    fn write(&self, out: &mut Writer) {
+        out.0.push(u8::from(*self));
+    }
+    fn read(input: &mut Reader<'_>) -> Result<Self> {
+        match u8::read(input)? {
+            0 => Ok(false),
+            1 => Ok(true),
+            tag => Err(WireError::UnknownTag {
+                what: "boolean",
+                tag,
+            }),
+        }
+    }
+}
+
+impl Wire for String {
+    fn write(&self, out: &mut Writer) {
+        (self.len() as u32).write(out);
+        out.0.extend(self.as_bytes());
+    }
+    fn read(input: &mut Reader<'_>) -> Result<Self> {
+        let length = input.count(1, MAX_TEXT)?;
+        let text = std::str::from_utf8(input.take(length)?).map_err(|_| WireError::NotUtf8)?;
+        Ok(text.to_owned())
+    }
+}
+
+impl<T: Wire> Wire for Option<T> {
+    fn write(&self, out: &mut Writer) {
+        self.is_some().write(out);
+        if let Some(value) = self {
+            value.write(out);
+        }
+    }
+    fn read(input: &mut Reader<'_>) -> Result<Self> {
+        bool::read(input)?.then(|| T::read(input)).transpose()
+    }
+}
+
+impl<T: Wire> Wire for Edges<T> {
+    fn write(&self, out: &mut Writer) {
+        for edge in [&self.start, &self.top, &self.end, &self.bottom] {
+            edge.write(out);
+        }
+    }
+    fn read(input: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self {
+            start: T::read(input)?,
+            top: T::read(input)?,
+            end: T::read(input)?,
+            bottom: T::read(input)?,
+        })
+    }
+}
+
+impl<A: Wire, B: Wire> Wire for (A, B) {
+    fn write(&self, out: &mut Writer) {
+        self.0.write(out);
+        self.1.write(out);
+    }
+    fn read(input: &mut Reader<'_>) -> Result<Self> {
+        Ok((A::read(input)?, B::read(input)?))
+    }
+}
+
+impl<T: Wire> Wire for Arc<T> {
+    fn write(&self, out: &mut Writer) {
+        self.as_ref().write(out);
+    }
+    fn read(input: &mut Reader<'_>) -> Result<Self> {
+        T::read(input).map(Self::new)
+    }
+}
+
+/// How many entries a collection may have, and the fewest bytes one entry takes.
+trait Listed {
+    const LIMIT: usize;
+    const SMALLEST: usize;
+}
+
+impl Listed for Op {
+    const LIMIT: usize = MAX_MESSAGE;
+    const SMALLEST: usize = 9;
+}
+
+impl Listed for NodeRecord {
+    const LIMIT: usize = MAX_MESSAGE;
+    const SMALLEST: usize = 39;
+}
+
+impl Listed for Span {
+    const LIMIT: usize = MAX_SPANS;
+    const SMALLEST: usize = 8;
+}
+
+impl Listed for Scope {
+    const LIMIT: usize = MAX_SCOPES;
+    const SMALLEST: usize = 4;
+}
+
+impl<T: Wire + Listed> Wire for Vec<T> {
+    fn write(&self, out: &mut Writer) {
+        (self.len() as u32).write(out);
+        for item in self {
+            item.write(out);
+        }
+    }
+    fn read(input: &mut Reader<'_>) -> Result<Self> {
+        let count = input.count(T::SMALLEST, T::LIMIT)?;
+        (0..count).map(|_| T::read(input)).collect()
+    }
+}
+
+/// Keys must ascend, so each map has exactly one encoding and no duplicates.
+impl<K: Wire + Ord, V: Wire> Wire for BTreeMap<K, V> {
+    fn write(&self, out: &mut Writer) {
+        (self.len() as u32).write(out);
+        for (key, value) in self {
+            key.write(out);
+            value.write(out);
+        }
+    }
+    fn read(input: &mut Reader<'_>) -> Result<Self> {
+        let count = input.count(2, 1024)?;
+        let mut map = Self::new();
+        for _ in 0..count {
+            let key = K::read(input)?;
+            if map.last_key_value().is_some_and(|(last, _)| *last >= key) {
+                return Err(WireError::UnorderedKeys);
+            }
+            map.insert(key, V::read(input)?);
+        }
+        Ok(map)
+    }
+}
+
+fn encode<T: Wire>(message: &T) -> Vec<u8> {
+    let mut out = Writer::default();
+    PROTOCOL_VERSION.write(&mut out);
+    message.write(&mut out);
+    out.0
+}
+
+fn decode<T: Wire>(bytes: &[u8]) -> Result<T> {
+    if bytes.len() > MAX_MESSAGE {
+        return Err(WireError::TooLarge);
+    }
+    let mut input = Reader(bytes);
+    let found = u16::read(&mut input)?;
+    if found != PROTOCOL_VERSION {
+        return Err(WireError::Protocol {
+            expected: PROTOCOL_VERSION,
+            found,
+        });
+    }
+    let message = T::read(&mut input)?;
+    if input.0.is_empty() {
+        Ok(message)
+    } else {
+        Err(WireError::TrailingBytes)
+    }
+}
+
+impl ToRenderer {
+    pub fn encode(&self) -> Vec<u8> {
+        encode(self)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        decode(bytes)
+    }
+}
+
+impl ToEngine {
+    pub fn encode(&self) -> Vec<u8> {
+        encode(self)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        decode(bytes)
+    }
+}
