@@ -29,9 +29,8 @@ we offer them.
 **Platforms:** Android first, then iOS, maybe the web later. The engine and its protocol must not
 assume any one toolkit, so a new platform is one more renderer and host, not an engine change.
 
-**Audience.** New applications come first. Cards proves the standalone path. The later
-vitapmate pilot tests a consumer adapter. Keep dependencies pointing from apps to Perigee
-and version the Luau API from the start.
+**Audience.** New applications built on Perigee from scratch. Cards proves that path. Keep
+dependencies pointing from apps to Perigee and version the Luau API from the start.
 
 **Stage:** in development. Anything not needed yet (OTA delivery, store-policy review, public
 packaging) sits behind a module boundary so it can be added or replaced later without touching
@@ -108,10 +107,10 @@ Notes:
 ## Approaches considered
 
 **How the engine knows what changed**
-1. *Re-run the view and diff the tree* (vitapmate today, React). Simple, but the cost grows with the
+1. *Re-run the view and diff the tree* (React). Simple, but the cost grows with the
    screen, not the change. Rejected.
 2. *Signals with components that run once* (SolidJS). A prop bound to a signal updates only that
-   node. **Chosen.** vitapmate already has a Luau signal library to start from.
+   node. **Chosen.**
 
 **Who measures**
 1. *Rust shapes text itself* (bundled fonts). Self-contained, but any difference from native line
@@ -124,8 +123,8 @@ Notes:
    size asynchronously. **Chosen.**
 
 **Building blocks**
-1. *Many high-level widgets in the engine* (vitapmate today). Rejected: this is what stopped
-   scaling.
+1. *Many high-level widgets in the engine.* Rejected: every new widget becomes an engine change,
+   so it stops scaling.
 2. *A few general native components, with everything else in Lua or registered by the app*
    (React Native). **Chosen.**
 
@@ -740,7 +739,7 @@ Not planned yet. These are the known questions, so nothing in the engine closes 
   Replace a complete control set and stress renderer reattachment during navigation and reload.
 - **M3 · Applications.** Validate named grants, revocation, opaque handles and trust isolation
   before exposing privileged services. Test OS permission denial and revocation during headless
-  work. Pilot one vitapmate screen with a native fallback.
+  work. Build one real app screen, beyond the samples, on Perigee.
   Require release traces and an accessibility walkthrough.
 - **M4 · iOS.** SwiftUI host, navigation, text parity, VoiceOver and sample and pilot screens
   on the simulator. Build the renderer without the Swift adapter and run the common transport
@@ -750,14 +749,6 @@ Not planned yet. These are the known questions, so nothing in the engine closes 
   dependencies outside the default host. Follow the [portability checks](../plans/2026-12-18-m1-cards.md#optional-portability-experiments).
 - **Later.** OTA delivery plugins, migration and offline recovery tests, and a web experiment.
   The protocol and public APIs remain unfrozen until an explicit decision.
-
-## Starting points from vitapmate
-
-- `vmate-script`: Luau VM, sandbox, budgets, `reactive.luau` signals and `layout.rs` (Taffy). Adapt
-  these behind regression tests for protected calls, sibling progress and yielded batches.
-  Exclude VTOP host functions and vitapmate's `UiNodeKind` set.
-- vitapmate's pack format (`factory_pack`, sha256, `key_id`) as a starting point for `perigee-pack`.
-- BoltFFI setup and the `gen-kmp-ffi.py` approach to Kotlin bindings.
 
 ## Left to the builder
 

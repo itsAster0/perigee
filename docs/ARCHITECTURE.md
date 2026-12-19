@@ -47,37 +47,28 @@ fallbacks. Selection determines availability. Runtime grants still authorize eac
   linked bytes to selected integrations even when idle. Defer work until use and document
   required startup hooks. See the [release probes](research/reports/Release%20optimization%20for%20Perigee.md).
 
-## What we learned from vitapmate's script engine
+## Lessons from earlier script engines
 
-vitapmate's `rust/vmate-script` is Perigee's predecessor. It works, but it shows what to keep and what
-to avoid.
+These come from building an app-specific Luau engine before Perigee. The rules below encode them.
 
 **Keep:**
-- **The sandbox and budgets.** Memory limit, instruction budget per call, source-only packs (bytecode
-  only from the local compiler, `LocalBytecode`) and path validation (`sandbox.rs`, `loader.rs`).
-- **Opaque handles.** `SecretHandle` is userdata that Lua can hold and pass back but never read or
-  print (`protocol/secret.rs`). Every privileged resource should work this way.
-- **Capability gating.** `Capabilities { allow_captcha }` decides what a VM gets (`sandbox.rs`). The
-  idea is right; the hard-coded struct isn't.
-- **Host-supplied context.** The log sink fills in `flow` and account from the host, never from the
-  script (`host/mod.rs`). Time comes from `ScriptClock`.
-- **Bounded conversions.** `html.rs` pushes results into the Lua table one at a time so a big page
-  can't overflow the stack.
+- **Sandbox and budgets:** a VM memory limit, an instruction budget per call, source-only packs and
+  path validation.
+- **Opaque handles:** privileged resources reach Lua as values it can hold and pass back but never
+  read or print.
+- **Host-supplied context:** logs get their attribution and time from the host, never from the script.
+- **Bounded conversions:** large results are built step by step, so one big input can't overflow the
+  VM stack.
 
 **Avoid:**
-- **A generic engine that depends on the app's domain.** `vmate-script` depends on `vtop-proto` for
-  its HTML parser, HTTP helpers and captcha, so the script engine can't exist without VTOP
-  (`Cargo.toml`, `host/mod.rs`).
-- **Hard-coded globals.** `text`, `html`, `json`, `log`, `captcha`, `ui`, `reactive`, `store`,
-  `vtop_page`, ... are installed by `install_*_globals` functions inside the engine. Adding a feature
-  means editing the engine.
-- **One flag per feature.** `Capabilities` grows a boolean for every feature (`allow_captcha`,
-  `allow_auth`). It should be a list of names that modules declare and packs request.
-- **App protocols inside the engine.** VTOP's page, auth and source state machines
-  (`protocol/machine.rs`) live in the script crate.
-- **UI nodes as a closed engine enum.** About 50 node kinds in `UiNodeKind`, each one an engine change.
-- **VM types everywhere.** Host functions take `&Lua` and build `mlua` tables directly, so the
-  language can't change and every feature is tied to `mlua`'s API.
+- **An engine that depends on an app's domain.** If the engine needs one app's parser or protocol,
+  it can't serve a second app.
+- **Hard-coded globals installed by the engine.** Each new feature then means editing the engine.
+- **One boolean per capability.** Use named grants that modules declare and packs request.
+- **App protocols and state machines inside the engine.**
+- **A closed enum of high-level UI nodes.** Each new widget becomes an engine change.
+- **VM types in every host function.** It ties every feature to one VM library and blocks changing
+  the language.
 
 ## Layers
 
@@ -633,7 +624,7 @@ Each rule is one line, with its reason.
 2. **Extensions depend only on `perigee-sdk`** (and `perigee-types`). *Internals can change without
    breaking apps.*
 3. **Dependencies follow the layer picture.** An architecture test in CI reads `cargo metadata` and
-   fails on a forbidden edge, as vitapmate's `arch_tests.rs` does. *Layering decays silently unless a
+   fails on a forbidden edge. *Layering decays silently unless a
    machine checks it.*
 4. **`mlua` only in `perigee-luau`; `taffy` only in `perigee-layout`; `boltffi` only in `perigee-ffi`.**
    *Each third-party engine sits behind one owner, so it can be replaced.*
@@ -650,8 +641,8 @@ Each rule is one line, with its reason.
 8. **All plugins use the same public API.** Built-ins such as `View`, `Text` and bundled delivery
    register through `Plugin` with no private hooks. *Outside developers can build the same
    extensions while the engine enforces the same guarantees for everyone.*
-9. **No new globals.** Lua gets features only through `require`. *Globals are how vitapmate's engine
-   grew features it couldn't remove.*
+9. **No new globals.** Lua gets features only through `require`. *Globals grow into features the engine
+   can't remove.*
 10. **Grants are named and declared, never boolean fields.** *Adding a feature must not edit
    the engine.*
 11. **Privileged things reach Lua only as opaque handles.** *Lua can't leak what it can't read.*
@@ -698,8 +689,8 @@ Each rule is one line, with its reason.
     same change. *Unfrozen doesn't mean untracked.*
 
 26. **Compose in Lua first.** Add a native component only for native behavior (input, scrolling,
-    platform controls) or a measured performance need. *This keeps the native set from growing into
-    vitapmate's 50 widgets.*
+    platform controls) or a measured performance need. *This keeps the native set small and
+    general.*
 27. **A new component or module lands complete:** descriptor, generated outputs, platform binding,
     measurement, accessibility, lifecycle tests and abuse fixtures. *A missing part should fail
     before mount, not in production.*

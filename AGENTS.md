@@ -46,9 +46,9 @@ If docs disagree, the design spec wins, then ARCHITECTURE.md, then the plan. The
 - **Dependencies:** only those in the plan's Tech Stack. Any other crate or library needs the
   user's OK first.
 - **Devices:** use the Android emulator (`emulator-5554`) and the iOS simulator only. Never use a
-  physical phone: the user's phone holds another app's real data. On the emulator, never uninstall
-  or clear `com.vitap_pal.app` (another project's app). Restore any setting you change, such as
-  font scale.
+  physical phone: it holds the user's real data. On the emulator, only install, change or remove
+  apps you built for this repo; never uninstall or clear other apps. Restore any setting you
+  change, such as font scale.
 - **Toolchains** come from `mise`: Rust, the Kotlin Toolchain (no Gradle), Java. Use `pnpm` for JS,
   `uv` for Python, `brew` for global tools. Never `sudo`.
 - **No secrets** in commits or logs.
