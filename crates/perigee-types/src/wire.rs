@@ -185,6 +185,7 @@ pub enum WireError {
     NotUtf8,
     NotFinite,
     UnorderedKeys,
+    EmptyRange,
     UnknownTag { what: &'static str, tag: u8 },
 }
 
@@ -192,7 +193,7 @@ impl fmt::Display for WireError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Protocol { expected, found } => {
-                write!(f, "protocol {found}, but this side speaks {expected}")
+                write!(f, "version {found}, but this side speaks {expected}")
             }
             Self::Truncated => f.write_str("message ends too early"),
             Self::TrailingBytes => f.write_str("bytes after the end of the message"),
@@ -200,6 +201,7 @@ impl fmt::Display for WireError {
             Self::NotUtf8 => f.write_str("text is not UTF-8"),
             Self::NotFinite => f.write_str("number is not finite"),
             Self::UnorderedKeys => f.write_str("keys out of order"),
+            Self::EmptyRange => f.write_str("a version range that nothing fits"),
             Self::UnknownTag { what, tag } => write!(f, "unknown {what} {tag}"),
         }
     }
@@ -207,15 +209,15 @@ impl fmt::Display for WireError {
 
 impl std::error::Error for WireError {}
 
-type Result<T> = std::result::Result<T, WireError>;
+pub(crate) type Result<T> = std::result::Result<T, WireError>;
 
 #[derive(Default)]
-struct Writer(Vec<u8>);
+pub(crate) struct Writer(Vec<u8>);
 
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(&'a [u8]);
 
 impl<'a> Reader<'a> {
-    fn take(&mut self, count: usize) -> Result<&'a [u8]> {
+    pub(crate) fn take(&mut self, count: usize) -> Result<&'a [u8]> {
         let (head, rest) = self.0.split_at_checked(count).ok_or(WireError::Truncated)?;
         self.0 = rest;
         Ok(head)
@@ -228,7 +230,7 @@ impl<'a> Reader<'a> {
     }
 
     /// A count of items that each take at least `smallest` bytes, so a lie can't reserve memory.
-    fn count(&mut self, smallest: usize, limit: usize) -> Result<usize> {
+    pub(crate) fn count(&mut self, smallest: usize, limit: usize) -> Result<usize> {
         let count = u32::read(self)? as usize;
         if count > limit {
             return Err(WireError::TooLarge);
@@ -241,7 +243,7 @@ impl<'a> Reader<'a> {
 }
 
 /// Symmetric by construction: each type writes and reads its fields in one place.
-trait Wire: Sized {
+pub(crate) trait Wire: Sized {
     fn write(&self, out: &mut Writer);
     fn read(input: &mut Reader<'_>) -> Result<Self>;
 }
@@ -308,7 +310,7 @@ macro_rules! wire_enums {
             fn write(&self, out: &mut Writer) {
                 match self {
                     $(Self::$variant $({ $($field),* })? $(($($item),*))? => {
-                        out.0.push($tag);
+                        <u8 as Wire>::write(&$tag, out);
                         $($($field.write(out);)*)?
                         $($($item.write(out);)*)?
                     })*
@@ -327,6 +329,8 @@ macro_rules! wire_enums {
         }
     )*};
 }
+
+pub(crate) use {wire_enums, wire_structs};
 
 wire_ids! {
     NodeId SurfaceId MountGen AttachmentId BindingGen Rev EnvRev ComponentId PropId EventId EventSet
@@ -461,7 +465,7 @@ impl<T: Wire> Wire for Arc<T> {
 }
 
 /// How many entries a collection may have, and the fewest bytes one entry takes.
-trait Listed {
+pub(crate) trait Listed {
     const LIMIT: usize;
     const SMALLEST: usize;
 }
@@ -522,22 +526,30 @@ impl<K: Wire + Ord, V: Wire> Wire for BTreeMap<K, V> {
     }
 }
 
-fn encode<T: Wire>(message: &T) -> Vec<u8> {
+impl Writer {
+    pub(crate) fn bytes(&mut self, bytes: &[u8]) {
+        (bytes.len() as u32).write(self);
+        self.0.extend(bytes);
+    }
+}
+
+/// The format's version goes first, so a reader knows at once whether to go on.
+pub(crate) fn encode<T: Wire>(version: u16, message: &T) -> Vec<u8> {
     let mut out = Writer::default();
-    PROTOCOL_VERSION.write(&mut out);
+    version.write(&mut out);
     message.write(&mut out);
     out.0
 }
 
-fn decode<T: Wire>(bytes: &[u8]) -> Result<T> {
-    if bytes.len() > MAX_MESSAGE {
+pub(crate) fn decode<T: Wire>(version: u16, limit: usize, bytes: &[u8]) -> Result<T> {
+    if bytes.len() > limit {
         return Err(WireError::TooLarge);
     }
     let mut input = Reader(bytes);
     let found = u16::read(&mut input)?;
-    if found != PROTOCOL_VERSION {
+    if found != version {
         return Err(WireError::Protocol {
-            expected: PROTOCOL_VERSION,
+            expected: version,
             found,
         });
     }
@@ -551,20 +563,20 @@ fn decode<T: Wire>(bytes: &[u8]) -> Result<T> {
 
 impl ToRenderer {
     pub fn encode(&self) -> Vec<u8> {
-        encode(self)
+        encode(PROTOCOL_VERSION, self)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        decode(bytes)
+        decode(PROTOCOL_VERSION, MAX_MESSAGE, bytes)
     }
 }
 
 impl ToEngine {
     pub fn encode(&self) -> Vec<u8> {
-        encode(self)
+        encode(PROTOCOL_VERSION, self)
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        decode(bytes)
+        decode(PROTOCOL_VERSION, MAX_MESSAGE, bytes)
     }
 }

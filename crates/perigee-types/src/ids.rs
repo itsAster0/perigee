@@ -11,6 +11,8 @@ macro_rules! id {
 id! {
     /// A node in the retained tree. Never reused within a mount. Zero means no node.
     NodeId(u64);
+    /// A scope that owns nodes and nested scopes. Zero is the mount itself.
+    OwnerId(u64);
     SurfaceId(u32);
     /// Increases each time a surface mounts again.
     MountGen(u32);

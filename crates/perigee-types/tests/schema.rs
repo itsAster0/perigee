@@ -391,6 +391,7 @@ fn provider_gaps_are_all_reported() {
     let spec = card();
     let good = ProviderSpec {
         id: "@acme/compose-card".into(),
+        design: "@acme/compose".into(),
         component: spec.name.clone(),
         fingerprint: spec.fingerprint,
         behaviors: spec.behaviors.clone(),
@@ -432,6 +433,19 @@ fn versions_have_one_spelling() {
     assert!(Version::new(1, 9) < Version::new(1, 12));
     for bad in ["1", "01.0", "+1.0", "1.0.0", "1.x", "70000.0", ""] {
         assert!(bad.parse::<Version>().is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn ranges_include_the_first_and_exclude_the_last() {
+    let range: VersionRange = "1.2..2.0".parse().expect("a range");
+    let contains = |text: &str| range.contains(text.parse().expect("a version"));
+    assert!(contains("1.2") && contains("1.99"));
+    assert!(!contains("1.1") && !contains("2.0"));
+    assert_eq!(VersionRange::compatible(Version::new(1, 2)), range);
+    assert_eq!(range.to_string(), "1.2..2.0");
+    for bad in ["1.0", "2.0..1.0", "1.0..1.0", "1.0..", "1.0...2.0"] {
+        assert!(bad.parse::<VersionRange>().is_err(), "{bad}");
     }
 }
 

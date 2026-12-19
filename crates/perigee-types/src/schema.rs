@@ -3,13 +3,13 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::str::FromStr;
 
 use crate::ids::{ComponentId, EventId, PropId};
 use crate::shared::{self, Group};
 use crate::value::{
     Color, ColorPart, ColorRole, Length, Palette, PropValue, Scope, Space, Span, Value,
 };
+pub use crate::version::{Version, VersionRange};
 
 /// Borrowed in generated code, owned when a tool reads a descriptor.
 pub type Name = Cow<'static, str>;
@@ -20,36 +20,6 @@ pub type PropSet = BTreeMap<PropId, PropValue>;
 pub const MAX_TEXT: usize = 64 * 1024;
 pub const MAX_SPANS: usize = 256;
 pub const MAX_SCOPES: usize = 16;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Version {
-    pub major: u16,
-    pub minor: u16,
-}
-
-impl Version {
-    pub const fn new(major: u16, minor: u16) -> Self {
-        Self { major, minor }
-    }
-}
-
-impl fmt::Display for Version {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}.{}", self.major, self.minor)
-    }
-}
-
-impl FromStr for Version {
-    type Err = String;
-
-    fn from_str(text: &str) -> Result<Self, String> {
-        text.split_once('.')
-            .and_then(|(major, minor)| Some(Self::new(major.parse().ok()?, minor.parse().ok()?)))
-            // Reject spellings such as `01.0` and `+1.0`, so one version has one form.
-            .filter(|version| version.to_string() == text)
-            .ok_or_else(|| format!("`{text}` is not a version such as `1.0`"))
-    }
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
@@ -816,6 +786,8 @@ impl ComponentTable {
 pub struct ProviderSpec {
     /// Distinct from the component's name, such as `@perigee/material-button`.
     pub id: Name,
+    /// The set of matching controls it belongs to, such as `@perigee/material`.
+    pub design: Name,
     pub component: Name,
     pub fingerprint: u64,
     pub behaviors: Vec<Name>,
