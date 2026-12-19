@@ -1,0 +1,18 @@
+product: android/app
+
+settings:
+  android:
+    applicationId: dev.perigee.spike.counter
+    namespace: dev.perigee.spike.counter
+    minSdk: 28
+    abiFilters: [arm64-v8a]
+  compose:
+    enabled: true
+  jvm:
+    jdk:
+      version: 26
+
+dependencies:
+  - androidx.activity:activity-compose:1.13.0
+  - $compose.foundation
+  - $compose.material3
