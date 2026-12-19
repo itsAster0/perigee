@@ -1,0 +1,5 @@
+disallowed-methods = [
+  { path = "std::time::Instant::now", reason = "take time from `Clock`" },
+  { path = "std::time::SystemTime::now", reason = "take time from `Clock`" },
+  { path = "std::thread::sleep", reason = "wait on an event, or advance `ManualClock`" },
+]
