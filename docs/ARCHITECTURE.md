@@ -16,6 +16,37 @@ public APIs. First-party and third-party extensions have equal access.**
 For example, a provider can choose a bundle for a user. The engine still requires a verified,
 immutable snapshot before mounting it.
 
+Design for a new application first. Keep the default host complete and small. Treat older
+implementations as experiments to learn from. Consuming applications own any adaptation.
+
+## Release composition
+
+Generate one deterministic selection manifest for each application and target before building.
+Start from host choices, renderer, control providers, entry points and all supported packs.
+Follow literal imports transitively, including conditional branches. Declare host-selectable
+providers explicitly. Reject nonliteral imports and unresolved requirements. Keep required capabilities across
+the supported pack set. Include optional integrations only when selected and verify declared
+fallbacks. Selection determines availability. Runtime grants still authorize each use.
+
+- Generate dependency selection, registration, codecs, platform bindings, narrow keep rules,
+  startup hooks, permissions and assets from the same manifest. Record a reason for each
+  inclusion. Reuse the component registry and schema generator. Keep separate packages for
+  optional integrations. A runtime flag alone cannot remove reachable code.
+- Build analyzers, generators and type stubs on the development machine. Exclude the inspector,
+  reload transport, verbose tracing and test harnesses from production. Use separate instrumented
+  builds for detailed traces. Verify costs in the shipping build. Retain minimal safe diagnostics.
+- Begin with workspace release `opt-level = 3`, `lto = "thin"` and 16 codegen units. Inspect
+  C++ flags independently. Preserve unwinding where recovery requires it and checked
+  arithmetic at every size boundary. Archive matching symbols privately before stripping.
+- Default to interpreted Luau, optimization 1 and debug 1. Ship source-only packs. Keep the
+  compiler with the VM, compile on demand and reuse compiled modules in memory within their
+  authorized context. Never accept pack bytecode. Gate persistent caches on verified origin,
+  integrity, source identity, compiler version and flags. Native codegen stays opt-in.
+- Share validation and decoding code. Keep generic registration small and use concrete hot
+  loops with coarse dispatch. Measure shared extension machinery against direct code. Charge
+  linked bytes to selected integrations even when idle. Defer work until use and document
+  required startup hooks. See the [release probes](research/reports/Release%20optimization%20for%20Perigee.md).
+
 ## What we learned from the reference app's script engine
 
 the reference app's `rust/app-script` is Perigee's predecessor. It works, but it shows what to keep and what
@@ -734,6 +765,10 @@ through its Perigee API. Switching transports should change only the adapters an
   plugin in its own workspace, generate its bindings locally and exercise its component, module,
   subscription and observer through a separate sample host. Verify no Perigee file changes.
 - CI builds a minimal configuration, the interpreter, supported codegen and release.
+  Compare [four extension configurations](superpowers/plans/2026-12-18-m1-cards.md#release-evidence)
+  in isolated host builds. Fail on leaked dependencies, permissions, payloads, registrations
+  or work. Verify the check catches a deliberately retained artifact and a stray permission.
+  Require a symbolicated synthetic release fault and unchanged safety behavior.
 - `#![forbid(unsafe_code)]` is checked in every crate except `perigee-ffi`.
 - `clippy.toml` `disallowed-methods` bans `SystemTime::now`, `std::thread::sleep` and `Instant::now`
   outside named exceptions.
