@@ -197,9 +197,11 @@ internal class ViewNodeStore(
             if (message.base != revision) {
                 throw ViewRefusal.Gap("builds on ${message.base}, but $revision is here")
             }
-            Staged(nodes, isSnapshot = false).also { staged -> message.ops.forEach(staged::apply) }
+            Staged(nodes, isSnapshot = false, expectedCapacity = message.ops.size)
+                .also { staged -> message.ops.forEach(staged::apply) }
         }
-        is ToRenderer.Snapshot -> Staged(emptyMap(), nodes, isSnapshot = true).also { it.fill(message.nodes) }
+        is ToRenderer.Snapshot -> Staged(emptyMap(), nodes, isSnapshot = true, expectedCapacity = message.nodes.size)
+            .also { it.fill(message.nodes) }
     }.also { it.finish() }
 
     internal class Draft(val id: Long, val binding: ViewComponentBinding<*>, val node: ViewNode?) {
@@ -215,8 +217,11 @@ internal class ViewNodeStore(
         private val base: Map<Long, ViewNode>,
         private val known: Map<Long, ViewNode> = emptyMap(),
         val isSnapshot: Boolean = base.isEmpty(),
+        expectedCapacity: Int = 16,
     ) {
-        val drafts = LinkedHashMap<Long, Draft>()
+        val drafts = LinkedHashMap<Long, Draft>((expectedCapacity.coerceAtLeast(8) * 4) / 3 + 1)
+        var placeOnly: HashMap<Long, Op.Place>? = null
+            private set
         private var _removed: HashSet<Long>? = null
         val removed: Set<Long> get() = _removed ?: emptySet()
         val hasRemoved: Boolean get() = _removed?.isNotEmpty() == true
@@ -238,7 +243,12 @@ internal class ViewNodeStore(
 
         private fun draft(id: Long): Draft = drafts[id] ?: run {
             val node = base[id]?.takeIf { !isRemoved(id) } ?: throw ViewRefusal.Gap("no node $id")
-            Draft(id, node.binding, node).also { drafts[id] = it }
+            Draft(id, node.binding, node).also { created ->
+                placeOnly?.remove(id)?.let { op ->
+                    created.place = ViewPlace(op.rect, op.content, op.measureRev)
+                }
+                drafts[id] = created
+            }
         }
 
         private fun parentOf(id: Long): Long? {
@@ -284,9 +294,13 @@ internal class ViewNodeStore(
         private fun set(draft: Draft, props: Map<Int, PropValue>) = checked(draft.id) {
             @Suppress("UNCHECKED_CAST")
             val binding = draft.binding as ViewComponentBinding<Any>
+            var hasShared = false
             for ((id, value) in props) {
                 if (id < SharedProps.FIRST) draft.props = binding.codec.set(draft.props, id, value)
-                else draft.shared = draft.shared.set(id, value)
+                else hasShared = true
+            }
+            if (hasShared) {
+                draft.shared = draft.shared.applyShared(props)
             }
         }
 
@@ -355,6 +369,7 @@ internal class ViewNodeStore(
                     val doomed = arrayListOf(op.id)
                     while (doomed.isNotEmpty()) {
                         val id = doomed.removeAt(doomed.lastIndex)
+                        placeOnly?.remove(id)
                         val existing = drafts.remove(id)
                         if (existing != null) {
                             val kids = existing.children
@@ -373,7 +388,21 @@ internal class ViewNodeStore(
                     }
                     draft.handlers = op.binding
                 }
-                is Op.Place -> draft(op.id).place = ViewPlace(op.rect, op.content, op.measureRev)
+                is Op.Place -> {
+                    val existingDraft = drafts[op.id]
+                    if (existingDraft != null) {
+                        existingDraft.place = ViewPlace(op.rect, op.content, op.measureRev)
+                    } else {
+                        val node = base[op.id]?.takeIf { !isRemoved(op.id) }
+                            ?: throw ViewRefusal.Gap("no node ${op.id}")
+                        val prev = node.place
+                        if (prev.rect != op.rect || prev.content != op.content || prev.measureRev != op.measureRev) {
+                            (placeOnly ?: HashMap<Long, Op.Place>().also { placeOnly = it })[op.id] = op
+                        } else {
+                            placeOnly?.remove(op.id)
+                        }
+                    }
+                }
             }
         }
 
@@ -425,7 +454,7 @@ internal class ViewNodeStore(
         envRev: Long,
         surroundings: ViewSurroundings,
         link: ViewLink,
-    ): Changes = viewTraceSection("perigee.view.apply:$revision") {
+    ): Changes = viewTraceSection({ "perigee.view.apply:$revision" }) {
         val prevPalette = palette
         val prevText = text
         val prevRtl = lastRtl
@@ -449,7 +478,8 @@ internal class ViewNodeStore(
             prevDisplayScale != nextDisplayScale
 
         // Fast path: pure palette-only surroundings update with zero tree mutations -> zero relayout!
-        if (!staged.isSnapshot && staged.drafts.isEmpty() && !staged.hasRemoved && !geometryChanged) {
+        val placeOnly = staged.placeOnly
+        if (!staged.isSnapshot && staged.drafts.isEmpty() && placeOnly.isNullOrEmpty() && !staged.hasRemoved && !geometryChanged) {
             palette = surroundings.palette
             this.revision = revision
             if (paletteChanged && nodes.isNotEmpty()) {
@@ -503,6 +533,7 @@ internal class ViewNodeStore(
         val touchedParents = HashSet<Long>()
         val updatedNodes = ArrayList<ViewNode>()
         var layoutAffected = staged.isSnapshot || staged.hasRemoved || geometryChanged
+        var needsThemePropagation = staged.isSnapshot || geometryChanged || hasThemeScopes
 
         for (draft in staged.drafts.values) {
             val node = draft.node ?: created!!.getValue(draft.id)
@@ -520,7 +551,19 @@ internal class ViewNodeStore(
             val sharedChanged = isNew || (draft.shared !== node.shared && draft.shared != node.shared)
             val childrenChanged = isNew || (nextChildren !== node.children && nextChildren != node.children)
             val placeChanged = isNew || (draft.place != node.place)
+            // Position-only Op.Place shifts (same width/height/content/measureRev) only need
+            // parent child-bounds layout, NOT full view re-binding/invalidation/a11y/click re-attach.
+            val sizeOrContentChanged = isNew ||
+                draft.place.rect.width != node.place.rect.width ||
+                draft.place.rect.height != node.place.rect.height ||
+                draft.place.content != node.place.content ||
+                draft.place.measureRev != node.place.measureRev
             val emitterChanged = nextEmitter !== node.emitter
+
+            if (draft.shared.scopes.isNotEmpty() || node.shared.scopes.isNotEmpty()) {
+                hasThemeScopes = true
+                needsThemePropagation = true
+            }
 
             node.props = draft.props
             node.shared = draft.shared
@@ -541,8 +584,34 @@ internal class ViewNodeStore(
                 touchedParents += node.id
                 layoutAffected = true
             }
-            if (isNew || propsChanged || sharedChanged || childrenChanged || placeChanged || emitterChanged) {
+            if (isNew || propsChanged || sharedChanged || childrenChanged || sizeOrContentChanged || emitterChanged) {
                 updatedNodes += node
+            }
+        }
+
+        if (placeOnly != null && placeOnly.isNotEmpty()) {
+            for ((id, op) in placeOnly) {
+                val node = nodes[id] ?: continue
+                val prev = node.place
+                val sizeOrContentChanged = op.rect.width != prev.rect.width ||
+                    op.rect.height != prev.rect.height ||
+                    op.content != prev.content ||
+                    op.measureRev != prev.measureRev
+                node.place = ViewPlace(op.rect, op.content, op.measureRev)
+                node.textEnvironment = surroundings.text
+                node.density = nextEnv.density
+                node.rtl = nextEnv.rtl
+                if (node.measureLink !== link || node.lastMeasureRev != op.measureRev) {
+                    node.measureLink = link
+                    node.measureEnvRev = envRev
+                    node.lastMeasureRev = op.measureRev
+                    node.measureSeq = 0L
+                }
+                touchedParents += node.parent
+                layoutAffected = true
+                if (sizeOrContentChanged) {
+                    updatedNodes += node
+                }
             }
         }
 
@@ -586,8 +655,15 @@ internal class ViewNodeStore(
             created?.let(nodes::putAll)
         }
 
-        // Propagate nested theme scopes top-down cleanly so every node holds its resolved ViewTheme.
-        propagateThemes(roots, rootTheme, effectiveText, effectiveDensity, nextEnv.rtl)
+        // Propagate nested theme scopes top-down only when scopes exist, snapshot mounted, or
+        // text/density/rtl surroundings changed — avoiding an O(N) full-tree walk on incremental batches.
+        if (needsThemePropagation) {
+            var anyScopeFound = false
+            propagateThemes(roots, rootTheme, effectiveText, effectiveDensity, nextEnv.rtl) {
+                anyScopeFound = true
+            }
+            hasThemeScopes = anyScopeFound
+        }
 
         // Drive retained platform Views incrementally.
         disconnected?.forEach { old -> mountAdapter?.onNodeRemoved(old) }
@@ -628,21 +704,30 @@ internal class ViewNodeStore(
         Changes(connected ?: emptyList(), reset ?: emptyList(), disconnected ?: emptyList())
     }
 
+    private var hasThemeScopes: Boolean = false
+
     private fun propagateThemes(
         list: List<ViewNode>,
         parentTheme: ViewTheme,
         textEnv: ViewTextEnvironment,
         density: Float,
         rtl: Boolean,
+        onScopeSeen: () -> Unit,
     ) {
-        for (node in list) {
-            val effective = if (node.shared.scopes.isEmpty()) parentTheme else parentTheme.nested(node.shared.scopes)
+        for (i in list.indices) {
+            val node = list[i]
+            val effective = if (node.shared.scopes.isEmpty()) {
+                parentTheme
+            } else {
+                onScopeSeen()
+                parentTheme.nested(node.shared.scopes)
+            }
             node.theme = effective
             node.textEnvironment = textEnv
             node.density = density
             node.rtl = rtl
             if (node.children.isNotEmpty()) {
-                propagateThemes(node.children, effective, textEnv, density, rtl)
+                propagateThemes(node.children, effective, textEnv, density, rtl, onScopeSeen)
             }
         }
     }

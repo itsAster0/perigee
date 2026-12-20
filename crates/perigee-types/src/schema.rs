@@ -411,15 +411,20 @@ impl ComponentSpec {
             .map_err(|reason| self.error(&prop.name, reason))
     }
 
+    /// Checks that every required prop is present (when individual props were already validated).
+    pub fn check_required(&self, props: &PropSet) -> Result<(), SchemaError> {
+        match (self.props.iter()).find(|prop| prop.required && !props.contains_key(&prop.id)) {
+            Some(missing) => Err(self.error(&missing.name, Reason::Missing)),
+            None => Ok(()),
+        }
+    }
+
     /// Every prop in the set is valid and none that is required is absent.
     pub fn check_complete(&self, props: &PropSet) -> Result<(), SchemaError> {
         for (id, value) in props {
             self.check(*id, value)?;
         }
-        match (self.props.iter()).find(|prop| prop.required && !props.contains_key(&prop.id)) {
-            Some(missing) => Err(self.error(&missing.name, Reason::Missing)),
-            None => Ok(()),
-        }
+        self.check_required(props)
     }
 
     /// The value in effect. `None` leaves the choice to the platform.

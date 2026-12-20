@@ -189,30 +189,49 @@ internal fun View.bindClickAction(clickable: Boolean, action: (() -> Unit)?) {
 }
 
 /** Retained View for `@perigee/view`: box decoration, clip, tap press and TalkBack accessibility. */
-open class PerigeeBoxView(context: Context) : PerigeeCanvasGroup(context) {
-    private var pressHandler: (() -> Unit)? = null
+open class PerigeeBoxView(context: Context) : PerigeeCanvasGroup(context), View.OnClickListener {
+    private var boundEmitter: ViewEmitter? = null
+    private var clickBound: Boolean = false
+    private var lastA11y: ViewAccessibilityMetadata? = null
+
+    override fun onClick(v: View) {
+        boundEmitter?.emit(ViewCodec.onPress())
+    }
 
     fun bindBox(node: ViewNodeScope<ViewProps>) {
         val props = node.props
         val shared = node.shared
         val clickable = node.emitter.handles(ViewCodec.ON_PRESS)
-        isEnabled = !props.disabled
+        val enabled = !props.disabled
+        if (isEnabled != enabled) isEnabled = enabled
         applySharedStyle(shared, node.theme, node.density)
-        if (clickable && !props.disabled) {
-            pressHandler = { node.emit(ViewCodec.onPress()) }
-            bindClickAction(clickable = true) { pressHandler?.invoke() }
+        val wantClick = clickable && enabled
+        if (wantClick) {
+            boundEmitter = node.emitter
+            if (!clickBound) {
+                clickBound = true
+                setOnClickListener(this)
+                isClickable = true
+            }
         } else {
-            pressHandler = null
-            bindClickAction(clickable = false, action = null)
+            boundEmitter = null
+            if (clickBound) {
+                clickBound = false
+                setOnClickListener(null)
+                isClickable = false
+            }
         }
         val a11y = resolveAccessibilityMetadata(
             shared = shared,
             defaultRoleClassName = if (clickable) "android.widget.Button" else null,
             interactive = clickable,
-            enabled = !props.disabled,
+            enabled = enabled,
             density = node.density,
         )
-        applyViewAccessibility(this, a11y)
+        if (a11y != lastA11y) {
+            lastA11y = a11y
+            applyViewAccessibility(this, a11y)
+        }
     }
 }
 
@@ -245,7 +264,7 @@ class PerigeeTextView(context: Context) : View(context) {
     private var textEnv: ViewTextEnvironment? = null
     private var hostDensity: Float = 1f
     private var hostRtl: Boolean = false
-    private val decoration = BoxDecorationPainter()
+    private var lastA11y: ViewAccessibilityMetadata? = null
 
     // Cached layout reference for the current width so repeated draws need zero map lookups too.
     private var cachedLayout: Layout? = null
@@ -287,6 +306,12 @@ class PerigeeTextView(context: Context) : View(context) {
             textEnv !== nextEnv ||
             hostRtl != nextRtl
 
+        val visualChanged = geometryChanged ||
+            props.color != nextProps.color ||
+            sharedProps != node.shared ||
+            themeScope !== node.theme ||
+            hostDensity != node.density
+
         props = nextProps
         sharedProps = node.shared
         themeScope = node.theme
@@ -308,8 +333,13 @@ class PerigeeTextView(context: Context) : View(context) {
             defaultLabel = props.text.plain.takeIf { it.isNotEmpty() },
             density = node.density,
         )
-        applyViewAccessibility(this, a11y)
-        invalidate()
+        if (a11y != lastA11y) {
+            lastA11y = a11y
+            applyViewAccessibility(this, a11y)
+        }
+        if (visualChanged) {
+            invalidate()
+        }
     }
 
     /** Palette-only update: drops only colored-span overlay cache and calls `invalidate()` (zero relayout). */
@@ -327,10 +357,13 @@ class PerigeeTextView(context: Context) : View(context) {
         val h = height
         if (w <= 0 || h <= 0) return
 
-        decoration.drawBackground(canvas, w.toFloat(), h.toFloat(), sharedProps, themeScope, hostDensity)
+        val painter = BoxDecorationPainter.shared
+        if (sharedProps.background != null) {
+            painter.drawBackground(canvas, w.toFloat(), h.toFloat(), sharedProps, themeScope, hostDensity)
+        }
 
         val save = if (sharedProps.clip) {
-            canvas.save().also { decoration.applyClip(canvas, w.toFloat(), h.toFloat(), sharedProps, hostDensity) }
+            canvas.save().also { painter.applyClip(canvas, w.toFloat(), h.toFloat(), sharedProps, hostDensity) }
         } else {
             -1
         }
@@ -345,7 +378,9 @@ class PerigeeTextView(context: Context) : View(context) {
         if (save >= 0) {
             canvas.restoreToCount(save)
         }
-        decoration.drawBorder(canvas, w.toFloat(), h.toFloat(), sharedProps, themeScope, hostDensity)
+        if (sharedProps.borderWidth > 0.0) {
+            painter.drawBorder(canvas, w.toFloat(), h.toFloat(), sharedProps, themeScope, hostDensity)
+        }
     }
 
     private fun resolveDrawLayout(widthPx: Int): Layout? {
@@ -645,7 +680,7 @@ open class PerigeeScrollView(
     private var sharedProps: SharedProps = SharedProps()
     private var themeScope: ViewTheme? = null
     private var hostDensity: Float = 1f
-    private val decoration = BoxDecorationPainter()
+    private var lastA11y: ViewAccessibilityMetadata? = null
 
     // Scroll offset reporting + sticky child indices.
     private var stickyIndices: Set<Int> = emptySet()
@@ -667,7 +702,7 @@ open class PerigeeScrollView(
     private val refreshArcRect = RectF()
 
     init {
-        setWillNotDraw(false)
+        setWillNotDraw(true)
         clipChildren = true
         addView(contentGroup, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
@@ -751,13 +786,20 @@ open class PerigeeScrollView(
     }
 
     protected fun applyContainerShared(shared: SharedProps, theme: ViewTheme, density: Float) {
+        val changed = sharedProps != shared || themeScope !== theme || hostDensity != density
         sharedProps = shared
         themeScope = theme
         hostDensity = density
+        val wantDraw = shared.background != null
+        if (willNotDraw() == wantDraw) setWillNotDraw(!wantDraw)
         val targetAlpha = shared.opacity.toFloat().coerceIn(0f, 1f)
         if (alpha != targetAlpha) alpha = targetAlpha
-        applyViewAccessibility(this, resolveAccessibilityMetadata(shared, density = density))
-        invalidate()
+        val a11y = resolveAccessibilityMetadata(shared, density = density)
+        if (a11y != lastA11y) {
+            lastA11y = a11y
+            applyViewAccessibility(this, a11y)
+        }
+        if (changed) invalidate()
     }
 
     fun refreshPalette(theme: ViewTheme) {
@@ -1009,7 +1051,7 @@ open class PerigeeScrollView(
         if (theme != null && sharedProps.background != null && width > 0 && height > 0) {
             val save = canvas.save()
             canvas.translate(scrollX.toFloat(), scrollY.toFloat())
-            decoration.drawBackground(
+            BoxDecorationPainter.shared.drawBackground(
                 canvas,
                 width.toFloat(),
                 height.toFloat(),
@@ -1026,27 +1068,28 @@ open class PerigeeScrollView(
         val w = width
         val h = height
         if (w <= 0 || h <= 0) return
-        val viewport = scrollViewportClipRect(scrollX, scrollY, w, h)
         val save = canvas.save()
-        val sx = viewport.x.toFloat()
-        val sy = viewport.y.toFloat()
+        val sx = scrollX.toFloat()
+        val sy = scrollY.toFloat()
+        val wf = w.toFloat()
+        val hf = h.toFloat()
         if (sharedProps.radius > 0.0 || hasPerCornerRadius(sharedProps) || sharedProps.shape != ShapeKind.Rect) {
             canvas.translate(sx, sy)
-            decoration.applyClip(canvas, viewport.width.toFloat(), viewport.height.toFloat(), sharedProps, hostDensity)
+            BoxDecorationPainter.shared.applyClip(canvas, wf, hf, sharedProps, hostDensity)
             canvas.translate(-sx, -sy)
         } else {
-            canvas.clipRect(sx, sy, sx + viewport.width.toFloat(), sy + viewport.height.toFloat())
+            canvas.clipRect(sx, sy, sx + wf, sy + hf)
         }
         super.dispatchDraw(canvas)
         if ((isRefreshing || pullOffsetPx > 2f * hostDensity) && scrollAxis == ScrollAxis.Vertical) {
-            drawRefreshIndicator(canvas, sx, sy, viewport.width.toFloat())
+            drawRefreshIndicator(canvas, sx, sy, wf)
         }
         canvas.restoreToCount(save)
         val theme = themeScope
         if (theme != null && sharedProps.borderWidth > 0.0) {
             val borderSave = canvas.save()
             canvas.translate(sx, sy)
-            decoration.drawBorder(canvas, viewport.width.toFloat(), viewport.height.toFloat(), sharedProps, theme, hostDensity)
+            BoxDecorationPainter.shared.drawBorder(canvas, wf, hf, sharedProps, theme, hostDensity)
             canvas.restoreToCount(borderSave)
         }
     }

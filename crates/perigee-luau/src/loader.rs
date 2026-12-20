@@ -2,9 +2,9 @@
 //! already holds, or nowhere.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use mlua::{Error, Function, Lua, Table, Value};
 use perigee_sdk::Scripts;
@@ -70,6 +70,27 @@ fn runtime_bytecode(index: usize) -> &'static [u8] {
             panic!("embedded {} failed to compile: {err}", RUNTIME[index].name)
         })
     })
+}
+
+/// Process-wide bounded bytecode cache for host-registered plugin scripts (such as
+/// `@perigee/builtins`). Untrusted pack scripts never use this cache; they stay in the
+/// per-context [`SourceCache`].
+fn plugin_bytecode(source: &str) -> Option<Arc<[u8]>> {
+    const MAX_PLUGINS: usize = 64;
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<[u8]>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock()
+        && let Some(bytes) = guard.get(source)
+    {
+        return Some(bytes.clone());
+    }
+    let compiled: Arc<[u8]> = compile_trusted(source).ok()?.into();
+    if let Ok(mut guard) = cache.lock()
+        && guard.len() < MAX_PLUGINS
+    {
+        guard.insert(source.to_owned(), compiled.clone());
+    }
+    Some(compiled)
 }
 
 /// Whose code is asking. It decides what there is to find.
@@ -306,7 +327,17 @@ impl Loader {
                     .ok_or_else(|| Error::runtime(format!("there is no file {name}")))?;
                 evaluate_bytecode(lua, name, runtime_bytecode(index), env, host)?
             }
-            Module::Plugin(_) | Module::Pack(_) => {
+            Module::Plugin(_) => {
+                let source = self
+                    .source(module)
+                    .ok_or_else(|| Error::runtime(format!("there is no file {}", module.name())))?;
+                if let Some(bytecode) = plugin_bytecode(&source) {
+                    evaluate_bytecode(lua, module.name(), &bytecode, env, host)?
+                } else {
+                    evaluate(lua, module.name(), &source, env, host)?
+                }
+            }
+            Module::Pack(_) => {
                 let source = self
                     .source(module)
                     .ok_or_else(|| Error::runtime(format!("there is no file {}", module.name())))?;

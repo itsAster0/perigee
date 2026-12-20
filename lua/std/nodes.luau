@@ -32,10 +32,18 @@ export type Slot = {
 local THEME = 0xA001
 
 local slots: { [any]: Slot } = setmetatable({}, { __mode = "k" }) :: any
+local EMPTY_ITEMS: { Slot } = table.freeze({}) :: any
 
 local function new(id: number?): (Node, Slot)
 	local scope = owner.current("a component")
-	local slot: Slot = { id = id, scope = scope, index = 0, items = {}, themed = false, taken = false }
+	local slot: Slot = {
+		id = id,
+		scope = scope,
+		index = 0,
+		items = EMPTY_ITEMS,
+		themed = false,
+		taken = false,
+	}
 	local node: Node = table.freeze({ kind = "node" :: "node" })
 	slots[node] = slot
 	return node, slot
@@ -43,7 +51,7 @@ end
 
 -- The surface, which holds the root.
 local function surface(scope: owner.Scope): Slot
-	return { id = 0, scope = scope, index = 0, items = {}, themed = false, taken = false }
+	return { id = 0, scope = scope, index = 0, items = EMPTY_ITEMS, themed = false, taken = false }
 end
 
 -- `what` names the place in messages, and `site` the function that gave the node.
@@ -59,6 +67,16 @@ local function take(node: any, what: string, site: any?): Slot
 	end
 	slot.taken = true
 	return slot
+end
+
+-- Fast path for indexed children: avoids string interpolation unless an error is raised.
+local function take_child(node: any, parent_name: string, index: number): Slot
+	local slot = slots[node]
+	if slot and not slot.taken and not slot.scope.closed then
+		slot.taken = true
+		return slot
+	end
+	return take(node, `child {index} of {parent_name}`)
 end
 
 local function parent_of(slot: Slot): number?
@@ -102,16 +120,27 @@ local function following(slot: Slot): number?
 end
 
 local function set_theme(slot: Slot)
-	local overrides = {}
 	local up = slot.up
+	if not up or up.id then
+		if slot.themed then
+			slot.themed = false
+			owner.expect(host.reset(slot.id :: number, THEME))
+		end
+		return
+	end
+	local overrides: { any }? = nil
 	while up and not up.id do
 		if up.override ~= nil then
-			table.insert(overrides, 1, up.override)
+			if overrides == nil then
+				overrides = { up.override }
+			else
+				table.insert(overrides, 1, up.override)
+			end
 		end
 		up = up.up
 	end
 	local id = slot.id :: number
-	if #overrides > 0 then
+	if overrides ~= nil then
 		slot.themed = true
 		owner.expect(host.set(id, THEME, overrides, "Theme", "override"))
 	elseif slot.themed then
@@ -144,6 +173,22 @@ local function refresh_inspect_theme(slot: Slot)
 	end
 end
 
+-- Puts everything in the slot before `before` in forward order so appending (`before == nil`)
+-- pushes at the end in O(1) instead of inserting at index 0 in O(N).
+local function place_forward(slot: Slot, parent: number, before: number?)
+	if slot.id then
+		set_theme(slot)
+		if inspect then
+			refresh_inspect_theme(slot)
+		end
+		owner.expect(host.place(parent, slot.id, before))
+		return
+	end
+	for at = 1, #slot.items do
+		place_forward(slot.items[at], parent, before)
+	end
+end
+
 -- Puts everything in the slot before `before`. Returns what comes first now.
 local function place(slot: Slot, parent: number, before: number?): number?
 	if slot.id then
@@ -162,6 +207,10 @@ end
 
 -- Fills a slot that has nothing in it yet.
 local function fill(up: Slot, items: { Slot })
+	if #items == 0 then
+		up.items = EMPTY_ITEMS
+		return
+	end
 	for index, item in items do
 		item.up, item.index = up, index
 	end
@@ -169,8 +218,8 @@ local function fill(up: Slot, items: { Slot })
 	local parent = up.id or parent_of(up)
 	if parent then
 		local before = if up.id then nil else following(up)
-		for at = #items, 1, -1 do
-			before = place(items[at], parent, before)
+		for at = 1, #items do
+			place_forward(items[at], parent, before)
 		end
 	end
 end
@@ -213,24 +262,44 @@ end
 -- For rows that stay: `order` is the new content. Only rows that are new or out of order move.
 local function arrange(up: Slot, order: { Slot })
 	local old = up.items
-	for index, slot in order do
+	local new_len = #order
+	local old_len = #old
+	if new_len == old_len then
+		local identical = true
+		for index = 1, new_len do
+			if old[index] ~= order[index] then
+				identical = false
+				break
+			end
+		end
+		if identical then
+			return
+		end
+	end
+	for index = 1, new_len do
+		local slot = order[index]
 		slot.up, slot.index = up, index
 	end
-	up.items = order
+	up.items = if new_len == 0 then EMPTY_ITEMS else order
 	local parent = parent_of(up)
-	if not parent then
+	if not parent or new_len == 0 then
 		return
 	end
-	local stay: { [Slot]: true } = {}
-	if #old > 0 and #order > 0 then
-		local old_index: { [Slot]: number } = {}
-		for index, slot in old do
-			old_index[slot] = index
+	if old_len == 0 then
+		-- Initial population: place in forward order so appending to `parent` is O(1) per row.
+		local before = following(up)
+		for index = 1, new_len do
+			place_forward(order[index], parent, before)
 		end
-		stay = longest_run(order, old_index)
+		return
 	end
+	local old_index: { [Slot]: number } = {}
+	for index = 1, old_len do
+		old_index[old[index]] = index
+	end
+	local stay = longest_run(order, old_index)
 	local before = following(up)
-	for index = #order, 1, -1 do
+	for index = new_len, 1, -1 do
 		local slot = order[index]
 		if stay[slot] then
 			before = first(slot) or before
@@ -258,9 +327,11 @@ end
 
 -- Builds a branch in its own scope. Returns `true` and its slot, or `false` and the failure.
 local function build(scope: owner.Scope, what: string, render: (...any) -> Node, ...: any)
-	return owner.run({ scope = scope, phase = "setup" }, function(...)
-		return take(render(...), what, render)
-	end, ...)
+	local ok, node = owner.run_in(scope, nil, nil, false, false, "setup", render, ...)
+	if not ok then
+		return false, node
+	end
+	return owner.run_in(scope, nil, nil, false, false, "setup", take, node, what, render)
 end
 
 -- Every named field of a region must be a function.
@@ -286,6 +357,8 @@ return {
 	new = new,
 	surface = surface,
 	take = take,
+	take_child = take_child,
+	empty_items = EMPTY_ITEMS,
 	fill = fill,
 	arrange = arrange,
 	retheme = retheme,

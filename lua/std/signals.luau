@@ -168,9 +168,7 @@ local function update(node: any)
 	node.linked = should_link
 	node.state = CLEAN
 	node.running = true
-	local context: owner.Context =
-		{ scope = node.scope, reader = node, pure = true, phase = "getter" }
-	local ok, value = owner.run(context, node.compute)
+	local ok, value = owner.run_in(node.scope, nil, node, true, false, "getter", node.compute)
 	node.running = false
 	local changed = ok ~= node.ok or not same(value, node.value)
 	node.ok, node.value = ok, value
@@ -252,13 +250,8 @@ local function computed<T>(compute: () -> T): () -> T
 				warn_about_snapshot()
 			end
 			node.running = true
-			local context: owner.Context = {
-				scope = node.scope,
-				reader = now.reader,
-				pure = true,
-				phase = "getter",
-			}
-			local ok, value = owner.run(context, node.compute)
+			local ok, value =
+				owner.run_in(node.scope, nil, now.reader, true, false, "getter", node.compute)
 			node.running = false
 			if not ok then
 				error(value, 0)
@@ -310,8 +303,7 @@ local function effect(fn: () -> ())
 		if not failure then
 			local inner = owner.open(scope)
 			execution = inner
-			local ok, result =
-				owner.run({ scope = inner, reader = reader, phase = "effect" }, fn)
+			local ok, result = owner.run_in(inner, nil, reader, false, false, "effect", fn)
 			failure = if ok then nil else result
 		end
 		if failure then
@@ -324,13 +316,12 @@ end
 local function bind(read: () -> any, apply: (any) -> (), on_track: (({ Source }) -> ())?)
 	local scope = now.scope :: owner.Scope
 	local function step(reader: Reader): owner.Failure?
-		local ok, result =
-			owner.run({ scope = scope, reader = reader, pure = true, phase = "getter" }, read)
+		local ok, result = owner.run_in(scope, nil, reader, true, false, "getter", read)
 		if ok then
 			if host.debug and on_track then
 				on_track(reader.deps)
 			end
-			ok, result = owner.run({ scope = scope, phase = "getter" }, apply, result)
+			ok, result = owner.run_in(scope, nil, nil, false, false, "getter", apply, result)
 		end
 		if ok then
 			return nil
@@ -355,15 +346,15 @@ local function batch(fn: () -> ())
 	if type(fn) ~= "function" then
 		owner.raise("invalid_argument", `batch expects a function, received {type(fn)}`)
 	end
-	local context: owner.Context = {
-		scope = now.scope,
-		task_scope = now.task_scope,
-		reader = now.reader,
-		pure = now.pure,
-		untracked = now.untracked,
-		phase = now.phase,
-	}
-	local ok, failure = owner.run(context, fn)
+	local ok, failure = owner.run_in(
+		now.scope,
+		now.task_scope,
+		now.reader,
+		now.pure,
+		now.untracked,
+		now.phase,
+		fn
+	)
 	if not ok then
 		error(failure, 0)
 	end
@@ -373,14 +364,8 @@ local function untrack<T>(read: () -> T): T
 	if type(read) ~= "function" then
 		owner.raise("invalid_argument", `untrack expects a function, received {type(read)}`)
 	end
-	local context: owner.Context = {
-		scope = now.scope,
-		task_scope = now.task_scope,
-		pure = now.pure,
-		untracked = true,
-		phase = now.phase,
-	}
-	local ok, result = owner.run(context, read)
+	local ok, result =
+		owner.run_in(now.scope, now.task_scope, nil, now.pure, true, now.phase, read)
 	if not ok then
 		error(result, 0)
 	end
@@ -397,7 +382,9 @@ local function flush()
 	while #queue > 0 do
 		local round = queue
 		queue = {}
-		table.sort(round, by_order)
+		if #round > 1 then
+			table.sort(round, by_order)
+		end
 		for _, reader in round do
 			if now.fatal then
 				return

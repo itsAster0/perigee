@@ -2,6 +2,7 @@
 
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
@@ -27,18 +28,24 @@ pub enum Next {
 /// this thread could use up its token.
 #[derive(Default)]
 pub(crate) struct Wakeup {
+    signaled: AtomicBool,
     set: Mutex<bool>,
     changed: Condvar,
 }
 
 impl Wakeup {
     pub fn notify(&self) {
+        if self.signaled.swap(true, Ordering::AcqRel) {
+            return;
+        }
         *self.set.lock().unwrap_or_else(PoisonError::into_inner) = true;
         self.changed.notify_one();
     }
 
     fn clear(&self) {
-        *self.set.lock().unwrap_or_else(PoisonError::into_inner) = false;
+        let mut guard = self.set.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard = false;
+        self.signaled.store(false, Ordering::Release);
     }
 
     fn wait(&self, limit: Option<Duration>) {

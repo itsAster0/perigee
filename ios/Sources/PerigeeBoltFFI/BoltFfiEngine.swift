@@ -248,33 +248,27 @@ private final class CallbackRouter: NativeTextPort, NativeSink, NativeHost, @unc
     private var routes: [Target: MessageListener] = [:]
     private var listeners: [(ListenerToken, MountListener)] = []
     private var nextListenerId: UInt64 = 0
-    private var activeCallbackThreads: [mach_port_t: Int] = [:]
+    private var callbackDepthKey: pthread_key_t = 0
 
     init(text: TextPort) {
         self.text = text
+        let rc = pthread_key_create(&callbackDepthKey, nil)
+        precondition(rc == 0, "pthread_key_create failed: \(rc)")
+    }
+
+    deinit {
+        pthread_key_delete(callbackDepthKey)
     }
 
     var isOnEngineCallbackThread: Bool {
-        let tid = pthread_mach_thread_np(pthread_self())
-        lock.lock()
-        let active = (activeCallbackThreads[tid] ?? 0) > 0
-        lock.unlock()
-        return active
+        Int(bitPattern: pthread_getspecific(callbackDepthKey)) > 0
     }
 
     private func withCallbackScope<T>(_ body: () throws -> T) rethrows -> T {
-        let tid = pthread_mach_thread_np(pthread_self())
-        lock.lock()
-        activeCallbackThreads[tid, default: 0] += 1
-        lock.unlock()
+        let depth = Int(bitPattern: pthread_getspecific(callbackDepthKey))
+        pthread_setspecific(callbackDepthKey, UnsafeRawPointer(bitPattern: depth + 1))
         defer {
-            lock.lock()
-            if let count = activeCallbackThreads[tid], count > 1 {
-                activeCallbackThreads[tid] = count - 1
-            } else {
-                activeCallbackThreads.removeValue(forKey: tid)
-            }
-            lock.unlock()
+            pthread_setspecific(callbackDepthKey, depth == 0 ? nil : UnsafeRawPointer(bitPattern: depth))
         }
         return try body()
     }

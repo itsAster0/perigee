@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -9,6 +8,7 @@ use perigee_types::{
     BindingGen, ComponentId, EventSet, HandleLease, NodeId, OwnerId, PropId, PropValue,
 };
 
+use crate::FastMap;
 use crate::owner::Owner;
 use crate::transaction::Txn;
 
@@ -82,8 +82,8 @@ pub struct Tree {
     pub(crate) components: Arc<ComponentTable>,
     pub(crate) limits: UiLimits,
     /// Includes an entry for the surface, which only has children.
-    pub(crate) nodes: HashMap<NodeId, Node>,
-    pub(crate) owners: HashMap<OwnerId, Owner>,
+    pub(crate) nodes: FastMap<NodeId, Node>,
+    pub(crate) owners: FastMap<OwnerId, Owner>,
     /// The last ones given out. They only grow, also when a transaction is aborted.
     pub(crate) last_node: NodeId,
     pub(crate) last_owner: OwnerId,
@@ -95,11 +95,15 @@ impl Tree {
             published: true,
             ..Node::default()
         };
+        let mut nodes = FastMap::default();
+        nodes.insert(SURFACE, surface);
+        let mut owners = FastMap::default();
+        owners.insert(MOUNT, Owner::default());
         Self {
             components,
             limits,
-            nodes: HashMap::from([(SURFACE, surface)]),
-            owners: HashMap::from([(MOUNT, Owner::default())]),
+            nodes,
+            owners,
             last_node: SURFACE,
             last_owner: MOUNT,
         }

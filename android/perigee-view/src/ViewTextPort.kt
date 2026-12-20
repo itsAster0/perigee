@@ -74,10 +74,15 @@ class ViewTextLayoutCache(maxEntries: Int = MAX_CACHED_LAYOUTS) {
     private val lock = Any()
     private val definite = lruMap<ViewTextLayoutKey, ViewShapedText>(maxEntries)
     private val natural = lruMap<ViewNaturalTextKey, ViewShapedText>(maxEntries)
+    private val minWidth = lruMap<ViewNaturalTextKey, TextMetrics>(maxEntries / 2)
 
     fun putDefinite(key: ViewTextLayoutKey, entry: ViewShapedText) {
         val normalized = key.copy(spans = stripSpanColors(key.spans))
         synchronized(lock) { definite[normalized] = entry }
+    }
+
+    internal fun putDefiniteNormalized(key: ViewTextLayoutKey, entry: ViewShapedText) {
+        synchronized(lock) { definite[key] = entry }
     }
 
     internal fun putNatural(key: ViewNaturalTextKey, entry: ViewShapedText) {
@@ -86,29 +91,77 @@ class ViewTextLayoutCache(maxEntries: Int = MAX_CACHED_LAYOUTS) {
         synchronized(lock) { natural[normalized] = entry }
     }
 
+    internal fun putNaturalNormalized(key: ViewNaturalTextKey, entry: ViewShapedText) {
+        if (entry.metrics.lines != 1 || entry.metrics.overflow) return
+        synchronized(lock) { natural[key] = entry }
+    }
+
+    internal fun putMinNormalized(key: ViewNaturalTextKey, metrics: TextMetrics) {
+        synchronized(lock) { minWidth[key] = metrics }
+    }
+
+    internal fun lookupNaturalNormalized(key: ViewNaturalTextKey): ViewShapedText? =
+        synchronized(lock) { natural[key] }
+
+    internal fun lookupMinNormalized(key: ViewNaturalTextKey): TextMetrics? =
+        synchronized(lock) { minWidth[key] }
+
     fun lookup(key: ViewTextLayoutKey): ViewShapedText? {
         val normalizedSpans = stripSpanColors(key.spans)
-        val definiteKey = key.copy(spans = normalizedSpans)
+        val definiteKey = if (normalizedSpans === key.spans) key else key.copy(spans = normalizedSpans)
+        return lookupNormalized(definiteKey)
+    }
+
+    internal fun lookupNormalized(definiteKey: ViewTextLayoutKey): ViewShapedText? {
         synchronized(lock) {
             definite[definiteKey]?.let { hit ->
-                if (hit.fitsDefinite(key.widthPx)) return hit
+                if (hit.fitsDefinite(definiteKey.widthPx)) return hit
             }
             val naturalKey = ViewNaturalTextKey(
-                key.generation,
-                normalizedSpans,
-                key.recipe,
-                key.ellipsis,
-                key.maxLines,
-                key.rtl,
-                key.align,
-                key.densityBits,
+                definiteKey.generation,
+                definiteKey.spans,
+                definiteKey.recipe,
+                definiteKey.ellipsis,
+                definiteKey.maxLines,
+                definiteKey.rtl,
+                definiteKey.align,
+                definiteKey.densityBits,
             )
             natural[naturalKey]?.let { nat ->
-                if (nat.fitsNatural(key.widthPx, key.rtl)) return nat
+                if (nat.fitsNatural(definiteKey.widthPx, definiteKey.rtl)) return nat
             }
         }
         return null
     }
+
+    internal inline fun <R> withLock(block: () -> R): R = synchronized(lock) { block() }
+
+    internal fun lookupDefiniteUnlocked(definiteKey: ViewTextLayoutKey): ViewShapedText? {
+        definite[definiteKey]?.let { hit ->
+            if (hit.fitsDefinite(definiteKey.widthPx)) return hit
+        }
+        val naturalKey = ViewNaturalTextKey(
+            definiteKey.generation,
+            definiteKey.spans,
+            definiteKey.recipe,
+            definiteKey.ellipsis,
+            definiteKey.maxLines,
+            definiteKey.rtl,
+            definiteKey.align,
+        )
+        natural[naturalKey]?.let { nat ->
+            if (nat.fitsNatural(definiteKey.widthPx, definiteKey.rtl)) return nat
+        }
+        return null
+    }
+
+    internal fun lookupNaturalUnlocked(key: ViewNaturalTextKey): ViewShapedText? = natural[key]
+    internal fun lookupMinUnlocked(key: ViewNaturalTextKey): TextMetrics? = minWidth[key]
+    internal fun putDefiniteUnlocked(key: ViewTextLayoutKey, entry: ViewShapedText) { definite[key] = entry }
+    internal fun putNaturalUnlocked(key: ViewNaturalTextKey, entry: ViewShapedText) {
+        if (entry.metrics.lines == 1 && !entry.metrics.overflow) natural[key] = entry
+    }
+    internal fun putMinUnlocked(key: ViewNaturalTextKey, metrics: TextMetrics) { minWidth[key] = metrics }
 
     fun lookupLayout(key: ViewTextLayoutKey): Layout? = lookup(key)?.layout
 
@@ -116,6 +169,7 @@ class ViewTextLayoutCache(maxEntries: Int = MAX_CACHED_LAYOUTS) {
         synchronized(lock) {
             definite.clear()
             natural.clear()
+            minWidth.clear()
         }
     }
 
@@ -123,9 +177,9 @@ class ViewTextLayoutCache(maxEntries: Int = MAX_CACHED_LAYOUTS) {
     val naturalSize: Int get() = synchronized(lock) { natural.size }
 
     companion object {
-        const val MAX_CACHED_LAYOUTS: Int = 512
+        const val MAX_CACHED_LAYOUTS: Int = 1024
 
-        private fun <K, V> lruMap(maxEntries: Int) = object : LinkedHashMap<K, V>(64, 0.75f, true) {
+        private fun <K, V> lruMap(maxEntries: Int) = object : LinkedHashMap<K, V>(128, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>): Boolean = size > maxEntries
         }
     }
@@ -498,14 +552,24 @@ class ViewTextPort internal constructor(
 
     override fun measureBatch(requests: List<TextRequest>): List<TextMetrics> = measureBatchRequests(requests)
 
-    /** Measures a batch of requests in one pass, caching generation lookups across items. */
+    /** Measures a batch of requests in one pass, batching cache lock acquisitions across the whole batch. */
     fun measureBatchRequests(requests: List<TextRequest>): List<TextMetrics> =
         viewTraceSection("perigee.view.measureBatch") {
-            if (requests.isEmpty()) return emptyList()
+            val size = requests.size
+            if (size == 0) return emptyList()
+            if (size == 1) return listOf(measure(requests[0]))
+
+            val results = arrayOfNulls<TextMetrics>(size)
+            val envs = arrayOfNulls<ViewTextEnvironment>(size)
+            val normSpans = arrayOfNulls<List<TextSpan>>(size)
+            var misses = 0
             var cachedGen = Int.MIN_VALUE
             var cachedEnv: ViewTextEnvironment? = null
-            ArrayList<TextMetrics>(requests.size).apply {
-                for (i in requests.indices) {
+            var hits = 0L
+
+            // Pass 1: resolve environments & look up all hits under ONE lock acquisition.
+            layoutCache.withLock {
+                for (i in 0 until size) {
                     val request = requests[i]
                     val env = if (request.generation == cachedGen && cachedEnv != null) {
                         cachedEnv
@@ -515,8 +579,151 @@ class ViewTextPort internal constructor(
                             cachedEnv = it
                         }
                     }
-                    add(measureWith(request, env))
+                    envs[i] = env
+                    val spans = stripSpanColors(request.spans)
+                    normSpans[i] = spans
+                    when (val w = request.width) {
+                        is TextWidth.Definite -> {
+                            val widthPx = w.px.coerceAtLeast(0)
+                            val key = ViewTextLayoutKey(
+                                generation = request.generation,
+                                spans = spans,
+                                recipe = request.recipe,
+                                ellipsis = request.ellipsis,
+                                maxLines = request.maxLines,
+                                rtl = request.rtl,
+                                widthPx = widthPx,
+                            )
+                            val cached = layoutCache.lookupDefiniteUnlocked(key)
+                            if (cached != null) {
+                                hits++
+                                val m = cached.metrics
+                                results[i] = if (m.width == widthPx) {
+                                    m
+                                } else {
+                                    TextMetrics(
+                                        width = widthPx,
+                                        height = m.height,
+                                        baselines = m.baselines,
+                                        lineEnds = m.lineEnds,
+                                        lines = m.lines,
+                                        overflow = m.overflow,
+                                    )
+                                }
+                            } else {
+                                misses++
+                            }
+                        }
+                        TextWidth.Max -> {
+                            val key = ViewNaturalTextKey(
+                                generation = request.generation,
+                                spans = spans,
+                                recipe = request.recipe,
+                                ellipsis = request.ellipsis,
+                                maxLines = request.maxLines,
+                                rtl = request.rtl,
+                            )
+                            val cached = layoutCache.lookupNaturalUnlocked(key)
+                            if (cached != null) {
+                                hits++
+                                results[i] = cached.metrics
+                            } else {
+                                misses++
+                            }
+                        }
+                        TextWidth.Min -> {
+                            val key = ViewNaturalTextKey(
+                                generation = request.generation,
+                                spans = spans,
+                                recipe = request.recipe,
+                                ellipsis = request.ellipsis,
+                                maxLines = request.maxLines,
+                                rtl = request.rtl,
+                            )
+                            val cached = layoutCache.lookupMinUnlocked(key)
+                            if (cached != null) {
+                                hits++
+                                results[i] = cached
+                            } else {
+                                misses++
+                            }
+                        }
+                    }
                 }
+            }
+            if (hits > 0L) cacheHitCounter.addAndGet(hits)
+            if (misses == 0) {
+                return ArrayList<TextMetrics>(size).apply {
+                    for (i in 0 until size) add(results[i]!!)
+                }
+            }
+
+            // Pass 2: shape all misses outside the cache lock.
+            val shapedList = arrayOfNulls<ViewShapedText>(size)
+            measureCounter.addAndGet(misses.toLong())
+            for (i in 0 until size) {
+                if (results[i] != null) continue
+                val request = requests[i]
+                val shaped = shaper.shape(
+                    spans = normSpans[i]!!,
+                    recipe = request.recipe,
+                    ellipsis = request.ellipsis,
+                    maxLines = request.maxLines,
+                    rtl = request.rtl,
+                    width = request.width,
+                    environment = envs[i]!!,
+                )
+                shapedList[i] = shaped
+                results[i] = shaped.metrics
+            }
+
+            // Pass 3: insert all newly shaped entries under ONE lock acquisition.
+            layoutCache.withLock {
+                for (i in 0 until size) {
+                    val shaped = shapedList[i] ?: continue
+                    val request = requests[i]
+                    val spans = normSpans[i]!!
+                    when (val w = request.width) {
+                        is TextWidth.Definite -> layoutCache.putDefiniteUnlocked(
+                            ViewTextLayoutKey(
+                                generation = request.generation,
+                                spans = spans,
+                                recipe = request.recipe,
+                                ellipsis = request.ellipsis,
+                                maxLines = request.maxLines,
+                                rtl = request.rtl,
+                                widthPx = w.px.coerceAtLeast(0),
+                            ),
+                            shaped,
+                        )
+                        TextWidth.Max -> layoutCache.putNaturalUnlocked(
+                            ViewNaturalTextKey(
+                                generation = request.generation,
+                                spans = spans,
+                                recipe = request.recipe,
+                                ellipsis = request.ellipsis,
+                                maxLines = request.maxLines,
+                                rtl = request.rtl,
+                            ),
+                            shaped,
+                        )
+                        TextWidth.Min -> layoutCache.putMinUnlocked(
+                            ViewNaturalTextKey(
+                                generation = request.generation,
+                                spans = spans,
+                                recipe = request.recipe,
+                                ellipsis = request.ellipsis,
+                                maxLines = request.maxLines,
+                                rtl = request.rtl,
+                            ),
+                            shaped.metrics,
+                        )
+                    }
+                }
+            }
+
+            ArrayList<TextMetrics>(size).apply {
+                for (i in 0 until size) add(results[i]!!)
             }
         }
 
@@ -525,33 +732,64 @@ class ViewTextPort internal constructor(
         val env = baseEnv.withDensity(reqDensity)
         val densityBits = env.density.toBits()
         val normalizedSpans = stripSpanColors(request.spans)
-        val definiteWidth = request.width as? TextWidth.Definite
-        if (definiteWidth != null) {
-            val widthPx = definiteWidth.px.coerceAtLeast(0)
-            val key = ViewTextLayoutKey(
-                generation = request.generation,
-                spans = normalizedSpans,
-                recipe = request.recipe,
-                ellipsis = request.ellipsis,
-                maxLines = request.maxLines,
-                rtl = request.rtl,
-                widthPx = widthPx,
-                densityBits = densityBits,
-            )
-            layoutCache.lookup(key)?.let { cached ->
-                cacheHitCounter.incrementAndGet()
-                val m = cached.metrics
-                return if (m.width == widthPx) {
-                    m
-                } else {
-                    TextMetrics(
-                        width = widthPx,
-                        height = m.height,
-                        baselines = m.baselines,
-                        lineEnds = m.lineEnds,
-                        lines = m.lines,
-                        overflow = m.overflow,
-                    )
+        when (val w = request.width) {
+            is TextWidth.Definite -> {
+                val widthPx = w.px.coerceAtLeast(0)
+                val key = ViewTextLayoutKey(
+                    generation = request.generation,
+                    spans = normalizedSpans,
+                    recipe = request.recipe,
+                    ellipsis = request.ellipsis,
+                    maxLines = request.maxLines,
+                    rtl = request.rtl,
+                    widthPx = widthPx,
+                    densityBits = densityBits,
+                )
+                layoutCache.lookupNormalized(key)?.let { cached ->
+                    cacheHitCounter.incrementAndGet()
+                    val m = cached.metrics
+                    return if (m.width == widthPx) {
+                        m
+                    } else {
+                        TextMetrics(
+                            width = widthPx,
+                            height = m.height,
+                            baselines = m.baselines,
+                            lineEnds = m.lineEnds,
+                            lines = m.lines,
+                            overflow = m.overflow,
+                        )
+                    }
+                }
+            }
+            TextWidth.Max -> {
+                val key = ViewNaturalTextKey(
+                    generation = request.generation,
+                    spans = normalizedSpans,
+                    recipe = request.recipe,
+                    ellipsis = request.ellipsis,
+                    maxLines = request.maxLines,
+                    rtl = request.rtl,
+                    densityBits = densityBits,
+                )
+                layoutCache.lookupNaturalNormalized(key)?.let { cached ->
+                    cacheHitCounter.incrementAndGet()
+                    return cached.metrics
+                }
+            }
+            TextWidth.Min -> {
+                val key = ViewNaturalTextKey(
+                    generation = request.generation,
+                    spans = normalizedSpans,
+                    recipe = request.recipe,
+                    ellipsis = request.ellipsis,
+                    maxLines = request.maxLines,
+                    rtl = request.rtl,
+                    densityBits = densityBits,
+                )
+                layoutCache.lookupMinNormalized(key)?.let { cached ->
+                    cacheHitCounter.incrementAndGet()
+                    return cached
                 }
             }
         }
@@ -576,7 +814,7 @@ class ViewTextPort internal constructor(
         densityBits: Int,
     ) {
         when (val width = request.width) {
-            is TextWidth.Definite -> layoutCache.putDefinite(
+            is TextWidth.Definite -> layoutCache.putDefiniteNormalized(
                 ViewTextLayoutKey(
                     generation = request.generation,
                     spans = normalizedSpans,
@@ -590,7 +828,7 @@ class ViewTextPort internal constructor(
                 shaped,
             )
             TextWidth.Max -> if (shaped.metrics.lines == 1 && !shaped.metrics.overflow) {
-                layoutCache.putNatural(
+                layoutCache.putNaturalNormalized(
                     ViewNaturalTextKey(
                         generation = request.generation,
                         spans = normalizedSpans,
@@ -603,7 +841,17 @@ class ViewTextPort internal constructor(
                     shaped,
                 )
             }
-            TextWidth.Min -> Unit
+            TextWidth.Min -> layoutCache.putMinNormalized(
+                ViewNaturalTextKey(
+                    generation = request.generation,
+                    spans = normalizedSpans,
+                    recipe = request.recipe,
+                    ellipsis = request.ellipsis,
+                    maxLines = request.maxLines,
+                    rtl = request.rtl,
+                ),
+                shaped.metrics,
+            )
         }
     }
 

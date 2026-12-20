@@ -144,6 +144,10 @@ impl HandleTable {
         self.stats
     }
 
+    pub fn has_any(&self) -> bool {
+        !self.entries.is_empty() || !self.node_bindings.is_empty()
+    }
+
     /// Allocates the next monotonic attachment lease ID (starting at 1).
     pub fn next_lease_id(&mut self) -> Result<LeaseId, HostError> {
         let id = self.next_lease;

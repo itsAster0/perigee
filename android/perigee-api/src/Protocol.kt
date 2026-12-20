@@ -24,20 +24,21 @@ public object Protocol {
 
     public fun decode(bytes: ByteArray): ToRenderer = read(bytes) { toRenderer() }
     public fun decodeToEngine(bytes: ByteArray): ToEngine = read(bytes) { toEngine() }
-    public fun encode(message: ToEngine): ByteArray = write { message(message) }
-    public fun encode(environment: Environment): ByteArray = write { environment(environment) }
+    public fun encode(message: ToEngine): ByteArray = write(64) { message(message) }
+    public fun encode(environment: Environment): ByteArray = write(256) { environment(environment) }
     public fun decodeTextRequest(bytes: ByteArray): TextRequest = read(bytes) { textRequest() }
     public fun decodeTextRequests(bytes: ByteArray): List<TextRequest> =
         read(bytes) { list(52, MAX_TEXT_BATCH) { textRequest() } }
-    public fun encode(metrics: TextMetrics): ByteArray = write { metrics(metrics) }
-    public fun encodeTextMetricsBatch(metrics: List<TextMetrics>): ByteArray = write {
-        if (metrics.size > MAX_TEXT_BATCH) fail(Malformed.TooLarge, "text batch over its limit")
-        i32(metrics.size)
-        metrics.forEach(::metrics)
-    }
+    public fun encode(metrics: TextMetrics): ByteArray = write(64) { metrics(metrics) }
+    public fun encodeTextMetricsBatch(metrics: List<TextMetrics>): ByteArray =
+        write(minOf(MAX_MESSAGE, metrics.size * 32 + 16)) {
+            if (metrics.size > MAX_TEXT_BATCH) fail(Malformed.TooLarge, "text batch over its limit")
+            i32(metrics.size)
+            for (i in metrics.indices) metrics(metrics[i])
+        }
 
     /** `null`, booleans, numbers, strings, lists, and maps with string keys. */
-    public fun encodeData(value: Any?): ByteArray = write { data(value, 0, DataBudget()) }
+    public fun encodeData(value: Any?): ByteArray = write(256) { data(value, 0, DataBudget()) }
     public fun decodeData(bytes: ByteArray): Any? = read(bytes) { data(0, DataBudget()) }
 
     private inline fun <T> read(bytes: ByteArray, body: Reader.() -> T): T {
@@ -50,8 +51,8 @@ public object Protocol {
         return message
     }
 
-    private inline fun write(body: Writer.() -> Unit): ByteArray {
-        val writer = Writer()
+    private inline fun write(initialCapacity: Int = 256, body: Writer.() -> Unit): ByteArray {
+        val writer = Writer(initialCapacity)
         writer.u16(VERSION)
         writer.body()
         return writer.finish()
@@ -187,12 +188,14 @@ private class Reader(val input: ByteBuffer) {
 
     inline fun <T> list(smallest: Int, limit: Int, read: () -> T): List<T> {
         val count = count(smallest, limit)
+        if (count == 0) return emptyList()
         return ArrayList<T>(count).also { list -> repeat(count) { list += read() } }
     }
 
     inline fun <K, V> map(comparator: Comparator<K>, readKey: () -> K, readValue: () -> V): Map<K, V> {
         val count = count(2, MAX_MAP_ENTRIES)
-        val map = LinkedHashMap<K, V>(count * 2)
+        if (count == 0) return emptyMap()
+        val map = LinkedHashMap<K, V>((count * 4) / 3 + 1)
         var last: K? = null
         repeat(count) {
             val key = readKey()
@@ -391,8 +394,8 @@ private class Reader(val input: ByteBuffer) {
     }
 }
 
-private class Writer {
-    private var out = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
+private class Writer(initialCapacity: Int = 1024) {
+    private var out = ByteBuffer.allocate(initialCapacity).order(ByteOrder.LITTLE_ENDIAN)
 
     private fun room(count: Int): ByteBuffer {
         if (count > MAX_MESSAGE - out.position()) {
@@ -528,9 +531,36 @@ private class Writer {
     }
 
     fun props(props: Map<Int, PropValue>) {
-        if (props.size > MAX_MAP_ENTRIES) fail(Malformed.TooLarge, "too many props")
-        i32(props.size)
-        for ((id, value) in props.toSortedMap()) { u16(id); value(value) }
+        val size = props.size
+        if (size > MAX_MAP_ENTRIES) fail(Malformed.TooLarge, "too many props")
+        i32(size)
+        if (size == 0) return
+        if (size == 1) {
+            val entry = props.entries.first()
+            u16(entry.key)
+            value(entry.value)
+            return
+        }
+        var sorted = true
+        var prev = Int.MIN_VALUE
+        for (id in props.keys) {
+            if (id <= prev) {
+                sorted = false
+                break
+            }
+            prev = id
+        }
+        if (sorted) {
+            for ((id, value) in props) {
+                u16(id)
+                value(value)
+            }
+        } else {
+            for ((id, value) in props.toSortedMap()) {
+                u16(id)
+                value(value)
+            }
+        }
     }
 
     fun message(message: ToEngine) {
@@ -601,17 +631,60 @@ private class Writer {
             }
             is Map<*, *> -> {
                 if (depth >= MAX_DATA_DEPTH) fail(Malformed.TooLarge, "data nested too deep")
-                if (value.size > budget.remainingEntries()) fail(Malformed.TooLarge, "data has too many entries")
+                val size = value.size
+                if (size > budget.remainingEntries()) fail(Malformed.TooLarge, "data has too many entries")
                 u8(5)
-                i32(value.size)
-                val fields = LinkedHashMap<String, Any?>(value.size)
-                for ((name, field) in value) {
-                    val key = name as? String ?: fail(Malformed.UnknownTag, "keys must be strings")
-                    fields[key] = field
+                i32(size)
+                if (size == 0) return
+                if (size == 1) {
+                    val entry = value.entries.first()
+                    val key = entry.key as? String ?: fail(Malformed.UnknownTag, "keys must be strings")
+                    string(key, budget)
+                    data(entry.value, depth + 1, budget)
+                    return
                 }
-                for ((name, field) in fields.toSortedMap(UTF8_BYTE_ORDER)) {
-                    string(name, budget)
-                    data(field, depth + 1, budget)
+                var sorted = true
+                var prevKey: String? = null
+                for (rawKey in value.keys) {
+                    val key = rawKey as? String ?: fail(Malformed.UnknownTag, "keys must be strings")
+                    if (prevKey != null && UTF8_BYTE_ORDER.compare(prevKey, key) >= 0) {
+                        sorted = false
+                        break
+                    }
+                    prevKey = key
+                }
+                if (sorted) {
+                    for ((rawKey, field) in value) {
+                        string(rawKey as String, budget)
+                        data(field, depth + 1, budget)
+                    }
+                } else {
+                    val keys = Array(size) { "" }
+                    val vals = arrayOfNulls<Any>(size)
+                    var idx = 0
+                    for ((rawKey, field) in value) {
+                        val key = rawKey as? String ?: fail(Malformed.UnknownTag, "keys must be strings")
+                        keys[idx] = key
+                        vals[idx] = field
+                        idx++
+                    }
+                    // Insertion sort (tiny maps: cards have 3 keys, ops have 3-4 keys) — zero TreeMap/Node allocs.
+                    for (i in 1 until size) {
+                        val k = keys[i]
+                        val v = vals[i]
+                        var j = i - 1
+                        while (j >= 0 && UTF8_BYTE_ORDER.compare(keys[j], k) > 0) {
+                            keys[j + 1] = keys[j]
+                            vals[j + 1] = vals[j]
+                            j--
+                        }
+                        keys[j + 1] = k
+                        vals[j + 1] = v
+                    }
+                    for (i in 0 until size) {
+                        string(keys[i], budget)
+                        data(vals[i], depth + 1, budget)
+                    }
                 }
             }
             else -> fail(Malformed.UnknownTag, "${value::class} can't cross to the scripts")

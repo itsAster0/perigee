@@ -1,6 +1,6 @@
 //! Compares the tree with how it was before the transaction.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 
 use perigee_types::NodeId;
 use perigee_types::schema::{Effect, PropSet};
@@ -8,9 +8,10 @@ use perigee_types::wire::{Changes, DirtySet, Op};
 
 use crate::transaction::Txn;
 use crate::tree::{Node, SURFACE};
+use crate::{FastMap, FastSet};
 
 /// Child lists as the renderer has them, while operations are added.
-type Seen = HashMap<NodeId, Vec<NodeId>>;
+type Seen = FastMap<NodeId, Vec<NodeId>>;
 
 impl Txn<'_> {
     /// Nodes that aren't attached to the surface stay out of it until they are. From then on
@@ -20,15 +21,15 @@ impl Txn<'_> {
         let mut geometry = BTreeSet::new();
 
         let mut parents = Vec::new();
-        let mut seen = Seen::new();
+        let mut seen = Seen::default();
         for (id, before) in &self.before {
             let Some(before) = before.as_ref().filter(|before| before.published) else {
                 continue;
             };
-            seen.insert(*id, before.children.to_vec());
             if let Some(now) = self.tree.nodes.get(id) {
                 self.update(*id, before, now, &mut ops, &mut geometry);
                 if before.children != now.children {
+                    seen.insert(*id, before.children.to_vec());
                     parents.push(*id);
                 }
             }
@@ -147,8 +148,28 @@ impl Txn<'_> {
     fn arrange(&self, parent: NodeId, seen: &mut Seen, ops: &mut Vec<Op>) {
         let goal = &self.tree.nodes[&parent].children;
         let mut now = seen.remove(&parent).unwrap_or_default();
-        let places: HashMap<NodeId, usize> =
-            (now.iter().enumerate()).map(|(at, id)| (*id, at)).collect();
+        if now.is_empty() {
+            // Fast path for newly populated parents (initial mount / new container):
+            // emit sequential inserts/moves with zero HashMap / LIS overhead.
+            let mut inserted = Vec::with_capacity(goal.len());
+            for (at, &id) in goal.iter().enumerate() {
+                let moved = self.leave(id, parent, seen);
+                inserted.push(id);
+                let index = at as u32;
+                ops.push(if moved {
+                    Op::Move { parent, id, index }
+                } else {
+                    Op::Insert { parent, id, index }
+                });
+            }
+            seen.insert(parent, inserted);
+            return;
+        }
+        let mut places: FastMap<NodeId, usize> =
+            FastMap::with_capacity_and_hasher(now.len(), Default::default());
+        for (at, &id) in now.iter().enumerate() {
+            places.insert(id, at);
+        }
         let stay = longest_run(goal, &places);
         // Where the next child belongs.
         let mut at = 0;
@@ -204,7 +225,7 @@ fn bind(id: NodeId, node: &Node) -> Op {
 }
 
 /// The most children that can stay because they are already in the right order.
-fn longest_run(goal: &[NodeId], places: &HashMap<NodeId, usize>) -> HashSet<NodeId> {
+fn longest_run(goal: &[NodeId], places: &FastMap<NodeId, usize>) -> FastSet<NodeId> {
     let old: Vec<(NodeId, usize)> = (goal.iter())
         .filter_map(|id| Some((*id, *places.get(id)?)))
         .collect();
@@ -220,7 +241,7 @@ fn longest_run(goal: &[NodeId], places: &HashMap<NodeId, usize>) -> HashSet<Node
             ends[length] = index;
         }
     }
-    let mut run = HashSet::with_capacity(ends.len());
+    let mut run = FastSet::with_capacity_and_hasher(ends.len(), Default::default());
     let mut next = ends.last().copied();
     while let Some(index) = next {
         run.insert(old[index].0);

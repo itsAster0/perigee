@@ -120,7 +120,11 @@ public data class TextSpan(
 public data class RichText(val spans: List<TextSpan>) {
     public constructor(text: String) : this(listOf(TextSpan(text)))
 
-    val plain: String get() = spans.joinToString("") { it.text }
+    val plain: String get() = when (spans.size) {
+        0 -> ""
+        1 -> spans[0].text
+        else -> spans.joinToString("") { it.text }
+    }
 }
 
 /** An event with its fields, before the renderer adds where it came from. */

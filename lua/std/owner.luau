@@ -156,22 +156,45 @@ export type Context = {
 	phase: Phase,
 }
 
--- Returns `true` and the result, or `false` and the failure. Both can be nil or false.
-local function run(context: Context, fn: (...any) -> any, ...: any): (boolean, any)
+-- Zero-allocation fast path of `run`: takes context fields positionally instead of a table.
+local function run_in(
+	next_scope: Scope?,
+	next_task_scope: Scope?,
+	next_reader: Reader?,
+	next_pure: boolean,
+	next_untracked: boolean,
+	next_phase: Phase,
+	fn: (...any) -> any,
+	...: any
+): (boolean, any)
 	local scope, task_scope = now.scope, now.task_scope
 	local reader, pure = now.reader, now.pure
 	local phase, untracked = now.phase, now.untracked
-	now.scope, now.task_scope = context.scope, context.task_scope
-	now.reader, now.pure = context.reader, context.pure or false
-	now.phase, now.untracked = context.phase, context.untracked or false
+	now.scope, now.task_scope = next_scope, next_task_scope
+	now.reader, now.pure = next_reader, next_pure
+	now.phase, now.untracked = next_phase, next_untracked
 	local ok, result = protect(fn, ...)
 	if not ok then
-		result = to_failure(result, context.phase)
+		result = to_failure(result, next_phase)
 	end
 	now.scope, now.task_scope = scope, task_scope
 	now.reader, now.pure = reader, pure
 	now.phase, now.untracked = phase, untracked
 	return ok, result
+end
+
+-- Returns `true` and the result, or `false` and the failure. Both can be nil or false.
+local function run(context: Context, fn: (...any) -> any, ...: any): (boolean, any)
+	return run_in(
+		context.scope,
+		context.task_scope,
+		context.reader,
+		context.pure or false,
+		context.untracked or false,
+		context.phase,
+		fn,
+		...
+	)
 end
 
 -- Scopes
@@ -307,7 +330,7 @@ local function clean(scope: Scope, failures: { Failure })
 		child = child.prev
 	end
 	for at = #scope.cleanups, 1, -1 do
-		local ok, failure = run({ phase = "effect" }, scope.cleanups[at])
+		local ok, failure = run_in(nil, nil, nil, false, false, "effect", scope.cleanups[at])
 		if not ok then
 			table.insert(failures, failure)
 		end
@@ -371,6 +394,7 @@ return {
 	expect = expect,
 	report = report,
 	run = run,
+	run_in = run_in,
 	open = open,
 	current = current,
 	task_scope = task_scope,

@@ -64,8 +64,95 @@ public data class SharedProps(
         0x9008 -> copy(live = value.choice(Live.entries))
         0xA001 -> copy(scopes = value.scopes())
         0xA002 -> copy(displayScale = value.number())
-        in LAYOUT -> this
-        else -> throw UnknownPropException("every component", id)
+        else -> if (isLayoutId(id)) this else throw UnknownPropException("every component", id)
+    }
+
+    /** Applies all shared props (`id >= FIRST`) in [props] with at most one allocation. */
+    public fun applyShared(props: Map<Int, PropValue>): SharedProps {
+        var bg = background
+        var bw = borderWidth
+        var bc = borderColor
+        var rad = radius
+        var op = opacity
+        var cl = clip
+        var el = elevation
+        var sh = shape
+        var rts = radiusTopStart
+        var rte = radiusTopEnd
+        var rbs = radiusBottomStart
+        var rbe = radiusBottomEnd
+        var bs = borderStyle
+        var bd = borderDash
+        var bgap = borderGap
+        var lbl = label
+        var vl = value
+        var rl = role
+        var sel = selected
+        var chk = checked
+        var hid = hidden
+        var grp = group
+        var lv = live
+        var scp = scopes
+        var ds = displayScale
+        var changed = false
+        for ((id, v) in props) {
+            if (id < FIRST) continue
+            when (id) {
+                0x8201 -> { bg = v.color(); changed = true }
+                0x8202 -> { bw = v.number(); changed = true }
+                0x8203 -> { bc = v.color(); changed = true }
+                0x8204 -> { rad = v.number(); changed = true }
+                0x8205 -> { op = v.number(); changed = true }
+                0x8206 -> { cl = v.bool(); changed = true }
+                0x8207 -> { el = v.number(); changed = true }
+                0x8208 -> { sh = v.choice(ShapeKind.entries); changed = true }
+                0x8209 -> { rts = v.number(); changed = true }
+                0x820A -> { rte = v.number(); changed = true }
+                0x820B -> { rbs = v.number(); changed = true }
+                0x820C -> { rbe = v.number(); changed = true }
+                0x820D -> { bs = v.choice(BorderStyle.entries); changed = true }
+                0x820E -> { bd = v.number(); changed = true }
+                0x820F -> { bgap = v.number(); changed = true }
+                0x9001 -> { lbl = v.string(); changed = true }
+                0x9002 -> { vl = v.string(); changed = true }
+                0x9003 -> { rl = v.choice(RoleOverride.entries); changed = true }
+                0x9004 -> { sel = v.bool(); changed = true }
+                0x9005 -> { chk = v.choice(Checked.entries); changed = true }
+                0x9006 -> { hid = v.bool(); changed = true }
+                0x9007 -> { grp = v.bool(); changed = true }
+                0x9008 -> { lv = v.choice(Live.entries); changed = true }
+                0xA001 -> { scp = v.scopes(); changed = true }
+                0xA002 -> { ds = v.number(); changed = true }
+                else -> if (!isLayoutId(id)) throw UnknownPropException("every component", id)
+            }
+        }
+        return if (!changed) this else SharedProps(
+            background = bg,
+            borderWidth = bw,
+            borderColor = bc,
+            radius = rad,
+            opacity = op,
+            clip = cl,
+            elevation = el,
+            shape = sh,
+            radiusTopStart = rts,
+            radiusTopEnd = rte,
+            radiusBottomStart = rbs,
+            radiusBottomEnd = rbe,
+            borderStyle = bs,
+            borderDash = bd,
+            borderGap = bgap,
+            label = lbl,
+            value = vl,
+            role = rl,
+            selected = sel,
+            checked = chk,
+            hidden = hid,
+            group = grp,
+            live = lv,
+            scopes = scp,
+            displayScale = ds,
+        )
     }
 
     public fun reset(id: Int): SharedProps = when (id) {
@@ -94,14 +181,13 @@ public data class SharedProps(
         0x9008 -> copy(live = Live.Off)
         0xA001 -> copy(scopes = emptyList())
         0xA002 -> copy(displayScale = 1.0)
-        in LAYOUT -> this
-        else -> throw UnknownPropException("every component", id)
+        else -> if (isLayoutId(id)) this else throw UnknownPropException("every component", id)
     }
 
     public companion object {
         /** Smaller IDs belong to the component. */
         public const val FIRST: Int = 0x8000
 
-        private val LAYOUT = (0x8001..0x800A).toSet() + (0x8101..0x8114)
+        private fun isLayoutId(id: Int): Boolean = id in 0x8001..0x800A || id in 0x8101..0x8114
     }
 }

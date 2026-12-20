@@ -44,7 +44,9 @@ impl Txn<'_> {
             next += 1;
         }
         for id in &inside {
-            for node in self.tree.owners[id].nodes.clone() {
+            // Reverse order so detaching from a parent's `children` Vec hits the tail in O(1).
+            let nodes: Vec<NodeId> = self.tree.owners[id].nodes.iter().rev().copied().collect();
+            for node in nodes {
                 // Removing an earlier one may have taken this one along.
                 if self.tree.nodes.contains_key(&node) {
                     self.remove(node)?;

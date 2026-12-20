@@ -5,7 +5,9 @@
 //! `Host::call_module`).
 
 use mlua::{Lua, MetaMethod, MultiValue, UserData, UserDataMethods, Value as LuaValue};
-use perigee_types::{Env, HandleRef, Value, ValueBudget, ValueLimits};
+use perigee_types::schema::{Kind, MAX_TEXT};
+use perigee_types::value::{Color, ColorPart, ColorRole, Length, Palette, Space};
+use perigee_types::{Env, HandleRef, PropValue, Value, ValueBudget, ValueLimits};
 
 const OPAQUE_HANDLE_ERROR: &str =
     "handles are opaque and cannot be inspected, concatenated, serialized, or printed";
@@ -114,7 +116,11 @@ fn read_at(
                 return Err("it contains a table with a metatable");
             }
             let length = table.raw_len();
-            let mut list = Vec::new();
+            let mut list = if length > 0 {
+                Vec::with_capacity(length.min(4096))
+            } else {
+                Vec::new()
+            };
             let mut fields = std::collections::BTreeMap::new();
             for pair in table.pairs::<LuaValue, LuaValue>() {
                 let (key, value) = pair.map_err(|_| "its fields can't be read")?;
@@ -161,6 +167,201 @@ fn read_at(
         LuaValue::Function(_) => return Err("it contains a function"),
         _ => return Err("it contains something that isn't plain data"),
     })
+}
+
+/// Decodes common [`PropValue`] kinds directly from a [`LuaValue`] without allocating an
+/// intermediate [`Value`] tree or [`BTreeMap`]. Returns `None` for any complex, handle, or
+/// invalid value so the caller can fall back to the full validation and error-formatting path.
+pub fn read_prop_fast(value: &LuaValue, kind: &Kind) -> Option<PropValue> {
+    let prop = match (kind, value) {
+        (Kind::Bool, LuaValue::Boolean(b)) => PropValue::Bool(*b),
+        (Kind::Int { .. }, LuaValue::Integer(n)) => PropValue::Int(i32::try_from(*n).ok()?),
+        (Kind::Int { .. }, LuaValue::Number(n)) => {
+            if !n.is_finite()
+                || n.fract() != 0.0
+                || *n < f64::from(i32::MIN)
+                || *n > f64::from(i32::MAX)
+            {
+                return None;
+            }
+            PropValue::Int(*n as i32)
+        }
+        (Kind::Number { .. }, LuaValue::Integer(n)) => PropValue::Number(*n as f64),
+        (Kind::Number { .. }, LuaValue::Number(n)) => {
+            if !n.is_finite() {
+                return None;
+            }
+            PropValue::Number(*n)
+        }
+        (Kind::Str | Kind::Text, LuaValue::String(text)) => {
+            let bytes = text.as_bytes();
+            if bytes.len() > MAX_TEXT {
+                return None;
+            }
+            let text = std::str::from_utf8(&bytes).ok()?;
+            PropValue::Str(text.to_owned())
+        }
+        (Kind::Choice(names), LuaValue::String(text)) => {
+            let bytes = text.as_bytes();
+            let index = names.iter().position(|name| name.as_bytes() == &*bytes)?;
+            PropValue::Choice(index as u16)
+        }
+        (Kind::Length { .. }, LuaValue::Integer(n)) => PropValue::Length(Length::Fixed(*n as f64)),
+        (Kind::Length { .. }, LuaValue::Number(n)) => {
+            if !n.is_finite() {
+                return None;
+            }
+            PropValue::Length(Length::Fixed(*n))
+        }
+        (Kind::Length { .. }, LuaValue::String(text)) => {
+            let bytes = text.as_bytes();
+            let s = std::str::from_utf8(&bytes).ok()?;
+            if s == "auto" {
+                PropValue::Length(Length::Auto)
+            } else {
+                let pct: f64 = s.strip_suffix('%')?.parse().ok()?;
+                if !pct.is_finite() {
+                    return None;
+                }
+                PropValue::Length(Length::Percent(pct))
+            }
+        }
+        (Kind::Length { .. }, LuaValue::Table(table)) => {
+            if table.metatable().is_some() || table.raw_len() != 0 {
+                return None;
+            }
+            PropValue::Length(Length::Space(read_space_fast(table)?))
+        }
+        (Kind::Color, LuaValue::Table(table)) => {
+            if table.metatable().is_some() || table.raw_len() != 0 {
+                return None;
+            }
+            PropValue::Color(read_color_fast(table)?)
+        }
+        _ => return None,
+    };
+    kind.check(&prop).ok()?;
+    Some(prop)
+}
+
+fn read_space_fast(table: &mlua::Table) -> Option<Space> {
+    let mut is_space = false;
+    let mut found: Option<Space> = None;
+    for pair in table.pairs::<LuaValue, LuaValue>() {
+        let (LuaValue::String(k), LuaValue::String(v)) = pair.ok()? else {
+            return None;
+        };
+        let kb = k.as_bytes();
+        let vb = v.as_bytes();
+        if &*kb == b"kind" {
+            if &*vb != b"space" {
+                return None;
+            }
+            is_space = true;
+        } else if &*kb == b"id" {
+            let id = std::str::from_utf8(&vb).ok()?;
+            found = Space::ALL
+                .iter()
+                .find_map(|(name, space, _)| (*name == id).then_some(*space));
+            found?;
+        } else {
+            return None;
+        }
+    }
+    if is_space { found } else { None }
+}
+
+fn read_hex_fast(bytes: &[u8]) -> Option<u32> {
+    let digits = bytes.strip_prefix(b"#")?;
+    if digits.len() != 6 && digits.len() != 8 {
+        return None;
+    }
+    let mut val = 0u32;
+    for &b in digits {
+        let nib = match b {
+            b'0'..=b'9' => (b - b'0') as u32,
+            b'a'..=b'f' => (b - b'a' + 10) as u32,
+            b'A'..=b'F' => (b - b'A' + 10) as u32,
+            _ => return None,
+        };
+        val = (val << 4) | nib;
+    }
+    Some(if digits.len() == 6 {
+        0xFF00_0000 | val
+    } else {
+        (val >> 8) | ((val & 0xFF) << 24)
+    })
+}
+
+fn read_color_fast(table: &mlua::Table) -> Option<Color> {
+    let mut is_color = false;
+    let mut role: Option<ColorRole> = None;
+    let mut part: Option<ColorPart> = None;
+    let mut light: Option<u32> = None;
+    let mut dark: Option<u32> = None;
+    let mut light_contrast: Option<u32> = None;
+    let mut dark_contrast: Option<u32> = None;
+    for pair in table.pairs::<LuaValue, LuaValue>() {
+        let (LuaValue::String(k), v) = pair.ok()? else {
+            return None;
+        };
+        if v.is_nil() {
+            continue;
+        }
+        let LuaValue::String(v) = v else {
+            return None;
+        };
+        let kb = k.as_bytes();
+        let vb = v.as_bytes();
+        match &*kb {
+            b"kind" => {
+                if &*vb != b"color" {
+                    return None;
+                }
+                is_color = true;
+            }
+            b"role" => {
+                let name = std::str::from_utf8(&vb).ok()?;
+                role = ColorRole::ALL
+                    .iter()
+                    .find_map(|(known, r)| (*known == name).then_some(*r));
+                role?;
+            }
+            b"part" => {
+                part = match &*vb {
+                    b"fill" => Some(ColorPart::Fill),
+                    b"ink" => Some(ColorPart::Ink),
+                    _ => return None,
+                };
+            }
+            b"light" => light = Some(read_hex_fast(&vb)?),
+            b"dark" => dark = Some(read_hex_fast(&vb)?),
+            b"light_contrast" => light_contrast = Some(read_hex_fast(&vb)?),
+            b"dark_contrast" => dark_contrast = Some(read_hex_fast(&vb)?),
+            _ => return None,
+        }
+    }
+    if !is_color {
+        return None;
+    }
+    if let Some(role) = role {
+        if light.is_some() || dark.is_some() || light_contrast.is_some() || dark_contrast.is_some()
+        {
+            return None;
+        }
+        return Some(Color::Role(role, part?));
+    }
+    if part.is_some() {
+        return None;
+    }
+    let light = light?;
+    let dark = dark?;
+    Some(Color::Literal(Palette {
+        light,
+        dark,
+        light_contrast: light_contrast.unwrap_or(light),
+        dark_contrast: dark_contrast.unwrap_or(dark),
+    }))
 }
 
 /// Frozen, because several readers share it.

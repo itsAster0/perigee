@@ -758,7 +758,11 @@ impl<T: Wire + Listed> Wire for Vec<T> {
     }
     fn read(input: &mut Reader<'_>) -> Result<Self> {
         let count = input.count(T::SMALLEST, T::LIMIT)?;
-        (0..count).map(|_| T::read(input)).collect()
+        let mut out = Vec::with_capacity(count);
+        for _ in 0..count {
+            out.push(T::read(input)?);
+        }
+        Ok(out)
     }
 }
 
@@ -794,15 +798,19 @@ fn read_map<K: Wire + Ord, V>(
 }
 
 impl Writer {
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self(Vec::with_capacity(capacity))
+    }
+
     pub(crate) fn bytes(&mut self, bytes: &[u8]) {
         (bytes.len() as u32).write(self);
-        self.0.extend(bytes);
+        self.0.extend_from_slice(bytes);
     }
 }
 
 /// The format's version goes first, so a reader knows at once whether to go on.
 pub(crate) fn encode<T: Wire>(version: u16, message: &T) -> Vec<u8> {
-    let mut out = Writer::default();
+    let mut out = Writer::with_capacity(256);
     version.write(&mut out);
     message.write(&mut out);
     out.0
@@ -843,9 +851,66 @@ macro_rules! messages {
 }
 messages!(ToRenderer ToEngine Env Value TextRequest TextMetrics);
 
+/// Streaming encoder for [`ToRenderer::Snapshot`] that borrows each node's [`PropSet`]
+/// directly without cloning into intermediate [`NodeRecord`] structs.
+pub struct SnapshotEncoder {
+    out: Writer,
+    count_offset: usize,
+    count: u32,
+}
+
+impl SnapshotEncoder {
+    pub fn begin(target: Target, rev: Rev, env_rev: EnvRev, expected_nodes: usize) -> Self {
+        let mut out = Writer::with_capacity(expected_nodes.saturating_mul(96).saturating_add(64));
+        PROTOCOL_VERSION.write(&mut out);
+        2u8.write(&mut out);
+        target.write(&mut out);
+        rev.write(&mut out);
+        env_rev.write(&mut out);
+        let count_offset = out.0.len();
+        0u32.write(&mut out);
+        Self {
+            out,
+            count_offset,
+            count: 0,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_node(
+        &mut self,
+        id: NodeId,
+        kind: ComponentId,
+        parent: Option<NodeId>,
+        props: &PropSet,
+        binding_gen: BindingGen,
+        events: EventSet,
+        rect: PxRect,
+        content: Option<(i32, i32)>,
+        measure_rev: Option<MeasureRev>,
+    ) {
+        id.write(&mut self.out);
+        kind.write(&mut self.out);
+        parent.write(&mut self.out);
+        props.write(&mut self.out);
+        binding_gen.write(&mut self.out);
+        events.write(&mut self.out);
+        rect.write(&mut self.out);
+        content.write(&mut self.out);
+        measure_rev.write(&mut self.out);
+        self.count += 1;
+    }
+
+    pub fn finish(mut self) -> Vec<u8> {
+        let bytes = self.count.to_le_bytes();
+        self.out.0[self.count_offset..self.count_offset + 4].copy_from_slice(&bytes);
+        self.out.0
+    }
+}
+
 impl TextRequest {
     pub fn encode_batch(requests: &[Self]) -> Vec<u8> {
-        let mut out = Writer::default();
+        let mut out = Writer::with_capacity(requests.len().saturating_mul(96).saturating_add(16));
         PROTOCOL_VERSION.write(&mut out);
         (requests.len() as u32).write(&mut out);
         for request in requests {
@@ -861,7 +926,7 @@ impl TextRequest {
 
 impl TextMetrics {
     pub fn encode_batch(metrics: &[Self]) -> Vec<u8> {
-        let mut out = Writer::default();
+        let mut out = Writer::with_capacity(metrics.len().saturating_mul(32).saturating_add(16));
         PROTOCOL_VERSION.write(&mut out);
         (metrics.len() as u32).write(&mut out);
         for item in metrics {

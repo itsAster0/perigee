@@ -50,6 +50,8 @@ class PerigeeViewHost internal constructor(
     private var components: List<ViewComponentBinding<*>> = registry.select(engine.components)
     internal var controls: Map<String, ControlMetrics> = controlMetrics(components)
         private set
+    internal var mergedControls: Map<String, ControlMetrics> = DEFAULT_VIEW_CONTROL_METRICS + controls
+        private set
     internal var selectionKey: String = selectionKeyOf(components)
         private set
 
@@ -234,6 +236,7 @@ class PerigeeViewHost internal constructor(
         if (currentMount == null || prevRenderer == null) {
             components = nextComponents
             controls = nextControls
+            mergedControls = DEFAULT_VIEW_CONTROL_METRICS + nextControls
             selectionKey = nextKey
             notifyStateChanged()
             return
@@ -248,6 +251,7 @@ class PerigeeViewHost internal constructor(
 
         components = nextComponents
         controls = nextControls
+        mergedControls = DEFAULT_VIEW_CONTROL_METRICS + nextControls
         selectionKey = nextKey
         if (nextSurroundings != null) lastSurroundings = nextSurroundings
 
@@ -256,6 +260,7 @@ class PerigeeViewHost internal constructor(
             activeDesign = prevDesign
             components = prevComponents
             controls = prevControls
+            mergedControls = DEFAULT_VIEW_CONTROL_METRICS + prevControls
             selectionKey = prevKey
             val rollbackSurroundings = (lastSurroundings ?: prevSurroundings)?.let {
                 preparedSurroundings(it, prevControls, prevKey)
@@ -441,22 +446,14 @@ internal class AndroidViewMountAdapter(
         revision: Long,
     ) {
         if (VIEW_SURFACE_ROOT in touchedParents) {
-            val rootViews = roots.mapNotNull { views[it.id] }
-            val rootRects = roots.map { it.place.rect }
-            if (rootViews.size == rootRects.size) {
-                rootGroup.syncChildren(rootViews, rootRects, rtl, revision)
-            }
+            rootGroup.syncChildNodes(roots, views, rtl, revision)
         }
         for (parentId in touchedParents) {
             if (parentId == VIEW_SURFACE_ROOT) continue
             val parentNode = nodesById[parentId] ?: continue
             val parentView = views[parentId] ?: continue
             val container = parentNode.binding.childContainer(parentView) ?: continue
-            val childViews = parentNode.children.mapNotNull { views[it.id] }
-            val childRects = parentNode.children.map { it.place.rect }
-            if (childViews.size == childRects.size) {
-                container.syncChildren(childViews, childRects, rtl, revision)
-            }
+            container.syncChildNodes(parentNode.children, views, rtl, revision)
         }
     }
 
@@ -654,7 +651,7 @@ class PerigeeViewSurface @JvmOverloads constructor(
         val rtl = isRtlLayout()
         val contrast = hostContrast(context)
         val palette = paletteOverride ?: ViewPalette.fromContext(context)
-        val mergedControls = DEFAULT_VIEW_CONTROL_METRICS + activeHost.controls
+        val mergedControls = activeHost.mergedControls
         val effectiveFontScale = fontScaleOverride ?: config.fontScale
         val textEnv = activeHost.textPort.environment(
             styles = textStyles,

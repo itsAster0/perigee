@@ -11,28 +11,22 @@ type Node = nodes.Node
 type Slot = nodes.Slot
 type Scope = owner.Scope
 
+local SHOW_FIELDS = { "when", "render" }
+local FOR_FIELDS = { "each", "key", "render" }
+local CATCH_FIELDS = { "render", "fallback" }
+
 -- Runs `step` whenever what it reads has changed. Failures go to the surrounding boundary.
 local function react(scope: Scope, step: () -> ())
 	signals.schedule(function(reader)
-		local context: owner.Context = { scope = scope, reader = reader, phase = "setup" }
-		local ok, failure = owner.run(context, step)
+		local ok, failure = owner.run_in(scope, nil, reader, false, false, "setup", step)
 		if not ok then
 			scope.boundary.fail(failure)
 		end
 	end)
 end
 
--- Reads without following, as part of a step.
-local function aside<T>(scope: Scope, phase: owner.Phase, fn: (...any) -> T, ...: any): T
-	local ok, result = owner.run({ scope = scope, pure = true, phase = phase }, fn, ...)
-	if not ok then
-		error(result, 0)
-	end
-	return result
-end
-
 local function Show(props: { read when: () -> boolean, read render: () -> Node }): Node
-	nodes.check("Show", props, { "when", "render" })
+	nodes.check("Show", props, SHOW_FIELDS)
 	local when, render = props.when, props.render
 	local node, region = nodes.new()
 	local scope = region.scope
@@ -45,7 +39,7 @@ local function Show(props: { read when: () -> boolean, read render: () -> Node }
 		if branch then
 			owner.close(branch)
 			branch = nil
-			region.items = {}
+			region.items = nodes.empty_items
 		end
 		if visible then
 			local inner = owner.open(scope)
@@ -86,29 +80,22 @@ local function For(props: {
 	read key: (any) -> string | number,
 	read render: (item: () -> any) -> Node,
 }): Node
-	nodes.check("For", props, { "each", "key", "render" })
+	nodes.check("For", props, FOR_FIELDS)
 	local each, key, render = props.each, props.key, props.render
 	local node, region = nodes.new()
 	local scope = region.scope
 	local rows: { [string | number]: Row } = {}
 
-	-- Checks the whole list before anything changes.
-	local function read_keys(items: any): { string | number }
-		if type(items) ~= "table" then
-			owner.raise("invalid_prop", `For · each · expected a list, received {type(items)}`, each)
-		end
-		local keys: { string | number } = {}
+	-- Checks the whole list in one protected pure scope instead of per-item `owner.run`.
+	local function read_keys_inner(items: { any }, count: number): { string | number }
+		local keys: { string | number } = table.create(count) :: any
 		local seen: { [string | number]: number } = {}
-		local count = 0
-		for _ in items do
-			count += 1
-		end
 		for at = 1, count do
 			local item = items[at]
 			if item == nil then
 				owner.raise("invalid_prop", `For · each · item {at} is missing`, each)
 			end
-			local found: any = aside(scope, "setup", key, item)
+			local found: any = key(item)
 			if (type(found) ~= "string" and type(found) ~= "number") or found ~= found then
 				local message = `For · key · item {at} needs a string or number, received {type(found)}`
 				owner.raise("invalid_prop", message, key)
@@ -124,22 +111,45 @@ local function For(props: {
 		return keys
 	end
 
+	local function read_keys(items: any): { string | number }
+		if type(items) ~= "table" then
+			owner.raise("invalid_prop", `For · each · expected a list, received {type(items)}`, each)
+		end
+		local count = 0
+		for _ in items do
+			count += 1
+		end
+		if count == 0 then
+			return {}
+		end
+		local ok, result = owner.run_in(scope, nil, nil, true, false, "setup", read_keys_inner, items, count)
+		if not ok then
+			error(result, 0)
+		end
+		return result
+	end
+
 	react(scope, function()
 		local items = each()
 		local keys = read_keys(items)
+		local count = #keys
 		local kept: { [string | number]: Row } = {}
-		for _, name in keys do
-			kept[name] = rows[name]
-		end
-		for at = #region.items, 1, -1 do
-			local name = region.items[at].key
-			if name ~= nil and not kept[name] then
-				owner.close(rows[name].scope)
+		if #region.items > 0 then
+			for at = 1, count do
+				local name = keys[at]
+				kept[name] = rows[name]
+			end
+			for at = #region.items, 1, -1 do
+				local name = region.items[at].key
+				if name ~= nil and not kept[name] then
+					owner.close(rows[name].scope)
+				end
 			end
 		end
 		rows = kept
-		local order: { Slot } = {}
-		for at, name in keys do
+		local order: { Slot } = table.create(count) :: any
+		for at = 1, count do
+			local name = keys[at]
 			local item = items[at]
 			local row = kept[name]
 			if not row then
@@ -171,14 +181,14 @@ local function Catch(props: {
 	read render: () -> Node,
 	read fallback: (fault: any, reset: () -> ()) -> Node,
 }): Node
-	nodes.check("Catch", props, { "render", "fallback" })
+	nodes.check("Catch", props, CATCH_FIELDS)
 	local render, fallback = props.render, props.fallback
 	local node, region = nodes.new()
 	local scope = region.scope
 	local attempt: () -> ()
 
 	local function recover(failure: owner.Failure)
-		region.items = {}
+		region.items = nodes.empty_items
 		local fault = table.freeze({
 			code = failure.code,
 			phase = failure.phase,
@@ -195,7 +205,7 @@ local function Catch(props: {
 			table.insert(requested, function()
 				if not inner.closed then
 					owner.close(inner)
-					region.items = {}
+					region.items = nodes.empty_items
 					attempt()
 				end
 			end)
@@ -203,7 +213,7 @@ local function Catch(props: {
 		end
 		local ok, result = nodes.build(inner, "the fallback", fallback, fault, reset)
 		if ok then
-			ok, result = owner.run({ scope = inner, phase = "setup" }, nodes.fill, region, { result })
+			ok, result = owner.run_in(inner, nil, nil, false, false, "setup", nodes.fill, region, { result })
 		end
 		if not ok then
 			owner.terminal.fail(result)
@@ -223,7 +233,7 @@ local function Catch(props: {
 		inner = owner.open(scope, boundary)
 		local ok, result = nodes.build(inner, "what Catch renders", render)
 		if ok then
-			ok, result = owner.run({ scope = inner, phase = "setup" }, nodes.fill, region, { result })
+			ok, result = owner.run_in(inner, nil, nil, false, false, "setup", nodes.fill, region, { result })
 		end
 		if not ok then
 			boundary.fail(result)

@@ -13,8 +13,8 @@ use perigee_types::error::{Diagnostic, FaultCode, Phase};
 use perigee_types::pack::Program;
 use perigee_types::schema::{ComponentTable, Platform};
 use perigee_types::{
-    Clock, ComponentId, Env, EventId, EventSet, Fault, NodeId, OpId, OwnerId, PropId, StreamId,
-    StreamMode, TaskId, Value,
+    Clock, ComponentId, Env, EventId, EventSet, Fault, NodeId, OpId, OwnerId, PropId, PropValue,
+    StreamId, StreamMode, TaskId, Value,
 };
 
 /// Crosses to the engine thread, where it creates VMs that never leave it.
@@ -123,7 +123,19 @@ pub trait Host {
     fn release_owner(&mut self, owner: OwnerId) -> Result<(), HostError>;
 
     fn create(&mut self, owner: OwnerId, kind: ComponentId) -> Result<NodeId, HostError>;
+    /// Component kind of a live node, if known. Used by VM adapters to decode props directly
+    /// into [`PropValue`] without materializing an intermediate [`Value`] tree.
+    fn component_of(&self, _id: NodeId) -> Option<ComponentId> {
+        None
+    }
     fn set(&mut self, id: NodeId, prop: PropId, value: &Value) -> Result<(), HostError>;
+    /// Fast path for setting an already-typed, non-handle [`PropValue`].
+    fn set_prop(&mut self, _id: NodeId, _prop: PropId, _value: PropValue) -> Result<(), HostError> {
+        Err(HostError::new(
+            FaultCode::Internal,
+            "typed prop writes are not supported by this host",
+        ))
+    }
     fn reset(&mut self, id: NodeId, prop: PropId) -> Result<(), HostError>;
     /// Says which events have handlers now. Calling it retires every press on the old ones.
     fn bind(&mut self, id: NodeId, events: EventSet) -> Result<(), HostError>;

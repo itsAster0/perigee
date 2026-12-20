@@ -52,11 +52,11 @@ public enum PerigeeProtocol {
     }
 
     public static func encode(_ message: ToEngine) throws -> Data {
-        try write { try $0.writeToEngine(message) }
+        try write(initialCapacity: 64) { try $0.writeToEngine(message) }
     }
 
     public static func encode(_ environment: Environment) throws -> Data {
-        try write { try $0.writeEnvironment(environment) }
+        try write(initialCapacity: 256) { try $0.writeEnvironment(environment) }
     }
 
     public static func decodeEnvironment(_ bytes: Data) throws -> Environment {
@@ -72,14 +72,14 @@ public enum PerigeeProtocol {
     }
 
     public static func encode(_ metrics: TextMetrics) throws -> Data {
-        try write { try $0.writeTextMetrics(metrics) }
+        try write(initialCapacity: 48) { try $0.writeTextMetrics(metrics) }
     }
 
     public static func encodeTextMetricsBatch(_ metrics: [TextMetrics]) throws -> Data {
         if metrics.count > maxTextBatch {
             throw ProtocolError(.tooLarge, "text batch over its limit")
         }
-        return try write { writer in
+        return try write(initialCapacity: metrics.count * 36 + 16) { writer in
             try writer.u32(UInt32(metrics.count))
             for item in metrics {
                 try writer.writeTextMetrics(item)
@@ -121,20 +121,22 @@ public enum PerigeeProtocol {
         if bytes.count > maxMessage {
             throw ProtocolError(.tooLarge, "message over its limit")
         }
-        var reader = Reader(bytes)
-        let found = try reader.u16()
-        if found != version {
-            throw ProtocolError(.protocol, "version \(found), but this side speaks \(version)")
+        return try bytes.withUnsafeBytes { raw in
+            var reader = Reader(raw)
+            let found = try reader.u16()
+            if found != version {
+                throw ProtocolError(.protocol, "version \(found), but this side speaks \(version)")
+            }
+            let message = try body(&reader)
+            if reader.remaining > 0 {
+                throw ProtocolError(.trailingBytes, "bytes after the end")
+            }
+            return message
         }
-        let message = try body(&reader)
-        if reader.remaining > 0 {
-            throw ProtocolError(.trailingBytes, "bytes after the end")
-        }
-        return message
     }
 
-    private static func write(body: (inout Writer) throws -> Void) throws -> Data {
-        var writer = Writer()
+    private static func write(initialCapacity: Int = 256, body: (inout Writer) throws -> Void) throws -> Data {
+        var writer = Writer(initialCapacity: initialCapacity)
         try writer.u16(version)
         try body(&writer)
         return writer.finish()
@@ -197,21 +199,23 @@ private struct DataBudget {
 }
 
 private struct Reader {
-    private let bytes: [UInt8]
+    private let bytes: UnsafeRawBufferPointer
     private var offset: Int = 0
 
-    init(_ data: Data) {
-        self.bytes = [UInt8](data)
+    init(_ raw: UnsafeRawBufferPointer) {
+        self.bytes = raw
     }
 
     var remaining: Int { bytes.count - offset }
 
+    @inline(__always)
     private func need(_ count: Int) throws {
-        if remaining < count {
+        if bytes.count - offset < count {
             throw ProtocolError(.truncated, "message ends too early")
         }
     }
 
+    @inline(__always)
     mutating func u8() throws -> UInt8 {
         try need(1)
         let v = bytes[offset]
@@ -219,33 +223,31 @@ private struct Reader {
         return v
     }
 
+    @inline(__always)
     mutating func u16() throws -> UInt16 {
         try need(2)
-        let v = UInt16(bytes[offset]) | (UInt16(bytes[offset + 1]) << 8)
+        let v = bytes.loadUnaligned(fromByteOffset: offset, as: UInt16.self).littleEndian
         offset += 2
         return v
     }
 
+    @inline(__always)
     mutating func u32() throws -> UInt32 {
         try need(4)
-        let v = UInt32(bytes[offset])
-            | (UInt32(bytes[offset + 1]) << 8)
-            | (UInt32(bytes[offset + 2]) << 16)
-            | (UInt32(bytes[offset + 3]) << 24)
+        let v = bytes.loadUnaligned(fromByteOffset: offset, as: UInt32.self).littleEndian
         offset += 4
         return v
     }
 
+    @inline(__always)
     mutating func i32() throws -> Int32 {
         Int32(bitPattern: try u32())
     }
 
+    @inline(__always)
     mutating func u64() throws -> UInt64 {
         try need(8)
-        var v: UInt64 = 0
-        for i in 0..<8 {
-            v |= UInt64(bytes[offset + i]) << UInt64(i * 8)
-        }
+        let v = bytes.loadUnaligned(fromByteOffset: offset, as: UInt64.self).littleEndian
         offset += 8
         return v
     }
@@ -292,8 +294,13 @@ private struct Reader {
 
     mutating func string(limit: Int = maxTextBytes) throws -> String {
         let length = try count(smallest: 1, limit: limit)
-        let slice = bytes[offset..<(offset + length)]
-        guard let text = String(bytes: slice, encoding: .utf8) else {
+        if length == 0 { return "" }
+        guard let base = bytes.baseAddress else {
+            throw ProtocolError(.truncated, "message ends too early")
+        }
+        let ptr = base.advanced(by: offset).assumingMemoryBound(to: UInt8.self)
+        let buf = UnsafeBufferPointer(start: ptr, count: length)
+        guard let text = String(bytes: buf, encoding: .utf8) else {
             throw ProtocolError(.notUtf8, "text is not UTF-8")
         }
         offset += length
@@ -302,8 +309,9 @@ private struct Reader {
 
     mutating func list<T>(smallest: Int, limit: Int, _ read: (inout Reader) throws -> T) throws -> [T] {
         let n = try count(smallest: smallest, limit: limit)
+        if n == 0 { return [] }
         var result: [T] = []
-        result.reserveCapacity(min(n, 64))
+        result.reserveCapacity(n)
         for _ in 0..<n {
             result.append(try read(&self))
         }
@@ -316,6 +324,7 @@ private struct Reader {
         readValue: (inout Reader) throws -> V
     ) throws -> [K: V] {
         let n = try count(smallest: 2, limit: maxMapEntries)
+        if n == 0 { return [:] }
         var result: [K: V] = [:]
         result.reserveCapacity(n)
         var last: K?
@@ -780,54 +789,59 @@ private struct Reader {
 private struct Writer {
     private var buffer: [UInt8] = []
 
-    init() {
-        buffer.reserveCapacity(256)
+    init(initialCapacity: Int = 256) {
+        buffer.reserveCapacity(initialCapacity)
     }
 
     func finish() -> Data {
         Data(buffer)
     }
 
+    @inline(__always)
     private func checkRoom(_ count: Int) throws {
         if count > maxMessage - buffer.count {
             throw ProtocolError(.tooLarge, "message over its limit")
         }
     }
 
+    @inline(__always)
     mutating func u8(_ value: UInt8) throws {
         try checkRoom(1)
         buffer.append(value)
     }
 
+    @inline(__always)
     mutating func u16(_ value: UInt16) throws {
         try checkRoom(2)
-        buffer.append(UInt8(truncatingIfNeeded: value))
-        buffer.append(UInt8(truncatingIfNeeded: value >> 8))
+        var le = value.littleEndian
+        withUnsafeBytes(of: &le) { buffer.append(contentsOf: $0) }
     }
 
+    @inline(__always)
     mutating func u32(_ value: UInt32) throws {
         try checkRoom(4)
-        buffer.append(UInt8(truncatingIfNeeded: value))
-        buffer.append(UInt8(truncatingIfNeeded: value >> 8))
-        buffer.append(UInt8(truncatingIfNeeded: value >> 16))
-        buffer.append(UInt8(truncatingIfNeeded: value >> 24))
+        var le = value.littleEndian
+        withUnsafeBytes(of: &le) { buffer.append(contentsOf: $0) }
     }
 
+    @inline(__always)
     mutating func i32(_ value: Int32) throws {
         try u32(UInt32(bitPattern: value))
     }
 
+    @inline(__always)
     mutating func u64(_ value: UInt64) throws {
         try checkRoom(8)
-        for i in 0..<8 {
-            buffer.append(UInt8(truncatingIfNeeded: value >> UInt64(i * 8)))
-        }
+        var le = value.littleEndian
+        withUnsafeBytes(of: &le) { buffer.append(contentsOf: $0) }
     }
 
+    @inline(__always)
     mutating func bool(_ value: Bool) throws {
         try u8(value ? 1 : 0)
     }
 
+    @inline(__always)
     mutating func f32(_ value: Float) throws {
         guard value.isFinite else {
             throw ProtocolError(.notFinite, "number is not finite")
@@ -835,6 +849,7 @@ private struct Writer {
         try u32(value.bitPattern)
     }
 
+    @inline(__always)
     mutating func f64(_ value: Double) throws {
         guard value.isFinite else {
             throw ProtocolError(.notFinite, "number is not finite")
@@ -843,23 +858,25 @@ private struct Writer {
     }
 
     mutating func string(_ text: String) throws {
-        let utf8 = Array(text.utf8)
-        if utf8.count > maxTextBytes {
+        let utf8 = text.utf8
+        let len = utf8.count
+        if len > maxTextBytes {
             throw ProtocolError(.tooLarge, "text over its limit")
         }
-        try checkRoom(4 + utf8.count)
-        try i32(Int32(utf8.count))
+        try checkRoom(4 + len)
+        try i32(Int32(len))
         buffer.append(contentsOf: utf8)
     }
 
     mutating func writeDataString(_ text: String, budget: inout DataBudget) throws {
-        let utf8 = Array(text.utf8)
-        if utf8.count > maxTextBytes {
+        let utf8 = text.utf8
+        let len = utf8.count
+        if len > maxTextBytes {
             throw ProtocolError(.tooLarge, "text over its limit")
         }
-        try budget.chargeBytes(utf8.count)
-        try checkRoom(4 + utf8.count)
-        try i32(Int32(utf8.count))
+        try budget.chargeBytes(len)
+        try checkRoom(4 + len)
+        try i32(Int32(len))
         buffer.append(contentsOf: utf8)
     }
 

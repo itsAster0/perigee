@@ -185,11 +185,24 @@ impl<'a> Txn<'a> {
     ) -> Result<(), UiFault> {
         let invalid = |message: &str| Err(UiFault::new(FaultCode::InvalidChild, message));
         let spec = self.spec(id)?;
-        spec.check_complete(&self.node(id)?.props)?;
-        let name = spec.name.clone();
+        spec.check_required(&self.node(id)?.props)?;
         let old = self.node(id)?.parent;
-        let siblings = self.parent(parent)?.children.clone();
-        let others = siblings.len() - usize::from(old == Some(parent));
+        let (siblings_len, before_pos) = {
+            let siblings = &self.parent(parent)?.children;
+            let pos = if let Some(target) = before {
+                if target == id {
+                    return invalid("the place is next to a node that isn't there");
+                }
+                match siblings.iter().position(|child| *child == target) {
+                    Some(at) => Some(at),
+                    None => return invalid("the place is next to a node that isn't there"),
+                }
+            } else {
+                None
+            };
+            (siblings.len(), pos)
+        };
+        let others = siblings_len - usize::from(old == Some(parent));
         if parent == SURFACE {
             if others > 0 {
                 return invalid("a screen has one root");
@@ -201,23 +214,34 @@ impl<'a> Txn<'a> {
                 ChildRule::One if others == 0 => {}
                 ChildRule::One => return invalid(&format!("{} takes one child", into.name)),
                 ChildRule::None => {
+                    let name = self.spec(id)?.name.clone();
                     return invalid(&format!("{} can't contain {name}", into.name));
                 }
             }
         }
-        if before == Some(id) || before.is_some_and(|before| !siblings.contains(&before)) {
-            return invalid("the place is next to a node that isn't there");
-        }
         self.check_depth(parent, id)?;
 
-        if let Some(old) = old {
-            self.detach(old, id);
+        let mut adjusted_pos = before_pos;
+        if let Some(old_parent) = old {
+            if old_parent == parent {
+                let children = Arc::make_mut(&mut self.change(parent).children);
+                if let Some(removed_at) = children.iter().rposition(|child| *child == id) {
+                    children.remove(removed_at);
+                    if let Some(pos) = adjusted_pos.as_mut()
+                        && removed_at < *pos
+                    {
+                        *pos -= 1;
+                    }
+                }
+            } else {
+                self.detach(old_parent, id);
+            }
         }
-        // Drops the copy, so that the change below doesn't have to make another.
-        drop(siblings);
         let children = Arc::make_mut(&mut self.change(parent).children);
-        let at = before.and_then(|before| children.iter().position(|child| *child == before));
-        children.insert(at.unwrap_or(children.len()), id);
+        match adjusted_pos {
+            Some(at) => children.insert(at, id),
+            None => children.push(id),
+        }
         self.change(id).parent = Some(parent);
         Ok(())
     }
@@ -248,14 +272,26 @@ impl<'a> Txn<'a> {
             // The new part gets its check when it is attached.
             return Ok(());
         }
+        // Fast path: leaf node (zero allocations).
+        if self.tree.nodes[&id].children.is_empty() {
+            return if depth + 1 > limit {
+                Err(deep())
+            } else {
+                Ok(())
+            };
+        }
         let mut level = vec![id];
+        let mut next_level = Vec::new();
         while !level.is_empty() {
             depth += 1;
             if depth > limit {
                 return Err(deep());
             }
-            let children = level.iter().flat_map(|id| &*self.tree.nodes[id].children);
-            level = children.copied().collect();
+            next_level.clear();
+            for node_id in &level {
+                next_level.extend_from_slice(&self.tree.nodes[node_id].children);
+            }
+            std::mem::swap(&mut level, &mut next_level);
         }
         Ok(())
     }

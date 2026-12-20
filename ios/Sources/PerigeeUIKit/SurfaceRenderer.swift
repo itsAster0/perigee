@@ -232,6 +232,7 @@ public final class SurfaceRenderer {
             // Acknowledging a batch does not establish that UIKit presented it.
             let revision = message.revision
             CATransaction.begin()
+            CATransaction.setDisableActions(true)
             CATransaction.setCompletionBlock { [weak self] in
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.live, self.store.rootView.window != nil,
@@ -264,15 +265,19 @@ public final class SurfaceRenderer {
 
             owner.onTakeoverFailed = nil
             good = message.revision
-            stagedOrder.removeAll { $0 < message.environment }
-            for key in staged.keys where key < message.environment {
-                staged.removeValue(forKey: key)
+            if staged.count > 1 {
+                stagedOrder.removeAll { $0 < message.environment }
+                for key in staged.keys where key < message.environment {
+                    staged.removeValue(forKey: key)
+                }
             }
             repairing = false
             if let attachment {
                 tell { try attachment.ack(revision: message.revision) }
             }
-            drainAccepted()
+            if !deferred.isEmpty {
+                drainAccepted()
+            }
         }
 
         private func repair() {

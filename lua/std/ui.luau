@@ -42,6 +42,18 @@ export type Host = {
 	read open_owner: (parent: number) -> (number?, string?, string?),
 	read release_owner: (owner: number) -> (string?, string?),
 	read create: (owner: number, kind: number) -> (number?, string?, string?),
+	read create_node: (
+		owner: number,
+		kind: number,
+		prop_ids: { number },
+		prop_vals: { any },
+		prop_fields: { string },
+		prop_count: number,
+		component: string,
+		bound: number,
+		child_ids: { number },
+		child_count: number
+	) -> (number?, string?, string?, any),
 	-- The names are for messages about values that no prop could hold.
 	read set: (
 		id: number,

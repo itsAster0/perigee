@@ -16,11 +16,13 @@ use perigee_types::error::{Diagnostic, FaultCode, Phase};
 use perigee_types::schema::{ComponentSpec, ComponentTable, EventSpec, Kind, Platform};
 use perigee_types::shared;
 use perigee_types::text::MetricsKey;
-use perigee_types::wire::{Batch, Changes, EnvUpdate, Event, Op, Snapshot, Target, ToRenderer};
+use perigee_types::wire::{
+    Batch, Changes, EnvUpdate, Event, Op, Snapshot, SnapshotEncoder, Target, ToRenderer,
+};
 use perigee_types::{
     AttachmentId, BindingGen, Clock, ComponentId, ContextGen, Env, EnvRev, EventSet, Fault,
     GrantEpoch, HandleLease, HandleRef, LeaseId, MemoryPressure, NodeId, OpId, OwnerId, PropId,
-    PropValue, Rev, SessionGen, StreamId, TaskId, Value,
+    PropValue, PxRect, Rev, SessionGen, StreamId, TaskId, Value,
 };
 use perigee_ui::{Tree, Txn, UiFault, UiLimits};
 use perigee_vm::{Host, HostError, ModuleCallOutcome, ScriptInput, ScriptVm, VmConfig, VmFault};
@@ -1336,7 +1338,8 @@ impl Surface {
         );
         let mut issued_for_snapshot: Vec<(String, HandleRef, LeaseId)> = Vec::new();
         let mut incomplete: Vec<NodeId> = Vec::new();
-        let message = if self.snapshot_due {
+        let mut pending_backup: Option<Vec<Op>> = None;
+        let bytes = if self.snapshot_due {
             let attachment = link.attachment;
             let is_repair = link.snapshot.is_some();
             if is_repair {
@@ -1345,85 +1348,116 @@ impl Surface {
                     self.modules.revoke_lease(&provider, href, lease_id);
                 }
             }
-            let now = ports.clock.monotonic_ms();
-            let handles = &mut self.handles;
-            let modules = &mut self.modules;
-            let observers = &ports.observers;
-            let mut lease_for = |node, prop| {
-                let href = handles.bound_handle(node, prop)?;
-                let (provider, live_handle) =
-                    handles.live_handle_for_lease(href, modules.active_grants())?;
-                if let Some(existing_lease) =
-                    handles.active_lease_for(node, prop, attachment, live_handle)
-                {
-                    return Some(HandleLease {
-                        lease_id: existing_lease,
-                        attachment,
-                        kind_hash: live_handle.kind_hash,
-                        generation: live_handle.generation,
+            if !self.handles.has_any() && (self.display_scale - 1.0).abs() <= 1e-5 {
+                let mut encoder =
+                    SnapshotEncoder::begin(target, rev, self.env_rev, self.tree.len());
+                let layout = self.layout.as_ref();
+                self.tree
+                    .visit_snapshot(|id, kind, parent, props, binding_gen, events| {
+                        let (rect, content, measure_rev) = layout
+                            .map(|l| l.placed(id))
+                            .unwrap_or((PxRect::default(), None, None));
+                        encoder.push_node(
+                            id,
+                            kind,
+                            parent,
+                            props,
+                            binding_gen,
+                            events,
+                            rect,
+                            content,
+                            measure_rev,
+                        );
                     });
-                }
-                let lease_id = handles.next_lease_id().ok()?;
-                match modules.authorize_lease(&provider, live_handle, attachment, node, lease_id) {
-                    Ok(()) => {
-                        handles.record_lease(live_handle, lease_id, attachment, node, prop);
-                        issued_for_snapshot.push((provider, live_handle, lease_id));
-                        Some(HandleLease {
-                            lease_id,
+                encoder.finish()
+            } else {
+                let now = ports.clock.monotonic_ms();
+                let handles = &mut self.handles;
+                let modules = &mut self.modules;
+                let observers = &ports.observers;
+                let mut lease_for = |node, prop| {
+                    let href = handles.bound_handle(node, prop)?;
+                    let (provider, live_handle) =
+                        handles.live_handle_for_lease(href, modules.active_grants())?;
+                    if let Some(existing_lease) =
+                        handles.active_lease_for(node, prop, attachment, live_handle)
+                    {
+                        return Some(HandleLease {
+                            lease_id: existing_lease,
                             attachment,
                             kind_hash: live_handle.kind_hash,
                             generation: live_handle.generation,
-                        })
+                        });
                     }
-                    Err(host_err) => {
-                        let (fault, _) =
-                            Fault::new(host_err.code, Phase::Renderer, &host_err.message);
-                        observers.emit_fault(fault, now);
-                        None
+                    let lease_id = handles.next_lease_id().ok()?;
+                    match modules.authorize_lease(
+                        &provider,
+                        live_handle,
+                        attachment,
+                        node,
+                        lease_id,
+                    ) {
+                        Ok(()) => {
+                            handles.record_lease(live_handle, lease_id, attachment, node, prop);
+                            issued_for_snapshot.push((provider, live_handle, lease_id));
+                            Some(HandleLease {
+                                lease_id,
+                                attachment,
+                                kind_hash: live_handle.kind_hash,
+                                generation: live_handle.generation,
+                            })
+                        }
+                        Err(host_err) => {
+                            let (fault, _) =
+                                Fault::new(host_err.code, Phase::Renderer, &host_err.message);
+                            observers.emit_fault(fault, now);
+                            None
+                        }
+                    }
+                };
+                let tree = &self.tree;
+                let mut nodes = tree.snapshot_with_leases(|node, prop, _old| {
+                    let lease = lease_for(node, prop);
+                    if lease.is_none() && is_required(tree, node, prop) {
+                        incomplete.push(node);
+                    }
+                    lease
+                });
+                if !incomplete.is_empty() {
+                    // A renderer can't draw these, so the next snapshot is one without them. The
+                    // leases that were issued here are still good for it.
+                    drop(span);
+                    let mut txn = self.tree.begin();
+                    for node in incomplete {
+                        // An earlier one may have taken it along.
+                        let _ = txn.remove(node);
+                    }
+                    revoke_missing_nodes(&mut self.modules, &mut self.handles, &txn);
+                    let changes = txn.commit();
+                    self.committed(changes);
+                    self.arrange(ports);
+                    return self.deliver(ports);
+                }
+                if let Some(layout) = &self.layout {
+                    layout.fill(&mut nodes);
+                }
+                if (self.display_scale - 1.0).abs() > 1e-5 {
+                    let scale_val = PropValue::Number(f64::from(self.display_scale));
+                    for node in &mut nodes {
+                        if node.parent.is_none() {
+                            node.props
+                                .insert(shared::id::DISPLAY_SCALE, scale_val.clone());
+                        }
                     }
                 }
-            };
-            let tree = &self.tree;
-            let mut nodes = tree.snapshot_with_leases(|node, prop, _old| {
-                let lease = lease_for(node, prop);
-                if lease.is_none() && is_required(tree, node, prop) {
-                    incomplete.push(node);
-                }
-                lease
-            });
-            if !incomplete.is_empty() {
-                // A renderer can't draw these, so the next snapshot is one without them. The
-                // leases that were issued here are still good for it.
-                drop(span);
-                let mut txn = self.tree.begin();
-                for node in incomplete {
-                    // An earlier one may have taken it along.
-                    let _ = txn.remove(node);
-                }
-                revoke_missing_nodes(&mut self.modules, &mut self.handles, &txn);
-                let changes = txn.commit();
-                self.committed(changes);
-                self.arrange(ports);
-                return self.deliver(ports);
+                ToRenderer::Snapshot(Snapshot {
+                    target,
+                    rev,
+                    env_rev: self.env_rev,
+                    nodes,
+                })
+                .encode()
             }
-            if let Some(layout) = &self.layout {
-                layout.fill(&mut nodes);
-            }
-            if (self.display_scale - 1.0).abs() > 1e-5 {
-                let scale_val = PropValue::Number(f64::from(self.display_scale));
-                for node in &mut nodes {
-                    if node.parent.is_none() {
-                        node.props
-                            .insert(shared::id::DISPLAY_SCALE, scale_val.clone());
-                    }
-                }
-            }
-            ToRenderer::Snapshot(Snapshot {
-                target,
-                rev,
-                env_rev: self.env_rev,
-                nodes,
-            })
         } else {
             let mut ops = std::mem::take(&mut self.pending);
             if (self.display_scale - 1.0).abs() > 1e-5 {
@@ -1446,15 +1480,19 @@ impl Surface {
                     });
                 }
             }
-            ToRenderer::Batch(Batch {
+            let message = ToRenderer::Batch(Batch {
                 target,
                 base_rev: self.sent,
                 rev,
                 env_rev: self.env_rev,
                 ops,
-            })
+            });
+            let bytes = message.encode();
+            if let ToRenderer::Batch(batch) = message {
+                pending_backup = Some(batch.ops);
+            }
+            bytes
         };
-        let bytes = message.encode();
         drop(span);
         let Ok(room) = ports.wire.reserve(bytes.len()) else {
             for (provider, href, lease_id) in issued_for_snapshot {
@@ -1465,14 +1503,13 @@ impl Surface {
                 let why = "the whole screen is larger than the renderer's buffers";
                 return Err(VmFault::new(FaultCode::Limit, Phase::Renderer, why).into());
             }
-            match message {
-                // Too large on its own. A snapshot may still fit.
-                ToRenderer::Batch(_) if bytes.len() > ports.wire.limit() => {
+            if let Some(ops) = pending_backup {
+                if bytes.len() > ports.wire.limit() {
+                    // Too large on its own. A snapshot may still fit.
                     self.snapshot_due = true;
                     return self.deliver(ports);
                 }
-                ToRenderer::Batch(batch) => self.pending = batch.ops,
-                ToRenderer::Snapshot(_) => {}
+                self.pending = ops;
             }
             link.needs = bytes.len();
             return Ok(());
@@ -1830,6 +1867,15 @@ impl Host for Turn<'_, '_> {
                 refused(self.txn.set(id, prop, value))
             }
         }
+    }
+
+    fn component_of(&self, id: NodeId) -> Option<ComponentId> {
+        self.txn.component_of(id)
+    }
+
+    fn set_prop(&mut self, id: NodeId, prop: PropId, value: PropValue) -> Result<(), HostError> {
+        debug_assert!(!matches!(value, PropValue::Handle(_)));
+        refused(self.txn.set_validated(id, prop, value))
     }
 
     fn reset(&mut self, id: NodeId, prop: PropId) -> Result<(), HostError> {

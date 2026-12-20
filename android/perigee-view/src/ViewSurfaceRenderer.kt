@@ -206,11 +206,15 @@ internal class ViewSurfaceRenderer(
                 localPalette = null
                 localPaletteEnv = 0L
             }
-            staged.keys.removeAll { it < message.environment }
+            if (staged.size > 1) {
+                staged.keys.removeAll { it < message.environment }
+            }
             repairing = false
             onFramePending?.invoke()
             tell { attachment.ack(message.revision) }
-            deferred.toList().also { deferred.clear() }.forEach { it() }
+            if (deferred.isNotEmpty()) {
+                deferred.toList().also { deferred.clear() }.forEach { it() }
+            }
         }
 
         private fun repair() {

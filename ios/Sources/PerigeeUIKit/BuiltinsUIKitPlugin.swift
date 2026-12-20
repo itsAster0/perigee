@@ -59,16 +59,22 @@ public final class PerigeeContainerView: UIView {
     var handlesPressAccessibility: Bool = false
     var accessibilityRoleIsNone: Bool = false
     var hasExplicitAccessibilityState: Bool = false
+    var pressEmitter: UIKitEmitter? {
+        didSet { syncTapRecognizer() }
+    }
     var onTap: (() -> Void)? {
-        didSet {
-            if onTap != nil && tapRecognizer == nil {
-                let recognizer = UITapGestureRecognizer(target: self, action: #selector(handleTap))
-                addGestureRecognizer(recognizer)
-                tapRecognizer = recognizer
-            } else if onTap == nil, let recognizer = tapRecognizer {
-                removeGestureRecognizer(recognizer)
-                tapRecognizer = nil
-            }
+        didSet { syncTapRecognizer() }
+    }
+
+    private func syncTapRecognizer() {
+        let active = pressEmitter != nil || onTap != nil
+        if active && tapRecognizer == nil {
+            let recognizer = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+            addGestureRecognizer(recognizer)
+            tapRecognizer = recognizer
+        } else if !active, let recognizer = tapRecognizer {
+            removeGestureRecognizer(recognizer)
+            tapRecognizer = nil
         }
     }
 
@@ -107,7 +113,12 @@ public final class PerigeeContainerView: UIView {
     }
 
     public override func accessibilityActivate() -> Bool {
-        guard isUserInteractionEnabled, let onTap else { return false }
+        guard isUserInteractionEnabled else { return false }
+        if let emitter = pressEmitter {
+            emitter.emit(ViewCodec.onPress())
+            return true
+        }
+        guard let onTap else { return false }
         onTap()
         return true
     }
@@ -158,7 +169,11 @@ public final class PerigeeContainerView: UIView {
     }
 
     @objc private func handleTap() {
-        onTap?()
+        if let emitter = pressEmitter {
+            emitter.emit(ViewCodec.onPress())
+        } else {
+            onTap?()
+        }
     }
 }
 
@@ -182,17 +197,19 @@ public final class ViewUIKitBinding: UIKitComponentBinding {
         let emitter = scope.emitter
         let handlesPress = emitter.handles(ViewEvents.onPress)
         let pressable = handlesPress && !scope.props.disabled
-        container.isUserInteractionEnabled = !scope.props.disabled
-        container.onTap = pressable ? { emitter.emit(ViewCodec.onPress()) } : nil
+        if container.isUserInteractionEnabled != !scope.props.disabled {
+            container.isUserInteractionEnabled = !scope.props.disabled
+        }
+        container.pressEmitter = pressable ? emitter : nil
         container.handlesPressAccessibility = handlesPress
         container.accessibilityRoleIsNone = scope.shared.role == .none
         container.hasExplicitAccessibilityState = scope.shared.hidden
             || scope.shared.label != nil
             || scope.shared.role != .auto
-        if scope.shared.label == nil {
+        if scope.shared.label == nil, container.accessibilityLabel != nil {
             container.accessibilityLabel = nil
         }
-        if !container.hasExplicitAccessibilityState {
+        if !container.hasExplicitAccessibilityState, container.isAccessibilityElement {
             container.isAccessibilityElement = false
         }
 
@@ -212,8 +229,7 @@ public final class ViewUIKitBinding: UIKitComponentBinding {
     }
 
     public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<ViewProps>) {
-        // SharedViewStyle.applyAppearanceOnly already updated colors without layout.
-        view.setNeedsDisplay()
+        // SharedViewStyle.applyAppearanceOnly already updated CALayer backgroundColor/borderColor.
     }
 }
 
@@ -265,6 +281,10 @@ public final class PerigeeTextView: UIView {
     private var lastProps: TextProps?
     private var lastSurroundings: UIKitSurroundings?
     private var lastWidthPx: Int32 = 0
+    internal var needsDeferredDisplay: Bool = false
+    internal var hasDeferredBackingStore: Bool = false
+    private weak var cachedScrollView: PerigeeScrollView?
+    private var resolvedScrollView: Bool = false
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -274,6 +294,23 @@ public final class PerigeeTextView: UIView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        resolvedScrollView = false
+        cachedScrollView = nil
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        guard window != nil, needsDeferredDisplay else { return }
+        if isWithinScrollPrefetchViewport() {
+            needsDeferredDisplay = false
+            setNeedsDisplay()
+        } else {
+            enclosingScrollView()?.noteDeferredTextView()
+        }
     }
 
     public override func layoutSubviews() {
@@ -290,21 +327,129 @@ public final class PerigeeTextView: UIView {
         displayInvalidateCount = 0
     }
 
+    private func enclosingScrollView() -> PerigeeScrollView? {
+        if resolvedScrollView {
+            if let sv = cachedScrollView, isDescendant(of: sv) {
+                return sv
+            }
+            if cachedScrollView == nil && superview == nil {
+                return nil
+            }
+        }
+        var current = superview
+        while let v = current {
+            if let sv = v as? PerigeeScrollView {
+                cachedScrollView = sv
+                resolvedScrollView = true
+                return sv
+            }
+            current = v.superview
+        }
+        cachedScrollView = nil
+        resolvedScrollView = (superview != nil)
+        return nil
+    }
+
+    private func isWithinScrollPrefetchViewport() -> Bool {
+        guard let sv = enclosingScrollView() else { return true }
+        let sb = sv.bounds
+        guard sb.width > 0 && sb.height > 0 else { return true }
+        var origin = frame.origin
+        var cur = superview
+        while let v = cur, v !== sv {
+            origin.x += v.frame.origin.x
+            origin.y += v.frame.origin.y
+            cur = v.superview
+        }
+        let prefetch = sb.insetBy(dx: -sb.width * 0.5, dy: -sb.height * 0.75)
+        return CGRect(origin: origin, size: frame.size).intersects(prefetch)
+    }
+
+    internal func requestDisplayOrDefer() {
+        displayInvalidateCount += 1
+        if window == nil {
+            needsDeferredDisplay = true
+            return
+        }
+        if isWithinScrollPrefetchViewport() {
+            needsDeferredDisplay = false
+            setNeedsDisplay()
+        } else {
+            needsDeferredDisplay = true
+            if layer.contents != nil {
+                layer.contents = nil
+            }
+            enclosingScrollView()?.noteDeferredTextView()
+        }
+    }
+
+    internal func flushDeferredDisplayIfNeeded() {
+        guard needsDeferredDisplay else { return }
+        needsDeferredDisplay = false
+        setNeedsDisplay()
+    }
+
+    internal func releaseOffscreenBackingStoreIfNeeded() {
+        guard !needsDeferredDisplay, layer.contents != nil else { return }
+        layer.contents = nil
+        needsDeferredDisplay = true
+    }
+
     func update(props: TextProps, theme: UIKitTheme, surroundings: UIKitSurroundings?, widthPx: Int32) {
+        let prevProps = lastProps
+        let prevSurroundings = lastSurroundings
+        let prevWidthPx = lastWidthPx
+        let envChanged: Bool = {
+            guard let prev = prevSurroundings, let next = surroundings else {
+                return prevSurroundings != nil || surroundings != nil
+            }
+            return prev.environment.density != next.environment.density
+                || prev.environment.fontScale != next.environment.fontScale
+                || prev.environment.fontRevision != next.environment.fontRevision
+                || prev.environment.locale != next.environment.locale
+                || prev.environment.rtl != next.environment.rtl
+                || prev.environment.metrics.generation != next.environment.metrics.generation
+                || prev.traitCollection.preferredContentSizeCategory != next.traitCollection.preferredContentSizeCategory
+                || prev.textPort !== next.textPort
+        }()
+        let geometryChanged = cachedLayout == nil
+            || prevWidthPx != widthPx
+            || envChanged
+            || prevProps == nil
+            || prevProps!.text != props.text
+            || prevProps!.role != props.role
+            || prevProps!.size != props.size
+            || prevProps!.weight != props.weight
+            || prevProps!.tracking != props.tracking
+            || prevProps!.leading != props.leading
+            || prevProps!.align != props.align
+            || prevProps!.direction != props.direction
+            || prevProps!.maxLines != props.maxLines
+            || prevProps!.ellipsis != props.ellipsis
+            || prevProps!.emphasized != props.emphasized
+            || prevProps!.tabularNums != props.tabularNums
+
+        let prevColor = defaultColor
+        let prevSpans = spanColors
+        updateColors(props: props, theme: theme)
+        let colorChanged = prevProps == nil || prevColor != defaultColor || prevSpans != spanColors
+
         lastProps = props
         lastSurroundings = surroundings
         lastWidthPx = widthPx
-        updateColors(props: props, theme: theme)
-        resolveCachedLayout(props: props, surroundings: surroundings, widthPx: widthPx)
-        displayInvalidateCount += 1
-        setNeedsDisplay()
+
+        if geometryChanged {
+            resolveCachedLayout(props: props, surroundings: surroundings, widthPx: widthPx)
+        }
+        if geometryChanged || colorChanged {
+            requestDisplayOrDefer()
+        }
     }
 
     /// Paint-only update: updates colors and calls `setNeedsDisplay()` without touching layout or re-measuring.
     func updateAppearanceOnly(props: TextProps, theme: UIKitTheme) {
         updateColors(props: props, theme: theme)
-        displayInvalidateCount += 1
-        setNeedsDisplay()
+        requestDisplayOrDefer()
     }
 
     private func updateColors(props: TextProps, theme: UIKitTheme) {
@@ -875,7 +1020,7 @@ internal func parseStickyIndices(_ raw: String) -> Set<Int> {
     return out
 }
 
-public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate {
+public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate, PerigeeChildSyncAware {
     var displayScale: CGFloat = 1.0
     private var refreshHandler: (() -> Void)?
     private var scrollAxis: ScrollAxis = .vertical
@@ -883,6 +1028,8 @@ public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate {
     private var activeStickyViews: [UIView] = []
     private var onScrollHandler: ((Double, Double, Double, Double) -> Void)?
     private var lastReportedOffset: CGPoint = .zero
+    private var hasDeferredTextViews: Bool = false
+    private var lastSyncedBounds: CGRect = .null
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -905,6 +1052,95 @@ public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate {
         onScrollHandler = onScroll
         if changed || !stickyIndices.isEmpty {
             applyStickyOffsets()
+        }
+    }
+
+    internal func noteDeferredTextView() {
+        hasDeferredTextViews = true
+    }
+
+    internal func didSyncChildren(for node: UIKitNode) {
+        syncVisibleTextViews(force: true)
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        if bounds != lastSyncedBounds {
+            syncVisibleTextViews(force: false)
+        }
+    }
+
+    private func syncVisibleTextViews(force: Bool) {
+        let sb = bounds
+        guard sb.width > 0 && sb.height > 0 else { return }
+        if !force && !hasDeferredTextViews && abs(sb.origin.y - lastSyncedBounds.origin.y) < sb.height * 0.5
+            && abs(sb.origin.x - lastSyncedBounds.origin.x) < sb.width * 0.5
+            && sb.size == lastSyncedBounds.size
+        {
+            return
+        }
+        lastSyncedBounds = sb
+        let prefetch = sb.insetBy(dx: -sb.width * 0.5, dy: -sb.height * 0.75)
+        let evict = sb.insetBy(dx: -sb.width * 1.5, dy: -sb.height * 2.0)
+        var anyStillDeferred = false
+        Self.visitScrollSubtree(
+            subviews,
+            offsetX: 0,
+            offsetY: 0,
+            prefetch: prefetch,
+            evict: evict,
+            anyStillDeferred: &anyStillDeferred
+        )
+        hasDeferredTextViews = anyStillDeferred
+    }
+
+    private static func visitScrollSubtree(
+        _ views: [UIView],
+        offsetX: CGFloat,
+        offsetY: CGFloat,
+        prefetch: CGRect,
+        evict: CGRect,
+        anyStillDeferred: inout Bool
+    ) {
+        for v in views {
+            let f = v.frame
+            let rect = CGRect(x: offsetX + f.origin.x, y: offsetY + f.origin.y, width: f.size.width, height: f.size.height)
+            if let tv = v as? PerigeeTextView {
+                if rect.intersects(prefetch) {
+                    tv.flushDeferredDisplayIfNeeded()
+                } else {
+                    if !rect.intersects(evict) {
+                        tv.releaseOffscreenBackingStoreIfNeeded()
+                    }
+                    if tv.needsDeferredDisplay {
+                        anyStillDeferred = true
+                    }
+                }
+            } else if rect.intersects(prefetch) {
+                if !v.subviews.isEmpty {
+                    visitScrollSubtree(
+                        v.subviews,
+                        offsetX: rect.origin.x,
+                        offsetY: rect.origin.y,
+                        prefetch: prefetch,
+                        evict: evict,
+                        anyStillDeferred: &anyStillDeferred
+                    )
+                }
+            } else if !rect.intersects(evict) {
+                // Evict distant backing stores when scrolling far past cards to keep peak footprint flat.
+                if let container = v as? PerigeeContainerView, !container.subviews.isEmpty {
+                    for child in container.subviews {
+                        if let tv = child as? PerigeeTextView {
+                            tv.releaseOffscreenBackingStoreIfNeeded()
+                            if tv.needsDeferredDisplay { anyStillDeferred = true }
+                        }
+                    }
+                }
+            } else {
+                // Between prefetch and evict: preserve deferred flag if any child is still deferred.
+                anyStillDeferred = true
+            }
         }
     }
 

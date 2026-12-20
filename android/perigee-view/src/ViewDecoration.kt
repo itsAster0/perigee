@@ -3,12 +3,15 @@ package dev.perigee.view
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.DashPathEffect
+import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.accessibility.AccessibilityNodeInfo
 import dev.perigee.api.BorderStyle
 import dev.perigee.api.Checked
@@ -223,9 +226,15 @@ internal fun applyViewAccessibility(view: View, metadata: ViewAccessibilityMetad
     if (view.contentDescription != metadata.contentDescription) {
         view.contentDescription = metadata.contentDescription
     }
-    view.isFocusable = metadata.isFocusable
-    view.isSelected = metadata.isSelected
-    view.isEnabled = metadata.isEnabled
+    if (view.isFocusable != metadata.isFocusable) {
+        view.isFocusable = metadata.isFocusable
+    }
+    if (view.isSelected != metadata.isSelected) {
+        view.isSelected = metadata.isSelected
+    }
+    if (view.isEnabled != metadata.isEnabled) {
+        view.isEnabled = metadata.isEnabled
+    }
 }
 
 internal fun hasPerCornerRadius(shared: SharedProps): Boolean =
@@ -266,7 +275,12 @@ internal class BoxDecorationPainter {
     private val clipPath = Path()
     private var cachedDashKey: Long = 0L
 
-    private fun resolvedRadiusPx(width: Float, height: Float, shared: SharedProps, density: Float): Float {
+    companion object {
+        /** Reused across all UI-thread views so 600+ nodes don't allocate 2,400 Skia Paint/Path objects. */
+        val shared: BoxDecorationPainter by lazy(LazyThreadSafetyMode.NONE) { BoxDecorationPainter() }
+    }
+
+    internal fun resolvedRadiusPx(width: Float, height: Float, shared: SharedProps, density: Float): Float {
         val half = min(width, height) / 2f
         if (shared.shape == ShapeKind.Pill) return half
         return (shared.radius.toFloat() * density).coerceAtMost(half).coerceAtLeast(0f)
@@ -443,16 +457,41 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
     internal var sharedProps: SharedProps = SharedProps()
     internal var themeScope: ViewTheme? = null
     internal var hostDensity: Float = 1f
-    private val decoration = BoxDecorationPainter()
+    private var outlineClipActive: Boolean = false
+    private var childrenLayoutDirty: Boolean = true
+    private var lastLayoutWidth: Int = -1
+
+    companion object {
+        private val sharedDrawClipRect = Rect()
+        private val sharedRoundedOutlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                val w = view.width
+                val h = view.height
+                if (w <= 0 || h <= 0) {
+                    outline.setEmpty()
+                    return
+                }
+                val group = view as PerigeeCanvasGroup
+                val r = BoxDecorationPainter.shared.resolvedRadiusPx(
+                    w.toFloat(),
+                    h.toFloat(),
+                    group.sharedProps,
+                    group.hostDensity,
+                )
+                outline.setRoundRect(0, 0, w, h, r)
+            }
+        }
+    }
 
     init {
-        setWillNotDraw(false)
+        setWillNotDraw(true)
         clipChildren = false
         clipToPadding = false
     }
 
     override fun requestLayout() {
         relayoutCount += 1L
+        childrenLayoutDirty = true
         super.requestLayout()
     }
 
@@ -494,9 +533,24 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
         }
     }
 
+    override fun onViewAdded(child: View?) {
+        super.onViewAdded(child)
+        childrenLayoutDirty = true
+    }
+
+    override fun onViewRemoved(child: View?) {
+        super.onViewRemoved(child)
+        childrenLayoutDirty = true
+    }
+
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        viewTraceSection("perigee.view.layout:$layoutRevision") {
-            val parentWidth = (r - l).coerceAtLeast(0)
+        val parentWidth = (r - l).coerceAtLeast(0)
+        if (!childrenLayoutDirty && parentWidth == lastLayoutWidth) {
+            return
+        }
+        viewTraceSection({ "perigee.view.layout:$layoutRevision" }) {
+            lastLayoutWidth = parentWidth
+            childrenLayoutDirty = false
             layoutManagedChildren(parentWidth)
         }
     }
@@ -506,8 +560,183 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             val lp = child.layoutParams as? LayoutParams ?: continue
-            val bounds = resolveChildBounds(lp.rect, parentWidth, rtlMirror)
-            child.layout(bounds.left, bounds.top, bounds.right, bounds.bottom)
+            val rect = lp.rect
+            val cw = rect.width.coerceAtLeast(0)
+            val ch = rect.height.coerceAtLeast(0)
+            val left = if (rtlMirror) parentWidth - rect.x - cw else rect.x
+            val top = rect.y
+            val right = left + cw
+            val bottom = top + ch
+            if (child.isLayoutRequested ||
+                child.left != left ||
+                child.top != top ||
+                child.right != right ||
+                child.bottom != bottom
+            ) {
+                child.layout(left, top, right, bottom)
+            }
+        }
+    }
+
+    /** Zero-allocation child sync directly from [ViewNode] children and view map. */
+    internal fun syncChildNodes(
+        children: List<ViewNode>,
+        views: Map<Long, View>,
+        rtl: Boolean,
+        revision: Long,
+        needsMeasurePredicate: (View) -> Boolean = { it !is PerigeeCanvasGroup && it !is PerigeeTextView },
+    ) {
+        var layoutDirty = rtlMirror != rtl
+        rtlMirror = rtl
+        layoutRevision = revision
+        val desiredCount = children.size
+
+        // Fast path 1: fresh empty container (initial mount of 200+ children) — use `addViewInLayout`
+        // to avoid 200 intermediate `requestLayout()` + `invalidate()` storms.
+        if (childCount == 0 && desiredCount > 0) {
+            for (index in 0 until desiredCount) {
+                val node = children[index]
+                val view = views[node.id] ?: continue
+                val rect = node.place.rect
+                val lp = (view.layoutParams as? LayoutParams)?.also {
+                    it.rect = rect
+                    it.width = rect.width.coerceAtLeast(0)
+                    it.height = rect.height.coerceAtLeast(0)
+                } ?: LayoutParams(rect, needsMeasurePredicate(view))
+                if (view.parent != null) {
+                    (view.parent as? ViewGroup)?.removeView(view)
+                }
+                addViewInLayout(view, index, lp, true)
+            }
+            childrenLayoutDirty = true
+            requestLayout()
+            return
+        }
+
+        // Fast path 2: identical child list in exact order (100% of edit, bulk, font updates) — zero allocs!
+        if (childCount == desiredCount) {
+            var sameOrder = true
+            var allAlreadyAttached = true
+            for (i in 0 until desiredCount) {
+                val expected = views[children[i].id]
+                if (expected == null) {
+                    sameOrder = false
+                    allAlreadyAttached = false
+                    break
+                }
+                if (getChildAt(i) !== expected) {
+                    sameOrder = false
+                }
+                if (expected.parent !== this) {
+                    allAlreadyAttached = false
+                }
+            }
+            if (sameOrder) {
+                for (i in 0 until desiredCount) {
+                    val child = getChildAt(i)
+                    val rect = children[i].place.rect
+                    val lp = child.layoutParams as? LayoutParams
+                    if (lp == null) {
+                        child.layoutParams = LayoutParams(rect, needsMeasurePredicate(child))
+                        layoutDirty = true
+                    } else if (lp.rect != rect) {
+                        lp.rect = rect
+                        lp.width = rect.width.coerceAtLeast(0)
+                        lp.height = rect.height.coerceAtLeast(0)
+                        layoutDirty = true
+                    }
+                }
+                if (layoutDirty) {
+                    childrenLayoutDirty = true
+                    requestLayout()
+                }
+                return
+            }
+            // Fast path 3: pure reorder (same count, every desired view already belongs to this parent).
+            // By pigeonhole principle, zero views need removing — skip HashSet allocation completely!
+            if (allAlreadyAttached) {
+                for (index in 0 until desiredCount) {
+                    val node = children[index]
+                    val view = views[node.id]!!
+                    val rect = node.place.rect
+                    val lp = (view.layoutParams as? LayoutParams) ?: LayoutParams(rect, needsMeasurePredicate(view)).also {
+                        view.layoutParams = it
+                    }
+                    if (lp.rect != rect) {
+                        lp.rect = rect
+                        lp.width = rect.width.coerceAtLeast(0)
+                        lp.height = rect.height.coerceAtLeast(0)
+                        layoutDirty = true
+                    }
+                    if (getChildAt(index) !== view) {
+                        val oldIdx = indexOfChild(view)
+                        if (oldIdx >= 0) {
+                            detachViewFromParent(oldIdx)
+                            attachViewToParent(view, index, lp)
+                            layoutDirty = true
+                        }
+                    }
+                }
+                if (layoutDirty) {
+                    childrenLayoutDirty = true
+                    requestLayout()
+                }
+                return
+            }
+        }
+
+        // Remove any child no longer in desired set (only when children were actually removed).
+        if (childCount > 0) {
+            val desiredSet = HashSet<View>(desiredCount * 2 + 1)
+            for (i in 0 until desiredCount) {
+                views[children[i].id]?.let { desiredSet.add(it) }
+            }
+            for (i in childCount - 1 downTo 0) {
+                val existing = getChildAt(i)
+                if (existing !in desiredSet) {
+                    removeViewAt(i)
+                    layoutDirty = true
+                }
+            }
+        }
+
+        // Insert or reorder views to match engine order in place.
+        // Reordering an already-attached child of this group uses `detachViewFromParent` +
+        // `attachViewToParent` to avoid tearing down hardware RenderNodes or dispatching attach/detach storms.
+        for (index in 0 until desiredCount) {
+            val node = children[index]
+            val view = views[node.id] ?: continue
+            val rect = node.place.rect
+            val lp = (view.layoutParams as? LayoutParams) ?: LayoutParams(rect, needsMeasurePredicate(view)).also {
+                view.layoutParams = it
+            }
+            if (lp.rect != rect) {
+                lp.rect = rect
+                lp.width = rect.width.coerceAtLeast(0)
+                lp.height = rect.height.coerceAtLeast(0)
+                layoutDirty = true
+            }
+            val currentAtIndex = if (index < childCount) getChildAt(index) else null
+            if (currentAtIndex !== view) {
+                if (view.parent === this) {
+                    val oldIdx = indexOfChild(view)
+                    if (oldIdx >= 0) {
+                        detachViewFromParent(oldIdx)
+                        attachViewToParent(view, index, lp)
+                    } else {
+                        addView(view, index, lp)
+                    }
+                } else {
+                    (view.parent as? ViewGroup)?.removeView(view)
+                    addView(view, index, lp)
+                }
+                layoutDirty = true
+            }
+        }
+
+        if (layoutDirty) {
+            childrenLayoutDirty = true
+            requestLayout()
         }
     }
 
@@ -522,6 +751,37 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
         var layoutDirty = rtlMirror != rtl
         rtlMirror = rtl
         layoutRevision = revision
+
+        // Fast path: identical views in exact order — zero HashSet allocations.
+        if (childCount == orderedViews.size) {
+            var sameOrder = true
+            for (i in orderedViews.indices) {
+                if (getChildAt(i) !== orderedViews[i]) {
+                    sameOrder = false
+                    break
+                }
+            }
+            if (sameOrder) {
+                for (i in orderedViews.indices) {
+                    val view = orderedViews[i]
+                    val rect = rects[i]
+                    val lp = (view.layoutParams as? LayoutParams) ?: LayoutParams(rect, needsMeasurePredicate(view)).also {
+                        view.layoutParams = it
+                    }
+                    if (lp.rect != rect) {
+                        lp.rect = rect
+                        lp.width = rect.width.coerceAtLeast(0)
+                        lp.height = rect.height.coerceAtLeast(0)
+                        layoutDirty = true
+                    }
+                }
+                if (layoutDirty) {
+                    childrenLayoutDirty = true
+                    requestLayout()
+                }
+                return
+            }
+        }
 
         // Remove any child no longer in orderedViews.
         val desiredSet = HashSet<View>(orderedViews.size * 2 + 1).apply { addAll(orderedViews) }
@@ -548,56 +808,153 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
             }
             val currentAtIndex = if (index < childCount) getChildAt(index) else null
             if (currentAtIndex !== view) {
-                (view.parent as? ViewGroup)?.removeView(view)
-                addView(view, index, lp)
+                if (view.parent === this) {
+                    val oldIdx = indexOfChild(view)
+                    if (oldIdx >= 0) {
+                        detachViewFromParent(oldIdx)
+                        attachViewToParent(view, index, lp)
+                    } else {
+                        addView(view, index, lp)
+                    }
+                } else {
+                    (view.parent as? ViewGroup)?.removeView(view)
+                    addView(view, index, lp)
+                }
                 layoutDirty = true
             }
         }
 
         if (layoutDirty) {
+            childrenLayoutDirty = true
             requestLayout()
         }
     }
 
     internal fun applySharedStyle(shared: SharedProps, theme: ViewTheme, density: Float) {
+        val prevShared = sharedProps
+        val prevTheme = themeScope
+        val prevDensity = hostDensity
         sharedProps = shared
         themeScope = theme
         hostDensity = density
+
         val targetAlpha = shared.opacity.toFloat().coerceIn(0f, 1f)
         if (alpha != targetAlpha) alpha = targetAlpha
         val targetElevation = (shared.elevation.toFloat() * density).coerceAtLeast(0f)
         if (elevation != targetElevation) elevation = targetElevation
-        invalidate()
+
+        val needsOwnDraw = shared.background != null
+        if (willNotDraw() == needsOwnDraw) {
+            setWillNotDraw(!needsOwnDraw)
+        }
+
+        // Use hardware-accelerated ViewOutlineProvider for standard rectangular/rounded/pill clip
+        // instead of per-frame Skia `canvas.clipPath` stencil clipping.
+        val wantOutlineClip = shared.clip && (shared.shape == ShapeKind.Rect || shared.shape == ShapeKind.Pill)
+        val outlineShapeChanged = prevShared.radius != shared.radius ||
+            prevShared.shape != shared.shape ||
+            prevDensity != density
+        if (wantOutlineClip != outlineClipActive) {
+            outlineClipActive = wantOutlineClip
+            if (wantOutlineClip) {
+                outlineProvider = sharedRoundedOutlineProvider
+                clipToOutline = true
+            } else {
+                clipToOutline = false
+                outlineProvider = ViewOutlineProvider.BACKGROUND
+            }
+        } else if (wantOutlineClip && outlineShapeChanged) {
+            invalidateOutline()
+        }
+
+        val visualChanged = prevShared.background != shared.background ||
+            prevShared.borderWidth != shared.borderWidth ||
+            prevShared.borderColor != shared.borderColor ||
+            prevShared.radius != shared.radius ||
+            prevShared.shape != shared.shape ||
+            prevShared.clip != shared.clip ||
+            prevTheme !== theme ||
+            prevDensity != density
+        if (visualChanged) {
+            invalidate()
+        }
     }
 
     internal fun refreshSharedPalette() {
-        invalidate()
+        if (sharedProps.background != null || sharedProps.borderWidth > 0.0) {
+            invalidate()
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
         val theme = themeScope
         if (theme != null && sharedProps.background != null) {
-            decoration.drawBackground(canvas, width.toFloat(), height.toFloat(), sharedProps, theme, hostDensity)
+            BoxDecorationPainter.shared.drawBackground(
+                canvas,
+                width.toFloat(),
+                height.toFloat(),
+                sharedProps,
+                theme,
+                hostDensity,
+            )
         }
-        super.onDraw(canvas)
     }
 
     override fun dispatchDraw(canvas: Canvas) {
-        val shouldClip = sharedProps.clip || (sharedProps.shape != ShapeKind.Rect && sharedProps.shape != ShapeKind.Pill)
-        val save = if (shouldClip) {
+        val needsOrganicClip = sharedProps.shape != ShapeKind.Rect && sharedProps.shape != ShapeKind.Pill
+        val useCanvasClip = needsOrganicClip || (sharedProps.clip && !outlineClipActive)
+        val save = if (useCanvasClip) {
             canvas.save().also {
-                decoration.applyClip(canvas, width.toFloat(), height.toFloat(), sharedProps, hostDensity)
+                BoxDecorationPainter.shared.applyClip(
+                    canvas,
+                    width.toFloat(),
+                    height.toFloat(),
+                    sharedProps,
+                    hostDensity,
+                )
             }
         } else {
             -1
         }
-        super.dispatchDraw(canvas)
+
+        // Viewport frustum culling for large containers (e.g. 200+ eager cards inside a ScrollView):
+        // skip calling `drawChild` on completely offscreen children so scroll/palette/bulk updates
+        // only record and draw the visible viewport slice instead of all 200+ offscreen subtrees.
+        val count = childCount
+        if (count > 16 && canvas.getClipBounds(sharedDrawClipRect)) {
+            val margin = (48f * hostDensity).toInt()
+            val clipLeft = sharedDrawClipRect.left - margin
+            val clipTop = sharedDrawClipRect.top - margin
+            val clipRight = sharedDrawClipRect.right + margin
+            val clipBottom = sharedDrawClipRect.bottom + margin
+            val drawingTime = drawingTime
+            for (i in 0 until count) {
+                val child = getChildAt(i)
+                if (child.visibility != VISIBLE && child.animation == null) continue
+                if (child.bottom < clipTop || child.top > clipBottom ||
+                    child.right < clipLeft || child.left > clipRight
+                ) {
+                    continue
+                }
+                drawChild(canvas, child, drawingTime)
+            }
+        } else {
+            super.dispatchDraw(canvas)
+        }
+
         if (save >= 0) {
             canvas.restoreToCount(save)
         }
         val theme = themeScope
         if (theme != null && sharedProps.borderWidth > 0.0) {
-            decoration.drawBorder(canvas, width.toFloat(), height.toFloat(), sharedProps, theme, hostDensity)
+            BoxDecorationPainter.shared.drawBorder(
+                canvas,
+                width.toFloat(),
+                height.toFloat(),
+                sharedProps,
+                theme,
+                hostDensity,
+            )
         }
     }
 }

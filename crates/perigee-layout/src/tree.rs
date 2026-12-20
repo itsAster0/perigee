@@ -1,6 +1,6 @@
 //! A Taffy node for every attached UI node, and the rectangles the renderer has.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use perigee_types::env::Metrics;
@@ -22,8 +22,10 @@ use taffy::prelude::{AlignItems, Dimension, FlexDirection, Size, Style, TaffyMax
 use crate::cache::{CacheLimits, TextCache};
 use crate::measure::{Island, Leaf, LeafKind, Measurer, Text};
 use crate::snap::Edge;
-use crate::style::{Parent, Props};
-use crate::{IslandOutcome, IslandReport, LayoutFault, MAX_ISLAND_PX, Recovery, Stats, snap};
+use crate::style::{Flow, Parent, Props};
+use crate::{
+    FastMap, IslandOutcome, IslandReport, LayoutFault, MAX_ISLAND_PX, Recovery, Stats, snap,
+};
 
 type Taffy = taffy::TaffyTree<Leaf>;
 type Result<T> = std::result::Result<T, LayoutFault>;
@@ -45,6 +47,7 @@ struct Node {
     parent: NodeId,
     children: Vec<NodeId>,
     placed: Option<Placed>,
+    flow: Option<Flow>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,7 +71,9 @@ pub struct Layout {
     taffy: Taffy,
     surface: taffy::NodeId,
     roots: Vec<NodeId>,
-    nodes: HashMap<NodeId, Node>,
+    nodes: FastMap<NodeId, Node>,
+    /// Live island nodes (allows O(1) early-out in `propagate_to_islands` when empty).
+    islands: BTreeSet<NodeId>,
     /// Their styles have to be built again.
     pending: BTreeSet<NodeId>,
     /// Islands whose external constraints (ancestor geometry or surface area) changed.
@@ -102,7 +107,8 @@ impl Layout {
             taffy,
             surface,
             roots: Vec::new(),
-            nodes: HashMap::new(),
+            nodes: FastMap::default(),
+            islands: BTreeSet::new(),
             pending: BTreeSet::new(),
             invalidated_islands: BTreeSet::new(),
             waiting: BTreeSet::new(),
@@ -215,7 +221,11 @@ impl Layout {
                     parent: NodeId::SURFACE,
                     children: Vec::new(),
                     placed: None,
+                    flow: None,
                 };
+                if self.is_island(*kind) {
+                    self.islands.insert(*id);
+                }
                 self.nodes.insert(*id, node);
                 self.pending.insert(*id);
             }
@@ -287,6 +297,7 @@ impl Layout {
         let mut doomed = vec![id];
         while let Some(id) = doomed.pop() {
             self.pending.remove(&id);
+            self.islands.remove(&id);
             self.invalidated_islands.remove(&id);
             self.waiting.remove(&id);
             self.capped.remove(&id);
@@ -320,16 +331,6 @@ impl Layout {
     fn surround(&mut self, env: &Env) {
         let (insets, (width, height)) = (env.insets_px, env.viewport_px);
         let edge_to_edge = self.has_edge_to_edge();
-        let key = MetricsKey {
-            density: env.density.into(),
-            font_scale: env.font_scale.into(),
-            font_rev: env.font_rev,
-            generation: env.metrics.generation,
-            locale: env.locale.clone(),
-            rtl: env.rtl,
-            selection: self.selection,
-        };
-        let same_key = (self.now.as_ref()).filter(|now| *now.key == key);
         let area = if edge_to_edge {
             PxRect {
                 x: 0,
@@ -351,6 +352,30 @@ impl Layout {
                 .max(0),
             }
         };
+        if let Some(current) = &self.now
+            && current.area == area
+            && current.density == env.density
+            && current.key.density == Finite::from(env.density)
+            && current.key.font_scale == Finite::from(env.font_scale)
+            && current.key.font_rev == env.font_rev
+            && current.key.generation == env.metrics.generation
+            && current.key.rtl == env.rtl
+            && current.key.selection == self.selection
+            && current.key.locale == env.locale
+            && (Arc::ptr_eq(&current.metrics, &env.metrics) || current.metrics == env.metrics)
+        {
+            return;
+        }
+        let key = MetricsKey {
+            density: env.density.into(),
+            font_scale: env.font_scale.into(),
+            font_rev: env.font_rev,
+            generation: env.metrics.generation,
+            locale: env.locale.clone(),
+            rtl: env.rtl,
+            selection: self.selection,
+        };
+        let same_key = (self.now.as_ref()).filter(|now| *now.key == key);
         let now = Surroundings {
             area,
             density: env.density,
@@ -372,14 +397,11 @@ impl Layout {
             };
             (self.taffy.set_style(self.surface, style)).expect("the surface always exists");
             if before.is_some() {
-                let islands: Vec<NodeId> = self
-                    .nodes
-                    .iter()
-                    .filter(|(_, node)| self.is_island(node.kind))
-                    .map(|(id, _)| *id)
-                    .collect();
-                self.invalidated_islands.extend(islands.iter().copied());
-                self.pending.extend(islands);
+                if !self.islands.is_empty() {
+                    self.invalidated_islands
+                        .extend(self.islands.iter().copied());
+                    self.pending.extend(self.islands.iter().copied());
+                }
                 let texts: Vec<NodeId> = self
                     .nodes
                     .iter()
@@ -406,36 +428,21 @@ impl Layout {
     /// Propagates geometry changes on ancestor nodes to descendant island nodes so their
     /// measurement revisions advance when ancestor layout constraints change.
     fn propagate_to_islands(&mut self) {
-        let mut stack: Vec<NodeId> = self
-            .pending
-            .iter()
-            .copied()
-            .filter(|id| {
-                self.nodes
-                    .get(id)
-                    .is_some_and(|node| !node.children.is_empty())
-            })
-            .collect();
-        if stack.is_empty() {
+        if self.islands.is_empty() || self.pending.is_empty() {
             return;
         }
-        let mut visited = BTreeSet::new();
         let mut affected = Vec::new();
-        while let Some(id) = stack.pop() {
-            if !visited.insert(id) {
-                continue;
-            }
-            if let Some(node) = self.nodes.get(&id) {
-                for &child in &node.children {
-                    if let Some(child_node) = self.nodes.get(&child) {
-                        if self.is_island(child_node.kind) {
-                            affected.push(child);
-                        }
-                        if !child_node.children.is_empty() {
-                            stack.push(child);
-                        }
-                    }
+        for &island in &self.islands {
+            let mut cur = self.nodes.get(&island).map(|n| n.parent);
+            while let Some(parent) = cur {
+                if parent == NodeId::SURFACE {
+                    break;
                 }
+                if self.pending.contains(&parent) {
+                    affected.push(island);
+                    break;
+                }
+                cur = self.nodes.get(&parent).map(|n| n.parent);
             }
         }
         self.invalidated_islands.extend(affected.iter().copied());
@@ -583,8 +590,12 @@ impl Layout {
         };
         let style = props.style(parent, frame);
 
-        // Children of a scrolling node depend on its axis.
-        if flow.scroll.is_some() {
+        // Children of a scrolling node depend on its axis — only re-queue them when flow changes.
+        let prev_flow = self.node(id)?.flow;
+        if let Some(node) = self.nodes.get_mut(&id) {
+            node.flow = Some(flow);
+        }
+        if flow.scroll.is_some() && prev_flow != Some(flow) {
             let children = self.node(id)?.children.clone();
             self.pending.extend(children);
         }
@@ -1009,6 +1020,71 @@ impl Layout {
         port: &dyn TextPort,
         may_cap: bool,
     ) -> Result<Settled> {
+        // Pre-batch any uncached exact widths needed by `settle` so wrapped/resized texts don't
+        // fall back to N unbatched FFI `port.measure()` calls.
+        let mut batch_nodes: Vec<NodeId> = Vec::new();
+        let mut batch_requests: Vec<TextRequest> = Vec::new();
+        let mut batch_seen: HashSet<TextRequest> = HashSet::new();
+        for (id, place) in places {
+            let taffy = self.nodes[id].taffy;
+            let layout = *self.taffy.layout(taffy).expect("the node exists");
+            let Some(LeafKind::Text(text)) =
+                self.taffy.get_node_context(taffy).map(|leaf| &leaf.kind)
+            else {
+                continue;
+            };
+            let around = layout.padding.horizontal_axis_sum() + layout.border.horizontal_axis_sum();
+            let drawn = place
+                .rect
+                .w
+                .saturating_sub(snap::nearest(around.into()))
+                .max(0);
+            let width = (layout.size.width - around).max(0.0);
+            let used = text.target(width);
+            for w in [used, drawn] {
+                if let Some((at, _)) = text.last
+                    && at == w
+                {
+                    continue;
+                }
+                let req = TextRequest {
+                    content: text.content.clone(),
+                    width: TextWidth::Definite(w),
+                };
+                if self.cache.get(&req).is_none() && batch_seen.insert(req.clone()) {
+                    batch_nodes.push(*id);
+                    batch_requests.push(req);
+                }
+            }
+        }
+        if !batch_requests.is_empty() {
+            for (node_chunk, req_chunk) in batch_nodes
+                .chunks(MAX_TEXT_BATCH)
+                .zip(batch_requests.chunks(MAX_TEXT_BATCH))
+            {
+                self.stats.port_calls += 1;
+                let metrics =
+                    port.measure_batch(req_chunk)
+                        .map_err(|error| LayoutFault::Measure {
+                            node: node_chunk[0],
+                            error,
+                        })?;
+                if metrics.len() != req_chunk.len() {
+                    return Err(LayoutFault::Measure {
+                        node: node_chunk[0],
+                        error: MeasureError::Failed,
+                    });
+                }
+                for ((&node, request), metric) in
+                    node_chunk.iter().zip(req_chunk.iter()).zip(metrics.iter())
+                {
+                    let measured = crate::measure::check(metric)
+                        .map_err(|error| LayoutFault::Measure { node, error })?;
+                    self.cache.insert(request.clone(), measured);
+                }
+            }
+        }
+
         let mut measurer = Measurer {
             port,
             cache: &mut self.cache,
@@ -1032,11 +1108,15 @@ impl Layout {
                 .max(0);
             let width = (layout.size.width - around).max(0.0);
             let used = text.target(width);
-            let old = measurer.exact(*id, text, used);
-            let new = measurer.exact(*id, text, drawn);
-            if used != drawn {
+            let (old, new) = if used == drawn {
+                let m = measurer.exact(*id, text, drawn);
+                (m, m)
+            } else {
+                let old = measurer.exact(*id, text, used);
+                let new = measurer.exact(*id, text, drawn);
                 text.fit = Some(drawn);
-            }
+                (old, new)
+            };
             let above = layout.padding.vertical_axis_sum() + layout.border.vertical_axis_sum();
             let short = layout.size.height - above < new.height as f32;
             if short && may_cap {
@@ -1082,6 +1162,18 @@ impl Layout {
             }
         }
         ops
+    }
+
+    /// Returns the published rectangle, scroll content extent and island measure revision for `id`.
+    pub fn placed(&self, id: NodeId) -> (PxRect, Option<(i32, i32)>, Option<MeasureRev>) {
+        match self.nodes.get(&id).and_then(|node| node.placed) {
+            Some(Placed {
+                rect,
+                content,
+                measure_rev,
+            }) => (rect, content, measure_rev),
+            None => (PxRect::default(), None, None),
+        }
     }
 
     /// Adds the published rectangles to a snapshot of the tree.

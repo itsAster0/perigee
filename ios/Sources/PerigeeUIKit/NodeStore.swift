@@ -291,6 +291,7 @@ public enum SharedViewStyle {
         return path
     }
 
+    private static var anyCustomShapeSeen: Bool = false
     public static func applyDecoration(
         to view: UIView,
         shared: SharedProps,
@@ -299,8 +300,11 @@ public enum SharedViewStyle {
         displayScale: CGFloat = 1.0
     ) {
         if let bg = shared.background {
-            view.backgroundColor = theme.resolve(bg)
-        } else if view is PerigeeContainerView {
+            let resolved = theme.resolve(bg)
+            if view.backgroundColor != resolved {
+                view.backgroundColor = resolved
+            }
+        } else if view is PerigeeContainerView, view.backgroundColor != .clear {
             view.backgroundColor = .clear
         }
         let customBorderLayerName = "perigee.organic.border"
@@ -312,7 +316,10 @@ public enum SharedViewStyle {
         let scaledDash = max(0.5, shared.borderDash * ds)
         let scaledGap = max(0.5, shared.borderGap * ds)
 
-        if let organic = Self.organicShapePath(for: shared.shape, in: view.bounds) {
+        if shared.shape != .rect, shared.shape != .pill,
+           let organic = Self.organicShapePath(for: shared.shape, in: view.bounds)
+        {
+            Self.anyCustomShapeSeen = true
             let mask = (view.layer.mask as? CAShapeLayer) ?? CAShapeLayer()
             mask.frame = view.bounds
             mask.path = organic
@@ -335,10 +342,13 @@ public enum SharedViewStyle {
                 borderLayer.strokeColor = theme.resolve(borderColor).cgColor
                 borderLayer.lineWidth = scaledBorderWidth * 2.0
                 borderLayer.lineDashPattern = isDashed ? [NSNumber(value: scaledDash), NSNumber(value: scaledGap)] : nil
-            } else {
-                view.layer.sublayers?.removeAll { $0.name == customBorderLayerName }
+            } else if let sublayers = view.layer.sublayers {
+                for layer in sublayers where layer.name == customBorderLayerName {
+                    layer.removeFromSuperlayer()
+                }
             }
         } else if hasPerCorner || isDashed {
+            Self.anyCustomShapeSeen = true
             let maskPath = Self.perCornerRoundedRectPath(
                 in: view.bounds,
                 shared: shared,
@@ -387,27 +397,46 @@ public enum SharedViewStyle {
                 borderLayer.strokeColor = theme.resolve(borderColor).cgColor
                 borderLayer.lineWidth = bw
                 borderLayer.lineDashPattern = isDashed ? [NSNumber(value: scaledDash), NSNumber(value: scaledGap)] : nil
-            } else {
-                view.layer.sublayers?.removeAll { $0.name == customBorderLayerName }
+            } else if let sublayers = view.layer.sublayers {
+                for layer in sublayers where layer.name == customBorderLayerName {
+                    layer.removeFromSuperlayer()
+                }
             }
         } else {
-            if view.layer.mask is CAShapeLayer {
-                view.layer.mask = nil
+            if Self.anyCustomShapeSeen {
+                if view.layer.mask is CAShapeLayer {
+                    view.layer.mask = nil
+                }
+                if let sublayers = view.layer.sublayers {
+                    for layer in sublayers where layer.name == customBorderLayerName {
+                        layer.removeFromSuperlayer()
+                    }
+                }
             }
-            view.layer.sublayers?.removeAll { $0.name == customBorderLayerName }
-            view.layer.borderWidth = scaledBorderWidth
+            if view.layer.borderWidth != scaledBorderWidth {
+                view.layer.borderWidth = scaledBorderWidth
+            }
             if let borderColor = shared.borderColor {
                 view.layer.borderColor = theme.resolve(borderColor).cgColor
-            } else {
+            } else if view.layer.borderColor != nil {
                 view.layer.borderColor = nil
             }
             let requestedRadius = shared.shape == .pill ? Double.infinity : shared.radius * ds
-            view.layer.cornerRadius = Self.clampedCornerRadius(requestedRadius, boundsSize: view.bounds.size)
+            let cr = Self.clampedCornerRadius(requestedRadius, boundsSize: view.bounds.size)
+            if view.layer.cornerRadius != cr {
+                view.layer.cornerRadius = cr
+            }
         }
-        view.alpha = CGFloat(max(0.0, min(1.0, shared.opacity)))
+        let targetAlpha = CGFloat(max(0.0, min(1.0, shared.opacity)))
+        if view.alpha != targetAlpha {
+            view.alpha = targetAlpha
+        }
         let hasElevation = shared.elevation > 0
         let hasShapeClip = shared.shape != .rect
-        view.clipsToBounds = shared.clip || hasShapeClip || (shared.radius > 0 && !hasElevation) || (view is UIScrollView) || (view is UIImageView)
+        let wantClips = shared.clip || hasShapeClip || (shared.radius > 0 && !hasElevation) || (view is UIScrollView) || (view is UIImageView)
+        if view.clipsToBounds != wantClips {
+            view.clipsToBounds = wantClips
+        }
         if hasElevation {
             let elev = CGFloat(min(24.0, shared.elevation))
             view.layer.shadowColor = UIColor.black.cgColor
@@ -417,14 +446,20 @@ public enum SharedViewStyle {
             if view.bounds.width > 0 && view.bounds.height > 0 && !view.clipsToBounds {
                 let cr = view.layer.cornerRadius
                 view.layer.shadowPath = UIBezierPath(roundedRect: view.bounds, cornerRadius: cr).cgPath
-            } else {
+            } else if view.layer.shadowPath != nil {
                 view.layer.shadowPath = nil
             }
         } else if !(view is PerigeeFloatingToolbarView) && !(view is PerigeeFabView) {
-            view.layer.shadowOpacity = 0
-            view.layer.shadowPath = nil
+            if view.layer.shadowOpacity != 0 {
+                view.layer.shadowOpacity = 0
+            }
+            if view.layer.shadowPath != nil {
+                view.layer.shadowPath = nil
+            }
         }
-        view.isHidden = shared.hidden
+        if view.isHidden != shared.hidden {
+            view.isHidden = shared.hidden
+        }
         _ = scale
     }
 
@@ -440,11 +475,15 @@ public enum SharedViewStyle {
         if let borderColor = shared.borderColor {
             let cgColor = theme.resolve(borderColor).cgColor
             view.layer.borderColor = cgColor
-            if let organicBorder = view.layer.sublayers?.first(where: { $0.name == "perigee.organic.border" }) as? CAShapeLayer {
+            if Self.anyOrganicShapeSeen,
+               let organicBorder = view.layer.sublayers?.first(where: { $0.name == "perigee.organic.border" }) as? CAShapeLayer
+            {
                 organicBorder.strokeColor = cgColor
             }
         }
-        view.setNeedsDisplay()
+        if !(view is PerigeeContainerView) {
+            view.setNeedsDisplay()
+        }
     }
 
     public static func applyAccessibility(
@@ -635,6 +674,7 @@ public final class UIKitNodeStore {
 
         var draftOrder: [UInt64] = []
         var drafts: [UInt64: Draft] = [:]
+        var placeOnly: [UInt64: NodePlace] = [:]
         var removed: Set<UInt64> = []
         var rootIds: [UInt64]?
 
@@ -643,7 +683,8 @@ public final class UIKitNodeStore {
             base: [UInt64: UIKitNode],
             known: [UInt64: UIKitNode],
             currentRoots: [UIKitNode],
-            isSnapshot: Bool
+            isSnapshot: Bool,
+            expectedCapacity: Int = 16
         ) {
             self.components = components
             self.base = base
@@ -651,6 +692,10 @@ public final class UIKitNodeStore {
             self.currentRoots = currentRoots
             self.isSnapshot = isSnapshot
             self.rootIds = isSnapshot ? [] : nil
+            if isSnapshot {
+                self.draftOrder.reserveCapacity(expectedCapacity)
+                self.drafts.reserveCapacity(expectedCapacity)
+            }
         }
 
         private func topList() -> [UInt64] {
@@ -670,6 +715,9 @@ public final class UIKitNodeStore {
                 throw Refusal.gap("no node \(id)")
             }
             let d = Draft(id: id, binding: node.binding, node: node)
+            if let pendingPlace = placeOnly.removeValue(forKey: id) {
+                d.place = pendingPlace
+            }
             draftOrder.append(id)
             drafts[id] = d
             return d
@@ -822,6 +870,7 @@ public final class UIKitNodeStore {
                 try detach(try draft(id))
                 var doomed: [UInt64] = [id]
                 while let target = doomed.popLast() {
+                    placeOnly.removeValue(forKey: target)
                     if let existing = drafts.removeValue(forKey: target) {
                         if let kids = existing.children {
                             doomed.append(contentsOf: kids)
@@ -840,8 +889,19 @@ public final class UIKitNodeStore {
                 }
                 d.handlers = binding
             case let .place(id, rect, content, measureRev):
-                let d = try draft(id)
-                d.place = NodePlace(rect: rect, content: content, measureRev: measureRev)
+                let nextPlace = NodePlace(rect: rect, content: content, measureRev: measureRev)
+                if let existingDraft = drafts[id] {
+                    existingDraft.place = nextPlace
+                } else {
+                    guard let existingNode = base[id], !removed.contains(id) else {
+                        throw Refusal.gap("no node \(id)")
+                    }
+                    if existingNode.place != nextPlace {
+                        placeOnly[id] = nextPlace
+                    } else {
+                        placeOnly.removeValue(forKey: id)
+                    }
+                }
             }
         }
 
@@ -876,6 +936,8 @@ public final class UIKitNodeStore {
         let disconnected: [UIKitNode]
     }
 
+    private var hasThemeScopes: Bool = false
+
     /// Validates an entire message and prepares mutations without altering the visible view tree.
     func stage(_ message: ToRenderer) throws -> Staged {
         let staged: Staged
@@ -889,7 +951,8 @@ public final class UIKitNodeStore {
                 base: nodes,
                 known: [:],
                 currentRoots: roots,
-                isSnapshot: false
+                isSnapshot: false,
+                expectedCapacity: batch.ops.count
             )
             for op in batch.ops {
                 try staged.apply(op)
@@ -900,7 +963,8 @@ public final class UIKitNodeStore {
                 base: [:],
                 known: nodes,
                 currentRoots: roots,
-                isSnapshot: true
+                isSnapshot: true,
+                expectedCapacity: snapshot.nodes.count
             )
             try staged.fill(snapshot.nodes)
         }
@@ -960,6 +1024,7 @@ public final class UIKitNodeStore {
         let environmentNeedsRefresh = scaleChanged || fontChanged || rtlChanged || rootSizeChanged || metricsChanged
         let isPaletteOnly = !staged.isSnapshot
             && staged.drafts.isEmpty
+            && staged.placeOnly.isEmpty
             && staged.removed.isEmpty
             && staged.rootIds == nil
             && !environmentNeedsRefresh
@@ -1013,43 +1078,69 @@ public final class UIKitNodeStore {
             return nodes[id]!
         }
 
-        var dirtyNodes: [UIKitNode] = []
+        var fullUpdateSet: Set<UInt64> = []
+        var frameOnlySet: Set<UInt64> = []
         var resizedParents: Set<UInt64> = []
-        var hierarchyChanged = staged.isSnapshot || staged.rootIds != nil
+        var childrenChangedParents: Set<UInt64> = []
+        if staged.isSnapshot {
+            childrenChangedParents.insert(perigeeSurfaceRootId)
+        }
+        var anyScopeTouched = false
 
         for id in staged.draftOrder {
             guard let draft = staged.drafts[id] else { continue }
             let node = draft.node ?? created[draft.id]!
+            let isNew = (draft.node == nil)
             let prevChildren = node.children
             let nextChildren: [UIKitNode]
+            var childrenChanged = isNew
             if let childIds = draft.children {
                 nextChildren = childIds.map(resolveNode)
                 if nextChildren.count != prevChildren.count || zip(nextChildren, prevChildren).contains(where: { $0 !== $1 }) {
-                    hierarchyChanged = true
+                    childrenChanged = true
                 }
             } else {
                 nextChildren = prevChildren
             }
-
-            let emitter: UIKitEmitter
-            if draft.handlers == node.handlers && node.measureLink === link {
-                emitter = node.emitter
-            } else {
-                emitter = UIKitEmitter(link: link, node: draft.id, binding: draft.handlers)
+            if childrenChanged {
+                childrenChangedParents.insert(node.id)
             }
 
-            if draft.node != nil {
+            let emitter: UIKitEmitter
+            let emitterChanged: Bool
+            if draft.handlers == node.handlers && node.measureLink === link {
+                emitter = node.emitter
+                emitterChanged = false
+            } else {
+                emitter = UIKitEmitter(link: link, node: draft.id, binding: draft.handlers)
+                emitterChanged = true
+            }
+
+            let sizeOrContentChanged: Bool
+            if !isNew {
                 let prevChildWidth = Self.childContainerWidthPx(for: node)
                 let nextChildWidth = max(draft.place.rect.width, draft.place.content?.width ?? 0)
-                if prevChildWidth != nextChildWidth
+                if surroundings.environment.rtl && prevChildWidth != nextChildWidth {
+                    resizedParents.insert(node.id)
+                }
+                let sizeDiff = prevChildWidth != nextChildWidth
                     || node.place.rect.width != draft.place.rect.width
                     || node.place.rect.height != draft.place.rect.height
                     || node.place.content != draft.place.content
-                {
-                    resizedParents.insert(node.id)
-                }
+                sizeOrContentChanged = sizeDiff || node.place.measureRev != draft.place.measureRev
+            } else {
+                sizeOrContentChanged = true
             }
 
+            if !draft.shared.scopes.isEmpty || !node.shared.scopes.isEmpty {
+                hasThemeScopes = true
+                anyScopeTouched = true
+            }
+
+            let placeChanged = isNew || node.place != draft.place
+            let sharedChanged = isNew || node.shared != draft.shared
+            // Drafts created solely by `Op.Move` on an already-placed node only change their parent's
+            // child order and their own frame, not their props/shared/emitter/size.
             node.props = draft.props
             node.shared = draft.shared
             node.children = nextChildren
@@ -1070,11 +1161,52 @@ public final class UIKitNodeStore {
                 }
                 node.handlers = draft.handlers
             }
-            dirtyNodes.append(node)
+            if isNew || sharedChanged || sizeOrContentChanged || emitterChanged || childrenChanged {
+                fullUpdateSet.insert(node.id)
+            } else if placeChanged {
+                frameOnlySet.insert(node.id)
+            } else {
+                // Props may have changed via Op.Set / Op.Reset (props is type-erased `Any`).
+                fullUpdateSet.insert(node.id)
+            }
+        }
+
+        // Apply place-only updates without Draft overhead.
+        if !staged.placeOnly.isEmpty {
+            for (id, nextPlace) in staged.placeOnly {
+                guard let node = nodes[id] else { continue }
+                let prevChildWidth = Self.childContainerWidthPx(for: node)
+                let nextChildWidth = max(nextPlace.rect.width, nextPlace.content?.width ?? 0)
+                if surroundings.environment.rtl && prevChildWidth != nextChildWidth {
+                    resizedParents.insert(id)
+                }
+                let sizeDiff = prevChildWidth != nextChildWidth
+                    || node.place.rect.width != nextPlace.rect.width
+                    || node.place.rect.height != nextPlace.rect.height
+                    || node.place.content != nextPlace.content
+                let sizeOrContentChanged = sizeDiff || node.place.measureRev != nextPlace.measureRev
+                node.place = nextPlace
+                node.surroundings = surroundings
+                if node.measureLink !== link || node.lastMeasureRev != nextPlace.measureRev {
+                    node.measureLink = link
+                    node.measureEnvRev = envRev
+                    node.lastMeasureRev = nextPlace.measureRev
+                    node.measureSeq = 0
+                }
+                if sizeOrContentChanged {
+                    fullUpdateSet.insert(id)
+                } else {
+                    frameOnlySet.insert(id)
+                }
+            }
         }
 
         if let rootIds = staged.rootIds {
-            roots = rootIds.map(resolveNode)
+            let nextRoots = rootIds.map(resolveNode)
+            if nextRoots.count != roots.count || zip(nextRoots, roots).contains(where: { $0 !== $1 }) {
+                childrenChangedParents.insert(perigeeSurfaceRootId)
+            }
+            roots = nextRoots
         }
 
         if staged.isSnapshot {
@@ -1103,9 +1235,30 @@ public final class UIKitNodeStore {
         let layoutState = Self.signposter.beginInterval("perigee.layout", id: layoutID, "rev=\(revision)")
         defer { Self.signposter.endInterval("perigee.layout", layoutState) }
 
-        let forceFullRefresh = scaleChanged || fontChanged || rtlChanged || metricsChanged
+        let forceFullRefresh = scaleChanged || fontChanged || rtlChanged || metricsChanged || staged.isSnapshot || anyScopeTouched
+
+        // Build ancestor set so incremental batches skip clean subtrees completely instead of
+        // walking all 600+ nodes on every single-card edit!
+        var dirtyAncestors: Set<UInt64> = []
+        if !forceFullRefresh && !paletteChanged && !rootSizeChanged && !hasThemeScopes {
+            func markAncestors(_ startId: UInt64) {
+                var current = nodes[startId]?.parent ?? perigeeSurfaceRootId
+                while current != perigeeSurfaceRootId {
+                    if !dirtyAncestors.insert(current).inserted { break }
+                    current = nodes[current]?.parent ?? perigeeSurfaceRootId
+                }
+            }
+            for id in fullUpdateSet { markAncestors(id) }
+            for id in frameOnlySet { markAncestors(id) }
+            for id in childrenChangedParents where id != perigeeSurfaceRootId {
+                dirtyAncestors.insert(id)
+                markAncestors(id)
+            }
+        }
+
         syncViews(
             parentView: rootView,
+            parentId: perigeeSurfaceRootId,
             nodes: roots,
             parentWidthPx: effectiveSurroundings.environment.width,
             parentTheme: rootTheme,
@@ -1113,9 +1266,12 @@ public final class UIKitNodeStore {
             forceAppearance: paletteChanged,
             forceFullRefresh: forceFullRefresh,
             parentSizeChanged: rootSizeChanged,
-            dirtySet: Set(dirtyNodes.map(\.id)),
+            fullUpdateSet: fullUpdateSet,
+            frameOnlySet: frameOnlySet,
             resizedParents: resizedParents,
-            syncHierarchy: hierarchyChanged
+            childrenChangedParents: childrenChangedParents,
+            dirtyAncestors: dirtyAncestors,
+            canSkipCleanSubtrees: !forceFullRefresh && !paletteChanged && !rootSizeChanged && !hasThemeScopes
         )
         layoutApplyCount += 1
 
@@ -1141,6 +1297,7 @@ public final class UIKitNodeStore {
 
     private func syncViews(
         parentView: UIView,
+        parentId: UInt64,
         nodes list: [UIKitNode],
         parentWidthPx: Int32,
         parentTheme: UIKitTheme,
@@ -1148,21 +1305,38 @@ public final class UIKitNodeStore {
         forceAppearance: Bool,
         forceFullRefresh: Bool,
         parentSizeChanged: Bool,
-        dirtySet: Set<UInt64>,
+        fullUpdateSet: Set<UInt64>,
+        frameOnlySet: Set<UInt64>,
         resizedParents: Set<UInt64>,
-        syncHierarchy: Bool
+        childrenChangedParents: Set<UInt64>,
+        dirtyAncestors: Set<UInt64>,
+        canSkipCleanSubtrees: Bool
     ) {
         let scale = surroundings.scale
         let rtl = surroundings.environment.rtl
+        let syncHierarchy = childrenChangedParents.contains(parentId)
         var desiredSubviews: [UIView] = []
-        desiredSubviews.reserveCapacity(list.count)
+        if syncHierarchy {
+            desiredSubviews.reserveCapacity(list.count)
+        }
 
         for node in list {
+            let isNew = (node.view == nil)
+            let isFullUpdate = isNew || fullUpdateSet.contains(node.id) || forceFullRefresh || parentSizeChanged
+            let isFrameOnly = !isFullUpdate && frameOnlySet.contains(node.id)
+            let hasDirtyDescendants = !canSkipCleanSubtrees || isNew || dirtyAncestors.contains(node.id) || resizedParents.contains(node.id) || childrenChangedParents.contains(node.id)
+
+            if !isFullUpdate && !isFrameOnly && !forceAppearance && !hasDirtyDescendants {
+                if syncHierarchy, let existing = node.view {
+                    desiredSubviews.append(existing)
+                }
+                continue
+            }
+
             let nodeTheme = node.shared.scopes.isEmpty ? parentTheme : parentTheme.nested(node.shared.scopes)
             node.theme = nodeTheme
             node.surroundings = surroundings
 
-            let isNew = (node.view == nil)
             let view: UIView
             if let existing = node.view {
                 view = existing
@@ -1173,8 +1347,7 @@ public final class UIKitNodeStore {
                 view = created
             }
 
-            let needsUpdate = isNew || dirtySet.contains(node.id) || forceFullRefresh || parentSizeChanged
-            if needsUpdate {
+            if isFullUpdate {
                 // Direct Taffy frame placement with single-pass RTL mirroring — zero Auto Layout pass.
                 // Apply frame before decoration so cornerRadius clamps against the node's final bounds.
                 let targetFrame = Self.resolveFrame(
@@ -1192,42 +1365,125 @@ public final class UIKitNodeStore {
                     displayScale: surroundings.displayScale
                 )
                 node.binding.updateView(view, for: node)
+            } else if isFrameOnly {
+                // Position-only Op.Place shift: only update frame — skip decoration, a11y, and view re-bind!
+                let targetFrame = Self.resolveFrame(
+                    rect: node.place.rect,
+                    parentWidthPx: parentWidthPx,
+                    scale: scale,
+                    rtl: rtl
+                )
+                Self.applyFrame(targetFrame, to: view)
             } else if forceAppearance {
                 SharedViewStyle.applyAppearanceOnly(to: view, shared: node.shared, theme: nodeTheme)
                 node.binding.updateAppearance(view, for: node)
             }
 
-            desiredSubviews.append(view)
-            let container = node.binding.childContainer(for: view)
-            syncViews(
-                parentView: container,
-                nodes: node.children,
-                parentWidthPx: Self.childContainerWidthPx(for: node),
-                parentTheme: nodeTheme,
-                surroundings: surroundings,
-                forceAppearance: forceAppearance,
-                forceFullRefresh: forceFullRefresh,
-                parentSizeChanged: resizedParents.contains(node.id),
-                dirtySet: dirtySet,
-                resizedParents: resizedParents,
-                syncHierarchy: syncHierarchy || isNew
-            )
-            (view as? PerigeeChildSyncAware)?.didSyncChildren(for: node)
+            if syncHierarchy {
+                desiredSubviews.append(view)
+            }
+
+            let needsChildSync = hasDirtyDescendants || (!node.children.isEmpty && !canSkipCleanSubtrees)
+            if needsChildSync {
+                let container = node.binding.childContainer(for: view)
+                syncViews(
+                    parentView: container,
+                    parentId: node.id,
+                    nodes: node.children,
+                    parentWidthPx: Self.childContainerWidthPx(for: node),
+                    parentTheme: nodeTheme,
+                    surroundings: surroundings,
+                    forceAppearance: forceAppearance,
+                    forceFullRefresh: forceFullRefresh,
+                    parentSizeChanged: resizedParents.contains(node.id),
+                    fullUpdateSet: fullUpdateSet,
+                    frameOnlySet: frameOnlySet,
+                    resizedParents: resizedParents,
+                    childrenChangedParents: childrenChangedParents,
+                    dirtyAncestors: dirtyAncestors,
+                    canSkipCleanSubtrees: canSkipCleanSubtrees && !resizedParents.contains(node.id)
+                )
+            }
+            if (needsChildSync || isFullUpdate), let aware = view as? PerigeeChildSyncAware {
+                aware.didSyncChildren(for: node)
+            }
         }
 
         if syncHierarchy {
-            let desiredSet = Set(desiredSubviews.map(ObjectIdentifier.init))
-            for sub in parentView.subviews {
-                if !desiredSet.contains(ObjectIdentifier(sub)) && sub.tag == perigeeManagedViewTag {
-                    sub.removeFromSuperview()
+            Self.reconcileSubviews(parentView: parentView, desired: desiredSubviews)
+        }
+    }
+
+    private static func reconcileSubviews(parentView: UIView, desired: [UIView]) {
+        var current = parentView.subviews
+        // Fast path 1: empty parent (initial mount of 200+ cards) — just append in order!
+        if current.isEmpty {
+            for sub in desired {
+                sub.tag = perigeeManagedViewTag
+                parentView.addSubview(sub)
+            }
+            return
+        }
+
+        // Fast path 2: same count — check identical order or pure reorder without Set allocation.
+        if current.count == desired.count {
+            var sameOrder = true
+            var allAttachedHere = true
+            for i in 0..<desired.count {
+                let sub = desired[i]
+                if current[i] !== sub {
+                    sameOrder = false
+                }
+                if sub.superview !== parentView {
+                    allAttachedHere = false
+                    break
                 }
             }
-            for (index, sub) in desiredSubviews.enumerated() {
-                sub.tag = perigeeManagedViewTag
-                if sub.superview !== parentView {
-                    parentView.insertSubview(sub, at: min(index, parentView.subviews.count))
-                } else if let currentIdx = parentView.subviews.firstIndex(of: sub), currentIdx != index {
-                    parentView.insertSubview(sub, at: min(index, parentView.subviews.count - 1))
+            if sameOrder {
+                return
+            }
+            if allAttachedHere {
+                // Pure reorder: maintain local Swift array so we never bridge `parentView.subviews`
+                // inside the loop (eliminating O(N^2) NSArray bridging).
+                for index in 0..<desired.count {
+                    let sub = desired[index]
+                    sub.tag = perigeeManagedViewTag
+                    if current[index] !== sub {
+                        if let oldIdx = current.firstIndex(where: { $0 === sub }) {
+                            current.remove(at: oldIdx)
+                            current.insert(sub, at: index)
+                            parentView.insertSubview(sub, at: index)
+                        }
+                    }
+                }
+                return
+            }
+        }
+
+        // General path: removals + insertions + reorders.
+        var desiredSet: Set<ObjectIdentifier> = []
+        desiredSet.reserveCapacity(desired.count)
+        for sub in desired {
+            desiredSet.insert(ObjectIdentifier(sub))
+        }
+        for sub in current {
+            if !desiredSet.contains(ObjectIdentifier(sub)) && sub.tag == perigeeManagedViewTag {
+                sub.removeFromSuperview()
+            }
+        }
+        var live = parentView.subviews
+        for (index, sub) in desired.enumerated() {
+            sub.tag = perigeeManagedViewTag
+            if sub.superview !== parentView {
+                let target = min(index, live.count)
+                parentView.insertSubview(sub, at: target)
+                live.insert(sub, at: target)
+            } else if index >= live.count || live[index] !== sub {
+                if let oldIdx = live.firstIndex(where: { $0 === sub }) {
+                    live.remove(at: oldIdx)
+                    let target = min(index, live.count)
+                    live.insert(sub, at: target)
+                    parentView.insertSubview(sub, at: target)
                 }
             }
         }

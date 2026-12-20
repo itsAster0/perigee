@@ -25,6 +25,7 @@ import dev.perigee.builtins.generated.TextAlign
 import dev.perigee.builtins.generated.TextDirection
 import dev.perigee.builtins.generated.TextProps
 import dev.perigee.builtins.generated.TextRole
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -179,6 +180,13 @@ fun resolveTextStyle(
     )
 }
 
+private val typedValueSupported: Boolean = try {
+    TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 1f, DisplayMetrics())
+    true
+} catch (_: Throwable) {
+    false
+}
+
 /**
  * Converts logical sp into physical pixels. When [displayMetrics] is present on Android 14+,
  * [TypedValue.applyDimension] applies the platform's nonlinear font scaling curve automatically.
@@ -189,12 +197,10 @@ internal fun spToPx(
     fontScale: Float,
     displayMetrics: DisplayMetrics? = null,
 ): Float {
-    if (displayMetrics != null) {
-        return runCatching {
-            val baseDensity = displayMetrics.density.takeIf { it.isFinite() && it > 0f } ?: density
-            val displayScale = if (density == baseDensity) 1f else density / baseDensity
-            TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, displayMetrics) * displayScale
-        }.getOrElse { sp * density * fontScale }
+    if (displayMetrics != null && typedValueSupported) {
+        val baseDensity = displayMetrics.density.takeIf { it.isFinite() && it > 0f } ?: density
+        val displayScale = if (density == baseDensity) 1f else density / baseDensity
+        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, displayMetrics) * displayScale
     }
     return sp * density * fontScale
 }
@@ -260,26 +266,73 @@ internal class PerigeeLineHeightSpan(private val leadingPx: Float) : LineHeightS
     }
 }
 
-/** Builds an immutable [TextPaint] configured with every metric-affecting property from [resolved]. */
+private data class TypefaceCacheKey(
+    val base: Typeface?,
+    val weight: Int,
+    val italic: Boolean,
+)
+
+private val typefaceCache = ConcurrentHashMap<TypefaceCacheKey, Typeface>(16)
+
+internal fun cachedTypeface(base: Typeface?, weight: Int, italic: Boolean): Typeface {
+    val family = base ?: Typeface.DEFAULT
+    val key = TypefaceCacheKey(family, weight, italic)
+    return typefaceCache[key] ?: Typeface.create(family, weight, italic).also { created ->
+        if (typefaceCache.size < 64) {
+            typefaceCache.putIfAbsent(key, created)
+        }
+    }
+}
+
+private data class TextPaintTemplateKey(
+    val densityBits: Int,
+    val textSizeBits: Int,
+    val weight: Int,
+    val baseFamily: Typeface?,
+    val features: String?,
+    val letterSpacingBits: Int,
+)
+
+private val textPaintTemplateCache = ConcurrentHashMap<TextPaintTemplateKey, TextPaint>(32)
+
+/** Builds a [TextPaint] configured with every metric-affecting property from [resolved], reusing cached typefaces and templates. */
 internal fun buildTextPaint(
     resolved: ResolvedTextStyle,
     density: Float,
     fontScale: Float,
     displayMetrics: DisplayMetrics? = null,
     color: Int = 0xFF000000.toInt(),
-): TextPaint = TextPaint(PERIGEE_TEXT_PAINT_FLAGS).apply {
+): TextPaint {
     val textSizePx = spToPx(resolved.fontSizeSp, density, fontScale, displayMetrics).coerceAtLeast(1f)
-    this.density = density
-    this.textSize = textSizePx
-    this.color = color
-    val baseFamily = resolved.typeface ?: Typeface.DEFAULT
-    this.typeface = Typeface.create(baseFamily, resolved.fontWeight, false)
-    if (!resolved.fontFeatureSettings.isNullOrBlank()) {
-        this.fontFeatureSettings = resolved.fontFeatureSettings
+    val letterSpacingEm = if (resolved.letterSpacingSp != 0f) {
+        spToPx(resolved.letterSpacingSp, density, fontScale, displayMetrics) / textSizePx
+    } else {
+        0f
     }
-    if (resolved.letterSpacingSp != 0f) {
-        val letterPx = spToPx(resolved.letterSpacingSp, density, fontScale, displayMetrics)
-        this.letterSpacing = letterPx / textSizePx
+    val baseFamily = resolved.typeface ?: Typeface.DEFAULT
+    val features = resolved.fontFeatureSettings?.takeIf { it.isNotBlank() }
+    val key = TextPaintTemplateKey(
+        densityBits = density.toBits(),
+        textSizeBits = textSizePx.toBits(),
+        weight = resolved.fontWeight,
+        baseFamily = baseFamily,
+        features = features,
+        letterSpacingBits = letterSpacingEm.toBits(),
+    )
+    val template = textPaintTemplateCache[key] ?: TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.density = density
+        this.textSize = textSizePx
+        this.color = 0xFF000000.toInt()
+        this.typeface = cachedTypeface(baseFamily, resolved.fontWeight, false)
+        if (features != null) this.fontFeatureSettings = features
+        if (letterSpacingEm != 0f) this.letterSpacing = letterSpacingEm
+    }.also { created ->
+        if (textPaintTemplateCache.size < 128) {
+            textPaintTemplateCache.putIfAbsent(key, created)
+        }
+    }
+    return TextPaint(template).apply {
+        this.color = color
     }
 }
 
@@ -319,7 +372,7 @@ internal fun buildTextCharSequence(
         }
         if (span.weight != null || span.italic) {
             val weight = (span.weight ?: 400).coerceIn(1, 1000)
-            val tf = Typeface.create(Typeface.DEFAULT, weight, span.italic)
+            val tf = cachedTypeface(Typeface.DEFAULT, weight, span.italic)
             builder.setSpan(TypefaceSpan(tf), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         val spanColor = span.color
@@ -408,7 +461,12 @@ internal fun canAttemptBoringLayout(
     text: CharSequence,
     heuristicIsRtl: Boolean? = null,
 ): Boolean {
-    if (!isPlainString || leadingPx != null || alignment != Layout.Alignment.ALIGN_NORMAL) {
+    // Note: StaticLayout.setLineSpacing(spacingAdd, 1f) only applies extra spacing *between* lines,
+    // never on a 1-line paragraph — so single-line plain LTR text matches BoringLayout identically
+    // regardless of `leadingPx`.
+    @Suppress("UNUSED_VARIABLE")
+    val unusedLeading = leadingPx
+    if (!isPlainString || alignment != Layout.Alignment.ALIGN_NORMAL) {
         return false
     }
     if (direction == Flow.Rtl) return false

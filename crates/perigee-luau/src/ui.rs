@@ -40,17 +40,21 @@ const OP_SCHEDULE_TIMER: i64 = 19;
 const OP_WALL_MS: i64 = 20;
 const OP_SET_DISPLAY_SCALE: i64 = 21;
 
-/// Persistent wrappers installed once per VM on `@perigee/ui`. They forward to the single
-/// per-turn scoped dispatcher stored in the private `slot` table.
+/// Persistent wrappers installed once per VM on `@perigee/ui`. Hot UI tree operations forward
+/// to dedicated typed scoped closures in `slot[2..=8]` (no `MultiValue` boxing); infrequent
+/// control/module operations share `slot[1]`.
 const BRIDGE_LUA: &str = r#"
 local t, slot = ...
-t.open_owner = function(parent) return slot[1](1, parent) end
-t.release_owner = function(owner) return slot[1](2, owner) end
-t.create = function(owner, kind) return slot[1](3, owner, kind) end
-t.set = function(id, prop, value, component, field) return slot[1](4, id, prop, value, component, field) end
-t.reset = function(id, prop) return slot[1](5, id, prop) end
-t.bind = function(id, events) return slot[1](6, id, events) end
-t.place = function(parent, id, before) return slot[1](7, parent, id, before) end
+t.open_owner = function(parent) return slot[5](parent) end
+t.release_owner = function(owner) return slot[6](owner) end
+t.create = function(owner, kind) return slot[3](owner, kind) end
+t.create_node = function(owner, kind, prop_ids, prop_vals, prop_fields, prop_count, component, bound, child_ids, child_count)
+	return slot[9](owner, kind, prop_ids, prop_vals, prop_fields, prop_count, component, bound, child_ids, child_count)
+end
+t.set = function(id, prop, value, component, field) return slot[2](id, prop, value, component, field) end
+t.reset = function(id, prop) return slot[8](id, prop) end
+t.bind = function(id, events) return slot[7](id, events) end
+t.place = function(parent, id, before) return slot[4](parent, id, before) end
 t.report = function(code, phase, message, safe) return slot[1](8, code, phase, message, safe) end
 t.warn = function(message) return slot[1](9, message) end
 t.request_turn = function() return slot[1](10) end
@@ -67,15 +71,18 @@ t.wall_ms = function() return slot[1](20) end
 t.set_display_scale = function(factor) return slot[1](21, factor) end
 "#;
 
+const SLOT_COUNT: usize = 9;
+
 fn bridge_bytecode() -> &'static [u8] {
     static BYTECODE: OnceLock<Vec<u8>> = OnceLock::new();
     BYTECODE.get_or_init(|| compile_trusted(BRIDGE_LUA).expect("ui bridge chunk must compile"))
 }
 
-/// The frozen `@perigee/ui` table plus its private single-slot dispatcher cell.
+/// The frozen `@perigee/ui` table plus its private dispatcher cell table and component metadata.
 pub struct HostTable {
     table: Table,
     slot: Table,
+    components: Arc<ComponentTable>,
 }
 
 impl HostTable {
@@ -114,10 +121,11 @@ pub fn table(
 ) -> mlua::Result<HostTable> {
     let table = lua.create_table_with_capacity(0, 22)?;
     table.raw_set("debug", debug)?;
+    let components_for_lookup = components.clone();
     table.raw_set(
         "component",
         sandbox.function(move |_, (name, fingerprint): (String, String)| {
-            Ok(match components.find(&name) {
+            Ok(match components_for_lookup.find(&name) {
                 None => (None, Some(format!("this app has no component {name}"))),
                 Some((_, spec)) if format!("{:016x}", spec.fingerprint) != fingerprint => {
                     let message = "was generated from another version of its descriptor";
@@ -137,13 +145,17 @@ pub fn table(
             })
         })?,
     )?;
-    let slot = lua.create_table_with_capacity(1, 0)?;
+    let slot = lua.create_table_with_capacity(SLOT_COUNT, 0)?;
     lua.load(bridge_bytecode())
         .set_name("=@perigee/ui-bridge")
         .set_mode(ChunkMode::Binary)
         .call::<()>((table.clone(), slot.clone()))?;
     table.set_readonly(true);
-    Ok(HostTable { table, slot })
+    Ok(HostTable {
+        table,
+        slot,
+        components,
+    })
 }
 
 /// A line in the pack: where a function starts, or what is running.
@@ -188,8 +200,61 @@ struct ClearSlot<'a>(&'a Table);
 
 impl Drop for ClearSlot<'_> {
     fn drop(&mut self) {
-        let _ = self.0.raw_set(1, LuaValue::Nil);
+        for index in 1..=SLOT_COUNT {
+            let _ = self.0.raw_set(index, LuaValue::Nil);
+        }
     }
+}
+
+fn answer_pair(result: Result<(), HostError>) -> (Option<&'static str>, Option<String>) {
+    match result {
+        Ok(()) => (None, None),
+        Err(error) => (Some(error.code.name()), Some(error.message)),
+    }
+}
+
+fn made_triple(
+    result: Result<u64, HostError>,
+) -> (Option<u64>, Option<&'static str>, Option<String>) {
+    match result {
+        Ok(id) => (Some(id), None, None),
+        Err(error) => (None, Some(error.code.name()), Some(error.message)),
+    }
+}
+
+fn set_host_prop(
+    host: &RefCell<&mut dyn Host>,
+    components: &ComponentTable,
+    id: u64,
+    prop: u16,
+    value: LuaValue,
+    component: LuaValue,
+    field: LuaValue,
+) -> (Option<&'static str>, Option<String>) {
+    let node_id = NodeId(id);
+    let prop_id = PropId(prop);
+    let kind = host.borrow().component_of(node_id);
+    if let Some(kind) = kind
+        && let Some(spec) = components.get(kind)
+        && let Some(prop_spec) = spec.prop(prop_id)
+        && let Some(typed) = convert::read_prop_fast(&value, &prop_spec.kind)
+    {
+        return answer_pair(host.borrow_mut().set_prop(node_id, prop_id, typed));
+    }
+    let decoded = convert::read_allowing_handles(&value).map_err(|why| {
+        let component = match &component {
+            LuaValue::String(s) => s.display().to_string(),
+            _ => String::new(),
+        };
+        let field = match &field {
+            LuaValue::String(s) => s.display().to_string(),
+            _ => String::new(),
+        };
+        let message = format!("{component} · {field} · {why}");
+        HostError::new(FaultCode::InvalidProp, message)
+    });
+    let result = decoded.and_then(|value| host.borrow_mut().set(node_id, prop_id, &value));
+    answer_pair(result)
 }
 
 fn dispatch_host(
@@ -374,6 +439,98 @@ fn dispatch_host(
     }
 }
 
+type BatchedCreateResult = (Option<u64>, Option<&'static str>, Option<String>, LuaValue);
+
+#[allow(clippy::too_many_arguments)]
+fn create_node_batched(
+    host: &RefCell<&mut dyn Host>,
+    components: &ComponentTable,
+    owner: u64,
+    kind: u16,
+    prop_ids: Table,
+    prop_vals: Table,
+    prop_fields: Table,
+    prop_count: usize,
+    component: LuaValue,
+    bound: u32,
+    child_ids: Table,
+    child_count: usize,
+) -> mlua::Result<BatchedCreateResult> {
+    let comp_id = ComponentId(kind);
+    let id = match host.borrow_mut().create(OwnerId(owner), comp_id) {
+        Ok(id) => id,
+        Err(error) => {
+            return Ok((
+                None,
+                Some(error.code.name()),
+                Some(error.message),
+                LuaValue::Nil,
+            ));
+        }
+    };
+    let spec = if host.borrow().component_of(id).is_some() {
+        components.get(comp_id)
+    } else {
+        None
+    };
+    for i in 1..=prop_count {
+        let prop: u16 = prop_ids.raw_get(i)?;
+        let value: LuaValue = prop_vals.raw_get(i)?;
+        let prop_id = PropId(prop);
+        let result = if let Some(spec) = spec
+            && let Some(prop_spec) = spec.prop(prop_id)
+            && let Some(typed) = convert::read_prop_fast(&value, &prop_spec.kind)
+        {
+            host.borrow_mut().set_prop(id, prop_id, typed)
+        } else {
+            let field: LuaValue = prop_fields.raw_get(i)?;
+            let decoded = convert::read_allowing_handles(&value).map_err(|why| {
+                let component = match &component {
+                    LuaValue::String(s) => s.display().to_string(),
+                    _ => String::new(),
+                };
+                let field = match &field {
+                    LuaValue::String(s) => s.display().to_string(),
+                    _ => String::new(),
+                };
+                let message = format!("{component} · {field} · {why}");
+                HostError::new(FaultCode::InvalidProp, message)
+            });
+            decoded.and_then(|val| host.borrow_mut().set(id, prop_id, &val))
+        };
+        if let Err(error) = result {
+            return Ok((
+                Some(id.0),
+                Some(error.code.name()),
+                Some(error.message),
+                value,
+            ));
+        }
+    }
+    if bound > 0
+        && let Err(error) = host.borrow_mut().bind(id, EventSet(bound))
+    {
+        return Ok((
+            Some(id.0),
+            Some(error.code.name()),
+            Some(error.message),
+            LuaValue::Nil,
+        ));
+    }
+    for i in 1..=child_count {
+        let child_id: u64 = child_ids.raw_get(i)?;
+        if let Err(error) = host.borrow_mut().place(id, NodeId(child_id), None) {
+            return Ok((
+                Some(id.0),
+                Some(error.code.name()),
+                Some(error.message),
+                LuaValue::Nil,
+            ));
+        }
+    }
+    Ok((Some(id.0), None, None, LuaValue::Nil))
+}
+
 /// Lends the host to the runtime while `work` runs.
 pub fn with_host(
     lua: &Lua,
@@ -385,13 +542,133 @@ pub fn with_host(
     work: impl FnOnce() -> mlua::Result<()>,
 ) -> mlua::Result<()> {
     let host = &RefCell::new(host);
+    let components = &host_table.components;
     lua.scope(|scope| {
-        let gate = gate.clone();
+        let g1 = gate.clone();
         let declared = declared.clone();
         let dispatcher = scope.create_function(move |lua, args: MultiValue| {
-            gate.serve(|| dispatch_host(lua, host, &declared, debug, args))
+            g1.serve(|| dispatch_host(lua, host, &declared, debug, args))
         })?;
+        let g2 = gate.clone();
+        let set_fn =
+            scope.create_function(
+                move |_,
+                      (id, prop, value, component, field): (
+                    u64,
+                    u16,
+                    LuaValue,
+                    LuaValue,
+                    LuaValue,
+                )| {
+                    g2.serve(|| {
+                        Ok(set_host_prop(
+                            host, components, id, prop, value, component, field,
+                        ))
+                    })
+                },
+            )?;
+        let g3 = gate.clone();
+        let create_fn = scope.create_function(move |_, (owner, kind): (u64, u16)| {
+            g3.serve(|| {
+                Ok(made_triple(
+                    host.borrow_mut()
+                        .create(OwnerId(owner), ComponentId(kind))
+                        .map(|id| id.0),
+                ))
+            })
+        })?;
+        let g4 = gate.clone();
+        let place_fn =
+            scope.create_function(move |_, (parent, id, before): (u64, u64, Option<u64>)| {
+                g4.serve(|| {
+                    Ok(answer_pair(host.borrow_mut().place(
+                        NodeId(parent),
+                        NodeId(id),
+                        before.map(NodeId),
+                    )))
+                })
+            })?;
+        let g5 = gate.clone();
+        let open_owner_fn = scope.create_function(move |_, parent: u64| {
+            g5.serve(|| {
+                Ok(made_triple(
+                    host.borrow_mut().open_owner(OwnerId(parent)).map(|id| id.0),
+                ))
+            })
+        })?;
+        let g6 = gate.clone();
+        let release_owner_fn = scope.create_function(move |_, owner: u64| {
+            g6.serve(|| Ok(answer_pair(host.borrow_mut().release_owner(OwnerId(owner)))))
+        })?;
+        let g7 = gate.clone();
+        let bind_fn = scope.create_function(move |_, (id, events): (u64, u32)| {
+            g7.serve(|| {
+                Ok(answer_pair(
+                    host.borrow_mut().bind(NodeId(id), EventSet(events)),
+                ))
+            })
+        })?;
+        let g8 = gate.clone();
+        let reset_fn = scope.create_function(move |_, (id, prop): (u64, u16)| {
+            g8.serve(|| {
+                Ok(answer_pair(
+                    host.borrow_mut().reset(NodeId(id), PropId(prop)),
+                ))
+            })
+        })?;
+        let g9 = gate.clone();
+        let create_node_fn = scope.create_function(
+            move |_,
+                  (
+                owner,
+                kind,
+                prop_ids,
+                prop_vals,
+                prop_fields,
+                prop_count,
+                component,
+                bound,
+                child_ids,
+                child_count,
+            ): (
+                u64,
+                u16,
+                Table,
+                Table,
+                Table,
+                usize,
+                LuaValue,
+                u32,
+                Table,
+                usize,
+            )| {
+                g9.serve(|| {
+                    create_node_batched(
+                        host,
+                        components,
+                        owner,
+                        kind,
+                        prop_ids,
+                        prop_vals,
+                        prop_fields,
+                        prop_count,
+                        component,
+                        bound,
+                        child_ids,
+                        child_count,
+                    )
+                })
+            },
+        )?;
         host_table.slot.raw_set(1, dispatcher)?;
+        host_table.slot.raw_set(2, set_fn)?;
+        host_table.slot.raw_set(3, create_fn)?;
+        host_table.slot.raw_set(4, place_fn)?;
+        host_table.slot.raw_set(5, open_owner_fn)?;
+        host_table.slot.raw_set(6, release_owner_fn)?;
+        host_table.slot.raw_set(7, bind_fn)?;
+        host_table.slot.raw_set(8, reset_fn)?;
+        host_table.slot.raw_set(9, create_node_fn)?;
         let _clear = ClearSlot(&host_table.slot);
         work()
     })

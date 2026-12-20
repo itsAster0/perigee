@@ -47,13 +47,6 @@ impl Props<'_> {
         matches!(self.get(id), Some(PropValue::Bool(true)))
     }
 
-    fn length(&self, id: PropId) -> Length {
-        match self.get(id) {
-            Some(PropValue::Length(length)) => *length,
-            _ => Length::Auto,
-        }
-    }
-
     fn px(&self, logical: f64) -> f32 {
         let px = logical * f64::from(self.density);
         if px.is_finite() {
@@ -73,37 +66,37 @@ impl Props<'_> {
     }
 
     /// A length that can't be `auto`, or a fraction of the parent.
-    fn spacing(&self, id: PropId) -> f32 {
-        match self.length(id) {
-            Length::Fixed(value) => self.px(value),
-            Length::Space(space) => self.px(space.logical().into()),
-            Length::Auto | Length::Percent(_) => 0.0,
+    fn spacing_from(&self, value: &PropValue) -> f32 {
+        match value {
+            PropValue::Length(Length::Fixed(v)) => self.px(*v),
+            PropValue::Length(Length::Space(space)) => self.px(space.logical().into()),
+            _ => 0.0,
         }
     }
 
-    fn dimension(&self, id: PropId) -> Dimension {
-        match self.length(id) {
-            Length::Auto => Dimension::auto(),
-            Length::Percent(value) => Dimension::percent(Self::percent(value)),
-            Length::Fixed(_) | Length::Space(_) => Dimension::length(self.spacing(id)),
+    fn dimension_from(&self, value: &PropValue) -> Dimension {
+        match value {
+            PropValue::Length(Length::Auto) => Dimension::auto(),
+            PropValue::Length(Length::Percent(v)) => Dimension::percent(Self::percent(*v)),
+            PropValue::Length(Length::Fixed(v)) => Dimension::length(self.px(*v)),
+            PropValue::Length(Length::Space(space)) => {
+                Dimension::length(self.px(space.logical().into()))
+            }
+            _ => Dimension::auto(),
         }
     }
 
-    fn limit(&self, id: PropId) -> LengthPercentageAuto {
-        match self.length(id) {
-            Length::Auto => LengthPercentageAuto::auto(),
-            Length::Percent(value) => LengthPercentageAuto::percent(Self::percent(value)),
-            Length::Fixed(_) | Length::Space(_) => LengthPercentageAuto::length(self.spacing(id)),
-        }
-    }
-
-    fn edges<T>(&self, ids: [PropId; 4], read: impl Fn(&Self, PropId) -> T) -> Rect<T> {
-        let [left, top, right, bottom] = ids.map(|id| read(self, id));
-        Rect {
-            left,
-            right,
-            top,
-            bottom,
+    fn limit_from(&self, value: &PropValue) -> LengthPercentageAuto {
+        match value {
+            PropValue::Length(Length::Auto) => LengthPercentageAuto::auto(),
+            PropValue::Length(Length::Percent(v)) => {
+                LengthPercentageAuto::percent(Self::percent(*v))
+            }
+            PropValue::Length(Length::Fixed(v)) => LengthPercentageAuto::length(self.px(*v)),
+            PropValue::Length(Length::Space(space)) => {
+                LengthPercentageAuto::length(self.px(space.logical().into()))
+            }
+            _ => LengthPercentageAuto::auto(),
         }
     }
 
@@ -115,30 +108,164 @@ impl Props<'_> {
         // Children follow the scroll axis unless the author says otherwise.
         let row = match self.set.get(&id::DIRECTION) {
             None => scroll.unwrap_or(false),
-            Some(_) => self.choice(id::DIRECTION) == 1,
+            Some(PropValue::Choice(index)) => *index == 1,
+            Some(_) => false,
         };
         Flow { row, scroll }
     }
 
     /// `frame` is the space that a native control adds around its content, in whole pixels.
+    ///
+    /// Builds directly from defaults and visits only the props actually present in `self.set`
+    /// ($O(\text{set props})$ instead of ~40 schema lookups per node).
     pub fn style(&self, parent: Parent, frame: Edges<i32>) -> Style {
         let flow = self.flow();
-        let border = self.px(self.number(id::BORDER_WIDTH).unwrap_or(0.0));
-        let mut padding = self.edges(
-            [
-                id::PADDING_START,
-                id::PADDING_TOP,
-                id::PADDING_END,
-                id::PADDING_BOTTOM,
-            ],
-            Self::spacing,
-        );
-        let mut border = Rect {
-            left: border,
-            right: border,
-            top: border,
-            bottom: border,
+        let is_overlay = matches!(self.spec.measure, Measure::Overlay);
+        let mut padding = Rect {
+            left: 0.0f32,
+            right: 0.0f32,
+            top: 0.0f32,
+            bottom: 0.0f32,
         };
+        let mut border_px = 0.0f32;
+        let mut style = Style {
+            display: Display::Flex,
+            position: if is_overlay {
+                Position::Absolute
+            } else {
+                Position::Relative
+            },
+            align_items: AlignItems::STRETCH,
+            align_self: None,
+            align_content: AlignContent::START,
+            justify_content: JustifyContent::START,
+            flex_direction: if flow.row {
+                FlexDirection::Row
+            } else {
+                FlexDirection::Column
+            },
+            flex_wrap: FlexWrap::NoWrap,
+            flex_grow: 0.0,
+            flex_shrink: 1.0,
+            ..Style::default()
+        };
+
+        for (&prop_id, value) in self.set {
+            match prop_id {
+                id::WRAP => {
+                    if matches!(value, PropValue::Bool(true)) {
+                        style.flex_wrap = FlexWrap::Wrap;
+                    }
+                }
+                id::ROW_GAP => {
+                    style.gap.height = LengthPercentage::length(self.spacing_from(value));
+                }
+                id::COLUMN_GAP => {
+                    style.gap.width = LengthPercentage::length(self.spacing_from(value));
+                }
+                id::PADDING_START => padding.left = self.spacing_from(value),
+                id::PADDING_TOP => padding.top = self.spacing_from(value),
+                id::PADDING_END => padding.right = self.spacing_from(value),
+                id::PADDING_BOTTOM => padding.bottom = self.spacing_from(value),
+                id::ALIGN => {
+                    if let PropValue::Choice(c) = value {
+                        style.align_items = match *c {
+                            1 => AlignItems::START,
+                            2 => AlignItems::CENTER,
+                            3 => AlignItems::END,
+                            4 => AlignItems::BASELINE,
+                            _ => AlignItems::STRETCH,
+                        };
+                    }
+                }
+                id::JUSTIFY => {
+                    if let PropValue::Choice(c) = value {
+                        style.justify_content = match *c {
+                            1 => JustifyContent::CENTER,
+                            2 => JustifyContent::END,
+                            3 => JustifyContent::SPACE_BETWEEN,
+                            4 => JustifyContent::SPACE_AROUND,
+                            5 => JustifyContent::SPACE_EVENLY,
+                            _ => JustifyContent::START,
+                        };
+                    }
+                }
+                id::MARGIN_START => {
+                    style.margin.left = LengthPercentageAuto::length(self.spacing_from(value));
+                }
+                id::MARGIN_TOP => {
+                    style.margin.top = LengthPercentageAuto::length(self.spacing_from(value));
+                }
+                id::MARGIN_END => {
+                    style.margin.right = LengthPercentageAuto::length(self.spacing_from(value));
+                }
+                id::MARGIN_BOTTOM => {
+                    style.margin.bottom = LengthPercentageAuto::length(self.spacing_from(value));
+                }
+                id::ALIGN_SELF => {
+                    if let PropValue::Choice(c) = value {
+                        style.align_self = match *c {
+                            1 => Some(AlignItems::STRETCH),
+                            2 => Some(AlignItems::START),
+                            3 => Some(AlignItems::CENTER),
+                            4 => Some(AlignItems::END),
+                            5 => Some(AlignItems::BASELINE),
+                            _ => None,
+                        };
+                    }
+                }
+                id::GROW => {
+                    if let PropValue::Number(n) = value
+                        && n.is_finite()
+                        && *n >= 0.0
+                    {
+                        style.flex_grow = *n as f32;
+                    }
+                }
+                id::SHRINK => {
+                    if let PropValue::Number(n) = value
+                        && n.is_finite()
+                        && *n >= 0.0
+                    {
+                        style.flex_shrink = *n as f32;
+                    }
+                }
+                id::BASIS => style.flex_basis = self.dimension_from(value),
+                id::WIDTH => style.size.width = self.dimension_from(value),
+                id::HEIGHT => style.size.height = self.dimension_from(value),
+                id::MIN_WIDTH => style.min_size.width = self.limit_from(value),
+                id::MIN_HEIGHT => style.min_size.height = self.limit_from(value),
+                id::MAX_WIDTH => style.max_size.width = self.limit_from(value),
+                id::MAX_HEIGHT => style.max_size.height = self.limit_from(value),
+                id::ASPECT => {
+                    if let PropValue::Number(r) = value
+                        && r.is_finite()
+                        && *r > 0.0
+                    {
+                        style.aspect_ratio = Some(*r as f32);
+                    }
+                }
+                id::POSITION => {
+                    if let PropValue::Choice(c) = value {
+                        style.position = match *c {
+                            1 => Position::Absolute,
+                            _ => Position::Relative,
+                        };
+                    }
+                }
+                id::INSET_START => style.inset.left = self.limit_from(value),
+                id::INSET_TOP => style.inset.top = self.limit_from(value),
+                id::INSET_END => style.inset.right = self.limit_from(value),
+                id::INSET_BOTTOM => style.inset.bottom = self.limit_from(value),
+                id::BORDER_WIDTH => {
+                    if let PropValue::Number(n) = value {
+                        border_px = self.px(*n);
+                    }
+                }
+                _ => {}
+            }
+        }
+
         let is_leaf = !matches!(
             self.spec.measure,
             Measure::Container
@@ -146,131 +273,53 @@ impl Props<'_> {
                 | Measure::FramedContainer(_)
                 | Measure::Scroll { .. }
         );
-        if is_leaf {
-            // The renderer draws the content in whole pixels, so what surrounds it is whole too.
+        let border = if is_leaf {
             let whole = |length: f32| snap::nearest(length.into());
             padding.left = whole(padding.left).saturating_add(frame.start) as f32;
             padding.top = whole(padding.top).saturating_add(frame.top) as f32;
             padding.right = whole(padding.right).saturating_add(frame.end) as f32;
             padding.bottom = whole(padding.bottom).saturating_add(frame.bottom) as f32;
-            border = border.map(|length| whole(length) as f32);
-        } else if frame != Edges::default() {
-            padding.left += frame.start as f32;
-            padding.top += frame.top as f32;
-            padding.right += frame.end as f32;
-            padding.bottom += frame.bottom as f32;
-        }
-        let is_overlay = matches!(self.spec.measure, Measure::Overlay);
-        let position = match self.set.get(&id::POSITION) {
-            Some(_) => match self.choice(id::POSITION) {
-                1 => Position::Absolute,
-                _ => Position::Relative,
-            },
-            None if is_overlay => Position::Absolute,
-            None => Position::Relative,
-        };
-        let mut inset = self.edges(
-            [
-                id::INSET_START,
-                id::INSET_TOP,
-                id::INSET_END,
-                id::INSET_BOTTOM,
-            ],
-            Self::limit,
-        );
-        let size = Size {
-            width: self.dimension(id::WIDTH),
-            height: self.dimension(id::HEIGHT),
-        };
-        if is_overlay && position == Position::Absolute {
-            if size.width.is_auto() && inset.left.is_auto() && inset.right.is_auto() {
-                inset.left = LengthPercentageAuto::length(0.0);
-                inset.right = LengthPercentageAuto::length(0.0);
+            let b = whole(border_px) as f32;
+            Rect {
+                left: b,
+                right: b,
+                top: b,
+                bottom: b,
             }
-            if size.height.is_auto() && inset.top.is_auto() && inset.bottom.is_auto() {
-                inset.top = LengthPercentageAuto::length(0.0);
-                inset.bottom = LengthPercentageAuto::length(0.0);
+        } else {
+            if frame != Edges::default() {
+                padding.left += frame.start as f32;
+                padding.top += frame.top as f32;
+                padding.right += frame.end as f32;
+                padding.bottom += frame.bottom as f32;
+            }
+            Rect {
+                left: border_px,
+                right: border_px,
+                top: border_px,
+                bottom: border_px,
+            }
+        };
+        style.padding = padding.map(LengthPercentage::length);
+        style.border = border.map(LengthPercentage::length);
+
+        if is_overlay && style.position == Position::Absolute {
+            if style.size.width.is_auto()
+                && style.inset.left.is_auto()
+                && style.inset.right.is_auto()
+            {
+                style.inset.left = LengthPercentageAuto::length(0.0);
+                style.inset.right = LengthPercentageAuto::length(0.0);
+            }
+            if style.size.height.is_auto()
+                && style.inset.top.is_auto()
+                && style.inset.bottom.is_auto()
+            {
+                style.inset.top = LengthPercentageAuto::length(0.0);
+                style.inset.bottom = LengthPercentageAuto::length(0.0);
             }
         }
-        let mut style = Style {
-            display: Display::Flex,
-            position,
-            inset,
-            size,
-            min_size: Size {
-                width: self.limit(id::MIN_WIDTH),
-                height: self.limit(id::MIN_HEIGHT),
-            },
-            max_size: Size {
-                width: self.limit(id::MAX_WIDTH),
-                height: self.limit(id::MAX_HEIGHT),
-            },
-            aspect_ratio: self
-                .number(id::ASPECT)
-                .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
-                .map(|ratio| ratio as f32),
-            margin: (self.edges(
-                [
-                    id::MARGIN_START,
-                    id::MARGIN_TOP,
-                    id::MARGIN_END,
-                    id::MARGIN_BOTTOM,
-                ],
-                Self::spacing,
-            ))
-            .map(LengthPercentageAuto::length),
-            padding: padding.map(LengthPercentage::length),
-            border: border.map(LengthPercentage::length),
-            align_items: match self.choice(id::ALIGN) {
-                1 => AlignItems::START,
-                2 => AlignItems::CENTER,
-                3 => AlignItems::END,
-                4 => AlignItems::BASELINE,
-                _ => AlignItems::STRETCH,
-            },
-            align_self: match self.choice(id::ALIGN_SELF) {
-                1 => Some(AlignItems::STRETCH),
-                2 => Some(AlignItems::START),
-                3 => Some(AlignItems::CENTER),
-                4 => Some(AlignItems::END),
-                5 => Some(AlignItems::BASELINE),
-                _ => None,
-            },
-            // Lines stay together at the start instead of spreading over a tall box.
-            align_content: AlignContent::START,
-            justify_content: match self.choice(id::JUSTIFY) {
-                1 => JustifyContent::CENTER,
-                2 => JustifyContent::END,
-                3 => JustifyContent::SPACE_BETWEEN,
-                4 => JustifyContent::SPACE_AROUND,
-                5 => JustifyContent::SPACE_EVENLY,
-                _ => JustifyContent::START,
-            },
-            gap: Size {
-                width: LengthPercentage::length(self.spacing(id::COLUMN_GAP)),
-                height: LengthPercentage::length(self.spacing(id::ROW_GAP)),
-            },
-            flex_direction: if flow.row {
-                FlexDirection::Row
-            } else {
-                FlexDirection::Column
-            },
-            flex_wrap: if self.flag(id::WRAP) {
-                FlexWrap::Wrap
-            } else {
-                FlexWrap::NoWrap
-            },
-            flex_grow: self
-                .number(id::GROW)
-                .filter(|n| n.is_finite() && *n >= 0.0)
-                .unwrap_or(0.0) as f32,
-            flex_shrink: self
-                .number(id::SHRINK)
-                .filter(|n| n.is_finite() && *n >= 0.0)
-                .unwrap_or(1.0) as f32,
-            flex_basis: self.dimension(id::BASIS),
-            ..Style::default()
-        };
+
         // Across the scroll axis the content still counts, so a strip isn't squeezed by a list.
         match flow.scroll {
             Some(true) => style.overflow.x = Overflow::Scroll,

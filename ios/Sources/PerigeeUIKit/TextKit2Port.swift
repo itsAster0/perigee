@@ -122,6 +122,8 @@ public final class CachedTextLayout: @unchecked Sendable {
     public let isLtrOrEmpty: Bool
 
     private let drawLock = NSLock()
+    private var lastDefaultColor: UIColor?
+    private var lastSpanColors: [UIColor?] = []
 
     init(
         key: TextLayoutKey,
@@ -162,7 +164,8 @@ public final class CachedTextLayout: @unchecked Sendable {
     public func draw(in context: CGContext, defaultColor: UIColor, spanColors: [UIColor?]) {
         drawLock.lock()
         defer { drawLock.unlock() }
-        if let docRange = layoutManager.documentRange as NSTextRange? {
+        let colorsChanged = lastDefaultColor != defaultColor || lastSpanColors != spanColors
+        if colorsChanged, let docRange = layoutManager.documentRange as NSTextRange? {
             layoutManager.setRenderingAttributes([.foregroundColor: defaultColor], for: docRange)
             for (index, range) in spanRanges.enumerated() where index < spanColors.count {
                 guard let color = spanColors[index], range.length > 0 else { continue }
@@ -172,6 +175,8 @@ public final class CachedTextLayout: @unchecked Sendable {
                     layoutManager.setRenderingAttributes([.foregroundColor: color], for: textRange)
                 }
             }
+            lastDefaultColor = defaultColor
+            lastSpanColors = spanColors
         }
         layoutManager.enumerateTextLayoutFragments(from: nil, options: [.ensuresLayout]) { fragment in
             fragment.draw(at: fragment.layoutFragmentFrame.origin, in: context)
@@ -267,7 +272,7 @@ public final class TextLayoutCache: @unchecked Sendable {
     private let definite: LRUStore<TextLayoutKey>
     private let natural: LRUStore<NaturalTextLayoutKey>
 
-    public init(capacity: Int = 512) {
+    public init(capacity: Int = 1024) {
         self.definite = LRUStore<TextLayoutKey>(capacity: capacity)
         self.natural = LRUStore<NaturalTextLayoutKey>(capacity: capacity)
     }
@@ -282,9 +287,13 @@ public final class TextLayoutCache: @unchecked Sendable {
         return natural.count
     }
 
-    public func get(_ key: TextLayoutKey) -> CachedTextLayout? {
+    internal func withLock<R>(_ body: () -> R) -> R {
         lock.lock()
         defer { lock.unlock() }
+        return body()
+    }
+
+    internal func getUnlocked(_ key: TextLayoutKey) -> CachedTextLayout? {
         if let hit = definite.get(key) {
             return hit
         }
@@ -296,13 +305,23 @@ public final class TextLayoutCache: @unchecked Sendable {
         return nil
     }
 
-    public func put(_ key: TextLayoutKey, _ layout: CachedTextLayout) {
-        lock.lock()
-        defer { lock.unlock() }
+    internal func putUnlocked(_ key: TextLayoutKey, _ layout: CachedTextLayout) {
         definite.put(key, layout)
         if key.width == .max && layout.metrics.lines == 1 && !layout.metrics.overflow {
             natural.put(key.naturalKey, layout)
         }
+    }
+
+    public func get(_ key: TextLayoutKey) -> CachedTextLayout? {
+        lock.lock()
+        defer { lock.unlock() }
+        return getUnlocked(key)
+    }
+
+    public func put(_ key: TextLayoutKey, _ layout: CachedTextLayout) {
+        lock.lock()
+        defer { lock.unlock() }
+        putUnlocked(key, layout)
     }
 
     public func clear() {
@@ -326,12 +345,32 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
     public static let maxRetainedGenerations: Int = 64
     private static let signposter = OSSignposter(subsystem: "dev.perigee.uikit", category: "measure")
 
+    private struct FontCacheKey: Hashable {
+        let role: PerigeeAPI.TextRole
+        let sizeBits: UInt64?
+        let weight: UInt16?
+        let italic: Bool
+        let fontScaleBits: UInt64
+        let category: String
+        let tabularNums: Bool
+    }
+
+    private struct ParagraphCacheKey: Hashable {
+        let direction: PerigeeAPI.TextDirection
+        let rtl: Bool
+        let align: TextAlign
+        let leadingBits: UInt64?
+        let fontScaleBits: UInt64
+    }
+
     private let lock = NSLock()
     private var traitCollection: UITraitCollection
     private var baseDensity: Double? = nil
     private var hasRegisteredGeneration: Bool = false
     private var generationOrder: [Int32] = []
     private var generationTraits: [Int32: UITraitCollection] = [:]
+    private var fontCache: [FontCacheKey: UIFont] = [:]
+    private var paragraphCache: [ParagraphCacheKey: NSParagraphStyle] = [:]
     private let cache: TextLayoutCache
 
     private var _measureCalls: Int = 0
@@ -415,17 +454,10 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
     }
 
     public func measure(_ request: TextRequest) throws -> TextMetrics {
-        let signpostID = Self.signposter.makeSignpostID()
-        let state = Self.signposter.beginInterval("perigee.measure", id: signpostID, "gen=\(request.generation)")
-        defer { Self.signposter.endInterval("perigee.measure", state) }
-
         lock.lock()
-        let resolvedTraits: UITraitCollection?
-        if hasRegisteredGeneration {
-            resolvedTraits = generationTraits[request.generation]
-        } else {
-            resolvedTraits = traitCollection
-        }
+        let resolvedTraits: UITraitCollection? = hasRegisteredGeneration
+            ? generationTraits[request.generation]
+            : traitCollection
         lock.unlock()
 
         guard let traits = resolvedTraits else {
@@ -447,6 +479,196 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         _measureCalls += 1
         lock.unlock()
         return built.metrics
+    }
+
+    /// Batch text measurement: resolves generations and checks the cache under a single lock,
+    /// then shapes larger miss sets in parallel across CPU cores using isolated TextKit 2 graphs.
+    public func measureBatch(_ requests: [TextRequest]) throws -> [TextMetrics] {
+        let count = requests.count
+        if count == 0 { return [] }
+        if count == 1 { return [try measure(requests[0])] }
+
+        var traitsList = [UITraitCollection]()
+        traitsList.reserveCapacity(count)
+        var categories = [String]()
+        categories.reserveCapacity(count)
+
+        lock.lock()
+        if hasRegisteredGeneration {
+            var lastGen: Int32 = requests[0].generation
+            guard var lastTraits = generationTraits[lastGen] else {
+                lock.unlock()
+                throw TextUnavailableError("generation \(lastGen) is no longer available")
+            }
+            var lastCat = lastTraits.preferredContentSizeCategory.rawValue
+            for req in requests {
+                if req.generation != lastGen {
+                    lastGen = req.generation
+                    guard let found = generationTraits[lastGen] else {
+                        lock.unlock()
+                        throw TextUnavailableError("generation \(lastGen) is no longer available")
+                    }
+                    lastTraits = found
+                    lastCat = found.preferredContentSizeCategory.rawValue
+                }
+                traitsList.append(lastTraits)
+                categories.append(lastCat)
+            }
+        } else {
+            let sharedTraits = traitCollection
+            let sharedCat = sharedTraits.preferredContentSizeCategory.rawValue
+            for _ in 0..<count {
+                traitsList.append(sharedTraits)
+                categories.append(sharedCat)
+            }
+        }
+        lock.unlock()
+
+        var keys = [TextLayoutKey]()
+        keys.reserveCapacity(count)
+        for i in 0..<count {
+            keys.append(TextLayoutKey(request: requests[i], align: .start, contentSizeCategory: categories[i]))
+        }
+
+        var results = [TextMetrics?](repeating: nil, count: count)
+        var missIndices = [Int]()
+        var hits = 0
+
+        cache.withLock {
+            for i in 0..<count {
+                if let cached = cache.getUnlocked(keys[i]) {
+                    results[i] = cached.metrics
+                    hits += 1
+                } else {
+                    missIndices.append(i)
+                }
+            }
+        }
+
+        if missIndices.isEmpty {
+            if hits > 0 {
+                lock.lock()
+                _cacheHits += hits
+                lock.unlock()
+            }
+            return results.map { $0! }
+        }
+
+        // Pre-resolve shared fonts & paragraph styles serially before any parallel shaping so
+        // worker threads never contend on `fontCache`, `paragraphCache`, or UIFont trait lookup.
+        let missCount = missIndices.count
+        var baseFonts = [UIFont]()
+        baseFonts.reserveCapacity(missCount)
+        var paragraphs = [NSParagraphStyle]()
+        paragraphs.reserveCapacity(missCount)
+        var spanFontOverrides = [[UIFont?]]()
+        spanFontOverrides.reserveCapacity(missCount)
+
+        for idx in missIndices {
+            let req = requests[idx]
+            let traits = traitsList[idx]
+            let cat = categories[idx]
+            let baseFont = cachedFont(
+                role: req.style.role,
+                size: req.style.size,
+                weight: req.style.weight,
+                italic: false,
+                fontScale: req.fontScale,
+                traits: traits,
+                category: cat,
+                tabularNums: false
+            )
+            baseFonts.append(baseFont)
+            paragraphs.append(cachedParagraphStyle(
+                direction: req.style.direction,
+                rtl: req.rtl,
+                align: .start,
+                leading: req.style.leading,
+                fontScale: req.fontScale
+            ))
+            var overrides: [UIFont?] = []
+            var anyOverride = false
+            for span in req.spans {
+                if span.size != nil || span.weight != nil || span.italic {
+                    anyOverride = true
+                    break
+                }
+            }
+            if anyOverride {
+                overrides.reserveCapacity(req.spans.count)
+                for span in req.spans {
+                    if span.size != nil || span.weight != nil || span.italic {
+                        overrides.append(cachedFont(
+                            role: req.style.role,
+                            size: span.size ?? req.style.size,
+                            weight: span.weight ?? req.style.weight,
+                            italic: span.italic,
+                            fontScale: req.fontScale,
+                            traits: traits,
+                            category: cat,
+                            tabularNums: false
+                        ))
+                    } else {
+                        overrides.append(nil)
+                    }
+                }
+            }
+            spanFontOverrides.append(overrides)
+        }
+
+        let builtLayouts = UnsafeMutablePointer<CachedTextLayout?>.allocate(capacity: missCount)
+        builtLayouts.initialize(repeating: nil, count: missCount)
+        defer {
+            builtLayouts.deinitialize(count: missCount)
+            builtLayouts.deallocate()
+        }
+
+        if missCount < 8 {
+            for slot in 0..<missCount {
+                let idx = missIndices[slot]
+                builtLayouts[slot] = buildLayoutPrepared(
+                    key: keys[idx],
+                    request: requests[idx],
+                    baseFont: baseFonts[slot],
+                    paragraph: paragraphs[slot],
+                    spanFonts: spanFontOverrides[slot]
+                )
+            }
+        } else {
+            let workers = min(missCount, max(2, min(8, ProcessInfo.processInfo.activeProcessorCount)))
+            let chunk = (missCount + workers - 1) / workers
+            DispatchQueue.concurrentPerform(iterations: workers) { worker in
+                let start = worker * chunk
+                let end = min(missCount, start + chunk)
+                guard start < end else { return }
+                for slot in start..<end {
+                    let idx = missIndices[slot]
+                    builtLayouts[slot] = buildLayoutPrepared(
+                        key: keys[idx],
+                        request: requests[idx],
+                        baseFont: baseFonts[slot],
+                        paragraph: paragraphs[slot],
+                        spanFonts: spanFontOverrides[slot]
+                    )
+                }
+            }
+        }
+
+        cache.withLock {
+            for slot in 0..<missCount {
+                let idx = missIndices[slot]
+                let layout = builtLayouts[slot]!
+                cache.putUnlocked(keys[idx], layout)
+                results[idx] = layout.metrics
+            }
+        }
+
+        lock.lock()
+        _cacheHits += hits
+        _measureCalls += missCount
+        lock.unlock()
+
+        return results.map { $0! }
     }
 
     /// Looks up a previously measured layout for drawing without re-measuring, or builds and caches it on miss.
@@ -560,26 +782,86 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         let scale = max(1.0, CGFloat(hostBase ?? request.density))
         let displayScale = max(0.5, min(3.0, CGFloat(request.density) / scale))
         let effectiveFontScale = max(0.1, request.fontScale) * Double(displayScale)
-        let baseFont = resolveFont(
+        let cat = key.contentSizeCategory
+        let baseFont = cachedFont(
             role: request.style.role,
             size: request.style.size,
             weight: request.style.weight,
             italic: false,
             fontScale: effectiveFontScale,
             traits: traits,
+            category: cat,
             tabularNums: key.tabularNums
         )
+        let effectiveLeading: CGFloat? = if let leading = request.style.leading, leading > 0 {
+            max(CGFloat(leading * effectiveFontScale), baseFont.lineHeight)
+        } else {
+            nil
+        }
+        let paragraph = cachedParagraphStyle(
+            direction: request.style.direction,
+            rtl: request.rtl,
+            align: align,
+            leading: effectiveLeading.map(Double.init),
+            fontScale: 1.0
+        )
+        var spanFonts: [UIFont?] = []
+        var anyOverride = false
+        for span in request.spans {
+            if span.size != nil || span.weight != nil || span.italic {
+                anyOverride = true
+                break
+            }
+        }
+        if anyOverride {
+            spanFonts.reserveCapacity(request.spans.count)
+            for span in request.spans {
+                if span.size != nil || span.weight != nil || span.italic {
+                    spanFonts.append(cachedFont(
+                        role: request.style.role,
+                        size: span.size ?? request.style.size,
+                        weight: span.weight ?? request.style.weight,
+                        italic: span.italic,
+                        fontScale: effectiveFontScale,
+                        traits: traits,
+                        category: cat,
+                        tabularNums: key.tabularNums
+                    ))
+                } else {
+                    spanFonts.append(nil)
+                }
+            }
+        }
+        return buildLayoutPrepared(
+            key: key,
+            request: request,
+            baseFont: baseFont,
+            paragraph: paragraph,
+            spanFonts: spanFonts,
+            scale: scale,
+            displayScale: displayScale,
+            effectiveLeading: effectiveLeading
+        )
+    }
 
-        let (attributed, spanRanges) = buildAttributedString(
+    private func buildLayoutPrepared(
+        key: TextLayoutKey,
+        request: TextRequest,
+        baseFont: UIFont,
+        paragraph: NSParagraphStyle,
+        spanFonts: [UIFont?],
+        scale: CGFloat,
+        displayScale: CGFloat,
+        effectiveLeading: CGFloat?
+    ) -> CachedTextLayout {
+        let (attributed, spanRanges) = Self.buildAttributedStringPrepared(
             spans: request.spans,
             style: request.style,
             baseFont: baseFont,
-            fontScale: effectiveFontScale,
+            paragraph: paragraph,
+            spanFonts: spanFonts,
             displayScale: displayScale,
-            rtl: request.rtl,
-            align: align,
-            traits: traits,
-            tabularNums: key.tabularNums
+            effectiveLeading: effectiveLeading
         )
 
         let containerWidthPt: CGFloat
@@ -737,19 +1019,29 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         return scalar.properties.isAlphabetic && !isStrongRTL(scalar)
     }
 
-    private func buildAttributedString(
-        spans: [MetricSpan],
-        style: TextStyle,
-        baseFont: UIFont,
-        fontScale: Double,
-        displayScale: CGFloat,
+    private func cachedParagraphStyle(
+        direction: PerigeeAPI.TextDirection,
         rtl: Bool,
         align: TextAlign,
-        traits: UITraitCollection,
-        tabularNums: Bool
-    ) -> (NSAttributedString, [NSRange]) {
+        leading: Double?,
+        fontScale: Double
+    ) -> NSParagraphStyle {
+        let key = ParagraphCacheKey(
+            direction: direction,
+            rtl: rtl,
+            align: align,
+            leadingBits: leading?.bitPattern,
+            fontScaleBits: fontScale.bitPattern
+        )
+        lock.lock()
+        if let hit = paragraphCache[key] {
+            lock.unlock()
+            return hit
+        }
+        lock.unlock()
+
         let paragraph = NSMutableParagraphStyle()
-        switch style.direction {
+        switch direction {
         case .content:
             paragraph.baseWritingDirection = .natural
         case .ltr:
@@ -768,36 +1060,93 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
             paragraph.alignment = .justified
         }
         paragraph.lineBreakStrategy = .standard
-        let effectiveLeading: CGFloat?
-        if let leading = style.leading, leading > 0 {
-            let scaledLeading = max(CGFloat(leading * max(0.1, fontScale)), baseFont.lineHeight)
+        if let leading, leading > 0 {
+            let scaledLeading = CGFloat(leading * max(0.1, fontScale))
             paragraph.minimumLineHeight = scaledLeading
             paragraph.maximumLineHeight = scaledLeading
-            effectiveLeading = scaledLeading
-        } else {
-            effectiveLeading = nil
+        }
+        let immutable = paragraph.copy() as! NSParagraphStyle
+        lock.lock()
+        if paragraphCache.count > 128 { paragraphCache.removeAll(keepingCapacity: true) }
+        paragraphCache[key] = immutable
+        lock.unlock()
+        return immutable
+    }
+
+    private func cachedFont(
+        role: PerigeeAPI.TextRole,
+        size: Double?,
+        weight: UInt16?,
+        italic: Bool,
+        fontScale: Double,
+        traits: UITraitCollection,
+        category: String,
+        tabularNums: Bool
+    ) -> UIFont {
+        let key = FontCacheKey(
+            role: role,
+            sizeBits: size?.bitPattern,
+            weight: weight,
+            italic: italic,
+            fontScaleBits: fontScale.bitPattern,
+            category: category,
+            tabularNums: tabularNums
+        )
+        lock.lock()
+        if let hit = fontCache[key] {
+            lock.unlock()
+            return hit
+        }
+        lock.unlock()
+
+        let resolved = resolveFont(
+            role: role,
+            size: size,
+            weight: weight,
+            italic: italic,
+            fontScale: fontScale,
+            traits: traits,
+            tabularNums: tabularNums
+        )
+        lock.lock()
+        if fontCache.count > 128 { fontCache.removeAll(keepingCapacity: true) }
+        fontCache[key] = resolved
+        lock.unlock()
+        return resolved
+    }
+
+    private static func buildAttributedStringPrepared(
+        spans: [MetricSpan],
+        style: TextStyle,
+        baseFont: UIFont,
+        paragraph: NSParagraphStyle,
+        spanFonts: [UIFont?],
+        displayScale: CGFloat,
+        effectiveLeading: CGFloat?
+    ) -> (NSAttributedString, [NSRange]) {
+        if spans.count == 1 {
+            let font = (!spanFonts.isEmpty ? spanFonts[0] : nil) ?? baseFont
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .paragraphStyle: paragraph,
+            ]
+            if let effectiveLeading, effectiveLeading > font.lineHeight {
+                attrs[.baselineOffset] = (effectiveLeading - font.lineHeight) * 0.5
+            }
+            if let tracking = style.tracking {
+                attrs[.kern] = CGFloat(tracking) * displayScale
+            }
+            let attr = NSAttributedString(string: spans[0].text, attributes: attrs)
+            return (attr, [NSRange(location: 0, length: attr.length)])
         }
 
         let result = NSMutableAttributedString()
         var ranges: [NSRange] = []
         ranges.reserveCapacity(spans.count)
 
-        for span in spans {
+        for (index, span) in spans.enumerated() {
             let start = result.length
-            let font: UIFont
-            if span.size != nil || span.weight != nil || span.italic {
-                font = resolveFont(
-                    role: style.role,
-                    size: span.size ?? style.size,
-                    weight: span.weight ?? style.weight,
-                    italic: span.italic,
-                    fontScale: fontScale,
-                    traits: traits,
-                    tabularNums: tabularNums
-                )
-            } else {
-                font = baseFont
-            }
+            let font = (index < spanFonts.count ? spanFonts[index] : nil) ?? baseFont
             var attrs: [NSAttributedString.Key: Any] = [
                 .font: font,
                 .paragraphStyle: paragraph,
