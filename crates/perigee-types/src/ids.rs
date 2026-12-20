@@ -30,6 +30,16 @@ id! {
     PropId(u16);
     /// Explicit in the descriptor, from 1 to `EventSet::MAX`.
     EventId(u8);
+    /// Operation ID within a module descriptor. Explicit and 1-based.
+    OpId(u16);
+    /// Pending async module call within an execution context.
+    TaskId(u64);
+    /// Active owner-bound subscription within an execution context.
+    StreamId(u64);
+    /// Unique generation per execution context (UI or headless).
+    ContextGen(u64);
+    /// App session generation for session-scoped invalidation.
+    SessionGen(u64);
 }
 
 impl NodeId {

@@ -1,0 +1,691 @@
+package dev.perigee.api
+
+import java.util.Collections
+
+/**
+ * Plain data that can cross a native integration boundary into scripts.
+ * Never holds functions, VM objects, or platform references.
+ */
+public sealed interface Value {
+    public data object Null : Value
+    public data class Bool(val value: Boolean) : Value
+    public data class Number(val value: Double) : Value {
+        init {
+            require(value.isFinite()) { "number must be finite" }
+        }
+    }
+    public data class Str(val value: String) : Value
+    public data class List(val items: kotlin.collections.List<Value>) : Value
+    public data class Record(val fields: Map<String, Value>) : Value
+
+    /** Converts to plain host data accepted by [Protocol.encodeData]. */
+    public fun toData(): Any? = when (this) {
+        Null -> null
+        is Bool -> value
+        is Number -> value
+        is Str -> value
+        is List -> items.map { it.toData() }
+        is Record -> fields.mapValues { (_, field) -> field.toData() }
+    }
+
+    public companion object {
+        public fun record(vararg fields: Pair<String, Value>): Record = Record(fields.toMap())
+        public fun list(vararg items: Value): List = List(items.toList())
+    }
+}
+
+/** Platform build or manifest requirement declared by a [NativeIntegrationPlugin]. */
+public enum class RequirementKind {
+    Permission,
+    ManifestEntry,
+    Dependency,
+    Receiver,
+    Lifecycle,
+}
+
+/** One requirement that the host must explicitly accept for a target platform. */
+public data class NativeRequirement(
+    val kind: RequirementKind,
+    val name: String,
+    val value: String? = null,
+) {
+    init {
+        require(name.isNotBlank()) { "requirement name must not be blank" }
+    }
+}
+
+/** A validated OS or host event routed to a channel handler or live consumer. */
+public data class NativeEvent(
+    val channel: String,
+    val payload: Value,
+    /** Millisecond timestamp at which this event expires (`clockMs() >= expiresAtMs`), or `null` if none. */
+    val expiresAtMs: Long? = null,
+) {
+    init {
+        require(channel.isNotBlank()) { "event channel must not be blank" }
+    }
+}
+
+/** Process-level lifecycle transitions owned by the host application. */
+public enum class HostLifecycleEvent {
+    Startup,
+    Foreground,
+    Background,
+    Teardown,
+}
+
+/** Process-wide lifecycle listener registered once per host. */
+public fun interface AppLifecycleListener {
+    public fun onLifecycle(event: HostLifecycleEvent)
+}
+
+/** Listener scoped to a single activity or scene instance. */
+public interface ActivityLifecycleListener {
+    public fun onAttach(activityToken: Any)
+    public fun onDetach(activityToken: Any)
+}
+
+/** Live consumer of [NativeEvent]s, such as a headless context or subscription bridge. */
+public fun interface NativeEventConsumer {
+    /** Returns `true` if accepted, or `false` when no consumer is live or the event is rejected. */
+    public fun onEvent(event: NativeEvent): Boolean
+}
+
+/** Schedules native event delivery off the OS callback thread. */
+public fun interface EventDispatcher {
+    public fun dispatch(block: () -> Unit)
+}
+
+/** Extension registrar passed to [NativeIntegrationPlugin.register]. */
+public interface NativeRegistrar {
+    /** Declares a platform requirement that the host must explicitly accept. */
+    public fun requirement(requirement: NativeRequirement)
+
+    /** Registers a process-wide lifecycle listener once. */
+    public fun appListener(listener: AppLifecycleListener)
+
+    /** Registers a factory whose listener is attached per activity instance and discarded on detach. */
+    public fun activityListener(factory: () -> ActivityLifecycleListener)
+
+    /** Registers an app-private receiver hook for [channel]. Duplicate channels are rejected. */
+    public fun receiver(channel: String, handler: (NativeEvent) -> Unit)
+}
+
+/** Platform-neutral contract implemented by native integration plugins. */
+public interface NativeIntegrationPlugin {
+    public val id: String
+    public val platforms: Set<String>
+    public val requiresPlugins: Set<String> get() = emptySet()
+
+    public fun register(registrar: NativeRegistrar)
+}
+
+public enum class NativeIntegrationError {
+    DuplicatePlugin,
+    MissingDependency,
+    UnacceptedRequirement,
+    ConflictingRequirement,
+    ConflictingReceiver,
+    RequiredPluginMissing,
+    InvalidConfiguration,
+}
+
+public class NativeIntegrationException(
+    public val error: NativeIntegrationError,
+    message: String,
+) : Exception("$error: $message")
+
+/** Result of checking required and optional plugin capabilities for the active platform. */
+public data class CapabilityReport(
+    val platform: String,
+    val availableOptional: Set<String>,
+    val missingOptional: Set<String>,
+)
+
+/** Outcome of submitting a [NativeEvent] to [NativeIntegrationHost.dispatchEvent]. */
+public enum class EventDispatchResult {
+    Dispatched,
+    Queued,
+    Expired,
+    QueueFull,
+    TornDown,
+}
+
+/** Snapshot of event delivery counters owned by [NativeIntegrationHost]. */
+public data class EventStats(
+    val delivered: Long,
+    val expired: Long,
+    val droppedFull: Long,
+    val rejected: Long,
+    val queued: Int,
+)
+
+/**
+ * Pure JVM coordinator owned by the app host.
+ *
+ * Validates plugin composition and platform requirements at construction time, owns process and
+ * activity lifecycle fan-out, and routes [NativeEvent]s off the caller thread through an injected
+ * [EventDispatcher] with expiry and bounded queueing.
+ */
+public class NativeIntegrationHost private constructor(
+    public val platform: String,
+    public val activePlugins: Set<String>,
+    private val skippedPluginPlatforms: Map<String, Set<String>>,
+    public val requirements: Set<NativeRequirement>,
+    private val appListeners: List<AppLifecycleListener>,
+    private val activityListenerFactories: List<() -> ActivityLifecycleListener>,
+    private val receivers: Map<String, (NativeEvent) -> Unit>,
+    private val dispatcher: EventDispatcher,
+    private val clockMs: () -> Long,
+    private val maxQueuedEvents: Int,
+) {
+    private val lock = Any()
+    private var started = false
+    private var tornDown = false
+    private var foreground: Boolean? = null
+    private val activeActivities = LinkedHashMap<Any, List<ActivityLifecycleListener>>()
+    private var consumer: NativeEventConsumer? = null
+    private var consumerGeneration = 0L
+    private val pendingQueue = ArrayDeque<NativeEvent>()
+    private var deliveredCount = 0L
+    private var expiredCount = 0L
+    private var droppedFullCount = 0L
+    private var rejectedCount = 0L
+
+    public val registeredChannels: Set<String> get() = Collections.unmodifiableSet(receivers.keys)
+
+    public val isStarted: Boolean get() = synchronized(lock) { started }
+
+    public val isTornDown: Boolean get() = synchronized(lock) { tornDown }
+
+    public val attachedActivityCount: Int get() = synchronized(lock) { activeActivities.size }
+
+    public val queuedEventCount: Int get() = synchronized(lock) { pendingQueue.size }
+
+    public fun hasPlugin(id: String): Boolean = id in activePlugins
+
+    /** Throws [NativeIntegrationException] if [id] is not active on [platform]. */
+    public fun requirePlugin(id: String) {
+        if (hasPlugin(id)) return
+        val supported = skippedPluginPlatforms[id]
+        val detail = if (supported != null) {
+            "required plugin '$id' is not supported on platform '$platform' (supports: ${supported.sorted()})"
+        } else {
+            "required plugin '$id' is not registered on platform '$platform'"
+        }
+        throw NativeIntegrationException(NativeIntegrationError.RequiredPluginMissing, detail)
+    }
+
+    /**
+     * Validates all [required] plugin IDs are active and partitions [optional] IDs into available
+     * and missing sets so callers can choose declared fallbacks cleanly.
+     */
+    public fun checkAvailability(
+        required: Set<String> = emptySet(),
+        optional: Set<String> = emptySet(),
+    ): CapabilityReport {
+        for (id in required) {
+            requirePlugin(id)
+        }
+        val available = LinkedHashSet<String>()
+        val missing = LinkedHashSet<String>()
+        for (id in optional) {
+            if (hasPlugin(id)) available += id else missing += id
+        }
+        return CapabilityReport(
+            platform = platform,
+            availableOptional = available,
+            missingOptional = missing,
+        )
+    }
+
+    /** Dispatches [HostLifecycleEvent.Startup] once per process. Idempotent. */
+    public fun onStartup() {
+        val shouldDispatch = synchronized(lock) {
+            if (started || tornDown) {
+                false
+            } else {
+                started = true
+                true
+            }
+        }
+        if (shouldDispatch) {
+            dispatchLifecycle(HostLifecycleEvent.Startup)
+        }
+    }
+
+    /** Dispatches [HostLifecycleEvent.Foreground] once per transition into the foreground. */
+    public fun onForeground() {
+        val shouldDispatch = synchronized(lock) {
+            if (tornDown || foreground == true) {
+                false
+            } else {
+                foreground = true
+                true
+            }
+        }
+        if (shouldDispatch) {
+            dispatchLifecycle(HostLifecycleEvent.Foreground)
+        }
+    }
+
+    /** Dispatches [HostLifecycleEvent.Background] once per transition into the background. */
+    public fun onBackground() {
+        val shouldDispatch = synchronized(lock) {
+            if (tornDown || foreground == false) {
+                false
+            } else {
+                foreground = false
+                true
+            }
+        }
+        if (shouldDispatch) {
+            dispatchLifecycle(HostLifecycleEvent.Background)
+        }
+    }
+
+    /**
+     * Detaches any remaining activities, drops queued events, detaches the event consumer, and
+     * dispatches [HostLifecycleEvent.Teardown] once. Idempotent.
+     */
+    public fun onTeardown() {
+        val remainingActivities: List<Pair<Any, List<ActivityLifecycleListener>>>
+        val shouldDispatch = synchronized(lock) {
+            if (tornDown) {
+                remainingActivities = emptyList()
+                false
+            } else {
+                tornDown = true
+                consumer = null
+                consumerGeneration++
+                pendingQueue.clear()
+                remainingActivities = activeActivities.entries.map { (token, listeners) -> token to listeners }
+                activeActivities.clear()
+                true
+            }
+        }
+        if (!shouldDispatch) return
+
+        var firstFailure: Throwable? = null
+        for ((token, listeners) in remainingActivities.asReversed()) {
+            firstFailure = detachListeners(token, listeners, firstFailure)
+        }
+        for (listener in appListeners.asReversed()) {
+            try {
+                listener.onLifecycle(HostLifecycleEvent.Teardown)
+            } catch (t: Throwable) {
+                if (firstFailure == null) firstFailure = t else firstFailure.addSuppressed(t)
+            }
+        }
+        if (firstFailure != null) throw firstFailure
+    }
+
+    /**
+     * Attaches fresh activity listeners for [activityToken]. Calling again for an already-attached
+     * token is a no-op.
+     */
+    public fun attachActivity(activityToken: Any) {
+        val shouldCreate = synchronized(lock) { !tornDown && activityToken !in activeActivities }
+        if (!shouldCreate) return
+
+        val created = activityListenerFactories.map { factory -> factory() }
+        val installed = synchronized(lock) {
+            if (tornDown || activityToken in activeActivities) {
+                false
+            } else {
+                activeActivities[activityToken] = created
+                true
+            }
+        }
+        if (!installed) return
+
+        for (listener in created) {
+            listener.onAttach(activityToken)
+        }
+    }
+
+    /** Detaches and discards all activity listeners bound to [activityToken]. Idempotent. */
+    public fun detachActivity(activityToken: Any) {
+        val removed = synchronized(lock) { activeActivities.remove(activityToken) } ?: return
+        val failure = detachListeners(activityToken, removed, null)
+        if (failure != null) throw failure
+    }
+
+    /**
+     * Installs or clears the live [NativeEventConsumer] for events without a plugin receiver.
+     * Replacing or clearing invalidates any in-flight tasks scheduled for the previous consumer.
+     * Buffered events are flushed onto [dispatcher] in FIFO order.
+     */
+    public fun setEventConsumer(consumer: NativeEventConsumer?) {
+        val toFlush: List<NativeEvent>
+        val generation: Long
+        synchronized(lock) {
+            if (tornDown) return
+            this.consumer = consumer
+            consumerGeneration++
+            generation = consumerGeneration
+            if (consumer != null && pendingQueue.isNotEmpty()) {
+                toFlush = ArrayList(pendingQueue)
+                pendingQueue.clear()
+            } else {
+                toFlush = emptyList()
+            }
+        }
+        if (consumer != null && toFlush.isNotEmpty()) {
+            dispatcher.dispatch {
+                for (event in toFlush) {
+                    deliverToConsumer(event, consumer, generation)
+                }
+            }
+        }
+    }
+
+    /** Discards all currently buffered events, returning how many were removed. */
+    public fun clearQueuedEvents(): Int = synchronized(lock) {
+        val removed = pendingQueue.size
+        pendingQueue.clear()
+        removed
+    }
+
+    /**
+     * Routes [event] off the caller thread through [dispatcher] to a registered channel receiver
+     * or live [NativeEventConsumer], or buffers it up to [maxQueuedEvents] when no consumer is ready.
+     */
+    public fun dispatchEvent(event: NativeEvent): EventDispatchResult {
+        var receiverTask: ((NativeEvent) -> Unit)? = null
+        var consumerTask: Pair<NativeEventConsumer, Long>? = null
+
+        val result = synchronized(lock) {
+            if (tornDown) return@synchronized EventDispatchResult.TornDown
+
+            val now = clockMs()
+            if (isExpired(event, now)) {
+                expiredCount++
+                return@synchronized EventDispatchResult.Expired
+            }
+
+            val receiver = receivers[event.channel]
+            if (receiver != null) {
+                receiverTask = receiver
+                return@synchronized EventDispatchResult.Dispatched
+            }
+
+            val activeConsumer = consumer
+            if (activeConsumer != null) {
+                consumerTask = activeConsumer to consumerGeneration
+                return@synchronized EventDispatchResult.Dispatched
+            }
+
+            pruneExpiredLocked(now)
+            if (maxQueuedEvents == 0 || pendingQueue.size >= maxQueuedEvents) {
+                droppedFullCount++
+                return@synchronized EventDispatchResult.QueueFull
+            }
+
+            pendingQueue.addLast(event)
+            EventDispatchResult.Queued
+        }
+
+        val handler = receiverTask
+        if (handler != null) {
+            dispatcher.dispatch { deliverToReceiver(event, handler) }
+            return result
+        }
+
+        val target = consumerTask
+        if (target != null) {
+            val (activeConsumer, generation) = target
+            dispatcher.dispatch { deliverToConsumer(event, activeConsumer, generation) }
+        }
+        return result
+    }
+
+    public fun eventStats(): EventStats = synchronized(lock) {
+        EventStats(
+            delivered = deliveredCount,
+            expired = expiredCount,
+            droppedFull = droppedFullCount,
+            rejected = rejectedCount,
+            queued = pendingQueue.size,
+        )
+    }
+
+    private fun deliverToReceiver(event: NativeEvent, handler: (NativeEvent) -> Unit) {
+        val canDeliver = synchronized(lock) {
+            if (tornDown) return@synchronized false
+            if (isExpired(event, clockMs())) {
+                expiredCount++
+                return@synchronized false
+            }
+            true
+        }
+        if (!canDeliver) return
+
+        handler(event)
+        synchronized(lock) { deliveredCount++ }
+    }
+
+    private fun deliverToConsumer(
+        event: NativeEvent,
+        targetConsumer: NativeEventConsumer,
+        expectedGeneration: Long,
+    ) {
+        val canDeliver = synchronized(lock) {
+            if (tornDown || consumerGeneration != expectedGeneration || consumer !== targetConsumer) {
+                return@synchronized false
+            }
+            if (isExpired(event, clockMs())) {
+                expiredCount++
+                return@synchronized false
+            }
+            true
+        }
+        if (!canDeliver) return
+
+        val accepted = targetConsumer.onEvent(event)
+        synchronized(lock) {
+            if (accepted) deliveredCount++ else rejectedCount++
+        }
+    }
+
+    private fun pruneExpiredLocked(nowMs: Long) {
+        val iterator = pendingQueue.iterator()
+        while (iterator.hasNext()) {
+            if (isExpired(iterator.next(), nowMs)) {
+                iterator.remove()
+                expiredCount++
+            }
+        }
+    }
+
+    private fun dispatchLifecycle(event: HostLifecycleEvent) {
+        for (listener in appListeners) {
+            listener.onLifecycle(event)
+        }
+    }
+
+    private fun detachListeners(
+        token: Any,
+        listeners: List<ActivityLifecycleListener>,
+        existingFailure: Throwable?,
+    ): Throwable? {
+        var firstFailure = existingFailure
+        for (listener in listeners.asReversed()) {
+            try {
+                listener.onDetach(token)
+            } catch (t: Throwable) {
+                if (firstFailure == null) firstFailure = t else firstFailure.addSuppressed(t)
+            }
+        }
+        return firstFailure
+    }
+
+    private fun isExpired(event: NativeEvent, nowMs: Long): Boolean {
+        val expiresAt = event.expiresAtMs ?: return false
+        return nowMs >= expiresAt
+    }
+
+    public companion object {
+        public const val DEFAULT_MAX_QUEUED_EVENTS: Int = 64
+
+        public fun create(
+            platform: String,
+            plugins: List<NativeIntegrationPlugin> = emptyList(),
+            acceptedRequirements: Set<NativeRequirement> = emptySet(),
+            dispatcher: EventDispatcher,
+            clockMs: () -> Long = System::currentTimeMillis,
+            maxQueuedEvents: Int = DEFAULT_MAX_QUEUED_EVENTS,
+        ): NativeIntegrationHost {
+            if (platform.isBlank()) {
+                throw NativeIntegrationException(
+                    NativeIntegrationError.InvalidConfiguration,
+                    "platform must not be blank",
+                )
+            }
+            if (maxQueuedEvents < 0) {
+                throw NativeIntegrationException(
+                    NativeIntegrationError.InvalidConfiguration,
+                    "maxQueuedEvents must not be negative: $maxQueuedEvents",
+                )
+            }
+
+            val allPlugins = LinkedHashMap<String, NativeIntegrationPlugin>(plugins.size)
+            for (plugin in plugins) {
+                if (plugin.id.isBlank()) {
+                    throw NativeIntegrationException(
+                        NativeIntegrationError.InvalidConfiguration,
+                        "plugin ID must not be blank",
+                    )
+                }
+                if (plugin.platforms.isEmpty() || plugin.platforms.any { it.isBlank() }) {
+                    throw NativeIntegrationException(
+                        NativeIntegrationError.InvalidConfiguration,
+                        "plugin '${plugin.id}' must declare at least one non-blank platform",
+                    )
+                }
+                if (plugin.id in allPlugins) {
+                    throw NativeIntegrationException(
+                        NativeIntegrationError.DuplicatePlugin,
+                        "duplicate plugin ID '${plugin.id}'",
+                    )
+                }
+                allPlugins[plugin.id] = plugin
+            }
+
+            val activeList = ArrayList<NativeIntegrationPlugin>()
+            val activeIds = LinkedHashSet<String>()
+            val skippedPlatforms = LinkedHashMap<String, Set<String>>()
+            for (plugin in plugins) {
+                if (platform in plugin.platforms) {
+                    activeList += plugin
+                    activeIds += plugin.id
+                } else {
+                    skippedPlatforms[plugin.id] = plugin.platforms.toSet()
+                }
+            }
+
+            for (plugin in activeList) {
+                for (dependency in plugin.requiresPlugins) {
+                    if (dependency !in activeIds) {
+                        val skipped = allPlugins[dependency]
+                        val detail = if (skipped != null) {
+                            "plugin '${plugin.id}' requires plugin '$dependency', which does not support " +
+                                "platform '$platform' (supports: ${skipped.platforms.sorted()})"
+                        } else {
+                            "plugin '${plugin.id}' requires missing plugin '$dependency'"
+                        }
+                        throw NativeIntegrationException(NativeIntegrationError.MissingDependency, detail)
+                    }
+                }
+            }
+
+            val requirementsByKey = LinkedHashMap<Pair<RequirementKind, String>, Pair<String, NativeRequirement>>()
+            val declaredRequirements = ArrayList<Pair<String, NativeRequirement>>()
+            val allRequirements = LinkedHashSet<NativeRequirement>()
+            val appListeners = ArrayList<AppLifecycleListener>()
+            val activityFactories = ArrayList<() -> ActivityLifecycleListener>()
+            val receivers = LinkedHashMap<String, Pair<String, (NativeEvent) -> Unit>>()
+
+            for (plugin in activeList) {
+                val registrar = object : NativeRegistrar {
+                    override fun requirement(requirement: NativeRequirement) {
+                        val key = requirement.kind to requirement.name
+                        val existing = requirementsByKey[key]
+                        if (existing != null) {
+                            val (otherPluginId, existingReq) = existing
+                            if (existingReq.value != requirement.value) {
+                                throw NativeIntegrationException(
+                                    NativeIntegrationError.ConflictingRequirement,
+                                    "conflicting ${requirement.kind} requirement '${requirement.name}': " +
+                                        "plugin '$otherPluginId' declared '${existingReq.value}' while " +
+                                        "plugin '${plugin.id}' declared '${requirement.value}'",
+                                )
+                            }
+                            if (requirement.kind == RequirementKind.Receiver && otherPluginId != plugin.id) {
+                                throw NativeIntegrationException(
+                                    NativeIntegrationError.ConflictingRequirement,
+                                    "conflicting Receiver requirement '${requirement.name}': " +
+                                        "declared by both '$otherPluginId' and '${plugin.id}'",
+                                )
+                            }
+                        } else {
+                            requirementsByKey[key] = plugin.id to requirement
+                        }
+                        declaredRequirements += plugin.id to requirement
+                        allRequirements += requirement
+                    }
+
+                    override fun appListener(listener: AppLifecycleListener) {
+                        appListeners += listener
+                    }
+
+                    override fun activityListener(factory: () -> ActivityLifecycleListener) {
+                        activityFactories += factory
+                    }
+
+                    override fun receiver(channel: String, handler: (NativeEvent) -> Unit) {
+                        if (channel.isBlank()) {
+                            throw NativeIntegrationException(
+                                NativeIntegrationError.InvalidConfiguration,
+                                "plugin '${plugin.id}' registered a blank receiver channel",
+                            )
+                        }
+                        val existing = receivers[channel]
+                        if (existing != null) {
+                            throw NativeIntegrationException(
+                                NativeIntegrationError.ConflictingReceiver,
+                                "conflicting receiver for channel '$channel': " +
+                                    "registered by both '${existing.first}' and '${plugin.id}'",
+                            )
+                        }
+                        receivers[channel] = plugin.id to handler
+                    }
+                }
+                plugin.register(registrar)
+            }
+
+            for ((pluginId, req) in declaredRequirements) {
+                if (req !in acceptedRequirements) {
+                    val valueSuffix = req.value?.let { "='$it'" } ?: ""
+                    throw NativeIntegrationException(
+                        NativeIntegrationError.UnacceptedRequirement,
+                        "plugin '$pluginId' requires unaccepted ${req.kind} '${req.name}'$valueSuffix on platform '$platform'",
+                    )
+                }
+            }
+
+            return NativeIntegrationHost(
+                platform = platform,
+                activePlugins = Collections.unmodifiableSet(activeIds),
+                skippedPluginPlatforms = skippedPlatforms,
+                requirements = Collections.unmodifiableSet(allRequirements),
+                appListeners = appListeners,
+                activityListenerFactories = activityFactories,
+                receivers = receivers.mapValues { (_, pair) -> pair.second },
+                dispatcher = dispatcher,
+                clockMs = clockMs,
+                maxQueuedEvents = maxQueuedEvents,
+            )
+        }
+    }
+}

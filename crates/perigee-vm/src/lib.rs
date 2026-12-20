@@ -13,7 +13,8 @@ use perigee_types::error::{Diagnostic, FaultCode, Phase};
 use perigee_types::pack::Program;
 use perigee_types::schema::ComponentTable;
 use perigee_types::{
-    Clock, ComponentId, Env, EventId, EventSet, Fault, NodeId, OwnerId, PropId, Value,
+    Clock, ComponentId, Env, EventId, EventSet, Fault, NodeId, OpId, OwnerId, PropId, StreamId,
+    StreamMode, TaskId, Value,
 };
 
 /// Crosses to the engine thread, where it creates VMs that never leave it.
@@ -53,6 +54,35 @@ pub trait ScriptVm {
     fn heap_bytes(&self) -> usize;
 }
 
+/// Subscription update delivered from the engine to a VM context.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StreamEvent {
+    Snapshot {
+        version: u64,
+        value: Value,
+    },
+    Patch {
+        base: u64,
+        version: u64,
+        value: Value,
+    },
+    Items(Vec<Value>),
+    RefreshError(Fault),
+    Closed(Option<Fault>),
+}
+
+/// Immediate result returned by [`Host::call_module`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum ModuleCallOutcome {
+    Ready(Value),
+    Pending(TaskId),
+    Stream {
+        id: StreamId,
+        mode: StreamMode,
+        initial: Option<(u64, Value)>,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ScriptInput {
     /// The engine already checked the target, the binding and the payload.
@@ -68,6 +98,18 @@ pub enum ScriptInput {
     Env(Arc<Env>),
     /// The turn that `Host::request_turn` asked for.
     Again,
+    /// Completion of a pending async module call.
+    TaskResolved {
+        task: TaskId,
+        owner: OwnerId,
+        result: Result<Value, Fault>,
+    },
+    /// Delivery of a state or ordered subscription update.
+    StreamUpdate {
+        stream: StreamId,
+        owner: OwnerId,
+        event: StreamEvent,
+    },
 }
 
 /// The tree, as scripts may change it. Nothing is visible until the engine commits the turn.
@@ -101,6 +143,35 @@ pub trait Host {
 
     /// Asks for a [`ScriptInput::Again`] once this turn is committed.
     fn request_turn(&mut self);
+
+    /// Read-only feature query for whether an optional or required module is available here.
+    fn has_module(&self, _module: &str) -> bool {
+        false
+    }
+
+    /// Invokes a module operation owned by `owner`.
+    fn call_module(
+        &mut self,
+        _owner: OwnerId,
+        _module: &str,
+        _op: OpId,
+        _args: Value,
+        _timeout_ms: Option<u64>,
+    ) -> Result<ModuleCallOutcome, HostError> {
+        Err(HostError::new(
+            FaultCode::Unavailable,
+            "modules unavailable",
+        ))
+    }
+
+    /// Cancels a pending async module call.
+    fn cancel_task(&mut self, _task: TaskId) {}
+
+    /// Closes an active subscription and retires its delivery rights.
+    fn close_stream(&mut self, _stream: StreamId) {}
+
+    /// Requests a fresh full snapshot on a state subscription after a patch version gap.
+    fn request_stream_snapshot(&mut self, _stream: StreamId) {}
 }
 
 /// A refused change. Nothing happened.

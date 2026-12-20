@@ -8,8 +8,9 @@ use perigee_types::pack::{ENGINE_API, Installed};
 use perigee_types::schema::{
     ComponentSpec, ComponentTable, Gap, Name, Platform, ProviderSpec, Version, VersionRange,
 };
+use perigee_types::{ModuleSpec, NativeRequirement, NativeRequirementKind, OpId};
 
-use crate::{BundleProvider, SDK_VERSION};
+use crate::{BundleProvider, ModuleFactory, Observer, SDK_VERSION};
 
 pub trait Plugin: Send + Sync {
     /// Qualified, such as `@acme/chips`.
@@ -48,6 +49,9 @@ pub struct Registrar<'a> {
 struct Offers {
     /// With the plugin that offered each.
     components: Vec<(String, ComponentSpec)>,
+    modules: Vec<(String, Arc<dyn ModuleFactory>)>,
+    observers: Vec<(String, Arc<dyn Observer>)>,
+    requirements: Vec<(String, NativeRequirement)>,
     bundles: Vec<(String, Arc<dyn BundleProvider>)>,
     scripts: Scripts,
 }
@@ -55,6 +59,24 @@ struct Offers {
 impl Registrar<'_> {
     pub fn component(&mut self, spec: ComponentSpec) {
         self.offers.components.push((self.plugin.to_owned(), spec));
+    }
+
+    /// Offers a module backed by Rust or a platform proxy.
+    pub fn module(&mut self, factory: Arc<dyn ModuleFactory>) {
+        self.offers.modules.push((self.plugin.to_owned(), factory));
+    }
+
+    /// Offers a telemetry or diagnostic observer.
+    pub fn observer(&mut self, observer: Arc<dyn Observer>) {
+        self.offers
+            .observers
+            .push((self.plugin.to_owned(), observer));
+    }
+
+    /// Declares a native host requirement (permission, manifest entry, dependency, receiver,
+    /// lifecycle hook, etc.) that the host must explicitly accept for the target platform.
+    pub fn requirement(&mut self, req: NativeRequirement) {
+        self.offers.requirements.push((self.plugin.to_owned(), req));
     }
 
     /// The generated Luau module of the plugin's components. Scripts import it by the plugin's ID.
@@ -94,6 +116,30 @@ pub enum RegistryError {
         name: Name,
         plugins: [String; 2],
     },
+    DuplicateModule {
+        name: Name,
+        plugins: [String; 2],
+    },
+    InvalidModule {
+        plugin: String,
+        name: Name,
+        reason: &'static str,
+    },
+    DuplicateObserver {
+        id: String,
+        plugins: [String; 2],
+    },
+    MissingRequirement {
+        plugin: String,
+        requirement: NativeRequirement,
+    },
+    ConflictingRequirement {
+        platform: Platform,
+        kind: NativeRequirementKind,
+        name: String,
+        values: Box<[Option<String>; 2]>,
+        plugins: Box<[String; 2]>,
+    },
     DuplicateBundleProvider {
         id: String,
         plugins: [String; 2],
@@ -131,6 +177,49 @@ impl fmt::Display for RegistryError {
             Self::Plugin { plugin, error } => write!(f, "{plugin}: {error}"),
             Self::DuplicateComponent { name, plugins } => {
                 write!(f, "{} and {} both define {name}", plugins[0], plugins[1])
+            }
+            Self::DuplicateModule { name, plugins } => {
+                write!(
+                    f,
+                    "{} and {} both define module {name}",
+                    plugins[0], plugins[1]
+                )
+            }
+            Self::InvalidModule {
+                plugin,
+                name,
+                reason,
+            } => write!(f, "{plugin}: invalid module {name}: {reason}"),
+            Self::DuplicateObserver { id, plugins } => {
+                write!(
+                    f,
+                    "{} and {} both register observer {id}",
+                    plugins[0], plugins[1]
+                )
+            }
+            Self::MissingRequirement {
+                plugin,
+                requirement,
+            } => write!(
+                f,
+                "{plugin}: host did not accept requirement `{requirement}`"
+            ),
+            Self::ConflictingRequirement {
+                platform,
+                kind,
+                name,
+                values,
+                plugins,
+            } => {
+                let platform = match platform {
+                    Platform::Android => "android",
+                    Platform::Ios => "ios",
+                };
+                write!(
+                    f,
+                    "{} and {} disagree on {platform} {kind} {name} ({:?} vs {:?})",
+                    plugins[0], plugins[1], values[0], values[1]
+                )
             }
             Self::DuplicateBundleProvider { id, plugins } => {
                 write!(f, "{} and {} both provide {id}", plugins[0], plugins[1])
@@ -171,6 +260,7 @@ pub struct RegistryBuilder {
     plugins: Vec<Arc<dyn Plugin>>,
     renderer: Option<Renderer>,
     bundles: Option<String>,
+    accepted_requirements: BTreeSet<NativeRequirement>,
 }
 
 impl RegistryBuilder {
@@ -181,6 +271,7 @@ impl RegistryBuilder {
             plugins: Vec::new(),
             renderer: None,
             bundles: None,
+            accepted_requirements: BTreeSet::new(),
         }
     }
 
@@ -197,6 +288,21 @@ impl RegistryBuilder {
     /// Chooses by ID. Adding another provider later never changes the choice.
     pub fn bundles_from(mut self, id: impl Into<String>) -> Self {
         self.bundles = Some(id.into());
+        self
+    }
+
+    /// Explicitly accepts a native host requirement declared by a plugin for this platform.
+    pub fn accept_requirement(mut self, requirement: NativeRequirement) -> Self {
+        self.accepted_requirements.insert(requirement);
+        self
+    }
+
+    /// Explicitly accepts multiple native host requirements.
+    pub fn accept_requirements(
+        mut self,
+        requirements: impl IntoIterator<Item = NativeRequirement>,
+    ) -> Self {
+        self.accepted_requirements.extend(requirements);
         self
     }
 
@@ -224,6 +330,13 @@ impl RegistryBuilder {
             }
         }
         let components = components(offers.components, self.platform)?;
+        let modules = modules(offers.modules, self.platform)?;
+        let observers = observers(offers.observers)?;
+        let requirements = requirements(
+            offers.requirements,
+            self.platform,
+            &self.accepted_requirements,
+        )?;
         let controls = match &self.renderer {
             Some(renderer) => renderer.select(&components)?,
             None => BTreeMap::new(),
@@ -231,11 +344,145 @@ impl RegistryBuilder {
         Ok(Registry {
             platform: self.platform,
             components: Arc::new(components),
+            modules,
+            observers,
+            requirements,
             controls,
             scripts: Arc::new(offers.scripts),
             bundles: bundles(offers.bundles, self.bundles)?,
         })
     }
+}
+
+fn validate_module_spec(plugin: &str, spec: &ModuleSpec) -> Result<(), RegistryError> {
+    if spec.name.is_empty() {
+        return Err(RegistryError::InvalidModule {
+            plugin: plugin.to_owned(),
+            name: spec.name.clone(),
+            reason: "module name is empty",
+        });
+    }
+    if let Err(reason) = spec.limits.validate() {
+        return Err(RegistryError::InvalidModule {
+            plugin: plugin.to_owned(),
+            name: spec.name.clone(),
+            reason,
+        });
+    }
+    let mut op_ids = BTreeSet::new();
+    let mut op_names = BTreeSet::new();
+    for op in &spec.ops {
+        if op.id == OpId(0) {
+            return Err(RegistryError::InvalidModule {
+                plugin: plugin.to_owned(),
+                name: spec.name.clone(),
+                reason: "operation ID must be 1-based",
+            });
+        }
+        if op.name.is_empty() {
+            return Err(RegistryError::InvalidModule {
+                plugin: plugin.to_owned(),
+                name: spec.name.clone(),
+                reason: "operation name is empty",
+            });
+        }
+        if !op_ids.insert(op.id) {
+            return Err(RegistryError::InvalidModule {
+                plugin: plugin.to_owned(),
+                name: spec.name.clone(),
+                reason: "duplicate operation ID",
+            });
+        }
+        if !op_names.insert(op.name.as_str()) {
+            return Err(RegistryError::InvalidModule {
+                plugin: plugin.to_owned(),
+                name: spec.name.clone(),
+                reason: "duplicate operation name",
+            });
+        }
+    }
+    Ok(())
+}
+
+fn modules(
+    offered: Vec<(String, Arc<dyn ModuleFactory>)>,
+    platform: Platform,
+) -> Result<BTreeMap<Name, Arc<dyn ModuleFactory>>, RegistryError> {
+    let mut owners: BTreeMap<Name, String> = BTreeMap::new();
+    let mut active: BTreeMap<Name, Arc<dyn ModuleFactory>> = BTreeMap::new();
+    for (plugin, factory) in offered {
+        let spec = factory.spec();
+        validate_module_spec(&plugin, spec)?;
+        if let Some(other) = owners.insert(spec.name.clone(), plugin.clone()) {
+            return Err(RegistryError::DuplicateModule {
+                name: spec.name.clone(),
+                plugins: [other, plugin],
+            });
+        }
+        if spec.supports_platform(platform) {
+            active.insert(spec.name.clone(), factory);
+        }
+    }
+    Ok(active)
+}
+
+fn observers(
+    offered: Vec<(String, Arc<dyn Observer>)>,
+) -> Result<Vec<Arc<dyn Observer>>, RegistryError> {
+    let mut owners: BTreeMap<String, String> = BTreeMap::new();
+    let mut active = Vec::with_capacity(offered.len());
+    for (plugin, observer) in offered {
+        let id = observer.id().to_owned();
+        if let Some(other) = owners.insert(id.clone(), plugin.clone()) {
+            return Err(RegistryError::DuplicateObserver {
+                id,
+                plugins: [other, plugin],
+            });
+        }
+        active.push(observer);
+    }
+    Ok(active)
+}
+
+fn requirements(
+    offered: Vec<(String, NativeRequirement)>,
+    platform: Platform,
+    accepted: &BTreeSet<NativeRequirement>,
+) -> Result<Vec<NativeRequirement>, RegistryError> {
+    type Key = (Platform, NativeRequirementKind, String);
+    let mut seen: BTreeMap<Key, (String, Option<String>)> = BTreeMap::new();
+    let mut platform_reqs = Vec::new();
+    for (plugin, req) in offered {
+        if req.platform != platform {
+            continue;
+        }
+        let key = (req.platform, req.kind, req.name.clone());
+        if let Some((other_plugin, other_value)) = seen.get(&key) {
+            if other_value != &req.value {
+                return Err(RegistryError::ConflictingRequirement {
+                    platform: req.platform,
+                    kind: req.kind,
+                    name: req.name,
+                    values: Box::new([other_value.clone(), req.value]),
+                    plugins: Box::new([other_plugin.clone(), plugin]),
+                });
+            }
+        } else {
+            seen.insert(key, (plugin.clone(), req.value.clone()));
+        }
+        platform_reqs.push((plugin, req));
+    }
+    let mut active = BTreeSet::new();
+    for (plugin, req) in platform_reqs {
+        if !accepted.contains(&req) {
+            return Err(RegistryError::MissingRequirement {
+                plugin,
+                requirement: req,
+            });
+        }
+        active.insert(req);
+    }
+    Ok(active.into_iter().collect())
 }
 
 fn components(
@@ -347,6 +594,9 @@ impl Renderer {
 pub struct Registry {
     platform: Platform,
     components: Arc<ComponentTable>,
+    modules: BTreeMap<Name, Arc<dyn ModuleFactory>>,
+    observers: Vec<Arc<dyn Observer>>,
+    requirements: Vec<NativeRequirement>,
     controls: BTreeMap<Name, ProviderSpec>,
     bundles: Arc<dyn BundleProvider>,
     scripts: Arc<Scripts>,
@@ -356,6 +606,12 @@ impl fmt::Debug for Registry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Registry")
             .field("platform", &self.platform)
+            .field("modules", &self.modules.keys().collect::<Vec<_>>())
+            .field(
+                "observers",
+                &self.observers.iter().map(|o| o.id()).collect::<Vec<_>>(),
+            )
+            .field("requirements", &self.requirements)
             .field("controls", &self.controls)
             .field("bundles", &self.bundles.id())
             .finish_non_exhaustive()
@@ -363,8 +619,32 @@ impl fmt::Debug for Registry {
 }
 
 impl Registry {
+    pub fn platform(&self) -> Platform {
+        self.platform
+    }
+
     pub fn components(&self) -> &Arc<ComponentTable> {
         &self.components
+    }
+
+    /// All modules available on this platform, keyed by qualified name.
+    pub fn modules(&self) -> &BTreeMap<Name, Arc<dyn ModuleFactory>> {
+        &self.modules
+    }
+
+    /// Looks up one active module factory by qualified name.
+    pub fn module(&self, name: &str) -> Option<&Arc<dyn ModuleFactory>> {
+        self.modules.get(name)
+    }
+
+    /// All registered diagnostic and lifecycle observers.
+    pub fn observers(&self) -> &[Arc<dyn Observer>] {
+        &self.observers
+    }
+
+    /// All native host requirements accepted for this platform.
+    pub fn requirements(&self) -> &[NativeRequirement] {
+        &self.requirements
     }
 
     /// The Luau modules of every plugin.
@@ -392,7 +672,11 @@ impl Registry {
             components: components
                 .map(|(_, spec)| (spec.name.to_string(), spec.version))
                 .collect(),
-            modules: BTreeMap::new(),
+            modules: self
+                .modules
+                .iter()
+                .map(|(name, factory)| (name.to_string(), factory.spec().version))
+                .collect(),
         }
     }
 }

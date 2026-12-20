@@ -190,7 +190,7 @@ pub struct A11ySpec {
     pub name_from: Option<PropId>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Platform {
     Android,
     Ios,
