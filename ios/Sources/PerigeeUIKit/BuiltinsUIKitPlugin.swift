@@ -523,8 +523,15 @@ public final class PerigeeButtonView: UIButton {
             let tintBg: UIColor
             let tintFg: UIColor
             if theme.overrides(role) {
-                tintBg = fill
-                tintFg = ink
+                if PerigeeGlass.isLiquidGlassAvailable {
+                    // Liquid Glass uses a clear background with a pale translucent glassTint,
+                    // so `ink` (meant for opaque `fill`) would be unreadable; use `fill` instead.
+                    tintBg = .clear
+                    tintFg = fill
+                } else {
+                    tintBg = fill
+                    tintFg = ink
+                }
             } else {
                 tintBg = props.destructive ? theme.palette.criticalTonal : theme.palette.tonal
                 tintFg = props.destructive ? theme.palette.criticalTonalInk : theme.palette.tonalInk

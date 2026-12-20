@@ -690,6 +690,10 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
     private var emitter: UIKitEmitter?
     private var isRTL: Bool = false
 
+    public static var defaultBarContentHeight: CGFloat {
+        PerigeeGlass.isLiquidGlassAvailable ? 62 : 49
+    }
+
     public override init(frame: CGRect) {
         super.init(frame: frame)
         tabBar.delegate = self
@@ -701,9 +705,22 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
         fatalError("init(coder:) has not been implemented")
     }
 
+    public override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        setNeedsLayout()
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
-        let barHeight: CGFloat = tabKeys.isEmpty ? 0 : 49
+        let barHeight: CGFloat
+        if tabKeys.isEmpty {
+            barHeight = 0
+        } else {
+            let bottomSafe = safeAreaInsets.bottom
+            let minHeight = Self.defaultBarContentHeight + bottomSafe
+            let fitted = tabBar.sizeThatFits(CGSize(width: bounds.width, height: bounds.height)).height
+            barHeight = min(bounds.height, max(minHeight, fitted))
+        }
         tabBar.frame = CGRect(x: 0, y: max(0, bounds.height - barHeight), width: bounds.width, height: barHeight)
         contentContainer.frame = bounds
         bringSubviewToFront(tabBar)
@@ -839,8 +856,16 @@ public final class TabsUIKitBinding: UIKitComponentBinding {
     public let id: String
     public let design: String
     public let behaviors = ["navigation", "tabs"]
+    public static var defaultBarHeight: Float {
+        Float(PerigeeTabsView.defaultBarContentHeight)
+    }
+
     public let metrics: [String: ControlMetrics] = [
-        "tabs.bar": ControlMetrics(inset: Edges(start: 0, top: 0, end: 0, bottom: 49), minWidth: 0, minHeight: 49),
+        "tabs.bar": ControlMetrics(
+            inset: Edges(start: 0, top: 0, end: 0, bottom: TabsUIKitBinding.defaultBarHeight),
+            minWidth: 0,
+            minHeight: TabsUIKitBinding.defaultBarHeight
+        ),
     ]
 
     public init(id: String = "@perigee/uikit-tabs", design: String = BuiltinsUIKitPlugin.design) {

@@ -1191,5 +1191,119 @@ final class ControlsIntegrationTests: XCTestCase {
         let blockedImageView = try XCTUnwrap(replay.node(4)?.view as? UIImageView)
         XCTAssertNil(blockedImageView.image)
     }
+
+    // MARK: - 7. Tonal button contrast on Liquid Glass with custom theme override & Tabs bottom safe area
+
+    @MainActor
+    func testTonalButtonWithThemeOverrideUsesReadableForegroundOnLiquidGlass() throws {
+        let customAccentFill = UIColor(red: 0x0B / 255.0, green: 0x57 / 255.0, blue: 0xD0 / 255.0, alpha: 1.0)
+        let customAccentInk = UIColor.white
+        let overrideScopes: [ScopeMap] = [[
+            .accent: ColorPair(
+                fill: .literal(light: 0xFF0B_57D0, dark: 0xFFA8_C7FA, lightContrast: 0xFF0B_57D0, darkContrast: 0xFFA8_C7FA),
+                ink: .literal(light: 0xFFFF_FFFF, dark: 0xFF0F_172A, lightContrast: 0xFFFF_FFFF, darkContrast: 0xFF0F_172A)
+            ),
+        ]]
+
+        let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()], design: BuiltinsUIKitPlugin.design)
+        let components = [
+            ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view"),
+            ComponentChoice(name: "@perigee/button", control: "@perigee/uikit-button"),
+        ]
+        let engine = FakeEngine(components: components)
+        let textPort = TextKit2Port()
+        let rootView = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        let replay = try SurfaceReplay(engine: engine, registry: registry, rootView: rootView)
+        replay.attach(
+            environment: makeEnvironment(density: 2.0, themeRevision: 1),
+            palette: .defaultLight,
+            textPort: textPort
+        )
+        let target = Target(surface: 1, mountGeneration: 1, attachment: 1)
+
+        replay.deliver(.snapshot(Snapshot(
+            target: target,
+            revision: 1,
+            environment: 1,
+            nodes: [
+                NodeRecord(
+                    id: 1, kind: 1, parent: nil,
+                    props: [SharedPropID.scopes: .scopes(overrideScopes)],
+                    binding: .none,
+                    rect: PxRect(left: 0, top: 0, width: 320, height: 200),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 2, kind: 2, parent: 1,
+                    props: [1: .string("Refresh"), 2: .choice(ButtonVariant.tonal.rawValue)],
+                    binding: Binding(generation: 1, events: eventMask(ButtonEvents.onPress)),
+                    rect: PxRect(left: 16, top: 16, width: 160, height: 88),
+                    content: nil
+                ),
+            ]
+        )))
+
+        let button = try XCTUnwrap(replay.node(2)?.view as? PerigeeButtonView)
+        if PerigeeGlass.isLiquidGlassAvailable {
+            XCTAssertEqual(button.resolvedBackgroundColor, .clear)
+            XCTAssertEqual(button.resolvedForegroundColor, customAccentFill)
+            XCTAssertNotEqual(button.resolvedForegroundColor, customAccentInk)
+        } else {
+            XCTAssertEqual(button.resolvedBackgroundColor, customAccentFill)
+            XCTAssertEqual(button.resolvedForegroundColor, customAccentInk)
+        }
+    }
+
+    @MainActor
+    func testTabsViewReservesBottomSafeAreaAndLiquidGlassHeight() throws {
+        let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()], design: BuiltinsUIKitPlugin.design)
+        let components = [
+            ComponentChoice(name: "@perigee/tabs", control: "@perigee/uikit-tabs"),
+            ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view"),
+        ]
+        let engine = FakeEngine(components: components)
+        let textPort = TextKit2Port()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let rootVC = UIViewController()
+        rootVC.additionalSafeAreaInsets = UIEdgeInsets(top: 0, left: 0, bottom: 34, right: 0)
+        window.rootViewController = rootVC
+        window.makeKeyAndVisible()
+        let replay = try SurfaceReplay(engine: engine, registry: registry, rootView: rootVC.view)
+        replay.attach(
+            environment: makeEnvironment(density: 2.0, themeRevision: 1),
+            palette: .defaultLight,
+            textPort: textPort
+        )
+        let target = Target(surface: 1, mountGeneration: 1, attachment: 1)
+
+        replay.deliver(.snapshot(Snapshot(
+            target: target,
+            revision: 1,
+            environment: 1,
+            nodes: [
+                NodeRecord(
+                    id: 1, kind: 1, parent: nil,
+                    props: [1: .string("TabA"), 2: .string("TabA|TabB")],
+                    binding: Binding(generation: 1, events: eventMask(TabsEvents.onSelect)),
+                    rect: PxRect(left: 0, top: 0, width: 780, height: 1688),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 2, kind: 2, parent: 1,
+                    props: [:],
+                    binding: .none,
+                    rect: PxRect(left: 0, top: 0, width: 780, height: 1500),
+                    content: nil
+                ),
+            ]
+        )))
+
+        window.layoutIfNeeded()
+        let tabs = try XCTUnwrap(replay.node(1)?.view as? PerigeeTabsView)
+        tabs.layoutIfNeeded()
+        let expectedMinHeight = PerigeeTabsView.defaultBarContentHeight + tabs.safeAreaInsets.bottom
+        XCTAssertGreaterThanOrEqual(tabs.tabBar.frame.height, expectedMinHeight)
+        XCTAssertEqual(tabs.tabBar.frame.maxY, tabs.bounds.height, accuracy: 0.5)
+    }
 }
 #endif
