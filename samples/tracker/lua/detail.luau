@@ -41,7 +41,7 @@ local function Detail(props: DetailProps): ui.Node
 
 	local write_blocked = ui.computed(function(): boolean
 		local st = props.write_state()
-		return st ~= nil and (st.outcome == "pending" or st.outcome == "unknown")
+		return st ~= nil and st.outcome == "unknown"
 	end)
 
 	local active_write = ui.computed(function(): types.WriteState?
@@ -50,7 +50,7 @@ local function Detail(props: DetailProps): ui.Node
 		if st == nil then
 			return nil
 		end
-		if st.outcome == "pending" or st.outcome == "unknown" then
+		if st.outcome == "unknown" then
 			return st
 		end
 		if c == nil or st.course_id ~= c.id then
@@ -215,8 +215,10 @@ local function Detail(props: DetailProps): ui.Node
 							return ui.View({
 								style = {
 									direction = "column",
+									justify = "center",
 									gap = ui.sm,
 									padding = ui.sm,
+									min_height = 64,
 									radius = 8,
 									background = ui.accent.fill,
 								},

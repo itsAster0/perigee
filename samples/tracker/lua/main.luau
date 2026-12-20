@@ -91,9 +91,11 @@ local function TrackerApp(input: () -> TrackerInput?): ui.Node
 
 	-- Committed write records survive Catch resets inside the detail panel.
 	local write_state, set_write_state = ui.signal(nil :: WriteState?)
+	-- Tracks an in-flight local write without flashing disabled/pending UI on fast saves.
+	local write_in_flight = false
 	local write_blocked = ui.computed(function(): boolean
 		local st = write_state()
-		return st ~= nil and (st.outcome == "pending" or st.outcome == "unknown")
+		return st ~= nil and st.outcome == "unknown"
 	end)
 
 	local function fault_code(err: any): string?
@@ -137,6 +139,7 @@ local function TrackerApp(input: () -> TrackerInput?): ui.Node
 			set_active_stream(nil)
 			pcall(stream.close)
 		end
+		write_in_flight = false
 		if active_repo ~= nil and active_session ~= nil then
 			local repo_mod = active_repo
 			local handle = active_session
@@ -329,19 +332,17 @@ local function TrackerApp(input: () -> TrackerInput?): ui.Node
 		note: string?,
 		label: string
 	)
+		if write_in_flight then
+			return
+		end
 		local existing_write = ui.untrack(write_state)
-		if
-			existing_write ~= nil
-			and (existing_write.outcome == "pending" or existing_write.outcome == "unknown")
-		then
-			if existing_write.outcome == "unknown" then
-				set_write_state({
-					op_id = existing_write.op_id,
-					course_id = existing_write.course_id,
-					outcome = "unknown",
-					message = "Reconcile the uncertain write before submitting another change.",
-				})
-			end
+		if existing_write ~= nil and existing_write.outcome == "unknown" then
+			set_write_state({
+				op_id = existing_write.op_id,
+				course_id = existing_write.course_id,
+				outcome = "unknown",
+				message = "Reconcile the uncertain write before submitting another change.",
+			})
 			return
 		end
 
@@ -385,12 +386,7 @@ local function TrackerApp(input: () -> TrackerInput?): ui.Node
 		end
 
 		local op_id = op_id_or_err
-		set_write_state({
-			op_id = op_id,
-			course_id = course_id,
-			outcome = "pending",
-			message = `Saving {label}...`,
-		})
+		write_in_flight = true
 		ui.spawn(function()
 			local dispatch_ok, pending_or_err = pcall(function()
 				return repo_mod.mark_attendance({
@@ -406,6 +402,7 @@ local function TrackerApp(input: () -> TrackerInput?): ui.Node
 				return
 			end
 			if not dispatch_ok then
+				write_in_flight = false
 				if not ui.has_grant("tracker.read") then
 					handle_read_revoked()
 					return
@@ -426,6 +423,7 @@ local function TrackerApp(input: () -> TrackerInput?): ui.Node
 			if active_session ~= session then
 				return
 			end
+			write_in_flight = false
 			if not await_ok then
 				if not ui.has_grant("tracker.read") then
 					handle_read_revoked()
@@ -505,7 +503,7 @@ local function TrackerApp(input: () -> TrackerInput?): ui.Node
 	end
 
 	local function open_note_sheet(course: Course)
-		if ui.untrack(write_blocked) or not ui.has_grant("tracker.write") then
+		if write_in_flight or ui.untrack(write_blocked) or not ui.has_grant("tracker.write") then
 			return
 		end
 		set_sheet_course_id(course.id)
@@ -529,7 +527,7 @@ local function TrackerApp(input: () -> TrackerInput?): ui.Node
 			handle_read_revoked()
 			return
 		end
-		if ui.untrack(write_blocked) then
+		if write_in_flight or ui.untrack(write_blocked) then
 			return
 		end
 		if not ui.has_grant("tracker.write") then
