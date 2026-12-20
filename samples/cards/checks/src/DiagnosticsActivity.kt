@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +41,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -48,6 +50,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.perigee.api.ErrorCode
 import dev.perigee.api.EventPayload
@@ -75,7 +78,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private const val TAG = "PERIGEE_CHECK"
+internal const val TAG = "PERIGEE_CHECK"
 
 /** Runs every check once and logs a line for each. The checks outlive the activities they rotate. */
 class DiagnosticsActivity : ComponentActivity() {
@@ -91,33 +94,42 @@ class DiagnosticsActivity : ComponentActivity() {
     }
 }
 
-private val Light = lightColorScheme()
-private val Dark = darkColorScheme()
+internal val Light = lightColorScheme()
+internal val Dark = darkColorScheme()
 
 object Checks {
     private val scope = MainScope()
-    private var activity: DiagnosticsActivity? = null
+    internal var activity: DiagnosticsActivity? = null
     private var running = false
 
-    private var screen by mutableStateOf<Screen?>(null)
-    private var dark by mutableStateOf(false)
-    private var fontScale by mutableStateOf(1f)
-    private var narrower by mutableStateOf(0.dp)
-    private var reference by mutableStateOf<(@Composable () -> Unit)?>(null)
-    private var fallbacks = 0
+    internal var screen by mutableStateOf<Screen?>(null)
+    internal var dark by mutableStateOf(false)
+    internal var fontScale by mutableStateOf(1f)
+
+    /** Replaces the device's own, with everything that the platform puts into it. */
+    internal var density by mutableStateOf<Density?>(null)
+    internal var scheme by mutableStateOf<ColorScheme?>(null)
+    internal var rtl by mutableStateOf(false)
+    internal var narrower by mutableStateOf(0.dp)
+    internal var reference by mutableStateOf<(@Composable () -> Unit)?>(null)
+    internal var fallbacks = 0
 
     fun resumed(now: DiagnosticsActivity) {
         activity = now
         if (running) return
         running = true
+        only = now.intent.getStringExtra("only").orEmpty()
         scope.launch { runAll() }
     }
 
     @Composable
     fun Content() {
         val base = LocalDensity.current
-        MaterialTheme(colorScheme = if (dark) Dark else Light) {
-            CompositionLocalProvider(LocalDensity provides Density(base.density, base.fontScale * fontScale)) {
+        MaterialTheme(colorScheme = scheme ?: if (dark) Dark else Light) {
+            CompositionLocalProvider(
+                LocalDensity provides (density ?: Density(base.density, base.fontScale * fontScale)),
+                LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
+            ) {
                 Box(Modifier.fillMaxSize()) {
                     screen?.let { shown ->
                         PerigeeSurface(shown.host, Modifier.fillMaxSize().padding(end = narrower)) { fallbacks++ }
@@ -129,21 +141,24 @@ object Checks {
     }
 
     /** One engine with the diagnostics pack. */
-    private class Screen(val spy: Spy, val text: SpyText, val host: SurfaceHost) {
+    internal class Screen(val spy: Spy, val port: ComposeTextPort, val text: SpyText, val host: SurfaceHost) {
         fun shows(text: String) = host.shows { (it as? TextProps)?.text?.plain == text || (it as? ButtonProps)?.label == text }
-        fun tell(command: String) = host.updateInput(mapOf("command" to command))
+        fun tell(command: String, samples: List<Map<String, Any?>> = emptyList()) =
+            host.updateInput(mapOf("command" to command, "samples" to samples))
     }
 
-    private suspend fun start(
+    internal suspend fun start(
         registry: PlatformRegistry = PlatformRegistry(plugins(), design = BuiltinsPlatformPlugin.DESIGN),
         command: String = "none",
         holding: Boolean = false,
+        pack: String = "diagnostics",
+        input: Any? = mapOf("command" to command),
     ): Screen {
         val app = activity!!.applicationContext
         val port = ComposeTextPort(app)
         val text = SpyText(port)
         val spy = withContext(Dispatchers.Default) {
-            val bundle = app.assets.open("diagnostics.bundle").use { it.readBytes() }
+            val bundle = app.assets.open("$pack.bundle").use { it.readBytes() }
             val engine = BoltFfiEngine(text, registry.controls, registry.design, registry.overrides) { renderer, measure, sink, host ->
                 cardsEngine(renderer, bundle, true, measure, sink, host)
             }
@@ -151,17 +166,17 @@ object Checks {
             Spy(engine)
         }
         spy.holding = holding
-        val host = SurfaceHost(spy, port, registry, input = mapOf("command" to command))
-        return Screen(spy, text, host).also { screen = it }
+        val host = SurfaceHost(spy, port, registry, input = input)
+        return Screen(spy, port, text, host).also { screen = it }
     }
 
-    private fun Screen.end() {
+    internal fun Screen.end() {
         if (screen === this) screen = null
         host.dispose()
         spy.close()
     }
 
-    private suspend fun until(what: String, limit: Long = 5000, check: () -> Boolean) {
+    internal suspend fun until(what: String, limit: Long = 5000, check: () -> Boolean) {
         val end = SystemClock.uptimeMillis() + limit
         while (!check()) {
             check(SystemClock.uptimeMillis() < end) { "never happened: $what" }
@@ -169,12 +184,12 @@ object Checks {
         }
     }
 
-    private suspend fun ready(
+    internal suspend fun ready(
         registry: PlatformRegistry = PlatformRegistry(plugins(), design = BuiltinsPlatformPlugin.DESIGN),
     ) = start(registry).also { it.settled() }
 
     /** On screen, and nothing more is on its way. */
-    private suspend fun Screen.settled() {
+    internal suspend fun Screen.settled() {
         until("a frame") { host.presented > 0 }
         var seen = -1
         while (seen != spy.deliveries.size) {
@@ -183,23 +198,23 @@ object Checks {
         }
     }
 
-    private fun expect(what: String, condition: Boolean) = check(condition) { what }
-    private fun <T> same(what: String, expected: T, found: T) = check(expected == found) { "$what: expected $expected, got $found" }
+    internal fun expect(what: String, condition: Boolean) = check(condition) { what }
+    internal fun <T> same(what: String, expected: T, found: T) = check(expected == found) { "$what: expected $expected, got $found" }
 
-    private suspend fun rotate() {
+    internal suspend fun rotate() {
         val before = activity
         before!!.recreate()
         until("another activity") { activity !== before }
         delay(100)
     }
 
-    private fun touch(action: Int, x: Float, y: Float, down: Long) {
+    internal fun touch(action: Int, x: Float, y: Float, down: Long) {
         val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
         activity!!.dispatchTouchEvent(event)
         event.recycle()
     }
 
-    private suspend fun Screen.tap(label: String, last: Int = MotionEvent.ACTION_UP) {
+    internal suspend fun Screen.tap(label: String, last: Int = MotionEvent.ACTION_UP) {
         val rect = spy.nodes.rect(spy.nodes.find(label))
         val (x, y) = rect.x + rect.width / 2f to rect.y + rect.height / 2f
         val down = SystemClock.uptimeMillis()
@@ -209,14 +224,14 @@ object Checks {
         settled()
     }
 
-    private fun composeView(view: View = activity!!.window.decorView): View? {
+    internal fun composeView(view: View = activity!!.window.decorView): View? {
         if (view is RootForTest) return view
         val group = view as? ViewGroup ?: return null
         return (0 until group.childCount).firstNotNullOfOrNull { composeView(group.getChildAt(it)) }
     }
 
     /** What a screen reader stops at under this name, with everything that belongs to it. */
-    private fun accessible(name: String): SemanticsNode? {
+    internal fun accessible(name: String): SemanticsNode? {
         val owner = (composeView() as RootForTest).semanticsOwner
         return owner.getAllSemanticsNodes(mergingEnabled = true).firstOrNull { node ->
             val texts = node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
@@ -224,7 +239,7 @@ object Checks {
         }
     }
 
-    private suspend fun pixel(x: Int, y: Int): Int {
+    internal suspend fun pixel(x: Int, y: Int): Int {
         delay(100)
         val bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
         val result = suspendCoroutine { done ->
@@ -237,12 +252,16 @@ object Checks {
     }
 
     /** The background of the card around a text. */
-    private suspend fun Screen.background(title: String): Int {
+    internal suspend fun Screen.background(title: String): Int {
         val rect = spy.nodes.rect(spy.nodes.parent(spy.nodes.find(title)))
         return pixel(rect.x + 4, rect.y + 4)
     }
 
-    private suspend fun check(name: String, work: suspend () -> Unit) {
+    /** Runs only the checks whose names contain it: `am start --es only parity`. */
+    private var only = ""
+
+    internal suspend fun check(name: String, work: suspend () -> Unit) {
+        if (only !in name) return
         val result = runCatching { work() }
         result.onFailure { Log.i(TAG, "$name FAIL ${it.message ?: it}") }
         if (result.isSuccess) Log.i(TAG, "$name PASS")
@@ -250,15 +269,18 @@ object Checks {
         screen?.end()
         dark = false
         fontScale = 1f
+        density = null
+        rtl = false
+        scheme = null
         narrower = 0.dp
         reference = null
         delay(50)
     }
 
-    private var passed = 0
-    private var failed = 0
+    internal var passed = 0
+    internal var failed = 0
 
-    private suspend fun runAll() {
+    internal suspend fun runAll() {
         check("adapter_errors_are_typed") {
             val s = ready()
             val mount = s.host.mount!!
@@ -428,11 +450,13 @@ object Checks {
             expect("it passed", broken.isFailure)
             Log.i(TAG, "the broken one: ${broken.exceptionOrNull()?.message}")
         }
+        parity()
+        gates()
         Log.i(TAG, "done $passed passed, $failed failed")
     }
 
     /** The engine computes sizes from a table. Real controls have to come out the same. */
-    private suspend fun compareButtons() {
+    internal suspend fun compareButtons() {
         for (scale in listOf(1f, 1.3f, 2f)) {
             fontScale = scale
             val s = ready()
@@ -459,7 +483,7 @@ object Checks {
     }
 
     /** What any button has to do, whoever draws it. */
-    private suspend fun buttonContract(button: dev.perigee.compose.ComponentBinding<ButtonProps>) {
+    internal suspend fun buttonContract(button: dev.perigee.compose.ComponentBinding<ButtonProps>) {
         val builtin = buttonOf(BuiltinsPlatformPlugin()).id
         val extra = if (button.id == builtin) emptyList() else listOf(CheckPlugin(button))
         val s = ready(
@@ -501,7 +525,7 @@ object Checks {
         expect("apart", left.x + left.width <= right.x || left.y + left.height <= right.y)
     }
 
-    private suspend fun key(code: Int) {
+    internal suspend fun key(code: Int) {
         for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) activity!!.dispatchKeyEvent(KeyEvent(action, code))
         delay(50)
     }
