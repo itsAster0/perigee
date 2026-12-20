@@ -1387,5 +1387,61 @@ final class ControlsIntegrationTests: XCTestCase {
         XCTAssertFalse(circularProgress.activityIndicator.isHidden)
         XCTAssertEqual(circularProgress.accessibilityLabel, "Loading")
     }
+
+    @MainActor
+    func testCornerRadiusClampsToHalfShorterSideAndUpdatesOnResize() throws {
+        XCTAssertEqual(SharedViewStyle.clampedCornerRadius(999, boundsSize: CGSize(width: 40, height: 40)), 20)
+        XCTAssertEqual(SharedViewStyle.clampedCornerRadius(999, boundsSize: CGSize(width: 370, height: 44)), 22)
+        XCTAssertEqual(SharedViewStyle.clampedCornerRadius(12, boundsSize: CGSize(width: 200, height: 80)), 12)
+        XCTAssertEqual(SharedViewStyle.clampedCornerRadius(-5, boundsSize: CGSize(width: 100, height: 40)), 0)
+        XCTAssertEqual(SharedViewStyle.clampedCornerRadius(Double.nan, boundsSize: CGSize(width: 100, height: 40)), 0)
+
+        let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()], design: BuiltinsUIKitPlugin.design)
+        let components = [
+            ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view"),
+        ]
+        let engine = FakeEngine(components: components)
+        let textPort = TextKit2Port()
+        let replay = try SurfaceReplay(engine: engine, registry: registry)
+        replay.attach(
+            environment: makeEnvironment(density: 2.0, themeRevision: 1),
+            palette: .defaultLight,
+            textPort: textPort
+        )
+        let target = Target(surface: 1, mountGeneration: 1, attachment: 1)
+
+        // Pill view: 370x44pt (740x88px at 2x) with radius = 999 -> must clamp to 22pt.
+        replay.deliver(.snapshot(Snapshot(
+            target: target,
+            revision: 1,
+            environment: 1,
+            nodes: [
+                NodeRecord(
+                    id: 1, kind: 1, parent: nil,
+                    props: [SharedPropID.radius: .number(999)],
+                    binding: .none,
+                    rect: PxRect(left: 0, top: 0, width: 740, height: 88),
+                    content: nil
+                ),
+            ]
+        )))
+
+        let pillView = try XCTUnwrap(replay.node(1)?.view)
+        XCTAssertEqual(pillView.layer.cornerRadius, 22, accuracy: 0.01)
+        XCTAssertTrue(pillView.clipsToBounds)
+
+        // Resize to 370x60pt (740x120px at 2x) -> clamped radius updates to 30pt.
+        replay.deliver(.batch(Batch(
+            target: target,
+            base: 1,
+            revision: 2,
+            environment: 1,
+            ops: [
+                .place(id: 1, rect: PxRect(left: 0, top: 0, width: 740, height: 120), content: nil, measureRev: nil),
+            ]
+        )))
+
+        XCTAssertEqual(pillView.layer.cornerRadius, 30, accuracy: 0.01)
+    }
 }
 #endif

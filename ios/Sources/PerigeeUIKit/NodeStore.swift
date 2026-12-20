@@ -183,6 +183,17 @@ public enum Refusal: Error, Equatable, CustomStringConvertible {
 
 /// Applies shared decoration and VoiceOver accessibility props to any retained `UIView`.
 public enum SharedViewStyle {
+    /// Clamps a requested corner radius to half the shorter side of `boundsSize`, matching Android
+    /// `ViewDecoration` so pill radii (e.g. `999`) never degenerate Core Animation clipping.
+    public static func clampedCornerRadius(_ requested: Double, boundsSize: CGSize) -> CGFloat {
+        guard !requested.isNaN, requested > 0 else { return 0 }
+        let minDim = min(boundsSize.width, boundsSize.height)
+        guard minDim > 0 else { return 0 }
+        let half = minDim * 0.5
+        if !requested.isFinite { return half }
+        return min(CGFloat(requested), half)
+    }
+
     public static func applyDecoration(
         to view: UIView,
         shared: SharedProps,
@@ -200,7 +211,7 @@ public enum SharedViewStyle {
         } else {
             view.layer.borderColor = nil
         }
-        view.layer.cornerRadius = CGFloat(shared.radius)
+        view.layer.cornerRadius = Self.clampedCornerRadius(shared.radius, boundsSize: view.bounds.size)
         view.alpha = CGFloat(max(0.0, min(1.0, shared.opacity)))
         view.clipsToBounds = shared.clip || shared.radius > 0 || (view is UIScrollView) || (view is UIImageView)
         view.isHidden = shared.hidden
@@ -934,8 +945,8 @@ public final class UIKitNodeStore {
 
             let needsUpdate = isNew || dirtySet.contains(node.id) || forceFullRefresh || parentSizeChanged
             if needsUpdate {
-                SharedViewStyle.applyDecoration(to: view, shared: node.shared, theme: nodeTheme, scale: scale)
                 // Direct Taffy frame placement with single-pass RTL mirroring — zero Auto Layout pass.
+                // Apply frame before decoration so cornerRadius clamps against the node's final bounds.
                 let targetFrame = Self.resolveFrame(
                     rect: node.place.rect,
                     parentWidthPx: parentWidthPx,
@@ -943,6 +954,7 @@ public final class UIKitNodeStore {
                     rtl: rtl
                 )
                 Self.applyFrame(targetFrame, to: view)
+                SharedViewStyle.applyDecoration(to: view, shared: node.shared, theme: nodeTheme, scale: scale)
                 node.binding.updateView(view, for: node)
             } else if forceAppearance {
                 SharedViewStyle.applyAppearanceOnly(to: view, shared: node.shared, theme: nodeTheme)
