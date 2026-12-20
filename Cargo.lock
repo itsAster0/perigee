@@ -731,6 +731,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "perigee-plugin-util"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "perigee-builtins",
+ "perigee-core",
+ "perigee-luau",
+ "perigee-pack",
+ "perigee-sdk",
+ "perigee-test",
+ "perigee-types",
+ "serde_json",
+]
+
+[[package]]
 name = "perigee-sdk"
 version = "0.0.0"
 dependencies = [

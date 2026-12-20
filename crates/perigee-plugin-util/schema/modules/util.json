@@ -1,0 +1,260 @@
+{
+  "module": "@perigee/util",
+  "version": "1.0",
+  "doc": "Extensible core utilities for sandboxed Luau packs: wall clock and calendar math, bounded JSON, web/binary encodings, cryptographic digests, and CSPRNG IDs.",
+  "grants": ["util.core"],
+  "limits": {
+    "max_arg_bytes": 262144,
+    "max_result_bytes": 262144
+  },
+  "ops": [
+    {
+      "id": 1,
+      "name": "now_unix_ms",
+      "mode": "sync",
+      "doc": "Returns the current Unix timestamp in milliseconds from the configured wall clock.",
+      "args": {},
+      "result": "int"
+    },
+    {
+      "id": 2,
+      "name": "now_local_parts",
+      "mode": "sync",
+      "doc": "Returns the current date/time broken into local calendar parts (weekday 1=Mon..7=Sun) and UTC offset in minutes.",
+      "args": {},
+      "result": {
+        "record": {
+          "unix_ms": "int",
+          "year": "int",
+          "month": "int",
+          "day": "int",
+          "weekday": "int",
+          "hour": "int",
+          "minute": "int",
+          "second": "int",
+          "utc_offset_minutes": "int"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "timestamp_parts",
+      "mode": "sync",
+      "doc": "Converts a Unix timestamp in milliseconds into calendar parts (weekday 1=Mon..7=Sun). Uses the host local offset if utc_offset_minutes is omitted, or the explicit offset (0 for UTC).",
+      "args": {
+        "unix_ms": "int",
+        "utc_offset_minutes": { "optional": "int" }
+      },
+      "result": {
+        "record": {
+          "unix_ms": "int",
+          "year": "int",
+          "month": "int",
+          "day": "int",
+          "weekday": "int",
+          "hour": "int",
+          "minute": "int",
+          "second": "int",
+          "utc_offset_minutes": "int"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "parse_iso8601",
+      "mode": "sync",
+      "doc": "Parses an ISO-8601 / RFC 3339 date or timestamp into Unix milliseconds, or returns nil if malformed.",
+      "args": {
+        "text": "string"
+      },
+      "result": { "optional": "int" }
+    },
+    {
+      "id": 5,
+      "name": "format_iso8601",
+      "mode": "sync",
+      "doc": "Formats a Unix timestamp in milliseconds as an ISO-8601 / RFC 3339 string (UTC if utc_offset_minutes is omitted or 0).",
+      "args": {
+        "unix_ms": "int",
+        "utc_offset_minutes": { "optional": "int" }
+      },
+      "result": "string"
+    },
+    {
+      "id": 6,
+      "name": "parse_http_date",
+      "mode": "sync",
+      "doc": "Parses an HTTP date header (RFC 7231 IMF-fixdate, RFC 850, or asctime) into Unix seconds, or returns nil if malformed.",
+      "args": {
+        "text": "string"
+      },
+      "result": { "optional": "int" }
+    },
+    {
+      "id": 7,
+      "name": "json_decode",
+      "mode": "sync",
+      "doc": "Decodes a bounded JSON string into a Luau value, enforcing configured byte and nesting depth limits.",
+      "args": {
+        "text": "string"
+      },
+      "result": "any"
+    },
+    {
+      "id": 8,
+      "name": "json_encode",
+      "mode": "sync",
+      "doc": "Encodes a Luau value into a JSON string, enforcing configured byte and nesting depth limits.",
+      "args": {
+        "value": "any",
+        "pretty": { "optional": "bool" }
+      },
+      "result": "string"
+    },
+    {
+      "id": 9,
+      "name": "url_encode",
+      "mode": "sync",
+      "doc": "Percent-encodes a UTF-8 string according to RFC 3986.",
+      "args": {
+        "text": "string"
+      },
+      "result": "string"
+    },
+    {
+      "id": 10,
+      "name": "url_decode",
+      "mode": "sync",
+      "doc": "Decodes an RFC 3986 percent-encoded UTF-8 string.",
+      "args": {
+        "text": "string"
+      },
+      "result": "string"
+    },
+    {
+      "id": 11,
+      "name": "form_encode",
+      "mode": "sync",
+      "doc": "Encodes an ordered list of name/value pairs as application/x-www-form-urlencoded.",
+      "args": {
+        "pairs": {
+          "list": {
+            "record": {
+              "name": "string",
+              "value": "string"
+            }
+          }
+        }
+      },
+      "result": "string"
+    },
+    {
+      "id": 12,
+      "name": "form_decode",
+      "mode": "sync",
+      "doc": "Decodes an application/x-www-form-urlencoded string into an ordered list of name/value pairs.",
+      "args": {
+        "text": "string"
+      },
+      "result": {
+        "list": {
+          "record": {
+            "name": "string",
+            "value": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": 13,
+      "name": "base64_encode",
+      "mode": "sync",
+      "doc": "Encodes a UTF-8 string as Base64 (standard padded by default, or URL-safe unpadded when url_safe is true).",
+      "args": {
+        "text": "string",
+        "url_safe": { "optional": "bool" }
+      },
+      "result": "string"
+    },
+    {
+      "id": 14,
+      "name": "base64_decode",
+      "mode": "sync",
+      "doc": "Decodes a Base64 string (standard or URL-safe) into a UTF-8 string.",
+      "args": {
+        "text": "string",
+        "url_safe": { "optional": "bool" }
+      },
+      "result": "string"
+    },
+    {
+      "id": 15,
+      "name": "hex_encode",
+      "mode": "sync",
+      "doc": "Encodes UTF-8 bytes as lowercase hexadecimal.",
+      "args": {
+        "text": "string"
+      },
+      "result": "string"
+    },
+    {
+      "id": 16,
+      "name": "hex_decode",
+      "mode": "sync",
+      "doc": "Decodes hexadecimal into a UTF-8 string.",
+      "args": {
+        "text": "string"
+      },
+      "result": "string"
+    },
+    {
+      "id": 17,
+      "name": "sha256_hex",
+      "mode": "sync",
+      "doc": "Computes the lowercase SHA-256 hex digest of a string.",
+      "args": {
+        "text": "string"
+      },
+      "result": "string"
+    },
+    {
+      "id": 18,
+      "name": "hmac_sha256_hex",
+      "mode": "sync",
+      "doc": "Computes the lowercase HMAC-SHA256 hex digest of text under key.",
+      "args": {
+        "key": "string",
+        "text": "string"
+      },
+      "result": "string"
+    },
+    {
+      "id": 19,
+      "name": "blake3_hex",
+      "mode": "sync",
+      "doc": "Computes the lowercase BLAKE3 hex digest of a string.",
+      "args": {
+        "text": "string"
+      },
+      "result": "string"
+    },
+    {
+      "id": 20,
+      "name": "uuid_v4",
+      "mode": "sync",
+      "doc": "Generates a random RFC 4122 version-4 UUID from the configured entropy source.",
+      "args": {},
+      "result": "string"
+    },
+    {
+      "id": 21,
+      "name": "random_hex",
+      "mode": "sync",
+      "doc": "Generates byte_len cryptographically random bytes encoded as lowercase hex.",
+      "args": {
+        "byte_len": "int"
+      },
+      "result": "string"
+    }
+  ]
+}

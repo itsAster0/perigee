@@ -435,6 +435,12 @@ fn forbidden_direct_edges_are_named() {
             "breaks the layers",
         ),
         (
+            "perigee-plugin-util",
+            "perigee-core",
+            Kind::Production,
+            "breaks the layers",
+        ),
+        (
             "perigee-core",
             "mlua",
             Kind::Production,
