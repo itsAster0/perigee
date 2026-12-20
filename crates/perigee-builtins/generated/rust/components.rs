@@ -62,7 +62,7 @@ pub mod scroll {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x2cb963cf1e08fcfb,
+            fingerprint: 0x2aa4a14a87ad8eba,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "axis", Kind::Choice(vec!["vertical".into(), "horizontal".into()])).default(PropValue::Choice(0)),
@@ -70,7 +70,7 @@ pub mod scroll {
             events: vec![
             ],
             children: ChildRule::Many,
-            measure: Measure::Container,
+            measure: Measure::Scroll { axis: PropId(1) },
             a11y: A11ySpec { role: A11yRole::None, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["scroll".into()],

@@ -74,9 +74,29 @@ impl From<PlatformJson> for Platform {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum MeasureJson {
     Container,
+    Scroll(ScrollJson),
     Text(Box<TextJson>),
     Fixed(String),
-    Island { width: f32, height: f32 },
+    Island(IslandJson),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScrollJson {
+    axis: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IslandJson {
+    estimate: Option<EstimateJson>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EstimateJson {
+    width: f32,
+    height: f32,
 }
 
 #[derive(Deserialize)]
@@ -475,10 +495,27 @@ impl Find<'_> {
         Ok(match json {
             MeasureJson::Container => Measure::Container,
             MeasureJson::Fixed(metric) => Measure::Fixed(metric.clone().into()),
-            MeasureJson::Island { width, height } => Measure::Island {
-                width: *width,
-                height: *height,
-            },
+            MeasureJson::Scroll(scroll) => {
+                let axis = self.prop(&scroll.axis, "choice", is_choice)?;
+                let Kind::Choice(names) = &axis.kind else {
+                    unreachable!("it was just checked")
+                };
+                if *names != ["vertical", "horizontal"] || axis.default.is_none() {
+                    return Err(format!(
+                        "`{}` must choose between `vertical` and `horizontal`, with a default",
+                        scroll.axis
+                    ));
+                }
+                Measure::Scroll { axis: axis.id }
+            }
+            MeasureJson::Island(island) => {
+                let size = island.estimate.map(|size| (size.width, size.height));
+                let fits = |size: f32| size.is_finite() && size >= 0.0;
+                if size.is_some_and(|(width, height)| !fits(width) || !fits(height)) {
+                    return Err("an estimate can't be negative".to_owned());
+                }
+                Measure::Island(size)
+            }
             MeasureJson::Text(text) => Measure::Text(TextRecipe {
                 text: self.prop(&text.text, "text", is_text)?.id,
                 role: match &text.role {

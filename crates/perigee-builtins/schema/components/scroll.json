@@ -5,7 +5,7 @@
   "doc": "Scrolls its children along one axis. The platform owns the offset.",
   "style": ["container", "item", "decoration"],
   "children": "many",
-  "measure": "container",
+  "measure": { "scroll": { "axis": "axis" } },
   "a11y": { "role": "none" },
   "behaviors": ["scroll"],
   "props": [

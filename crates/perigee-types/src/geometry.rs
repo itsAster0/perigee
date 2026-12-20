@@ -1,6 +1,7 @@
 //! Geometry in whole physical pixels, and edges in logical units.
 
-/// Relative to the parent node.
+/// Relative to the parent node. `x` counts from the start edge, so it is the same in both layout
+/// directions. The renderer mirrors it once.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PxRect {
     pub x: i32,

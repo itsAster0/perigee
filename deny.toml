@@ -13,8 +13,10 @@ skip = [{ crate = "syn", reason = "derive macros move between major versions at 
 
 [licenses]
 allow = ["MIT", "Apache-2.0", "Unicode-3.0"]
-# Only the command line tool uses it.
 exceptions = [
+  # Part of Taffy. Asks for no notice in binaries.
+  { crate = "slotmap", allow = ["Zlib"] },
+  # Only the command line tool uses it.
   { crate = "argh", allow = ["BSD-3-Clause"] },
   { crate = "argh_derive", allow = ["BSD-3-Clause"] },
   { crate = "argh_shared", allow = ["BSD-3-Clause"] },

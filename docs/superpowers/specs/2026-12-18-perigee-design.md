@@ -400,7 +400,7 @@ return Preview
 
 - Rust keeps a Taffy node for every UI node. After each tick's effects flush, it recomputes layout
   for dirty nodes and emits `Place { id, rect }` for rects that changed. Rects are relative to the
-  parent.
+  parent and count from its start edge. For a scrolling node `Place` also carries the content size.
 - Taffy's measure function answers real constraint queries (definite, min-content, max-content),
   not only "max width".
 - **Measurement classes:**

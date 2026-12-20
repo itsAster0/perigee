@@ -144,7 +144,16 @@ fn batch() -> ToRenderer {
                 binding_gen: BindingGen(4),
                 events: EventSet(0x8000_0001),
             },
-            Op::Place { id, rect },
+            Op::Place {
+                id,
+                rect,
+                content: None,
+            },
+            Op::Place {
+                id,
+                rect,
+                content: Some((1080, 9000)),
+            },
             Op::Remove { id },
         ],
     })
@@ -159,6 +168,7 @@ fn snapshot() -> ToRenderer {
         binding_gen: BindingGen(0),
         events: EventSet::default(),
         rect: PxRect::default(),
+        content: None,
     };
     let child = NodeRecord {
         id: NodeId(2),

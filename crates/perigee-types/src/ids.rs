@@ -9,7 +9,7 @@ macro_rules! id {
 }
 
 id! {
-    /// A node in the retained tree. Never reused within a mount. Zero means no node.
+    /// A node in the retained tree. Never reused within a mount. Zero is the surface.
     NodeId(u64);
     /// A scope that owns nodes and nested scopes. Zero is the mount itself.
     OwnerId(u64);
@@ -30,6 +30,11 @@ id! {
     PropId(u16);
     /// Explicit in the descriptor, from 1 to `EventSet::MAX`.
     EventId(u8);
+}
+
+impl NodeId {
+    /// The parent of the root. It is not a node itself.
+    pub const SURFACE: Self = Self(0);
 }
 
 /// The events a node has handlers for.

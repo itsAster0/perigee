@@ -70,6 +70,8 @@ pub enum Op {
     Place {
         id: NodeId,
         rect: PxRect,
+        /// How far the children of a scrolling node reach, with its padding. Never less than `rect`.
+        content: Option<(i32, i32)>,
     },
 }
 
@@ -107,6 +109,8 @@ pub struct NodeRecord {
     pub binding_gen: BindingGen,
     pub events: EventSet,
     pub rect: PxRect,
+    /// As in `Op::Place`.
+    pub content: Option<(i32, i32)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -341,7 +345,7 @@ wire_structs! {
     Target { surface, mount_gen, attachment }
     Palette { light, dark, light_contrast, dark_contrast }
     Span { text, size, weight, italic, color }
-    NodeRecord { id, kind, parent, props, binding_gen, events, rect }
+    NodeRecord { id, kind, parent, props, binding_gen, events, rect, content }
     Batch { target, base_rev, rev, env_rev, ops }
     Snapshot { target, rev, env_rev, nodes }
     Event { target, node, binding_gen, observed_rev, name, seq, payload }
@@ -382,7 +386,7 @@ wire_enums! {
         5 => Move { parent, id, index },
         6 => Remove { id },
         7 => Bind { id, binding_gen, events },
-        8 => Place { id, rect },
+        8 => Place { id, rect, content },
     }
     ControlKind, "control" { 1 => Attach, 2 => Detach, 3 => Resync, 4 => ConfirmHealthy, }
     ToRenderer, "message" { 1 => Batch(value), 2 => Snapshot(value), }
@@ -477,7 +481,7 @@ impl Listed for Op {
 
 impl Listed for NodeRecord {
     const LIMIT: usize = MAX_MESSAGE;
-    const SMALLEST: usize = 39;
+    const SMALLEST: usize = 40;
 }
 
 impl Listed for Span {

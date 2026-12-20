@@ -263,7 +263,7 @@ return table.freeze({
 	}) :: (ButtonProps) -> component.Node,
 	Scroll = component.define({
 		name = "@perigee/scroll",
-		fingerprint = "2cb963cf1e08fcfb",
+		fingerprint = "2aa4a14a87ad8eba",
 		children = "many",
 		props = {
 			axis = { 1 },
