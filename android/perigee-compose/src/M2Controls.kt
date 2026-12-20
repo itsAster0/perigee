@@ -1,9 +1,12 @@
 package dev.perigee.builtins
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.drawable.BitmapDrawable
 import android.os.Handler
 import android.os.Looper
+import java.io.File
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -67,6 +70,7 @@ import dev.perigee.api.ColorPart
 import dev.perigee.api.ColorRole
 import dev.perigee.api.ControlMetrics
 import dev.perigee.api.Edges
+import dev.perigee.api.ImageSources
 import dev.perigee.builtins.generated.ImageCodec
 import dev.perigee.builtins.generated.ImageFit
 import dev.perigee.builtins.generated.ImageProps
@@ -223,16 +227,39 @@ internal fun contentScaleFor(fit: ImageFit): ContentScale = when (fit) {
     ImageFit.None -> ContentScale.None
 }
 
-@Suppress("DiscouragedApi")
-private fun loadLocalDrawableBitmap(context: Context, source: String): ImageBitmap? {
-    val name = source.removePrefix("drawable:").trim()
-    if (name.isEmpty() || name.contains("://") || name.contains('/')) return null
-    val resId = runCatching { context.resources.getIdentifier(name, "drawable", context.packageName) }
-        .getOrDefault(0)
-    if (resId == 0) return null
-    val drawable = runCatching { context.getDrawable(resId) }.getOrNull() ?: return null
-    return (drawable as? BitmapDrawable)?.bitmap?.asImageBitmap()
+private fun imageSandboxRoots(context: Context): List<File> = listOfNotNull(
+    runCatching { context.filesDir }.getOrNull(),
+    runCatching { context.cacheDir }.getOrNull(),
+    runCatching { context.noBackupFilesDir }.getOrNull(),
+    runCatching { context.codeCacheDir }.getOrNull(),
+)
+
+private fun decodeBoundedBitmap(bytes: ByteArray): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (!ImageSources.validDimensions(bounds.outWidth, bounds.outHeight)) return null
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
 }
+
+@Suppress("DiscouragedApi")
+private fun loadLocalDrawableBitmap(context: Context, source: String): ImageBitmap? =
+    when (val resolved = ImageSources.resolve(source, imageSandboxRoots(context))) {
+        null -> null
+        is ImageSources.Resolved.Bytes -> {
+            runCatching { decodeBoundedBitmap(resolved.data)?.asImageBitmap() }.getOrNull()
+        }
+        is ImageSources.Resolved.Resource -> {
+            val resId = runCatching {
+                context.resources.getIdentifier(resolved.name, "drawable", context.packageName)
+            }.getOrDefault(0)
+            if (resId == 0) {
+                null
+            } else {
+                val drawable = runCatching { context.getDrawable(resId) }.getOrNull()
+                (drawable as? BitmapDrawable)?.bitmap?.asImageBitmap()
+            }
+        }
+    }
 
 internal object ImageBinding : ComponentBinding<ImageProps> {
     override val codec = ImageCodec

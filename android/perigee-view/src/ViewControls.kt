@@ -2,10 +2,13 @@ package dev.perigee.view
 
 import android.content.Context
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.RectF
+import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.text.Editable
 import android.text.InputType
@@ -21,7 +24,9 @@ import dev.perigee.api.ColorPart
 import dev.perigee.api.ColorRole
 import dev.perigee.api.ControlMetrics
 import dev.perigee.api.Edges
+import dev.perigee.api.ImageSources
 import dev.perigee.api.PxRect
+import java.io.File
 import dev.perigee.builtins.generated.ImageCodec
 import dev.perigee.builtins.generated.ImageFit
 import dev.perigee.builtins.generated.ImageProps
@@ -52,14 +57,35 @@ internal fun imageScaleTypeFor(fit: ImageFit): ImageView.ScaleType = when (fit) 
     ImageFit.None -> ImageView.ScaleType.CENTER
 }
 
-@Suppress("DiscouragedApi")
-private fun loadLocalDrawable(context: Context, source: String): Drawable? {
-    val name = source.removePrefix("drawable:").trim()
-    if (name.isEmpty() || name.contains("://") || name.contains('/')) return null
-    val resId = runCatching { context.resources.getIdentifier(name, "drawable", context.packageName) }.getOrDefault(0)
-    if (resId == 0) return null
-    return runCatching { context.getDrawable(resId) }.getOrNull()
+private fun imageSandboxRoots(context: Context): List<File> = listOfNotNull(
+    runCatching { context.filesDir }.getOrNull(),
+    runCatching { context.cacheDir }.getOrNull(),
+    runCatching { context.noBackupFilesDir }.getOrNull(),
+    runCatching { context.codeCacheDir }.getOrNull(),
+)
+
+private fun decodeBoundedBitmap(bytes: ByteArray): Bitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (!ImageSources.validDimensions(bounds.outWidth, bounds.outHeight)) return null
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
 }
+
+@Suppress("DiscouragedApi")
+private fun loadLocalDrawable(context: Context, source: String): Drawable? =
+    when (val resolved = ImageSources.resolve(source, imageSandboxRoots(context))) {
+        null -> null
+        is ImageSources.Resolved.Bytes -> {
+            val bitmap = runCatching { decodeBoundedBitmap(resolved.data) }.getOrNull() ?: return null
+            BitmapDrawable(context.resources, bitmap)
+        }
+        is ImageSources.Resolved.Resource -> {
+            val resId = runCatching {
+                context.resources.getIdentifier(resolved.name, "drawable", context.packageName)
+            }.getOrDefault(0)
+            if (resId == 0) null else runCatching { context.getDrawable(resId) }.getOrNull()
+        }
+    }
 
 class PerigeeImageView(context: Context) : ImageView(context) {
     private var props: ImageProps = ImageCodec.initial

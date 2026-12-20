@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import CoreGraphics
 import Foundation
+import ImageIO
 import PerigeeAPI
 import UIKit
 
@@ -749,7 +750,79 @@ public final class ScrollUIKitBinding: UIKitComponentBinding {
     }
 }
 
-// MARK: - 5. Image (UIImageView with fit/tint)
+// MARK: - 5. Image (UIImageView with fit/tint, data URI, and sandbox file:// decoding)
+
+internal func decodeBoundedUIImage(_ data: Data) -> UIImage? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+          let width = properties[kCGImagePropertyPixelWidth] as? Int,
+          let height = properties[kCGImagePropertyPixelHeight] as? Int,
+          ImageSources.validDimensions(width: width, height: height)
+    else {
+        return nil
+    }
+    return UIImage(data: data)
+}
+
+internal func loadLocalUIImage(source: String, sandboxRoots: [URL] = ImageSources.defaultSandboxRoots()) -> UIImage? {
+    switch ImageSources.resolve(source, sandboxRoots: sandboxRoots) {
+    case .none:
+        return nil
+    case .bytes(let data):
+        return decodeBoundedUIImage(data)
+    case .resource(let name):
+        return UIImage(systemName: name) ?? UIImage(named: name)
+    }
+}
+
+public final class PerigeeImageView: UIImageView {
+    private var loadedSource: String?
+    private var loadedBaseImage: UIImage?
+    private var currentTint: ColorValue?
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func bindImage(scope: UIKitNodeScope<ImageProps>) {
+        switch scope.props.fit {
+        case .contain: contentMode = .scaleAspectFit
+        case .cover: contentMode = .scaleAspectFill
+        case .fill: contentMode = .scaleToFill
+        case .none: contentMode = .center
+        }
+        if loadedSource != scope.props.source {
+            loadedSource = scope.props.source
+            loadedBaseImage = loadLocalUIImage(source: scope.props.source)
+        }
+        currentTint = scope.props.tint
+        if let tint = scope.props.tint {
+            image = loadedBaseImage?.withRenderingMode(.alwaysTemplate)
+            tintColor = scope.theme.resolve(tint)
+        } else {
+            image = loadedBaseImage
+            tintColor = nil
+        }
+        SharedViewStyle.applyAccessibility(
+            to: self,
+            shared: scope.shared,
+            node: scope.node,
+            defaultLabel: scope.props.alt,
+            defaultTraits: [.image]
+        )
+    }
+
+    func updateAppearanceOnly(scope: UIKitNodeScope<ImageProps>) {
+        tintColor = currentTint.map { scope.theme.resolve($0) }
+        setNeedsDisplay()
+    }
+}
 
 public final class ImageUIKitBinding: UIKitComponentBinding {
     public let codec = ImageCodec.shared
@@ -766,47 +839,17 @@ public final class ImageUIKitBinding: UIKitComponentBinding {
     }
 
     public func makeView(scope: UIKitNodeScope<ImageProps>) -> UIView {
-        let iv = UIImageView()
-        iv.clipsToBounds = true
-        return iv
+        PerigeeImageView(frame: .zero)
     }
 
     public func updateView(_ view: UIView, scope: UIKitNodeScope<ImageProps>) {
-        guard let imageView = view as? UIImageView else { return }
-        switch scope.props.fit {
-        case .contain: imageView.contentMode = .scaleAspectFit
-        case .cover: imageView.contentMode = .scaleAspectFill
-        case .fill: imageView.contentMode = .scaleToFill
-        case .none: imageView.contentMode = .center
-        }
-        if !scope.props.source.isEmpty {
-            let loaded = UIImage(systemName: scope.props.source) ?? UIImage(named: scope.props.source)
-            if scope.props.tint != nil {
-                imageView.image = loaded?.withRenderingMode(.alwaysTemplate)
-            } else {
-                imageView.image = loaded
-            }
-        } else {
-            imageView.image = nil
-        }
-        if let tint = scope.props.tint {
-            imageView.tintColor = scope.theme.resolve(tint)
-        } else {
-            imageView.tintColor = nil
-        }
-        SharedViewStyle.applyAccessibility(
-            to: imageView,
-            shared: scope.shared,
-            node: scope.node,
-            defaultLabel: scope.props.alt,
-            defaultTraits: [.image]
-        )
+        guard let imageView = view as? PerigeeImageView else { return }
+        imageView.bindImage(scope: scope)
     }
 
     public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<ImageProps>) {
-        guard let imageView = view as? UIImageView else { return }
-        imageView.tintColor = scope.props.tint.map { scope.theme.resolve($0) }
-        imageView.setNeedsDisplay()
+        guard let imageView = view as? PerigeeImageView else { return }
+        imageView.updateAppearanceOnly(scope: scope)
     }
 }
 

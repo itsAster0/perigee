@@ -1112,5 +1112,84 @@ final class ControlsIntegrationTests: XCTestCase {
             UIKitPlatformRegistry.controlMetrics(for: defaultSelected)
         )
     }
+
+    // MARK: - 6. Image data URI and sandbox file:// decoding
+
+    @MainActor
+    func testImageBindingDecodesDataUriAndSandboxFileUri() throws {
+        let onePxPngBase64 =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        let onePxPngData = try XCTUnwrap(Data(base64Encoded: onePxPngBase64))
+        let dataUri = "data:image/png;base64,\(onePxPngBase64)"
+
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("perigee-uikit-img-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tempDir) }
+        let fileUrl = tempDir.appendingPathComponent("sample.png")
+        try onePxPngData.write(to: fileUrl)
+
+        let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()], design: BuiltinsUIKitPlugin.design)
+        let components = [
+            ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view"),
+            ComponentChoice(name: "@perigee/image", control: "@perigee/uikit-image"),
+        ]
+        let engine = FakeEngine(components: components)
+        let textPort = TextKit2Port()
+        let rootView = UIView(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+        let replay = try SurfaceReplay(engine: engine, registry: registry, rootView: rootView)
+        replay.attach(
+            environment: makeEnvironment(density: 2.0, themeRevision: 1),
+            palette: .defaultLight,
+            textPort: textPort
+        )
+        let target = Target(surface: 1, mountGeneration: 1, attachment: 1)
+
+        replay.deliver(.snapshot(Snapshot(
+            target: target,
+            revision: 1,
+            environment: 1,
+            nodes: [
+                NodeRecord(
+                    id: 1, kind: 1, parent: nil, props: [:], binding: .none,
+                    rect: PxRect(left: 0, top: 0, width: 200, height: 200), content: nil
+                ),
+                NodeRecord(
+                    id: 2, kind: 2, parent: 1,
+                    props: [1: .string(dataUri), 2: .choice(0), 4: .string("Inline PNG")],
+                    binding: .none,
+                    rect: PxRect(left: 0, top: 0, width: 120, height: 48), content: nil
+                ),
+                NodeRecord(
+                    id: 3, kind: 2, parent: 1,
+                    props: [1: .string(fileUrl.absoluteString), 2: .choice(1)],
+                    binding: .none,
+                    rect: PxRect(left: 0, top: 60, width: 120, height: 48), content: nil
+                ),
+                NodeRecord(
+                    id: 4, kind: 2, parent: 1,
+                    props: [1: .string("https://example.com/blocked.png")],
+                    binding: .none,
+                    rect: PxRect(left: 0, top: 120, width: 120, height: 48), content: nil
+                ),
+            ]
+        )))
+
+        let dataImageView = try XCTUnwrap(replay.node(2)?.view as? UIImageView)
+        let dataImg = try XCTUnwrap(dataImageView.image)
+        XCTAssertEqual(Int(dataImg.size.width * dataImg.scale), 1)
+        XCTAssertEqual(Int(dataImg.size.height * dataImg.scale), 1)
+        XCTAssertEqual(dataImageView.contentMode, .scaleAspectFit)
+        XCTAssertEqual(dataImageView.accessibilityLabel, "Inline PNG")
+
+        let fileImageView = try XCTUnwrap(replay.node(3)?.view as? UIImageView)
+        let fileImg = try XCTUnwrap(fileImageView.image)
+        XCTAssertEqual(Int(fileImg.size.width * fileImg.scale), 1)
+        XCTAssertEqual(Int(fileImg.size.height * fileImg.scale), 1)
+        XCTAssertEqual(fileImageView.contentMode, .scaleAspectFill)
+
+        let blockedImageView = try XCTUnwrap(replay.node(4)?.view as? UIImageView)
+        XCTAssertNil(blockedImageView.image)
+    }
 }
 #endif
