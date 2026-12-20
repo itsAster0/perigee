@@ -4,16 +4,18 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
-import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.os.Debug
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
-import android.view.ViewTreeObserver
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -21,6 +23,8 @@ import dev.perigee.api.PerigeeEngine
 import dev.perigee.boltffi.BoltFfiEngine
 import dev.perigee.boltffi.generated.perigeeEngine
 import dev.perigee.builtins.generated.ButtonProps
+import dev.perigee.builtins.generated.ScrollProps
+import dev.perigee.builtins.generated.TextProps
 import dev.perigee.view.PerigeeAccessibilityDelegate
 import dev.perigee.view.PerigeeCanvasGroup
 import dev.perigee.view.PerigeeTextView
@@ -34,62 +38,92 @@ import dev.perigee.view.ViewSurfaceProblem
 import dev.perigee.view.ViewTextPort
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
+import kotlin.math.abs
 
 private const val TAG = "VIEW_BENCH"
 private const val BUNDLE_ASSET = "cards.bundle"
 
-/** Retained engine + View host session that can outlive Activity recreation. */
-private class CardsViewSession(
+/** A loaded engine with its retained text port and control registry, reused across in-host mounts. */
+private class WarmViewEngine(
     val engine: PerigeeEngine,
     val textPort: ViewTextPort,
     val registry: ViewPlatformRegistry,
-    val host: PerigeeViewHost,
-    val feed: Feed,
-) {
-    var dark: Boolean = false
-    var fontScale: Float = 1f
-    var workload: String = "none"
-    var usableReported: Boolean = false
-    var disposed: Boolean = false
-        private set
+) : AutoCloseable {
+    fun createHost(input: Map<String, Any>): PerigeeViewHost =
+        PerigeeViewHost(
+            engine = engine,
+            textPort = textPort,
+            registry = registry,
+            surface = 1,
+            input = input,
+        )
 
-    fun dispose() {
-        if (disposed) return
-        disposed = true
-        host.dispose()
+    override fun close() {
         engine.close()
     }
 }
 
+/** Retained warm engine + View host state that can outlive Activity recreation. */
+private class CardsViewState {
+    var warm: WarmViewEngine? = null
+    var host: PerigeeViewHost? = null
+    var feed: Feed? = null
+    var hostOnly: Boolean = false
+    var configured: Boolean = false
+    var dark: Boolean = false
+    var fontScale: Float = 1f
+    var workload: String = "edit"
+    var timed: Boolean = false
+    var starting: Boolean = false
+    var disposed: Boolean = false
+        private set
+
+    fun unmount() {
+        host?.dispose()
+        host = null
+        feed = null
+    }
+
+    fun disposeAll() {
+        if (disposed) return
+        disposed = true
+        host?.dispose()
+        host = null
+        feed = null
+        warm?.close()
+        warm = null
+    }
+}
+
 private object CardsViewRuntime {
-    var session: CardsViewSession? = null
+    var state: CardsViewState? = null
 }
 
 /**
  * Pure Android `Activity` hosting the 200-card Perigee benchmark screen on the retained
  * [PerigeeViewSurface] renderer (zero Compose, zero Material, zero `androidx.*`).
  *
- * Supported `am start --es do <cmd>` commands:
- * - `design:retro` / `design:default` — live design swap on the active mount
- * - `palette` — light/dark palette-only toggle (logs `VIEW_BENCH: palette_relayouts=<delta>`)
- * - `font` — font scale 1.0 / 1.3 toggle
- * - `a11y_audit` — live View hierarchy TalkBack + text-cache audit (`VIEW_AUDIT: ...`)
- * - `workload:edit|reorder|bulk|none` — periodic feed update workload
+ * Supports both the standard `bench.py` (`PERIGEE_BENCH`) protocol and View-specific commands:
+ * - `workload:edit|reorder|bulk|none`, `time:<workload>`, `palette`, `font`, `alloc:<workload>`, `mounts:<n>`
+ * - `design:retro` / `design:default`, `a11y_audit`
+ * Launch extras: `workload`, `host` (empty screen for in-host mounts), `press` (`x`, `y`).
  */
 class MainActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private lateinit var surface: PerigeeViewSurface
-    private var activeSession: CardsViewSession? = null
+    private lateinit var probe: Probe
+    private lateinit var state: CardsViewState
     private var pendingCommand: String? = null
-    private var preDrawListener: ViewTreeObserver.OnPreDrawListener? = null
     private var startupCancelled = false
+    private var touchSlop = 0
+    private var downX = 0f
+    private var downY = 0f
+    private var expectedCount = 0
 
     private val ticker = object : Runnable {
         override fun run() {
-            val current = activeSession
-            if (current != null && !current.disposed && current.workload != "none") {
-                val update = current.feed.update(current.workload)
-                current.host.updateInput(update.input)
+            if (!state.disposed && state.workload != "none") {
+                tick(state.workload)
             }
             main.postDelayed(this, 500L)
         }
@@ -97,55 +131,108 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        touchSlop = ViewConfiguration.get(this).scaledTouchSlop
         val initialPalette = ViewPalette.fromContext(this)
         window.decorView.setBackgroundColor(initialPalette.surface)
 
         surface = PerigeeViewSurface(this)
         setContentView(surface)
+        probe = Probe(window.decorView)
+
+        val current = CardsViewRuntime.state?.takeIf { !it.disposed } ?: CardsViewState().also {
+            it.dark = initialPalette.dark
+            CardsViewRuntime.state = it
+        }
+        state = current
 
         pendingCommand = intent.getStringExtra("do")
-        val initialWorkload = intent.getStringExtra("workload")
-
-        val retained = CardsViewRuntime.session
-        if (retained != null && !retained.disposed) {
-            if (initialWorkload != null) retained.workload = initialWorkload
-            attachSession(retained)
+        if (!current.configured) {
+            current.configured = true
+            current.hostOnly = intent.hasExtra("host")
+            intent.getStringExtra("workload")?.let { current.workload = it }
+            if (!current.hostOnly) {
+                if (savedInstanceState == null) {
+                    probe.expect(
+                        "usable",
+                        start = SystemClock.uptimeMillis() * 1_000_000,
+                        beforeDraw = { state.host?.shows(::isAddButton) == true },
+                        afterDraw = { (state.host?.presented ?: 0L) > 0L },
+                    ) {
+                        val host = state.host ?: return@expect
+                        host.confirmHealthy()
+                        reportFullyDrawn()
+                        Log.i(TAG, "VIEW_BENCH: usable cards=${state.feed?.size ?: 0} rev=${host.presented}")
+                        if (intent.hasExtra("press")) press(host)
+                    }
+                }
+                mountAsync()
+            }
         } else {
-            startSessionAsync(
-                initialDark = initialPalette.dark,
-                initialWorkload = initialWorkload ?: "none",
-            )
+            intent.getStringExtra("workload")?.let { current.workload = it }
+            current.host?.let { bindHost(it) }
         }
         main.postDelayed(ticker, 500L)
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        val command = intent.getStringExtra("do") ?: return
-        val current = activeSession
-        if (current == null || current.disposed) {
-            pendingCommand = command
-            return
-        }
-        handleCommand(current, command)
     }
 
     override fun onDestroy() {
         startupCancelled = true
         main.removeCallbacksAndMessages(null)
-        detachUsableWatcher()
+        probe.clear()
         surface.unbind()
         if (isFinishing) {
-            activeSession?.dispose()
-            if (CardsViewRuntime.session === activeSession) {
-                CardsViewRuntime.session = null
+            state.disposeAll()
+            if (CardsViewRuntime.state === state) {
+                CardsViewRuntime.state = null
             }
         }
-        activeSession = null
         super.onDestroy()
     }
 
-    private fun startSessionAsync(initialDark: Boolean, initialWorkload: String) {
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        probe.touched(event)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            downX = event.x
+            downY = event.y
+        }
+        val handled = super.dispatchTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_UP) {
+            val host = state.host
+            if (host != null && isTap(event) && hitAdd(event)) {
+                val current = countOf(host)
+                if (current != null) {
+                    val next = if (probe.pendingName == "tap") expectedCount + 1 else current + 1
+                    expectedCount = next
+                    val target = "Count: $next"
+                    probe.expectFromTouch(
+                        "tap",
+                        beforeDraw = { host.shows { (it as? TextProps)?.text?.plain == target } },
+                    )
+                }
+            }
+        }
+        return handled
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        val command = intent.getStringExtra("do") ?: return
+        handleCommand(command)
+    }
+
+    private fun mountAsync(onReady: (() -> Unit)? = null) {
+        val warm = state.warm
+        if (warm != null) {
+            val nextFeed = Feed(loadCards(applicationContext))
+            val nextHost = warm.createHost(nextFeed.input())
+            state.host?.dispose()
+            state.feed = nextFeed
+            state.host = nextHost
+            bindHost(nextHost)
+            onReady?.invoke()
+            return
+        }
+        if (state.starting) return
+        state.starting = true
         val appContext = applicationContext
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         val feedRef = AtomicReference<Result<Pair<Feed, Map<String, Any>>>?>()
@@ -175,99 +262,124 @@ class MainActivity : Activity() {
                 val (feed, initialInput) = runCatching { checkNotNull(feedRef.get()).getOrThrow() }
                     .onFailure { engine.close() }
                     .getOrThrow()
-                val host = PerigeeViewHost(
-                    engine = engine,
-                    textPort = textPort,
-                    registry = registry,
-                    surface = 1,
-                    input = initialInput,
-                )
-                CardsViewSession(engine, textPort, registry, host, feed).apply {
-                    dark = initialDark
-                    workload = initialWorkload
-                }
+                val createdWarm = WarmViewEngine(engine, textPort, registry)
+                Triple(createdWarm, feed, initialInput)
             }
             main.post {
-                val created = result.getOrElse { error ->
+                state.starting = false
+                val (createdWarm, feed, initialInput) = result.getOrElse { error ->
                     Log.e(TAG, "startup failed: $error", error)
                     if (!isDestroyed && !isFinishing) {
                         setContentView(recoveryView(this, ViewSurfaceProblem("start", "$error")))
                     }
                     return@post
                 }
-                if (startupCancelled || isDestroyed || isFinishing) {
-                    created.dispose()
+                if (startupCancelled || state.disposed || isDestroyed || isFinishing) {
+                    createdWarm.close()
                     return@post
                 }
-                CardsViewRuntime.session = created
-                attachSession(created)
+                state.warm = createdWarm
+                val host = createdWarm.createHost(initialInput)
+                state.feed = feed
+                state.host = host
+                bindHost(host)
+                onReady?.invoke()
             }
         }
     }
 
-    private fun attachSession(session: CardsViewSession) {
-        activeSession = session
-        surface.bind(session.host) { problem ->
+    private fun bindHost(host: PerigeeViewHost) {
+        surface.bind(host) { problem ->
             recoveryView(this, problem)
-        }
-        if (!session.usableReported) {
-            watchUntilUsable(session)
         }
         val queued = pendingCommand
         if (queued != null) {
             pendingCommand = null
             surface.post {
-                if (!session.disposed) handleCommand(session, queued)
+                if (!state.disposed) handleCommand(queued)
             }
         }
     }
 
-    private fun watchUntilUsable(session: CardsViewSession) {
-        detachUsableWatcher()
-        val listener = ViewTreeObserver.OnPreDrawListener {
-            if (session.disposed || session.usableReported) {
-                detachUsableWatcher()
-                return@OnPreDrawListener true
-            }
-            val host = session.host
-            if (host.shows(::isAddButton)) {
-                val checkCommitted = Runnable {
-                    val finish = {
-                        if (!session.disposed && !session.usableReported && host.presented > 0L) {
-                            session.usableReported = true
-                            detachUsableWatcher()
-                            host.confirmHealthy()
-                            reportFullyDrawn()
-                            Log.i(TAG, "VIEW_BENCH: usable cards=${session.feed.size} rev=${host.presented}")
-                        }
-                    }
-                    if (host.presented > 0L) finish() else main.post { finish() }
-                }
-                if (Build.VERSION.SDK_INT >= 29) {
-                    surface.viewTreeObserver.registerFrameCommitCallback(checkCommitted)
-                } else {
-                    surface.post { surface.post(checkCommitted) }
-                }
-            }
-            true
-        }
-        preDrawListener = listener
-        surface.viewTreeObserver.addOnPreDrawListener(listener)
+    private fun tick(kind: String) {
+        val currentFeed = state.feed ?: return
+        val host = state.host ?: return
+        val start = System.nanoTime()
+        val update = currentFeed.update(kind)
+        host.updateInput(update.input)
+        if (state.timed) timeUpdate(kind, update.key, update.value, start, host)
     }
 
-    private fun detachUsableWatcher() {
-        val listener = preDrawListener ?: return
-        preDrawListener = null
-        if (surface.viewTreeObserver.isAlive) {
-            surface.viewTreeObserver.removeOnPreDrawListener(listener)
+    private fun timeUpdate(workload: String, key: String, value: Any, start: Long, host: PerigeeViewHost) {
+        val check: () -> Boolean = when (key) {
+            "first" -> {
+                val title = value as String
+                { firstCardTitle(host) == title }
+            }
+            else -> {
+                val body = value as String
+                { host.shows { (it as? TextProps)?.text?.plain == body } }
+            }
         }
+        probe.expect("update-$workload", start, beforeDraw = check)
     }
 
-    private fun handleCommand(session: CardsViewSession, command: String) {
+    private fun handleCommand(command: String) {
         val name = command.substringBefore(':')
         val arg = if (':' in command) command.substringAfter(':') else ""
         when (name) {
+            "workload" -> {
+                state.workload = arg.ifBlank { "none" }
+                state.timed = false
+                probe.clear()
+                Log.i(TAG, "VIEW_BENCH: workload=${state.workload}")
+            }
+
+            "time" -> {
+                state.workload = arg.ifBlank { "none" }
+                state.timed = state.workload != "none"
+                if (!state.timed) probe.clear()
+            }
+
+            "palette" -> {
+                val host = state.host ?: return
+                val before = host.presented
+                val beforePalette = host.palettePresented
+                val nextDark = !state.dark
+                state.dark = nextDark
+                val nextPalette = if (nextDark) ViewPalette.Dark else ViewPalette.Light
+                val beforeRelayouts = totalRelayoutCount(surface.canvasGroup)
+                window.decorView.setBackgroundColor(nextPalette.surface)
+                host.applyPaletteOnly(nextPalette)
+                surface.invalidate()
+                probe.expect(
+                    "palette",
+                    afterDraw = { host.palettePresented > beforePalette || host.presented > before },
+                ) {
+                    val delta = totalRelayoutCount(surface.canvasGroup) - beforeRelayouts
+                    Log.i(TAG, "VIEW_BENCH: palette_relayouts=$delta dark=$nextDark")
+                }
+            }
+
+            "font" -> {
+                val host = state.host ?: return
+                val before = host.presented
+                val nextScale = if (state.fontScale == 1f) 1.3f else 1f
+                state.fontScale = nextScale
+                surface.setFontScaleOverride(nextScale)
+                probe.expect("font", afterDraw = { host.presented > before })
+                Log.i(TAG, "VIEW_BENCH: font_scale=$nextScale")
+            }
+
+            "alloc" -> allocations(arg)
+
+            "mounts" -> mounts(arg.toInt())
+
             "design" -> {
+                val host = state.host ?: run {
+                    pendingCommand = command
+                    return
+                }
                 val target = when (arg) {
                     "retro" -> RetroViewPlugin.DESIGN
                     "default", ViewBuiltinsPlugin.DESIGN -> ViewBuiltinsPlugin.DESIGN
@@ -276,66 +388,155 @@ class MainActivity : Activity() {
                         return
                     }
                 }
-                session.host.selectDesign(design = target)
-                Log.i(TAG, "VIEW_BENCH: design=$target mount=${session.host.mount}")
-            }
-
-            "palette" -> {
-                val nextDark = !session.dark
-                session.dark = nextDark
-                val nextPalette = if (nextDark) ViewPalette.Dark else ViewPalette.Light
-                val beforeRelayouts = totalRelayoutCount(surface.canvasGroup)
-                session.host.applyPaletteOnly(nextPalette)
-                surface.post {
-                    val delta = totalRelayoutCount(surface.canvasGroup) - beforeRelayouts
-                    Log.i(TAG, "VIEW_BENCH: palette_relayouts=$delta dark=$nextDark")
-                }
-            }
-
-            "font" -> {
-                val nextScale = if (session.fontScale == 1f) 1.3f else 1f
-                session.fontScale = nextScale
-                applyFontScale(nextScale)
-                Log.i(TAG, "VIEW_BENCH: font_scale=$nextScale")
+                host.selectDesign(design = target)
+                Log.i(TAG, "VIEW_BENCH: design=$target mount=${host.mount}")
             }
 
             "a11y_audit" -> {
-                val report = runA11yAudit(session)
+                val report = runA11yAudit()
                 Log.i(TAG, report.formatLog())
-            }
-
-            "workload" -> {
-                session.workload = arg.ifBlank { "none" }
-                Log.i(TAG, "VIEW_BENCH: workload=${session.workload}")
             }
 
             else -> Log.w(TAG, "VIEW_BENCH: unknown command=$command")
         }
+        Log.i(BENCH_TAG, "did $command")
     }
 
-    private fun applyFontScale(scale: Float) {
-        val nextConfig = Configuration(resources.configuration).apply {
-            fontScale = scale
+    /** Presses Add from inside the process, so no adb delay hides a late first input. */
+    private fun press(host: PerigeeViewHost) {
+        val view = window.decorView
+        val x = intent.getFloatExtra("x", 0f)
+        val y = intent.getFloatExtra("y", 0f)
+        val now = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            MotionEvent.obtain(now, now, action, x, y, 0).also { view.dispatchTouchEvent(it); it.recycle() }
         }
-        @Suppress("DEPRECATION")
-        resources.updateConfiguration(nextConfig, resources.displayMetrics)
-        surface.dispatchConfigurationChanged(nextConfig)
+        val deadline = SystemClock.uptimeMillis() + 2_000L
+        main.post(object : Runnable {
+            override fun run() {
+                val count = countOf(host) ?: 0
+                if (count > 0 || SystemClock.uptimeMillis() >= deadline) {
+                    Log.i(BENCH_TAG, "press count=$count")
+                } else {
+                    main.postDelayed(this, 16)
+                }
+            }
+        })
     }
 
-    private fun runA11yAudit(session: CardsViewSession): ViewA11yAuditReport {
+    private fun allocated() = checkNotNull(Debug.getRuntimeStat("art.gc.bytes-allocated")).toLong()
+
+    /** Java bytes allocated per update, over 40 updates. `none` gives the cost of the measurement. */
+    private fun allocations(workload: String) {
+        state.workload = "none"
+        state.timed = false
+        probe.clear()
+        val start = allocated()
+        var left = 40
+        main.postDelayed(object : Runnable {
+            override fun run() {
+                if (workload != "none") tick(workload)
+                if (--left > 0) main.postDelayed(this, 100)
+                else main.postDelayed({ Log.i(BENCH_TAG, "alloc-$workload ${(allocated() - start) / 40} bytes") }, 500)
+            }
+        }, 100)
+    }
+
+    /** Mounts and disposes the screen inside the running host. */
+    private fun mounts(count: Int) {
+        if (count == 0) {
+            Log.i(BENCH_TAG, "mounts done")
+            return
+        }
+        val start = System.nanoTime()
+        expectedCount = 0
+        mountAsync()
+        probe.expect(
+            "mount",
+            start = start,
+            beforeDraw = { state.host?.shows(::isAddButton) == true },
+            afterDraw = { (state.host?.presented ?: 0L) > 0L },
+        ) {
+            main.postDelayed({
+                surface.unbind()
+                state.unmount()
+                main.postDelayed({ mounts(count - 1) }, 250)
+            }, 250)
+        }
+    }
+
+    private fun isTap(event: MotionEvent): Boolean =
+        abs(event.x - downX) <= touchSlop && abs(event.y - downY) <= touchSlop
+
+    private fun hitAdd(event: MotionEvent): Boolean {
+        val addView = findAddView(surface.canvasGroup) ?: return false
+        val loc = IntArray(2)
+        addView.getLocationInWindow(loc)
+        val x = event.x
+        val y = event.y
+        return x >= loc[0] && x <= loc[0] + addView.width && y >= loc[1] && y <= loc[1] + addView.height
+    }
+
+    private fun runA11yAudit(): ViewA11yAuditReport {
         val density = resources.displayMetrics.density.coerceAtLeast(1f)
         val collected = ArrayList<ViewA11yAuditNode>()
         collectViewA11yNodes(surface.canvasGroup, density, collected)
+        val textPort = state.warm?.textPort
         val stats = ViewTextPortStats(
-            measureCalls = session.textPort.measureCalls,
-            cacheHits = session.textPort.cacheHits,
-            drawReuses = session.textPort.drawReuses,
+            measureCalls = textPort?.measureCalls ?: 0L,
+            cacheHits = textPort?.cacheHits ?: 0L,
+            drawReuses = textPort?.drawReuses ?: 0L,
         )
         return evaluateViewA11yAudit(collected, stats)
     }
 }
 
 private fun isAddButton(props: Any): Boolean = props is ButtonProps && props.label == "Add"
+
+private fun countOf(host: PerigeeViewHost): Int? {
+    var found: Int? = null
+    host.shows { props ->
+        val text = (props as? TextProps)?.text?.plain ?: return@shows false
+        if (text.startsWith("Count: ")) {
+            found = text.removePrefix("Count: ").toIntOrNull()
+            true
+        } else {
+            false
+        }
+    }
+    return found
+}
+
+private fun firstCardTitle(host: PerigeeViewHost): String? {
+    var inScroll = false
+    var title: String? = null
+    host.shows { props ->
+        when {
+            props is ScrollProps -> {
+                inScroll = true
+                false
+            }
+            inScroll && props is TextProps -> {
+                title = props.text.plain
+                true
+            }
+            else -> false
+        }
+    }
+    return title
+}
+
+private fun findAddView(view: View): View? {
+    if (view.visibility != View.VISIBLE) return null
+    val label = (view as? TextView)?.text?.toString() ?: view.contentDescription?.toString()
+    if (label == "Add" && view.isClickable) return view
+    if (view is ViewGroup) {
+        for (i in 0 until view.childCount) {
+            findAddView(view.getChildAt(i))?.let { return it }
+        }
+    }
+    return null
+}
 
 private fun totalRelayoutCount(view: View): Long {
     var total = when (view) {

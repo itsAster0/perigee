@@ -217,3 +217,16 @@ set -eu
 (cd samples/cards/bridge && boltffi pack apple --release --simulator-only)
 (cd samples/tracker/bridge && boltffi pack apple --release --simulator-only)
 """
+
+[tasks.ios-cards]
+description = "Build, install, and launch PerigeeCards on the booted iOS Simulator"
+depends = ["cards-assets"]
+run = """
+set -eu
+SIM_ID="$(xcrun simctl list devices booted | grep -oE '[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}' | head -n 1)"
+if [ -z "$SIM_ID" ]; then echo "No booted iOS simulator found"; exit 1; fi
+xcodebuild -project ios/Samples/CardsApp/PerigeeCards.xcodeproj -scheme PerigeeCards -configuration Debug -destination "platform=iOS Simulator,id=$SIM_ID" -derivedDataPath build/ios-cards -quiet build
+xcrun simctl terminate "$SIM_ID" dev.perigee.cards.ios >/dev/null 2>&1 || true
+xcrun simctl install "$SIM_ID" build/ios-cards/Build/Products/Debug-iphonesimulator/PerigeeCards.app
+xcrun simctl launch "$SIM_ID" dev.perigee.cards.ios
+"""
