@@ -45,6 +45,7 @@ public data class TextRequest(
     val locale: String,
     val rtl: Boolean,
     val width: TextWidth,
+    val selection: Long = 0L,
 )
 
 public class TextMetrics(

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use perigee_builtins::{Components, components};
+use perigee_builtins::components;
 use perigee_core::Observer;
 use perigee_core::*;
 use perigee_pack::{BundleSnapshot, bundle};
@@ -47,6 +47,35 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 pub const PAD: &str = "@test/pad";
 pub const TAP: EventId = EventId(1);
+
+/// The four M1 built-ins used by recorded protocol sessions and `Client::find`.
+struct RecordedComponents;
+
+impl Plugin for RecordedComponents {
+    fn id(&self) -> &str {
+        "@perigee/builtins"
+    }
+
+    fn api(&self) -> VersionRange {
+        VersionRange::compatible(SDK_VERSION)
+    }
+
+    fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), PluginError> {
+        const RECORDED: &[&str] = &[
+            components::button::NAME,
+            components::scroll::NAME,
+            components::text::NAME,
+            components::view::NAME,
+        ];
+        for spec in components::components() {
+            if RECORDED.contains(&spec.name.as_ref()) {
+                registrar.component(spec);
+            }
+        }
+        registrar.script(components::SCRIPT);
+        Ok(())
+    }
+}
 
 /// A component whose event carries a point.
 struct Pad;
@@ -437,7 +466,7 @@ impl World {
             debug: true,
         })
         .vm_factory(factory)
-        .plugin(Components)
+        .plugin(RecordedComponents)
         .plugin(Pad)
         .plugin(self.offer.clone())
         .provider("@test/offer")

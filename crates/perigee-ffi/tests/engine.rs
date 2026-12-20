@@ -248,8 +248,10 @@ fn bad_calls_name_their_problem() {
     .encode();
     other[0] = 99;
     assert_eq!(code(app.engine.receive(other)), PerigeeErrorCode::Protocol);
+    let mut bad_tag = PROTOCOL_VERSION.to_le_bytes().to_vec();
+    bad_tag.push(77);
     assert_eq!(
-        code(app.engine.receive(vec![1, 0, 77])),
+        code(app.engine.receive(bad_tag)),
         PerigeeErrorCode::Malformed
     );
     assert_eq!(

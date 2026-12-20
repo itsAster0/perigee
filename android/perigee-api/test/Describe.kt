@@ -66,13 +66,16 @@ private fun describe(op: Op): Any = when (op) {
         "bind" to num(op.id), "binding_gen" to num(op.binding.generation),
         "events" to num(op.binding.events.toUInt().toLong()),
     )
-    is Op.Place -> mapOf("place" to num(op.id), "rect" to describe(op.rect), "content" to describe(op.content))
+    is Op.Place -> mapOf(
+        "place" to num(op.id), "rect" to describe(op.rect), "content" to describe(op.content),
+        "measure_rev" to num(op.measureRev),
+    )
 }
 
 fun describe(node: NodeRecord) = mapOf(
     "id" to num(node.id), "kind" to num(node.kind), "parent" to num(node.parent), "props" to describe(node.props),
     "binding_gen" to num(node.binding.generation), "events" to num(node.binding.events.toUInt().toLong()),
-    "rect" to describe(node.rect), "content" to describe(node.content),
+    "rect" to describe(node.rect), "content" to describe(node.content), "measure_rev" to num(node.measureRev),
 )
 
 fun describe(message: ToRenderer): Map<String, Any?> = when (message) {
@@ -94,6 +97,7 @@ fun describe(request: TextRequest): Map<String, Any?> = mapOf(
     "ellipsis" to request.ellipsis, "max_lines" to num(request.maxLines), "density" to request.density,
     "font_scale" to request.fontScale, "font_rev" to num(request.fontRevision),
     "generation" to num(request.generation), "locale" to request.locale, "rtl" to request.rtl,
+    "selection" to request.selection.toString(),
     "width" to when (val width = request.width) {
         is TextWidth.Definite -> num(width.px)
         TextWidth.Min -> "min"

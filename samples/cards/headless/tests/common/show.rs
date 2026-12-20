@@ -71,7 +71,9 @@ impl Names {
             Op::Bind {
                 id, binding_gen, ..
             } => format!("bind {}#{}", id.0, binding_gen.0),
-            Op::Place { id, rect, content } => format!("place {}{}", id.0, place(rect, *content)),
+            Op::Place {
+                id, rect, content, ..
+            } => format!("place {}{}", id.0, place(rect, *content)),
         }
     }
 }

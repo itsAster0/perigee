@@ -37,7 +37,12 @@ public sealed interface Op {
     /** Takes the children along. */
     public data class Remove(override val id: Long) : Op
     public data class Bind(override val id: Long, val binding: Binding) : Op
-    public data class Place(override val id: Long, val rect: PxRect, val content: PxSize?) : Op
+    public data class Place(
+        override val id: Long,
+        val rect: PxRect,
+        val content: PxSize?,
+        val measureRev: Long? = null,
+    ) : Op
 }
 
 public data class NodeRecord(
@@ -48,6 +53,7 @@ public data class NodeRecord(
     val binding: Binding,
     val rect: PxRect,
     val content: PxSize?,
+    val measureRev: Long? = null,
 )
 
 public sealed interface ToRenderer {
@@ -102,5 +108,15 @@ public sealed interface ToEngine {
         override val target: Target,
         val revision: Long,
         val environment: Environment,
+    ) : ToEngine
+
+    public data class IslandReport(
+        override val target: Target,
+        val node: Long,
+        val environment: Long,
+        val measureRev: Long,
+        val sequence: Long,
+        val widthPx: Int,
+        val heightPx: Int,
     ) : ToEngine
 }

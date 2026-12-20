@@ -153,11 +153,13 @@ fn batch() -> ToRenderer {
                 id,
                 rect,
                 content: None,
+                measure_rev: None,
             },
             Op::Place {
                 id,
                 rect,
                 content: Some((1080, 9000)),
+                measure_rev: Some(MeasureRev(7)),
             },
             Op::Remove { id },
         ],
@@ -174,6 +176,7 @@ fn snapshot() -> ToRenderer {
         events: EventSet::default(),
         rect: PxRect::default(),
         content: None,
+        measure_rev: None,
     };
     let child = NodeRecord {
         id: NodeId(2),
@@ -181,6 +184,7 @@ fn snapshot() -> ToRenderer {
         props: every_value(),
         binding_gen: BindingGen(6),
         events: EventSet(1),
+        measure_rev: Some(MeasureRev(3)),
         ..root.clone()
     };
     ToRenderer::Snapshot(Snapshot {
@@ -243,6 +247,15 @@ fn to_engine() -> Vec<ToEngine> {
                 metrics: Arc::new(metrics),
                 ..Env::default()
             },
+        }),
+        ToEngine::IslandReport(IslandReport {
+            target: TARGET,
+            node: NodeId(2),
+            env_rev: EnvRev(3),
+            measure_rev: MeasureRev(5),
+            seq: 11,
+            width_px: 320,
+            height_px: 180,
         }),
     ];
     for kind in [
@@ -378,7 +391,7 @@ fn bytes_are_pinned() {
         rev: Rev(9),
     });
     let expected = [
-        1, 0, // protocol
+        2, 0, // protocol
         2, // ack
         7, 0, 0, 0, // surface
         3, 0, 0, 0, // mount
@@ -386,6 +399,29 @@ fn bytes_are_pinned() {
         9, 0, 0, 0, 0, 0, 0, 0, // revision
     ];
     assert_eq!(ack.encode(), expected);
+    let report = ToEngine::IslandReport(IslandReport {
+        target: TARGET,
+        node: NodeId(2),
+        env_rev: EnvRev(3),
+        measure_rev: MeasureRev(4),
+        seq: 5,
+        width_px: 320,
+        height_px: 180,
+    });
+    let expected_report = [
+        2, 0, // protocol
+        5, // island report
+        7, 0, 0, 0, // surface
+        3, 0, 0, 0, // mount
+        8, 7, 6, 5, 4, 3, 2, 1, // attachment
+        2, 0, 0, 0, 0, 0, 0, 0, // node
+        3, 0, 0, 0, 0, 0, 0, 0, // env_rev
+        4, 0, 0, 0, 0, 0, 0, 0, // measure_rev
+        5, 0, 0, 0, 0, 0, 0, 0, // seq
+        64, 1, 0, 0, // width_px (320)
+        180, 0, 0, 0, // height_px (180)
+    ];
+    assert_eq!(report.encode(), expected_report);
 }
 
 fn nested(depth: usize) -> Value {
@@ -420,6 +456,7 @@ fn host_messages_roundtrip() {
                 generation: 4,
                 locale: "te-IN".to_owned(),
                 rtl: false,
+                selection: 42,
             }),
         }),
         width: TextWidth::Definite(320),

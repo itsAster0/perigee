@@ -2,22 +2,23 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use perigee_pack::{Active, BundleSnapshot, PackError};
 use perigee_sdk::limits::{InvalidLimit, Limits, Pool, Reservation};
 use perigee_sdk::{
-    BundleRequest, LifecycleEvent, Plugin, ProviderError, Registry, RegistryBuilder, RegistryError,
-    Renderer,
+    BundleRequest, DesignSelection, LifecycleEvent, Plugin, ProviderError, Registry,
+    RegistryBuilder, RegistryError, Renderer,
 };
 use perigee_types::error::{FaultCode, Phase};
-use perigee_types::pack::Installed;
-use perigee_types::schema::Platform;
+use perigee_types::pack::{Candidate, Hash, Installed};
+use perigee_types::schema::{Name, Platform};
 use perigee_types::text::TextPort;
 use perigee_types::wire::{MAX_MESSAGE, ToEngine, WireError};
 use perigee_types::{
-    Clock, ContextGen, Env, Fault, HostEvent, MountGen, NativeRequirement, SessionGen, SurfaceId,
+    BindingGen, Clock, ComponentId, ContextGen, Env, EnvRev, EventSet, Fault, HostEvent,
+    MeasureRev, MountGen, NativeRequirement, NodeId, PropId, PxRect, Rev, SessionGen, SurfaceId,
     Value,
 };
 use perigee_vm::{VmFactory, VmFault};
@@ -199,6 +200,7 @@ impl EngineBuilder {
         let shared = Arc::new(Shared {
             admission: self.config.admission,
             renders: self.renders,
+            debug: self.config.debug,
             registry: registry.clone(),
             installed: installed.clone(),
             clock: clock.clone(),
@@ -209,6 +211,9 @@ impl EngineBuilder {
             headless_mail: Mutex::default(),
             headless_arrivals: Mutex::default(),
             bundles: Mutex::default(),
+            pending_reload: Mutex::default(),
+            reload_state: AtomicU8::new(RELOAD_FRESH),
+            inspections: Mutex::default(),
             generation: AtomicU32::new(0),
             context_gen: AtomicU64::new(0),
             session: AtomicU64::new(0),
@@ -258,10 +263,51 @@ pub(crate) struct Ports {
     pub debug: bool,
 }
 
+const RELOAD_FRESH: u8 = 0;
+const RELOAD_STALE: u8 = 1;
+
+#[derive(Default)]
+struct BundleStore {
+    active: Active,
+    reloaded: Option<Arc<BundleSnapshot>>,
+}
+
+impl BundleStore {
+    fn current(&self) -> Option<&Arc<BundleSnapshot>> {
+        self.reloaded.as_ref().or_else(|| self.active.current())
+    }
+
+    fn activate(
+        &mut self,
+        candidate: Candidate,
+        installed: &Installed,
+    ) -> Result<Arc<BundleSnapshot>, PackError> {
+        let snapshot = self.active.activate(candidate, installed)?;
+        self.reloaded = None;
+        Ok(snapshot)
+    }
+
+    fn set_reloaded(&mut self, snapshot: Arc<BundleSnapshot>) {
+        self.reloaded = Some(snapshot);
+    }
+}
+
+struct ReloadSlot {
+    context_gen: ContextGen,
+    context: Reservation,
+    heap: Reservation,
+}
+
+struct PendingReload {
+    bundle: Arc<BundleSnapshot>,
+    slots: Vec<ReloadSlot>,
+}
+
 /// What both sides see.
 pub(crate) struct Shared {
     admission: Admission,
     renders: bool,
+    debug: bool,
     registry: Arc<Registry>,
     installed: Arc<Installed>,
     clock: Arc<dyn Clock>,
@@ -273,7 +319,10 @@ pub(crate) struct Shared {
     arrivals: Mutex<VecDeque<Arrival>>,
     headless_mail: Mutex<BTreeMap<HeadlessId, Arc<HeadlessMailbox>>>,
     headless_arrivals: Mutex<VecDeque<HeadlessArrival>>,
-    bundles: Mutex<Active>,
+    bundles: Mutex<BundleStore>,
+    pending_reload: Mutex<Option<PendingReload>>,
+    reload_state: AtomicU8,
+    inspections: Mutex<BTreeMap<SurfaceId, Inspection>>,
     generation: AtomicU32,
     context_gen: AtomicU64,
     session: AtomicU64,
@@ -320,6 +369,115 @@ impl fmt::Display for Refused {
 }
 
 impl std::error::Error for Refused {}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SelectDesignError {
+    Registry(RegistryError),
+    Refused(Refused),
+}
+
+impl fmt::Display for SelectDesignError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Registry(error) => error.fmt(f),
+            Self::Refused(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for SelectDesignError {}
+
+/// Whether the active mount reflects the latest hot-reload attempt or a stale prior build.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReloadState {
+    #[default]
+    Fresh,
+    Stale,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReloadError {
+    Unavailable(&'static str),
+    Stopped,
+    Pack(PackError),
+    OverBudget,
+}
+
+impl fmt::Display for ReloadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable(why) => f.write_str(why),
+            Self::Stopped => f.write_str("the engine has stopped"),
+            Self::Pack(error) => error.fmt(f),
+            Self::OverBudget => {
+                f.write_str("over memory budget for hot reload; active mount preserved")
+            }
+        }
+    }
+}
+
+impl std::error::Error for ReloadError {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InspectError {
+    /// Inspector is only active in debug builds.
+    Unavailable,
+    Stopped,
+    NoSurface,
+}
+
+impl fmt::Display for InspectError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable => f.write_str("inspector is unavailable in release mode"),
+            Self::Stopped => f.write_str("the engine has stopped"),
+            Self::NoSurface => f.write_str("no active surface with this ID"),
+        }
+    }
+}
+
+impl std::error::Error for InspectError {}
+
+/// Safe property summary for debug inspection. Never contains private prop values.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InspectedProp {
+    pub id: PropId,
+    pub name: String,
+    pub kind: &'static str,
+}
+
+/// Safe structural summary of one node in a live surface.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InspectedNode {
+    pub id: NodeId,
+    pub kind: ComponentId,
+    pub component: String,
+    pub parent: Option<NodeId>,
+    pub props: Vec<InspectedProp>,
+    pub rect: PxRect,
+    pub content: Option<(i32, i32)>,
+    pub measure_rev: Option<MeasureRev>,
+    pub binding_gen: BindingGen,
+    pub events: EventSet,
+}
+
+/// Safe debug-only snapshot of a live surface with zero private values or panic payloads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inspection {
+    pub surface: SurfaceId,
+    pub mount_gen: MountGen,
+    pub rev: Rev,
+    pub env_rev: EnvRev,
+    pub reload_state: ReloadState,
+    pub selection_id: u64,
+    pub design: Option<String>,
+    pub providers: BTreeMap<String, String>,
+    pub nodes: Vec<InspectedNode>,
+    pub active_tasks: usize,
+    pub active_streams: usize,
+    pub worker_stats: WorkerStats,
+    pub stream_stats: StreamStats,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LoadError {
@@ -644,10 +802,143 @@ impl EngineHandle {
                 check_env(&update.env)?;
                 &update.target
             }
+            ToEngine::IslandReport(report) => &report.target,
         };
         self.mailbox(MountId::of(target))?.post(message)?;
         self.shared.wakeup.notify();
         Ok(())
+    }
+
+    /// Validates a live design/override switch against the retained provider catalog and stages it
+    /// for `surface` without disturbing the active surface on error.
+    pub fn select_design(
+        &self,
+        surface: SurfaceId,
+        design: Option<&str>,
+        overrides: &BTreeMap<Name, Name>,
+    ) -> Result<DesignSelection, SelectDesignError> {
+        if self.shared.stopped.load(Ordering::Acquire) {
+            return Err(SelectDesignError::Refused(Refused::Stopped));
+        }
+        let selection = self
+            .shared
+            .registry
+            .select_design(design, overrides)
+            .map_err(SelectDesignError::Registry)?;
+        let mail = {
+            let mail = lock(&self.shared.mail);
+            mail.iter()
+                .rev()
+                .find(|(id, mailbox)| id.surface == surface && !mailbox.is_disposed())
+                .map(|(_, mailbox)| mailbox.clone())
+        };
+        let Some(mail) = mail else {
+            return Err(SelectDesignError::Refused(Refused::NoMount));
+        };
+        mail.stage_design(Arc::new(selection.clone()))
+            .map_err(SelectDesignError::Refused)?;
+        self.shared.wakeup.notify();
+        Ok(selection)
+    }
+
+    /// Debug-only hot reload of a candidate bundle. Verifies the candidate pack and guards memory
+    /// budget before touching any live mount. On rejection, keeps previous working mounts active
+    /// and marks reload state stale.
+    pub fn reload_candidate(&self, candidate: Candidate) -> Result<Hash, ReloadError> {
+        let shared = &*self.shared;
+        if shared.stopped.load(Ordering::Acquire) {
+            return Err(ReloadError::Stopped);
+        }
+        if !shared.debug {
+            return Err(ReloadError::Unavailable(
+                "hot reload is only available in debug mode",
+            ));
+        }
+        let snapshot = match perigee_pack::verify(candidate, &shared.installed) {
+            Ok(snapshot) => Arc::new(snapshot),
+            Err(error) => {
+                self.mark_reload_stale();
+                return Err(ReloadError::Pack(error));
+            }
+        };
+        let hash = snapshot.hash();
+        let active_ui = {
+            let mail = lock(&shared.mail);
+            mail.values()
+                .filter(|mailbox| mailbox.is_ui() && !mailbox.is_disposed())
+                .count()
+        };
+        if active_ui == 0 {
+            lock(&shared.bundles).set_reloaded(snapshot);
+            shared.reload_state.store(RELOAD_FRESH, Ordering::Release);
+            return Ok(hash);
+        }
+        let mut slots = Vec::with_capacity(active_ui);
+        for _ in 0..active_ui {
+            let Ok((context, heap)) = shared.admission.admit(MountKind::Ui) else {
+                drop(slots);
+                self.mark_reload_stale();
+                return Err(ReloadError::OverBudget);
+            };
+            let Ok(context_gen) = next_context_gen(&shared.context_gen) else {
+                drop(slots);
+                self.mark_reload_stale();
+                return Err(ReloadError::OverBudget);
+            };
+            slots.push(ReloadSlot {
+                context_gen,
+                context,
+                heap,
+            });
+        }
+        {
+            let mut pending = lock(&shared.pending_reload);
+            if shared.stopped.load(Ordering::Acquire) {
+                return Err(ReloadError::Stopped);
+            }
+            *pending = Some(PendingReload {
+                bundle: snapshot,
+                slots,
+            });
+        }
+        shared.wakeup.notify();
+        Ok(hash)
+    }
+
+    /// Current hot-reload freshness state.
+    pub fn reload_state(&self) -> ReloadState {
+        match self.shared.reload_state.load(Ordering::Acquire) {
+            RELOAD_STALE => ReloadState::Stale,
+            _ => ReloadState::Fresh,
+        }
+    }
+
+    /// Debug-only structural inspection of a live surface. Returns `Unavailable` in release mode
+    /// and never exposes private prop values or panic payloads.
+    pub fn inspect(&self, surface: SurfaceId) -> Result<Inspection, InspectError> {
+        if !self.shared.debug {
+            return Err(InspectError::Unavailable);
+        }
+        if self.shared.stopped.load(Ordering::Acquire) {
+            return Err(InspectError::Stopped);
+        }
+        let mut inspection = lock(&self.shared.inspections)
+            .get(&surface)
+            .cloned()
+            .ok_or(InspectError::NoSurface)?;
+        inspection.reload_state = self.reload_state();
+        inspection.worker_stats = self.shared.workers.stats();
+        inspection.stream_stats = self.shared.streams.stats();
+        Ok(inspection)
+    }
+
+    fn mark_reload_stale(&self) {
+        self.shared
+            .reload_state
+            .store(RELOAD_STALE, Ordering::Release);
+        for inspection in lock(&self.shared.inspections).values_mut() {
+            inspection.reload_state = ReloadState::Stale;
+        }
     }
 
     /// Replaces the host's data for a mount. Only the newest value is kept.
@@ -751,6 +1042,7 @@ impl Core {
         self.apply_session_change();
         let mut more = self.arrive();
         more |= self.arrive_headless();
+        self.apply_pending_reload();
         self.drain_completions();
         self.drain_host_events();
 
@@ -763,6 +1055,7 @@ impl Core {
                 Ok(wants) => {
                     more |= wants.more;
                     deadline = [deadline, wants.deadline].into_iter().flatten().min();
+                    self.publish_inspection(&surface);
                     self.surfaces.push_back(surface);
                 }
                 Err(end) => self.retire(surface, end),
@@ -787,6 +1080,7 @@ impl Core {
         more |= self.ports.workers.has_completions();
         more |= self.shared.host_events.has_pending();
         more |= lock(&self.shared.pending_session).is_some();
+        more |= lock(&self.shared.pending_reload).is_some();
 
         if self.surfaces.len() > 1 {
             self.surfaces.rotate_left(1);
@@ -799,6 +1093,108 @@ impl Core {
             Some(deadline) => Next::Until(deadline),
             None => Next::Idle,
         }
+    }
+
+    fn publish_inspection(&self, surface: &Surface) {
+        if !self.ports.debug {
+            return;
+        }
+        let inspection = surface.inspect(&self.ports);
+        lock(&self.shared.inspections).insert(surface.mail.id.surface, inspection);
+    }
+
+    fn clear_inspection(&self, surface_id: SurfaceId) {
+        if !self.ports.debug {
+            return;
+        }
+        if !self
+            .surfaces
+            .iter()
+            .any(|surface| surface.mail.id.surface == surface_id)
+        {
+            lock(&self.shared.inspections).remove(&surface_id);
+        }
+    }
+
+    fn apply_pending_reload(&mut self) {
+        let Some(pending) = lock(&self.shared.pending_reload).take() else {
+            return;
+        };
+        let ui_indices: Vec<usize> = self
+            .surfaces
+            .iter()
+            .enumerate()
+            .filter(|(_, surface)| surface.is_ui() && !surface.mail.is_disposed())
+            .map(|(index, _)| index)
+            .collect();
+        let mut slots = pending.slots.into_iter();
+        let mut replacements: Vec<(usize, Surface)> = Vec::with_capacity(ui_indices.len());
+        let mut failed = false;
+        for &index in &ui_indices {
+            let slot = match slots.next() {
+                Some(slot) => slot,
+                None => {
+                    let Ok((context, heap)) = self.shared.admission.admit(MountKind::Ui) else {
+                        failed = true;
+                        break;
+                    };
+                    let Ok(context_gen) = next_context_gen(&self.shared.context_gen) else {
+                        failed = true;
+                        break;
+                    };
+                    ReloadSlot {
+                        context_gen,
+                        context,
+                        heap,
+                    }
+                }
+            };
+            match self.surfaces[index].reload_shadow(
+                pending.bundle.clone(),
+                slot.context_gen,
+                slot.heap,
+                slot.context,
+                self.current_session,
+                &self.ports,
+            ) {
+                Ok(replacement) => replacements.push((index, replacement)),
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if failed {
+            drop(replacements);
+            drop(slots);
+            self.shared
+                .reload_state
+                .store(RELOAD_STALE, Ordering::Release);
+            for &index in &ui_indices {
+                self.surfaces[index].set_reload_state(ReloadState::Stale);
+                self.publish_inspection(&self.surfaces[index]);
+                notify(
+                    &*self.ports.observer,
+                    self.surfaces[index].mail.id,
+                    MountEvent::Warning(
+                        "hot reload rejected; keeping previous working mount".to_owned(),
+                    ),
+                );
+            }
+            return;
+        }
+        drop(slots);
+        for (index, replacement) in replacements {
+            let mut old = std::mem::replace(&mut self.surfaces[index], replacement);
+            self.surfaces[index].take_link_from(&mut old);
+            old.dispose(&self.ports);
+            self.surfaces[index].set_reload_state(ReloadState::Fresh);
+            self.publish_inspection(&self.surfaces[index]);
+        }
+        lock(&self.shared.bundles).set_reloaded(pending.bundle);
+        self.shared
+            .reload_state
+            .store(RELOAD_FRESH, Ordering::Release);
     }
 
     fn apply_session_change(&mut self) {
@@ -921,6 +1317,7 @@ impl Core {
                     {
                         self.retire(old, End::Disposed);
                     }
+                    self.publish_inspection(&surface);
                     self.surfaces.push_back(surface);
                 }
                 Err(fault) => self.finish(&mail, context_gen, failed(fault)),
@@ -979,8 +1376,10 @@ impl Core {
     fn retire(&self, surface: Surface, end: End) {
         let mail = surface.mail.clone();
         let context = surface.context;
+        let surface_id = mail.id.surface;
         // Nothing may arrive while the cleanups run.
         self.close(&mail);
+        self.clear_inspection(surface_id);
         let now = self.ports.clock.monotonic_ms();
         let event = match end {
             End::Disposed => {
@@ -1166,6 +1565,8 @@ impl Core {
                 });
         }
         self.shared.host_events.clear();
+        lock(&self.shared.pending_reload).take();
+        lock(&self.shared.inspections).clear();
         self.ports.workers.shutdown();
     }
 }

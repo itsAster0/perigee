@@ -14,11 +14,14 @@ mod tree;
 use std::fmt;
 use std::sync::Arc;
 
-use perigee_types::NodeId;
 use perigee_types::text::{MeasureError, MetricsKey};
+use perigee_types::{MeasureRev, NodeId};
 
 pub use cache::CacheLimits;
 pub use tree::Layout;
+
+/// Largest pixel dimension accepted in an island measurement report.
+pub const MAX_ISLAND_PX: i32 = 1_000_000;
 
 /// Nothing from the failed update may be shown. The tree stays usable, and the next `apply` goes
 /// on from there.
@@ -71,11 +74,24 @@ pub enum Recovery {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IslandReport {
     pub node: NodeId,
-    /// Counts up per island.
+    /// Must match the island's engine-issued measurement revision.
+    pub measure_rev: MeasureRev,
+    /// Counts up per island and measurement revision.
     pub seq: u64,
-    /// What the island was laid out with. A report from before a font change is stale.
+    /// What the island was laid out with. A report from before a font or provider change is stale.
     pub key: Arc<MetricsKey>,
     pub size_px: (i32, i32),
+}
+
+/// Result of offering an [`IslandReport`] to [`Layout`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IslandOutcome {
+    /// Stale identity, reordered sequence, non-island node, or out-of-range dimensions.
+    Rejected,
+    /// Accepted, but the island's effective geometry did not change; no relayout is needed.
+    Unchanged,
+    /// Accepted and geometry changed; layout must run.
+    Changed,
 }
 
 /// Counters since the start. They explain the cost of a turn and never change its result.

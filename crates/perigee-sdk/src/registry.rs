@@ -4,9 +4,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
+use perigee_types::env::Metrics;
 use perigee_types::pack::{ENGINE_API, Installed};
 use perigee_types::schema::{
-    ComponentSpec, ComponentTable, Gap, Name, Platform, ProviderSpec, Version, VersionRange,
+    ComponentSpec, ComponentTable, Gap, Kind, Measure, Name, Platform, ProviderSpec, Version,
+    VersionRange,
 };
 use perigee_types::{ModuleSpec, NativeRequirement, NativeRequirementKind, OpId};
 
@@ -164,6 +166,12 @@ pub enum RegistryError {
         provider: Name,
         gaps: Vec<Gap>,
     },
+    NoRenderer,
+    MissingMetric {
+        component: Name,
+        provider: Name,
+        metric: String,
+    },
 }
 
 impl fmt::Display for RegistryError {
@@ -249,6 +257,15 @@ impl fmt::Display for RegistryError {
                 let gaps: Vec<_> = gaps.iter().map(Gap::to_string).collect();
                 write!(f, "{component}: {provider} {}", gaps.join(", "))
             }
+            Self::NoRenderer => f.write_str("this registry has no renderer"),
+            Self::MissingMetric {
+                component,
+                provider,
+                metric,
+            } => write!(
+                f,
+                "{component}: {provider} is missing required metric `{metric}`"
+            ),
         }
     }
 }
@@ -337,9 +354,18 @@ impl RegistryBuilder {
             self.platform,
             &self.accepted_requirements,
         )?;
-        let controls = match &self.renderer {
-            Some(renderer) => renderer.select(&components)?,
-            None => BTreeMap::new(),
+        let (catalog, selection) = match &self.renderer {
+            Some(renderer) => {
+                let catalog = validate_catalog(&renderer.controls)?;
+                let selection = select_from_catalog(
+                    &catalog,
+                    &components,
+                    renderer.design.as_deref(),
+                    &renderer.overrides,
+                )?;
+                (catalog, Some(selection))
+            }
+            None => (Vec::new(), None),
         };
         Ok(Registry {
             platform: self.platform,
@@ -347,7 +373,8 @@ impl RegistryBuilder {
             modules,
             observers,
             requirements,
-            controls,
+            catalog,
+            selection,
             scripts: Arc::new(offers.scripts),
             bundles: bundles(offers.bundles, self.bundles)?,
         })
@@ -526,78 +553,197 @@ fn bundles(
     }
 }
 
-impl Renderer {
-    /// One control for each component, whatever the order they were declared in.
-    fn select(
-        &self,
-        components: &ComponentTable,
-    ) -> Result<BTreeMap<Name, ProviderSpec>, RegistryError> {
-        let mut ids = BTreeSet::new();
-        if let Some(twice) = self.controls.iter().find(|c| !ids.insert(c.id.clone())) {
-            return Err(RegistryError::DuplicateControl(twice.id.clone()));
-        }
-        for (component, provider) in &self.overrides {
-            if components.find(component).is_none() {
-                return Err(RegistryError::UnknownControl {
-                    component: component.clone(),
-                    provider: provider.clone(),
-                });
-            }
-        }
-        let mut selected = BTreeMap::new();
-        for (_, spec) in components.iter() {
-            let control = self.control_for(spec)?;
-            let gaps = control.gaps(spec);
-            if !gaps.is_empty() {
-                return Err(RegistryError::IncompatibleControl {
-                    component: spec.name.clone(),
-                    provider: control.id.clone(),
-                    gaps,
-                });
-            }
-            selected.insert(spec.name.clone(), control.clone());
-        }
-        Ok(selected)
+/// One validated, immutable selection of control providers for every required component.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DesignSelection {
+    id: u64,
+    pub design: Option<Name>,
+    pub overrides: BTreeMap<Name, Name>,
+    pub controls: BTreeMap<Name, ProviderSpec>,
+}
+
+impl DesignSelection {
+    /// Deterministic identifier of the selected provider set for measurement cache isolation.
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
-    fn control_for(&self, spec: &ComponentSpec) -> Result<&ProviderSpec, RegistryError> {
-        if let Some(id) = self.overrides.get(&spec.name) {
-            let named = self.controls.iter().find(|control| control.id == *id);
-            return named.ok_or_else(|| RegistryError::UnknownControl {
-                component: spec.name.clone(),
-                provider: id.clone(),
+    pub fn control(&self, component: &str) -> Option<&ProviderSpec> {
+        self.controls.get(component)
+    }
+
+    /// Collects every metric key required by the components under this selection.
+    pub fn required_metrics(&self, components: &ComponentTable) -> BTreeSet<String> {
+        let mut metrics = BTreeSet::new();
+        for (_, spec) in components.iter() {
+            collect_required_metrics(spec, &mut metrics);
+        }
+        metrics
+    }
+
+    /// Checks that `metrics` supplies every control metric key required by this selection.
+    pub fn check_metrics(
+        &self,
+        components: &ComponentTable,
+        metrics: &Metrics,
+    ) -> Result<(), RegistryError> {
+        for (_, spec) in components.iter() {
+            let mut required = BTreeSet::new();
+            collect_required_metrics(spec, &mut required);
+            if required.is_empty() {
+                continue;
+            }
+            let provider = self
+                .controls
+                .get(&spec.name)
+                .map(|control| control.id.clone())
+                .unwrap_or_else(|| Name::from("<unassigned>"));
+            for metric in required {
+                if !metrics.controls.contains_key(&metric) {
+                    return Err(RegistryError::MissingMetric {
+                        component: spec.name.clone(),
+                        provider,
+                        metric,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn collect_required_metrics(spec: &ComponentSpec, out: &mut BTreeSet<String>) {
+    match &spec.measure {
+        Measure::Fixed(metric) => {
+            out.insert(metric.to_string());
+        }
+        Measure::Text(recipe) => {
+            if let Some(frame) = &recipe.frame {
+                match frame.by {
+                    None => {
+                        out.insert(frame.metric.to_string());
+                    }
+                    Some(prop_id) => {
+                        if let Some(Kind::Choice(names)) = spec.prop(prop_id).map(|p| &p.kind) {
+                            for name in names {
+                                out.insert(format!("{}.{}", frame.metric, name));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Measure::Container | Measure::Scroll { .. } | Measure::Island(_) => {}
+    }
+}
+
+fn validate_catalog(controls: &[ProviderSpec]) -> Result<Vec<ProviderSpec>, RegistryError> {
+    let mut ids = BTreeSet::new();
+    if let Some(twice) = controls.iter().find(|c| !ids.insert(c.id.clone())) {
+        return Err(RegistryError::DuplicateControl(twice.id.clone()));
+    }
+    Ok(controls.to_vec())
+}
+
+fn selection_fingerprint(controls: &BTreeMap<Name, ProviderSpec>) -> u64 {
+    // FNV-1a 64-bit over canonical sorted component -> provider identity tuples.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |bytes: &[u8]| {
+        for &byte in bytes {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    };
+    for (component, provider) in controls {
+        mix(component.as_bytes());
+        mix(provider.id.as_bytes());
+        mix(provider.design.as_bytes());
+        mix(&provider.fingerprint.to_le_bytes());
+    }
+    hash
+}
+
+fn select_from_catalog(
+    catalog: &[ProviderSpec],
+    components: &ComponentTable,
+    design: Option<&str>,
+    overrides: &BTreeMap<Name, Name>,
+) -> Result<DesignSelection, RegistryError> {
+    for (component, provider) in overrides {
+        if components.find(component).is_none() {
+            return Err(RegistryError::UnknownControl {
+                component: component.clone(),
+                provider: provider.clone(),
             });
         }
-        let all: Vec<_> = (self.controls.iter())
-            .filter(|control| control.component == spec.name)
-            .collect();
-        let preferred: Vec<_> = (all.iter().copied())
-            .filter(|control| Some(&control.design) == self.design.as_ref())
-            .collect();
-        match (preferred.as_slice(), all.as_slice()) {
-            // A design system need not cover everything, as long as the rest is unambiguous.
-            ([only], _) | ([], [only]) => Ok(only),
-            ([], []) => Err(RegistryError::MissingControl(spec.name.clone())),
-            _ => {
-                let mut providers: Vec<_> = all.iter().map(|control| control.id.clone()).collect();
-                providers.sort();
-                Err(RegistryError::AmbiguousControl {
-                    component: spec.name.clone(),
-                    providers,
-                })
-            }
+    }
+    let mut selected = BTreeMap::new();
+    for (_, spec) in components.iter() {
+        let control = control_for(catalog, design, overrides, spec)?;
+        let gaps = control.gaps(spec);
+        if !gaps.is_empty() {
+            return Err(RegistryError::IncompatibleControl {
+                component: spec.name.clone(),
+                provider: control.id.clone(),
+                gaps,
+            });
+        }
+        selected.insert(spec.name.clone(), control.clone());
+    }
+    let id = selection_fingerprint(&selected);
+    Ok(DesignSelection {
+        id,
+        design: design.map(|name| Name::from(name.to_owned())),
+        overrides: overrides.clone(),
+        controls: selected,
+    })
+}
+
+fn control_for<'a>(
+    catalog: &'a [ProviderSpec],
+    design: Option<&str>,
+    overrides: &BTreeMap<Name, Name>,
+    spec: &ComponentSpec,
+) -> Result<&'a ProviderSpec, RegistryError> {
+    if let Some(id) = overrides.get(&spec.name) {
+        let named = catalog.iter().find(|control| control.id == *id);
+        return named.ok_or_else(|| RegistryError::UnknownControl {
+            component: spec.name.clone(),
+            provider: id.clone(),
+        });
+    }
+    let all: Vec<_> = (catalog.iter())
+        .filter(|control| control.component == spec.name)
+        .collect();
+    let preferred: Vec<_> = (all.iter().copied())
+        .filter(|control| design.is_some_and(|d| control.design.as_ref() == d))
+        .collect();
+    match (preferred.as_slice(), all.as_slice()) {
+        // A design system need not cover everything, as long as the rest is unambiguous.
+        ([only], _) | ([], [only]) => Ok(only),
+        ([], []) => Err(RegistryError::MissingControl(spec.name.clone())),
+        _ => {
+            let mut providers: Vec<_> = all.iter().map(|control| control.id.clone()).collect();
+            providers.sort();
+            Err(RegistryError::AmbiguousControl {
+                component: spec.name.clone(),
+                providers,
+            })
         }
     }
 }
 
-/// Everything an engine may use, with each choice already made.
+/// Everything an engine may use, with each choice already made and the full provider catalog retained.
 pub struct Registry {
     platform: Platform,
     components: Arc<ComponentTable>,
     modules: BTreeMap<Name, Arc<dyn ModuleFactory>>,
     observers: Vec<Arc<dyn Observer>>,
     requirements: Vec<NativeRequirement>,
-    controls: BTreeMap<Name, ProviderSpec>,
+    catalog: Vec<ProviderSpec>,
+    selection: Option<DesignSelection>,
     bundles: Arc<dyn BundleProvider>,
     scripts: Arc<Scripts>,
 }
@@ -612,7 +758,8 @@ impl fmt::Debug for Registry {
                 &self.observers.iter().map(|o| o.id()).collect::<Vec<_>>(),
             )
             .field("requirements", &self.requirements)
-            .field("controls", &self.controls)
+            .field("catalog", &self.catalog)
+            .field("selection", &self.selection)
             .field("bundles", &self.bundles.id())
             .finish_non_exhaustive()
     }
@@ -652,9 +799,44 @@ impl Registry {
         &self.scripts
     }
 
+    /// Full validated catalog of control providers offered by the renderer.
+    pub fn catalog(&self) -> &[ProviderSpec] {
+        &self.catalog
+    }
+
+    /// Initial resolved provider selection. `None` without a renderer.
+    pub fn selection(&self) -> Option<&DesignSelection> {
+        self.selection.as_ref()
+    }
+
     /// `None` without a renderer.
     pub fn control(&self, component: &str) -> Option<&ProviderSpec> {
-        self.controls.get(component)
+        self.selection.as_ref()?.control(component)
+    }
+
+    /// Resolves and validates a complete control selection from the retained catalog without
+    /// modifying any live surface.
+    pub fn select_design(
+        &self,
+        design: Option<&str>,
+        overrides: &BTreeMap<Name, Name>,
+    ) -> Result<DesignSelection, RegistryError> {
+        if self.selection.is_none() {
+            return Err(RegistryError::NoRenderer);
+        }
+        select_from_catalog(&self.catalog, &self.components, design, overrides)
+    }
+
+    /// Resolves a selection and additionally verifies that `metrics` supplies every required key.
+    pub fn select_design_with_metrics(
+        &self,
+        design: Option<&str>,
+        overrides: &BTreeMap<Name, Name>,
+        metrics: &Metrics,
+    ) -> Result<DesignSelection, RegistryError> {
+        let selection = self.select_design(design, overrides)?;
+        selection.check_metrics(&self.components, metrics)?;
+        Ok(selection)
     }
 
     pub fn bundles(&self) -> &Arc<dyn BundleProvider> {

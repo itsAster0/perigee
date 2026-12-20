@@ -11,7 +11,7 @@ use perigee_test::{FakeMeasurer, Mirror};
 use perigee_types::env::{ControlMetrics, Metrics};
 use perigee_types::geometry::Edges;
 use perigee_types::schema::{
-    A11yRole, A11ySpec, ChildRule, ComponentSpec, ComponentTable, Measure, Version,
+    A11yRole, A11ySpec, ChildRule, ComponentSpec, ComponentTable, Kind, Measure, PropSpec, Version,
 };
 use perigee_types::shared::{Group, id};
 use perigee_types::wire::{Changes, NodeRecord, Op};
@@ -87,7 +87,12 @@ fn leaf(name: &'static str, measure: Measure) -> ComponentSpec {
 static TABLE: LazyLock<Arc<ComponentTable>> = LazyLock::new(|| {
     let mut specs = components::components();
     specs.push(leaf("switch", Measure::Fixed("switch".into())));
-    specs.push(leaf("map", Measure::Island(Some((100.0, 50.0)))));
+    let mut map = leaf("map", Measure::Island(Some((100.0, 50.0))));
+    map.props = vec![
+        PropSpec::new(1, "query", Kind::Str),
+        PropSpec::new(2, "tint", Kind::Color).paint(),
+    ];
+    specs.push(map);
     specs.push(leaf("strict map", Measure::Island(None)));
     Arc::new(ComponentTable::new(specs).expect("unique names"))
 });

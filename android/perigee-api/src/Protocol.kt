@@ -18,7 +18,7 @@ public class ProtocolException(public val reason: Malformed, message: String) : 
  * `tests/vectors` pins them.
  */
 public object Protocol {
-    public const val VERSION: Int = 1
+    public const val VERSION: Int = 2
     private const val MAX_MESSAGE = 8 * 1024 * 1024
 
     public fun decode(bytes: ByteArray): ToRenderer = read(bytes) { toRenderer() }
@@ -158,15 +158,17 @@ private class Reader(val input: ByteBuffer) {
         5 -> { val parent = i64(); Op.Move(i64(), parent, i32()) }
         6 -> Op.Remove(i64())
         7 -> Op.Bind(i64(), binding())
-        8 -> Op.Place(i64(), rect(), optional { size() })
+        8 -> Op.Place(i64(), rect(), optional { size() }, optional { i64() })
         else -> tag("operation")
     }
 
-    fun node() = NodeRecord(i64(), u16(), optional { i64() }, props(), binding(), rect(), optional { size() })
+    fun node() = NodeRecord(
+        i64(), u16(), optional { i64() }, props(), binding(), rect(), optional { size() }, optional { i64() },
+    )
 
     fun toRenderer(): ToRenderer = when (u8()) {
         1 -> ToRenderer.Batch(target(), i64(), i64(), i64(), list(9, Int.MAX_VALUE) { op() })
-        2 -> ToRenderer.Snapshot(target(), i64(), i64(), list(40, Int.MAX_VALUE) { node() })
+        2 -> ToRenderer.Snapshot(target(), i64(), i64(), list(41, Int.MAX_VALUE) { node() })
         else -> tag("message")
     }
 
@@ -181,16 +183,23 @@ private class Reader(val input: ByteBuffer) {
         val direction = entry(Flow.entries, "direction", first = 0)
         val ellipsis = bool()
         val maxLines = optional { i32() }
+        val density = f64()
+        val fontScale = f64()
+        val fontRevision = i32()
+        val generation = i32()
+        val locale = string()
+        val rtl = bool()
+        val selection = i64()
+        val width = when (u8()) {
+            0 -> TextWidth.Definite(i32())
+            1 -> TextWidth.Min
+            2 -> TextWidth.Max
+            else -> tag("width")
+        }
         return TextRequest(
             spans, TextRecipe(role, control, size, weight, tracking, leading, direction), ellipsis, maxLines,
-            density = f64(), fontScale = f64(), fontRevision = i32(), generation = i32(), locale = string(),
-            rtl = bool(),
-            width = when (u8()) {
-                0 -> TextWidth.Definite(i32())
-                1 -> TextWidth.Min
-                2 -> TextWidth.Max
-                else -> tag("width")
-            },
+            density = density, fontScale = fontScale, fontRevision = fontRevision, generation = generation,
+            locale = locale, rtl = rtl, width = width, selection = selection,
         )
     }
 }
@@ -307,6 +316,11 @@ private class Writer {
             }
             is ToEngine.Surroundings -> {
                 u8(4); target(message.target); i64(message.revision); environment(message.environment)
+            }
+            is ToEngine.IslandReport -> {
+                u8(5); target(message.target)
+                i64(message.node); i64(message.environment); i64(message.measureRev)
+                i64(message.sequence); i32(message.widthPx); i32(message.heightPx)
             }
         }
     }

@@ -12,8 +12,8 @@ use std::sync::Arc;
 use crate::env::{Contrast, ControlMetrics, Env, Metrics};
 use crate::geometry::{Edges, PxRect};
 use crate::ids::{
-    AttachmentId, BindingGen, ComponentId, EnvRev, EventId, EventSet, MountGen, NodeId, PropId,
-    Rev, SurfaceId,
+    AttachmentId, BindingGen, ComponentId, EnvRev, EventId, EventSet, MeasureRev, MountGen, NodeId,
+    PropId, Rev, SurfaceId,
 };
 use crate::schema::{MAX_SCOPES, MAX_SPANS, MAX_TEXT, PropSet, TextRole};
 use crate::text::{
@@ -26,7 +26,7 @@ use crate::value::{
 };
 
 /// Leads every message. Increase it with every change to the bytes. A renderer with another number is refused.
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// One encoded message.
 pub const MAX_MESSAGE: usize = 8 * 1024 * 1024;
@@ -79,6 +79,8 @@ pub enum Op {
         rect: PxRect,
         /// How far the children of a scrolling node reach, with its padding. Never less than `rect`.
         content: Option<(i32, i32)>,
+        /// Engine-issued measurement revision for island nodes (`None` for non-islands).
+        measure_rev: Option<MeasureRev>,
     },
 }
 
@@ -118,6 +120,8 @@ pub struct NodeRecord {
     pub rect: PxRect,
     /// As in `Op::Place`.
     pub content: Option<(i32, i32)>,
+    /// As in `Op::Place`.
+    pub measure_rev: Option<MeasureRev>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -182,12 +186,25 @@ pub struct EnvUpdate {
     pub env: Env,
 }
 
+/// Measured pixel size of an island node reported asynchronously by the renderer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IslandReport {
+    pub target: Target,
+    pub node: NodeId,
+    pub env_rev: EnvRev,
+    pub measure_rev: MeasureRev,
+    pub seq: u64,
+    pub width_px: i32,
+    pub height_px: i32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToEngine {
     Event(Event),
     Ack(Ack),
     Control(Control),
     Env(EnvUpdate),
+    IslandReport(IslandReport),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -347,7 +364,7 @@ macro_rules! wire_enums {
 pub(crate) use {wire_enums, wire_structs};
 
 wire_ids! {
-    NodeId SurfaceId MountGen AttachmentId BindingGen Rev EnvRev ComponentId PropId EventId EventSet
+    NodeId SurfaceId MountGen AttachmentId BindingGen Rev EnvRev MeasureRev ComponentId PropId EventId EventSet
 }
 
 wire_structs! {
@@ -355,13 +372,14 @@ wire_structs! {
     Target { surface, mount_gen, attachment }
     Palette { light, dark, light_contrast, dark_contrast }
     Span { text, size, weight, italic, color }
-    NodeRecord { id, kind, parent, props, binding_gen, events, rect, content }
+    NodeRecord { id, kind, parent, props, binding_gen, events, rect, content, measure_rev }
     Batch { target, base_rev, rev, env_rev, ops }
     Snapshot { target, rev, env_rev, nodes }
     Event { target, node, binding_gen, observed_rev, name, seq, payload }
     Ack { target, rev }
     Control { target, kind, seen }
     EnvUpdate { target, env_rev, env }
+    IslandReport { target, node, env_rev, measure_rev, seq, width_px, height_px }
     ControlMetrics { inset, min_width, min_height }
     Metrics { generation, controls }
     Env {
@@ -370,7 +388,7 @@ wire_structs! {
     }
     MetricSpan { text, size, weight, italic }
     TextStyle { role, control, size, weight, tracking, leading, direction, ellipsis }
-    MetricsKey { density, font_scale, font_rev, generation, locale, rtl }
+    MetricsKey { density, font_scale, font_rev, generation, locale, rtl, selection }
     TextContent { spans, style, max_lines, key }
     TextRequest { content, width }
     TextMetrics { w_px, h_px, baselines, line_ends, lines, overflow }
@@ -402,14 +420,20 @@ wire_enums! {
         5 => Move { parent, id, index },
         6 => Remove { id },
         7 => Bind { id, binding_gen, events },
-        8 => Place { id, rect, content },
+        8 => Place { id, rect, content, measure_rev },
     }
     TextRole, "text role" { 1 => Body, 2 => Title, 3 => Label, }
     TextDirection, "direction" { 0 => Content, 1 => Ltr, 2 => Rtl, }
     TextWidth, "width" { 0 => Definite(width), 1 => MinContent, 2 => MaxContent, }
     ControlKind, "control" { 1 => Attach, 2 => Detach, 3 => Resync, 4 => ConfirmHealthy, }
     ToRenderer, "message" { 1 => Batch(value), 2 => Snapshot(value), }
-    ToEngine, "message" { 1 => Event(value), 2 => Ack(value), 3 => Control(value), 4 => Env(value), }
+    ToEngine, "message" {
+        1 => Event(value),
+        2 => Ack(value),
+        3 => Control(value),
+        4 => Env(value),
+        5 => IslandReport(value),
+    }
 }
 
 impl Wire for bool {
@@ -618,7 +642,7 @@ impl Listed for Op {
 
 impl Listed for NodeRecord {
     const LIMIT: usize = MAX_MESSAGE;
-    const SMALLEST: usize = 40;
+    const SMALLEST: usize = 41;
 }
 
 impl Listed for Span {

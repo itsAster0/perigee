@@ -820,6 +820,10 @@ impl TaskTable {
         valid
     }
 
+    pub fn len(&self) -> usize {
+        self.tasks.len()
+    }
+
     /// Retires and cancels every task in this context without delivering replies.
     pub fn clear(&mut self) {
         for (_, task) in std::mem::take(&mut self.tasks) {

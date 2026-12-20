@@ -142,7 +142,13 @@ fn op(op: &Op) -> Json {
             id,
             rect: place,
             content,
-        } => json!({ "place": id.0, "rect": rect(place), "content": content }),
+            measure_rev,
+        } => json!({
+            "place": id.0,
+            "rect": rect(place),
+            "content": content,
+            "measure_rev": measure_rev.map(|rev| rev.0),
+        }),
     }
 }
 
@@ -156,6 +162,7 @@ pub fn node(node: &NodeRecord) -> Json {
         "events": node.events.0,
         "rect": rect(&node.rect),
         "content": node.content,
+        "measure_rev": node.measure_rev.map(|rev| rev.0),
     })
 }
 
@@ -211,6 +218,16 @@ pub fn engine_message(message: &ToEngine) -> Json {
             "target": target(&update.target),
             "env_rev": update.env_rev.0,
             "env": environment(&update.env),
+        }),
+        ToEngine::IslandReport(report) => json!({
+            "message": "island_report",
+            "target": target(&report.target),
+            "node": report.node.0,
+            "env_rev": report.env_rev.0,
+            "measure_rev": report.measure_rev.0,
+            "seq": report.seq,
+            "width_px": report.width_px,
+            "height_px": report.height_px,
         }),
     }
 }
@@ -300,6 +317,7 @@ pub fn text(request: &TextRequest) -> Json {
         "generation": key.generation,
         "locale": key.locale,
         "rtl": key.rtl,
+        "selection": key.selection.to_string(),
         "width": match request.width {
             TextWidth::Definite(width) => json!(width),
             TextWidth::MinContent => json!("min"),

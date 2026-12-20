@@ -2,10 +2,11 @@
 
 use std::sync::Arc;
 
-use perigee_types::NodeId;
+use perigee_types::schema::PropSet;
 use perigee_types::text::{
     MeasureError, MetricsKey, TextContent, TextMetrics, TextPort, TextRequest, TextWidth,
 };
+use perigee_types::{MeasureRev, NodeId};
 use taffy::prelude::*;
 use taffy::{Baselines, LayoutInput, LayoutOutput, compute_leaf_layout};
 
@@ -37,8 +38,12 @@ pub(crate) struct Text {
 }
 
 pub(crate) struct Island {
+    pub measure_rev: MeasureRev,
     pub key: Arc<MetricsKey>,
     pub estimate: Option<(f32, f32)>,
+    pub props: PropSet,
+    pub style: Box<Style>,
+    pub parent: NodeId,
     /// With its sequence number.
     pub reported: Option<(u64, (i32, i32))>,
 }

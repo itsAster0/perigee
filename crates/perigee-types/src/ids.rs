@@ -24,6 +24,8 @@ id! {
     Rev(u64);
     /// A version of the environment. It orders updates and never invalidates layout by itself.
     EnvRev(u64);
+    /// Issued per island node by layout. Advances when content, constraints or relevant metrics change.
+    MeasureRev(u64);
     /// Assigned per build from sorted component names. Never stored, never used by packs.
     ComponentId(u16);
     /// Explicit in the descriptor. `shared::FIRST` and above belong to Perigee.

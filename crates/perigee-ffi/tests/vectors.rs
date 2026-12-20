@@ -161,6 +161,7 @@ fn to_renderer() -> Vec<(&'static str, ToRenderer)> {
             id: leaf,
             rect,
             content: Some((1080, 9000)),
+            measure_rev: Some(MeasureRev(5)),
         },
         Op::Remove { id: leaf },
     ];
@@ -173,7 +174,7 @@ fn to_renderer() -> Vec<(&'static str, ToRenderer)> {
             ops,
         })
     };
-    let record = |id, parent, props| NodeRecord {
+    let record = |id, parent, props, measure_rev| NodeRecord {
         id,
         kind: ComponentId(2),
         parent,
@@ -182,6 +183,7 @@ fn to_renderer() -> Vec<(&'static str, ToRenderer)> {
         events,
         rect,
         content: None,
+        measure_rev,
     };
     let snapshot = |nodes| {
         ToRenderer::Snapshot(Snapshot {
@@ -197,8 +199,8 @@ fn to_renderer() -> Vec<(&'static str, ToRenderer)> {
         (
             "a snapshot",
             snapshot(vec![
-                record(root, None, PropSet::new()),
-                record(leaf, Some(root), every_prop()),
+                record(root, None, PropSet::new(), None),
+                record(leaf, Some(root), every_prop(), Some(MeasureRev(5))),
             ]),
         ),
         ("an empty snapshot", snapshot(vec![])),
@@ -245,6 +247,18 @@ fn to_engine() -> Vec<(&'static str, ToEngine)> {
                 env: full_env(),
             }),
         ),
+        (
+            "island_report",
+            ToEngine::IslandReport(IslandReport {
+                target: TARGET,
+                node: NodeId(2),
+                env_rev: EnvRev(6),
+                measure_rev: MeasureRev(5),
+                seq: 9,
+                width_px: 320,
+                height_px: 180,
+            }),
+        ),
     ]
 }
 
@@ -275,6 +289,7 @@ fn text_request() -> TextRequest {
                 generation: 4,
                 locale: "te-IN".to_owned(),
                 rtl: true,
+                selection: 0x0102_0304_0506_0708,
             }),
         }),
         width: TextWidth::Definite(320),

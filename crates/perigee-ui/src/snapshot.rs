@@ -20,6 +20,7 @@ impl Tree {
                 events: node.events,
                 rect: PxRect::default(),
                 content: None,
+                measure_rev: None,
             });
             next.extend(node.children.iter().rev());
         }

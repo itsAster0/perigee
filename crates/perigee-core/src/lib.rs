@@ -18,8 +18,9 @@ mod trace;
 mod workers;
 
 pub use engine::{
-    Account, Admission, BuildError, EngineBuilder, EngineConfig, EngineHandle, LoadError,
-    MountKind, MountRequest, Refused, Usage,
+    Account, Admission, BuildError, EngineBuilder, EngineConfig, EngineHandle, InspectError,
+    InspectedNode, InspectedProp, Inspection, LoadError, MountKind, MountRequest, Refused,
+    ReloadError, ReloadState, SelectDesignError, Usage,
 };
 pub use headless::{HeadlessId, HeadlessRequest, HostEventStats};
 pub use observer::ObserverStats;

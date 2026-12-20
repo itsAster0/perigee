@@ -398,3 +398,189 @@ fn other_platforms_components_are_left_out() {
         ["@acme/card"]
     );
 }
+
+#[test]
+fn select_design_retains_catalog_and_validates_live_switches() {
+    let mut editor = component("@acme/editor", BOTH);
+    editor.behaviors = vec!["edit".into(), "focus".into(), "accessible_name".into()];
+    editor.measure = Measure::Fixed("editor.field".into());
+    let plugin = Test {
+        components: vec![component("@acme/card", BOTH), editor],
+        ..with_source("@acme/ui", "@acme/local", 1)
+    };
+    let renderer = Renderer {
+        controls: vec![
+            control("@acme/flat-card", "@acme/flat"),
+            control("@acme/round-card", "@acme/round"),
+            ProviderSpec {
+                id: "@acme/flat-editor".into(),
+                design: "@acme/flat".into(),
+                component: "@acme/editor".into(),
+                fingerprint: 5,
+                behaviors: vec!["edit".into(), "focus".into(), "accessible_name".into()],
+                variants: vec!["plain".into()],
+            },
+            ProviderSpec {
+                id: "@acme/round-editor".into(),
+                design: "@acme/round".into(),
+                component: "@acme/editor".into(),
+                fingerprint: 5,
+                behaviors: vec!["edit".into(), "focus".into(), "accessible_name".into()],
+                variants: vec!["plain".into()],
+            },
+            // Display-only label masquerading as an editor without `edit` behavior.
+            ProviderSpec {
+                id: "@acme/display-label".into(),
+                design: "@acme/minimal".into(),
+                component: "@acme/editor".into(),
+                fingerprint: 5,
+                behaviors: vec!["accessible_name".into()],
+                variants: vec!["plain".into()],
+            },
+            // Wrong fingerprint.
+            ProviderSpec {
+                id: "@acme/stale-card".into(),
+                design: "@acme/old".into(),
+                component: "@acme/card".into(),
+                fingerprint: 99,
+                behaviors: vec!["press".into()],
+                variants: vec!["plain".into()],
+            },
+        ],
+        design: Some("@acme/flat".into()),
+        overrides: BTreeMap::new(),
+    };
+    let registry = builder(vec![plugin])
+        .renderer(renderer)
+        .build()
+        .expect("initial selection valid");
+
+    // Full catalog is retained, not just the initial selection.
+    assert_eq!(registry.catalog().len(), 6);
+    let initial = registry.selection().expect("has renderer");
+    assert_eq!(
+        initial.control("@acme/card").map(|c| &*c.id),
+        Some("@acme/flat-card")
+    );
+
+    // Switching design resolves every component to the new design with a distinct selection ID.
+    let round = registry
+        .select_design(Some("@acme/round"), &BTreeMap::new())
+        .expect("round design complete");
+    assert_eq!(
+        round.control("@acme/card").map(|c| &*c.id),
+        Some("@acme/round-card")
+    );
+    assert_eq!(
+        round.control("@acme/editor").map(|c| &*c.id),
+        Some("@acme/round-editor")
+    );
+    assert_ne!(initial.id(), round.id());
+
+    // Explicit per-control override works on top of a design.
+    let mixed = registry
+        .select_design(
+            Some("@acme/flat"),
+            &[("@acme/card".into(), "@acme/round-card".into())].into(),
+        )
+        .expect("override valid");
+    assert_eq!(
+        mixed.control("@acme/card").map(|c| &*c.id),
+        Some("@acme/round-card")
+    );
+    assert_eq!(
+        mixed.control("@acme/editor").map(|c| &*c.id),
+        Some("@acme/flat-editor")
+    );
+    assert_ne!(mixed.id(), initial.id());
+    assert_ne!(mixed.id(), round.id());
+
+    // Reject a display label offered as an editor (missing required behaviors).
+    let label_err = registry
+        .select_design(
+            Some("@acme/flat"),
+            &[("@acme/editor".into(), "@acme/display-label".into())].into(),
+        )
+        .expect_err("label cannot replace editor");
+    assert_eq!(
+        label_err,
+        RegistryError::IncompatibleControl {
+            component: "@acme/editor".into(),
+            provider: "@acme/display-label".into(),
+            gaps: vec![Gap::Behavior("edit".into()), Gap::Behavior("focus".into())],
+        }
+    );
+
+    // Reject a card offered for an editor (wrong component).
+    let wrong_comp = registry
+        .select_design(
+            Some("@acme/flat"),
+            &[("@acme/editor".into(), "@acme/flat-card".into())].into(),
+        )
+        .expect_err("card cannot replace editor");
+    assert_eq!(
+        wrong_comp,
+        RegistryError::IncompatibleControl {
+            component: "@acme/editor".into(),
+            provider: "@acme/flat-card".into(),
+            gaps: vec![Gap::Component],
+        }
+    );
+
+    // Reject wrong fingerprint.
+    let stale_err = registry
+        .select_design(
+            Some("@acme/flat"),
+            &[("@acme/card".into(), "@acme/stale-card".into())].into(),
+        )
+        .expect_err("stale fingerprint rejected");
+    assert_eq!(
+        stale_err,
+        RegistryError::IncompatibleControl {
+            component: "@acme/card".into(),
+            provider: "@acme/stale-card".into(),
+            gaps: vec![Gap::Fingerprint],
+        }
+    );
+
+    // Reject ambiguous design when neither design nor overrides disambiguate.
+    let ambig = registry
+        .select_design(None, &BTreeMap::new())
+        .expect_err("ambiguous without design");
+    assert!(matches!(ambig, RegistryError::AmbiguousControl { .. }));
+
+    // Validate required metric keys.
+    let empty_metrics = perigee_types::env::Metrics::default();
+    let missing_metric = registry
+        .select_design_with_metrics(Some("@acme/round"), &BTreeMap::new(), &empty_metrics)
+        .expect_err("missing editor.field metric");
+    assert_eq!(
+        missing_metric,
+        RegistryError::MissingMetric {
+            component: "@acme/editor".into(),
+            provider: "@acme/round-editor".into(),
+            metric: "editor.field".to_owned(),
+        }
+    );
+    let good_metrics = perigee_types::env::Metrics {
+        generation: 1,
+        controls: [(
+            "editor.field".to_owned(),
+            perigee_types::env::ControlMetrics::default(),
+        )]
+        .into(),
+    };
+    assert_eq!(
+        registry.select_design_with_metrics(Some("@acme/round"), &BTreeMap::new(), &good_metrics),
+        Ok(round)
+    );
+}
+
+#[test]
+fn headless_registry_refuses_select_design() {
+    let registry = builder(vec![card()]).build().expect("headless registry");
+    assert_eq!(
+        registry.select_design(None, &BTreeMap::new()),
+        Err(RegistryError::NoRenderer)
+    );
+}

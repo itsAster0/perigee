@@ -19,7 +19,8 @@ pub use module::{
 };
 pub use observer::{LifecycleEvent, Observer};
 pub use registry::{
-    Plugin, PluginError, Registrar, Registry, RegistryBuilder, RegistryError, Renderer, Scripts,
+    DesignSelection, Plugin, PluginError, Registrar, Registry, RegistryBuilder, RegistryError,
+    Renderer, Scripts,
 };
 
 use perigee_types::Version;

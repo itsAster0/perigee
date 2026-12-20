@@ -1,15 +1,18 @@
 //! One mount: its scripts, its tree, its layout and what its renderer has.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
-use perigee_layout::{CacheLimits, Layout, LayoutFault, Recovery};
+use perigee_layout::{
+    CacheLimits, IslandOutcome, IslandReport as LayoutIslandReport, Layout, LayoutFault, Recovery,
+};
 use perigee_pack::BundleSnapshot;
 use perigee_sdk::limits::{Pool, Reservation};
-use perigee_sdk::{CancelFlag, ContextKind, ContextScope, LifecycleEvent, Reply};
+use perigee_sdk::{CancelFlag, ContextKind, ContextScope, DesignSelection, LifecycleEvent, Reply};
 use perigee_types::error::{Diagnostic, FaultCode, Phase};
 use perigee_types::schema::EventSpec;
+use perigee_types::text::MetricsKey;
 use perigee_types::wire::{Batch, Changes, EnvUpdate, Event, Op, Snapshot, Target, ToRenderer};
 use perigee_types::{
     AttachmentId, BindingGen, Clock, ComponentId, ContextGen, Env, EnvRev, EventSet, Fault, NodeId,
@@ -18,7 +21,7 @@ use perigee_types::{
 use perigee_ui::{Tree, Txn, UiFault, UiLimits};
 use perigee_vm::{Host, HostError, ModuleCallOutcome, ScriptInput, ScriptVm, VmConfig, VmFault};
 
-use crate::engine::{MountKind, Ports};
+use crate::engine::{InspectedNode, InspectedProp, Inspection, MountKind, Ports, ReloadState};
 use crate::lifecycle::{Exhausted, MountEvent, Repairs, notify};
 use crate::modules::{ModuleHost, OwnerTree};
 use crate::observer::Observers;
@@ -86,6 +89,9 @@ const EVENTS_PER_TURN: usize = 8;
 /// After this long the other mounts get their part.
 const YIELD_MS: u64 = 8;
 const REPORTS_PER_TURN: usize = 16;
+/// Maximum consecutive island-driven relayouts per unchanged non-island input before oscillation recovery.
+const MAX_ISLAND_RELAYOUTS: usize = 4;
+const MAX_ENV_KEYS: usize = 64;
 
 pub(crate) struct Surface {
     // Drops first, on the thread that made it.
@@ -102,11 +108,16 @@ pub(crate) struct Surface {
     pending_stream_events: VecDeque<ReadyStreamEvent>,
     env: Arc<Env>,
     env_rev: EnvRev,
+    last_input: Option<Value>,
+    selection: Option<Arc<DesignSelection>>,
+    reload_state: ReloadState,
     /// Committed, and not laid out yet.
     changes: Changes,
     layout_due: bool,
     again: bool,
     blocked: Option<Recovery>,
+    island_relayouts: usize,
+    island_oscillating: bool,
     /// Laid out, and not sent yet.
     pending: Vec<Op>,
     snapshot_due: bool,
@@ -137,6 +148,8 @@ struct Link {
     /// A batch of this size found no room.
     needs: usize,
     last_press: HashMap<NodeId, (BindingGen, u64)>,
+    /// Maps delivered `EnvRev` to the exact `MetricsKey` active then, for `IslandReport` recovery.
+    env_keys: BTreeMap<EnvRev, Arc<MetricsKey>>,
 }
 
 impl Surface {
@@ -159,8 +172,16 @@ impl Surface {
             entries: limits.text_cache_entries,
             bytes: limits.text_cache_bytes,
         };
-        let layout =
-            (arrival.kind == MountKind::Ui).then(|| Layout::new(components.clone(), cache));
+        let selection = (arrival.kind == MountKind::Ui)
+            .then(|| ports.registry.selection().cloned().map(Arc::new))
+            .flatten();
+        let layout = (arrival.kind == MountKind::Ui).then(|| {
+            let mut layout = Layout::new(components.clone(), cache);
+            if let Some(selection) = &selection {
+                layout.set_selection(selection.id());
+            }
+            layout
+        });
         let program = arrival.bundle.program(&ports.installed);
         let scope = ContextScope {
             kind: match arrival.kind {
@@ -189,10 +210,15 @@ impl Surface {
             pending_stream_events: VecDeque::new(),
             env: Arc::new(arrival.env),
             env_rev: EnvRev::default(),
+            last_input: None,
+            selection,
+            reload_state: ReloadState::Fresh,
             changes: Changes::default(),
             layout_due: true,
             again: false,
             blocked: None,
+            island_relayouts: 0,
+            island_oscillating: false,
             pending: Vec::new(),
             snapshot_due: true,
             sent: Rev::default(),
@@ -208,6 +234,9 @@ impl Surface {
         let env = ScriptInput::Env(surface.env.clone());
         // The first screen already has them.
         let input = surface.mail.take_input();
+        if let Some((value, _)) = &input {
+            surface.last_input = Some(value.clone());
+        }
         surface.enter(ports, |vm, host| {
             vm.dispatch(&env, host)?;
             if let Some((value, _room)) = input {
@@ -224,6 +253,194 @@ impl Surface {
                 context: surface.context,
             });
         Ok(surface)
+    }
+
+    /// Builds a fresh shadow surface for hot reload without disturbing `self`. If mounting fails,
+    /// `self` remains untouched and active.
+    pub fn reload_shadow(
+        &self,
+        bundle: Arc<BundleSnapshot>,
+        context_gen: ContextGen,
+        heap: Reservation,
+        context: Reservation,
+        session: SessionGen,
+        ports: &Ports,
+    ) -> Result<Self, VmFault> {
+        let limits = &ports.limits;
+        let components = ports.registry.components();
+        let vm = ports.factory.create(VmConfig {
+            heap,
+            turn_ms: limits.turn_ms,
+            clock: ports.clock.clone(),
+            components: components.clone(),
+            scripts: ports.registry.scripts().clone(),
+            debug: ports.debug,
+        })?;
+        let ui = UiLimits {
+            nodes: limits.nodes,
+            depth: limits.depth,
+        };
+        let cache = CacheLimits {
+            entries: limits.text_cache_entries,
+            bytes: limits.text_cache_bytes,
+        };
+        let layout = self.layout.as_ref().map(|_| {
+            let mut layout = Layout::new(components.clone(), cache);
+            if let Some(selection) = &self.selection {
+                layout.set_selection(selection.id());
+            }
+            layout
+        });
+        let program = bundle.program(&ports.installed);
+        let scope = ContextScope {
+            kind: if self.layout.is_some() {
+                ContextKind::Ui
+            } else {
+                ContextKind::Headless
+            },
+            pack: program.pack.clone(),
+            surface: self.mail.id.surface,
+            mount: self.mail.id.mount_gen,
+            context: context_gen,
+            session,
+            clock: ports.clock.clone(),
+            limits: Default::default(),
+        };
+        let modules = ModuleHost::new(scope, program.modules.clone(), ports.registry.clone());
+        let mut replacement = Self {
+            vm,
+            tree: Tree::new(components.clone(), ui),
+            layout,
+            mail: self.mail.clone(),
+            context: context_gen,
+            owners: OwnerTree::default(),
+            modules,
+            tasks: TaskTable::default(),
+            streams: StreamTable::new(context_gen),
+            pending_stream_events: VecDeque::new(),
+            env: self.env.clone(),
+            env_rev: self.env_rev,
+            last_input: self.last_input.clone(),
+            selection: self.selection.clone(),
+            reload_state: ReloadState::Fresh,
+            changes: Changes::default(),
+            layout_due: true,
+            again: false,
+            blocked: None,
+            island_relayouts: 0,
+            island_oscillating: false,
+            pending: Vec::new(),
+            snapshot_due: true,
+            sent: self.sent,
+            sent_env: self.sent_env,
+            moved: false,
+            geometry_rev: self.geometry_rev,
+            link: None,
+            repairs: Repairs::default(),
+            first_frame: self.first_frame,
+            healthy: self.healthy,
+            _context: context,
+        };
+        let env = ScriptInput::Env(replacement.env.clone());
+        let preserved = replacement.last_input.clone();
+        replacement.enter(ports, |vm, host| {
+            vm.dispatch(&env, host)?;
+            if let Some(value) = preserved {
+                vm.dispatch(&ScriptInput::Data(value), host)?;
+            }
+            vm.mount(&program, host)
+        })?;
+        Ok(replacement)
+    }
+
+    /// Moves the active renderer link onto a freshly mounted reload replacement.
+    pub fn take_link_from(&mut self, previous: &mut Self) {
+        if let Some(mut link) = previous.link.take() {
+            link.last_press.clear();
+            self.link = Some(link);
+            self.snapshot_due = true;
+            self.pending.clear();
+        }
+    }
+
+    pub fn set_reload_state(&mut self, state: ReloadState) {
+        self.reload_state = state;
+    }
+
+    pub fn is_ui(&self) -> bool {
+        self.layout.is_some()
+    }
+
+    /// Safe debug-only structural inspection of this surface with zero private values.
+    pub fn inspect(&self, ports: &Ports) -> Inspection {
+        let mut records = self.tree.snapshot();
+        if let Some(layout) = &self.layout {
+            layout.fill(&mut records);
+        }
+        let components = self.tree.components();
+        let nodes = records
+            .into_iter()
+            .map(|record| {
+                let spec = components.get(record.kind);
+                let component = spec
+                    .map(|spec| spec.name.to_string())
+                    .unwrap_or_else(|| format!("#{}", record.kind.0));
+                let props = record
+                    .props
+                    .iter()
+                    .map(|(id, value)| {
+                        let name = spec
+                            .and_then(|spec| spec.prop(*id))
+                            .map(|prop| prop.name.to_string())
+                            .unwrap_or_else(|| format!("#{}", id.0));
+                        InspectedProp {
+                            id: *id,
+                            name,
+                            kind: value.type_name(),
+                        }
+                    })
+                    .collect();
+                InspectedNode {
+                    id: record.id,
+                    kind: record.kind,
+                    component,
+                    parent: record.parent,
+                    props,
+                    rect: record.rect,
+                    content: record.content,
+                    measure_rev: record.measure_rev,
+                    binding_gen: record.binding_gen,
+                    events: record.events,
+                }
+            })
+            .collect();
+        let (selection_id, design, providers) = match &self.selection {
+            Some(selection) => (
+                selection.id(),
+                selection.design.as_ref().map(|name| name.to_string()),
+                selection
+                    .controls
+                    .iter()
+                    .map(|(component, provider)| (component.to_string(), provider.id.to_string()))
+                    .collect(),
+            ),
+            None => (0, None, BTreeMap::new()),
+        };
+        Inspection {
+            surface: self.mail.id.surface,
+            mount_gen: self.mail.id.mount_gen,
+            rev: self.sent,
+            env_rev: self.env_rev,
+            reload_state: self.reload_state,
+            selection_id,
+            design,
+            providers,
+            nodes,
+            active_tasks: self.tasks.len(),
+            active_streams: self.streams.len(),
+            worker_stats: ports.workers.stats(),
+            stream_stats: ports.streams.stats(),
+        }
     }
 
     fn tell(&self, ports: &Ports, event: MountEvent) {
@@ -300,14 +517,18 @@ impl Surface {
         Ok(())
     }
 
-    /// Order: control, async deadlines & streams, inputs, layout, delivery.
+    /// Order: control, async deadlines & streams, inputs, staged design, layout & islands, delivery.
     pub fn turn(&mut self, current_session: SessionGen, ports: &Ports) -> Result<Wants, End> {
         let began = ports.clock.monotonic_ms();
         let control = self.mail.take_control();
         self.control(control, began, ports)?;
         self.async_work(began, current_session, ports)?;
         let more = self.inputs(began, ports)?;
+        if let Some(selection) = self.mail.take_staged_design() {
+            self.apply_design_selection(selection);
+        }
         self.arrange(ports);
+        self.apply_island_reports(ports);
         self.deliver(ports)?;
         let deadline = [self.repairs.deadline(), self.tasks.next_deadline()]
             .into_iter()
@@ -382,6 +603,7 @@ impl Surface {
                 in_flight: VecDeque::new(),
                 needs: 0,
                 last_press: HashMap::new(),
+                env_keys: BTreeMap::new(),
             });
             self.snapshot_due = true;
         }
@@ -441,6 +663,7 @@ impl Surface {
     }
 
     fn change_env(&mut self, update: EnvUpdate, ports: &Ports) -> Result<(), VmFault> {
+        let selection_id = self.selection_id();
         let Some(link) = &mut self.link else {
             return Ok(());
         };
@@ -451,13 +674,144 @@ impl Surface {
         self.layout_due |= !link.ready;
         link.ready = true;
         self.env_rev = update.env_rev;
+        let key = metrics_key_for(&update.env, selection_id);
+        link.env_keys.insert(update.env_rev, key);
+        while link.env_keys.len() > MAX_ENV_KEYS {
+            link.env_keys.pop_first();
+        }
         if *self.env != update.env {
+            let layout_env_changed = self.env.viewport_px != update.env.viewport_px
+                || self.env.insets_px != update.env.insets_px
+                || self.env.density != update.env.density
+                || self.env.font_scale != update.env.font_scale
+                || self.env.locale != update.env.locale
+                || self.env.rtl != update.env.rtl
+                || self.env.font_rev != update.env.font_rev
+                || self.env.metrics != update.env.metrics;
+            if layout_env_changed {
+                self.island_relayouts = 0;
+                self.island_oscillating = false;
+            }
             self.layout_due = true;
             self.env = Arc::new(update.env);
             let input = ScriptInput::Env(self.env.clone());
             self.enter(ports, |vm, host| vm.dispatch(&input, host))?;
         }
         Ok(())
+    }
+
+    fn selection_id(&self) -> u64 {
+        self.selection
+            .as_ref()
+            .map_or(0, |selection| selection.id())
+    }
+
+    fn apply_design_selection(&mut self, selection: Arc<DesignSelection>) {
+        let id = selection.id();
+        self.selection = Some(selection);
+        if let Some(layout) = &mut self.layout {
+            layout.set_selection(id);
+        }
+        if let Some(link) = &mut self.link
+            && link.ready
+        {
+            link.env_keys
+                .insert(self.env_rev, metrics_key_for(&self.env, id));
+        }
+        self.island_relayouts = 0;
+        self.island_oscillating = false;
+        self.layout_due = true;
+        self.snapshot_due = true;
+    }
+
+    fn apply_island_reports(&mut self, ports: &Ports) {
+        let reports = self.mail.take_island_reports();
+        if reports.is_empty() {
+            return;
+        }
+        let Some(link) = &self.link else {
+            return;
+        };
+        let current_target = Target {
+            surface: self.mail.id.surface,
+            mount_gen: self.mail.id.mount_gen,
+            attachment: link.attachment,
+        };
+        let mut any_changed = false;
+        let mut oscillated = false;
+        for (report, _room) in reports {
+            if report.target != current_target {
+                continue;
+            }
+            if self.tree.binding(report.node).is_none() {
+                continue;
+            }
+            let Some(key) = self
+                .link
+                .as_ref()
+                .and_then(|link| link.env_keys.get(&report.env_rev))
+                .cloned()
+            else {
+                continue;
+            };
+            let layout_report = LayoutIslandReport {
+                node: report.node,
+                measure_rev: report.measure_rev,
+                seq: report.seq,
+                key,
+                size_px: (report.width_px, report.height_px),
+            };
+            let Some(layout) = &mut self.layout else {
+                continue;
+            };
+            if self.island_oscillating {
+                continue;
+            }
+            match layout.check_island_report(&layout_report) {
+                IslandOutcome::Rejected => {}
+                IslandOutcome::Unchanged => {
+                    layout.apply_island_report(&layout_report);
+                }
+                IslandOutcome::Changed => {
+                    if self.island_relayouts >= MAX_ISLAND_RELAYOUTS {
+                        oscillated = true;
+                        break;
+                    }
+                    if layout.apply_island_report(&layout_report) == IslandOutcome::Changed {
+                        any_changed = true;
+                    }
+                }
+            }
+        }
+        if oscillated {
+            self.island_oscillating = true;
+            self.enter_layout_recovery(ports, "island measurement oscillated");
+        } else if any_changed {
+            self.island_relayouts += 1;
+            self.layout_due = true;
+            self.arrange(ports);
+        }
+    }
+
+    fn enter_layout_recovery(&mut self, ports: &Ports, why: &str) {
+        let Some(layout) = &self.layout else {
+            return;
+        };
+        let recovery = layout.recovery(self.first_frame);
+        self.pending.clear();
+        self.snapshot_due = true;
+        if let Some(link) = &mut self.link {
+            link.trusted = None;
+        }
+        if self.blocked.replace(recovery) != Some(recovery) {
+            let (fault, diagnostic) = Fault::new(FaultCode::Unavailable, Phase::Layout, why);
+            let event = MountEvent::Blocked {
+                fault,
+                diagnostic,
+                recovery,
+            };
+            self.tell(ports, event);
+        }
     }
 
     /// Whatever the renderer has shown, it has published.
@@ -486,6 +840,7 @@ impl Surface {
             self.enter(ports, |vm, host| vm.dispatch(&ScriptInput::Again, host))?;
         }
         if let Some((value, _room)) = self.mail.take_input() {
+            self.last_input = Some(value.clone());
             let input = ScriptInput::Data(value);
             self.enter(ports, |vm, host| vm.dispatch(&input, host))?;
         }
@@ -581,6 +936,16 @@ impl Surface {
         let result = run(&mut *self.vm, &mut turn);
         if result.is_ok() {
             let changes = txn.commit();
+            let removed_any = changes.ops.iter().any(|op| matches!(op, Op::Remove { .. }));
+            if removed_any {
+                let tree = &self.tree;
+                self.mail
+                    .prune_island_reports(|id| tree.binding(id).is_some());
+            }
+            if !changes.ops.is_empty() || !changes.dirty.geometry.is_empty() {
+                self.island_relayouts = 0;
+                self.island_oscillating = false;
+            }
             if self.layout.is_some() {
                 self.changes.ops.extend(changes.ops);
                 (self.changes.dirty.geometry).extend(changes.dirty.geometry);
@@ -778,6 +1143,18 @@ impl Surface {
 
 fn has_room(pool: &Pool, needs: usize) -> bool {
     pool.limit() - pool.used().min(pool.limit()) >= needs
+}
+
+fn metrics_key_for(env: &Env, selection: u64) -> Arc<MetricsKey> {
+    Arc::new(MetricsKey {
+        density: env.density.into(),
+        font_scale: env.font_scale.into(),
+        font_rev: env.font_rev,
+        generation: env.metrics.generation,
+        locale: env.locale.clone(),
+        rtl: env.rtl,
+        selection,
+    })
 }
 
 fn payload(spec: &EventSpec, event: &Event) -> Value {

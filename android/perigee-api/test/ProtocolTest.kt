@@ -50,6 +50,7 @@ class ProtocolTest {
             "resync" to ToEngine.Control(target, ControlKind.Resync, 41),
             "healthy" to ToEngine.Control(target, ControlKind.ConfirmHealthy, 41),
             "an environment" to ToEngine.Surroundings(target, 6, environment),
+            "island_report" to ToEngine.IslandReport(target, 2, 6, 5, 9, 320, 180),
         )
         val vectors = good("to_engine")
         assertEquals(messages.keys, vectors.map { it["name"] }.toSet())

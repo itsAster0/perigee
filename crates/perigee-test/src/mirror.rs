@@ -51,6 +51,7 @@ impl Mirror {
                     events: EventSet::default(),
                     rect: PxRect::default(),
                     content: None,
+                    measure_rev: None,
                 };
                 assert!(self.nodes.insert(id, record).is_none(), "{id:?} is new");
             }
@@ -85,9 +86,14 @@ impl Mirror {
                 assert!(binding_gen > node.binding_gen, "generations only grow");
                 (node.binding_gen, node.events) = (binding_gen, events);
             }
-            Op::Place { id, rect, content } => {
+            Op::Place {
+                id,
+                rect,
+                content,
+                measure_rev,
+            } => {
                 let node = self.node(id);
-                (node.rect, node.content) = (rect, content);
+                (node.rect, node.content, node.measure_rev) = (rect, content, measure_rev);
             }
         }
     }

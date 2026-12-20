@@ -90,6 +90,8 @@ pub struct MetricsKey {
     pub generation: u32,
     pub locale: String,
     pub rtl: bool,
+    /// Identifies the selected control providers so swaps isolate caches even when sizes match.
+    pub selection: u64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

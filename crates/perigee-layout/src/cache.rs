@@ -151,10 +151,14 @@ mod tests {
     use super::*;
 
     fn request(text: &str) -> TextRequest {
-        request_gen(text, 0)
+        request_with(text, 0, 0)
     }
 
     fn request_gen(text: &str, generation: u32) -> TextRequest {
+        request_with(text, generation, 0)
+    }
+
+    fn request_with(text: &str, generation: u32, selection: u64) -> TextRequest {
         let span = MetricSpan {
             text: text.to_owned(),
             size: None,
@@ -181,6 +185,7 @@ mod tests {
                 generation,
                 locale: "en".to_owned(),
                 rtl: false,
+                selection,
             }),
         };
         TextRequest {
@@ -275,5 +280,28 @@ mod tests {
         assert!(cache.get(&cur_old).is_some());
         assert!(cache.get(&cur_new).is_some());
         assert!(cache.get(&incoming).is_some());
+    }
+
+    #[test]
+    fn provider_selection_isolates_cache_even_with_matching_generation_and_sizes() {
+        let mut cache = TextCache::new(CacheLimits {
+            entries: 8,
+            bytes: 1 << 20,
+        });
+        let material = request_with("Save", 1, 0x1111);
+        let foundation = request_with("Save", 1, 0x2222);
+        let measured = Measured {
+            width: 80,
+            height: 24,
+            first: Some(18.0),
+            last: Some(18.0),
+        };
+        cache.insert(material.clone(), measured);
+        assert_eq!(cache.get(&material), Some(measured));
+        assert_eq!(
+            cache.get(&foundation),
+            None,
+            "provider swap must miss cache even when generation and metrics match"
+        );
     }
 }

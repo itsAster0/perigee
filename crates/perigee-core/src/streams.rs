@@ -816,6 +816,10 @@ impl StreamTable {
         ready
     }
 
+    pub fn len(&self) -> usize {
+        self.streams.len()
+    }
+
     pub fn clear(&mut self) {
         for (_, mut entry) in std::mem::take(&mut self.streams) {
             if !entry.producer_ended {

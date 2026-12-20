@@ -163,6 +163,7 @@ mod tests {
                     generation: 0,
                     locale: "en".to_owned(),
                     rtl: false,
+                    selection: 0,
                 }),
             }),
             width,

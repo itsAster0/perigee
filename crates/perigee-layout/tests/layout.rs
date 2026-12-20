@@ -8,13 +8,15 @@ use std::sync::Arc;
 
 use common::{SURFACE, Stage, button, controls, env, n, node, row, text, view};
 use perigee_builtins::components::{button as button_spec, scroll, text as text_spec};
-use perigee_layout::{CacheLimits, IslandReport, LayoutFault, Recovery};
+use perigee_layout::{
+    CacheLimits, IslandOutcome, IslandReport, LayoutFault, MAX_ISLAND_PX, Recovery,
+};
 use perigee_types::env::Metrics;
 use perigee_types::geometry::Edges;
 use perigee_types::shared::id;
 use perigee_types::text::{MeasureError, TextMetrics, TextRequest, TextWidth};
 use perigee_types::wire::Op;
-use perigee_types::{NodeId, OwnerId, Value};
+use perigee_types::{MeasureRev, NodeId, OwnerId, PropId, Value};
 
 fn words(request: &TextRequest) -> String {
     let spans = request.content.spans.iter();
@@ -657,19 +659,45 @@ fn islands_start_at_their_estimate_and_ignore_stale_reports() {
     let mut stage = Stage::new(env(400, 400, 2.0));
     let [map, below] = island(&mut stage, "map").expect("an estimate");
     assert_eq!(stage.rect(map), (0, 0, 200, 100));
+    let rev = stage
+        .layout
+        .island_measure_rev(map)
+        .expect("island has measure_rev");
+    assert_eq!(stage.record(map).measure_rev, Some(rev));
+    assert_eq!(stage.record(below).measure_rev, None);
     let key = stage.layout.metrics_key().expect("a layout").clone();
     let report = |seq, height| IslandReport {
         node: map,
+        measure_rev: rev,
         seq,
         key: key.clone(),
         size_px: (200, height),
     };
-    assert!(stage.layout.report_island(&report(2, 150)));
+    assert_eq!(
+        stage.layout.apply_island_report(&report(1, 100)),
+        IslandOutcome::Unchanged,
+        "matching estimate skips relayout"
+    );
+    assert_eq!(stage.again(), Ok(vec![]));
+    assert_eq!(
+        stage.layout.apply_island_report(&report(2, 150)),
+        IslandOutcome::Changed
+    );
     assert_eq!(moved(&stage.again().expect("a layout")), [map, below]);
     assert_eq!(stage.rect(below).1, 150);
+    assert_eq!(
+        stage.record(map).measure_rev,
+        Some(rev),
+        "reporting a size preserves measure_rev"
+    );
     assert!(!stage.layout.report_island(&report(2, 10)), "a repeat");
     assert!(!stage.layout.report_island(&report(1, 10)), "reordered");
     assert!(!stage.layout.report_island(&report(3, -10)));
+    assert!(!stage.layout.report_island(&report(3, MAX_ISLAND_PX + 1)));
+    assert!(!stage.layout.report_island(&IslandReport {
+        measure_rev: MeasureRev(rev.0 + 1),
+        ..report(3, 180)
+    }));
     let stranger = IslandReport {
         node: below,
         ..report(9, 10)
@@ -680,6 +708,8 @@ fn islands_start_at_their_estimate_and_ignore_stale_reports() {
     stage.env.font_rev += 1;
     stage.again().expect("a layout");
     assert_eq!(stage.rect(map).3, 100, "its size came from the old font");
+    let next_rev = stage.layout.island_measure_rev(map).expect("new rev");
+    assert!(next_rev > rev);
     assert!(
         !stage.layout.report_island(&report(4, 150)),
         "and so does this one"
@@ -696,21 +726,132 @@ fn an_island_without_an_estimate_has_to_report_first() {
     // Core gives up after its timeout. Nothing was ever shown, so only the host can help.
     assert_eq!(stage.layout.recovery(true), Recovery::NativeFallback);
     let key = stage.layout.metrics_key().expect("an attempt").clone();
+    let rev = stage
+        .layout
+        .island_measure_rev(map)
+        .expect("island has measure_rev even while awaiting");
     let report = IslandReport {
         node: map,
+        measure_rev: rev,
         seq: 1,
         key,
         size_px: (80, 60),
     };
-    assert!(stage.layout.report_island(&report));
+    assert_eq!(
+        stage.layout.apply_island_report(&report),
+        IslandOutcome::Changed
+    );
     assert_eq!(stage.again().expect("a layout").len(), 3);
     assert_eq!(stage.rect(map), (0, 0, 80, 60));
+    assert_eq!(stage.record(map).measure_rev, Some(rev));
 
     // With a frame on screen, a late island leaves that one up.
     let root = stage.record(map).parent.expect("a root");
     let fault = stage.edit(|txn| node(txn, root, "strict map", &[]));
     assert!(matches!(fault, Err(LayoutFault::AwaitingIsland(_))));
     assert_eq!(stage.layout.recovery(true), Recovery::KeepFrame);
+}
+
+#[test]
+fn island_measure_rev_preserves_paint_and_advances_on_geometry_or_metrics() {
+    let mut stage = Stage::new(env(400, 400, 1.0));
+    let (container, map) = stage.build(|txn| {
+        let root = view(txn, SURFACE, &[(id::ALIGN, "start".into())]);
+        let container = view(
+            txn,
+            root,
+            &[(id::WIDTH, n(300.0)), (id::ALIGN, "start".into())],
+        );
+        let map = node(txn, container, "map", &[(PropId(1), "initial".into())]);
+        (container, map)
+    });
+    let rev1 = stage.layout.island_measure_rev(map).expect("rev1");
+    let key1 = stage.layout.metrics_key().expect("key1").clone();
+    assert_eq!(
+        stage.layout.apply_island_report(&IslandReport {
+            node: map,
+            measure_rev: rev1,
+            seq: 1,
+            key: key1.clone(),
+            size_px: (140, 90),
+        }),
+        IslandOutcome::Changed
+    );
+    stage.again().expect("apply reported size");
+    assert_eq!(stage.rect(map), (0, 0, 140, 90));
+
+    // Paint-only prop update and palette-only env update preserve measure_rev and reported size.
+    let before = stage.layout.stats();
+    let (_, places) = stage
+        .edit(|txn| {
+            txn.set(map, PropId(2), &color("accent"))
+                .expect("paint prop");
+        })
+        .expect("paint only");
+    assert!(places.is_empty());
+    stage.env.theme_rev += 1;
+    assert_eq!(stage.again(), Ok(vec![]));
+    assert_eq!(stage.layout.stats(), before);
+    assert_eq!(stage.layout.island_measure_rev(map), Some(rev1));
+    assert_eq!(stage.rect(map), (0, 0, 140, 90));
+
+    // Content prop change advances measure_rev and resets cached reported size to estimate.
+    stage.build(|txn| {
+        txn.set(map, PropId(1), &"updated".into())
+            .expect("content prop");
+    });
+    let rev2 = stage.layout.island_measure_rev(map).expect("rev2");
+    assert!(rev2 > rev1);
+    assert_eq!(stage.record(map).measure_rev, Some(rev2));
+    assert_eq!(stage.rect(map), (0, 0, 100, 50));
+
+    // Ancestor layout constraint change advances measure_rev.
+    stage.build(|txn| {
+        txn.set(container, id::WIDTH, &n(200.0))
+            .expect("ancestor constraint");
+    });
+    let rev3 = stage.layout.island_measure_rev(map).expect("rev3");
+    assert!(rev3 > rev2);
+
+    // Viewport resize advances measure_rev.
+    stage.env.viewport_px = (600, 400);
+    stage.again().expect("viewport change");
+    let rev4 = stage.layout.island_measure_rev(map).expect("rev4");
+    assert!(rev4 > rev3);
+
+    // Provider selection change advances measure_rev and invalidates text caches even when sizes match.
+    stage.layout.set_selection(0xdead_beef);
+    stage.again().expect("selection change");
+    let rev5 = stage.layout.island_measure_rev(map).expect("rev5");
+    assert!(rev5 > rev4);
+    assert_eq!(
+        stage.layout.metrics_key().expect("key").selection,
+        0xdead_beef
+    );
+}
+
+#[test]
+fn provider_selection_swap_misses_text_cache_with_identical_metrics() {
+    let mut stage = Stage::new(env(400, 400, 1.0));
+    stage.build(|txn| {
+        let root = view(txn, SURFACE, &[]);
+        button(txn, root, "Save", &[]);
+    });
+    assert!(!stage.port.take().is_empty());
+    // Re-running with the same selection hits the cache.
+    stage.again().expect("cached");
+    assert!(stage.port.take().is_empty());
+
+    // Swapping selection with identical ControlMetrics forces re-measurement under the new selection.
+    stage.layout.set_selection(0x1234_5678);
+    stage.again().expect("remeasured");
+    let requests = stage.port.take();
+    assert!(!requests.is_empty());
+    assert!(
+        requests
+            .iter()
+            .all(|req| req.content.key.selection == 0x1234_5678)
+    );
 }
 
 #[test]

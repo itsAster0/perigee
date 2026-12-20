@@ -166,6 +166,10 @@ class BoltFfiEngine internal constructor(
             ToEngine.Event(target, node, bindingGeneration, observed, payload.event, sequence, payload.fields),
         )
 
+        override fun islandReport(
+            node: Long, environment: Long, measureRev: Long, sequence: Long, widthPx: Int, heightPx: Int,
+        ) = send(ToEngine.IslandReport(target, node, environment, measureRev, sequence, widthPx, heightPx))
+
         override fun ack(revision: Long) = send(ToEngine.Ack(target, revision))
         override fun resync(seen: Long) = send(ToEngine.Control(target, ControlKind.Resync, seen))
         override fun confirmHealthy(seen: Long) = send(ToEngine.Control(target, ControlKind.ConfirmHealthy, seen))

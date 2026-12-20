@@ -1,13 +1,17 @@
 //! What waits for one mount. Ordered messages queue up to a limit. Everything else keeps only its
 //! newest value, so it always has room and overtakes the queue.
 
-use std::collections::VecDeque;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use perigee_layout::MAX_ISLAND_PX;
+use perigee_sdk::DesignSelection;
 use perigee_sdk::limits::{Pool, Reservation};
 use perigee_types::schema::PropSet;
-use perigee_types::wire::{Ack, Control, ControlKind, EnvUpdate, Event, Target, ToEngine};
-use perigee_types::{AttachmentId, PropValue, Rev, Value};
+use perigee_types::wire::{
+    Ack, Control, ControlKind, EnvUpdate, Event, IslandReport, Target, ToEngine,
+};
+use perigee_types::{AttachmentId, NodeId, PropValue, Rev, Value};
 
 use crate::engine::Refused;
 use crate::lifecycle::MountId;
@@ -51,7 +55,10 @@ struct Inbox {
     attachment: Option<AttachmentId>,
     newest: Option<AttachmentId>,
     events: VecDeque<(Event, Reservation)>,
+    island_reports: BTreeMap<NodeId, (IslandReport, Reservation)>,
     input: Option<(Value, Held)>,
+    /// Preserved across attachment replacement (`unlink`) so a design switch isn't lost on attach.
+    staged_design: Option<Arc<DesignSelection>>,
     control: Pending,
 }
 
@@ -98,6 +105,10 @@ impl Mailbox {
     fn lock(&self) -> MutexGuard<'_, Inbox> {
         // Every change below leaves it whole.
         self.inbox.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn is_ui(&self) -> bool {
+        self.renders
     }
 
     pub fn dispose(&self) {
@@ -171,6 +182,31 @@ impl Mailbox {
                 let room = self.bytes.reserve(size).map_err(|_| Refused::Full)?;
                 inbox.events.push_back((event, room));
             }
+            ToEngine::IslandReport(report) => {
+                inbox.current(&report.target)?;
+                if !(0..=MAX_ISLAND_PX).contains(&report.width_px)
+                    || !(0..=MAX_ISLAND_PX).contains(&report.height_px)
+                {
+                    return Err(Refused::Invalid("island dimensions out of range"));
+                }
+                if let Some((existing, _room)) = inbox.island_reports.get_mut(&report.node) {
+                    let incoming_order = (report.env_rev, report.measure_rev, report.seq);
+                    let existing_order = (existing.env_rev, existing.measure_rev, existing.seq);
+                    if incoming_order <= existing_order {
+                        return Ok(());
+                    }
+                    *existing = report;
+                    return Ok(());
+                }
+                if inbox.waiting() >= self.messages {
+                    return Err(Refused::Full);
+                }
+                let room = self
+                    .bytes
+                    .reserve(size_of::<IslandReport>())
+                    .map_err(|_| Refused::Full)?;
+                inbox.island_reports.insert(report.node, (report, room));
+            }
         }
         Ok(())
     }
@@ -240,9 +276,32 @@ impl Mailbox {
         self.lock().events.pop_front()
     }
 
+    pub fn take_island_reports(&self) -> Vec<(IslandReport, Reservation)> {
+        std::mem::take(&mut self.lock().island_reports)
+            .into_values()
+            .collect()
+    }
+
+    pub fn prune_island_reports(&self, keep: impl Fn(NodeId) -> bool) {
+        self.lock().island_reports.retain(|node, _| keep(*node));
+    }
+
+    pub fn stage_design(&self, selection: Arc<DesignSelection>) -> Result<(), Refused> {
+        let mut inbox = self.open()?;
+        if !self.renders {
+            return Err(Refused::Invalid("a headless mount has no renderer"));
+        }
+        inbox.staged_design = Some(selection);
+        Ok(())
+    }
+
+    pub fn take_staged_design(&self) -> Option<Arc<DesignSelection>> {
+        self.lock().staged_design.take()
+    }
+
     pub fn has_data(&self) -> bool {
         let inbox = self.lock();
-        inbox.dispose || inbox.waiting() > 0
+        inbox.dispose || inbox.waiting() > 0 || inbox.staged_design.is_some()
     }
 }
 
@@ -256,12 +315,13 @@ impl Inbox {
     }
 
     fn waiting(&self) -> usize {
-        self.events.len() + usize::from(self.input.is_some())
+        self.events.len() + usize::from(self.input.is_some()) + self.island_reports.len()
     }
 
     fn unlink(&mut self) {
         self.attachment = None;
         self.events.clear();
+        self.island_reports.clear();
         self.control = Pending {
             unlinked: true,
             ..Pending::default()

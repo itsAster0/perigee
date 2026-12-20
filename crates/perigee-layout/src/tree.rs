@@ -12,14 +12,14 @@ use perigee_types::text::{
     Finite, MetricSpan, MetricsKey, TextContent, TextDirection, TextPort, TextStyle,
 };
 use perigee_types::wire::{Changes, NodeRecord, Op};
-use perigee_types::{ComponentId, Env, NodeId, PropId, PropValue, PxRect};
+use perigee_types::{ComponentId, Env, MeasureRev, NodeId, PropId, PropValue, PxRect};
 use taffy::prelude::{AlignItems, Dimension, FlexDirection, Size, Style, TaffyMaxContent};
 
 use crate::cache::{CacheLimits, TextCache};
 use crate::measure::{Island, Leaf, LeafKind, Measurer, Text};
 use crate::snap::Edge;
 use crate::style::{Parent, Props};
-use crate::{IslandReport, LayoutFault, Recovery, Stats, snap};
+use crate::{IslandOutcome, IslandReport, LayoutFault, MAX_ISLAND_PX, Recovery, Stats, snap};
 
 type Taffy = taffy::TaffyTree<Leaf>;
 type Result<T> = std::result::Result<T, LayoutFault>;
@@ -47,6 +47,7 @@ struct Node {
 struct Placed {
     rect: PxRect,
     content: Option<(i32, i32)>,
+    measure_rev: Option<MeasureRev>,
 }
 
 /// The part of the environment that layout depends on.
@@ -66,10 +67,16 @@ pub struct Layout {
     nodes: HashMap<NodeId, Node>,
     /// Their styles have to be built again.
     pending: BTreeSet<NodeId>,
+    /// Islands whose external constraints (ancestor geometry or surface area) changed.
+    invalidated_islands: BTreeSet<NodeId>,
     /// Islands without any size.
     waiting: BTreeSet<NodeId>,
     /// Texts with a `cap` from the last update.
     capped: BTreeSet<NodeId>,
+    /// Active provider selection ID included in `MetricsKey`.
+    selection: u64,
+    /// Monotonic counter for island `MeasureRev`.
+    next_measure_rev: u64,
     now: Option<Surroundings>,
     /// What the rectangles in `placed` were made for.
     placed_for: Option<Surroundings>,
@@ -91,14 +98,48 @@ impl Layout {
             roots: Vec::new(),
             nodes: HashMap::new(),
             pending: BTreeSet::new(),
+            invalidated_islands: BTreeSet::new(),
             waiting: BTreeSet::new(),
             capped: BTreeSet::new(),
+            selection: 0,
+            next_measure_rev: 0,
             now: None,
             placed_for: None,
             failed: false,
             cache: TextCache::new(limits),
             stats: Stats::default(),
         }
+    }
+
+    /// Sets the active provider selection ID used in [`MetricsKey`] to isolate caches across
+    /// provider swaps even when control metric sizes match.
+    pub fn set_selection(&mut self, selection: u64) {
+        self.selection = selection;
+    }
+
+    pub fn selection(&self) -> u64 {
+        self.selection
+    }
+
+    /// Current measurement revision for an island node, or `None` for non-islands / unknown nodes.
+    pub fn island_measure_rev(&self, id: NodeId) -> Option<MeasureRev> {
+        let node = self.nodes.get(&id)?;
+        let leaf = self.taffy.get_node_context(node.taffy)?;
+        match &leaf.kind {
+            LeafKind::Island(island) => Some(island.measure_rev),
+            _ => None,
+        }
+    }
+
+    fn mint_measure_rev(&mut self) -> MeasureRev {
+        self.next_measure_rev += 1;
+        MeasureRev(self.next_measure_rev)
+    }
+
+    fn is_island(&self, kind: ComponentId) -> bool {
+        self.components
+            .get(kind)
+            .is_some_and(|spec| matches!(spec.measure, Measure::Island(_)))
     }
 
     /// Returns a `Place` for every rectangle that changed, parents first. The changes count as
@@ -236,6 +277,7 @@ impl Layout {
         let mut doomed = vec![id];
         while let Some(id) = doomed.pop() {
             self.pending.remove(&id);
+            self.invalidated_islands.remove(&id);
             self.waiting.remove(&id);
             self.capped.remove(&id);
             if let Some(node) = self.nodes.remove(&id) {
@@ -254,6 +296,7 @@ impl Layout {
             generation: env.metrics.generation,
             locale: env.locale.clone(),
             rtl: env.rtl,
+            selection: self.selection,
         };
         let same_key = (self.now.as_ref()).filter(|now| *now.key == key);
         let now = Surroundings {
@@ -275,7 +318,8 @@ impl Layout {
         };
         let before = self.now.replace(now);
         let now = self.now.as_ref().expect("it was just set");
-        if before.as_ref().map(|before| before.area) != Some(now.area) {
+        let area_changed = before.as_ref().map(|before| before.area) != Some(now.area);
+        if area_changed {
             let style = Style {
                 size: Size {
                     width: Dimension::length(now.area.w as f32),
@@ -286,6 +330,16 @@ impl Layout {
                 ..Style::default()
             };
             (self.taffy.set_style(self.surface, style)).expect("the surface always exists");
+            if before.is_some() {
+                let islands: Vec<NodeId> = self
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| self.is_island(node.kind))
+                    .map(|(id, _)| *id)
+                    .collect();
+                self.invalidated_islands.extend(islands.iter().copied());
+                self.pending.extend(islands);
+            }
         }
         let same = before.is_some_and(|before| {
             before.density == now.density
@@ -297,8 +351,48 @@ impl Layout {
         }
     }
 
+    /// Propagates geometry changes on ancestor nodes to descendant island nodes so their
+    /// measurement revisions advance when ancestor layout constraints change.
+    fn propagate_to_islands(&mut self) {
+        let mut stack: Vec<NodeId> = self
+            .pending
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.nodes
+                    .get(id)
+                    .is_some_and(|node| !node.children.is_empty())
+            })
+            .collect();
+        if stack.is_empty() {
+            return;
+        }
+        let mut visited = BTreeSet::new();
+        let mut affected = Vec::new();
+        while let Some(id) = stack.pop() {
+            if !visited.insert(id) {
+                continue;
+            }
+            if let Some(node) = self.nodes.get(&id) {
+                for &child in &node.children {
+                    if let Some(child_node) = self.nodes.get(&child) {
+                        if self.is_island(child_node.kind) {
+                            affected.push(child);
+                        }
+                        if !child_node.children.is_empty() {
+                            stack.push(child);
+                        }
+                    }
+                }
+            }
+        }
+        self.invalidated_islands.extend(affected.iter().copied());
+        self.pending.extend(affected);
+    }
+
     /// Passes only real differences to Taffy, which keeps everything else it knows.
     fn restyle(&mut self) -> Result<()> {
+        self.propagate_to_islands();
         let mut first = None;
         let mut left = BTreeSet::new();
         while let Some(id) = self.pending.pop_first() {
@@ -333,6 +427,8 @@ impl Layout {
             None => Parent::Surface,
         };
         let controls = Controls { id, now };
+        let (taffy, flow, node_parent, node_props) =
+            (node.taffy, props.flow(), node.parent, node.props.clone());
         let (leaf, frame) = match &spec.measure {
             Measure::Container | Measure::Scroll { .. } => (None, Edges::default()),
             Measure::Fixed(metric) => {
@@ -350,12 +446,49 @@ impl Layout {
                     };
                     snap::nearest(bounded) as f32
                 };
-                let island = Island {
-                    key: now.key.clone(),
-                    estimate: estimate.map(|(width, height)| (px(width), px(height))),
-                    reported: None,
-                };
-                (Some(LeafKind::Island(island)), Edges::default())
+                let style = props.style(parent, Edges::default());
+                let new_estimate = estimate.map(|(width, height)| (px(width), px(height)));
+                let new_key = now.key.clone();
+                let forced = self.invalidated_islands.remove(&id);
+                let keep = !forced
+                    && self
+                        .taffy
+                        .get_node_context(taffy)
+                        .is_some_and(|old| match &old.kind {
+                            LeafKind::Island(old_island) => {
+                                old_island.key == new_key
+                                    && old_island.estimate == new_estimate
+                                    && old_island.props == node_props
+                                    && *old_island.style == style
+                                    && old_island.parent == node_parent
+                            }
+                            _ => false,
+                        });
+                let old_style = self.taffy.style(taffy).expect("the node exists");
+                if *old_style != style {
+                    self.taffy
+                        .set_style(taffy, style.clone())
+                        .expect("the node exists");
+                }
+                if !keep {
+                    let measure_rev = self.mint_measure_rev();
+                    let island = Island {
+                        measure_rev,
+                        key: new_key,
+                        estimate: new_estimate,
+                        props: node_props,
+                        style: Box::new(style),
+                        parent: node_parent,
+                        reported: None,
+                    };
+                    let leaf = Leaf {
+                        node: id,
+                        kind: LeafKind::Island(island),
+                    };
+                    (self.taffy.set_node_context(taffy, Some(leaf))).expect("the node exists");
+                }
+                self.await_island(id, taffy);
+                return Ok(());
             }
             Measure::Text(recipe) => {
                 let (text, frame) = controls.text(&props, recipe)?;
@@ -363,7 +496,6 @@ impl Layout {
             }
         };
         let style = props.style(parent, frame);
-        let (taffy, flow) = (node.taffy, props.flow());
 
         // Children of a scrolling node depend on its axis.
         if flow.scroll.is_some() {
@@ -393,30 +525,65 @@ impl Layout {
         };
     }
 
-    /// Takes a size from native for the next `apply`. Returns false for a report that came too
-    /// late, or makes no sense.
-    pub fn report_island(&mut self, report: &IslandReport) -> bool {
+    /// Read-only check of whether an [`IslandReport`] is valid and whether it would change
+    /// effective geometry, without mutating layout state.
+    pub fn check_island_report(&self, report: &IslandReport) -> IslandOutcome {
         let Some(node) = self.nodes.get(&report.node) else {
-            return false;
+            return IslandOutcome::Rejected;
+        };
+        let leaf = self.taffy.get_node_context(node.taffy);
+        let Some(LeafKind::Island(island)) = leaf.map(|leaf| &leaf.kind) else {
+            return IslandOutcome::Rejected;
+        };
+        let newer = island.reported.is_none_or(|(seq, _)| report.seq > seq);
+        let fits = |px| (0..=MAX_ISLAND_PX).contains(&px);
+        let real = fits(report.size_px.0) && fits(report.size_px.1);
+        if !newer || !real || island.key != report.key || island.measure_rev != report.measure_rev {
+            return IslandOutcome::Rejected;
+        }
+        let next = Some((report.size_px.0 as f32, report.size_px.1 as f32));
+        if island.size() != next {
+            IslandOutcome::Changed
+        } else {
+            IslandOutcome::Unchanged
+        }
+    }
+
+    /// Takes a size from native for the next `apply`. Returns whether it was accepted and whether
+    /// effective geometry changed.
+    pub fn apply_island_report(&mut self, report: &IslandReport) -> IslandOutcome {
+        let Some(node) = self.nodes.get(&report.node) else {
+            return IslandOutcome::Rejected;
         };
         let taffy = node.taffy;
         let leaf = self.taffy.get_node_context_mut(taffy);
         let Some(LeafKind::Island(island)) = leaf.map(|leaf| &mut leaf.kind) else {
-            return false;
+            return IslandOutcome::Rejected;
         };
         let newer = island.reported.is_none_or(|(seq, _)| report.seq > seq);
-        let fits = |px| (0..=snap::MAX_PX as i32).contains(&px);
+        let fits = |px| (0..=MAX_ISLAND_PX).contains(&px);
         let real = fits(report.size_px.0) && fits(report.size_px.1);
-        if !newer || !real || island.key != report.key {
-            return false;
+        if !newer || !real || island.key != report.key || island.measure_rev != report.measure_rev {
+            return IslandOutcome::Rejected;
         }
         let before = island.size();
         island.reported = Some((report.seq, report.size_px));
-        if island.size() != before {
+        let changed = island.size() != before;
+        if changed {
             self.taffy.mark_dirty(taffy).expect("the node exists");
         }
         self.await_island(report.node, taffy);
-        true
+        if changed {
+            IslandOutcome::Changed
+        } else {
+            IslandOutcome::Unchanged
+        }
+    }
+
+    /// Takes a size from native for the next `apply`. Returns false for a report that came too
+    /// late, or makes no sense.
+    pub fn report_island(&mut self, report: &IslandReport) -> bool {
+        self.apply_island_report(report) != IslandOutcome::Rejected
     }
 
     /// There may be more room now.
@@ -535,11 +702,19 @@ impl Layout {
             let spec = self.components.get(node.kind);
             let scrolls = spec.is_some_and(|it| matches!(it.measure, Measure::Scroll { .. }));
             let scroll = scrolls.then_some(places.len());
+            let measure_rev = self
+                .taffy
+                .get_node_context(node.taffy)
+                .and_then(|leaf| match &leaf.kind {
+                    LeafKind::Island(island) => Some(island.measure_rev),
+                    _ => None,
+                });
             places.push((
                 id,
                 Placed {
                     rect,
                     content: scrolls.then_some((0, 0)),
+                    measure_rev,
                 },
             ));
             if !node.children.is_empty() {
@@ -627,8 +802,20 @@ impl Layout {
             let node = self.nodes.get_mut(id).expect("it was just placed");
             if node.placed != Some(*place) {
                 node.placed = Some(*place);
-                let (id, Placed { rect, content }) = (*id, *place);
-                ops.push(Op::Place { id, rect, content });
+                let (
+                    id,
+                    Placed {
+                        rect,
+                        content,
+                        measure_rev,
+                    },
+                ) = (*id, *place);
+                ops.push(Op::Place {
+                    id,
+                    rect,
+                    content,
+                    measure_rev,
+                });
             }
         }
         ops
@@ -638,8 +825,13 @@ impl Layout {
     pub fn fill(&self, records: &mut [NodeRecord]) {
         for record in records {
             let placed = self.nodes.get(&record.id).and_then(|node| node.placed);
-            if let Some(Placed { rect, content }) = placed {
-                (record.rect, record.content) = (rect, content);
+            if let Some(Placed {
+                rect,
+                content,
+                measure_rev,
+            }) = placed
+            {
+                (record.rect, record.content, record.measure_rev) = (rect, content, measure_rev);
             }
         }
     }

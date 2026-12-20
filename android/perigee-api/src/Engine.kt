@@ -87,6 +87,14 @@ public interface Attachment {
     /** The engine sends nothing before the first one. */
     public fun environment(revision: Long, environment: Environment)
     public fun event(node: Long, bindingGeneration: Int, observed: Long, sequence: Long, payload: EventPayload)
+    public fun islandReport(
+        node: Long,
+        environment: Long,
+        measureRev: Long,
+        sequence: Long,
+        widthPx: Int,
+        heightPx: Int,
+    )
     public fun ack(revision: Long)
     public fun resync(seen: Long)
     public fun confirmHealthy(seen: Long)
