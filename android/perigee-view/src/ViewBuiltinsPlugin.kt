@@ -140,6 +140,41 @@ internal fun resolveButtonColors(props: ButtonProps, theme: ViewTheme): ViewButt
 
 private val DEFAULT_INK = ColorValue.Role(ColorRole.Surface, ColorPart.Ink)
 
+/**
+ * Applies click listener and clickability in the exact order Android `View.java` requires:
+ * `View.setOnClickListener` unconditionally calls `setClickable(true)` even when passed `null`,
+ * so `setClickable` MUST always be invoked *after* `setOnClickListener`.
+ */
+internal fun applyClickActionOrder(
+    clickable: Boolean,
+    hasAction: Boolean,
+    setListener: (Boolean) -> Unit,
+    setClickable: (Boolean) -> Unit,
+) {
+    if (clickable && hasAction) {
+        setListener(true)
+        setClickable(true)
+    } else {
+        setListener(false)
+        setClickable(false)
+    }
+}
+
+internal fun View.bindClickAction(clickable: Boolean, action: (() -> Unit)?) {
+    applyClickActionOrder(
+        clickable = clickable,
+        hasAction = action != null,
+        setListener = { attach ->
+            if (attach && action != null) {
+                setOnClickListener { action() }
+            } else {
+                setOnClickListener(null)
+            }
+        },
+        setClickable = { value -> isClickable = value },
+    )
+}
+
 /** Retained View for `@perigee/view`: box decoration, clip, tap press and TalkBack accessibility. */
 open class PerigeeBoxView(context: Context) : PerigeeCanvasGroup(context) {
     private var pressHandler: (() -> Unit)? = null
@@ -148,17 +183,14 @@ open class PerigeeBoxView(context: Context) : PerigeeCanvasGroup(context) {
         val props = node.props
         val shared = node.shared
         val clickable = node.emitter.handles(ViewCodec.ON_PRESS)
+        isEnabled = !props.disabled
         applySharedStyle(shared, node.theme, node.density)
-        if (clickable) {
+        if (clickable && !props.disabled) {
             pressHandler = { node.emit(ViewCodec.onPress()) }
-            isClickable = !props.disabled
-            setOnClickListener {
-                if (!props.disabled) pressHandler?.invoke()
-            }
+            bindClickAction(clickable = true) { pressHandler?.invoke() }
         } else {
             pressHandler = null
-            isClickable = false
-            setOnClickListener(null)
+            bindClickAction(clickable = false, action = null)
         }
         val a11y = resolveAccessibilityMetadata(
             shared = shared,
@@ -436,8 +468,7 @@ class PerigeeButtonView(context: Context) : View(context) {
         onPressCallback = { node.emit(ButtonCodec.onPress()) }
 
         isEnabled = !props.disabled
-        isClickable = !props.disabled
-        setOnClickListener {
+        bindClickAction(!props.disabled) {
             if (!props.disabled) onPressCallback?.invoke()
         }
 

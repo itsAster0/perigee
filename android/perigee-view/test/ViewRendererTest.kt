@@ -1421,5 +1421,35 @@ class ViewRendererTest {
         // Scroll viewport clip rect tracks (scrollX, scrollY, width, height) for both vertical and horizontal scroll.
         assertEquals(PxRect(0, 240, 360, 500), scrollViewportClipRect(scrollX = 0, scrollY = 240, width = 360, height = 500))
         assertEquals(PxRect(180, 0, 360, 120), scrollViewportClipRect(scrollX = 180, scrollY = 0, width = 360, height = 120))
+
+        // Regression: Android View.setOnClickListener(null) sets isClickable = true internally,
+        // so setClickable(false) MUST always run after setOnClickListener(null).
+        var simulatedClickable = true
+        val callOrder = mutableListOf<String>()
+        applyClickActionOrder(
+            clickable = false,
+            hasAction = false,
+            setListener = { attach ->
+                callOrder += "listener:$attach"
+                // Simulates AOSP View.java: setOnClickListener ALWAYS flips isClickable = true.
+                simulatedClickable = true
+            },
+            setClickable = { value ->
+                callOrder += "clickable:$value"
+                simulatedClickable = value
+            },
+        )
+        assertEquals(listOf("listener:false", "clickable:false"), callOrder)
+        assertFalse(simulatedClickable, "non-clickable View must remain !isClickable after clearing listener")
+
+        // Disabled clickable view must also finish with !isClickable.
+        var disabledClickable = true
+        applyClickActionOrder(
+            clickable = false,
+            hasAction = true,
+            setListener = { disabledClickable = true },
+            setClickable = { value -> disabledClickable = value },
+        )
+        assertFalse(disabledClickable, "disabled View must remain !isClickable")
     }
 }

@@ -1059,8 +1059,7 @@ open class PerigeeFabView(context: Context) : View(context) {
         onPressCallback = { node.emit(FabCodec.onPress()) }
 
         isEnabled = !props.disabled
-        isClickable = !props.disabled
-        setOnClickListener {
+        bindClickAction(!props.disabled) {
             if (!props.disabled) onPressCallback?.invoke()
         }
         elevation = (if (props.disabled) 0f else 6f) * node.density

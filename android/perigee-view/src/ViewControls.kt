@@ -186,8 +186,7 @@ class PerigeeSwitchView(context: Context) : View(context) {
         hostDensity = node.density
         toggleCallback = { node.emit(SwitchCodec.onChange(!props.checked)) }
         isEnabled = !props.disabled
-        isClickable = !props.disabled
-        setOnClickListener {
+        bindClickAction(!props.disabled) {
             if (!props.disabled) toggleCallback?.invoke()
         }
         val targetAlpha = node.shared.opacity.toFloat().coerceIn(0f, 1f)

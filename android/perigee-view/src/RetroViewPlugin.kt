@@ -134,8 +134,7 @@ class RetroButtonView(context: Context) : View(context) {
         hostDensity = node.density
         onPressCallback = { node.emit(ButtonCodec.onPress()) }
         isEnabled = !props.disabled
-        isClickable = !props.disabled
-        setOnClickListener {
+        bindClickAction(!props.disabled) {
             if (!props.disabled) onPressCallback?.invoke()
         }
         val a11y = resolveAccessibilityMetadata(
@@ -257,8 +256,7 @@ class RetroSwitchView(context: Context) : View(context) {
         hostDensity = node.density
         toggleCallback = { node.emit(SwitchCodec.onChange(!props.checked)) }
         isEnabled = !props.disabled
-        isClickable = !props.disabled
-        setOnClickListener {
+        bindClickAction(!props.disabled) {
             if (!props.disabled) toggleCallback?.invoke()
         }
         val a11y = resolveAccessibilityMetadata(

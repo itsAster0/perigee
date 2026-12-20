@@ -165,8 +165,7 @@ open class PerigeeIconButtonView(context: Context) : View(context) {
         hostDensity = node.density
         onPressCallback = { node.emit(IconButtonCodec.onPress()) }
         isEnabled = !props.disabled
-        isClickable = !props.disabled
-        setOnClickListener { if (!props.disabled) onPressCallback?.invoke() }
+        bindClickAction(!props.disabled) { if (!props.disabled) onPressCallback?.invoke() }
         val targetAlpha = node.shared.opacity.toFloat().coerceIn(0f, 1f)
         if (alpha != targetAlpha) alpha = targetAlpha
         applyViewAccessibility(
@@ -418,8 +417,7 @@ open class PerigeeCheckboxView(context: Context) : View(context) {
         hostDensity = node.density
         onChangeCallback = { next -> node.emit(CheckboxCodec.onChange(next)) }
         isEnabled = !props.disabled
-        isClickable = !props.disabled
-        setOnClickListener {
+        bindClickAction(!props.disabled) {
             if (!props.disabled) onChangeCallback?.invoke(nextCheckboxState(props.checked))
         }
         val target = if (props.checked == CheckboxChecked.Off) 0f else 1f
@@ -557,8 +555,7 @@ open class PerigeeRadioView(context: Context) : View(context) {
         hostDensity = node.density
         onSelectCallback = { node.emit(RadioCodec.onSelect()) }
         isEnabled = !props.disabled
-        isClickable = !props.disabled
-        setOnClickListener { if (!props.disabled) onSelectCallback?.invoke() }
+        bindClickAction(!props.disabled) { if (!props.disabled) onSelectCallback?.invoke() }
 
         val target = if (props.selected) 1f else 0f
         if (!hasBound || prev == props.selected || !isAttachedToWindow || !canRunViewAnimators()) {

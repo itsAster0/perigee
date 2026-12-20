@@ -314,8 +314,7 @@ class Material3ButtonView(context: Context) : View(context) {
         onPressCallback = { node.emit(ButtonCodec.onPress()) }
 
         isEnabled = !props.disabled
-        isClickable = !props.disabled
-        setOnClickListener {
+        bindClickAction(!props.disabled) {
             if (!props.disabled) onPressCallback?.invoke()
         }
         val targetAlpha = node.shared.opacity.toFloat().coerceIn(0f, 1f)
@@ -568,8 +567,7 @@ class Material3SwitchView(context: Context) : View(context) {
         hostDensity = node.density
         toggleCallback = { node.emit(SwitchCodec.onChange(!props.checked)) }
         isEnabled = !props.disabled
-        isClickable = !props.disabled
-        setOnClickListener {
+        bindClickAction(!props.disabled) {
             if (!props.disabled) toggleCallback?.invoke()
         }
         val target = if (props.checked) 1f else 0f

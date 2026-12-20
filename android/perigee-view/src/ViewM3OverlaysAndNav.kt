@@ -884,6 +884,7 @@ open class PerigeePickerView(context: Context) : View(context) {
         themeScope = node.theme
         hostDensity = node.density
         isEnabled = !props.disabled
+        bindClickAction(!props.disabled) { if (!props.disabled) openNativeDialog() }
         labelPaint.textSize = 11f * hostDensity
         labelPaint.typeface = resolvedLabelTypeface(node.textEnvironment, 500)
         valuePaint.textSize = 15f * hostDensity
