@@ -213,7 +213,7 @@ pub mod sheet {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x04cc992afa73eac9,
+            fingerprint: 0x7fc59fe078fe5e0f,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "open", Kind::Bool).paint().default(PropValue::Bool(false)),
@@ -225,7 +225,7 @@ pub mod sheet {
                 EventSpec { id: EventId(2), name: "on_back_blocked".into(), payload: vec![], positional: false },
             ],
             children: ChildRule::Many,
-            measure: Measure::Container,
+            measure: Measure::Overlay,
             a11y: A11ySpec { role: A11yRole::None, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["modal".into(), "sheet".into()],

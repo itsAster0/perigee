@@ -667,7 +667,7 @@ fn collect_required_metrics(spec: &ComponentSpec, out: &mut BTreeSet<String>) {
                 }
             }
         }
-        Measure::Container | Measure::Scroll { .. } | Measure::Island(_) => {}
+        Measure::Container | Measure::Overlay | Measure::Scroll { .. } | Measure::Island(_) => {}
     }
 }
 

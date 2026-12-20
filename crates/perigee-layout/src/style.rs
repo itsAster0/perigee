@@ -141,7 +141,10 @@ impl Props<'_> {
         };
         let is_leaf = !matches!(
             self.spec.measure,
-            Measure::Container | Measure::FramedContainer(_) | Measure::Scroll { .. }
+            Measure::Container
+                | Measure::Overlay
+                | Measure::FramedContainer(_)
+                | Measure::Scroll { .. }
         );
         if is_leaf {
             // The renderer draws the content in whole pixels, so what surrounds it is whole too.
@@ -157,25 +160,43 @@ impl Props<'_> {
             padding.right += frame.end as f32;
             padding.bottom += frame.bottom as f32;
         }
-        let mut style = Style {
-            display: Display::Flex,
-            position: match self.choice(id::POSITION) {
+        let is_overlay = matches!(self.spec.measure, Measure::Overlay);
+        let position = match self.set.get(&id::POSITION) {
+            Some(_) => match self.choice(id::POSITION) {
                 1 => Position::Absolute,
                 _ => Position::Relative,
             },
-            inset: self.edges(
-                [
-                    id::INSET_START,
-                    id::INSET_TOP,
-                    id::INSET_END,
-                    id::INSET_BOTTOM,
-                ],
-                Self::limit,
-            ),
-            size: Size {
-                width: self.dimension(id::WIDTH),
-                height: self.dimension(id::HEIGHT),
-            },
+            None if is_overlay => Position::Absolute,
+            None => Position::Relative,
+        };
+        let mut inset = self.edges(
+            [
+                id::INSET_START,
+                id::INSET_TOP,
+                id::INSET_END,
+                id::INSET_BOTTOM,
+            ],
+            Self::limit,
+        );
+        let size = Size {
+            width: self.dimension(id::WIDTH),
+            height: self.dimension(id::HEIGHT),
+        };
+        if is_overlay && position == Position::Absolute {
+            if size.width.is_auto() && inset.left.is_auto() && inset.right.is_auto() {
+                inset.left = LengthPercentageAuto::length(0.0);
+                inset.right = LengthPercentageAuto::length(0.0);
+            }
+            if size.height.is_auto() && inset.top.is_auto() && inset.bottom.is_auto() {
+                inset.top = LengthPercentageAuto::length(0.0);
+                inset.bottom = LengthPercentageAuto::length(0.0);
+            }
+        }
+        let mut style = Style {
+            display: Display::Flex,
+            position,
+            inset,
+            size,
             min_size: Size {
                 width: self.limit(id::MIN_WIDTH),
                 height: self.limit(id::MIN_HEIGHT),

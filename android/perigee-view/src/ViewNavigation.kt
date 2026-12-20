@@ -20,6 +20,7 @@ import dev.perigee.api.ColorPart
 import dev.perigee.api.ColorRole
 import dev.perigee.api.ControlMetrics
 import dev.perigee.api.Edges
+import dev.perigee.api.PxRect
 import dev.perigee.builtins.generated.ScreenCodec
 import dev.perigee.builtins.generated.ScreenProps
 import dev.perigee.builtins.generated.SheetCodec
@@ -32,6 +33,7 @@ import dev.perigee.builtins.generated.TabsCodec
 import dev.perigee.builtins.generated.TabsProps
 import java.util.Collections
 import java.util.WeakHashMap
+import kotlin.math.roundToInt
 
 // --- Predictive Back Dispatch ---
 
@@ -849,12 +851,27 @@ class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
     private val handleRect = RectF()
 
     fun bindSheet(node: ViewNodeScope<SheetProps>) {
+        val detentChanged = props.detent != node.props.detent || props.open != node.props.open
         boundNode = node
         props = node.props
         visibility = if (props.open) View.VISIBLE else View.GONE
         applySharedStyle(node.shared, node.theme, node.density)
         applyViewAccessibility(this, resolveAccessibilityMetadata(node.shared, density = node.density))
         backHandler.sync(node, backDispatcher, attached = isAttachedToWindow)
+        if (detentChanged) {
+            requestLayout()
+        }
+    }
+
+    override fun layoutManagedChildren(parentWidth: Int) {
+        val contentOffsetY = if (height > 0) (sheetTopPx() + 20f * hostDensity).roundToInt() else 0
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            val lp = child.layoutParams as? LayoutParams ?: continue
+            val shifted = PxRect(lp.rect.x, lp.rect.y + contentOffsetY, lp.rect.width, lp.rect.height)
+            val bounds = resolveChildBounds(shifted, parentWidth, rtlMirror)
+            child.layout(bounds.left, bounds.top, bounds.right, bounds.bottom)
+        }
     }
 
     internal fun unbindBack() {

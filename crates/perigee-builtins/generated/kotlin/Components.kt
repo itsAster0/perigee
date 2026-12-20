@@ -202,7 +202,7 @@ public data class SheetProps(
 public object SheetCodec : ComponentCodec<SheetProps> {
     override val name: String = "@perigee/sheet"
     override val version: String = "1.0"
-    override val fingerprint: Long = 345819681270262473L
+    override val fingerprint: Long = 9206940799680273935L
     override val initial: SheetProps = SheetProps()
     public const val ON_DISMISS: Int = 1
     public const val ON_BACK_BLOCKED: Int = 2

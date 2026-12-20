@@ -451,7 +451,9 @@ impl Layout {
         let controls = Controls { id, now };
         let (taffy, flow, node_parent) = (node.taffy, props.flow(), node.parent);
         let (leaf, frame) = match &spec.measure {
-            Measure::Container | Measure::Scroll { .. } => (None, Edges::default()),
+            Measure::Container | Measure::Overlay | Measure::Scroll { .. } => {
+                (None, Edges::default())
+            }
             Measure::FramedContainer(frame) => (None, controls.container_frame(&props, frame)?),
             Measure::Fixed(metric) => {
                 let size = controls.find(metric)?.min;

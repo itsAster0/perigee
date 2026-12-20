@@ -217,6 +217,9 @@ pub struct TextRecipe {
 pub enum Measure {
     /// Layout decides from the children.
     Container,
+    /// An out-of-flow modal/overlay container that defaults to `Position::Absolute` inset 0
+    /// so it never consumes sibling flex flow space in its parent.
+    Overlay,
     /// A container that reserves native chrome insets around its children from `Metrics`.
     FramedContainer(ContainerFrame),
     /// A container that its children may outgrow along one axis.

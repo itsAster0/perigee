@@ -989,7 +989,7 @@ return table.freeze({
 	}) :: (ScrollProps) -> component.Node,
 	Sheet = component.define({
 		name = "@perigee/sheet",
-		fingerprint = "04cc992afa73eac9",
+		fingerprint = "7fc59fe078fe5e0f",
 		children = "many",
 		props = {
 			open = { 1 },

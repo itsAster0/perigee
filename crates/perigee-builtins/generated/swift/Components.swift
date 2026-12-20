@@ -381,7 +381,7 @@ public struct SheetCodec: ComponentCodec {
 
     public let name: String = "@perigee/sheet"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 345819681270262473
+    public let fingerprint: UInt64 = 9206940799680273935
     public let initial: SheetProps = SheetProps()
 
     public init() {}

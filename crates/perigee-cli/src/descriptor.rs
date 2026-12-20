@@ -226,6 +226,7 @@ impl fmt::Display for RequirementJson {
 
 enum MeasureJson {
     Container,
+    Overlay,
     FramedContainer(ContainerFrameJson),
     Scroll(ScrollJson),
     Text(Box<TextJson>),
@@ -243,6 +244,7 @@ impl<'de> Deserialize<'de> for MeasureJson {
         match value {
             serde_json::Value::String(tag) => match tag.as_str() {
                 "container" => Ok(Self::Container),
+                "overlay" => Ok(Self::Overlay),
                 "island" => Ok(Self::Island(None)),
                 other => Err(D::Error::custom(format!("unknown measure `{other}`"))),
             },
@@ -956,6 +958,7 @@ impl Find<'_> {
     fn measure(&self, json: &MeasureJson) -> Result<Measure> {
         Ok(match json {
             MeasureJson::Container => Measure::Container,
+            MeasureJson::Overlay => Measure::Overlay,
             MeasureJson::FramedContainer(frame) => {
                 if frame.metric.trim().is_empty() {
                     return Err("a container frame metric name cannot be empty".to_owned());

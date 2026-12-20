@@ -572,3 +572,29 @@ fn custom_delimited_framed_container_uses_schema_predicate_without_metric_specia
         "`FrameWhen::Present` must treat `|||` as non-blank even when metric is `tabs.bar`"
     );
 }
+
+#[test]
+fn sheet_overlay_does_not_reserve_parent_flex_space() {
+    use perigee_builtins::components::{scroll, sheet};
+
+    let mut stage = Stage::new(nav_env(320, 480, 1.0));
+    let (scr, sh, tall_content) = stage.build(|txn| {
+        let root = node(txn, SURFACE, view::NAME, &[]);
+        let scr = node(
+            txn,
+            root,
+            scroll::NAME,
+            &[(id::GROW, n(1.0)), (id::BASIS, n(0.0))],
+        );
+        let sh = node(txn, root, sheet::NAME, &[]);
+        let content = node(txn, sh, view::NAME, &[(id::HEIGHT, n(220.0))]);
+        (scr, sh, content)
+    });
+
+    // Sibling Scroll must get the full 480px height — closed Sheet reserves ZERO flex space.
+    assert_eq!(stage.rect(scr), (0, 0, 320, 480));
+    // Sheet itself covers the parent overlay bounds (0, 0, 320, 480).
+    assert_eq!(stage.rect(sh), (0, 0, 320, 480));
+    // Sheet's child is laid out at full parent width with its 220px height.
+    assert_eq!(stage.rect(tall_content), (0, 0, 320, 220));
+}

@@ -290,6 +290,7 @@ fn rust_frame_when(when: &Option<FrameWhen>) -> String {
 fn rust_measure(measure: &Measure) -> String {
     match measure {
         Measure::Container => "Measure::Container".to_owned(),
+        Measure::Overlay => "Measure::Overlay".to_owned(),
         Measure::FramedContainer(frame) => format!(
             "Measure::FramedContainer(ContainerFrame {{ metric: {:?}.into(), when: {}, by: {} }})",
             frame.metric,
