@@ -12,7 +12,7 @@ pub const SCRIPT: &str = include_str!("../luau/chips.luau");
 
 /// Every component of this plugin.
 pub fn components() -> Vec<ComponentSpec> {
-    vec![chip::spec()]
+    vec![chip::spec(), island_box::spec()]
 }
 
 /// An icon and a short action label.
@@ -42,6 +42,40 @@ pub mod chip {
             a11y: A11ySpec { role: A11yRole::Button, name_from: Some(PropId(1)) },
             platforms: vec![Platform::Android],
             behaviors: vec!["accessible_name".into(), "focus".into(), "keyboard".into(), "press".into()],
+            variants: None,
+        }
+    }
+}
+
+/// An asynchronously measured native island box.
+pub mod island_box {
+    use super::*;
+
+    pub const NAME: &str = "@example/island-box";
+    pub const TEXT: PropId = PropId(1);
+    pub const ACCENT: PropId = PropId(2);
+    pub const VERSION_TAG: PropId = PropId(3);
+    pub const ON_PRESS: EventId = EventId(1);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x6ab58b81daa5c286,
+            groups: vec![Group::Item],
+            props: vec![
+                PropSpec::new(1, "text", Kind::Str).required(),
+                PropSpec::new(2, "accent", Kind::Color).paint(),
+                PropSpec::new(3, "version_tag", Kind::Int { min: i32::MIN, max: i32::MAX }).default(PropValue::Int(0)),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_press".into(), payload: vec![], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Island(Some((120.0, 48.0))),
+            a11y: A11ySpec { role: A11yRole::Button, name_from: Some(PropId(1)) },
+            platforms: vec![Platform::Android],
+            behaviors: vec!["accessible_name".into(), "press".into()],
             variants: None,
         }
     }

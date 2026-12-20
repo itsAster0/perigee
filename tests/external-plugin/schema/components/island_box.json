@@ -1,0 +1,17 @@
+{
+  "component": "@example/island-box",
+  "luau": "IslandBox",
+  "version": "1.0",
+  "doc": "An asynchronously measured native island box.",
+  "style": ["item"],
+  "children": "none",
+  "measure": { "island": { "width": 120, "height": 48 } },
+  "a11y": { "role": "button", "name_from": "text" },
+  "behaviors": ["accessible_name", "press"],
+  "props": [
+    { "id": 1, "name": "text", "type": "string", "required": true },
+    { "id": 2, "name": "accent", "type": "color", "effect": "paint" },
+    { "id": 3, "name": "version_tag", "type": "int", "default": 0 }
+  ],
+  "events": [{ "id": 1, "name": "on_press" }]
+}

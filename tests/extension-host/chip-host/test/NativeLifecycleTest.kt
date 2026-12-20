@@ -619,6 +619,14 @@ private class StubEngine(override val components: List<ComponentChoice>) : Perig
                 sequence: Long,
                 payload: EventPayload,
             ) = Unit
+            override fun islandReport(
+                node: Long,
+                environment: Long,
+                measureRev: Long,
+                sequence: Long,
+                widthPx: Int,
+                heightPx: Int,
+            ) = Unit
             override fun ack(revision: Long) = Unit
             override fun resync(seen: Long) = Unit
             override fun confirmHealthy(seen: Long) = Unit

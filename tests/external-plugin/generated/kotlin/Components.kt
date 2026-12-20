@@ -44,3 +44,34 @@ public object ChipCodec : ComponentCodec<ChipProps> {
 
     public fun onPress(): EventPayload = EventPayload.of(ON_PRESS)
 }
+
+/** An asynchronously measured native island box. */
+public data class IslandBoxProps(
+    val text: String = "",
+    val accent: ColorValue? = null,
+    val versionTag: Int = 0,
+)
+
+public object IslandBoxCodec : ComponentCodec<IslandBoxProps> {
+    override val name: String = "@example/island-box"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 7689205328640328326L
+    override val initial: IslandBoxProps = IslandBoxProps()
+    public const val ON_PRESS: Int = 1
+
+    override fun set(props: IslandBoxProps, id: Int, value: PropValue): IslandBoxProps = when (id) {
+        1 -> props.copy(text = value.string())
+        2 -> props.copy(accent = value.color())
+        3 -> props.copy(versionTag = value.int())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: IslandBoxProps, id: Int): IslandBoxProps = when (id) {
+        1 -> props.copy(text = initial.text)
+        2 -> props.copy(accent = initial.accent)
+        3 -> props.copy(versionTag = initial.versionTag)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onPress(): EventPayload = EventPayload.of(ON_PRESS)
+}

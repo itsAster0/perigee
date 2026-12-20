@@ -20,7 +20,10 @@ import dev.perigee.compose.*
 
 class ChipPlugin : PerigeePlugin {
     override val id = "@example/chips"
-    override fun register(registrar: PlatformRegistrar) = registrar.component(Chip)
+    override fun register(registrar: PlatformRegistrar) {
+        registrar.component(Chip)
+        registrar.component(IslandBoxBinding)
+    }
 }
 
 private object Chip : ComponentBinding<ChipProps> {

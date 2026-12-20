@@ -1,6 +1,11 @@
 package dev.example.chips
 
 import dev.example.chips.generated.ChipCodec
+import dev.example.chips.generated.IslandBoxCodec
+import dev.example.chips.generated.IslandBoxProps
+import dev.perigee.api.ColorPart
+import dev.perigee.api.ColorRole
+import dev.perigee.api.ColorValue
 import dev.perigee.api.ComponentChoice
 import dev.perigee.api.EventDispatchResult
 import dev.perigee.api.EventDispatcher
@@ -10,6 +15,7 @@ import dev.perigee.api.NativeIntegrationError
 import dev.perigee.api.NativeIntegrationException
 import dev.perigee.api.NativeIntegrationHost
 import dev.perigee.api.PropValue
+import dev.perigee.api.PxSize
 import dev.perigee.api.Value
 import dev.perigee.builtins.BuiltinsPlatformPlugin
 import dev.perigee.builtins.generated.ButtonCodec
@@ -42,11 +48,33 @@ class ChipTest {
     @Test fun registration() {
         val chip = ChipPlugin()
         val builtins = BuiltinsPlatformPlugin()
-        val choice = listOf(ComponentChoice(ChipCodec.name, "@example/material-chip"))
+        val choice = listOf(
+            ComponentChoice(ChipCodec.name, "@example/material-chip"),
+            ComponentChoice(IslandBoxCodec.name, IslandBoxBinding.id),
+        )
         assertFails { PlatformRegistry(listOf(chip, chip)) }
         assertFails { PlatformRegistry(listOf(builtins)).select(choice) }
         val plugins = listOf(chip, builtins)
         assertEquals(PlatformRegistry(plugins).select(choice), PlatformRegistry(plugins.reversed()).select(choice))
+    }
+
+    @Test fun islandBoxCodecAndPaintInvariantIntrinsicMeasure() {
+        val accentA = ColorValue.Role(ColorRole.Accent, ColorPart.Fill)
+        val accentB = ColorValue.Role(ColorRole.Critical, ColorPart.Fill)
+        var props = IslandBoxCodec.set(IslandBoxCodec.initial, 1, PropValue.Str("Async Island Content"))
+        props = IslandBoxCodec.set(props, 2, PropValue.Color(accentA))
+        props = IslandBoxCodec.set(props, 3, PropValue.Whole(2))
+        assertEquals(IslandBoxProps(text = "Async Island Content", accent = accentA, versionTag = 2), props)
+
+        val sizeA = IslandBoxBinding.measureIntrinsic(props)
+        val repainted = IslandBoxCodec.set(props, 2, PropValue.Color(accentB))
+        val sizeB = IslandBoxBinding.measureIntrinsic(repainted)
+        assertEquals(sizeA, sizeB, "paint-only accent change must preserve intrinsic island measurement")
+        assertTrue(sizeA.width >= 120 && sizeA.height == 60)
+
+        val resetProps = IslandBoxCodec.reset(IslandBoxCodec.reset(IslandBoxCodec.reset(repainted, 1), 2), 3)
+        assertEquals(IslandBoxCodec.initial, resetProps)
+        assertEquals(PxSize(120, 48), IslandBoxBinding.measureIntrinsic(resetProps))
     }
 
     @Test fun nativePluginPlatformFilteringAndRequirementRefusal() {

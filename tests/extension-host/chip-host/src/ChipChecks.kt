@@ -42,8 +42,11 @@ class ChipChecks(private val decor: View) {
             plugin.register(object : PlatformRegistrar {
                 @Suppress("UNCHECKED_CAST")
                 override fun component(binding: ComponentBinding<*>) {
-                    check(binding.codec === ChipCodec)
-                    registrar.component(observed(binding as ComponentBinding<ChipProps>))
+                    if (binding.codec === ChipCodec) {
+                        registrar.component(observed(binding as ComponentBinding<ChipProps>))
+                    } else {
+                        registrar.component(binding)
+                    }
                 }
             })
         }

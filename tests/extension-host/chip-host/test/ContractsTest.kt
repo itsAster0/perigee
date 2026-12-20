@@ -100,6 +100,7 @@ class ContractsTest {
                                 "events" to node.binding.events.toDouble(),
                                 "rect" to with(node.rect) { listOf(x, y, width, height).map(Int::toDouble) },
                                 "content" to node.content?.let { listOf(it.width.toDouble(), it.height.toDouble()) },
+                                "measure_rev" to node.measureRev?.toDouble(),
                             )
                         }
                         assertEquals(value, actual, where)
@@ -254,6 +255,9 @@ private class RecordingEngine(override val components: List<ComponentChoice>) : 
             override fun event(
                 node: Long, bindingGeneration: Int, observed: Long, sequence: Long, payload: EventPayload,
             ) = send(ToEngine.Event(target, node, bindingGeneration, observed, payload.event, sequence, payload.fields))
+            override fun islandReport(
+                node: Long, environment: Long, measureRev: Long, sequence: Long, widthPx: Int, heightPx: Int,
+            ) = send(ToEngine.IslandReport(target, node, environment, measureRev, sequence, widthPx, heightPx))
             override fun ack(revision: Long) = send(ToEngine.Ack(target, revision))
             override fun resync(seen: Long) = send(ToEngine.Control(target, ControlKind.Resync, seen))
             override fun confirmHealthy(seen: Long) = send(ToEngine.Control(target, ControlKind.ConfirmHealthy, seen))

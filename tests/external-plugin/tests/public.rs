@@ -5,8 +5,10 @@ use perigee_sdk::Plugin;
 fn public_chip_contract() {
     assert_eq!(Chips.id(), "@example/chips");
     assert_eq!(components::chip::NAME, "@example/chip");
-    assert_eq!(components::components().len(), 1);
+    assert_eq!(components::island_box::NAME, "@example/island-box");
+    assert_eq!(components::components().len(), 2);
     assert!(components::SCRIPT.contains("on_press"));
+    assert!(components::SCRIPT.contains("IslandBox"));
 }
 
 #[test]
@@ -26,28 +28,41 @@ fn rejects_incompatible_renderers_before_bundle_loading() {
             .build()
             .expect_err("no bundle provider in this fixture")
     };
-    let spec = components::chip::spec();
-    let good = ProviderSpec {
+    let chip_spec = components::chip::spec();
+    let good_chip = ProviderSpec {
         id: "@example/material-chip".into(),
         design: "@perigee/material".into(),
-        component: spec.name,
-        fingerprint: spec.fingerprint,
-        behaviors: spec.behaviors,
+        component: chip_spec.name,
+        fingerprint: chip_spec.fingerprint,
+        behaviors: chip_spec.behaviors,
+        variants: vec![],
+    };
+    let island_spec = components::island_box::spec();
+    let good_island = ProviderSpec {
+        id: "@example/material-island-box".into(),
+        design: "@perigee/material".into(),
+        component: island_spec.name,
+        fingerprint: island_spec.fingerprint,
+        behaviors: island_spec.behaviors,
         variants: vec![],
     };
     assert!(matches!(register(vec![]), RegistryError::MissingControl(_)));
     assert!(matches!(
-        register(vec![good.clone(), good.clone()]),
+        register(vec![
+            good_chip.clone(),
+            good_chip.clone(),
+            good_island.clone()
+        ]),
         RegistryError::DuplicateControl(_)
     ));
-    let mut bad = good.clone();
+    let mut bad = good_chip.clone();
     bad.fingerprint ^= 1;
     assert!(matches!(
-        register(vec![bad]),
+        register(vec![bad, good_island.clone()]),
         RegistryError::IncompatibleControl { .. }
     ));
     assert!(matches!(
-        register(vec![good]),
+        register(vec![good_chip, good_island]),
         RegistryError::NoBundleProvider { .. }
     ));
 }

@@ -4,7 +4,7 @@ Perigee is a standalone application framework built with Rust and Luau. Screens 
 features live in Lua packs. A Rust engine thread runs the VM, the UI tree and Taffy layout. Native
 renderers draw the result: Compose on Android now, SwiftUI on iOS later, maybe web.
 
-Status: **M0 is done. M1 Cards automated checks and emulator benchmarks are complete (`docs/milestones/m1-cards.md`; manual TalkBack audio, API 28–34 and hardware deferred). M1.5 (Tasks 17–20) is done (`docs/milestones/m1-extensions.md`). Ready for M2.** Results of the experiments are in `docs/spikes/`.
+Status: **M0, M1 (`docs/milestones/m1-cards.md`), M1.5 (`docs/milestones/m1-extensions.md`), and M2 (`docs/milestones/m2-interaction.md`) are done. Ready for M3.** Results of the experiments are in `docs/spikes/`.
 
 ## Read first
 
@@ -15,6 +15,7 @@ Status: **M0 is done. M1 Cards automated checks and emulator benchmarks are comp
 | `docs/superpowers/plans/2026-12-18-m1-cards.md` | M0 experiments (1–4b), M1 Cards (5–16) and M1.5 extensions (17–20) |
 | `docs/milestones/m1-cards.md` | M1 Cards gate results, deferred decision and open items |
 | `docs/milestones/m1-extensions.md` | M1.5 extension gate results: external chip, workers, streams, lifecycle and cost matrix |
+| `docs/milestones/m2-interaction.md` | M2 gate results: Protocol v2, islands, live design switch, controls, nav and reload |
 | `docs/research/reports/Release optimization for Perigee.md` | Compiler probes, capability selection and shipped size |
 | `docs/research/reports/Perigee extension lessons from history.md` | Control replacement, renderer compatibility and upgrades |
 | `docs/research/reports/Perigee runtime and extensibility.md` | Owner loop, external runtimes, service lifetimes and Iroh |
