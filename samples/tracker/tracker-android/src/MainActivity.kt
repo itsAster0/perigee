@@ -221,13 +221,13 @@ private fun collectSemantics(node: SemanticsNode, density: Float, out: MutableLi
     val isClickable = config.getOrNull(SemanticsActions.OnClick) != null ||
         config.getOrNull(SemanticsActions.SetText) != null ||
         config.getOrNull(SemanticsProperties.ToggleableState) != null
-    val bounds = node.boundsInWindow
+    val size = node.size
     out += A11yAuditNode(
         label = label,
         isHeading = isHeading,
         isClickable = isClickable,
-        widthDp = bounds.width / density,
-        heightDp = bounds.height / density,
+        widthDp = size.width / density,
+        heightDp = size.height / density,
     )
     for (child in node.children) {
         collectSemantics(child, density, out)

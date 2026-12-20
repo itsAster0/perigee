@@ -4,7 +4,7 @@ Perigee is a standalone application framework built with Rust and Luau. Screens 
 features live in Lua packs. A Rust engine thread runs the VM, the UI tree and Taffy layout. Native
 renderers draw the result: Compose on Android now, UIKit on iOS later, maybe web.
 
-Status: **M0, M1 (`docs/milestones/m1-cards.md`), M1.5 (`docs/milestones/m1-extensions.md`), and M2 (`docs/milestones/m2-interaction.md`) have implementations. Stabilization and interaction gates remain open before M3.** Results of the experiments are in `docs/spikes/`.
+Status: **M0, M1 (`docs/milestones/m1-cards.md`), M1.5 (`docs/milestones/m1-extensions.md`), M2 (`docs/milestones/m2-interaction.md`), and M3 (`docs/milestones/m3-applications.md`) have implementations.** Results of the experiments are in `docs/spikes/`.
 
 ## Read first
 
@@ -16,6 +16,7 @@ Status: **M0, M1 (`docs/milestones/m1-cards.md`), M1.5 (`docs/milestones/m1-exte
 | `docs/milestones/m1-cards.md` | M1 Cards gate results, deferred decision and open items |
 | `docs/milestones/m1-extensions.md` | M1.5 extension gate results: external chip, workers, streams, lifecycle and cost matrix |
 | `docs/milestones/m2-interaction.md` | M2 gate results: Protocol v2, islands, live design switch, controls, nav and reload |
+| `docs/milestones/m3-applications.md` | M3 gate results: Protocol v3, grants, handles, controller leases, OS revocation and Tracker app |
 | `docs/research/reports/Release optimization for Perigee.md` | Compiler probes, capability selection and shipped size |
 | `docs/research/reports/Perigee extension lessons from history.md` | Control replacement, renderer compatibility and upgrades |
 | `docs/research/reports/Perigee runtime and extensibility.md` | Owner loop, external runtimes, service lifetimes and Iroh |
