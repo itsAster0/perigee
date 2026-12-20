@@ -1,0 +1,1665 @@
+//! Deterministic tests for module dispatch, bounded worker pool, deferred work, panics and
+//! session retirement. Zero sleeps or wall-clock reads.
+
+#![forbid(unsafe_code)]
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+
+use common::*;
+use perigee_builtins::Components;
+use perigee_core::*;
+use perigee_sdk::limits::Limits;
+use perigee_sdk::{
+    Call, CancelFlag, ContextScope, DeliveryClosed, ExitGuard, LifecycleEvent, Module,
+    ModuleFactory, Observer as SdkObserver, PendingWork, Plugin, PluginError, Registrar, Reply,
+    Responder, SDK_VERSION,
+};
+use perigee_test::{FakeFactory, ManualClock, Script};
+use perigee_types::error::{FaultCode, Phase};
+use perigee_types::schema::Platform;
+use perigee_types::{
+    Fault, ModuleFault, ModuleLimits, ModuleOpSpec, ModuleSpec, OpId, OpMode, OwnerId, SessionGen,
+    SurfaceId, TaskId, Value, Version, VersionRange,
+};
+use perigee_vm::{Host, HostError, ModuleCallOutcome, ScriptInput, VmConfig, VmFault};
+
+#[derive(Clone, Default)]
+struct Latch {
+    state: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl Latch {
+    fn release(&self) {
+        let (lock, cv) = &*self.state;
+        *lock.lock().expect("latch") = true;
+        cv.notify_all();
+    }
+
+    fn wait(&self) {
+        let (lock, cv) = &*self.state;
+        let mut ready = lock.lock().expect("latch");
+        while !*ready {
+            ready = cv.wait(ready).expect("latch");
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct CounterWait {
+    state: Arc<(Mutex<usize>, Condvar)>,
+}
+
+impl CounterWait {
+    fn inc(&self) {
+        let (lock, cv) = &*self.state;
+        *lock.lock().expect("counter") += 1;
+        cv.notify_all();
+    }
+
+    fn wait_at_least(&self, target: usize) {
+        let (lock, cv) = &*self.state;
+        let mut value = lock.lock().expect("counter");
+        while *value < target {
+            value = cv.wait(value).expect("counter");
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct RecordingSdkObserver {
+    faults: Arc<Mutex<Vec<Fault>>>,
+    lifecycle: Arc<Mutex<Vec<LifecycleEvent>>>,
+}
+
+impl SdkObserver for RecordingSdkObserver {
+    fn id(&self) -> &str {
+        "@test/sdk-observer"
+    }
+
+    fn on_fault(&self, fault: Fault) {
+        self.faults.lock().expect("faults").push(fault);
+    }
+
+    fn on_lifecycle(&self, event: LifecycleEvent) {
+        self.lifecycle.lock().expect("lifecycle").push(event);
+    }
+}
+
+struct SdkObserverPlugin(Arc<RecordingSdkObserver>);
+
+impl Plugin for SdkObserverPlugin {
+    fn id(&self) -> &str {
+        "@test/sdk-observer-plugin"
+    }
+
+    fn api(&self) -> VersionRange {
+        VersionRange::compatible(SDK_VERSION)
+    }
+
+    fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), PluginError> {
+        registrar.observer(self.0.clone());
+        Ok(())
+    }
+}
+
+type OutcomeList = Vec<(TaskId, OwnerId, Result<Value, Fault>)>;
+
+/// Script driven by a test closure on `Data` and recording every `TaskResolved`.
+#[derive(Clone, Default)]
+struct ScriptLog {
+    outcomes: Arc<Mutex<OutcomeList>>,
+    sync_results: Arc<Mutex<Vec<Result<ModuleCallOutcome, HostError>>>>,
+    has_checks: Arc<Mutex<Vec<(String, bool)>>>,
+    in_turn: Arc<AtomicBool>,
+    reentered: Arc<AtomicBool>,
+}
+
+impl ScriptLog {
+    fn take_outcomes(&self) -> OutcomeList {
+        std::mem::take(&mut *self.outcomes.lock().expect("outcomes"))
+    }
+
+    fn take_sync(&self) -> Vec<Result<ModuleCallOutcome, HostError>> {
+        std::mem::take(&mut *self.sync_results.lock().expect("sync"))
+    }
+}
+
+enum Cmd {
+    Has(String),
+    Call {
+        owner: OwnerId,
+        module: String,
+        op: OpId,
+        args: Value,
+        timeout_ms: Option<u64>,
+    },
+    Cancel(TaskId),
+    OpenOwner {
+        parent: OwnerId,
+        out: Arc<Mutex<Option<OwnerId>>>,
+    },
+    ReleaseOwner(OwnerId),
+}
+
+#[derive(Clone, Default)]
+struct CmdQueue(Arc<Mutex<Vec<Cmd>>>);
+
+impl CmdQueue {
+    fn push(&self, cmd: Cmd) {
+        self.0.lock().expect("cmd").push(cmd);
+    }
+}
+
+struct DriverScript {
+    log: ScriptLog,
+    cmds: CmdQueue,
+}
+
+impl Script for DriverScript {
+    fn dispatch(&mut self, input: &ScriptInput, host: &mut dyn Host) -> Result<(), VmFault> {
+        if self.log.in_turn.swap(true, Ordering::AcqRel) {
+            self.log.reentered.store(true, Ordering::Release);
+        }
+        match input {
+            ScriptInput::Data(_) => {
+                let drained: Vec<Cmd> = std::mem::take(&mut *self.cmds.0.lock().expect("cmd"));
+                for cmd in drained {
+                    match cmd {
+                        Cmd::Has(name) => {
+                            let found = host.has_module(&name);
+                            self.log.has_checks.lock().expect("has").push((name, found));
+                        }
+                        Cmd::Call {
+                            owner,
+                            module,
+                            op,
+                            args,
+                            timeout_ms,
+                        } => {
+                            let res = host.call_module(owner, &module, op, args, timeout_ms);
+                            self.log.sync_results.lock().expect("sync").push(res);
+                        }
+                        Cmd::Cancel(task) => host.cancel_task(task),
+                        Cmd::OpenOwner { parent, out } => {
+                            let opened = host.open_owner(parent).expect("open owner");
+                            *out.lock().expect("out") = Some(opened);
+                        }
+                        Cmd::ReleaseOwner(owner) => {
+                            host.release_owner(owner).expect("release owner");
+                        }
+                    }
+                }
+            }
+            ScriptInput::TaskResolved {
+                task,
+                owner,
+                result,
+            } => {
+                self.log
+                    .outcomes
+                    .lock()
+                    .expect("outcomes")
+                    .push((*task, *owner, result.clone()));
+            }
+            _ => {}
+        }
+        self.log.in_turn.store(false, Ordering::Release);
+        Ok(())
+    }
+}
+
+fn bundle_with_modules(id: &str, declared: &[&str]) -> perigee_types::pack::Candidate {
+    pack_with(id, |manifest| {
+        for name in declared {
+            manifest
+                .modules
+                .insert((*name).to_owned(), "1.0..2.0".parse().expect("valid range"));
+        }
+    })
+}
+
+struct ModulePlugin {
+    id: String,
+    factories: Vec<Arc<dyn ModuleFactory>>,
+}
+
+impl Plugin for ModulePlugin {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    fn api(&self) -> VersionRange {
+        VersionRange::compatible(SDK_VERSION)
+    }
+
+    fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), PluginError> {
+        for factory in &self.factories {
+            registrar.module(factory.clone());
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Test 1 & 2: Sync echo, undeclared module, wrong reply mode, limits & per-context isolation
+// ---------------------------------------------------------------------------
+
+struct EchoFactory {
+    spec: ModuleSpec,
+    opens: Arc<AtomicUsize>,
+}
+
+impl EchoFactory {
+    fn new(name: &'static str, limits: ModuleLimits) -> Self {
+        Self {
+            spec: ModuleSpec {
+                name: name.into(),
+                version: Version::new(1, 0),
+                doc: String::new(),
+                platforms: vec![],
+                ops: vec![
+                    ModuleOpSpec::new(1, "echo", OpMode::Sync),
+                    ModuleOpSpec::new(2, "counter", OpMode::Sync),
+                    ModuleOpSpec::new(3, "wrong_reply", OpMode::Sync),
+                    ModuleOpSpec::new(4, "huge_result", OpMode::Sync),
+                ],
+                limits,
+            },
+            opens: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+struct EchoModule {
+    count: u64,
+}
+
+impl Module for EchoModule {
+    fn call(&mut self, _cx: &mut Call<'_>, op: OpId, args: Value) -> Result<Reply, ModuleFault> {
+        match op.0 {
+            1 => Ok(Reply::Ready(args)),
+            2 => {
+                self.count += 1;
+                Ok(Reply::Ready(Value::Number(self.count as f64)))
+            }
+            3 => Ok(Reply::Pending(PendingWork::worker(|_| Ok(Value::Null)))),
+            4 => Ok(Reply::Ready(Value::Str("x".repeat(4096)))),
+            _ => Err(ModuleFault::invalid_argument("unknown op")),
+        }
+    }
+}
+
+impl ModuleFactory for EchoFactory {
+    fn spec(&self) -> &ModuleSpec {
+        &self.spec
+    }
+
+    fn open(&self, _scope: ContextScope) -> Result<Box<dyn Module>, ModuleFault> {
+        self.opens.fetch_add(1, Ordering::AcqRel);
+        Ok(Box::new(EchoModule { count: 0 }))
+    }
+}
+
+fn build_driver_engine(
+    limits: Limits,
+    plugins: Vec<Arc<dyn Plugin>>,
+    log: ScriptLog,
+    cmds: CmdQueue,
+    clock: Arc<ManualClock>,
+    offer: Offer,
+) -> Manual {
+    let admission = Admission::new(limits).expect("limits");
+    let world = World::sharing(admission);
+    let factory = FakeFactory::new(move |_cfg: &VmConfig| {
+        Ok(Box::new(DriverScript {
+            log: log.clone(),
+            cmds: cmds.clone(),
+        }) as Box<dyn Script>)
+    });
+    let mut builder = EngineBuilder::new(EngineConfig {
+        admission: world.admission.clone(),
+        platform: Platform::Android,
+        renderer: Some(controls()),
+        debug: true,
+    })
+    .vm_factory(factory)
+    .plugin(Components)
+    .plugin(offer)
+    .provider("@test/offer")
+    .text_port(world.text.clone())
+    .batch_sink(world.sink.clone())
+    .observer(world.events.clone())
+    .clock(clock);
+
+    // Register via a wrapper so dynamic Arc<dyn Plugin> works with `builder.plugin(...)`.
+    struct ArcPlugin(Arc<dyn Plugin>);
+    impl Plugin for ArcPlugin {
+        fn id(&self) -> &str {
+            self.0.id()
+        }
+        fn api(&self) -> VersionRange {
+            self.0.api()
+        }
+        fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), PluginError> {
+            self.0.register(registrar)
+        }
+    }
+    for plugin in plugins {
+        builder = builder.plugin(ArcPlugin(plugin));
+    }
+    builder.build().expect("engine builds").manual()
+}
+
+#[test]
+fn sync_echo_undeclared_import_wrong_reply_mode_and_value_limits() {
+    let clock = Arc::new(ManualClock::new());
+    let offer = Offer::default();
+    offer.set(bundle_with_modules("app", &["@test/echo"]));
+
+    let limits = ModuleLimits {
+        max_arg_bytes: 64,
+        max_result_bytes: 64,
+        ..ModuleLimits::default()
+    };
+    let echo = Arc::new(EchoFactory::new("@test/echo", limits));
+    let secret = Arc::new(EchoFactory::new("@test/secret", limits));
+    let plugin: Arc<dyn Plugin> = Arc::new(ModulePlugin {
+        id: "@test/mod-plugin".to_owned(),
+        factories: vec![echo, secret],
+    });
+
+    let log = ScriptLog::default();
+    let cmds = CmdQueue::default();
+    let mut engine = build_driver_engine(
+        Limits::default(),
+        vec![plugin],
+        log.clone(),
+        cmds.clone(),
+        clock,
+        offer,
+    );
+    let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+    let mount = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle,
+            env: env(),
+            input: None,
+        })
+        .expect("mount");
+    engine.settle();
+
+    // has_module checks Registry availability
+    cmds.push(Cmd::Has("@test/echo".to_owned()));
+    cmds.push(Cmd::Has("@test/secret".to_owned()));
+    cmds.push(Cmd::Has("@test/missing".to_owned()));
+    // Valid sync echo
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/echo".to_owned(),
+        op: OpId(1),
+        args: Value::Str("hello".to_owned()),
+        timeout_ms: None,
+    });
+    // Undeclared module rejected with Denied
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/secret".to_owned(),
+        op: OpId(1),
+        args: Value::Null,
+        timeout_ms: None,
+    });
+    // Wrong reply mode (Sync returning Pending) rejected with Internal
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/echo".to_owned(),
+        op: OpId(3),
+        args: Value::Null,
+        timeout_ms: None,
+    });
+    // Non-finite arg rejected with InvalidArgument
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/echo".to_owned(),
+        op: OpId(1),
+        args: Value::Number(f64::NAN),
+        timeout_ms: None,
+    });
+    // Oversized arg rejected with Limit
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/echo".to_owned(),
+        op: OpId(1),
+        args: Value::Str("a".repeat(100)),
+        timeout_ms: None,
+    });
+    // Oversized sync result rejected with Limit
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/echo".to_owned(),
+        op: OpId(4),
+        args: Value::Null,
+        timeout_ms: None,
+    });
+
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+
+    assert_eq!(
+        *log.has_checks.lock().expect("has"),
+        vec![
+            ("@test/echo".to_owned(), true),
+            ("@test/secret".to_owned(), true),
+            ("@test/missing".to_owned(), false),
+        ]
+    );
+    let results = log.take_sync();
+    assert_eq!(results.len(), 6);
+    assert_eq!(
+        results[0],
+        Ok(ModuleCallOutcome::Ready(Value::Str("hello".to_owned())))
+    );
+    assert_eq!(results[1].as_ref().unwrap_err().code, FaultCode::Denied);
+    assert_eq!(results[2].as_ref().unwrap_err().code, FaultCode::Internal);
+    assert_eq!(
+        results[3].as_ref().unwrap_err().code,
+        FaultCode::InvalidArgument
+    );
+    assert_eq!(results[4].as_ref().unwrap_err().code, FaultCode::Limit);
+    assert_eq!(results[5].as_ref().unwrap_err().code, FaultCode::Limit);
+    // Sync calls never spawn worker threads.
+    assert_eq!(engine.handle.worker_stats().active_threads, 0);
+}
+
+#[test]
+fn per_context_module_isolation() {
+    let clock = Arc::new(ManualClock::new());
+    let offer = Offer::default();
+    offer.set(bundle_with_modules("app", &["@test/echo"]));
+
+    let echo = Arc::new(EchoFactory::new("@test/echo", ModuleLimits::default()));
+    let opens = echo.opens.clone();
+    let plugin: Arc<dyn Plugin> = Arc::new(ModulePlugin {
+        id: "@test/iso-plugin".to_owned(),
+        factories: vec![echo],
+    });
+
+    let log = ScriptLog::default();
+    let cmds = CmdQueue::default();
+    let mut engine = build_driver_engine(
+        Limits::default(),
+        vec![plugin],
+        log.clone(),
+        cmds.clone(),
+        clock,
+        offer,
+    );
+    let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+    let m1 = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle: bundle.clone(),
+            env: env(),
+            input: None,
+        })
+        .expect("m1");
+    let m2 = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(2),
+            kind: MountKind::Ui,
+            bundle,
+            env: env(),
+            input: None,
+        })
+        .expect("m2");
+    engine.settle();
+
+    // Call counter twice on m1 -> 1, 2
+    for _ in 0..2 {
+        cmds.push(Cmd::Call {
+            owner: OwnerId(0),
+            module: "@test/echo".to_owned(),
+            op: OpId(2),
+            args: Value::Null,
+            timeout_ms: None,
+        });
+    }
+    engine.handle.update_input(m1, Value::Null).expect("m1");
+    engine.settle();
+    let m1_res = log.take_sync();
+    assert_eq!(
+        m1_res,
+        vec![
+            Ok(ModuleCallOutcome::Ready(Value::Number(1.0))),
+            Ok(ModuleCallOutcome::Ready(Value::Number(2.0))),
+        ]
+    );
+
+    // Call counter once on m2 -> MUST start at 1 (separate module instance!)
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/echo".to_owned(),
+        op: OpId(2),
+        args: Value::Null,
+        timeout_ms: None,
+    });
+    engine.handle.update_input(m2, Value::Null).expect("m2");
+    engine.settle();
+    let m2_res = log.take_sync();
+    assert_eq!(
+        m2_res,
+        vec![Ok(ModuleCallOutcome::Ready(Value::Number(1.0)))]
+    );
+    assert_eq!(opens.load(Ordering::Acquire), 2);
+}
+
+// ---------------------------------------------------------------------------
+// Test 3 & 4: Latch-held saturation, timeout accounting, cancellation & disposal
+// ---------------------------------------------------------------------------
+
+struct LatchWorkerFactory {
+    spec: ModuleSpec,
+    started: CounterWait,
+    exited: CounterWait,
+    gate: Latch,
+    cancelled_seen: Arc<AtomicUsize>,
+}
+
+impl LatchWorkerFactory {
+    fn new(name: &'static str, grants: Vec<String>) -> Self {
+        let mut op = ModuleOpSpec::new(1, "hold", OpMode::Async).timeout_ms(500);
+        for grant in grants {
+            op = op.grant(grant);
+        }
+        Self {
+            spec: ModuleSpec {
+                name: name.into(),
+                version: Version::new(1, 0),
+                doc: String::new(),
+                platforms: vec![],
+                ops: vec![op],
+                limits: ModuleLimits::default(),
+            },
+            started: CounterWait::default(),
+            exited: CounterWait::default(),
+            gate: Latch::default(),
+            cancelled_seen: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+struct LatchWorkerModule {
+    started: CounterWait,
+    exited: CounterWait,
+    gate: Latch,
+    cancelled_seen: Arc<AtomicUsize>,
+}
+
+impl Module for LatchWorkerModule {
+    fn call(&mut self, _cx: &mut Call<'_>, _op: OpId, args: Value) -> Result<Reply, ModuleFault> {
+        let started = self.started.clone();
+        let exited = self.exited.clone();
+        let gate = self.gate.clone();
+        let cancelled_seen = self.cancelled_seen.clone();
+        Ok(Reply::Pending(PendingWork::worker(move |cancel| {
+            started.inc();
+            gate.wait();
+            if cancel.is_cancelled() {
+                cancelled_seen.fetch_add(1, Ordering::AcqRel);
+            }
+            exited.inc();
+            Ok(args)
+        })))
+    }
+}
+
+impl ModuleFactory for LatchWorkerFactory {
+    fn spec(&self) -> &ModuleSpec {
+        &self.spec
+    }
+
+    fn open(&self, _scope: ContextScope) -> Result<Box<dyn Module>, ModuleFault> {
+        Ok(Box::new(LatchWorkerModule {
+            started: self.started.clone(),
+            exited: self.exited.clone(),
+            gate: self.gate.clone(),
+            cancelled_seen: self.cancelled_seen.clone(),
+        }))
+    }
+}
+
+#[test]
+fn latch_held_saturation_two_per_plugin_four_across_pool_while_ui_progresses() {
+    let clock = Arc::new(ManualClock::new());
+    let offer = Offer::default();
+    offer.set(bundle_with_modules(
+        "app",
+        &["@test/a", "@test/b", "@test/c"],
+    ));
+
+    let mod_a = Arc::new(LatchWorkerFactory::new("@test/a", vec![]));
+    let mod_b = Arc::new(LatchWorkerFactory::new("@test/b", vec![]));
+    let mod_c = Arc::new(LatchWorkerFactory::new("@test/c", vec![]));
+    let plugin: Arc<dyn Plugin> = Arc::new(ModulePlugin {
+        id: "@test/workers".to_owned(),
+        factories: vec![mod_a.clone(), mod_b.clone(), mod_c.clone()],
+    });
+
+    let log = ScriptLog::default();
+    let cmds = CmdQueue::default();
+    let mut engine = build_driver_engine(
+        Limits::default(),
+        vec![plugin],
+        log.clone(),
+        cmds.clone(),
+        clock,
+        offer,
+    );
+    let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+    let m1 = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle: bundle.clone(),
+            env: env(),
+            input: None,
+        })
+        .expect("m1");
+    let m2 = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(2),
+            kind: MountKind::Ui,
+            bundle,
+            env: env(),
+            input: None,
+        })
+        .expect("m2");
+    engine.settle();
+
+    // Flood plugin A: 2 succeed, 3rd refused with Limit.
+    for i in 0..3 {
+        cmds.push(Cmd::Call {
+            owner: OwnerId(0),
+            module: "@test/a".to_owned(),
+            op: OpId(1),
+            args: Value::Str(format!("a-{i}")),
+            timeout_ms: Some(1_000),
+        });
+    }
+    engine.handle.update_input(m1, Value::Null).expect("m1");
+    engine.settle();
+    let a_res = log.take_sync();
+    assert!(matches!(a_res[0], Ok(ModuleCallOutcome::Pending(_))));
+    assert!(matches!(a_res[1], Ok(ModuleCallOutcome::Pending(_))));
+    assert_eq!(a_res[2].as_ref().unwrap_err().code, FaultCode::Limit);
+    mod_a.started.wait_at_least(2);
+    assert_eq!(engine.handle.plugin_worker_used("@test/a"), 2);
+
+    // Plugin B still gets its 2 slots, bringing total pool to 4/4.
+    for i in 0..2 {
+        cmds.push(Cmd::Call {
+            owner: OwnerId(0),
+            module: "@test/b".to_owned(),
+            op: OpId(1),
+            args: Value::Str(format!("b-{i}")),
+            timeout_ms: Some(1_000),
+        });
+    }
+    // Plugin C is refused because the global 4-worker pool is full!
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/c".to_owned(),
+        op: OpId(1),
+        args: Value::Str("c-0".to_owned()),
+        timeout_ms: Some(1_000),
+    });
+    engine.handle.update_input(m1, Value::Null).expect("m1");
+    engine.settle();
+    let bc_res = log.take_sync();
+    assert!(matches!(bc_res[0], Ok(ModuleCallOutcome::Pending(_))));
+    assert!(matches!(bc_res[1], Ok(ModuleCallOutcome::Pending(_))));
+    assert_eq!(bc_res[2].as_ref().unwrap_err().code, FaultCode::Limit);
+    mod_b.started.wait_at_least(2);
+
+    let stats = engine.handle.worker_stats();
+    assert_eq!(stats.worker_slots.used, 4);
+    assert_eq!(stats.active_jobs, 4);
+    assert_eq!(engine.handle.plugin_worker_used("@test/c"), 0);
+
+    // While all 4 worker threads are blocked, disposing m2 and UI interactions still progress!
+    engine.handle.dispose(m2).expect("dispose m2");
+    engine.settle();
+    assert_eq!(engine.handle.usage().ui_contexts.used, 1);
+
+    // Release all latches and drain completions.
+    mod_a.gate.release();
+    mod_b.gate.release();
+    mod_a.exited.wait_at_least(2);
+    mod_b.exited.wait_at_least(2);
+    // Spin settle until all 4 worker completions arrive (deterministic wait on completions).
+    let mut delivered = Vec::new();
+    while delivered.len() < 4 {
+        engine.settle();
+        delivered.extend(log.take_outcomes());
+        if delivered.len() < 4 {
+            std::thread::yield_now();
+        }
+    }
+    assert_eq!(delivered.len(), 4);
+    assert!(delivered.iter().all(|(_, _, r)| r.is_ok()));
+
+    // Accounting must return to exact zero.
+    engine.handle.dispose(m1).expect("dispose m1");
+    engine.handle.stop();
+    engine.settle();
+    let after = engine.handle.worker_stats();
+    assert_eq!(after.active_jobs, 0);
+    assert_eq!(after.worker_slots.used, 0);
+    assert_eq!(after.pending_bytes.used, 0);
+    assert_eq!(engine.handle.plugin_worker_used("@test/a"), 0);
+    assert_eq!(engine.handle.plugin_worker_used("@test/b"), 0);
+}
+
+#[test]
+fn caller_timeout_keeps_slot_charged_until_exit_and_drops_late_reply() {
+    let clock = Arc::new(ManualClock::new());
+    let offer = Offer::default();
+    offer.set(bundle_with_modules("app", &["@test/slow"]));
+
+    let slow = Arc::new(LatchWorkerFactory::new("@test/slow", vec![]));
+    let plugin: Arc<dyn Plugin> = Arc::new(ModulePlugin {
+        id: "@test/slow-plugin".to_owned(),
+        factories: vec![slow.clone()],
+    });
+
+    let log = ScriptLog::default();
+    let cmds = CmdQueue::default();
+    let mut engine = build_driver_engine(
+        Limits::default(),
+        vec![plugin],
+        log.clone(),
+        cmds.clone(),
+        clock.clone(),
+        offer,
+    );
+    let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+    let mount = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle,
+            env: env(),
+            input: None,
+        })
+        .expect("mount");
+    engine.settle();
+
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/slow".to_owned(),
+        op: OpId(1),
+        args: Value::Str("late-payload".to_owned()),
+        timeout_ms: Some(100),
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    assert_eq!(engine.settle(), Next::Until(100));
+    slow.started.wait_at_least(1);
+
+    // Advance manual clock to deadline while job is STILL blocked on latch.
+    clock.advance(100);
+    assert_eq!(engine.settle(), Next::Idle);
+    let outcomes = log.take_outcomes();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(
+        outcomes[0].2.as_ref().unwrap_err().code,
+        FaultCode::Deadline
+    );
+
+    // Execution slot MUST remain charged until the job actually exits!
+    let during = engine.handle.worker_stats();
+    assert_eq!(during.active_jobs, 1);
+    assert_eq!(during.worker_slots.used, 1);
+    assert_eq!(engine.handle.plugin_worker_used("@test/slow"), 1);
+
+    // Release latch: job sees cancellation, produces a late result and exits.
+    slow.gate.release();
+    slow.exited.wait_at_least(1);
+    // Wait until ExitGuard drops after `exited.inc()`.
+    while engine.handle.worker_stats().active_jobs > 0 {
+        std::thread::yield_now();
+    }
+    engine.settle();
+
+    // Late reply MUST be dropped silently; caller receives nothing else.
+    assert!(log.take_outcomes().is_empty());
+    assert_eq!(slow.cancelled_seen.load(Ordering::Acquire), 1);
+
+    // All accounting returns to zero!
+    let after = engine.handle.worker_stats();
+    assert_eq!(after.active_jobs, 0);
+    assert_eq!(after.worker_slots.used, 0);
+    assert_eq!(after.pending_bytes.used, 0);
+    assert_eq!(engine.handle.plugin_worker_used("@test/slow"), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Test 5: Worker panic retirement & surviving plugin
+// ---------------------------------------------------------------------------
+
+struct PanickingFactory {
+    spec: ModuleSpec,
+}
+
+impl PanickingFactory {
+    fn new(name: &'static str) -> Self {
+        Self {
+            spec: ModuleSpec {
+                name: name.into(),
+                version: Version::new(1, 0),
+                doc: String::new(),
+                platforms: vec![],
+                ops: vec![ModuleOpSpec::new(1, "boom", OpMode::Async)],
+                limits: ModuleLimits::default(),
+            },
+        }
+    }
+}
+
+struct PanickingModule;
+
+impl Module for PanickingModule {
+    fn call(&mut self, _cx: &mut Call<'_>, _op: OpId, _args: Value) -> Result<Reply, ModuleFault> {
+        Ok(Reply::Pending(PendingWork::worker(|_| {
+            panic!("PRIVATE_SECRET_DO_NOT_LEAK");
+        })))
+    }
+}
+
+impl ModuleFactory for PanickingFactory {
+    fn spec(&self) -> &ModuleSpec {
+        &self.spec
+    }
+
+    fn open(&self, _scope: ContextScope) -> Result<Box<dyn Module>, ModuleFault> {
+        Ok(Box::new(PanickingModule))
+    }
+}
+
+struct FastWorkerFactory {
+    spec: ModuleSpec,
+}
+
+impl FastWorkerFactory {
+    fn new(name: &'static str) -> Self {
+        Self {
+            spec: ModuleSpec {
+                name: name.into(),
+                version: Version::new(1, 0),
+                doc: String::new(),
+                platforms: vec![],
+                ops: vec![ModuleOpSpec::new(1, "ok", OpMode::Async)],
+                limits: ModuleLimits::default(),
+            },
+        }
+    }
+}
+
+struct FastWorkerModule;
+
+impl Module for FastWorkerModule {
+    fn call(&mut self, _cx: &mut Call<'_>, _op: OpId, args: Value) -> Result<Reply, ModuleFault> {
+        Ok(Reply::Pending(PendingWork::worker(move |_| Ok(args))))
+    }
+}
+
+impl ModuleFactory for FastWorkerFactory {
+    fn spec(&self) -> &ModuleSpec {
+        &self.spec
+    }
+
+    fn open(&self, _scope: ContextScope) -> Result<Box<dyn Module>, ModuleFault> {
+        Ok(Box::new(FastWorkerModule))
+    }
+}
+
+#[test]
+fn worker_panic_retirement_contains_failure_and_surviving_plugin_continues() {
+    let clock = Arc::new(ManualClock::new());
+    let offer = Offer::default();
+    offer.set(bundle_with_modules("app", &["@test/boom", "@test/healthy"]));
+
+    let sdk_obs = Arc::new(RecordingSdkObserver::default());
+    let plugins: Vec<Arc<dyn Plugin>> = vec![
+        Arc::new(SdkObserverPlugin(sdk_obs.clone())),
+        Arc::new(ModulePlugin {
+            id: "@test/panic-suite".to_owned(),
+            factories: vec![
+                Arc::new(PanickingFactory::new("@test/boom")),
+                Arc::new(FastWorkerFactory::new("@test/healthy")),
+            ],
+        }),
+    ];
+
+    let log = ScriptLog::default();
+    let cmds = CmdQueue::default();
+    let mut engine = build_driver_engine(
+        Limits::default(),
+        plugins,
+        log.clone(),
+        cmds.clone(),
+        clock,
+        offer,
+    );
+    let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+    let mount = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle,
+            env: env(),
+            input: None,
+        })
+        .expect("mount");
+    engine.settle();
+
+    // Trigger worker panic.
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/boom".to_owned(),
+        op: OpId(1),
+        args: Value::Null,
+        timeout_ms: Some(1_000),
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+
+    let mut outcomes = Vec::new();
+    while outcomes.is_empty() {
+        engine.settle();
+        outcomes = log.take_outcomes();
+        if outcomes.is_empty() {
+            std::thread::yield_now();
+        }
+    }
+    let fault = outcomes[0].2.as_ref().unwrap_err();
+    assert_eq!(fault.code, FaultCode::Internal);
+    assert_eq!(fault.phase, Phase::Task);
+    assert!(!fault.safe_message().contains("PRIVATE_SECRET"));
+
+    // Panicking plugin is retired; subsequent call fails with Unavailable.
+    let stats = engine.handle.worker_stats();
+    assert_eq!(stats.panicked_workers, 1);
+    assert_eq!(stats.retired_plugins, 1);
+
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/boom".to_owned(),
+        op: OpId(1),
+        args: Value::Null,
+        timeout_ms: Some(1_000),
+    });
+    // Meanwhile surviving healthy plugin still executes cleanly on a fresh worker thread!
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/healthy".to_owned(),
+        op: OpId(1),
+        args: Value::Str("still-alive".to_owned()),
+        timeout_ms: Some(1_000),
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    let sync = log.take_sync();
+    assert_eq!(sync[1].as_ref().unwrap_err().code, FaultCode::Unavailable);
+    assert!(matches!(sync[2], Ok(ModuleCallOutcome::Pending(_))));
+
+    let mut healthy_out = Vec::new();
+    while healthy_out.is_empty() {
+        engine.settle();
+        healthy_out = log.take_outcomes();
+        if healthy_out.is_empty() {
+            std::thread::yield_now();
+        }
+    }
+    assert_eq!(healthy_out[0].2, Ok(Value::Str("still-alive".to_owned())));
+
+    // Observer received safe faults only.
+    let faults = sdk_obs.faults.lock().expect("faults");
+    assert!(faults.iter().any(|f| f.code == FaultCode::Internal));
+    for f in faults.iter() {
+        assert!(!f.safe_message().contains("PRIVATE_SECRET"));
+    }
+
+    engine.handle.stop();
+    engine.settle();
+    assert_eq!(engine.handle.worker_stats().active_threads, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Test 6: Deferred client replay (refuse, inline, drop responder, race timeout, stop mid-call)
+// ---------------------------------------------------------------------------
+
+struct CapturedDeferred {
+    responder: Option<Responder>,
+    exit_guard: Option<ExitGuard>,
+    cancel: CancelFlag,
+}
+
+struct DeferredFactory {
+    spec: ModuleSpec,
+    captured: Arc<Mutex<Vec<CapturedDeferred>>>,
+    session_changes: Arc<Mutex<Vec<SessionGen>>>,
+}
+
+impl DeferredFactory {
+    fn new(name: &'static str, grants: Vec<String>) -> Self {
+        let op = |id, op_name| {
+            let mut spec = ModuleOpSpec::new(id, op_name, OpMode::Async).timeout_ms(500);
+            for grant in &grants {
+                spec = spec.grant(grant.clone());
+            }
+            spec
+        };
+        Self {
+            spec: ModuleSpec {
+                name: name.into(),
+                version: Version::new(1, 0),
+                doc: String::new(),
+                platforms: vec![],
+                ops: vec![
+                    op(1, "refuse"),
+                    op(2, "inline"),
+                    op(3, "drop_responder"),
+                    op(4, "capture"),
+                ],
+                limits: ModuleLimits::default(),
+            },
+            captured: Arc::default(),
+            session_changes: Arc::default(),
+        }
+    }
+}
+
+struct DeferredModule {
+    captured: Arc<Mutex<Vec<CapturedDeferred>>>,
+    session_changes: Arc<Mutex<Vec<SessionGen>>>,
+}
+
+impl Module for DeferredModule {
+    fn call(&mut self, _cx: &mut Call<'_>, op: OpId, args: Value) -> Result<Reply, ModuleFault> {
+        let captured = self.captured.clone();
+        match op.0 {
+            1 => Ok(Reply::Pending(PendingWork::deferred(
+                move |responder, _exit_guard, _cancel| {
+                    // Even a buggy inline deliver before returning Err must NEVER deliver!
+                    let _ = responder.deliver_ok(Value::Str("ghost".to_owned()));
+                    Err(ModuleFault::unavailable("service refused"))
+                },
+            ))),
+            2 => Ok(Reply::Pending(PendingWork::deferred(
+                move |responder, exit_guard, _cancel| {
+                    responder
+                        .deliver_ok(args)
+                        .expect("inline delivery accepted in staging");
+                    drop(exit_guard);
+                    Ok(())
+                },
+            ))),
+            3 => Ok(Reply::Pending(PendingWork::deferred(
+                move |responder, exit_guard, cancel| {
+                    drop(responder);
+                    captured.lock().expect("cap").push(CapturedDeferred {
+                        responder: None,
+                        exit_guard: Some(exit_guard),
+                        cancel,
+                    });
+                    Ok(())
+                },
+            ))),
+            4 => Ok(Reply::Pending(PendingWork::deferred(
+                move |responder, exit_guard, cancel| {
+                    captured.lock().expect("cap").push(CapturedDeferred {
+                        responder: Some(responder),
+                        exit_guard: Some(exit_guard),
+                        cancel,
+                    });
+                    Ok(())
+                },
+            ))),
+            _ => Err(ModuleFault::invalid_argument("unknown op")),
+        }
+    }
+
+    fn on_session_change(&mut self, session: SessionGen) {
+        self.session_changes.lock().expect("sess").push(session);
+    }
+}
+
+impl ModuleFactory for DeferredFactory {
+    fn spec(&self) -> &ModuleSpec {
+        &self.spec
+    }
+
+    fn open(&self, _scope: ContextScope) -> Result<Box<dyn Module>, ModuleFault> {
+        Ok(Box::new(DeferredModule {
+            captured: self.captured.clone(),
+            session_changes: self.session_changes.clone(),
+        }))
+    }
+}
+
+#[test]
+fn deferred_client_refuse_inline_drop_responder_timeout_race_and_stop_mid_call() {
+    let clock = Arc::new(ManualClock::new());
+    let offer = Offer::default();
+    offer.set(bundle_with_modules("app", &["@test/deferred"]));
+
+    let deferred = Arc::new(DeferredFactory::new("@test/deferred", vec![]));
+    let plugin: Arc<dyn Plugin> = Arc::new(ModulePlugin {
+        id: "@test/def-plugin".to_owned(),
+        factories: vec![deferred.clone()],
+    });
+
+    let log = ScriptLog::default();
+    let cmds = CmdQueue::default();
+    let mut engine = build_driver_engine(
+        Limits::default(),
+        vec![plugin],
+        log.clone(),
+        cmds.clone(),
+        clock.clone(),
+        offer,
+    );
+    let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+    let mount = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle,
+            env: env(),
+            input: None,
+        })
+        .expect("mount");
+    engine.settle();
+
+    // 1. Refuse submission: returns Err immediately, releases all reservations, never delivers.
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/deferred".to_owned(),
+        op: OpId(1),
+        args: Value::Null,
+        timeout_ms: Some(100),
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    assert_eq!(
+        log.take_sync()[0].as_ref().unwrap_err().code,
+        FaultCode::Unavailable
+    );
+    assert!(log.take_outcomes().is_empty());
+    let stats = engine.handle.worker_stats();
+    assert_eq!(stats.active_deferred, 0);
+    assert_eq!(stats.pending_bytes.used, 0);
+    assert_eq!(stats.active_threads, 0);
+    assert_eq!(engine.handle.plugin_worker_used("@test/deferred"), 0);
+
+    // 2. Inline completion: returns Pending synchronously, NEVER re-enters VM, delivered next turn!
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/deferred".to_owned(),
+        op: OpId(2),
+        args: Value::Str("inline-ok".to_owned()),
+        timeout_ms: Some(100),
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    // Run ONE turn: call returns Pending, completion queued for NEXT turn.
+    assert_eq!(engine.turn(), Next::Ready);
+    assert!(matches!(
+        log.take_sync()[0],
+        Ok(ModuleCallOutcome::Pending(_))
+    ));
+    assert!(log.take_outcomes().is_empty(), "must wait for next turn");
+    assert!(!log.reentered.load(Ordering::Acquire));
+    // Next turn delivers it!
+    engine.settle();
+    let outcomes = log.take_outcomes();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].2, Ok(Value::Str("inline-ok".to_owned())));
+    assert_eq!(engine.handle.worker_stats().active_threads, 0);
+
+    // 3. Dropped responder without delivery: caller gets Unavailable once, slot stays held until ExitGuard drops.
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/deferred".to_owned(),
+        op: OpId(3),
+        args: Value::Null,
+        timeout_ms: Some(100),
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    let _ = log.take_sync();
+    let outcomes = log.take_outcomes();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(
+        outcomes[0].2.as_ref().unwrap_err().code,
+        FaultCode::Unavailable
+    );
+    assert_eq!(engine.handle.worker_stats().active_deferred, 1);
+    assert_eq!(engine.handle.plugin_worker_used("@test/deferred"), 1);
+    // Drop ExitGuard -> slot released!
+    deferred.captured.lock().expect("cap").clear();
+    assert_eq!(engine.handle.worker_stats().active_deferred, 0);
+    assert_eq!(engine.handle.plugin_worker_used("@test/deferred"), 0);
+
+    // 4a. Race timeout vs late success (timeout wins).
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/deferred".to_owned(),
+        op: OpId(4),
+        args: Value::Null,
+        timeout_ms: Some(50),
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    let _ = log.take_sync();
+    assert!(engine.handle.worker_stats().pending_bytes.used > 0);
+
+    clock.advance(50);
+    engine.settle();
+    let outcomes = log.take_outcomes();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(
+        outcomes[0].2.as_ref().unwrap_err().code,
+        FaultCode::Deadline
+    );
+    // Still holds plugin slot until ExitGuard drops.
+    assert_eq!(engine.handle.plugin_worker_used("@test/deferred"), 1);
+    {
+        let mut cap = deferred.captured.lock().expect("cap");
+        let item = cap.pop().expect("captured");
+        assert!(item.cancel.is_cancelled());
+        assert_eq!(
+            item.responder
+                .expect("responder")
+                .deliver_ok(Value::Str("too-late".to_owned())),
+            Err(DeliveryClosed)
+        );
+        drop(item.exit_guard);
+    }
+    engine.settle();
+    assert!(log.take_outcomes().is_empty());
+    assert_eq!(engine.handle.plugin_worker_used("@test/deferred"), 0);
+    assert_eq!(engine.handle.worker_stats().pending_bytes.used, 0);
+
+    // 4b. Race timeout vs success (success delivered just before engine turn sees timeout).
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/deferred".to_owned(),
+        op: OpId(4),
+        args: Value::Null,
+        timeout_ms: Some(50),
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    let _ = log.take_sync();
+    // Deliver success AND advance clock past deadline before next turn: exactly ONE outcome!
+    {
+        let mut cap = deferred.captured.lock().expect("cap");
+        let item = cap.pop().expect("captured");
+        assert_eq!(
+            item.responder
+                .expect("responder")
+                .deliver_ok(Value::Str("won-race".to_owned())),
+            Ok(())
+        );
+        drop(item.exit_guard);
+    }
+    clock.advance(100);
+    engine.settle();
+    let outcomes = log.take_outcomes();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].2, Ok(Value::Str("won-race".to_owned())));
+
+    // 5. Stop service mid-call: responder delivers Unavailable, drops guard.
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/deferred".to_owned(),
+        op: OpId(4),
+        args: Value::Null,
+        timeout_ms: Some(500),
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    let _ = log.take_sync();
+    {
+        let mut cap = deferred.captured.lock().expect("cap");
+        let item = cap.pop().expect("captured");
+        assert_eq!(
+            item.responder
+                .expect("responder")
+                .deliver_err(ModuleFault::unavailable("service stopped")),
+            Ok(())
+        );
+        drop(item.exit_guard);
+    }
+    engine.settle();
+    let outcomes = log.take_outcomes();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(
+        outcomes[0].2.as_ref().unwrap_err().code,
+        FaultCode::Unavailable
+    );
+
+    // Never spawned a single worker thread for deferred work!
+    let final_stats = engine.handle.worker_stats();
+    assert_eq!(final_stats.active_threads, 0);
+    assert_eq!(final_stats.worker_slots.peak, 0);
+    assert_eq!(final_stats.active_deferred, 0);
+    assert_eq!(final_stats.pending_bytes.used, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Test 7: Shared session across two mounts + independent search worker
+// ---------------------------------------------------------------------------
+
+#[test]
+fn shared_session_across_two_mounts_preserves_independent_search_worker() {
+    let clock = Arc::new(ManualClock::new());
+    let offer = Offer::default();
+    offer.set(bundle_with_modules("app", &["@test/chat", "@test/search"]));
+
+    // Session-scoped chat module (declares grant("session")) + independent search worker (no grants).
+    let chat = Arc::new(DeferredFactory::new(
+        "@test/chat",
+        vec!["session".to_owned()],
+    ));
+    let search = Arc::new(LatchWorkerFactory::new("@test/search", vec![]));
+    let sdk_obs = Arc::new(RecordingSdkObserver::default());
+    let plugins: Vec<Arc<dyn Plugin>> = vec![
+        Arc::new(SdkObserverPlugin(sdk_obs.clone())),
+        Arc::new(ModulePlugin {
+            id: "@test/session-suite".to_owned(),
+            factories: vec![chat.clone(), search.clone()],
+        }),
+    ];
+
+    let log = ScriptLog::default();
+    let cmds = CmdQueue::default();
+    let mut engine = build_driver_engine(
+        Limits::default(),
+        plugins,
+        log.clone(),
+        cmds.clone(),
+        clock,
+        offer,
+    );
+    let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+    let m1 = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle: bundle.clone(),
+            env: env(),
+            input: None,
+        })
+        .expect("m1");
+    let m2 = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(2),
+            kind: MountKind::Ui,
+            bundle,
+            env: env(),
+            input: None,
+        })
+        .expect("m2");
+    engine.settle();
+
+    // Start session-scoped chat send + independent search worker on m1.
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/chat".to_owned(),
+        op: OpId(4),
+        args: Value::Str("msg-1".to_owned()),
+        timeout_ms: Some(1_000),
+    });
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/search".to_owned(),
+        op: OpId(1),
+        args: Value::Str("search-hit".to_owned()),
+        timeout_ms: Some(1_000),
+    });
+    engine.handle.update_input(m1, Value::Null).expect("m1");
+    engine.settle();
+    let _ = log.take_sync();
+
+    // Start session-scoped chat send on m2.
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/chat".to_owned(),
+        op: OpId(4),
+        args: Value::Str("msg-2".to_owned()),
+        timeout_ms: Some(1_000),
+    });
+    engine.handle.update_input(m2, Value::Null).expect("m2");
+    engine.settle();
+    let _ = log.take_sync();
+
+    search.started.wait_at_least(1);
+
+    // Dispose m2 (simulating closing one mount).
+    engine.handle.dispose(m2).expect("dispose m2");
+    engine.settle();
+    assert!(log.take_outcomes().is_empty());
+
+    // Replace session before late replies arrive!
+    assert_eq!(
+        engine.handle.replace_session(SessionGen(0)),
+        Err(Refused::Retired)
+    );
+    engine
+        .handle
+        .replace_session(SessionGen(1))
+        .expect("replace session");
+    assert_eq!(engine.handle.session(), SessionGen(1));
+    engine.settle();
+
+    // m1's session-scoped chat task received Cancelled once; module received on_session_change.
+    let outcomes = log.take_outcomes();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(
+        outcomes[0].2.as_ref().unwrap_err().code,
+        FaultCode::Cancelled
+    );
+    assert_eq!(
+        *chat.session_changes.lock().expect("sess"),
+        vec![SessionGen(1)]
+    );
+    assert!(
+        sdk_obs
+            .lifecycle
+            .lock()
+            .expect("lc")
+            .contains(&LifecycleEvent::SessionChanged {
+                session: SessionGen(1)
+            })
+    );
+
+    // Late replies from old session are rejected with DeliveryClosed and never delivered.
+    for item in chat.captured.lock().expect("cap").drain(..) {
+        assert!(item.cancel.is_cancelled());
+        assert_eq!(
+            item.responder
+                .expect("resp")
+                .deliver_ok(Value::Str("stale-reply".to_owned())),
+            Err(DeliveryClosed)
+        );
+        drop(item.exit_guard);
+    }
+
+    // Independent search worker on m1 was NOT cancelled and finishes cleanly!
+    search.gate.release();
+    search.exited.wait_at_least(1);
+    let mut search_outcomes = Vec::new();
+    while search_outcomes.is_empty() {
+        engine.settle();
+        search_outcomes = log.take_outcomes();
+        if search_outcomes.is_empty() {
+            std::thread::yield_now();
+        }
+    }
+    assert_eq!(search_outcomes.len(), 1);
+    assert_eq!(
+        search_outcomes[0].2,
+        Ok(Value::Str("search-hit".to_owned()))
+    );
+    assert_eq!(search.cancelled_seen.load(Ordering::Acquire), 0);
+
+    // Cleanup & accounting check.
+    engine.handle.dispose(m1).expect("dispose m1");
+    engine.handle.stop();
+    engine.settle();
+    let stats = engine.handle.worker_stats();
+    assert_eq!(stats.active_jobs, 0);
+    assert_eq!(stats.active_deferred, 0);
+    assert_eq!(stats.pending_bytes.used, 0);
+    assert_eq!(stats.worker_slots.used, 0);
+}
+
+#[test]
+fn owner_release_and_explicit_cancel_retire_tasks_cleanly() {
+    let clock = Arc::new(ManualClock::new());
+    let offer = Offer::default();
+    offer.set(bundle_with_modules("app", &["@test/deferred"]));
+
+    let deferred = Arc::new(DeferredFactory::new("@test/deferred", vec![]));
+    let plugin: Arc<dyn Plugin> = Arc::new(ModulePlugin {
+        id: "@test/owner-plugin".to_owned(),
+        factories: vec![deferred.clone()],
+    });
+
+    let log = ScriptLog::default();
+    let cmds = CmdQueue::default();
+    let mut engine = build_driver_engine(
+        Limits::default(),
+        vec![plugin],
+        log.clone(),
+        cmds.clone(),
+        clock,
+        offer,
+    );
+    let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+    let mount = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle,
+            env: env(),
+            input: None,
+        })
+        .expect("mount");
+    engine.settle();
+
+    // Open parent -> child owner hierarchy.
+    let parent_out = Arc::new(Mutex::new(None));
+    cmds.push(Cmd::OpenOwner {
+        parent: OwnerId(0),
+        out: parent_out.clone(),
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    let parent = parent_out.lock().expect("p").expect("parent");
+
+    let child_out = Arc::new(Mutex::new(None));
+    cmds.push(Cmd::OpenOwner {
+        parent,
+        out: child_out.clone(),
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    let child = child_out.lock().expect("c").expect("child");
+
+    // Start task on child owner and another on root owner.
+    cmds.push(Cmd::Call {
+        owner: child,
+        module: "@test/deferred".to_owned(),
+        op: OpId(4),
+        args: Value::Str("child-task".to_owned()),
+        timeout_ms: Some(500),
+    });
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/deferred".to_owned(),
+        op: OpId(4),
+        args: Value::Str("root-task".to_owned()),
+        timeout_ms: Some(500),
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    let sync = log.take_sync();
+    let Ok(ModuleCallOutcome::Pending(root_task)) = sync[1] else {
+        panic!("expected pending root task");
+    };
+
+    // Release parent owner: must cancel child's task silently without delivering to dead owner!
+    cmds.push(Cmd::ReleaseOwner(parent));
+    // Explicitly cancel root_task: must deliver Cancelled once on next turn!
+    cmds.push(Cmd::Cancel(root_task));
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+
+    let outcomes = log.take_outcomes();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(outcomes[0].0, root_task);
+    assert_eq!(
+        outcomes[0].2.as_ref().unwrap_err().code,
+        FaultCode::Cancelled
+    );
+
+    // Both captured deferred jobs see cancellation and reject late delivery.
+    for item in deferred.captured.lock().expect("cap").drain(..) {
+        assert!(item.cancel.is_cancelled());
+        assert_eq!(
+            item.responder.expect("r").deliver_ok(Value::Null),
+            Err(DeliveryClosed)
+        );
+        drop(item.exit_guard);
+    }
+    engine.settle();
+    assert!(log.take_outcomes().is_empty());
+
+    // Calling module with released child owner fails with StaleHandle.
+    cmds.push(Cmd::Call {
+        owner: child,
+        module: "@test/deferred".to_owned(),
+        op: OpId(4),
+        args: Value::Null,
+        timeout_ms: Some(500),
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    assert_eq!(
+        log.take_sync()[0].as_ref().unwrap_err().code,
+        FaultCode::StaleHandle
+    );
+
+    let stats = engine.handle.worker_stats();
+    assert_eq!(stats.active_deferred, 0);
+    assert_eq!(stats.pending_bytes.used, 0);
+}

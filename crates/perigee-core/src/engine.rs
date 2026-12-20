@@ -2,26 +2,37 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use perigee_pack::{Active, BundleSnapshot, PackError};
 use perigee_sdk::limits::{InvalidLimit, Limits, Pool, Reservation};
 use perigee_sdk::{
-    BundleRequest, Plugin, ProviderError, Registry, RegistryBuilder, RegistryError, Renderer,
+    BundleRequest, LifecycleEvent, Plugin, ProviderError, Registry, RegistryBuilder, RegistryError,
+    Renderer,
 };
 use perigee_types::error::{FaultCode, Phase};
 use perigee_types::pack::Installed;
 use perigee_types::schema::Platform;
 use perigee_types::text::TextPort;
 use perigee_types::wire::{MAX_MESSAGE, ToEngine, WireError};
-use perigee_types::{Clock, Env, MountGen, SurfaceId, Value};
+use perigee_types::{
+    Clock, ContextGen, Env, Fault, HostEvent, MountGen, NativeRequirement, SessionGen, SurfaceId,
+    Value,
+};
 use perigee_vm::{VmFactory, VmFault};
 
+use crate::headless::{
+    HeadlessArrival, HeadlessContext, HeadlessEnd, HeadlessId, HeadlessMailbox, HeadlessRequest,
+    HostEventQueue, HostEventStats,
+};
 use crate::lifecycle::{MountEvent, MountId, Observer, notify};
-use crate::queue::Mailbox;
+use crate::observer::{ObserverStats, Observers};
+use crate::queue::{Mailbox, weight};
+use crate::streams::{StreamHub, StreamStats};
 use crate::surface::{Arrival, BatchSink, End, Surface};
 use crate::tick::{Engine, Next, Wakeup};
+use crate::workers::{WorkerPool, WorkerStats};
 
 /// What all engines of one app share. More engines never mean more memory.
 #[derive(Clone, Debug)]
@@ -127,6 +138,21 @@ impl EngineBuilder {
         self
     }
 
+    /// Explicitly accepts a native host requirement declared by a plugin for this platform.
+    pub fn accept_requirement(mut self, requirement: NativeRequirement) -> Self {
+        self.registry = self.registry.accept_requirement(requirement);
+        self
+    }
+
+    /// Explicitly accepts multiple native host requirements.
+    pub fn accept_requirements(
+        mut self,
+        requirements: impl IntoIterator<Item = NativeRequirement>,
+    ) -> Self {
+        self.registry = self.registry.accept_requirements(requirements);
+        self
+    }
+
     pub fn text_port(mut self, text: Arc<dyn TextPort>) -> Self {
         self.text = Some(text);
         self
@@ -151,32 +177,62 @@ impl EngineBuilder {
     pub fn build(self) -> Result<Engine, BuildError> {
         let registry = Arc::new(self.registry.build().map_err(BuildError::Registry)?);
         let factory = self.factory.ok_or(BuildError::Missing("script VM"))?;
+        let text = self.text.ok_or(BuildError::Missing("text port"))?;
+        let sink = self.sink.ok_or(BuildError::Missing("batch sink"))?;
+        let observer = self.observer.ok_or(BuildError::Missing("observer"))?;
+        let clock = self.clock.ok_or(BuildError::Missing("clock"))?;
         let limits = self.config.admission.limits.clone();
         let installed = Arc::new(registry.installed(factory.std_version()));
+        let wakeup = Arc::new(Wakeup::default());
+        let queued = Pool::new(limits.engine_bytes);
+        let wire = Pool::new(limits.wire_bytes);
+        let observers = Arc::new(Observers::new(registry.observers().to_vec()));
+        let workers = Arc::new(WorkerPool::new(
+            &limits,
+            wakeup.clone(),
+            observers.clone(),
+            clock.clone(),
+        ));
+        let streams = Arc::new(StreamHub::new(&limits, wakeup.clone()));
+        let host_events = Arc::new(HostEventQueue::new(&limits, &queued, wakeup.clone()));
+
         let shared = Arc::new(Shared {
             admission: self.config.admission,
             renders: self.renders,
             registry: registry.clone(),
             installed: installed.clone(),
-            queued: Pool::new(limits.engine_bytes),
-            wire: Pool::new(limits.wire_bytes),
+            clock: clock.clone(),
+            queued,
+            wire: wire.clone(),
             mail: Mutex::default(),
             arrivals: Mutex::default(),
+            headless_mail: Mutex::default(),
+            headless_arrivals: Mutex::default(),
             bundles: Mutex::default(),
             generation: AtomicU32::new(0),
+            context_gen: AtomicU64::new(0),
+            session: AtomicU64::new(0),
+            pending_session: Mutex::default(),
+            workers: workers.clone(),
+            streams: streams.clone(),
+            host_events,
+            observers: observers.clone(),
             stop: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
-            wakeup: Wakeup::default(),
+            wakeup,
         });
         let ports = Ports {
             factory,
             registry,
             installed,
-            text: self.text.ok_or(BuildError::Missing("text port"))?,
-            sink: self.sink.ok_or(BuildError::Missing("batch sink"))?,
-            observer: self.observer.ok_or(BuildError::Missing("observer"))?,
-            clock: self.clock.ok_or(BuildError::Missing("clock"))?,
-            wire: shared.wire.clone(),
+            text,
+            sink,
+            observer,
+            observers,
+            workers,
+            streams,
+            clock,
+            wire,
             limits,
             debug: self.config.debug,
         };
@@ -192,6 +248,9 @@ pub(crate) struct Ports {
     pub text: Arc<dyn TextPort>,
     pub sink: Arc<dyn BatchSink>,
     pub observer: Arc<dyn Observer>,
+    pub observers: Arc<Observers>,
+    pub workers: Arc<WorkerPool>,
+    pub streams: Arc<StreamHub>,
     pub clock: Arc<dyn Clock>,
     /// Batches that renderers haven't acknowledged.
     pub wire: Pool,
@@ -205,17 +264,27 @@ pub(crate) struct Shared {
     renders: bool,
     registry: Arc<Registry>,
     installed: Arc<Installed>,
+    clock: Arc<dyn Clock>,
     /// Messages that wait for the engine.
     queued: Pool,
     wire: Pool,
     mail: Mutex<BTreeMap<MountId, Arc<Mailbox>>>,
     /// Bounded by admission, which each of them has passed.
     arrivals: Mutex<VecDeque<Arrival>>,
+    headless_mail: Mutex<BTreeMap<HeadlessId, Arc<HeadlessMailbox>>>,
+    headless_arrivals: Mutex<VecDeque<HeadlessArrival>>,
     bundles: Mutex<Active>,
     generation: AtomicU32,
+    context_gen: AtomicU64,
+    session: AtomicU64,
+    pending_session: Mutex<Option<SessionGen>>,
+    workers: Arc<WorkerPool>,
+    streams: Arc<StreamHub>,
+    host_events: Arc<HostEventQueue>,
+    observers: Arc<Observers>,
     stop: AtomicBool,
     stopped: AtomicBool,
-    pub wakeup: Wakeup,
+    pub wakeup: Arc<Wakeup>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -286,7 +355,7 @@ pub struct MountRequest {
 }
 
 /// One account and how close it came to its limit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Account {
     pub limit: usize,
     pub used: usize,
@@ -374,6 +443,7 @@ impl EngineHandle {
             surface: request.surface,
             mount_gen: next_mount_gen(&shared.generation)?,
         };
+        let context_gen = next_context_gen(&shared.context_gen)?;
         let mail = Arc::new(Mailbox::new(
             id,
             request.kind == MountKind::Ui,
@@ -393,6 +463,7 @@ impl EngineHandle {
             lock(&shared.mail).insert(id, mail.clone());
             arrivals.push_back(Arrival {
                 mail,
+                context_gen,
                 kind: request.kind,
                 bundle: request.bundle,
                 env: request.env,
@@ -402,6 +473,145 @@ impl EngineHandle {
         }
         shared.wakeup.notify();
         Ok(id)
+    }
+
+    /// Starts a headless execution context without a renderer or UI tree.
+    pub fn start_headless(&self, request: HeadlessRequest) -> Result<HeadlessId, Refused> {
+        let shared = &*self.shared;
+        check_env(&request.env)?;
+        (request.bundle.check(&shared.installed)).map_err(Refused::Incompatible)?;
+        let input = match request.input {
+            Some(value) => {
+                let size = weight(&value);
+                if size > shared.admission.limits.surface_bytes {
+                    return Err(Refused::Full);
+                }
+                let room = shared.queued.reserve(size).map_err(|_| Refused::Full)?;
+                Some((value, room))
+            }
+            None => None,
+        };
+        let (context, heap) = shared.admission.admit(MountKind::Headless)?;
+        let context_gen = next_context_gen(&shared.context_gen)?;
+        let id = HeadlessId {
+            context: context_gen,
+        };
+        let mail = Arc::new(HeadlessMailbox::new(id, request.channels));
+        let start_seq = shared.host_events.next_seq();
+        {
+            let mut arrivals = lock(&shared.headless_arrivals);
+            if shared.stopped.load(Ordering::Acquire) {
+                return Err(Refused::Stopped);
+            }
+            lock(&shared.headless_mail).insert(id, mail.clone());
+            arrivals.push_back(HeadlessArrival {
+                mail,
+                start_seq,
+                bundle: request.bundle,
+                env: request.env,
+                input,
+                deadline_ms: request.deadline_ms,
+                heap,
+                context,
+            });
+        }
+        shared.wakeup.notify();
+        Ok(id)
+    }
+
+    fn headless_mailbox(&self, id: HeadlessId) -> Result<Arc<HeadlessMailbox>, Refused> {
+        if self.shared.stopped.load(Ordering::Acquire) {
+            return Err(Refused::Stopped);
+        }
+        lock(&self.shared.headless_mail)
+            .get(&id)
+            .cloned()
+            .ok_or(Refused::NoMount)
+    }
+
+    /// Cancels a running headless context and its owned tasks/streams.
+    pub fn cancel_headless(&self, id: HeadlessId) -> Result<(), Refused> {
+        self.headless_mailbox(id)?.cancel()?;
+        self.shared.wakeup.notify();
+        Ok(())
+    }
+
+    /// Disposes a headless context cleanly once its work is finished.
+    pub fn dispose_headless(&self, id: HeadlessId) -> Result<(), Refused> {
+        self.headless_mailbox(id)?.dispose()?;
+        self.shared.wakeup.notify();
+        Ok(())
+    }
+
+    /// Subscribes a live headless context to typed host events on `channel`.
+    pub fn subscribe_host_events(
+        &self,
+        id: HeadlessId,
+        channel: impl Into<String>,
+    ) -> Result<(), Refused> {
+        let channel = channel.into();
+        if channel.is_empty() {
+            return Err(Refused::Invalid("host event channel must not be empty"));
+        }
+        self.headless_mailbox(id)?.subscribe(channel)?;
+        Ok(())
+    }
+
+    /// Unsubscribes a live headless context from host events on `channel`.
+    pub fn unsubscribe_host_events(&self, id: HeadlessId, channel: &str) -> Result<(), Refused> {
+        self.headless_mailbox(id)?.unsubscribe(channel)
+    }
+
+    /// Routes a typed native host event to live subscribed contexts with bounded queue and expiry.
+    pub fn send_host_event(&self, event: HostEvent) -> Result<(), Refused> {
+        if self.shared.stopped.load(Ordering::Acquire) {
+            return Err(Refused::Stopped);
+        }
+        let now = self.shared.clock.monotonic_ms();
+        self.shared.host_events.enqueue(event, now)
+    }
+
+    /// Rotates or replaces the active session generation. Retires the old generation before
+    /// cancelling session-scoped tasks and streams while preserving independent workers.
+    pub fn replace_session(&self, new_session: SessionGen) -> Result<(), Refused> {
+        if self.shared.stopped.load(Ordering::Acquire) {
+            return Err(Refused::Stopped);
+        }
+        let mut pending = lock(&self.shared.pending_session);
+        let current = self.shared.session.load(Ordering::Acquire);
+        if new_session.0 <= current {
+            return Err(Refused::Retired);
+        }
+        self.shared.session.store(new_session.0, Ordering::Release);
+        *pending = Some(new_session);
+        drop(pending);
+        self.shared.wakeup.notify();
+        Ok(())
+    }
+
+    /// Active session generation.
+    pub fn session(&self) -> SessionGen {
+        SessionGen(self.shared.session.load(Ordering::Acquire))
+    }
+
+    pub fn worker_stats(&self) -> WorkerStats {
+        self.shared.workers.stats()
+    }
+
+    pub fn plugin_worker_used(&self, plugin: &str) -> usize {
+        self.shared.workers.plugin_used(plugin)
+    }
+
+    pub fn stream_stats(&self) -> StreamStats {
+        self.shared.streams.stats()
+    }
+
+    pub fn host_event_stats(&self) -> HostEventStats {
+        self.shared.host_events.stats()
+    }
+
+    pub fn observer_stats(&self) -> ObserverStats {
+        self.shared.observers.stats()
     }
 
     fn mailbox(&self, id: MountId) -> Result<Arc<Mailbox>, Refused> {
@@ -516,30 +726,40 @@ pub(crate) struct Core {
     shared: Arc<Shared>,
     /// Oldest turn first.
     surfaces: VecDeque<Surface>,
+    headless: VecDeque<HeadlessContext>,
+    current_session: SessionGen,
 }
 
 impl Core {
     pub fn new(ports: Ports, shared: Arc<Shared>) -> Self {
+        let current_session = SessionGen(shared.session.load(Ordering::Acquire));
         Self {
             ports,
             shared,
             surfaces: VecDeque::new(),
+            headless: VecDeque::new(),
+            current_session,
         }
     }
 
-    /// Gives every mount one bounded part, starting with another one each time.
+    /// Gives every mount and headless context one bounded part, starting with another one each time.
     pub fn turn(&mut self) -> Next {
         if self.shared.stop.load(Ordering::Acquire) {
             self.stop(None);
             return Next::Stopped;
         }
+        self.apply_session_change();
         let mut more = self.arrive();
+        more |= self.arrive_headless();
+        self.drain_completions();
+        self.drain_host_events();
+
         let mut deadline: Option<u64> = None;
         for _ in 0..self.surfaces.len() {
             let Some(mut surface) = self.surfaces.pop_front() else {
                 break;
             };
-            match surface.turn(&self.ports) {
+            match surface.turn(self.current_session, &self.ports) {
                 Ok(wants) => {
                     more |= wants.more;
                     deadline = [deadline, wants.deadline].into_iter().flatten().min();
@@ -548,14 +768,137 @@ impl Core {
                 Err(end) => self.retire(surface, end),
             }
         }
+        for _ in 0..self.headless.len() {
+            let Some(mut ctx) = self.headless.pop_front() else {
+                break;
+            };
+            match ctx.turn(self.current_session, &self.ports) {
+                Ok(wants_more) => {
+                    more |= wants_more;
+                    deadline = [deadline, ctx.next_deadline()].into_iter().flatten().min();
+                    self.headless.push_back(ctx);
+                }
+                Err(end) => self.retire_headless(ctx, end),
+            }
+        }
+
         more |= (self.surfaces.iter()).any(|surface| surface.can_continue(&self.ports));
+        more |= (self.headless.iter()).any(HeadlessContext::has_pending_work);
+        more |= self.ports.workers.has_completions();
+        more |= self.shared.host_events.has_pending();
+        more |= lock(&self.shared.pending_session).is_some();
+
         if self.surfaces.len() > 1 {
             self.surfaces.rotate_left(1);
+        }
+        if self.headless.len() > 1 {
+            self.headless.rotate_left(1);
         }
         match deadline {
             _ if more => Next::Ready,
             Some(deadline) => Next::Until(deadline),
             None => Next::Idle,
+        }
+    }
+
+    fn apply_session_change(&mut self) {
+        let Some(new_session) = lock(&self.shared.pending_session).take() else {
+            return;
+        };
+        if new_session == self.current_session {
+            return;
+        }
+        // Retire old session generation BEFORE cancelling session-scoped work.
+        self.current_session = new_session;
+        self.ports
+            .observers
+            .emit_lifecycle(LifecycleEvent::SessionChanged {
+                session: new_session,
+            });
+        for surface in &mut self.surfaces {
+            surface.on_session_change(new_session, &self.ports);
+        }
+        for ctx in &mut self.headless {
+            ctx.on_session_change(new_session, &self.ports);
+        }
+    }
+
+    fn drain_completions(&mut self) {
+        for completion in self.ports.workers.drain_completions() {
+            let key = completion.key;
+            if let Some(pos) = self.surfaces.iter().position(|surface| {
+                surface.context == key.context
+                    && surface.mail.id.surface == key.surface
+                    && surface.mail.id.mount_gen == key.mount
+                    && !surface.mail.is_disposed()
+            }) {
+                let mut surface = self.surfaces.remove(pos).expect("present");
+                match surface.deliver_completion(completion, self.current_session, &self.ports) {
+                    Ok(()) => self.surfaces.insert(pos, surface),
+                    Err(end) => self.retire(surface, end),
+                }
+            } else if let Some(pos) = self.headless.iter().position(|ctx| {
+                ctx.context_gen() == key.context
+                    && !ctx.mail.is_disposed()
+                    && !ctx.mail.is_cancelled()
+            }) {
+                let mut ctx = self.headless.remove(pos).expect("present");
+                match ctx.deliver_completion(completion, self.current_session, &self.ports) {
+                    Ok(()) => self.headless.insert(pos, ctx),
+                    Err(fault) => self.retire_headless(ctx, HeadlessEnd::Failed(fault)),
+                }
+            } else {
+                // Target context is gone; drop completion silently and release reserved bytes.
+                drop(completion);
+            }
+        }
+    }
+
+    fn drain_host_events(&mut self) {
+        let now = self.ports.clock.monotonic_ms();
+        for queued in self.shared.host_events.drain() {
+            if queued.event.is_expired(now) {
+                self.shared.host_events.record_expired();
+                continue;
+            }
+            let channel = queued.event.channel;
+            let payload = queued.event.payload;
+            let mut delivered = false;
+            let mut saw_stale = false;
+            let mut idx = 0;
+            while idx < self.headless.len() {
+                if self.headless[idx].mail.is_disposed()
+                    || self.headless[idx].mail.is_cancelled()
+                    || !self.headless[idx].is_subscribed(&channel)
+                {
+                    idx += 1;
+                    continue;
+                }
+                if self.headless[idx].start_seq >= queued.seq {
+                    saw_stale = true;
+                    idx += 1;
+                    continue;
+                }
+                let mut ctx = self.headless.remove(idx).expect("present");
+                match ctx.deliver_host_event(&channel, payload.clone(), &self.ports) {
+                    Ok(()) => {
+                        delivered = true;
+                        self.headless.insert(idx, ctx);
+                        idx += 1;
+                    }
+                    Err(fault) => {
+                        delivered = true;
+                        self.retire_headless(ctx, HeadlessEnd::Failed(fault));
+                    }
+                }
+            }
+            if delivered {
+                self.shared.host_events.record_delivered();
+            } else if saw_stale {
+                self.shared.host_events.record_stale();
+            } else {
+                self.shared.host_events.record_no_consumer();
+            }
         }
     }
 
@@ -565,11 +908,12 @@ impl Core {
             return false;
         };
         let mail = arrival.mail.clone();
+        let context_gen = arrival.context_gen;
         if mail.is_disposed() {
             drop(arrival);
-            self.finish(&mail, MountEvent::Disposed);
+            self.finish(&mail, context_gen, MountEvent::Disposed);
         } else {
-            match Surface::start(arrival, &self.ports) {
+            match Surface::start(arrival, self.current_session, &self.ports) {
                 Ok(surface) => {
                     let same = |old: &Surface| old.mail.id.surface == mail.id.surface;
                     if let Some(at) = self.surfaces.iter().position(same)
@@ -579,27 +923,147 @@ impl Core {
                     }
                     self.surfaces.push_back(surface);
                 }
-                Err(fault) => self.finish(&mail, failed(fault)),
+                Err(fault) => self.finish(&mail, context_gen, failed(fault)),
             }
         }
         !lock(&self.shared.arrivals).is_empty()
     }
 
+    /// Returns whether more headless contexts are waiting.
+    fn arrive_headless(&mut self) -> bool {
+        let Some(arrival) = lock(&self.shared.headless_arrivals).pop_front() else {
+            return false;
+        };
+        let mail = arrival.mail.clone();
+        let context = mail.id.context;
+        if mail.is_cancelled() {
+            drop(arrival);
+            self.close_headless(&mail);
+            let (fault, _) = Fault::new_redacted(
+                FaultCode::Cancelled,
+                Phase::Task,
+                "headless context cancelled before start",
+            );
+            self.ports
+                .observers
+                .emit_fault(fault, self.ports.clock.monotonic_ms());
+            self.ports
+                .observers
+                .emit_lifecycle(LifecycleEvent::HeadlessFailed { context, fault });
+        } else if mail.is_disposed() {
+            drop(arrival);
+            self.close_headless(&mail);
+            self.ports
+                .observers
+                .emit_lifecycle(LifecycleEvent::HeadlessCompleted { context });
+        } else {
+            match HeadlessContext::start(arrival, self.current_session, &self.ports) {
+                Ok(ctx) => self.headless.push_back(ctx),
+                Err(vm_fault) => {
+                    self.close_headless(&mail);
+                    self.ports
+                        .observers
+                        .emit_fault(vm_fault.fault, self.ports.clock.monotonic_ms());
+                    self.ports
+                        .observers
+                        .emit_lifecycle(LifecycleEvent::HeadlessFailed {
+                            context,
+                            fault: vm_fault.fault,
+                        });
+                }
+            }
+        }
+        !lock(&self.shared.headless_arrivals).is_empty()
+    }
+
     fn retire(&self, surface: Surface, end: End) {
         let mail = surface.mail.clone();
+        let context = surface.context;
         // Nothing may arrive while the cleanups run.
         self.close(&mail);
+        let now = self.ports.clock.monotonic_ms();
         let event = match end {
             End::Disposed => {
-                surface.dispose();
+                surface.dispose(&self.ports);
+                self.ports
+                    .observers
+                    .emit_lifecycle(LifecycleEvent::Disposed {
+                        surface: mail.id.surface,
+                        mount: mail.id.mount_gen,
+                        context,
+                    });
                 MountEvent::Disposed
             }
-            End::Failed(fault) => {
+            End::Failed(vm_fault) => {
                 drop(surface);
-                failed(fault)
+                self.ports.observers.emit_fault(vm_fault.fault, now);
+                self.ports
+                    .observers
+                    .emit_lifecycle(LifecycleEvent::MountFailed {
+                        surface: mail.id.surface,
+                        mount: mail.id.mount_gen,
+                        fault: vm_fault.fault,
+                    });
+                failed(vm_fault)
             }
         };
         notify(&*self.ports.observer, mail.id, event);
+    }
+
+    fn retire_headless(&self, ctx: HeadlessContext, end: HeadlessEnd) {
+        let mail = ctx.mail.clone();
+        let context = mail.id.context;
+        self.close_headless(&mail);
+        let now = self.ports.clock.monotonic_ms();
+        match end {
+            HeadlessEnd::Completed => {
+                ctx.dispose(&self.ports);
+                self.ports
+                    .observers
+                    .emit_lifecycle(LifecycleEvent::HeadlessCompleted { context });
+                self.ports
+                    .observers
+                    .emit_lifecycle(LifecycleEvent::Disposed {
+                        surface: SurfaceId(0),
+                        mount: MountGen(0),
+                        context,
+                    });
+            }
+            HeadlessEnd::Cancelled => {
+                ctx.dispose(&self.ports);
+                let (fault, _) = Fault::new_redacted(
+                    FaultCode::Cancelled,
+                    Phase::Task,
+                    "headless context cancelled",
+                );
+                self.ports.observers.emit_fault(fault, now);
+                self.ports
+                    .observers
+                    .emit_lifecycle(LifecycleEvent::HeadlessFailed { context, fault });
+            }
+            HeadlessEnd::Deadline => {
+                drop(ctx);
+                let (fault, _) = Fault::new_redacted(
+                    FaultCode::Deadline,
+                    Phase::Task,
+                    "headless context deadline exceeded",
+                );
+                self.ports.observers.emit_fault(fault, now);
+                self.ports
+                    .observers
+                    .emit_lifecycle(LifecycleEvent::HeadlessFailed { context, fault });
+            }
+            HeadlessEnd::Failed(vm_fault) => {
+                drop(ctx);
+                self.ports.observers.emit_fault(vm_fault.fault, now);
+                self.ports
+                    .observers
+                    .emit_lifecycle(LifecycleEvent::HeadlessFailed {
+                        context,
+                        fault: vm_fault.fault,
+                    });
+            }
+        }
     }
 
     fn close(&self, mail: &Mailbox) {
@@ -607,33 +1071,102 @@ impl Core {
         lock(&self.shared.mail).remove(&mail.id);
     }
 
-    fn finish(&self, mail: &Mailbox, event: MountEvent) {
+    fn close_headless(&self, mail: &HeadlessMailbox) {
+        mail.close();
+        lock(&self.shared.headless_mail).remove(&mail.id);
+    }
+
+    fn finish(&self, mail: &Mailbox, context: ContextGen, event: MountEvent) {
         self.close(mail);
+        let now = self.ports.clock.monotonic_ms();
+        match &event {
+            MountEvent::Disposed => {
+                self.ports
+                    .observers
+                    .emit_lifecycle(LifecycleEvent::Disposed {
+                        surface: mail.id.surface,
+                        mount: mail.id.mount_gen,
+                        context,
+                    });
+            }
+            MountEvent::Failed { fault, .. } => {
+                self.ports.observers.emit_fault(*fault, now);
+                self.ports
+                    .observers
+                    .emit_lifecycle(LifecycleEvent::MountFailed {
+                        surface: mail.id.surface,
+                        mount: mail.id.mount_gen,
+                        fault: *fault,
+                    });
+            }
+            _ => {}
+        }
         notify(&*self.ports.observer, mail.id, event);
     }
 
     /// After a panic no state here can be trusted, so nothing more runs on it.
     pub fn stop(&mut self, panicked: Option<&str>) {
-        let left: Vec<_> = {
+        let (left, left_headless): (Vec<_>, Vec<_>) = {
             let mut arrivals = lock(&self.shared.arrivals);
+            let mut headless_arrivals = lock(&self.shared.headless_arrivals);
             self.shared.stopped.store(true, Ordering::Release);
-            arrivals.drain(..).collect()
+            (
+                arrivals.drain(..).collect(),
+                headless_arrivals.drain(..).collect(),
+            )
         };
         let fault = |why| VmFault::new(FaultCode::Internal, Phase::Task, why);
         for surface in std::mem::take(&mut self.surfaces) {
             let end = panicked.map_or(End::Disposed, |why| End::Failed(fault(why)));
             self.retire(surface, end);
         }
+        for ctx in std::mem::take(&mut self.headless) {
+            let end = panicked.map_or(HeadlessEnd::Completed, |why| {
+                HeadlessEnd::Failed(fault(why))
+            });
+            self.retire_headless(ctx, end);
+        }
         for arrival in left {
             let mail = arrival.mail.clone();
+            let context = arrival.context_gen;
             drop(arrival);
-            self.finish(&mail, MountEvent::Disposed);
+            self.finish(&mail, context, MountEvent::Disposed);
+        }
+        for arrival in left_headless {
+            let mail = arrival.mail.clone();
+            let context = mail.id.context;
+            drop(arrival);
+            self.close_headless(&mail);
+            self.ports
+                .observers
+                .emit_lifecycle(LifecycleEvent::HeadlessCompleted { context });
         }
         // Whoever was running when it panicked isn't in the list any more.
         let lost: Vec<_> = lock(&self.shared.mail).values().cloned().collect();
         for mail in lost {
-            self.finish(&mail, failed(fault(panicked.unwrap_or("lost"))));
+            self.finish(
+                &mail,
+                ContextGen(0),
+                failed(fault(panicked.unwrap_or("lost"))),
+            );
         }
+        let lost_headless: Vec<_> = lock(&self.shared.headless_mail).values().cloned().collect();
+        for mail in lost_headless {
+            let context = mail.id.context;
+            self.close_headless(&mail);
+            let vm_fault = fault(panicked.unwrap_or("lost"));
+            self.ports
+                .observers
+                .emit_fault(vm_fault.fault, self.ports.clock.monotonic_ms());
+            self.ports
+                .observers
+                .emit_lifecycle(LifecycleEvent::HeadlessFailed {
+                    context,
+                    fault: vm_fault.fault,
+                });
+        }
+        self.shared.host_events.clear();
+        self.ports.workers.shutdown();
     }
 }
 
@@ -644,6 +1177,15 @@ fn next_mount_gen(counter: &AtomicU32) -> Result<MountGen, Refused> {
         })
         .map_err(|_| Refused::Full)?;
     Ok(MountGen(previous + 1))
+}
+
+fn next_context_gen(counter: &AtomicU64) -> Result<ContextGen, Refused> {
+    let previous = counter
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            current.checked_add(1)
+        })
+        .map_err(|_| Refused::Full)?;
+    Ok(ContextGen(previous + 1))
 }
 
 fn failed(VmFault { fault, diagnostic }: VmFault) -> MountEvent {

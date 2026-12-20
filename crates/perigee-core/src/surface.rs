@@ -7,20 +7,25 @@ use std::sync::Arc;
 use perigee_layout::{CacheLimits, Layout, LayoutFault, Recovery};
 use perigee_pack::BundleSnapshot;
 use perigee_sdk::limits::{Pool, Reservation};
+use perigee_sdk::{CancelFlag, ContextKind, ContextScope, LifecycleEvent, Reply};
 use perigee_types::error::{Diagnostic, FaultCode, Phase};
 use perigee_types::schema::EventSpec;
 use perigee_types::wire::{Batch, Changes, EnvUpdate, Event, Op, Snapshot, Target, ToRenderer};
 use perigee_types::{
-    AttachmentId, BindingGen, ComponentId, Env, EnvRev, EventSet, Fault, NodeId, OwnerId, PropId,
-    Rev, Value,
+    AttachmentId, BindingGen, Clock, ComponentId, ContextGen, Env, EnvRev, EventSet, Fault, NodeId,
+    OpId, OwnerId, PropId, Rev, SessionGen, StreamId, TaskId, Value,
 };
 use perigee_ui::{Tree, Txn, UiFault, UiLimits};
-use perigee_vm::{Host, HostError, ScriptInput, ScriptVm, VmConfig, VmFault};
+use perigee_vm::{Host, HostError, ModuleCallOutcome, ScriptInput, ScriptVm, VmConfig, VmFault};
 
 use crate::engine::{MountKind, Ports};
 use crate::lifecycle::{Exhausted, MountEvent, Repairs, notify};
+use crate::modules::{ModuleHost, OwnerTree};
+use crate::observer::Observers;
 use crate::queue::{Mailbox, Pending};
+use crate::streams::{ReadyStreamEvent, StreamHub, StreamTable};
 use crate::trace::{self, Stage};
+use crate::workers::{SubmitRequest, TaskCompletion, TaskKey, TaskTable, WorkerPool};
 
 /// Takes finished messages to the renderer. Called on the engine thread, and it must not wait
 /// for the renderer.
@@ -43,6 +48,7 @@ impl std::error::Error for SinkError {}
 /// Admitted, but not running yet.
 pub(crate) struct Arrival {
     pub mail: Arc<Mailbox>,
+    pub context_gen: ContextGen,
     pub kind: MountKind,
     pub bundle: Arc<BundleSnapshot>,
     pub env: Env,
@@ -88,6 +94,12 @@ pub(crate) struct Surface {
     /// `None` without a renderer.
     layout: Option<Layout>,
     pub mail: Arc<Mailbox>,
+    pub context: ContextGen,
+    owners: OwnerTree,
+    modules: ModuleHost,
+    tasks: TaskTable,
+    streams: StreamTable,
+    pending_stream_events: VecDeque<ReadyStreamEvent>,
     env: Arc<Env>,
     env_rev: EnvRev,
     /// Committed, and not laid out yet.
@@ -128,7 +140,7 @@ struct Link {
 }
 
 impl Surface {
-    pub fn start(arrival: Arrival, ports: &Ports) -> Result<Self, VmFault> {
+    pub fn start(arrival: Arrival, session: SessionGen, ports: &Ports) -> Result<Self, VmFault> {
         let limits = &ports.limits;
         let components = ports.registry.components();
         let vm = ports.factory.create(VmConfig {
@@ -149,11 +161,32 @@ impl Surface {
         };
         let layout =
             (arrival.kind == MountKind::Ui).then(|| Layout::new(components.clone(), cache));
+        let program = arrival.bundle.program(&ports.installed);
+        let scope = ContextScope {
+            kind: match arrival.kind {
+                MountKind::Ui => ContextKind::Ui,
+                MountKind::Headless => ContextKind::Headless,
+            },
+            pack: program.pack.clone(),
+            surface: arrival.mail.id.surface,
+            mount: arrival.mail.id.mount_gen,
+            context: arrival.context_gen,
+            session,
+            clock: ports.clock.clone(),
+            limits: Default::default(),
+        };
+        let modules = ModuleHost::new(scope, program.modules.clone(), ports.registry.clone());
         let mut surface = Self {
             vm,
             tree: Tree::new(components.clone(), ui),
             layout,
             mail: arrival.mail,
+            context: arrival.context_gen,
+            owners: OwnerTree::default(),
+            modules,
+            tasks: TaskTable::default(),
+            streams: StreamTable::new(arrival.context_gen),
+            pending_stream_events: VecDeque::new(),
             env: Arc::new(arrival.env),
             env_rev: EnvRev::default(),
             changes: Changes::default(),
@@ -172,7 +205,6 @@ impl Surface {
             healthy: false,
             _context: arrival.context,
         };
-        let program = arrival.bundle.program(&ports.installed);
         let env = ScriptInput::Env(surface.env.clone());
         // The first screen already has them.
         let input = surface.mail.take_input();
@@ -184,25 +216,152 @@ impl Surface {
             vm.mount(&program, host)
         })?;
         surface.tell(ports, MountEvent::Started);
+        ports
+            .observers
+            .emit_lifecycle(LifecycleEvent::MountStarted {
+                surface: surface.mail.id.surface,
+                mount: surface.mail.id.mount_gen,
+                context: surface.context,
+            });
         Ok(surface)
     }
 
     fn tell(&self, ports: &Ports, event: MountEvent) {
+        let now = ports.clock.monotonic_ms();
+        match &event {
+            MountEvent::FirstFrameApplied => {
+                ports
+                    .observers
+                    .emit_lifecycle(LifecycleEvent::FirstFrameApplied {
+                        surface: self.mail.id.surface,
+                        mount: self.mail.id.mount_gen,
+                    });
+            }
+            MountEvent::Healthy => {
+                ports
+                    .observers
+                    .emit_lifecycle(LifecycleEvent::MountHealthy {
+                        surface: self.mail.id.surface,
+                        mount: self.mail.id.mount_gen,
+                    });
+            }
+            MountEvent::Contained { fault, .. } | MountEvent::Blocked { fault, .. } => {
+                ports.observers.emit_fault(*fault, now);
+            }
+            _ => {}
+        }
         notify(&*ports.observer, self.mail.id, event);
     }
 
-    /// Order: control, inputs, layout, delivery.
-    pub fn turn(&mut self, ports: &Ports) -> Result<Wants, End> {
+    pub fn on_session_change(&mut self, new_session: SessionGen, ports: &Ports) {
+        let now = ports.clock.monotonic_ms();
+        self.modules.on_session_change(new_session);
+        self.tasks.on_session_change(new_session, &ports.workers);
+        let owners = &self.owners;
+        let closed = self.streams.on_session_change(
+            new_session,
+            |owner| owners.is_alive(owner),
+            &ports.observers,
+            now,
+        );
+        self.pending_stream_events.extend(closed);
+    }
+
+    pub fn deliver_completion(
+        &mut self,
+        completion: TaskCompletion,
+        current_session: SessionGen,
+        ports: &Ports,
+    ) -> Result<(), End> {
+        let owner_alive = self.owners.is_alive(completion.key.owner);
+        if !self
+            .tasks
+            .accept_completion(&completion, owner_alive, current_session)
+        {
+            return Ok(());
+        }
+        let now = ports.clock.monotonic_ms();
+        let result = match completion.result {
+            Ok(value) => Ok(value),
+            Err(mf) => {
+                let (fault, _) = Fault::from_module(mf, Phase::Task);
+                ports.observers.emit_fault(fault, now);
+                Err(fault)
+            }
+        };
+        let input = ScriptInput::TaskResolved {
+            task: completion.key.task,
+            owner: completion.key.owner,
+            result,
+        };
+        let outcome = self.enter(ports, |vm, host| vm.dispatch(&input, host));
+        drop(completion._result_room);
+        outcome?;
+        Ok(())
+    }
+
+    /// Order: control, async deadlines & streams, inputs, layout, delivery.
+    pub fn turn(&mut self, current_session: SessionGen, ports: &Ports) -> Result<Wants, End> {
         let began = ports.clock.monotonic_ms();
         let control = self.mail.take_control();
         self.control(control, began, ports)?;
+        self.async_work(began, current_session, ports)?;
         let more = self.inputs(began, ports)?;
         self.arrange(ports);
         self.deliver(ports)?;
+        let deadline = [self.repairs.deadline(), self.tasks.next_deadline()]
+            .into_iter()
+            .flatten()
+            .min();
         Ok(Wants {
-            more: more || self.again,
-            deadline: self.repairs.deadline(),
+            more: more
+                || self.again
+                || !self.pending_stream_events.is_empty()
+                || self.streams.has_pending(),
+            deadline,
         })
+    }
+
+    fn async_work(
+        &mut self,
+        now: u64,
+        current_session: SessionGen,
+        ports: &Ports,
+    ) -> Result<(), End> {
+        for (key, mf) in self.tasks.expire_due(now) {
+            let (fault, _) = Fault::from_module(mf, Phase::Task);
+            ports.observers.emit_fault(fault, now);
+            let input = ScriptInput::TaskResolved {
+                task: key.task,
+                owner: key.owner,
+                result: Err(fault),
+            };
+            self.enter(ports, |vm, host| vm.dispatch(&input, host))?;
+        }
+        let owners = &self.owners;
+        let drained = self.streams.drain(
+            current_session,
+            |owner| owners.is_alive(owner),
+            &ports.streams,
+            &ports.observers,
+            now,
+        );
+        self.pending_stream_events.extend(drained);
+        while let Some(ready) = self.pending_stream_events.pop_front() {
+            if self.mail.is_disposed() {
+                return Err(End::Disposed);
+            }
+            if !self.owners.is_alive(ready.owner) {
+                continue;
+            }
+            let input = ScriptInput::StreamUpdate {
+                stream: ready.stream,
+                owner: ready.owner,
+                event: ready.event,
+            };
+            self.enter(ports, |vm, host| vm.dispatch(&input, host))?;
+        }
+        Ok(())
     }
 
     fn control(&mut self, control: Pending, now: u64, ports: &Ports) -> Result<(), End> {
@@ -410,6 +569,14 @@ impl Surface {
         let mut turn = Turn {
             txn: &mut txn,
             notes: &mut notes,
+            owners: &mut self.owners,
+            modules: &mut self.modules,
+            tasks: &mut self.tasks,
+            streams: &mut self.streams,
+            workers: &ports.workers,
+            stream_hub: &ports.streams,
+            observers: &ports.observers,
+            clock: &*ports.clock,
         };
         let result = run(&mut *self.vm, &mut turn);
         if result.is_ok() {
@@ -581,17 +748,31 @@ impl Surface {
     /// Whether another mount has made the room that this one waits for.
     pub fn can_continue(&self, ports: &Ports) -> bool {
         (self.link.as_ref()).is_some_and(|link| link.needs > 0 && has_room(&ports.wire, link.needs))
+            || !self.pending_stream_events.is_empty()
+            || self.streams.has_pending()
     }
 
     /// Runs the scripts' cleanups. Dropping the rest releases it.
-    pub fn dispose(mut self) {
+    pub fn dispose(mut self, ports: &Ports) {
+        self.tasks.clear();
+        self.streams.clear();
         let mut notes = Notes::default();
         let mut txn = self.tree.begin();
         let mut turn = Turn {
             txn: &mut txn,
             notes: &mut notes,
+            owners: &mut self.owners,
+            modules: &mut self.modules,
+            tasks: &mut self.tasks,
+            streams: &mut self.streams,
+            workers: &ports.workers,
+            stream_hub: &ports.streams,
+            observers: &ports.observers,
+            clock: &*ports.clock,
         };
         self.vm.dispose(&mut turn);
+        self.tasks.clear();
+        self.streams.clear();
     }
 }
 
@@ -631,6 +812,14 @@ impl Notes {
 struct Turn<'a, 'b> {
     txn: &'a mut Txn<'b>,
     notes: &'a mut Notes,
+    owners: &'a mut OwnerTree,
+    modules: &'a mut ModuleHost,
+    tasks: &'a mut TaskTable,
+    streams: &'a mut StreamTable,
+    workers: &'a WorkerPool,
+    stream_hub: &'a StreamHub,
+    observers: &'a Observers,
+    clock: &'a dyn Clock,
 }
 
 fn refused<T>(result: Result<T, UiFault>) -> Result<T, HostError> {
@@ -639,11 +828,17 @@ fn refused<T>(result: Result<T, UiFault>) -> Result<T, HostError> {
 
 impl Host for Turn<'_, '_> {
     fn open_owner(&mut self, parent: OwnerId) -> Result<OwnerId, HostError> {
-        refused(self.txn.open_owner(parent))
+        let id = refused(self.txn.open_owner(parent))?;
+        self.owners.record_open(parent, id);
+        Ok(id)
     }
 
     fn release_owner(&mut self, owner: OwnerId) -> Result<(), HostError> {
-        refused(self.txn.release_owner(owner))
+        refused(self.txn.release_owner(owner))?;
+        let released = self.owners.release(owner)?;
+        self.tasks.release_owners(&released);
+        self.streams.release_owners(&released);
+        Ok(())
     }
 
     fn create(&mut self, owner: OwnerId, kind: ComponentId) -> Result<NodeId, HostError> {
@@ -676,6 +871,7 @@ impl Host for Turn<'_, '_> {
     }
 
     fn report(&mut self, fault: Fault, diagnostic: Diagnostic) {
+        self.observers.emit_fault(fault, self.clock.monotonic_ms());
         self.notes.add(MountEvent::Contained { fault, diagnostic });
     }
 
@@ -687,5 +883,88 @@ impl Host for Turn<'_, '_> {
 
     fn request_turn(&mut self) {
         self.notes.again = true;
+    }
+
+    fn has_module(&self, module: &str) -> bool {
+        self.modules.has_module(module)
+    }
+
+    fn call_module(
+        &mut self,
+        owner: OwnerId,
+        module: &str,
+        op: OpId,
+        args: Value,
+        timeout_ms: Option<u64>,
+    ) -> Result<ModuleCallOutcome, HostError> {
+        if !self.owners.is_alive(owner) {
+            return Err(HostError::new(
+                FaultCode::StaleHandle,
+                "its scope was released",
+            ));
+        }
+        let cancel = CancelFlag::new();
+        let prepared = self
+            .modules
+            .call(owner, module, op, args, timeout_ms, cancel.clone())?;
+        let scope = self.modules.scope();
+        match prepared.reply {
+            Reply::Ready(value) => Ok(ModuleCallOutcome::Ready(value)),
+            Reply::Pending(work) => {
+                let task_id = self.tasks.allocate_id()?;
+                let key = TaskKey {
+                    surface: scope.surface,
+                    mount: scope.mount,
+                    context: scope.context,
+                    owner,
+                    task: task_id,
+                    session: scope.session,
+                };
+                let slot = self.workers.submit(SubmitRequest {
+                    key,
+                    plugin: prepared.module,
+                    arg_bytes: prepared.arg_bytes,
+                    limits: prepared.limits,
+                    session_scoped: prepared.session_scoped,
+                    cancel: cancel.clone(),
+                    work,
+                })?;
+                let deadline_ms = self
+                    .clock
+                    .monotonic_ms()
+                    .saturating_add(prepared.timeout_ms);
+                self.tasks
+                    .insert(key, deadline_ms, prepared.session_scoped, cancel, slot);
+                Ok(ModuleCallOutcome::Pending(task_id))
+            }
+            Reply::Stream(subscription) => {
+                let opened = self.streams.open(
+                    owner,
+                    scope.session,
+                    prepared.session_scoped,
+                    prepared.limits,
+                    cancel,
+                    subscription,
+                    self.stream_hub,
+                )?;
+                Ok(ModuleCallOutcome::Stream {
+                    id: opened.id,
+                    mode: opened.mode,
+                    initial: opened.initial,
+                })
+            }
+        }
+    }
+
+    fn cancel_task(&mut self, task: TaskId) {
+        self.tasks.cancel_task(task, self.workers);
+    }
+
+    fn close_stream(&mut self, stream: StreamId) {
+        self.streams.close_stream(stream);
+    }
+
+    fn request_stream_snapshot(&mut self, stream: StreamId) {
+        self.streams.request_snapshot(stream);
     }
 }

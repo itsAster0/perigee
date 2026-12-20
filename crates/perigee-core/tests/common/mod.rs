@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use perigee_builtins::{Components, components};
+use perigee_core::Observer;
 use perigee_core::*;
 use perigee_pack::{BundleSnapshot, bundle};
 use perigee_sdk::limits::Limits;
@@ -294,6 +295,7 @@ impl Script for Screen {
                 }
                 Ok(())
             }
+            ScriptInput::TaskResolved { .. } | ScriptInput::StreamUpdate { .. } => Ok(()),
         }
     }
 

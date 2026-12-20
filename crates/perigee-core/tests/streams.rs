@@ -1,0 +1,1070 @@
+//! Deterministic tests for owner-bound `State` and `Ordered` streams, shared producers, session
+//! retirement, fault-isolated observers and 1,000 headless mount/dispose leak checks.
+
+#![forbid(unsafe_code)]
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use common::*;
+use perigee_builtins::Components;
+use perigee_core::*;
+use perigee_sdk::limits::Limits;
+use perigee_sdk::{
+    Call, CancelFlag, ContextScope, LifecycleEvent, Module, ModuleFactory, Observer as SdkObserver,
+    PendingWork, Plugin, PluginError, Registrar, Reply, SDK_VERSION, StreamControl,
+    StreamSendError, StreamSender, StreamUpdate, Subscription,
+};
+use perigee_test::{FakeFactory, ManualClock, Script};
+use perigee_types::error::{FaultCode, Phase};
+use perigee_types::schema::Platform;
+use perigee_types::{
+    Fault, ModuleFault, ModuleLimits, ModuleOpSpec, ModuleSpec, OpId, OpMode, OwnerId, SessionGen,
+    StreamId, StreamMode, SurfaceId, Value, Version, VersionRange,
+};
+use perigee_vm::{Host, HostError, ModuleCallOutcome, ScriptInput, StreamEvent, VmConfig, VmFault};
+
+struct RecordedControl {
+    cancels: Arc<AtomicUsize>,
+    snapshot_requests: Arc<AtomicUsize>,
+}
+
+impl StreamControl for RecordedControl {
+    fn cancel(&mut self) {
+        self.cancels.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn request_snapshot(&mut self) {
+        self.snapshot_requests.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+struct CapturedStream {
+    sender: StreamSender,
+    cancel: CancelFlag,
+    cancels: Arc<AtomicUsize>,
+    snapshot_requests: Arc<AtomicUsize>,
+}
+
+struct StreamModuleFactory {
+    spec: ModuleSpec,
+    initial: Option<(u64, Value)>,
+    streams: Arc<Mutex<Vec<CapturedStream>>>,
+}
+
+impl StreamModuleFactory {
+    fn state(
+        name: &'static str,
+        initial: Option<(u64, Value)>,
+        limits: ModuleLimits,
+        grants: Vec<String>,
+    ) -> Self {
+        let mut op = ModuleOpSpec::new(1, "watch", OpMode::Stream(StreamMode::State));
+        for grant in grants {
+            op = op.grant(grant);
+        }
+        Self {
+            spec: ModuleSpec {
+                name: name.into(),
+                version: Version::new(1, 0),
+                doc: String::new(),
+                platforms: vec![],
+                ops: vec![op, ModuleOpSpec::new(2, "deferred_noop", OpMode::Async)],
+                limits,
+            },
+            initial,
+            streams: Arc::default(),
+        }
+    }
+
+    fn ordered(name: &'static str, limits: ModuleLimits, grants: Vec<String>) -> Self {
+        let mut op = ModuleOpSpec::new(1, "events", OpMode::Stream(StreamMode::Ordered));
+        for grant in grants {
+            op = op.grant(grant);
+        }
+        Self {
+            spec: ModuleSpec {
+                name: name.into(),
+                version: Version::new(1, 0),
+                doc: String::new(),
+                platforms: vec![],
+                ops: vec![op],
+                limits,
+            },
+            initial: None,
+            streams: Arc::default(),
+        }
+    }
+}
+
+struct StreamModuleInstance {
+    mode: StreamMode,
+    initial: Option<(u64, Value)>,
+    streams: Arc<Mutex<Vec<CapturedStream>>>,
+}
+
+impl Module for StreamModuleInstance {
+    fn call(&mut self, _cx: &mut Call<'_>, op: OpId, _args: Value) -> Result<Reply, ModuleFault> {
+        if op.0 == 2 {
+            return Ok(Reply::Pending(PendingWork::deferred(
+                |responder, exit_guard, _cancel| {
+                    let _ = responder.deliver_ok(Value::Bool(true));
+                    drop(exit_guard);
+                    Ok(())
+                },
+            )));
+        }
+        let streams = self.streams.clone();
+        let connect = move |sender: StreamSender, cancel: CancelFlag| -> Box<dyn StreamControl> {
+            let cancels = Arc::new(AtomicUsize::new(0));
+            let snapshot_requests = Arc::new(AtomicUsize::new(0));
+            streams.lock().expect("streams").push(CapturedStream {
+                sender,
+                cancel,
+                cancels: cancels.clone(),
+                snapshot_requests: snapshot_requests.clone(),
+            });
+            Box::new(RecordedControl {
+                cancels,
+                snapshot_requests,
+            })
+        };
+        let sub = match self.mode {
+            StreamMode::State => Subscription::state(self.initial.clone(), connect),
+            StreamMode::Ordered => Subscription::ordered(connect),
+        };
+        Ok(Reply::Stream(sub))
+    }
+}
+
+impl ModuleFactory for StreamModuleFactory {
+    fn spec(&self) -> &ModuleSpec {
+        &self.spec
+    }
+
+    fn open(&self, _scope: ContextScope) -> Result<Box<dyn Module>, ModuleFault> {
+        let mode = match self.spec.ops[0].mode {
+            OpMode::Stream(mode) => mode,
+            _ => unreachable!(),
+        };
+        Ok(Box::new(StreamModuleInstance {
+            mode,
+            initial: self.initial.clone(),
+            streams: self.streams.clone(),
+        }))
+    }
+}
+
+struct StreamPlugin {
+    id: &'static str,
+    factories: Vec<Arc<dyn ModuleFactory>>,
+    observers: Vec<Arc<dyn SdkObserver>>,
+}
+
+impl Plugin for StreamPlugin {
+    fn id(&self) -> &str {
+        self.id
+    }
+
+    fn api(&self) -> VersionRange {
+        VersionRange::compatible(SDK_VERSION)
+    }
+
+    fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), PluginError> {
+        for factory in &self.factories {
+            registrar.module(factory.clone());
+        }
+        for observer in &self.observers {
+            registrar.observer(observer.clone());
+        }
+        Ok(())
+    }
+}
+
+enum StreamCmd {
+    OpenOwner {
+        parent: OwnerId,
+        out: Arc<Mutex<Option<OwnerId>>>,
+    },
+    ReleaseOwner(OwnerId),
+    Call {
+        owner: OwnerId,
+        module: &'static str,
+        op: OpId,
+    },
+    CloseStream(StreamId),
+    RequestSnapshot(StreamId),
+}
+
+type EventLog = Arc<Mutex<Vec<(StreamId, OwnerId, StreamEvent)>>>;
+
+#[derive(Clone, Default)]
+struct Harness {
+    cmds: Arc<Mutex<Vec<StreamCmd>>>,
+    outcomes: Arc<Mutex<Vec<Result<ModuleCallOutcome, HostError>>>>,
+    events: EventLog,
+}
+
+impl Harness {
+    fn push(&self, cmd: StreamCmd) {
+        self.cmds.lock().expect("cmds").push(cmd);
+    }
+
+    fn take_outcomes(&self) -> Vec<Result<ModuleCallOutcome, HostError>> {
+        std::mem::take(&mut *self.outcomes.lock().expect("outcomes"))
+    }
+
+    fn take_events(&self) -> Vec<(StreamId, OwnerId, StreamEvent)> {
+        std::mem::take(&mut *self.events.lock().expect("events"))
+    }
+}
+
+struct StreamScript {
+    harness: Harness,
+}
+
+impl Script for StreamScript {
+    fn dispatch(&mut self, input: &ScriptInput, host: &mut dyn Host) -> Result<(), VmFault> {
+        match input {
+            ScriptInput::Data(_) => {
+                let cmds: Vec<_> = std::mem::take(&mut *self.harness.cmds.lock().expect("cmds"));
+                for cmd in cmds {
+                    match cmd {
+                        StreamCmd::OpenOwner { parent, out } => {
+                            let id = host.open_owner(parent).expect("open owner");
+                            *out.lock().expect("out") = Some(id);
+                        }
+                        StreamCmd::ReleaseOwner(owner) => {
+                            host.release_owner(owner).expect("release owner");
+                        }
+                        StreamCmd::Call { owner, module, op } => {
+                            let res = host.call_module(owner, module, op, Value::Null, None);
+                            self.harness.outcomes.lock().expect("out").push(res);
+                        }
+                        StreamCmd::CloseStream(stream) => host.close_stream(stream),
+                        StreamCmd::RequestSnapshot(stream) => host.request_stream_snapshot(stream),
+                    }
+                }
+            }
+            ScriptInput::StreamUpdate {
+                stream,
+                owner,
+                event,
+            } => {
+                self.harness
+                    .events
+                    .lock()
+                    .expect("events")
+                    .push((*stream, *owner, event.clone()));
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+fn bundle_with(id: &str, modules: &[&str]) -> perigee_types::pack::Candidate {
+    pack_with(id, |manifest| {
+        for module in modules {
+            manifest
+                .modules
+                .insert((*module).to_owned(), "1.0..2.0".parse().expect("range"));
+        }
+    })
+}
+
+fn build_stream_engine(
+    limits: Limits,
+    plugin: StreamPlugin,
+    harness: Harness,
+    clock: Arc<ManualClock>,
+    offer: Offer,
+) -> Manual {
+    let admission = Admission::new(limits).expect("limits");
+    let world = World::sharing(admission);
+    let factory = FakeFactory::new(move |_cfg: &VmConfig| {
+        Ok(Box::new(StreamScript {
+            harness: harness.clone(),
+        }) as Box<dyn Script>)
+    });
+    EngineBuilder::new(EngineConfig {
+        admission: world.admission.clone(),
+        platform: Platform::Android,
+        renderer: Some(controls()),
+        debug: true,
+    })
+    .vm_factory(factory)
+    .plugin(Components)
+    .plugin(offer)
+    .plugin(plugin)
+    .provider("@test/offer")
+    .text_port(world.text.clone())
+    .batch_sink(world.sink.clone())
+    .observer(world.events.clone())
+    .clock(clock)
+    .build()
+    .expect("engine")
+    .manual()
+}
+
+#[test]
+fn state_stream_coalesces_10000_snapshots_resyncs_patch_gap_and_cancels_once() {
+    let clock = Arc::new(ManualClock::new());
+    let offer = Offer::default();
+    offer.set(bundle_with("app", &["@test/state"]));
+
+    let limits = ModuleLimits {
+        max_queue_bytes: 16 * 1024,
+        ..ModuleLimits::default()
+    };
+    let factory = Arc::new(StreamModuleFactory::state(
+        "@test/state",
+        Some((1, Value::Str("initial".to_owned()))),
+        limits,
+        vec![],
+    ));
+    let plugin = StreamPlugin {
+        id: "@test/stream-plugin",
+        factories: vec![factory.clone()],
+        observers: vec![],
+    };
+
+    let harness = Harness::default();
+    let mut engine = build_stream_engine(Limits::default(), plugin, harness.clone(), clock, offer);
+    let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+    let mount = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle,
+            env: env(),
+            input: None,
+        })
+        .expect("mount");
+    engine.settle();
+
+    // Open a child owner and subscribe on it.
+    let child_out = Arc::new(Mutex::new(None));
+    harness.push(StreamCmd::OpenOwner {
+        parent: OwnerId(0),
+        out: child_out.clone(),
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    let child = child_out.lock().expect("child").expect("id");
+
+    harness.push(StreamCmd::Call {
+        owner: child,
+        module: "@test/state",
+        op: OpId(1),
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    let outcomes = harness.take_outcomes();
+    let Ok(ModuleCallOutcome::Stream { id, mode, initial }) = &outcomes[0] else {
+        panic!("expected stream outcome");
+    };
+    let stream_id = *id;
+    assert_eq!(*mode, StreamMode::State);
+    assert_eq!(*initial, Some((1, Value::Str("initial".to_owned()))));
+    assert_eq!(engine.handle.stream_stats().active_streams, 1);
+
+    let sender = factory.streams.lock().expect("s")[0].sender.clone();
+    let cancels = factory.streams.lock().expect("s")[0].cancels.clone();
+    let snap_reqs = factory.streams.lock().expect("s")[0]
+        .snapshot_requests
+        .clone();
+
+    // Push 10,000 snapshots while the reader is paused!
+    for v in 2..=10_001_u64 {
+        sender
+            .try_send(StreamUpdate::Snapshot {
+                version: v,
+                value: Value::Str(format!("snap-{v}")),
+            })
+            .expect("coalesced snapshot always fits");
+    }
+    assert!(engine.handle.stream_stats().buffered_bytes.peak <= limits.max_queue_bytes);
+
+    // One settle converges straight to the newest snapshot (10,001).
+    engine.settle();
+    let events = harness.take_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0],
+        (
+            stream_id,
+            child,
+            StreamEvent::Snapshot {
+                version: 10_001,
+                value: Value::Str("snap-10001".to_owned())
+            }
+        )
+    );
+
+    // Matching patch advances cleanly.
+    sender
+        .try_send(StreamUpdate::Patch {
+            base: 10_001,
+            version: 10_002,
+            value: Value::Str("patch-1".to_owned()),
+        })
+        .expect("patch fits");
+    engine.settle();
+    let events = harness.take_events();
+    assert_eq!(
+        events,
+        vec![(
+            stream_id,
+            child,
+            StreamEvent::Patch {
+                base: 10_001,
+                version: 10_002,
+                value: Value::Str("patch-1".to_owned()),
+            }
+        )]
+    );
+
+    // Base-version mismatch does NOT deliver broken patch; requests snapshot resync!
+    sender
+        .try_send(StreamUpdate::Patch {
+            base: 9_000,
+            version: 10_003,
+            value: Value::Str("broken-patch".to_owned()),
+        })
+        .expect("mismatch handled via resync");
+    assert!(sender.snapshot_requested());
+    engine.settle();
+    assert!(harness.take_events().is_empty(), "broken patch dropped");
+    assert_eq!(snap_reqs.load(Ordering::Acquire), 1);
+
+    // Explicit script-side snapshot request also hits control.request_snapshot().
+    harness.push(StreamCmd::RequestSnapshot(stream_id));
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    assert_eq!(snap_reqs.load(Ordering::Acquire), 2);
+    assert!(sender.take_snapshot_request());
+    assert!(!sender.snapshot_requested());
+
+    // Resync snapshot succeeds and clears error state.
+    sender
+        .try_send(StreamUpdate::Snapshot {
+            version: 10_010,
+            value: Value::Str("resynced".to_owned()),
+        })
+        .expect("resync");
+    engine.settle();
+    assert_eq!(
+        harness.take_events(),
+        vec![(
+            stream_id,
+            child,
+            StreamEvent::Snapshot {
+                version: 10_010,
+                value: Value::Str("resynced".to_owned()),
+            }
+        )]
+    );
+
+    // Recoverable RefreshError surfaces live without closing the subscription.
+    sender
+        .try_send(StreamUpdate::RefreshError(ModuleFault::unavailable(
+            "temporary offline",
+        )))
+        .expect("refresh error");
+    engine.settle();
+    let events = harness.take_events();
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        events[0].2,
+        StreamEvent::RefreshError(Fault {
+            code: FaultCode::Unavailable,
+            phase: Phase::Subscription,
+            ..
+        })
+    ));
+    assert!(!sender.is_closed());
+    sender
+        .try_send(StreamUpdate::Snapshot {
+            version: 10_011,
+            value: Value::Str("recovered".to_owned()),
+        })
+        .expect("still open after refresh error");
+    engine.settle();
+    assert_eq!(harness.take_events().len(), 1);
+
+    // Releasing the owner calls control.cancel() EXACTLY ONCE and retires sender.
+    harness.push(StreamCmd::ReleaseOwner(child));
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    assert_eq!(cancels.load(Ordering::Acquire), 1);
+    assert!(sender.is_closed());
+    assert_eq!(
+        sender.try_send(StreamUpdate::Snapshot {
+            version: 10_012,
+            value: Value::Null,
+        }),
+        Err(StreamSendError::Closed)
+    );
+
+    // Disposing the mount must NOT invoke cancel() a second time.
+    engine.handle.dispose(mount).expect("dispose");
+    engine.settle();
+    assert_eq!(cancels.load(Ordering::Acquire), 1);
+    let stats = engine.handle.stream_stats();
+    assert_eq!(stats.active_streams, 0);
+    assert_eq!(stats.buffered_bytes.used, 0);
+}
+
+#[test]
+fn ordered_stream_delivers_100_identical_items_and_fails_visibly_on_overflow() {
+    let clock = Arc::new(ManualClock::new());
+    let offer = Offer::default();
+    offer.set(bundle_with("app", &["@test/ordered", "@test/small"]));
+
+    let big = Arc::new(StreamModuleFactory::ordered(
+        "@test/ordered",
+        ModuleLimits {
+            max_queue_items: 128,
+            ..ModuleLimits::default()
+        },
+        vec![],
+    ));
+    let small = Arc::new(StreamModuleFactory::ordered(
+        "@test/small",
+        ModuleLimits {
+            max_queue_items: 4,
+            ..ModuleLimits::default()
+        },
+        vec![],
+    ));
+    let plugin = StreamPlugin {
+        id: "@test/ord-plugin",
+        factories: vec![big.clone(), small.clone()],
+        observers: vec![],
+    };
+
+    let harness = Harness::default();
+    let mut engine = build_stream_engine(Limits::default(), plugin, harness.clone(), clock, offer);
+    let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+    let mount = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle,
+            env: env(),
+            input: None,
+        })
+        .expect("mount");
+    engine.settle();
+
+    harness.push(StreamCmd::Call {
+        owner: OwnerId(0),
+        module: "@test/ordered",
+        op: OpId(1),
+    });
+    harness.push(StreamCmd::Call {
+        owner: OwnerId(0),
+        module: "@test/small",
+        op: OpId(1),
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    let _ = harness.take_outcomes();
+
+    let big_sender = big.streams.lock().expect("b")[0].sender.clone();
+    for _ in 0..100 {
+        big_sender
+            .try_send(StreamUpdate::Item(Value::Str("dup".to_owned())))
+            .expect("100 items fit in 128-slot queue");
+    }
+    engine.settle();
+    let events = harness.take_events();
+    assert_eq!(events.len(), 1);
+    let StreamEvent::Items(items) = &events[0].2 else {
+        panic!("expected Items");
+    };
+    assert_eq!(items.len(), 100);
+    assert!(items.iter().all(|v| *v == Value::Str("dup".to_owned())));
+
+    // Now overflow the 4-item ordered stream!
+    let small_sender = small.streams.lock().expect("s")[0].sender.clone();
+    let small_cancels = small.streams.lock().expect("s")[0].cancels.clone();
+    for i in 0..4 {
+        small_sender
+            .try_send(StreamUpdate::Item(Value::Number(i as f64)))
+            .expect("fits");
+    }
+    assert_eq!(
+        small_sender.try_send(StreamUpdate::Item(Value::Number(4.0))),
+        Err(StreamSendError::Full)
+    );
+    engine.settle();
+
+    let events = harness.take_events();
+    assert!(events.iter().any(|(_, _, ev)| matches!(
+        ev,
+        StreamEvent::Closed(Some(Fault {
+            code: FaultCode::Limit,
+            phase: Phase::Subscription,
+            ..
+        }))
+    )));
+    assert_eq!(small_cancels.load(Ordering::Acquire), 1);
+    assert_eq!(engine.handle.stream_stats().overflowed_streams, 1);
+
+    // Clean shutdown of surviving stream.
+    engine.handle.dispose(mount).expect("dispose");
+    engine.settle();
+    assert_eq!(small_cancels.load(Ordering::Acquire), 1);
+    let stats = engine.handle.stream_stats();
+    assert_eq!(stats.active_streams, 0);
+    assert_eq!(stats.buffered_bytes.used, 0);
+}
+
+#[test]
+fn shared_producer_two_consumers_close_one_and_retire_session_zero_leaks() {
+    let clock = Arc::new(ManualClock::new());
+    let offer = Offer::default();
+    offer.set(bundle_with("app", &["@test/feed"]));
+
+    let feed = Arc::new(StreamModuleFactory::state(
+        "@test/feed",
+        Some((1, Value::Str("init".to_owned()))),
+        ModuleLimits::default(),
+        vec!["session".to_owned()],
+    ));
+    let plugin = StreamPlugin {
+        id: "@test/feed-plugin",
+        factories: vec![feed.clone()],
+        observers: vec![],
+    };
+
+    let harness = Harness::default();
+    let mut engine = build_stream_engine(Limits::default(), plugin, harness.clone(), clock, offer);
+    let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+    let m1 = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle: bundle.clone(),
+            env: env(),
+            input: None,
+        })
+        .expect("m1");
+    let m2 = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(2),
+            kind: MountKind::Ui,
+            bundle,
+            env: env(),
+            input: None,
+        })
+        .expect("m2");
+    engine.settle();
+
+    harness.push(StreamCmd::Call {
+        owner: OwnerId(0),
+        module: "@test/feed",
+        op: OpId(1),
+    });
+    engine.handle.update_input(m1, Value::Null).expect("m1");
+    engine.settle();
+    let Ok(ModuleCallOutcome::Stream { id: s1, .. }) = harness.take_outcomes()[0] else {
+        panic!("expected stream 1");
+    };
+
+    harness.push(StreamCmd::Call {
+        owner: OwnerId(0),
+        module: "@test/feed",
+        op: OpId(1),
+    });
+    engine.handle.update_input(m2, Value::Null).expect("m2");
+    engine.settle();
+    let _ = harness.take_outcomes();
+
+    let (sender1, cancels1, sender2, cancels2) = {
+        let guard = feed.streams.lock().expect("streams");
+        assert_eq!(guard.len(), 2);
+        (
+            guard[0].sender.clone(),
+            guard[0].cancels.clone(),
+            guard[1].sender.clone(),
+            guard[1].cancels.clone(),
+        )
+    };
+
+    // Close stream 1 on m1: stream 1 cancels once, stream 2 continues uninterrupted!
+    harness.push(StreamCmd::CloseStream(s1));
+    engine.handle.update_input(m1, Value::Null).expect("m1");
+    engine.settle();
+    assert_eq!(cancels1.load(Ordering::Acquire), 1);
+    assert!(sender1.is_closed());
+    assert_eq!(cancels2.load(Ordering::Acquire), 0);
+
+    sender2
+        .try_send(StreamUpdate::Snapshot {
+            version: 2,
+            value: Value::Str("still-live".to_owned()),
+        })
+        .expect("consumer 2 still open");
+    engine.settle();
+    let events = harness.take_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].2,
+        StreamEvent::Snapshot {
+            version: 2,
+            value: Value::Str("still-live".to_owned())
+        }
+    );
+
+    // Replace session: retires stream 2 cleanly and drains late events with zero leaks.
+    engine
+        .handle
+        .replace_session(SessionGen(1))
+        .expect("replace session");
+    engine.settle();
+    assert_eq!(cancels2.load(Ordering::Acquire), 1);
+    assert!(sender2.is_closed());
+    assert_eq!(
+        sender2.try_send(StreamUpdate::Snapshot {
+            version: 3,
+            value: Value::Str("late".to_owned()),
+        }),
+        Err(StreamSendError::Closed)
+    );
+    let events = harness.take_events();
+    assert_eq!(events.len(), 1);
+    assert!(matches!(
+        events[0].2,
+        StreamEvent::Closed(Some(Fault {
+            code: FaultCode::Cancelled,
+            ..
+        }))
+    ));
+
+    engine.handle.dispose(m1).expect("dispose m1");
+    engine.handle.dispose(m2).expect("dispose m2");
+    engine.settle();
+    assert_eq!(cancels1.load(Ordering::Acquire), 1);
+    assert_eq!(cancels2.load(Ordering::Acquire), 1);
+    assert_eq!(engine.handle.stream_stats().active_streams, 0);
+    assert_eq!(engine.handle.stream_stats().buffered_bytes.used, 0);
+}
+
+#[test]
+fn failing_observer_and_duplicate_fault_flood_stay_bounded_without_private_leaks() {
+    struct PanickingObserver;
+    impl SdkObserver for PanickingObserver {
+        fn id(&self) -> &str {
+            "@test/panicking-observer"
+        }
+        fn on_fault(&self, _fault: Fault) {
+            panic!("PRIVATE_OBSERVER_SECRET_42");
+        }
+        fn on_lifecycle(&self, _event: LifecycleEvent) {
+            panic!("PRIVATE_LIFECYCLE_SECRET_42");
+        }
+    }
+
+    #[derive(Default)]
+    struct GoodObserver {
+        faults: Mutex<Vec<Fault>>,
+        lifecycle: Mutex<Vec<LifecycleEvent>>,
+    }
+    impl SdkObserver for GoodObserver {
+        fn id(&self) -> &str {
+            "@test/good-observer"
+        }
+        fn on_fault(&self, fault: Fault) {
+            self.faults.lock().expect("f").push(fault);
+        }
+        fn on_lifecycle(&self, event: LifecycleEvent) {
+            self.lifecycle.lock().expect("l").push(event);
+        }
+    }
+
+    let clock = Arc::new(ManualClock::new());
+    let offer = Offer::default();
+    offer.set(bundle_with("app", &["@test/state"]));
+
+    let state = Arc::new(StreamModuleFactory::state(
+        "@test/state",
+        Some((1, Value::Null)),
+        ModuleLimits::default(),
+        vec![],
+    ));
+    let good = Arc::new(GoodObserver::default());
+    let plugin = StreamPlugin {
+        id: "@test/obs-plugin",
+        factories: vec![state.clone()],
+        observers: vec![Arc::new(PanickingObserver), good.clone()],
+    };
+
+    let harness = Harness::default();
+    let mut engine = build_stream_engine(
+        Limits::default(),
+        plugin,
+        harness.clone(),
+        clock.clone(),
+        offer,
+    );
+    let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+    let mount = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle,
+            env: env(),
+            input: None,
+        })
+        .expect("mount");
+    engine.settle();
+
+    harness.push(StreamCmd::Call {
+        owner: OwnerId(0),
+        module: "@test/state",
+        op: OpId(1),
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    let _ = harness.take_outcomes();
+
+    let sender = state.streams.lock().expect("s")[0].sender.clone();
+    // Flood 50 duplicate RefreshErrors in the same 1s window.
+    for _ in 0..50 {
+        sender
+            .try_send(StreamUpdate::RefreshError(ModuleFault::unavailable(
+                "offline",
+            )))
+            .expect("send");
+        engine.settle();
+    }
+
+    let obs_stats = engine.handle.observer_stats();
+    assert_eq!(
+        obs_stats.fault_reports, 8,
+        "duplicate flood capped per window"
+    );
+    assert_eq!(obs_stats.suppressed_faults, 42);
+    assert!(obs_stats.observer_panics >= 8);
+    assert_eq!(good.faults.lock().expect("f").len(), 8);
+
+    // Advance window by 1000ms -> reporting resumes!
+    clock.advance(1_000);
+    sender
+        .try_send(StreamUpdate::RefreshError(ModuleFault::unavailable(
+            "offline",
+        )))
+        .expect("send");
+    engine.settle();
+    assert_eq!(good.faults.lock().expect("f").len(), 9);
+
+    // Stream still recovers and delivers updates despite the panicking observer!
+    let _ = harness.take_events();
+    sender
+        .try_send(StreamUpdate::Snapshot {
+            version: 2,
+            value: Value::Str("recovered".to_owned()),
+        })
+        .expect("send");
+    engine.settle();
+    assert_eq!(harness.take_events().len(), 1);
+
+    // Zero private strings ever enter Fault or LifecycleEvent.
+    for fault in good.faults.lock().expect("f").iter() {
+        let msg = fault.safe_message();
+        assert!(!msg.contains("PRIVATE_"));
+    }
+    for lc in good.lifecycle.lock().expect("l").iter() {
+        let dbg = format!("{lc:?}");
+        assert!(!dbg.contains("PRIVATE_"));
+    }
+}
+
+#[test]
+fn thousand_headless_mount_dispose_cycles_return_all_resources_to_zero() {
+    let clock = Arc::new(ManualClock::new());
+    let offer = Offer::default();
+    offer.set(bundle_with("headless-app", &["@test/state"]));
+
+    let state = Arc::new(StreamModuleFactory::state(
+        "@test/state",
+        Some((1, Value::Str("ok".to_owned()))),
+        ModuleLimits::default(),
+        vec![],
+    ));
+    let plugin = StreamPlugin {
+        id: "@test/cycle-plugin",
+        factories: vec![state.clone()],
+        observers: vec![],
+    };
+
+    let harness = Harness::default();
+    let mut engine = build_stream_engine(Limits::default(), plugin, harness.clone(), clock, offer);
+    let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+
+    for _ in 0..1_000 {
+        // Open both a state stream and an inline deferred job inside each headless context.
+        harness.push(StreamCmd::Call {
+            owner: OwnerId(0),
+            module: "@test/state",
+            op: OpId(1),
+        });
+        harness.push(StreamCmd::Call {
+            owner: OwnerId(0),
+            module: "@test/state",
+            op: OpId(2),
+        });
+        let id = engine
+            .handle
+            .start_headless(HeadlessRequest::new(bundle.clone(), env()).input(Value::Null))
+            .expect("admit headless");
+        engine.settle();
+        let _ = harness.take_outcomes();
+        let _ = harness.take_events();
+        engine.handle.dispose_headless(id).expect("dispose");
+        engine.settle();
+    }
+
+    // Verify EVERY single cancel callback fired once per cycle (1,000 streams -> 1,000 cancels).
+    {
+        let streams = state.streams.lock().expect("streams");
+        assert_eq!(streams.len(), 1_000);
+        for s in streams.iter() {
+            assert!(s.cancel.is_cancelled());
+            assert_eq!(s.cancels.load(Ordering::Acquire), 1);
+            assert!(s.sender.is_closed());
+        }
+    }
+
+    let usage = engine.handle.usage();
+    assert_eq!(usage.headless_contexts.used, 0);
+    assert_eq!(usage.heap_bytes.used, 0);
+    assert_eq!(usage.queued_bytes.used, 0);
+
+    let stream_stats = engine.handle.stream_stats();
+    assert_eq!(stream_stats.active_streams, 0);
+    assert_eq!(stream_stats.buffered_bytes.used, 0);
+    assert_eq!(stream_stats.cancelled_streams, 1_000);
+
+    let worker_stats = engine.handle.worker_stats();
+    assert_eq!(worker_stats.active_jobs, 0);
+    assert_eq!(worker_stats.active_deferred, 0);
+    assert_eq!(worker_stats.pending_bytes.used, 0);
+    assert_eq!(worker_stats.worker_slots.used, 0);
+}
+
+#[test]
+fn stream_replacement_within_same_mount_isolates_old_stream_events() {
+    let clock = Arc::new(ManualClock::new());
+    let offer = Offer::default();
+    offer.set(bundle_with("app", &["@test/state"]));
+
+    let state = Arc::new(StreamModuleFactory::state(
+        "@test/state",
+        Some((1, Value::Str("v1".to_owned()))),
+        ModuleLimits::default(),
+        vec![],
+    ));
+    let plugin = StreamPlugin {
+        id: "@test/replace-plugin",
+        factories: vec![state.clone()],
+        observers: vec![],
+    };
+
+    let harness = Harness::default();
+    let mut engine = build_stream_engine(Limits::default(), plugin, harness.clone(), clock, offer);
+    let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+    let mount = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle,
+            env: env(),
+            input: None,
+        })
+        .expect("mount");
+    engine.settle();
+
+    // Open stream 1 on OwnerId(0).
+    harness.push(StreamCmd::Call {
+        owner: OwnerId(0),
+        module: "@test/state",
+        op: OpId(1),
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    let Ok(ModuleCallOutcome::Stream { id: s1, .. }) = harness.take_outcomes()[0] else {
+        panic!("expected stream 1");
+    };
+    let sender1 = state.streams.lock().expect("s")[0].sender.clone();
+    let cancels1 = state.streams.lock().expect("s")[0].cancels.clone();
+
+    // Queue an update on s1, then replace s1 with s2 in the same turn!
+    sender1
+        .try_send(StreamUpdate::Snapshot {
+            version: 2,
+            value: Value::Str("from-old-stream".to_owned()),
+        })
+        .expect("queued");
+    harness.push(StreamCmd::CloseStream(s1));
+    harness.push(StreamCmd::Call {
+        owner: OwnerId(0),
+        module: "@test/state",
+        op: OpId(1),
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    let Ok(ModuleCallOutcome::Stream { id: s2, .. }) = harness.take_outcomes()[0] else {
+        panic!("expected stream 2");
+    };
+    assert_ne!(s1, s2);
+    assert_eq!(cancels1.load(Ordering::Acquire), 1);
+    assert!(sender1.is_closed());
+    assert_eq!(
+        sender1.try_send(StreamUpdate::Snapshot {
+            version: 3,
+            value: Value::Str("late".to_owned()),
+        }),
+        Err(StreamSendError::Closed)
+    );
+
+    // Clear any pre-close event from s1 before testing s2.
+    let _ = harness.take_events();
+    let sender2 = state.streams.lock().expect("s")[1].sender.clone();
+    sender2
+        .try_send(StreamUpdate::Snapshot {
+            version: 2,
+            value: Value::Str("from-new-stream".to_owned()),
+        })
+        .expect("s2 open");
+    engine.settle();
+    let events = harness.take_events();
+    assert_eq!(
+        events,
+        vec![(
+            s2,
+            OwnerId(0),
+            StreamEvent::Snapshot {
+                version: 2,
+                value: Value::Str("from-new-stream".to_owned()),
+            }
+        )]
+    );
+
+    engine.handle.dispose(mount).expect("dispose");
+    engine.settle();
+    assert_eq!(engine.handle.stream_stats().active_streams, 0);
+    assert_eq!(engine.handle.stream_stats().buffered_bytes.used, 0);
+}
