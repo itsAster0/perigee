@@ -1,4 +1,4 @@
-# Draws what an engine sends. It knows the interfaces in perigee-api and no transport.
+# External plugin fixture (@example/chip) built against the public perigee-compose SDK.
 product:
   type: kmp/lib
   platforms: [android]
@@ -9,6 +9,8 @@ settings:
     minSdk: 28
   compose:
     enabled: true
+  kotlin:
+    allWarningsAsErrors: true
   jvm:
     jdk:
       version: 26

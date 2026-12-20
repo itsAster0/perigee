@@ -16,9 +16,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 /**
- * Commands, sent as `am start` string extra `do`. Perigee Cards answers the same ones.
- *   workload:edit|reorder|bulk|none   time:<workload>   palette   font   alloc:<workload>   mounts:<n>   press
- * Extra `host` starts with an empty screen for in-host mounts.
+ * Commands, sent as `am start` string extra `do`:
+ *   Shared with Perigee Cards: workload:edit|reorder|bulk|none   palette   font
+ *   Reference-only: time:<workload>   alloc:<workload>   mounts:<n>
+ * Launch extras: `workload` (shared); `host` (empty screen for in-host mounts) and `press` (`x`, `y`)
+ * are reference-only.
  */
 class MainActivity : ComponentActivity() {
     private val main = Handler(Looper.getMainLooper())

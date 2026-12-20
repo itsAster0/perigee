@@ -80,8 +80,7 @@ fun components(pad: PadBinding = PadBinding()): List<ComponentBinding<*>> =
     )
 
 /** Remembers what a renderer sends and lets a test send what it likes. */
-class FakeEngine : PerigeeEngine {
-    override val components = emptyList<ComponentChoice>()
+class FakeEngine(override val components: List<ComponentChoice> = emptyList()) : PerigeeEngine {
     val sent = ArrayList<ToEngine>()
     val listeners = ArrayList<Pair<Target, MessageListener>>()
     var nextAttachment = 1L

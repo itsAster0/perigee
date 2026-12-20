@@ -329,6 +329,8 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
         Snapshot.withMutableSnapshot {
             roots = emptyList()
             revision = 0
+            palette = null
+            text = null
         }
         return all
     }

@@ -21,6 +21,22 @@ internal interface Link {
 /** Why a surface shows the host's own screen instead. */
 data class SurfaceProblem(val code: String, val message: String)
 
+/** Repair allowance for one mount, kept across detach/reattach and activity rotation. */
+internal class RepairAllowance {
+    var spent: Boolean = false
+        private set
+
+    fun spend(): Boolean {
+        if (spent) return false
+        spent = true
+        return true
+    }
+
+    fun reset() {
+        spent = false
+    }
+}
+
 /**
  * Receives one mount's messages and publishes them, for as long as one composition shows it. Use it
  * on the main thread. Only messages come from the engine's thread.
@@ -33,15 +49,13 @@ internal class SurfaceRenderer(
     /** Runs something on the main thread later, in order. */
     private val post: (() -> Unit) -> Unit,
     private val onProblem: (SurfaceProblem) -> Unit,
+    private val allowance: RepairAllowance = RepairAllowance(),
 ) {
     var store by mutableStateOf(NodeStore(components))
         private set
     private var connection: Connection? = null
     private var nextEnvironment = 0L
     private var newest: Surroundings? = null
-
-    /** A fresh attachment has been tried, and no further batch has been published since. */
-    private var recovered = false
 
     /** Something was drawn at least once since the last attach. */
     var presented by mutableStateOf(0L)
@@ -56,6 +70,8 @@ internal class SurfaceRenderer(
         var repairing = false
         /** The newest revision that arrived, published or not. */
         var seen = 0L
+        /** The newest revision already scheduled from the draw phase. */
+        var noted = 0L
         private var sequence = 0L
         private val deferred = ArrayList<() -> Unit>()
 
@@ -118,7 +134,6 @@ internal class SurfaceRenderer(
                 publishing = false
             }
             staged.keys.removeAll { it < message.environment }
-            if (message is ToRenderer.Batch) recovered = false
             repairing = false
             tell { attachment.ack(message.revision) }
             deferred.toList().also { deferred.clear() }.forEach { it() }
@@ -185,11 +200,22 @@ internal class SurfaceRenderer(
         if (revision > presented) presented = revision
     }
 
+    /** Safe to call from Compose's draw phase: defers the snapshot state write off the draw pass. */
+    fun onDrawn(revision: Long) {
+        val active = connection ?: return
+        if (!active.live || revision <= active.noted) return
+        active.noted = revision
+        post {
+            if (connection === active && active.live) drawn(revision)
+        }
+    }
+
     fun confirmHealthy() {
         val connection = connection ?: return
         if (!connection.live || presented == 0L) return
         try {
             connection.attachment.confirmHealthy(connection.seen)
+            allowance.reset()
         } catch (_: PerigeeException) {
             // Too late. Another renderer has to confirm it.
         }
@@ -204,8 +230,7 @@ internal class SurfaceRenderer(
     fun recover(why: String, gone: List<Node> = emptyList()) {
         if (connection == null) return
         stop(gone)
-        if (recovered) return fail("renderer", why)
-        recovered = true
+        if (!allowance.spend()) return fail("renderer", why)
         start()
     }
 

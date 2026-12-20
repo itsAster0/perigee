@@ -1,7 +1,6 @@
 package dev.example.chips
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -10,7 +9,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dev.example.chips.generated.*
@@ -38,18 +39,19 @@ private object Chip : ComponentBinding<ChipProps> {
     @Composable
     override fun Render(node: NodeScope<ChipProps>, modifier: Modifier) {
         val theme = LocalTheme.current
-        val fill = theme.resolve(ColorValue.Role(ColorRole.Accent, ColorPart.Fill))
-        val ink = theme.resolve(ColorValue.Role(ColorRole.Accent, ColorPart.Ink))
         val props = node.props
         val emitter = node.emitter
         Row(
-            modifier.clip(RoundedCornerShape(24.dp)).background(fill)
+            modifier
+                .clip(RoundedCornerShape(24.dp))
+                .drawBehind { drawRect(theme.resolve(ColorRole.Accent, ColorPart.Fill)) }
                 .clickable(role = Role.Button) { emitter.emit(ChipCodec.onPress()) }
                 .padding(SIDE.dp, END.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
             Canvas(Modifier.size(ICON.dp)) {
+                val ink = theme.resolve(ColorRole.Accent, ColorPart.Ink)
                 val w = size.width
                 val stroke = 2.dp.toPx()
                 if (props.icon == ChipIcon.Add) {
@@ -62,7 +64,11 @@ private object Chip : ComponentBinding<ChipProps> {
             }
             Spacer(Modifier.width(GAP.dp))
             val style = textStyleFor(TextRecipe(TypeRole.Label, control = "chip"))
-            BasicText(props.label, style = style.copy(color = ink))
+            BasicText(
+                props.label,
+                style = style,
+                color = ColorProducer { theme.resolve(ColorRole.Accent, ColorPart.Ink) },
+            )
         }
     }
 }

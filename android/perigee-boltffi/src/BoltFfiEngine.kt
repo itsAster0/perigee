@@ -20,6 +20,7 @@ import dev.perigee.api.TextPort
 import dev.perigee.api.TextUnavailableException
 import dev.perigee.api.ToEngine
 import dev.perigee.boltffi.generated.FfiException
+import dev.perigee.boltffi.generated.PerigeeComponent
 import dev.perigee.boltffi.generated.PerigeeControl
 import dev.perigee.boltffi.generated.PerigeeEntry
 import dev.perigee.boltffi.generated.PerigeeError
@@ -45,17 +46,55 @@ import dev.perigee.boltffi.generated.PerigeeEngine as NativeEngine
 /** The generated function that an app's bridge exports, with the app's own arguments filled in. */
 typealias BridgeStart = (PerigeeRenderer, PerigeeTextPort, PerigeeSink, PerigeeHost) -> NativeEngine
 
+internal interface NativeHandle : AutoCloseable {
+    fun loadBundle(targeting: List<PerigeeEntry>): String
+    fun components(): List<PerigeeComponent>
+    fun mount(surface: UInt, headless: Boolean, environment: ByteArray, input: ByteArray?): PerigeeMount
+    fun receive(message: ByteArray)
+    fun updateInput(mount: PerigeeMount, value: ByteArray)
+    fun dispose(mount: PerigeeMount)
+    fun stop()
+    fun join()
+}
+
+private class GeneratedHandle(private val native: NativeEngine) : NativeHandle {
+    override fun loadBundle(targeting: List<PerigeeEntry>) = native.loadBundle(targeting)
+    override fun components() = native.components()
+    override fun mount(surface: UInt, headless: Boolean, environment: ByteArray, input: ByteArray?) =
+        native.mount(surface, headless, environment, input)
+    override fun receive(message: ByteArray) = native.receive(message)
+    override fun updateInput(mount: PerigeeMount, value: ByteArray) = native.updateInput(mount, value)
+    override fun dispose(mount: PerigeeMount) = native.dispose(mount)
+    override fun stop() = native.stop()
+    override fun join() = native.join()
+    override fun close() = native.close()
+}
+
 /**
  * [PerigeeEngine] over the generated bindings. No generated type gets past it, and nobody else may
  * close the native object, because a call on another thread could still be using it.
  */
-class BoltFfiEngine(
+class BoltFfiEngine internal constructor(
     private val text: TextPort,
     controls: List<ControlSpec>,
     design: String? = null,
     overrides: Map<String, String> = emptyMap(),
-    start: BridgeStart,
+    openHandle: (PerigeeRenderer, PerigeeTextPort, PerigeeSink, PerigeeHost) -> NativeHandle,
+    private val spawnClose: (() -> Unit) -> Unit = { work ->
+        thread(name = "perigee-close", isDaemon = true, block = work)
+    },
 ) : PerigeeEngine {
+    constructor(
+        text: TextPort,
+        controls: List<ControlSpec>,
+        design: String? = null,
+        overrides: Map<String, String> = emptyMap(),
+        start: BridgeStart,
+    ) : this(
+        text, controls, design, overrides,
+        openHandle = { renderer, port, sink, host -> GeneratedHandle(start(renderer, port, sink, host)) },
+    )
+
     private val listeners = CopyOnWriteArrayList<MountListener>()
     private val routes = ConcurrentHashMap<Target, MessageListener>()
     private val attachments = AtomicLong()
@@ -65,14 +104,21 @@ class BoltFfiEngine(
     private val lock = ReentrantReadWriteLock()
     private var released = false
 
-    private val native: NativeEngine = translated {
-        start(renderer(controls, design, overrides), ::measure, ::deliver, ::notify)
+    private val native: NativeHandle = translated {
+        openHandle(renderer(controls, design, overrides), ::measure, ::deliver, ::notify)
     }
 
-    override val components: List<ComponentChoice> =
+    override val components: List<ComponentChoice> = try {
         call { it.components() }.map { ComponentChoice(it.name, it.control) }
+    } catch (error: Throwable) {
+        lock.write {
+            released = true
+            runCatching { native.close() }
+        }
+        throw error
+    }
 
-    private inline fun <T> call(work: (NativeEngine) -> T): T = lock.read {
+    private inline fun <T> call(work: (NativeHandle) -> T): T = lock.read {
         if (released) throw PerigeeException(ErrorCode.Stopped, "the engine is closed")
         translated { work(native) }
     }
@@ -140,16 +186,19 @@ class BoltFfiEngine(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        call { it.stop() }
-        thread(name = "perigee-close", isDaemon = true) {
-            // Callbacks may still call in meanwhile. They get a typed error.
-            runCatching { native.join() }
-            lock.write {
-                released = true
-                native.close()
+        try {
+            call { it.stop() }
+        } finally {
+            spawnClose {
+                // Callbacks may still call in meanwhile. They get a typed error.
+                runCatching { native.join() }
+                lock.write {
+                    released = true
+                    runCatching { native.close() }
+                }
+                routes.clear()
+                listeners.clear()
             }
-            routes.clear()
-            listeners.clear()
         }
     }
 
@@ -189,12 +238,12 @@ private inline fun <T> translated(work: () -> T): T = try {
     throw PerigeeException(ErrorCode.Panicked, error.message.orEmpty())
 }
 
-private inline fun <T> answered(work: () -> T): T = try {
+internal inline fun <T> answered(work: () -> T): T = try {
     work()
 } catch (_: TextUnavailableException) {
     throw PerigeeHostError.Unavailable
-} catch (error: Throwable) {
-    throw PerigeeHostError.Failed(error.toString())
+} catch (_: Throwable) {
+    throw PerigeeHostError.Failed("host callback failed")
 }
 
 private fun renderer(controls: List<ControlSpec>, design: String?, overrides: Map<String, String>) =

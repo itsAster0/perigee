@@ -60,7 +60,9 @@ class Json(private val text: String) {
         @Suppress("UNCHECKED_CAST")
         fun vectors(file: String): List<Map<String, Any?>> {
             var folder = File("").absoluteFile
-            while (!File(folder, "tests/vectors").exists()) folder = folder.parentFile
+            while (!File(folder, "tests/vectors").exists()) {
+                folder = checkNotNull(folder.parentFile) { "tests/vectors not found" }
+            }
             return Json(File(folder, "tests/vectors/$file").readText()).value() as List<Map<String, Any?>>
         }
     }

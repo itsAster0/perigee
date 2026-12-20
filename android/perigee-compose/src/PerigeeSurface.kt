@@ -59,6 +59,8 @@ class SurfaceHost internal constructor(
     private val components = registry.select(engine.components)
     internal val controls: Map<String, ControlMetrics> =
         components.flatMap { it.metrics.entries }.associate { it.key to it.value }
+    private val repairAllowance = RepairAllowance()
+    internal val themeClock = ThemeClock()
     private var input: Any? = input
     private var disposed = false
 
@@ -101,6 +103,7 @@ class SurfaceHost internal constructor(
                 if (event.kind == MountEventKind.Failed) {
                     mount = null
                     renderer?.stop()
+                    renderer = null
                 }
             }
             MountEventKind.Resumed -> problem = null
@@ -123,7 +126,9 @@ class SurfaceHost internal constructor(
             val current = renderer ?: run {
                 val mount = host.mount ?: host.start(surroundings) ?: return
                 host.renderer?.stop()
-                val made = SurfaceRenderer(host.engine, mount, host.components, host.post) { host.problem = it }
+                val made = SurfaceRenderer(
+                    host.engine, mount, host.components, host.post, { host.problem = it }, host.repairAllowance,
+                )
                 renderer = made
                 host.renderer = made
                 made.offer(surroundings)
@@ -141,6 +146,7 @@ class SurfaceHost internal constructor(
     }
 
     private fun start(surroundings: Surroundings): MountId? = try {
+        repairAllowance.reset()
         engine.mount(surface, surroundings.environment, input).also { mount = it }
     } catch (error: PerigeeException) {
         problem = SurfaceProblem(error.code.name.lowercase(), error.message.orEmpty())
@@ -166,8 +172,10 @@ class SurfaceHost internal constructor(
     /** One fresh start with the same bundle and data. Nothing of the old state survives. */
     fun retry() {
         renderer?.stop()
+        renderer = null
         mount?.let(::end)
         mount = null
+        repairAllowance.reset()
         attempt += 1
         problem = null
     }
@@ -179,7 +187,9 @@ class SurfaceHost internal constructor(
         if (disposed) return
         disposed = true
         renderer?.stop()
+        renderer = null
         mount?.let(::end)
+        mount = null
         engine.removeListener(listener)
     }
 
@@ -215,7 +225,7 @@ fun PerigeeSurface(
     val consumed = remember { MutableWindowInsets() }
     Box(modifier.onConsumedWindowInsetsChanged { consumed.insets = it }.onSizeChanged { size = it }) {
         CompositionLocalProvider(LocalFontFamilyResolver provides host.textPort.fonts) {
-            val surroundings = surroundings(host.textPort, size, consumed, host.controls)
+            val surroundings = surroundings(host.textPort, size, consumed, host.controls, host.themeClock)
             val attempt = host.attempt
             val lease = remember(host, attempt) { host.attach() }
             SideEffect { lease.offer(surroundings) }
@@ -239,7 +249,7 @@ private fun Screen(renderer: SurfaceRenderer, host: SurfaceHost) {
         Placed(store.roots, Modifier)
         // Its own layer, so that noting a frame draws nothing else again.
         Box(
-            Modifier.requiredSize(1.dp).graphicsLayer {}.drawBehind { renderer.drawn(store.revision) },
+            Modifier.requiredSize(1.dp).graphicsLayer {}.drawBehind { renderer.onDrawn(store.revision) },
         )
     }
 }

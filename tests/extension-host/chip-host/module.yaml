@@ -8,6 +8,8 @@ settings:
     abiFilters: [arm64-v8a]
   compose:
     enabled: true
+  kotlin:
+    allWarningsAsErrors: true
   jvm:
     jdk:
       version: 26

@@ -83,6 +83,48 @@ class ProtocolTest {
     }
 
     @Test
+    fun `encoder validates unsigned bounds and UTF-16 surrogates`() {
+        val target = Target(1, 1, 1)
+        // u8 bounds (event ID)
+        assertFailsWith<IllegalArgumentException> {
+            Protocol.encode(ToEngine.Event(target, 1, 1, 1, -1, 1, emptyMap()))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            Protocol.encode(ToEngine.Event(target, 1, 1, 1, 256, 1, emptyMap()))
+        }
+        Protocol.encode(ToEngine.Event(target, 1, 1, 1, 0, 1, emptyMap()))
+        Protocol.encode(ToEngine.Event(target, 1, 1, 1, 255, 1, emptyMap()))
+
+        // u16 bounds (prop ID, choice index, text span weight)
+        assertFailsWith<IllegalArgumentException> {
+            Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(-1 to PropValue.Bool(true))))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(65536 to PropValue.Bool(true))))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(1 to PropValue.Choice(-1))))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(1 to PropValue.Choice(65536))))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(1 to PropValue.Spans(listOf(TextSpan("a", weight = 65536))))))
+        }
+        Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(65535 to PropValue.Choice(65535))))
+
+        // Lone or reversed UTF-16 surrogates must be rejected, not silently turned into '?'.
+        for (bad in listOf("\uD800", "\uDC00", "a\uD800b", "\uDC00\uD800")) {
+            assertFailsWith<IllegalArgumentException>("encodeData $bad") { Protocol.encodeData(bad) }
+            assertFailsWith<IllegalArgumentException>("encode event $bad") {
+                Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(1 to PropValue.Str(bad))))
+            }
+        }
+        // Valid surrogate pair still encodes cleanly.
+        Protocol.encodeData("\uD83D\uDC4B")
+    }
+
+    @Test
     fun `every shared field has a value here`() {
         val fields = Json.vectors("shared.json")
         val samples = mapOf(

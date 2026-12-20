@@ -132,8 +132,14 @@ internal object TextBinding : ComponentBinding<TextProps> {
                 },
             )
         }
+        val hasSpanColors = remember(props.text.spans) { props.text.spans.any { it.color != null } }
+        val text = if (hasSpanColors) {
+            annotated(props.text.spans, theme::resolve)
+        } else {
+            remember(props.text.spans) { annotated(props.text.spans) }
+        }
         BasicText(
-            text = annotated(props.text.spans, theme::resolve),
+            text = text,
             modifier = modifier,
             style = style,
             overflow = overflow(props.ellipsis),
@@ -187,7 +193,9 @@ internal object MaterialButtonBinding : ComponentBinding<ButtonProps> {
                 enabled = !props.disabled,
                 colors = ButtonDefaults.buttonColors(containerColor = look.fill, contentColor = look.ink),
                 elevation = null,
-                border = look.border?.let { BorderStroke(ButtonDefaults.outlinedButtonBorder().width, it) },
+                border = look.border?.let {
+                    BorderStroke(ButtonDefaults.outlinedButtonBorder(enabled = !props.disabled).width, it)
+                },
                 contentPadding = padding(props.variant),
             ) {
                 Text(props.label, style = remember(props.variant, environment) {

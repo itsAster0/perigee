@@ -209,8 +209,16 @@ private class Writer {
 
     fun finish(): ByteArray = out.array().copyOf(out.position())
 
-    fun u8(value: Int) { room(1).put(value.toByte()) }
-    fun u16(value: Int) { room(2).putShort(value.toShort()) }
+    fun u8(value: Int) {
+        require(value in 0..0xff) { "u8 out of range: $value" }
+        room(1).put(value.toByte())
+    }
+
+    fun u16(value: Int) {
+        require(value in 0..0xffff) { "u16 out of range: $value" }
+        room(2).putShort(value.toShort())
+    }
+
     fun i32(value: Int) { room(4).putInt(value) }
     fun i64(value: Long) { room(8).putLong(value) }
     fun bool(value: Boolean) { u8(if (value) 1 else 0) }
@@ -218,7 +226,14 @@ private class Writer {
     fun f64(value: Double) { require(value.isFinite()); room(8).putDouble(value) }
 
     fun string(text: String) {
-        val bytes = Charsets.UTF_8.encode(CharBuffer.wrap(text))
+        val bytes = try {
+            Charsets.UTF_8.newEncoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .encode(CharBuffer.wrap(text))
+        } catch (_: CharacterCodingException) {
+            throw IllegalArgumentException("text contains invalid Unicode")
+        }
         require(bytes.remaining() <= MAX_TEXT) { "text over its limit" }
         i32(bytes.remaining())
         room(bytes.remaining()).put(bytes)

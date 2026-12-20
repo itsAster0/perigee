@@ -7,6 +7,8 @@ settings:
   android:
     namespace: dev.perigee.boltffi
     minSdk: 28
+  kotlin:
+    allWarningsAsErrors: true
   jvm:
     jdk:
       version: 26

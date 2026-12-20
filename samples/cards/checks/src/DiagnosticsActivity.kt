@@ -60,7 +60,7 @@ import dev.perigee.api.PerigeeEngine
 import dev.perigee.api.PerigeeException
 import dev.perigee.app.plugins
 import dev.perigee.boltffi.BoltFfiEngine
-import dev.perigee.boltffi.generated.cardsEngine
+import dev.perigee.boltffi.generated.perigeeEngine
 import dev.perigee.builtins.BuiltinsPlatformPlugin
 import dev.perigee.builtins.FoundationButtonPlugin
 import dev.perigee.builtins.generated.ButtonCodec
@@ -160,7 +160,7 @@ object Checks {
         val spy = withContext(Dispatchers.Default) {
             val bundle = app.assets.open("$pack.bundle").use { it.readBytes() }
             val engine = BoltFfiEngine(text, registry.controls, registry.design, registry.overrides) { renderer, measure, sink, host ->
-                cardsEngine(renderer, bundle, true, measure, sink, host)
+                perigeeEngine(renderer, bundle, true, measure, sink, host)
             }
             engine.loadBundle()
             Spy(engine)

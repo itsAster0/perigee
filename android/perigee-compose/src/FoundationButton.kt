@@ -1,6 +1,5 @@
 package dev.perigee.builtins
 
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -16,7 +15,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.ColorProducer
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dev.perigee.api.ControlMetrics
@@ -30,6 +31,7 @@ import dev.perigee.compose.LocalTheme
 import dev.perigee.compose.NodeScope
 import dev.perigee.compose.PerigeePlugin
 import dev.perigee.compose.PlatformRegistrar
+import dev.perigee.compose.borderGeometry
 import dev.perigee.compose.textStyleFor
 
 /** A second button, without Material. It shows that an app can replace one control and keep the rest. */
@@ -48,7 +50,8 @@ internal object FoundationButtonBinding : ComponentBinding<ButtonProps> {
 
     private val SIDES = 16.dp
     private val ENDS = 10.dp
-    private val SHAPE = RoundedCornerShape(8.dp)
+    private val RADIUS = 8.dp
+    private val SHAPE = RoundedCornerShape(RADIUS)
 
     override val metrics = ButtonVariant.entries.associate {
         it.metric() to ControlMetrics(Edges(SIDES.value, ENDS.value, SIDES.value, ENDS.value), 48f, 48f)
@@ -64,16 +67,31 @@ internal object FoundationButtonBinding : ComponentBinding<ButtonProps> {
         val pressed by source.collectIsPressedAsState()
         val focused by source.collectIsFocusedAsState()
         val fade = if (props.disabled) 0.38f else if (pressed) 0.8f else 1f
-        val border = when {
-            focused -> Modifier.border(3.dp, theme.palette.surfaceInk, SHAPE)
-            props.variant == ButtonVariant.Outlined -> Modifier.border(1.dp, theme.palette.outline, SHAPE)
-            else -> Modifier
-        }
         Box(
             modifier
                 .clip(SHAPE)
-                .drawBehind { look(props, theme).fill.let { drawRect(it, alpha = it.alpha * fade) } }
-                .then(border)
+                .drawBehind {
+                    val fill = look(props, theme).fill
+                    drawRect(fill, alpha = fill.alpha * fade)
+                    val stroke = when {
+                        focused -> 3.dp.toPx() to theme.palette.surfaceInk
+                        props.variant == ButtonVariant.Outlined -> 1.dp.toPx() to theme.palette.outline
+                        else -> null
+                    }
+                    if (stroke != null) {
+                        val (width, color) = stroke
+                        val radius = RADIUS.toPx().coerceAtMost(size.minDimension / 2f).coerceAtLeast(0f)
+                        borderGeometry(size, width, radius)?.let { geometry ->
+                            drawRoundRect(
+                                color = color,
+                                topLeft = geometry.topLeft,
+                                size = geometry.size,
+                                cornerRadius = CornerRadius(geometry.cornerRadius),
+                                style = Stroke(geometry.strokeWidth),
+                            )
+                        }
+                    }
+                }
                 .clickable(source, indication = null, enabled = !props.disabled, role = Role.Button) {
                     emitter.emit(ButtonCodec.onPress())
                 }

@@ -12,7 +12,7 @@ import dev.perigee.api.PerigeeException
 import dev.perigee.api.TextPort
 import dev.perigee.app.plugins
 import dev.perigee.boltffi.BoltFfiEngine
-import dev.perigee.boltffi.generated.cardsEngine
+import dev.perigee.boltffi.generated.perigeeEngine
 import dev.perigee.builtins.BuiltinsPlatformPlugin
 import dev.perigee.compose.ComposeTextPort
 import dev.perigee.compose.PlatformRegistry
@@ -24,7 +24,7 @@ import kotlin.concurrent.thread
 fun startEngine(
     text: TextPort, registry: PlatformRegistry, bundle: ByteArray, debug: Boolean = false,
 ): PerigeeEngine = BoltFfiEngine(text, registry.controls, registry.design, registry.overrides) { renderer, port, sink, host ->
-    cardsEngine(renderer, bundle, debug, port, sink, host)
+    perigeeEngine(renderer, bundle, debug, port, sink, host)
 }
 
 /**
@@ -75,10 +75,10 @@ class Session(
             main.post {
                 val started = result.getOrElse {
                     // Also a library that doesn't load, which is an `Error`.
-                    if (mine == run) fail(SurfaceProblem(codeOf(it), "$it"))
+                    if (!ended && mine == run && problem == null) fail(SurfaceProblem(codeOf(it), "$it"))
                     return@post
                 }
-                if (ended || mine != run) return@post started.first.close()
+                if (ended || mine != run || problem != null) return@post started.first.close()
                 engine = started.first
                 host = started.second(started.first)
             }
@@ -88,6 +88,7 @@ class Session(
     private fun codeOf(error: Throwable) = (error as? PerigeeException)?.code?.name?.lowercase() ?: "start"
 
     fun fail(problem: SurfaceProblem) {
+        main.removeCallbacks(overdue)
         this.problem = problem
     }
 

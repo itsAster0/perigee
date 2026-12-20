@@ -14,6 +14,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,6 +42,20 @@ data class Surroundings(
     val text: TextEnvironment,
 )
 
+/** Tracks theme revisions across activity recreation without mutating state during composition. */
+internal class ThemeClock {
+    private var last: HostPalette? = null
+    private var revision = 0
+
+    fun nextFor(palette: HostPalette): Int =
+        if (palette == last) revision else revision + 1
+
+    fun commit(palette: HostPalette, revision: Int) {
+        last = palette
+        this.revision = revision
+    }
+}
+
 /** Follows everything in the host that a surface depends on. */
 @Composable
 internal fun surroundings(
@@ -48,6 +63,7 @@ internal fun surroundings(
     size: IntSize,
     consumed: WindowInsets,
     controls: Map<String, ControlMetrics>,
+    themeClock: ThemeClock,
 ): Surroundings {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -76,6 +92,8 @@ internal fun surroundings(
     val rtl = direction == LayoutDirection.Rtl
     val left = safe.getLeft(density, direction)
     val right = safe.getRight(density, direction)
+    val themeRevision = themeClock.nextFor(palette)
+    SideEffect { themeClock.commit(palette, themeRevision) }
     val environment = Environment(
         width = size.width,
         height = size.height,
@@ -93,25 +111,15 @@ internal fun surroundings(
         reducedTransparency = false,
         differentiateWithoutColor = false,
         fontRevision = text.fontRevision,
-        themeRevision = themeRevision(palette),
+        themeRevision = themeRevision,
         metrics = text.metrics,
     )
     return remember(environment, palette, text) { Surroundings(environment, palette, text) }
 }
 
-@Composable
-private fun themeRevision(palette: HostPalette): Int {
-    val last = remember { arrayOf<Any?>(null, 0) }
-    if (last[0] != palette) {
-        last[0] = palette
-        last[1] = last[1] as Int + 1
-    }
-    return last[1] as Int
-}
-
 private fun contrast(context: Context): Contrast {
     if (Build.VERSION.SDK_INT < 34) return Contrast.Standard
-    val level = context.getSystemService(UiModeManager::class.java).contrast
+    val level = context.getSystemService(UiModeManager::class.java)?.contrast ?: return Contrast.Standard
     return when {
         level >= 2 / 3f -> Contrast.High
         level >= 1 / 3f -> Contrast.Medium

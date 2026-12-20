@@ -9,6 +9,8 @@ settings:
     minSdk: 28
   compose:
     enabled: true
+  kotlin:
+    allWarningsAsErrors: true
   jvm:
     jdk:
       version: 26

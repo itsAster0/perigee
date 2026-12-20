@@ -492,7 +492,7 @@ fn platform_dependencies_belong_to_ffi() {
 #[test]
 fn sample_bridge_links_layers_but_not_boltffi() {
     let mut bridge = package(
-        "cards-bridge",
+        "perigee-bridge",
         &[
             ("perigee-ffi", Kind::Production),
             ("perigee-luau", Kind::Production),

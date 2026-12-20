@@ -19,7 +19,7 @@ use perigee_luau::LuauFactory;
 
 /// `bundle` is the file that `perigee pack build` wrote into the app's assets.
 #[export]
-pub fn cards_engine(
+pub fn perigee_engine(
     renderer: PerigeeRenderer,
     bundle: Vec<u8>,
     debug: bool,

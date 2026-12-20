@@ -43,19 +43,38 @@ internal fun Modifier.shared(props: SharedProps, theme: ThemeScope): Modifier {
 
 private val NONE = SharedProps()
 
+internal data class BorderGeometry(
+    val topLeft: Offset,
+    val size: Size,
+    val cornerRadius: Float,
+    val strokeWidth: Float,
+)
+
+internal fun borderGeometry(size: Size, border: Float, radius: Float): BorderGeometry? {
+    if (border <= 0f || size.width <= 0f || size.height <= 0f) return null
+    val inset = border / 2f
+    val clampedRadius = radius.coerceAtMost(size.minDimension / 2f).coerceAtLeast(0f)
+    return BorderGeometry(
+        topLeft = Offset(inset.coerceAtMost(size.width / 2f), inset.coerceAtMost(size.height / 2f)),
+        size = Size((size.width - border).coerceAtLeast(0f), (size.height - border).coerceAtLeast(0f)),
+        cornerRadius = (clampedRadius - inset).coerceAtLeast(0f),
+        strokeWidth = border.coerceAtMost(size.minDimension),
+    )
+}
+
 /** Colours are looked up here, while drawing, so a new palette composes and measures nothing. */
 private fun DrawScope.decorate(props: SharedProps, theme: ThemeScope) {
-    val radius = props.radius.dp.toPx().coerceAtMost(size.minDimension / 2)
+    val radius = props.radius.dp.toPx().coerceAtMost(size.minDimension / 2f).coerceAtLeast(0f)
     props.background?.let { drawRoundRect(theme.resolve(it), cornerRadius = CornerRadius(radius)) }
     val border = props.borderWidth.dp.roundToPx().toFloat()
-    if (border > 0) {
+    borderGeometry(size, border, radius)?.let { geometry ->
         val color = props.borderColor ?: ColorValue.Role(ColorRole.Surface, ColorPart.Ink)
         drawRoundRect(
             theme.resolve(color),
-            topLeft = Offset(border / 2, border / 2),
-            size = Size(size.width - border, size.height - border),
-            cornerRadius = CornerRadius((radius - border / 2).coerceAtLeast(0f)),
-            style = Stroke(border),
+            topLeft = geometry.topLeft,
+            size = geometry.size,
+            cornerRadius = CornerRadius(geometry.cornerRadius),
+            style = Stroke(geometry.strokeWidth),
         )
     }
 }

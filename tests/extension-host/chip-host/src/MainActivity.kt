@@ -11,7 +11,7 @@ import androidx.compose.ui.Modifier
 import dev.perigee.api.*
 import dev.perigee.app.plugins
 import dev.perigee.boltffi.BoltFfiEngine
-import dev.perigee.boltffi.generated.cardsEngine
+import dev.perigee.boltffi.generated.perigeeEngine
 import dev.perigee.compose.*
 import kotlin.concurrent.thread
 
@@ -42,7 +42,7 @@ class MainActivity : ComponentActivity() {
             val result = runCatching {
                 val bundle = assets.open("chip.bundle").use { it.readBytes() }
                 val started = BoltFfiEngine(if (testing) checks.observe(text) else text, registry.controls, registry.design, registry.overrides) {
-                    renderer, port, sink, callbacks -> cardsEngine(renderer, bundle, true, port, sink, callbacks)
+                    renderer, port, sink, callbacks -> perigeeEngine(renderer, bundle, true, port, sink, callbacks)
                 }
                 runCatching { started.loadBundle() }.onFailure { started.close() }.getOrThrow()
                 started

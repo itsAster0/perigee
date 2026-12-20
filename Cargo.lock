@@ -154,16 +154,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
-name = "cards-bridge"
-version = "0.0.0"
-dependencies = [
- "perigee-builtins",
- "perigee-core",
- "perigee-ffi",
- "perigee-luau",
-]
-
-[[package]]
 name = "cards-headless"
 version = "0.0.0"
 dependencies = [
@@ -594,6 +584,16 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
+
+[[package]]
+name = "perigee-bridge"
+version = "0.0.0"
+dependencies = [
+ "perigee-builtins",
+ "perigee-core",
+ "perigee-ffi",
+ "perigee-luau",
+]
 
 [[package]]
 name = "perigee-builtins"

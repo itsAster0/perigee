@@ -1,7 +1,10 @@
 package dev.perigee.compose
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import dev.perigee.api.Binding
+import dev.perigee.api.ComponentChoice
 import dev.perigee.api.ControlKind
 import dev.perigee.api.EventPayload
 import dev.perigee.api.NodeRecord
@@ -11,6 +14,7 @@ import dev.perigee.api.PxRect
 import dev.perigee.api.Target
 import dev.perigee.api.ToEngine
 import dev.perigee.api.ToRenderer
+import dev.perigee.builtins.BuiltinsPlatformPlugin
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -300,5 +304,133 @@ class NodeStoreTest {
         assertFailsWith<IllegalArgumentException> {
             registry.select(listOf(dev.perigee.api.ComponentChoice("@test/pad", null)))
         }
+    }
+
+    @Test
+    fun rotation_does_not_reset_repair_allowance() {
+        val pad = PadBinding()
+        var failConnect = true
+        pad.onConnect = { if (failConnect) error("broken") }
+        val choices = listOf(
+            ComponentChoice("@perigee/button", "@perigee/material-button"),
+            ComponentChoice("@perigee/scroll", "@perigee/compose-scroll"),
+            ComponentChoice("@perigee/text", "@perigee/compose-text"),
+            ComponentChoice("@perigee/view", "@perigee/compose-view"),
+            ComponentChoice("@test/pad", pad.id),
+        )
+        val engine = FakeEngine(choices)
+        val registry = PlatformRegistry(listOf(BuiltinsPlatformPlugin(), TestPlugin(pad)))
+        val waiting = ArrayDeque<() -> Unit>()
+        val host = SurfaceHost(engine, ComposeTextPort(noFonts), registry, 1, null, {}, { waiting += it })
+
+        // First attachment fails once and spends the mount's one repair allowance.
+        val lease1 = host.attach()
+        lease1.offer(surroundings())
+        host.renderer!!.receiveForTest(snapshot(attachment = 1, environment = 1))
+        assertNull(host.problem, "first failure should spend the one repair")
+        assertEquals(2, engine.listeners.size)
+
+        // Simulate activity rotation: detach old lease and attach a new one on the same mount.
+        lease1.end()
+        val lease2 = host.attach()
+        lease2.offer(surroundings(width = 800, height = 400))
+        assertEquals(3, engine.listeners.size)
+
+        // Failing again after rotation must NOT grant another repair.
+        host.renderer!!.receiveForTest(snapshot(attachment = 3, environment = 1))
+        assertEquals("renderer", host.problem?.code)
+        assertEquals(3, engine.listeners.size)
+
+        // Explicit retry resets the repair allowance and lets a new mount recover once again.
+        host.retry()
+        assertNull(host.renderer, "retry must clear stopped renderer immediately")
+        assertNull(host.mount)
+        assertNull(host.problem)
+        assertEquals(0L, host.presented)
+
+        val lease3 = host.attach()
+        lease3.offer(surroundings())
+        val firstAfterRetry = engine.listeners.size.toLong()
+        host.renderer!!.receiveForTest(snapshot(attachment = firstAfterRetry, environment = 1))
+        assertNull(host.problem, "retry should restore one repair allowance")
+
+        // Succeeding and confirming a healthy frame closes the incident and restores the allowance.
+        failConnect = false
+        val repaired = engine.listeners.size.toLong()
+        host.renderer!!.receiveForTest(snapshot(attachment = repaired, environment = 2))
+        host.renderer!!.drawn(1L)
+        host.confirmHealthy()
+
+        failConnect = true
+        lease3.end()
+        val lease4 = host.attach()
+        lease4.offer(surroundings(width = 600, height = 800))
+        val afterHealthy = engine.listeners.size.toLong()
+        host.renderer!!.receiveForTest(snapshot(attachment = afterHealthy, environment = 1))
+        assertNull(host.problem, "confirmHealthy should reset the repair allowance")
+        lease4.end()
+        host.dispose()
+    }
+
+    @Test
+    fun clear_resets_text_and_palette_state() {
+        val rig = Rig().ready()
+        assertNotNull(rig.store.text)
+        assertNotNull(rig.store.palette)
+        rig.store.clear()
+        assertEquals(emptyList(), rig.store.roots)
+        assertEquals(0L, rig.store.revision)
+        assertNull(rig.store.text)
+        assertNull(rig.store.palette)
+    }
+
+    @Test
+    fun onDrawn_defers_presented_write_off_draw_pass() {
+        val rig = Rig().ready()
+        rig.renderer.onDrawn(1L)
+        assertEquals(0L, rig.renderer.presented, "must not mutate state synchronously during draw")
+        rig.main()
+        assertEquals(1L, rig.renderer.presented)
+
+        // A queued callback from a stopped attachment must not update the new attachment.
+        rig.renderer.onDrawn(2L)
+        rig.renderer.stop()
+        rig.renderer.start()
+        rig.main()
+        assertEquals(0L, rig.renderer.presented)
+    }
+
+    @Test
+    fun themeClock_does_not_mutate_on_pure_reads_and_survives_rotation() {
+        val clock = ThemeClock()
+        val night = palette.copy(surface = Color.Black, surfaceInk = Color.White, dark = true)
+        // Pure reads before commit (e.g. abandoned composition) do not advance the clock.
+        assertEquals(1, clock.nextFor(palette))
+        assertEquals(1, clock.nextFor(palette))
+        clock.commit(palette, 1)
+        assertEquals(1, clock.nextFor(palette))
+        assertEquals(2, clock.nextFor(night))
+        assertEquals(2, clock.nextFor(night))
+        clock.commit(night, 2)
+        assertEquals(2, clock.nextFor(night))
+        assertEquals(3, clock.nextFor(palette))
+    }
+
+    @Test
+    fun borderGeometry_clamps_small_and_zero_nodes() {
+        val normal = checkNotNull(borderGeometry(Size(100f, 40f), border = 2f, radius = 8f))
+        assertEquals(Offset(1f, 1f), normal.topLeft)
+        assertEquals(Size(98f, 38f), normal.size)
+        assertEquals(7f, normal.cornerRadius)
+        assertEquals(2f, normal.strokeWidth)
+
+        val tiny = checkNotNull(borderGeometry(Size(2f, 2f), border = 6f, radius = 8f))
+        assertEquals(Offset(1f, 1f), tiny.topLeft)
+        assertEquals(Size(0f, 0f), tiny.size)
+        assertEquals(0f, tiny.cornerRadius)
+        assertEquals(2f, tiny.strokeWidth)
+
+        assertNull(borderGeometry(Size(0f, 10f), border = 2f, radius = 4f))
+        assertNull(borderGeometry(Size(10f, 10f), border = 0f, radius = 4f))
     }
 }

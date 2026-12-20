@@ -1,6 +1,6 @@
 [package]
-name = "cards"
-crate = "cards-bridge"
+name = "perigee-bridge"
+crate = "perigee-bridge"
 
 [targets.apple]
 enabled = false
@@ -14,7 +14,7 @@ architectures = ["arm64"]
 [targets.android.kotlin]
 package = "dev.perigee.boltffi.generated"
 output = "../../../build/chip/fixture-bindings"
-library_name = "cards"
+library_name = "perigee_bridge"
 desktop_loader = "none"
 
 [targets.android.pack]
