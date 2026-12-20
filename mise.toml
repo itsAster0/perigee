@@ -106,6 +106,10 @@ run = "kotlin test"
 description = "Build the signed release APK of the plain Compose reference"
 run = "uv run --no-project samples/bench/bench.py build reference"
 
+[tasks.bench]
+description = "Run any benchmark command or fine-grained phase selection (e.g. `list`, `frames --no-install --only edit cards`)"
+run = "uv run --no-project samples/bench/bench.py"
+
 [tasks.bench-cold]
 description = "Cold start and in-host mount. Pass one or more targets, e.g. `reference reference`"
 run = "uv run --no-project samples/bench/bench.py cold"

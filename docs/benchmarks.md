@@ -21,6 +21,24 @@ PSS, settled/post-run PSS, peak RSS and mount-cycle PSS) in `bench-frames`.
 Repeating a name compares a build with itself, which shows the noise. Add `--quick` only to check the
 tool. Raw samples go to `build/bench/`. A full comparison of two targets takes about 20 minutes.
 
+### Targeted runs
+
+Use `mise run bench -- list` to see every phase, alias and default count. For fast iteration on one
+metric, select phases with `--only` / `--skip`, reuse an already-installed APK with `--no-install`,
+override counts/durations, and preview the plan with `--dry-run`:
+
+```
+mise run bench -- frames --no-install --only edit,alloc --update-secs 10 --alloc-workloads edit cards
+mise run bench -- frames --no-install --only scroll --scroll-rounds 1 --flings 10 reference cards
+mise run bench -- cold --no-install --only launch --launches 3 cards
+mise run bench -- run --no-install --only size,cold-mounts,palette --mounts 5 --theme-samples 6 cards
+```
+
+`run` combines phases from `size`, `cold` (`warmup`, `launch`, `cold-mounts`) and `frames`
+(`scroll`, `pss`, `tap`, `edit`, `reorder`, `bulk`, `palette`, `font`, `alloc`, `idle`,
+`host-mounts`) in one pass with a single install. Keep full default settings and compiled installs
+(no `--no-compile`) when recording milestone comparisons.
+
 The tool talks to `emulator-5554` only. It installs and removes only the benchmark apps. Don't build
 or run anything else on the computer meanwhile.
 
