@@ -203,9 +203,8 @@ fn rust_measure(measure: &Measure) -> String {
     match measure {
         Measure::Container => "Measure::Container".to_owned(),
         Measure::Fixed(metric) => format!("Measure::Fixed({metric:?}.into())"),
-        Measure::Island { width, height } => {
-            format!("Measure::Island {{ width: {width:?}, height: {height:?} }}")
-        }
+        Measure::Scroll { axis } => format!("Measure::Scroll {{ axis: PropId({}) }}", axis.0),
+        Measure::Island(estimate) => format!("Measure::Island({estimate:?})"),
         Measure::Text(recipe) => rust_recipe(recipe),
     }
 }

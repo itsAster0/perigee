@@ -1,3 +1,90 @@
 //! Layout over the retained tree. The only crate that uses Taffy.
+//!
+//! Everything is in physical pixels. `x` counts from the start edge in both layout directions, so
+//! the renderer mirrors a finished layout and nothing is computed twice.
 
 #![forbid(unsafe_code)]
+
+mod cache;
+mod measure;
+mod snap;
+mod style;
+mod tree;
+
+use std::fmt;
+use std::sync::Arc;
+
+use perigee_types::NodeId;
+use perigee_types::text::{MeasureError, MetricsKey};
+
+pub use cache::CacheLimits;
+pub use tree::Layout;
+
+/// Nothing from the failed update may be shown. The tree stays usable, and the next `apply` goes
+/// on from there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LayoutFault {
+    /// The second pass changed the width of some text again.
+    NoConvergence,
+    Measure {
+        node: NodeId,
+        error: MeasureError,
+    },
+    /// The host published no size under this name.
+    MissingMetric {
+        node: NodeId,
+        metric: String,
+    },
+    /// This island has no estimate, and native hasn't reported its size yet.
+    AwaitingIsland(NodeId),
+    OutOfRange,
+    /// The changes don't fit this tree.
+    UnknownNode(NodeId),
+}
+
+impl fmt::Display for LayoutFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoConvergence => f.write_str("layout didn't settle in two passes"),
+            Self::Measure { node, error } => write!(f, "node {}: {error}", node.0),
+            Self::MissingMetric { node, metric } => {
+                write!(f, "node {}: the host has no metric `{metric}`", node.0)
+            }
+            Self::AwaitingIsland(node) => write!(f, "node {} has no size yet", node.0),
+            Self::OutOfRange => f.write_str("a position is out of range"),
+            Self::UnknownNode(node) => write!(f, "node {} isn't in the layout", node.0),
+        }
+    }
+}
+
+impl std::error::Error for LayoutFault {}
+
+/// What may be on screen while there is no new layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Recovery {
+    /// The frame from before the fault, with its actions disabled.
+    KeepFrame,
+    NativeFallback,
+}
+
+/// The size of an island, as native laid it out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IslandReport {
+    pub node: NodeId,
+    /// Counts up per island.
+    pub seq: u64,
+    /// What the island was laid out with. A report from before a font change is stale.
+    pub key: Arc<MetricsKey>,
+    pub size_px: (i32, i32),
+}
+
+/// Counters since the start. They explain the cost of a turn and never change its result.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Layout passes over the tree.
+    pub passes: u64,
+    /// Sizes asked of texts and controls.
+    pub leaves: u64,
+    /// Texts that the cache didn't know.
+    pub port_calls: u64,
+}

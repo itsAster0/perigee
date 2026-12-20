@@ -448,7 +448,7 @@ A component is a schema plus platform code:
 - **Schema** (a descriptor in the plugin’s own `schema/` directory): a qualified ID, props (type,
   default, reset behavior, docs), events and their order, allowed children, accessibility, required
   grants, supported platforms, lifecycle and measurement. Measurement is one of `Container`
-  (Taffy), `Text(recipe)`, `Fixed(metric key)` or `Island(estimate)`. There are no arbitrary
+  (Taffy), `Scroll(axis)`, `Text(recipe)`, `Fixed(metric key)` or `Island(optional estimate)`. There are no arbitrary
   synchronous native measure callbacks. The schema generates:
   - typed Luau modules with read-only props, event signatures and ordered child types,
   - the Rust validation,

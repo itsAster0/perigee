@@ -24,7 +24,8 @@ pub struct ControlMetrics {
 /// Measured by the host from its real controls. One value never changes after it is published.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Metrics {
-    /// Names this set of values in caches. The host increases it when any value changes.
+    /// Names this set of values in caches. The host increases it when any value changes, when it
+    /// selects other controls, or when text scales differently at the same `font_scale`.
     pub generation: u32,
     /// Keyed by metric name, such as `button.filled`.
     pub controls: BTreeMap<String, ControlMetrics>,

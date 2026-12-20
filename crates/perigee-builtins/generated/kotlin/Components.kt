@@ -57,7 +57,7 @@ public data class ScrollProps(
 public object ScrollCodec : ComponentCodec<ScrollProps> {
     override val name: String = "@perigee/scroll"
     override val version: String = "1.0"
-    override val fingerprint: Long = 3222716749573586171L
+    override val fingerprint: Long = 3072758187249471162L
     override val initial: ScrollProps = ScrollProps()
 
     override fun set(props: ScrollProps, id: Int, value: PropValue): ScrollProps = when (id) {

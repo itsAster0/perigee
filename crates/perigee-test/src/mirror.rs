@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use perigee_types::wire::{NodeRecord, Op};
 use perigee_types::{BindingGen, EventSet, NodeId, PxRect};
 
-const SURFACE: NodeId = NodeId(0);
+const SURFACE: NodeId = NodeId::SURFACE;
 
 /// A renderer that only keeps what it was told. It panics on anything a real one would have to
 /// refuse.
@@ -50,6 +50,7 @@ impl Mirror {
                     binding_gen: BindingGen::default(),
                     events: EventSet::default(),
                     rect: PxRect::default(),
+                    content: None,
                 };
                 assert!(self.nodes.insert(id, record).is_none(), "{id:?} is new");
             }
@@ -84,7 +85,10 @@ impl Mirror {
                 assert!(binding_gen > node.binding_gen, "generations only grow");
                 (node.binding_gen, node.events) = (binding_gen, events);
             }
-            Op::Place { id, rect } => self.node(id).rect = rect,
+            Op::Place { id, rect, content } => {
+                let node = self.node(id);
+                (node.rect, node.content) = (rect, content);
+            }
         }
     }
 

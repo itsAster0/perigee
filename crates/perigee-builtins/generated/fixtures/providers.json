@@ -242,7 +242,7 @@
           ],
           "component": "@perigee/scroll",
           "design": "@fixture/design",
-          "fingerprint": "2cb963cf1e08fcfb",
+          "fingerprint": "2aa4a14a87ad8eba",
           "id": "@perigee/scroll-fixture",
           "variants": []
         }
@@ -256,7 +256,7 @@
             ],
             "component": "@perigee/scroll",
             "design": "@fixture/design",
-            "fingerprint": "2cb963cf1e08fcfa",
+            "fingerprint": "2aa4a14a87ad8ebb",
             "id": "@perigee/scroll-fixture",
             "variants": []
           },
@@ -267,7 +267,7 @@
             "behaviors": [],
             "component": "@perigee/scroll",
             "design": "@fixture/design",
-            "fingerprint": "2cb963cf1e08fcfb",
+            "fingerprint": "2aa4a14a87ad8eba",
             "id": "@perigee/scroll-fixture",
             "variants": []
           },

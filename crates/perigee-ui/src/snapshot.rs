@@ -19,6 +19,7 @@ impl Tree {
                 binding_gen: node.binding_gen,
                 events: node.events,
                 rect: PxRect::default(),
+                content: None,
             });
             next.extend(node.children.iter().rev());
         }

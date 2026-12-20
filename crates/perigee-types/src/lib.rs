@@ -10,6 +10,7 @@ pub mod ids;
 pub mod pack;
 pub mod schema;
 pub mod shared;
+pub mod text;
 pub mod value;
 pub mod version;
 pub mod wire;

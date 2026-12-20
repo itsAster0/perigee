@@ -11,7 +11,7 @@ use crate::owner::Owner;
 use crate::transaction::Txn;
 
 /// The parent of the root. It is not a node itself.
-pub const SURFACE: NodeId = NodeId(0);
+pub const SURFACE: NodeId = NodeId::SURFACE;
 /// The mount, which owns everything.
 pub(crate) const MOUNT: OwnerId = OwnerId(0);
 

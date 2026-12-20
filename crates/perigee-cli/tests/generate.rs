@@ -193,6 +193,16 @@ fn invalid_descriptors_are_named() {
             "must be a text",
         ),
         (
+            "{ \"text\": { \"text\": \"label\", \"role\": { \"fixed\": \"label\" } } }",
+            "{ \"scroll\": { \"axis\": \"tone\" } }",
+            "must choose between `vertical` and `horizontal`",
+        ),
+        (
+            "{ \"text\": { \"text\": \"label\", \"role\": { \"fixed\": \"label\" } } }",
+            "{ \"island\": { \"estimate\": { \"width\": -1, \"height\": 1 } } }",
+            "an estimate can't be negative",
+        ),
+        (
             "\"name_from\": \"label\"",
             "\"name_from\": \"name\"",
             "no prop is called `name`",

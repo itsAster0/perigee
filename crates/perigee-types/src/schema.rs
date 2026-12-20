@@ -152,14 +152,17 @@ pub struct TextRecipe {
 pub enum Measure {
     /// Layout decides from the children.
     Container,
+    /// A container that its children may outgrow along one axis.
+    Scroll {
+        /// A choice between `vertical` and `horizontal`, in this order.
+        axis: PropId,
+    },
     Text(TextRecipe),
     /// A size from `Metrics`.
     Fixed(Name),
-    /// Native reports the size later. Until then, this many logical units.
-    Island {
-        width: f32,
-        height: f32,
-    },
+    /// Native reports the size later. Until then it gets this width and height in logical units.
+    /// Without them nothing is shown before the report.
+    Island(Option<(f32, f32)>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

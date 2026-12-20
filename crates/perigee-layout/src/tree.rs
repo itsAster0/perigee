@@ -1,0 +1,772 @@
+//! A Taffy node for every attached UI node, and the rectangles the renderer has.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+
+use perigee_types::env::Metrics;
+use perigee_types::geometry::Edges;
+use perigee_types::schema::{
+    ComponentTable, Effect, Kind, Measure, PropSet, RoleSource, TextRecipe, TextRole,
+};
+use perigee_types::text::{
+    Finite, MetricSpan, MetricsKey, TextContent, TextDirection, TextPort, TextStyle,
+};
+use perigee_types::wire::{Changes, NodeRecord, Op};
+use perigee_types::{ComponentId, Env, NodeId, PropId, PropValue, PxRect};
+use taffy::prelude::{AlignItems, Dimension, FlexDirection, Size, Style, TaffyMaxContent};
+
+use crate::cache::{CacheLimits, TextCache};
+use crate::measure::{Island, Leaf, LeafKind, Measurer, Text};
+use crate::snap::Edge;
+use crate::style::{Parent, Props};
+use crate::{IslandReport, LayoutFault, Recovery, Stats, snap};
+
+type Taffy = taffy::TaffyTree<Leaf>;
+type Result<T> = std::result::Result<T, LayoutFault>;
+
+const PASSES: usize = 2;
+
+enum Settled {
+    Yes,
+    No,
+    /// Some text was narrower than its parent had been told.
+    Capped,
+}
+
+struct Node {
+    taffy: taffy::NodeId,
+    kind: ComponentId,
+    /// Only what can move or resize something.
+    props: PropSet,
+    parent: NodeId,
+    children: Vec<NodeId>,
+    placed: Option<Placed>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Placed {
+    rect: PxRect,
+    content: Option<(i32, i32)>,
+}
+
+/// The part of the environment that layout depends on.
+#[derive(Clone, Debug, PartialEq)]
+struct Surroundings {
+    area: PxRect,
+    density: f32,
+    key: Arc<MetricsKey>,
+    metrics: Arc<Metrics>,
+}
+
+pub struct Layout {
+    components: Arc<ComponentTable>,
+    taffy: Taffy,
+    surface: taffy::NodeId,
+    roots: Vec<NodeId>,
+    nodes: HashMap<NodeId, Node>,
+    /// Their styles have to be built again.
+    pending: BTreeSet<NodeId>,
+    /// Islands without any size.
+    waiting: BTreeSet<NodeId>,
+    /// Texts with a `cap` from the last update.
+    capped: BTreeSet<NodeId>,
+    now: Option<Surroundings>,
+    /// What the rectangles in `placed` were made for.
+    placed_for: Option<Surroundings>,
+    /// The last attempt failed, so even an unchanged tree has something to publish.
+    failed: bool,
+    cache: TextCache,
+    stats: Stats,
+}
+
+impl Layout {
+    pub fn new(components: Arc<ComponentTable>, limits: CacheLimits) -> Self {
+        let mut taffy = Taffy::new();
+        taffy.disable_rounding();
+        let surface = (taffy.new_leaf(Style::default())).expect("Taffy never refuses a new node");
+        Self {
+            components,
+            taffy,
+            surface,
+            roots: Vec::new(),
+            nodes: HashMap::new(),
+            pending: BTreeSet::new(),
+            waiting: BTreeSet::new(),
+            capped: BTreeSet::new(),
+            now: None,
+            placed_for: None,
+            failed: false,
+            cache: TextCache::new(limits),
+            stats: Stats::default(),
+        }
+    }
+
+    /// Returns a `Place` for every rectangle that changed, parents first. The changes count as
+    /// taken even after a fault, so never pass them again.
+    pub fn apply(&mut self, changes: &Changes, env: &Env, text: &dyn TextPort) -> Result<Vec<Op>> {
+        let result = self.update(changes, env, text);
+        self.failed = result.is_err();
+        if result.is_ok() {
+            self.placed_for.clone_from(&self.now);
+        }
+        result
+    }
+
+    fn update(&mut self, changes: &Changes, env: &Env, text: &dyn TextPort) -> Result<Vec<Op>> {
+        for op in &changes.ops {
+            self.change(op)?;
+        }
+        let known = |id: &&NodeId| self.nodes.contains_key(id);
+        self.pending
+            .extend(changes.dirty.geometry.iter().filter(known));
+        self.surround(env);
+        self.restyle()?;
+        if let Some(island) = self.waiting.first() {
+            return Err(LayoutFault::AwaitingIsland(*island));
+        }
+        let clean = !self.failed && !self.taffy.dirty(self.surface).unwrap_or(true);
+        if clean || self.roots.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.uncap();
+        let mut left = PASSES;
+        let mut may_cap = true;
+        while left > 0 {
+            self.compute(text)?;
+            let places = self.snapped()?;
+            match self.settle(&places, text, may_cap)? {
+                Settled::Yes => return Ok(self.publish(&places)),
+                // Comes on top of the passes, once.
+                Settled::Capped => may_cap = false,
+                Settled::No => left -= 1,
+            }
+        }
+        Err(LayoutFault::NoConvergence)
+    }
+
+    fn node(&self, id: NodeId) -> Result<&Node> {
+        self.nodes.get(&id).ok_or(LayoutFault::UnknownNode(id))
+    }
+
+    fn node_mut(&mut self, id: NodeId) -> Result<&mut Node> {
+        self.nodes.get_mut(&id).ok_or(LayoutFault::UnknownNode(id))
+    }
+
+    fn change(&mut self, op: &Op) -> Result<()> {
+        match op {
+            Op::Create { id, kind } => {
+                if self.components.get(*kind).is_none() || self.nodes.contains_key(id) {
+                    return Err(LayoutFault::UnknownNode(*id));
+                }
+                let taffy = self.taffy.new_leaf(Style::default());
+                let node = Node {
+                    taffy: taffy.expect("Taffy never refuses a new node"),
+                    kind: *kind,
+                    props: PropSet::new(),
+                    parent: NodeId::SURFACE,
+                    children: Vec::new(),
+                    placed: None,
+                };
+                self.nodes.insert(*id, node);
+                self.pending.insert(*id);
+            }
+            Op::Set { id, props } => {
+                let components = self.components.clone();
+                let node = self.node_mut(*id)?;
+                let spec = components.get(node.kind);
+                let moves = |prop: &PropId| {
+                    let prop = spec.and_then(|spec| spec.prop(*prop));
+                    prop.is_none_or(|prop| prop.effect == Effect::Geometry)
+                };
+                let moving = props.iter().filter(|(prop, _)| moves(prop));
+                (node.props).extend(moving.map(|(prop, value)| (*prop, value.clone())));
+            }
+            Op::Reset { id, prop } => {
+                self.node_mut(*id)?.props.remove(prop);
+            }
+            Op::Insert { parent, id, index } => self.attach(*parent, *id, *index)?,
+            Op::Move { parent, id, index } => {
+                self.detach(*id)?;
+                self.attach(*parent, *id, *index)?;
+            }
+            Op::Remove { id } => {
+                self.detach(*id)?;
+                self.drop_branch(*id);
+            }
+            Op::Bind { .. } | Op::Place { .. } => {}
+        }
+        Ok(())
+    }
+
+    /// The Taffy node and the list of children.
+    fn parent(&mut self, id: NodeId) -> Result<(taffy::NodeId, &mut Vec<NodeId>)> {
+        if id == NodeId::SURFACE {
+            return Ok((self.surface, &mut self.roots));
+        }
+        let node = self.node_mut(id)?;
+        Ok((node.taffy, &mut node.children))
+    }
+
+    fn attach(&mut self, parent: NodeId, id: NodeId, index: u32) -> Result<()> {
+        let child = self.node(id)?.taffy;
+        let (above, children) = self.parent(parent)?;
+        let index = index as usize;
+        if index > children.len() {
+            return Err(LayoutFault::UnknownNode(id));
+        }
+        children.insert(index, id);
+        (self.taffy.insert_child_at_index(above, index, child)).expect("the lists are the same");
+        self.node_mut(id)?.parent = parent;
+        // Its style depends on the parent.
+        self.pending.insert(id);
+        Ok(())
+    }
+
+    fn detach(&mut self, id: NodeId) -> Result<()> {
+        let (parent, child) = (self.node(id)?.parent, self.node(id)?.taffy);
+        let (above, children) = self.parent(parent)?;
+        let at = children.iter().position(|child| *child == id);
+        children.remove(at.ok_or(LayoutFault::UnknownNode(id))?);
+        (self.taffy.remove_child(above, child)).expect("the lists are the same");
+        Ok(())
+    }
+
+    /// Taffy forgets only the node it is given, so every node below has to be named too.
+    fn drop_branch(&mut self, id: NodeId) {
+        let mut doomed = vec![id];
+        while let Some(id) = doomed.pop() {
+            self.pending.remove(&id);
+            self.waiting.remove(&id);
+            self.capped.remove(&id);
+            if let Some(node) = self.nodes.remove(&id) {
+                doomed.extend(node.children);
+                (self.taffy.remove(node.taffy)).expect("every node has its own in Taffy");
+            }
+        }
+    }
+
+    fn surround(&mut self, env: &Env) {
+        let (insets, (width, height)) = (env.insets_px, env.viewport_px);
+        let key = MetricsKey {
+            density: env.density.into(),
+            font_scale: env.font_scale.into(),
+            font_rev: env.font_rev,
+            generation: env.metrics.generation,
+            locale: env.locale.clone(),
+            rtl: env.rtl,
+        };
+        let same_key = (self.now.as_ref()).filter(|now| *now.key == key);
+        let now = Surroundings {
+            area: PxRect {
+                x: insets.start,
+                y: insets.top,
+                w: (width
+                    .saturating_sub(insets.start)
+                    .saturating_sub(insets.end))
+                .max(0),
+                h: (height
+                    .saturating_sub(insets.top)
+                    .saturating_sub(insets.bottom))
+                .max(0),
+            },
+            density: env.density,
+            key: same_key.map_or_else(|| Arc::new(key), |now| now.key.clone()),
+            metrics: env.metrics.clone(),
+        };
+        let before = self.now.replace(now);
+        let now = self.now.as_ref().expect("it was just set");
+        if before.as_ref().map(|before| before.area) != Some(now.area) {
+            let style = Style {
+                size: Size {
+                    width: Dimension::length(now.area.w as f32),
+                    height: Dimension::length(now.area.h as f32),
+                },
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::STRETCH,
+                ..Style::default()
+            };
+            (self.taffy.set_style(self.surface, style)).expect("the surface always exists");
+        }
+        let same = before.is_some_and(|before| {
+            before.density == now.density
+                && before.key == now.key
+                && (Arc::ptr_eq(&before.metrics, &now.metrics) || before.metrics == now.metrics)
+        });
+        if !same {
+            self.pending.extend(self.nodes.keys());
+        }
+    }
+
+    /// Passes only real differences to Taffy, which keeps everything else it knows.
+    fn restyle(&mut self) -> Result<()> {
+        let mut first = None;
+        let mut left = BTreeSet::new();
+        while let Some(id) = self.pending.pop_first() {
+            if let Err(fault) = self.restyle_one(id) {
+                first.get_or_insert(fault);
+                left.insert(id);
+            }
+        }
+        self.pending = left;
+        first.map_or(Ok(()), Err)
+    }
+
+    fn restyle_one(&mut self, id: NodeId) -> Result<()> {
+        let now = self.now.as_ref().expect("the surroundings come first");
+        let node = self.node(id)?;
+        let components = self.components.clone();
+        let spec = components
+            .get(node.kind)
+            .ok_or(LayoutFault::UnknownNode(id))?;
+        let props = Props {
+            spec,
+            set: &node.props,
+            density: now.density,
+        };
+        let parent = match self.nodes.get(&node.parent) {
+            Some(above) => {
+                let spec = components.get(above.kind);
+                let spec = spec.ok_or(LayoutFault::UnknownNode(node.parent))?;
+                let set = &above.props;
+                Parent::Node(Props { set, spec, ..props }.flow())
+            }
+            None => Parent::Surface,
+        };
+        let controls = Controls { id, now };
+        let (leaf, frame) = match &spec.measure {
+            Measure::Container | Measure::Scroll { .. } => (None, Edges::default()),
+            Measure::Fixed(metric) => {
+                let size = controls.find(metric)?.min;
+                let (width, height) = (size.0 as f32, size.1 as f32);
+                (Some(LeafKind::Sized(width, height)), Edges::default())
+            }
+            Measure::Island(estimate) => {
+                let px = |length: f32| snap::nearest((length * now.density).into()) as f32;
+                let island = Island {
+                    key: now.key.clone(),
+                    estimate: estimate.map(|(width, height)| (px(width), px(height))),
+                    reported: None,
+                };
+                (Some(LeafKind::Island(island)), Edges::default())
+            }
+            Measure::Text(recipe) => {
+                let (text, frame) = controls.text(&props, recipe)?;
+                (Some(LeafKind::Text(text)), frame)
+            }
+        };
+        let style = props.style(parent, frame);
+        let (taffy, flow) = (node.taffy, props.flow());
+
+        // Children of a scrolling node depend on its axis.
+        if flow.scroll.is_some() {
+            let children = self.node(id)?.children.clone();
+            self.pending.extend(children);
+        }
+        let old = self.taffy.style(taffy).expect("the node exists");
+        if *old != style {
+            self.taffy.set_style(taffy, style).expect("the node exists");
+        }
+        if let Some(kind) = leaf {
+            let old = self.taffy.get_node_context(taffy);
+            if !old.is_some_and(|old| old.kind.same(&kind)) {
+                let leaf = Leaf { node: id, kind };
+                (self.taffy.set_node_context(taffy, Some(leaf))).expect("the node exists");
+            }
+            self.await_island(id, taffy);
+        }
+        Ok(())
+    }
+
+    fn await_island(&mut self, id: NodeId, taffy: taffy::NodeId) {
+        let leaf = self.taffy.get_node_context(taffy);
+        match leaf.map(|leaf| &leaf.kind) {
+            Some(LeafKind::Island(island)) if island.size().is_none() => self.waiting.insert(id),
+            _ => self.waiting.remove(&id),
+        };
+    }
+
+    /// Takes a size from native for the next `apply`. Returns false for a report that came too
+    /// late, or makes no sense.
+    pub fn report_island(&mut self, report: &IslandReport) -> bool {
+        let Some(node) = self.nodes.get(&report.node) else {
+            return false;
+        };
+        let taffy = node.taffy;
+        let leaf = self.taffy.get_node_context_mut(taffy);
+        let Some(LeafKind::Island(island)) = leaf.map(|leaf| &mut leaf.kind) else {
+            return false;
+        };
+        let newer = island.reported.is_none_or(|(seq, _)| report.seq > seq);
+        let fits = |px| (0..=snap::MAX_PX as i32).contains(&px);
+        let real = fits(report.size_px.0) && fits(report.size_px.1);
+        if !newer || !real || island.key != report.key {
+            return false;
+        }
+        let before = island.size();
+        island.reported = Some((report.seq, report.size_px));
+        if island.size() != before {
+            self.taffy.mark_dirty(taffy).expect("the node exists");
+        }
+        self.await_island(report.node, taffy);
+        true
+    }
+
+    /// There may be more room now.
+    fn uncap(&mut self) {
+        for id in std::mem::take(&mut self.capped) {
+            let taffy = self.nodes[&id].taffy;
+            let leaf = self.taffy.get_node_context_mut(taffy);
+            if let Some(LeafKind::Text(text)) = leaf.map(|leaf| &mut leaf.kind)
+                && text.cap.take().is_some()
+            {
+                self.taffy.mark_dirty(taffy).expect("the node exists");
+            }
+        }
+    }
+
+    fn compute(&mut self, text: &dyn TextPort) -> Result<()> {
+        self.stats.passes += 1;
+        let mut measurer = Measurer {
+            port: text,
+            cache: &mut self.cache,
+            stats: &mut self.stats,
+            fault: None,
+            spoiled: Vec::new(),
+        };
+        (self.taffy)
+            .compute_layout_with_measure(
+                self.surface,
+                Size::MAX_CONTENT,
+                |inputs, id, leaf, style| measurer.leaf(inputs, id, leaf, style),
+            )
+            .expect("Taffy reports no errors here");
+        let (fault, spoiled) = (measurer.fault, measurer.spoiled);
+        for id in spoiled {
+            self.taffy.mark_dirty(id).expect("the node exists");
+        }
+        fault.map_or(Ok(()), Err)
+    }
+
+    /// Snaps every absolute edge once. Sizes and local positions are differences between edges.
+    fn snapped(&self) -> Result<Vec<(NodeId, Placed)>> {
+        #[derive(Clone, Copy, Default)]
+        struct Axis {
+            start: f64,
+            start_px: i32,
+            end: Edge,
+            /// Where the next child may begin: here, or at the end of the previous one.
+            last: Edge,
+        }
+        impl Axis {
+            fn child(&self, location: f32, size: f32) -> Result<Self> {
+                let start = self.start + f64::from(location);
+                let first = Edge::touching(start, self.last)?;
+                // All of a tiny parent minus its padding can be less than nothing.
+                let size = f64::from(size.max(0.0));
+                let end = if size.fract() == 0.0 {
+                    // Text never loses a pixel, because its last line could go with it.
+                    first.plus(size)?
+                } else {
+                    Edge::touching(start + size, self.end)?
+                };
+                Ok(Self {
+                    start,
+                    start_px: first.px,
+                    end,
+                    last: first,
+                })
+            }
+        }
+        struct Above {
+            x: Axis,
+            y: Axis,
+            /// Its place in the result, if it scrolls.
+            scroll: Option<usize>,
+        }
+        let area = self.now.as_ref().map(|now| now.area).unwrap_or_default();
+        let outside = |start: i32| Axis {
+            start: start.into(),
+            ..Axis::default()
+        };
+        let mut places: Vec<(NodeId, Placed)> = Vec::with_capacity(self.nodes.len());
+        let mut above = vec![Above {
+            x: outside(area.x),
+            y: outside(area.y),
+            scroll: None,
+        }];
+        let mut next: Vec<(NodeId, usize)> = self.roots.iter().rev().map(|id| (*id, 0)).collect();
+        while let Some((id, parent)) = next.pop() {
+            let node = self.node(id)?;
+            let layout = self.taffy.layout(node.taffy).expect("the node exists");
+            let parent = &mut above[parent];
+            let x = parent.x.child(layout.location.x, layout.size.width)?;
+            let y = parent.y.child(layout.location.y, layout.size.height)?;
+            (parent.x.last, parent.y.last) = (x.end, y.end);
+            let rect = PxRect {
+                x: x.start_px - parent.x.start_px,
+                y: y.start_px - parent.y.start_px,
+                w: (x.end.px - x.start_px).max(0),
+                h: (y.end.px - y.start_px).max(0),
+            };
+            let whole = |length: f32| snap::nearest(length.into());
+            if let Some(scroll) = parent.scroll
+                && let (_, Placed { content, .. }) = &mut places[scroll]
+                && let Some((width, height)) = content
+            {
+                *width = (*width).max(rect.x + rect.w + whole(layout.margin.right));
+                *height = (*height).max(rect.y + rect.h + whole(layout.margin.bottom));
+            }
+            let spec = self.components.get(node.kind);
+            let scrolls = spec.is_some_and(|it| matches!(it.measure, Measure::Scroll { .. }));
+            let scroll = scrolls.then_some(places.len());
+            places.push((
+                id,
+                Placed {
+                    rect,
+                    content: scrolls.then_some((0, 0)),
+                },
+            ));
+            if !node.children.is_empty() {
+                next.extend(node.children.iter().rev().map(|id| (*id, above.len())));
+                above.push(Above { x, y, scroll });
+            }
+        }
+        for (id, place) in &mut places {
+            if let Some((width, height)) = &mut place.content {
+                let layout = self.taffy.layout(self.node(*id)?.taffy);
+                let layout = layout.expect("the node exists");
+                let end = |padding: f32, border: f32| snap::nearest((padding + border).into());
+                *width += end(layout.padding.right, layout.border.right);
+                *height += end(layout.padding.bottom, layout.border.bottom);
+                *width = (*width).max(place.rect.w);
+                *height = (*height).max(place.rect.h);
+            }
+        }
+        Ok(places)
+    }
+
+    /// Text has to be measured at the width it is drawn at, and get the height for it.
+    fn settle(
+        &mut self,
+        places: &[(NodeId, Placed)],
+        port: &dyn TextPort,
+        may_cap: bool,
+    ) -> Result<Settled> {
+        let mut measurer = Measurer {
+            port,
+            cache: &mut self.cache,
+            stats: &mut self.stats,
+            fault: None,
+            spoiled: Vec::new(),
+        };
+        let mut changed = Vec::new();
+        for (id, place) in places {
+            let taffy = self.nodes[id].taffy;
+            let layout = *self.taffy.layout(taffy).expect("the node exists");
+            let leaf = self.taffy.get_node_context_mut(taffy);
+            let Some(LeafKind::Text(text)) = leaf.map(|leaf| &mut leaf.kind) else {
+                continue;
+            };
+            let around = layout.padding.horizontal_axis_sum() + layout.border.horizontal_axis_sum();
+            let drawn = (place.rect.w - snap::nearest(around.into())).max(0);
+            let width = (layout.size.width - around).max(0.0);
+            let used = text.target(width);
+            let old = measurer.exact(*id, text, used);
+            let new = measurer.exact(*id, text, drawn);
+            if used != drawn {
+                text.fit = Some(drawn);
+            }
+            let above = layout.padding.vertical_axis_sum() + layout.border.vertical_axis_sum();
+            let short = layout.size.height - above < new.height as f32;
+            if short && may_cap {
+                text.cap = Some(width);
+                self.capped.insert(*id);
+                changed.push(taffy);
+            } else if (old.height, old.first) != (new.height, new.first) {
+                changed.push(taffy);
+            }
+        }
+        let fault = measurer.fault;
+        let settled = match (changed.is_empty(), self.capped.is_empty()) {
+            (true, _) => Settled::Yes,
+            (false, false) if may_cap => Settled::Capped,
+            (false, _) => Settled::No,
+        };
+        for taffy in changed {
+            self.taffy.mark_dirty(taffy).expect("the node exists");
+        }
+        fault.map_or(Ok(settled), Err)
+    }
+
+    fn publish(&mut self, places: &[(NodeId, Placed)]) -> Vec<Op> {
+        let mut ops = Vec::new();
+        for (id, place) in places {
+            let node = self.nodes.get_mut(id).expect("it was just placed");
+            if node.placed != Some(*place) {
+                node.placed = Some(*place);
+                let (id, Placed { rect, content }) = (*id, *place);
+                ops.push(Op::Place { id, rect, content });
+            }
+        }
+        ops
+    }
+
+    /// Adds the published rectangles to a snapshot of the tree.
+    pub fn fill(&self, records: &mut [NodeRecord]) {
+        for record in records {
+            let placed = self.nodes.get(&record.id).and_then(|node| node.placed);
+            if let Some(Placed { rect, content }) = placed {
+                (record.rect, record.content) = (rect, content);
+            }
+        }
+    }
+
+    /// After a fault. The old frame may stay only if it still fits the surface and its fonts, and
+    /// the caller still vouches for its data and grants.
+    pub fn recovery(&self, data_is_valid: bool) -> Recovery {
+        if data_is_valid && self.placed_for.is_some() && self.placed_for == self.now {
+            Recovery::KeepFrame
+        } else {
+            Recovery::NativeFallback
+        }
+    }
+
+    /// The key that reports and requests have to match.
+    pub fn metrics_key(&self) -> Option<&Arc<MetricsKey>> {
+        self.now.as_ref().map(|now| &now.key)
+    }
+
+    pub fn stats(&self) -> Stats {
+        self.stats
+    }
+
+    /// Entries and estimated bytes of measured text.
+    pub fn cache_use(&self) -> (usize, usize) {
+        (self.cache.len(), self.cache.bytes())
+    }
+
+    pub fn len(&self) -> usize {
+        debug_assert_eq!(self.taffy.total_node_count(), self.nodes.len() + 1);
+        self.nodes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+}
+
+impl LeafKind {
+    /// Nothing that decides the size differs, so what is known about it can stay.
+    fn same(&self, new: &Self) -> bool {
+        match (self, new) {
+            (Self::Text(old), Self::Text(new)) => old.content == new.content && old.min == new.min,
+            (Self::Sized(w, h), Self::Sized(new_w, new_h)) => (w, h) == (new_w, new_h),
+            (Self::Island(old), Self::Island(new)) => {
+                old.key == new.key && old.estimate == new.estimate
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Native sizes in whole pixels, as the platform rounds them.
+struct Control {
+    inset: Edges<i32>,
+    min: (i32, i32),
+}
+
+struct Controls<'a> {
+    id: NodeId,
+    now: &'a Surroundings,
+}
+
+impl Controls<'_> {
+    fn find(&self, metric: &str) -> Result<Control> {
+        let found = self.now.metrics.controls.get(metric);
+        let control = found.ok_or_else(|| LayoutFault::MissingMetric {
+            node: self.id,
+            metric: metric.to_owned(),
+        })?;
+        let px = |length: f32| snap::nearest((length * self.now.density).into());
+        Ok(Control {
+            inset: Edges {
+                start: px(control.inset.start),
+                top: px(control.inset.top),
+                end: px(control.inset.end),
+                bottom: px(control.inset.bottom),
+            },
+            min: (px(control.min_width), px(control.min_height)),
+        })
+    }
+
+    fn text(&self, props: &Props<'_>, recipe: &TextRecipe) -> Result<(Text, Edges<i32>)> {
+        let name = |id: PropId| {
+            let names = match props.spec.prop(id).map(|prop| &prop.kind) {
+                Some(Kind::Choice(names)) => names.as_slice(),
+                _ => &[],
+            };
+            names.get(usize::from(props.choice(id))).map_or("", |it| it)
+        };
+        let control = recipe.frame.as_ref().map(|frame| match frame.by {
+            Some(by) => format!("{}.{}", frame.metric, name(by)),
+            None => frame.metric.clone().into_owned(),
+        });
+        let frame = (control.as_deref()).map(|metric| self.find(metric));
+        let frame = frame.transpose()?;
+
+        let number = |id: Option<PropId>| id.and_then(|id| props.number(id)).map(Finite::new);
+        let int = |id: Option<PropId>| match id.and_then(|id| props.get(id)) {
+            Some(PropValue::Int(value)) => Some(*value),
+            _ => None,
+        };
+        let role = match recipe.role {
+            RoleSource::Fixed(role) => role,
+            RoleSource::Prop(id) => match name(id) {
+                "title" => TextRole::Title,
+                "label" => TextRole::Label,
+                _ => TextRole::Body,
+            },
+        };
+        let spans = match props.get(recipe.text) {
+            Some(PropValue::Str(text)) => vec![MetricSpan {
+                text: text.clone(),
+                size: None,
+                weight: None,
+                italic: false,
+            }],
+            Some(PropValue::Spans(spans)) => spans.iter().map(MetricSpan::from).collect(),
+            _ => Vec::new(),
+        };
+        let content = TextContent {
+            spans,
+            style: TextStyle {
+                role,
+                control: control.map(Arc::from),
+                size: number(recipe.size),
+                weight: int(recipe.weight).and_then(|weight| u16::try_from(weight).ok()),
+                tracking: number(recipe.tracking),
+                leading: number(recipe.leading),
+                direction: match recipe.direction.map_or("", name) {
+                    "ltr" => TextDirection::Ltr,
+                    "rtl" => TextDirection::Rtl,
+                    _ => TextDirection::Content,
+                },
+                ellipsis: recipe.ellipsis.is_none_or(|id| props.flag(id)),
+            },
+            max_lines: int(recipe.max_lines),
+            key: self.now.key.clone(),
+        };
+        let min = frame.as_ref().map(|frame| {
+            let (width, height) = frame.min;
+            let inset = &frame.inset;
+            (
+                (width - inset.start - inset.end).max(0),
+                (height - inset.top - inset.bottom).max(0),
+            )
+        });
+        Ok((
+            Text::new(Arc::new(content), min),
+            frame.map(|frame| frame.inset).unwrap_or_default(),
+        ))
+    }
+}

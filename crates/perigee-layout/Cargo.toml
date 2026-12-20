@@ -5,3 +5,13 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish = false
+
+[dependencies]
+perigee-types.workspace = true
+taffy.workspace = true
+
+[dev-dependencies]
+perigee-builtins.workspace = true
+perigee-test.workspace = true
+perigee-ui.workspace = true
+proptest.workspace = true
