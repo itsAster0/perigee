@@ -2,48 +2,72 @@ import Foundation
 import QuartzCore
 import UIKit
 
+/// What each target exposes. The questions are about content the target has rendered, not its model.
 @MainActor
 protocol BenchHostAdapter: AnyObject {
     var targetName: String { get }
-    var cardCount: Int { get }
-    var currentCount: Int { get }
+    /// All cards are laid out in the scroll view.
+    var isReady: Bool { get }
+    /// The number in the rendered `Count: n` label, or -1.
     var renderedCount: Int { get }
+    func renderedBody(_ id: Int) -> String?
+    func isRowAtTop(_ id: Int) -> Bool
+    /// Why the target can no longer show the screen.
+    var problem: String? { get }
     func findScrollView() -> UIScrollView?
     func triggerAddAction()
-    func applyUpdate(_ kind: BenchUpdateKind)
+    func apply(_ update: CardsUpdate) throws
 }
 
-/// Runs the matched benchmark phases identically for UIKit and SwiftUI:
-/// 1. First frame commit after all 200 cards are laid out in the viewport.
-/// 2. First usable viewport verified by an interactive Add press (`Count: 0 -> 1`).
-/// 3. Settled post-launch memory snapshot.
-/// 4. Scroll + 500 ms `edit` workload with CADisplayLink hitch recording + peak memory sampling.
-/// 5. Timed update burst (`edit`, `reorder`, `bulk`) with CADisplayLink hitch + per-update commit latency.
-/// 6. Post-run settled memory snapshot and atomic JSON report output.
+extension BenchHostAdapter {
+    var problem: String? { nil }
+
+    func shows(_ update: CardsUpdate) -> Bool {
+        switch update.kind {
+        case .edit: return renderedBody(update.cardId) == update.card.body
+        case .reorder: return isRowAtTop(update.cardId)
+        case .bulk: return update.cards.allSatisfy { renderedBody($0.id) == $0.body }
+        }
+    }
+}
+
+/// Runs the same phases on every target: first frame, Add press, settle, scroll with edits,
+/// update burst, settle, report.
+///
+/// An asynchronous target may need several run loop turns per update. So a timing ends only when the
+/// target shows the change, checked as the main run loop goes idle, after Core Animation's commit.
 @MainActor
 final class BenchDriver: NSObject {
+    private struct Wait {
+        let what: String
+        let deadline: CFTimeInterval
+        let isDone: () -> Bool
+        let finish: (CFTimeInterval) -> Void
+    }
+
+    private enum Phase {
+        case launching
+        case settling(until: CFTimeInterval, next: () -> Void)
+        case scrolling(start: CFTimeInterval, lastEditAt: CFTimeInterval)
+        case burst(nextAt: CFTimeInterval)
+        case verifying
+        case done
+    }
+
     private let host: BenchHostAdapter
+    private let original: [CardItem]
+    private var workload: CardsWorkload
     private let processStartMono: CFTimeInterval
     private let hostLaunchMono: CFTimeInterval?
     private let preMainMs: Double
 
     private var displayLink: CADisplayLink?
-    private var started = false
+    private var idleObserver: CFRunLoopObserver?
+    private var wait: Wait?
+    private var phase: Phase = .launching
 
-    private enum Phase {
-        case waitingForFirstFrame
-        case waitingForUsableVerify
-        case settlingPostLaunch(until: CFTimeInterval)
-        case scrolling(start: CFTimeInterval, duration: CFTimeInterval, lastEditAt: CFTimeInterval)
-        case updatesBurst(stepIndex: Int, nextStepAt: CFTimeInterval, pendingStart: CFTimeInterval?, pendingKind: BenchUpdateKind?)
-        case settlingPostRun(until: CFTimeInterval)
-        case done
-    }
-
-    private var phase: Phase = .waitingForFirstFrame
     private var firstFrameMono: CFTimeInterval = 0
     private var usableViewportMono: CFTimeInterval = 0
-
     private let scrollRecorder = FrameHitchRecorder()
     private let updatesRecorder = FrameHitchRecorder()
 
@@ -58,250 +82,321 @@ final class BenchDriver: NSObject {
     private var scrolledDistancePt: Double = 0
     private var lastScrollY: CGFloat = 0
 
-    private var editLatenciesMs: [Double] = []
-    private var reorderLatenciesMs: [Double] = []
-    private var bulkLatenciesMs: [Double] = []
-
-    // Deterministic update sequence: 10 edit, 10 reorder, 5 bulk.
-    private let updateSequence: [BenchUpdateKind] =
+    private var samples: [UpdateSample] = []
+    private var updatesPlanned = 0
+    private var awaitingFrameSince: CFTimeInterval?
+    private var burst: [BenchUpdateKind] =
         Array(repeating: .edit, count: 10)
         + Array(repeating: .reorder, count: 10)
         + Array(repeating: .bulk, count: 5)
 
-    private var benchEnabled: Bool {
-        ProcessInfo.processInfo.environment["BENCH_AUTORUN"] == "1"
-    }
+    private static let environment = ProcessInfo.processInfo.environment
+    private let scrollSeconds = Double(environment["BENCH_SCROLL_SECS"] ?? "") ?? 5.0
+    private let mode = environment["BENCH_MODE"]
 
-    private var warmupOnly: Bool {
-        ProcessInfo.processInfo.environment["BENCH_WARMUP_ONLY"] == "1"
-    }
-
-    init(host: BenchHostAdapter, entryMono: CFTimeInterval, entryEpoch: Double) {
+    init(host: BenchHostAdapter, cards: [CardItem], entryMono: CFTimeInterval, entryEpoch: Double) {
         self.host = host
-        let procStartEpoch = ProcessClock.processStartEpochSeconds()
-        let deltaSec = max(0.0, entryEpoch - procStartEpoch)
+        self.original = cards
+        self.workload = CardsWorkload(original: cards)
+        let deltaSec = max(0.0, entryEpoch - ProcessClock.processStartEpochSeconds())
         self.preMainMs = deltaSec * 1000.0
         self.processStartMono = entryMono - deltaSec
-
-        if let raw = ProcessInfo.processInfo.environment["BENCH_HOST_LAUNCH_EPOCH_S"],
-           let hostEpoch = Double(raw) {
-            self.hostLaunchMono = entryMono - (entryEpoch - hostEpoch)
-        } else {
-            self.hostLaunchMono = nil
-        }
+        self.hostLaunchMono = Self.environment["BENCH_HOST_LAUNCH_EPOCH_S"]
+            .flatMap(Double.init)
+            .map { entryMono - (entryEpoch - $0) }
         super.init()
     }
 
+    /// `BENCH_MODE` is `run`, `warmup` or `verify`. Without it the app is just the Cards screen.
     func startIfNeeded() {
-        guard !started else { return }
-        started = true
-        guard benchEnabled else { return }
-
+        guard displayLink == nil, mode != nil else { return }
         let link = CADisplayLink(target: self, selector: #selector(onDisplayLink(_:)))
         link.add(to: .main, forMode: .common)
-        self.displayLink = link
+        displayLink = link
+
+        // Core Animation commits at order 2,000,000 of the same activity.
+        let observer = CFRunLoopObserverCreateWithHandler(
+            nil, CFRunLoopActivity.beforeWaiting.rawValue, true, CFIndex.max
+        ) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.onIdle() }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+        idleObserver = observer
+
+        waitFor("first frame", timeout: 20, until: { [host] in host.isReady }) { [self] now in
+            firstFrameMono = now
+            if let sv = host.findScrollView() {
+                contentHeightPt = Double(sv.contentSize.height)
+                maxScrollOffsetPt = Double(max(0, sv.contentSize.height - sv.bounds.height))
+            }
+            guard host.renderedCount == 0 else { return fail("Count is \(host.renderedCount) before Add") }
+            DispatchQueue.main.async { [self] in pressAdd() }
+        }
+    }
+
+    private func pressAdd() {
+        waitFor("Add press", until: { [host] in host.renderedCount == 1 }) { [self] now in
+            usableViewportMono = now
+            switch mode {
+            case "warmup":
+                report()
+            case "verify":
+                phase = .verifying
+                verifyUpdates()
+            default:
+                phase = .settling(until: now + 0.8) { [self] in beginScroll() }
+            }
+        }
+        host.triggerAddAction()
+    }
+
+    private func waitFor(
+        _ what: String,
+        timeout: CFTimeInterval = 3,
+        until isDone: @escaping () -> Bool,
+        finish: @escaping (CFTimeInterval) -> Void
+    ) {
+        precondition(wait == nil, "one wait at a time")
+        wait = Wait(what: what, deadline: CACurrentMediaTime() + timeout, isDone: isDone, finish: finish)
+    }
+
+    private func onIdle() {
+        guard let current = wait, current.isDone() else { return }
+        // Does nothing if Core Animation has already committed.
+        CATransaction.flush()
+        wait = nil
+        current.finish(CACurrentMediaTime())
+    }
+
+    // MARK: - Updates
+
+    private func timeUpdate(_ kind: BenchUpdateKind, whileScrolling: Bool, then: @escaping () -> Void = {}) {
+        let update = workload.next(kind)
+        updatesPlanned += 1
+        guard !host.shows(update) else {
+            return fail("\(kind) \(update.tick) is already visible before it is applied")
+        }
+        let start = CACurrentMediaTime()
+        waitFor("\(kind) \(update.tick)", until: { [host] in host.shows(update) }) { [self] now in
+            samples.append(UpdateSample(
+                kind: kind,
+                tick: update.tick,
+                whileScrolling: whileScrolling,
+                commitMs: (now - start) * 1000.0
+            ))
+            awaitingFrameSince = start
+            then()
+        }
+        do {
+            try host.apply(update)
+        } catch {
+            fail("\(kind) \(update.tick): \(error)")
+        }
+    }
+
+    // MARK: - Phases
+
+    private func beginScroll() {
+        settledMemory = ProcessClock.readMemory()
+        peakFootprintBytes = settledMemory.physFootprintBytes
+        peakResidentBytes = settledMemory.peakResidentBytes
+        let now = CACurrentMediaTime()
+        lastMemSampleAt = now
+        lastScrollY = host.findScrollView()?.contentOffset.y ?? 0
+        phase = .scrolling(start: now, lastEditAt: now)
+    }
+
+    @objc private func onDisplayLink(_ link: CADisplayLink) {
+        let now = CACurrentMediaTime()
+        if let problem = host.problem { return fail(problem) }
+        if let wait, now > wait.deadline {
+            return fail("Timed out: \(wait.what)")
+        }
+        if let start = awaitingFrameSince {
+            awaitingFrameSince = nil
+            samples[samples.count - 1].frameMs = (now - start) * 1000.0
+        }
+
+        switch phase {
+        case .launching, .verifying, .done:
+            break
+
+        case let .settling(until, next):
+            if now >= until { next() }
+
+        case let .scrolling(start, lastEditAt):
+            scrollRecorder.record(timestamp: link.timestamp, targetTimestamp: link.targetTimestamp)
+            samplePeakMemory(now: now)
+            let elapsed = now - start
+            if elapsed >= scrollSeconds {
+                guard wait == nil else { return }
+                host.findScrollView()?.setContentOffset(.zero, animated: false)
+                phase = .burst(nextAt: now + 0.25)
+                return
+            }
+            // Six full sweeps down and up.
+            if let sv = host.findScrollView() {
+                let maxY = max(0, sv.contentSize.height - sv.bounds.height)
+                let wave = 0.5 - 0.5 * cos(elapsed / scrollSeconds * 6.0 * 2.0 * Double.pi)
+                let targetY = CGFloat(wave) * maxY
+                scrolledDistancePt += Double(abs(targetY - lastScrollY))
+                lastScrollY = targetY
+                sv.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
+            }
+            if now - lastEditAt >= 0.5, wait == nil {
+                phase = .scrolling(start: start, lastEditAt: now)
+                timeUpdate(.edit, whileScrolling: true)
+            }
+
+        case let .burst(nextAt):
+            updatesRecorder.record(timestamp: link.timestamp, targetTimestamp: link.targetTimestamp)
+            samplePeakMemory(now: now)
+            guard wait == nil, now >= nextAt else { return }
+            guard !burst.isEmpty else {
+                phase = .settling(until: now + 0.8) { [self] in
+                    postRunMemory = ProcessClock.readMemory()
+                    peakFootprintBytes = max(peakFootprintBytes, postRunMemory.physFootprintBytes)
+                    peakResidentBytes = max(peakResidentBytes, postRunMemory.peakResidentBytes)
+                    report()
+                }
+                return
+            }
+            timeUpdate(burst.removeFirst(), whileScrolling: false) { [self] in
+                phase = .burst(nextAt: CACurrentMediaTime() + 0.16)
+            }
+        }
     }
 
     private func samplePeakMemory(now: CFTimeInterval) {
         if now - lastMemSampleAt < 0.2 { return }
         lastMemSampleAt = now
         let snap = ProcessClock.readMemory()
-        if snap.physFootprintBytes > peakFootprintBytes {
-            peakFootprintBytes = snap.physFootprintBytes
-        }
-        if snap.peakResidentBytes > peakResidentBytes {
-            peakResidentBytes = snap.peakResidentBytes
+        peakFootprintBytes = max(peakFootprintBytes, snap.physFootprintBytes)
+        peakResidentBytes = max(peakResidentBytes, snap.peakResidentBytes)
+    }
+
+    // MARK: - Verify mode: holds each state on screen while the runner reads a screenshot
+
+    private struct VerifyStage: Encodable {
+        let name: String
+        /// Text that must be on screen, and at least how often.
+        let expect: [String: Int]
+        let absent: [String]
+    }
+
+    private func verifyUpdates() {
+        let edit = workload.next(.edit)
+        let editedTitle = edit.card.title
+        hold(VerifyStage(name: "count", expect: ["Count: 1": 1, original[0].title: 1], absent: ["Update 1"])) { [self] in
+            scrollToCard(edit.cardId)
+            hold(VerifyStage(name: "before-edit", expect: [editedTitle: 1], absent: ["Update 1"])) { [self] in
+                show(edit) { [self] in
+                    hold(VerifyStage(name: "edit", expect: [editedTitle: 1, "Update 1": 1], absent: [])) { [self] in
+                        host.findScrollView()?.setContentOffset(.zero, animated: false)
+                        let reorder = workload.next(.reorder)
+                        show(reorder) { [self] in
+                            hold(VerifyStage(
+                                name: "reorder", expect: [reorder.card.title: 1, original[0].title: 1], absent: ["Update 3"]
+                            )) { [self] in
+                                show(workload.next(.bulk)) { [self] in
+                                    hold(VerifyStage(name: "bulk", expect: ["Update 3": 3], absent: [])) { [self] in
+                                        report()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
-    @objc private func onDisplayLink(_ link: CADisplayLink) {
-        let now = CACurrentMediaTime()
+    private func show(_ update: CardsUpdate, then: @escaping () -> Void) {
+        guard !host.shows(update) else { return fail("\(update.kind) is already visible") }
+        waitFor("\(update.kind)", until: { [host] in host.shows(update) }) { _ in then() }
+        do { try host.apply(update) } catch { fail("\(update.kind): \(error)") }
+    }
 
-        switch phase {
-        case .waitingForFirstFrame:
-            guard let sv = host.findScrollView() else { return }
-            let viewportHeight = sv.bounds.height
-            let contentHeight = sv.contentSize.height
-            guard viewportHeight > 100, contentHeight > viewportHeight * 2.0 else { return }
-
-            contentHeightPt = Double(contentHeight)
-            maxScrollOffsetPt = Double(max(0, contentHeight - viewportHeight))
-            firstFrameMono = now
-
-            // Immediately schedule the interactive usability verification (Add press: 0 -> 1).
-            phase = .waitingForUsableVerify
-            DispatchQueue.main.async { [weak self] in
-                self?.host.triggerAddAction()
-            }
-
-        case .waitingForUsableVerify:
-            guard host.currentCount >= 1, host.renderedCount >= 1 else { return }
-            usableViewportMono = now
-            if warmupOnly {
-                settledMemory = ProcessClock.readMemory()
-                postRunMemory = settledMemory
-                peakFootprintBytes = settledMemory.physFootprintBytes
-                peakResidentBytes = settledMemory.peakResidentBytes
-                phase = .done
-                finishAndReport()
-                return
-            }
-            phase = .settlingPostLaunch(until: now + 0.8)
-
-        case .settlingPostLaunch(let until):
-            if now >= until {
-                settledMemory = ProcessClock.readMemory()
-                peakFootprintBytes = settledMemory.physFootprintBytes
-                peakResidentBytes = settledMemory.peakResidentBytes
-                lastMemSampleAt = now
-                scrollRecorder.reset()
-                if let sv = host.findScrollView() {
-                    lastScrollY = sv.contentOffset.y
-                }
-                let scrollDuration = Double(ProcessInfo.processInfo.environment["BENCH_SCROLL_SECS"] ?? "") ?? 5.0
-                phase = .scrolling(start: now, duration: scrollDuration, lastEditAt: now)
-            }
-
-        case .scrolling(let start, let duration, var lastEditAt):
-            scrollRecorder.record(timestamp: link.timestamp, targetTimestamp: link.targetTimestamp)
-            samplePeakMemory(now: now)
-
-            let elapsed = now - start
-            if elapsed >= duration {
-                // Reset to top before timed updates so visible cards always reflect reorder/edit/bulk.
-                if let sv = host.findScrollView() {
-                    sv.setContentOffset(.zero, animated: false)
-                }
-                updatesRecorder.reset()
-                phase = .updatesBurst(stepIndex: 0, nextStepAt: now + 0.25, pendingStart: nil, pendingKind: nil)
-                return
-            }
-
-            // Drive deterministic fast flings (6 full cycles down & up over the scroll window).
-            if let sv = host.findScrollView() {
-                let maxY = max(0, sv.contentSize.height - sv.bounds.height)
-                if maxY > 0 {
-                    let progress = elapsed / duration
-                    let cycles = 6.0
-                    let wave = 0.5 - 0.5 * cos(progress * cycles * 2.0 * Double.pi)
-                    let targetY = CGFloat(wave) * maxY
-                    scrolledDistancePt += Double(abs(targetY - lastScrollY))
-                    lastScrollY = targetY
-                    sv.setContentOffset(CGPoint(x: 0, y: targetY), animated: false)
-                }
-            }
-
-            // Apply `edit` every 500 ms during scroll (matching docs/benchmarks.md).
-            if now - lastEditAt >= 0.5 {
-                lastEditAt = now
-                host.applyUpdate(.edit)
-                phase = .scrolling(start: start, duration: duration, lastEditAt: lastEditAt)
-            }
-
-        case .updatesBurst(let stepIndex, let nextStepAt, let pendingStart, let pendingKind):
-            updatesRecorder.record(timestamp: link.timestamp, targetTimestamp: link.targetTimestamp)
-            samplePeakMemory(now: now)
-
-            // If an update was triggered on the previous frame, record commit latency now.
-            if let pStart = pendingStart, let pKind = pendingKind {
-                let latencyMs = (now - pStart) * 1000.0
-                switch pKind {
-                case .edit: editLatenciesMs.append(latencyMs)
-                case .reorder: reorderLatenciesMs.append(latencyMs)
-                case .bulk: bulkLatenciesMs.append(latencyMs)
-                }
-                let nextIndex = stepIndex + 1
-                if nextIndex >= updateSequence.count {
-                    phase = .settlingPostRun(until: now + 0.8)
-                } else {
-                    phase = .updatesBurst(stepIndex: nextIndex, nextStepAt: now + 0.16, pendingStart: nil, pendingKind: nil)
-                }
-                return
-            }
-
-            if now >= nextStepAt && stepIndex < updateSequence.count {
-                let kind = updateSequence[stepIndex]
-                let t0 = CACurrentMediaTime()
-                host.applyUpdate(kind)
-                phase = .updatesBurst(stepIndex: stepIndex, nextStepAt: nextStepAt, pendingStart: t0, pendingKind: kind)
-            }
-
-        case .settlingPostRun(let until):
-            if now >= until {
-                postRunMemory = ProcessClock.readMemory()
-                if postRunMemory.physFootprintBytes > peakFootprintBytes {
-                    peakFootprintBytes = postRunMemory.physFootprintBytes
-                }
-                if postRunMemory.peakResidentBytes > peakResidentBytes {
-                    peakResidentBytes = postRunMemory.peakResidentBytes
-                }
-                phase = .done
-                finishAndReport()
-            }
-
-        case .done:
-            break
+    private func hold(_ stage: VerifyStage, then: @escaping () -> Void) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [self] in
+            BenchResultWriter.write(stage, to: "stage-\(stage.name).json")
+            pollAck(stage.name, then: then)
         }
     }
 
-    private func finishAndReport() {
+    private func pollAck(_ name: String, then: @escaping () -> Void) {
+        if FileManager.default.fileExists(atPath: BenchResultWriter.url("ack-\(name)").path) { return then() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [self] in pollAck(name, then: then) }
+    }
+
+    /// Estimates the row's offset from its text, then centres it. The screenshot check confirms it.
+    private func scrollToCard(_ id: Int) {
+        guard let sv = host.findScrollView() else { return }
+        let font = UIFont.preferredFont(forTextStyle: .body)
+        let width = sv.bounds.width - 24
+        let top = original.prefix { $0.id != id }.reduce(CGFloat(0)) { sum, card in
+            let size = (card.body as NSString).boundingRect(
+                with: CGSize(width: width, height: .greatestFiniteMagnitude),
+                options: [.usesLineFragmentOrigin],
+                attributes: [.font: font],
+                context: nil
+            )
+            return sum + ceil(size.height) + 12 + 24 + 4 + 12 + 8
+        }
+        sv.setContentOffset(CGPoint(x: 0, y: max(0, top - sv.bounds.height / 3)), animated: false)
+    }
+
+    // MARK: - Report
+
+    private func fail(_ reason: String) {
+        if case .done = phase { return }
+        report(failure: reason)
+    }
+
+    private func report(failure: String? = nil) {
+        phase = .done
+        wait = nil
         displayLink?.invalidate()
-        displayLink = nil
+        if let idleObserver { CFRunLoopRemoveObserver(CFRunLoopGetMain(), idleObserver, .commonModes) }
 
-        let screen = host.findScrollView()?.window?.windowScene?.screen
-        let bounds = screen?.bounds ?? CGRect(x: 0, y: 0, width: 393, height: 852)
-        let scale = Double(screen?.scale ?? 3.0)
-        let maxFps = screen?.maximumFramesPerSecond ?? 60
+        let window = host.findScrollView()?.window
+        let screen = window?.windowScene?.screen
+        let traits = window?.traitCollection
+        let bounds = screen?.bounds ?? .zero
+        func since(_ origin: CFTimeInterval, _ end: CFTimeInterval) -> Double { max(0.0, (end - origin) * 1000.0) }
 
-        let firstFrameMs = max(0.0, (firstFrameMono - processStartMono) * 1000.0)
-        let usableViewportMs = max(0.0, (usableViewportMono - processStartMono) * 1000.0)
-        let usableAckMs = max(0.0, (usableViewportMono - firstFrameMono) * 1000.0)
-        let wallFirstFrameMs = hostLaunchMono.map { max(0.0, (firstFrameMono - $0) * 1000.0) }
-        let wallUsableMs = hostLaunchMono.map { max(0.0, (usableViewportMono - $0) * 1000.0) }
-
-        let scrollHitch = scrollRecorder.summarize()
-        let updatesHitch = updatesRecorder.summarize()
-        let overallHitch = FrameHitchRecorder.combine([scrollRecorder, updatesRecorder])
-
-        let updateLatency = UpdateLatencySummary(
-            editMedianMs: BenchStats.median(editLatenciesMs),
-            editP95Ms: BenchStats.percentile(editLatenciesMs, 95),
-            reorderMedianMs: BenchStats.median(reorderLatenciesMs),
-            reorderP95Ms: BenchStats.percentile(reorderLatenciesMs, 95),
-            bulkMedianMs: BenchStats.median(bulkLatenciesMs),
-            bulkP95Ms: BenchStats.percentile(bulkLatenciesMs, 95)
-        )
-
-        let report = BenchRunReport(
+        BenchResultWriter.write(BenchRunReport(
             target: host.targetName,
+            failure: failure,
             bundleId: Bundle.main.bundleIdentifier ?? "unknown",
-            cardCount: host.cardCount,
-            screenScale: scale,
+            cardCount: original.filter { host.renderedBody($0.id) != nil }.count,
+            screenScale: Double(screen?.scale ?? 0),
             screenWidthPt: Double(bounds.width),
             screenHeightPt: Double(bounds.height),
-            screenMaxFps: maxFps,
+            screenMaxFps: screen?.maximumFramesPerSecond ?? 0,
             contentHeightPt: contentHeightPt,
             maxScrollOffsetPt: maxScrollOffsetPt,
             scrolledDistancePt: scrolledDistancePt,
-            finalCount: host.currentCount,
+            finalCount: host.renderedCount,
+            contentSizeCategory: traits?.preferredContentSizeCategory.rawValue ?? "",
+            darkMode: traits?.userInterfaceStyle == .dark,
+            updatesPlanned: updatesPlanned,
             preMainMs: preMainMs,
-            firstFrameMs: firstFrameMs,
-            usableViewportMs: usableViewportMs,
-            usableAckMs: usableAckMs,
-            wallFirstFrameMs: wallFirstFrameMs,
-            wallUsableMs: wallUsableMs,
-            scrollHitch: scrollHitch,
-            updatesHitch: updatesHitch,
-            overallHitch: overallHitch,
-            updateLatency: updateLatency,
+            firstFrameMs: since(processStartMono, firstFrameMono),
+            usableViewportMs: since(processStartMono, usableViewportMono),
+            usableAckMs: since(firstFrameMono, usableViewportMono),
+            wallFirstFrameMs: hostLaunchMono.map { since($0, firstFrameMono) },
+            wallUsableMs: hostLaunchMono.map { since($0, usableViewportMono) },
+            scrollHitch: scrollRecorder.summarize(),
+            updatesHitch: updatesRecorder.summarize(),
+            overallHitch: FrameHitchRecorder.combine([scrollRecorder, updatesRecorder]),
+            updates: samples,
             settledFootprintMiB: settledMemory.physFootprintMiB,
             peakFootprintMiB: Double(peakFootprintBytes) / (1024.0 * 1024.0),
             postRunFootprintMiB: postRunMemory.physFootprintMiB,
             settledResidentMiB: settledMemory.residentMiB,
             peakResidentMiB: Double(peakResidentBytes) / (1024.0 * 1024.0),
             postRunResidentMiB: postRunMemory.residentMiB
-        )
-
-        BenchResultWriter.write(report)
+        ), to: Self.environment["BENCH_OUTPUT_NAME"] ?? "bench_result.json")
     }
 }

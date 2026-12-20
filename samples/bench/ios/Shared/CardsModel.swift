@@ -1,15 +1,27 @@
 import Foundation
 
-struct CardItem: Identifiable, Equatable, Decodable, Sendable {
+struct CardItem: Identifiable, Equatable, Codable, Sendable {
     let id: Int
     let title: String
     var body: String
 }
 
-enum BenchUpdateKind: String, Sendable {
+enum BenchUpdateKind: String, Codable, Sendable {
     case edit
     case reorder
     case bulk
+}
+
+/// One planned change. The driver plans it before the clock starts; a host only has to show it.
+struct CardsUpdate {
+    let kind: BenchUpdateKind
+    let tick: Int
+    /// The card that was edited or moved. Bulk names the first card.
+    let cardId: Int
+    /// The whole list after the change.
+    let cards: [CardItem]
+
+    var card: CardItem { cards.first { $0.id == cardId }! }
 }
 
 enum CardsDataLoader {
@@ -24,37 +36,35 @@ enum CardsDataLoader {
     }
 }
 
-/// Shared workload semantics matching docs/benchmarks.md and samples/cards-reference.
-struct CardsWorkloadEngine {
-    let original: [CardItem]
-    private(set) var tick: Int = 0
+/// Workload semantics from docs/benchmarks.md. Every target replays the same sequence.
+struct CardsWorkload {
+    private let original: [CardItem]
+    private var cards: [CardItem]
+    private var tick = 0
 
     init(original: [CardItem]) {
         self.original = original
+        self.cards = original
     }
 
-    mutating func apply(_ kind: BenchUpdateKind, to cards: inout [CardItem]) -> (affectedIndices: [Int], movedFromTo: (Int, Int)?) {
+    mutating func next(_ kind: BenchUpdateKind) -> CardsUpdate {
         tick += 1
+        let cardId: Int
         switch kind {
         case .edit:
-            let id = (tick * 37) % original.count + 1
-            guard let index = cards.firstIndex(where: { $0.id == id }) else {
-                return ([], nil)
-            }
-            cards[index].body = "\(original[id - 1].body) Update \(tick)."
-            return ([index], nil)
+            cardId = (tick * 37) % original.count + 1
+            let index = cards.firstIndex { $0.id == cardId }!
+            cards[index].body = "\(original[cardId - 1].body) Update \(tick)."
         case .reorder:
-            guard cards.count >= 2 else { return ([], nil) }
-            let lastIndex = cards.count - 1
-            let moved = cards.remove(at: lastIndex)
+            let moved = cards.removeLast()
             cards.insert(moved, at: 0)
-            return ([0], (lastIndex, 0))
+            cardId = moved.id
         case .bulk:
-            for i in cards.indices {
-                let id = cards[i].id
-                cards[i].body = "\(original[id - 1].body) Update \(tick)."
+            for index in cards.indices {
+                cards[index].body = "\(original[cards[index].id - 1].body) Update \(tick)."
             }
-            return (Array(cards.indices), nil)
+            cardId = cards[0].id
         }
+        return CardsUpdate(kind: kind, tick: tick, cardId: cardId, cards: cards)
     }
 }

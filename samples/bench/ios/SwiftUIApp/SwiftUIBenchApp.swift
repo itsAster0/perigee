@@ -21,27 +21,30 @@ private enum BenchSwiftUIColors {
     )
 }
 
+/// What SwiftUI last evaluated. SwiftUI has no public view tree to read, and it lays out and commits in
+/// the run loop turn that evaluates a body. `run_bench.py` checks the pixels separately.
+@MainActor
+private final class RenderMarks {
+    var bodies: [Int: String] = [:]
+    var firstId: Int?
+    var count = -1
+}
+
 @MainActor
 @Observable
-final class SwiftUICardsStore: BenchHostAdapter {
+private final class SwiftUICardsStore: BenchHostAdapter {
     var cards: [CardItem]
     var count: Int = 0
     var selectedId: Int? = nil
 
-    @ObservationIgnored private var workload: CardsWorkloadEngine
     @ObservationIgnored private var driver: BenchDriver?
     @ObservationIgnored private weak var cachedScrollView: UIScrollView?
-    @ObservationIgnored private(set) var renderedCount: Int = 0
-
-    func markRenderedCount(_ value: Int) {
-        renderedCount = value
-    }
+    @ObservationIgnored let marks = RenderMarks()
 
     init(entryMono: CFTimeInterval, entryEpoch: Double) {
         let initial = CardsDataLoader.loadFromBundle()
         self.cards = initial
-        self.workload = CardsWorkloadEngine(original: initial)
-        self.driver = BenchDriver(host: self, entryMono: entryMono, entryEpoch: entryEpoch)
+        self.driver = BenchDriver(host: self, cards: initial, entryMono: entryMono, entryEpoch: entryEpoch)
     }
 
     func startBenchIfNeeded() {
@@ -63,8 +66,10 @@ final class SwiftUICardsStore: BenchHostAdapter {
     // MARK: - BenchHostAdapter
 
     var targetName: String { "swiftui" }
-    var cardCount: Int { cards.count }
-    var currentCount: Int { count }
+    var isReady: Bool { marks.bodies.count == cards.count && findScrollView() != nil }
+    var renderedCount: Int { marks.count }
+    func renderedBody(_ id: Int) -> String? { marks.bodies[id] }
+    func isRowAtTop(_ id: Int) -> Bool { marks.firstId == id }
 
     func findScrollView() -> UIScrollView? {
         if let cached = cachedScrollView, cached.window != nil, cached.contentSize.height > cached.bounds.height {
@@ -98,15 +103,14 @@ final class SwiftUICardsStore: BenchHostAdapter {
         incrementCount()
     }
 
-    func applyUpdate(_ kind: BenchUpdateKind) {
-        var next = cards
-        _ = workload.apply(kind, to: &next)
-        cards = next
+    func apply(_ update: CardsUpdate) {
+        cards = update.cards
     }
 }
 
 private struct SwiftUICardRow: View, Equatable {
     let card: CardItem
+    let marks: RenderMarks
     let onTap: () -> Void
 
     nonisolated static func == (lhs: SwiftUICardRow, rhs: SwiftUICardRow) -> Bool {
@@ -114,22 +118,23 @@ private struct SwiftUICardRow: View, Equatable {
     }
 
     var body: some View {
+        let _ = marks.bodies[card.id] = card.body
         VStack(alignment: .leading, spacing: 4) {
             Text(card.title)
                 .font(.system(size: 16, weight: .medium))
                 .tracking(0.15)
                 .foregroundStyle(Color(uiColor: .label))
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
             Text(card.body)
-                .font(.system(size: 14, weight: .regular))
+                .font(.body)
                 .foregroundStyle(Color(uiColor: .label))
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(BenchSwiftUIColors.cardSurface)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .circular))
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .circular))
         .onTapGesture(perform: onTap)
     }
 }
@@ -138,26 +143,23 @@ private struct CardsSwiftUIScreen: View {
     let store: SwiftUICardsStore
 
     var body: some View {
-        let _ = store.markRenderedCount(store.count)
+        let _ = store.marks.count = store.count
+        let _ = store.marks.firstId = store.cards.first?.id
         VStack(spacing: 8) {
             HStack(spacing: 8) {
                 Text(store.selectedId.map { "Card \($0)" } ?? "Cards")
-                    .font(.system(size: 22, weight: .semibold))
+                    .font(.title2)
                     .foregroundStyle(Color(uiColor: .label))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityAddTraits(.isHeader)
                 Text("Count: \(store.count)")
-                    .font(.system(size: 14, weight: .regular))
+                    .font(.body)
                     .foregroundStyle(Color(uiColor: .label))
                     .fixedSize()
-                Button("Add") {
-                    store.incrementCount()
-                }
+                Button(action: store.incrementCount) { Text("Add").frame(minHeight: 30) }
                 .buttonStyle(.borderedProminent)
                 .frame(minHeight: 44)
-                Button("Clear") {
-                    store.clearSelection()
-                }
+                Button(action: store.clearSelection) { Text("Clear").frame(minHeight: 30) }
                 .buttonStyle(.borderedProminent)
                 .frame(minHeight: 44)
             }
@@ -166,7 +168,7 @@ private struct CardsSwiftUIScreen: View {
             ScrollView(.vertical) {
                 VStack(spacing: 8) {
                     ForEach(store.cards) { card in
-                        SwiftUICardRow(card: card) {
+                        SwiftUICardRow(card: card, marks: store.marks) {
                             store.selectCard(card.id)
                         }
                         .equatable()

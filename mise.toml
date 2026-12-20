@@ -204,6 +204,7 @@ mkdir -p samples/cards/view-android/assets samples/cards/view-android/jniLibs
 cp -R samples/cards/android/assets/. samples/cards/view-android/assets/
 cp -R samples/cards/android/jniLibs/. samples/cards/view-android/jniLibs/
 kotlin build -m view-android -v release
+uv run --no-project tests/extension-host/check_cards_release.py build/tasks/_view-android_buildAndroidRelease/gradle-project-release-unsigned.apk
 """
 
 [tasks.check-ios]
@@ -278,4 +279,15 @@ mkdir -p "$archive"
 ditto "$products/PerigeeCards.app.dSYM" "$archive/PerigeeCards.app.dSYM"
 cp "$map" "$archive/LinkMap.txt"
 echo "$uuid $load $pc $resolved" > "$archive/synthetic-frame.txt"
+"""
+
+[tasks.check-release]
+description = "Check minimal core, interpreter and native Luau release safety"
+run = """
+set -eu
+cargo check --locked --release --no-default-features -p perigee-core
+cargo test --locked --release -p perigee-luau --lib
+case "$(uname -m)" in
+    arm64|aarch64|x86_64) cargo test --locked --release -p perigee-luau --features codegen --lib ;;
+esac
 """

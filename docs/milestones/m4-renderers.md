@@ -98,25 +98,34 @@ dSYM UUID and symbol lookup. `mise run ios-cards` builds and opens Cards.
 
 ## Stabilization checks
 
+- `mise run check-release` checks the minimal core and release interpreter. It also
+  runs native Luau tests on supported desktop architectures. `mise run cards-view-build`
+  checks the APK for unexpected assets, libraries, permissions and startup components.
+- Cards saves each scene's design and theme. A two-controller test checks that closing
+  one leaves the other attached to memory warnings. It uses separate fake engines.
+
 - The Android View host switched between Android, Material 3 and Retro on one mount.
   The optional Material 3 plugin draws four controls using platform primitives.
   With 200 cards idle, each palette change produced zero layout requests. All three
   audits found 202 clickable controls, none undersized or unnamed.
 - On iOS 27.3 the simulator suites exercised RTL, design metrics, text, IME, viewport
-  updates, Back, sheet presentation, adapter shutdown and Cards recovery. Multi-step
-  sheet tests use a synchronous presenter. Cards recovery tests use a fake engine.
+  updates, Back, sheet presentation, adapter shutdown, Cards recovery, and both real
+  BoltFFI adapters (Cards and Tracker transport contract suites). Live XCUITests in
+  `PerigeeCardsUITests` passed 16/16: accessibility audits across UIKit and Retro
+  (light and dark), named 44 pt targets, real edge-swipe gestures (cancel, commit,
+  blocked, RTL), and real modal sheet drag dismissal and locking. Cards recovery unit
+  tests use a fake engine.
 - The release simulator check resolved a synthetic address to the Cards controller
   source line using the matching dSYM. This checks symbol lookup, not crash capture.
-- Run `mise exec -- uv run --no-project samples/bench/ios/run_bench.py` for the native
-  UIKit and SwiftUI reference workloads. Results are in `build/bench-ios/report.md`.
+- Run `mise exec -- uv run --no-project samples/bench/ios/run_bench.py` for the matched
+  Perigee, native UIKit and SwiftUI release simulator workloads. Results write to
+  `build/bench-ios/report.md`.
 
 ## Open verification
 
-- Run iOS 17 fallbacks as well as recent system materials. Verify VoiceOver focus,
-  contrast, motion, transparency and non-colour cues through real user interactions.
-- Check restoration after termination and independent recovery across live scenes.
+- Run iOS 17 fallbacks as well as recent system materials. Manually verify VoiceOver
+  focus order, rotor navigation, reduced motion, reduced transparency and non-colour cues.
+- Check restoration after process termination and independent recovery across live scenes.
   Repeat the full interaction script on Tracker, including typing across a design switch.
-- Compare Perigee with the native references under matched release conditions.
-  Verify a full crash report and thinned archives separately.
-- Exercise interactive sheet dismissal and edge swipes in a hosted app. Repeat the
-  full Cards transport failure suite with the Tracker adapter.
+- Record quiet-host matched Perigee vs native iOS release benchmarks. Verify a full
+  crash report and thinned iOS archives separately.

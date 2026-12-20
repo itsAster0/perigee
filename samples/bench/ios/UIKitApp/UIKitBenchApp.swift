@@ -37,7 +37,7 @@ private final class CardRowView: UIControl {
         titleLabel.numberOfLines = 0
         titleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
 
-        bodyLabel.font = UIFont.systemFont(ofSize: 14, weight: .regular)
+        bodyLabel.font = UIFont.preferredFont(forTextStyle: .body)
         bodyLabel.textColor = .label
         bodyLabel.numberOfLines = 0
         bodyLabel.setContentCompressionResistancePriority(.required, for: .vertical)
@@ -66,16 +66,21 @@ private final class CardRowView: UIControl {
     }
 
     private var lastTitle: String?
+    var bodyText: String? { bodyLabel.text }
 
     func configure(_ card: CardItem) {
         if lastTitle != card.title {
             lastTitle = card.title
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.minimumLineHeight = 24
+            paragraph.maximumLineHeight = 24
             titleLabel.attributedText = NSAttributedString(
                 string: card.title,
                 attributes: [
                     .font: UIFont.systemFont(ofSize: 16, weight: .medium),
                     .foregroundColor: UIColor.label,
                     .kern: 0.15,
+                    .paragraphStyle: paragraph,
                 ]
             )
         }
@@ -91,8 +96,7 @@ private final class CardRowView: UIControl {
 }
 
 final class UIKitCardsViewController: UIViewController, BenchHostAdapter {
-    private var cards: [CardItem]
-    private var workload: CardsWorkloadEngine
+    private let cards: [CardItem]
     private var count: Int = 0
     private var selectedId: Int? = nil
 
@@ -102,7 +106,7 @@ final class UIKitCardsViewController: UIViewController, BenchHostAdapter {
     private let clearButton = UIButton(type: .system)
     private let scrollView = UIScrollView()
     private let listStack = UIStackView()
-    private var rowViews: [CardRowView] = []
+    private var rows: [Int: CardRowView] = [:]
 
     private var driver: BenchDriver?
     private let entryMono: CFTimeInterval
@@ -111,9 +115,7 @@ final class UIKitCardsViewController: UIViewController, BenchHostAdapter {
     init(entryMono: CFTimeInterval, entryEpoch: Double) {
         self.entryMono = entryMono
         self.entryEpoch = entryEpoch
-        let initial = CardsDataLoader.loadFromBundle()
-        self.cards = initial
-        self.workload = CardsWorkloadEngine(original: initial)
+        self.cards = CardsDataLoader.loadFromBundle()
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -127,25 +129,25 @@ final class UIKitCardsViewController: UIViewController, BenchHostAdapter {
         view.backgroundColor = BenchColors.background
 
         titleLabel.text = "Cards"
-        titleLabel.font = UIFont.systemFont(ofSize: 22, weight: .semibold)
+        titleLabel.font = UIFont.preferredFont(forTextStyle: .title2)
         titleLabel.textColor = .label
         titleLabel.accessibilityTraits = .header
         titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         countLabel.text = "Count: 0"
-        countLabel.font = UIFont.systemFont(ofSize: 14, weight: .regular)
+        countLabel.font = UIFont.preferredFont(forTextStyle: .body)
         countLabel.textColor = .label
         countLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         var addConfig = UIButton.Configuration.filled()
         addConfig.title = "Add"
-        addConfig.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
+        addConfig.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16)
         addButton.configuration = addConfig
         addButton.addTarget(self, action: #selector(handleAdd), for: .touchUpInside)
 
         var clearConfig = UIButton.Configuration.filled()
         clearConfig.title = "Clear"
-        clearConfig.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
+        clearConfig.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16)
         clearButton.configuration = clearConfig
         clearButton.addTarget(self, action: #selector(handleClear), for: .touchUpInside)
 
@@ -189,16 +191,15 @@ final class UIKitCardsViewController: UIViewController, BenchHostAdapter {
         ])
 
         // Eagerly materialize all 200 cards in the scroll container (matched to SwiftUI VStack).
-        rowViews.reserveCapacity(cards.count)
         for card in cards {
             let row = CardRowView(card: card) { [weak self] id in
                 self?.selectCard(id)
             }
-            rowViews.append(row)
+            rows[card.id] = row
             listStack.addArrangedSubview(row)
         }
 
-        driver = BenchDriver(host: self, entryMono: entryMono, entryEpoch: entryEpoch)
+        driver = BenchDriver(host: self, cards: cards, entryMono: entryMono, entryEpoch: entryEpoch)
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -224,9 +225,10 @@ final class UIKitCardsViewController: UIViewController, BenchHostAdapter {
     // MARK: - BenchHostAdapter
 
     var targetName: String { "uikit" }
-    var cardCount: Int { cards.count }
-    var currentCount: Int { count }
-    var renderedCount: Int { countLabel.text == "Count: \(count)" ? count : 0 }
+    var isReady: Bool { scrollView.bounds.height > 100 && scrollView.contentSize.height > scrollView.bounds.height * 2 }
+    var renderedCount: Int { countLabel.text.flatMap { Int($0.dropFirst("Count: ".count)) } ?? -1 }
+    func renderedBody(_ id: Int) -> String? { rows[id]?.bodyText }
+    func isRowAtTop(_ id: Int) -> Bool { rows[id].map { $0.frame.minY < 0.5 } ?? false }
 
     func findScrollView() -> UIScrollView? {
         scrollView
@@ -236,17 +238,16 @@ final class UIKitCardsViewController: UIViewController, BenchHostAdapter {
         addButton.sendActions(for: .touchUpInside)
     }
 
-    func applyUpdate(_ kind: BenchUpdateKind) {
-        let (affected, moved) = workload.apply(kind, to: &cards)
-        if let (fromIdx, toIdx) = moved {
-            let viewToMove = rowViews.remove(at: fromIdx)
-            rowViews.insert(viewToMove, at: toIdx)
-            listStack.removeArrangedSubview(viewToMove)
-            listStack.insertArrangedSubview(viewToMove, at: toIdx)
-        } else {
-            for idx in affected {
-                rowViews[idx].configure(cards[idx])
-            }
+    func apply(_ update: CardsUpdate) {
+        switch update.kind {
+        case .edit:
+            rows[update.cardId]?.configure(update.card)
+        case .reorder:
+            guard let row = rows[update.cardId] else { return }
+            listStack.removeArrangedSubview(row)
+            listStack.insertArrangedSubview(row, at: 0)
+        case .bulk:
+            for card in update.cards { rows[card.id]?.configure(card) }
         }
         view.layoutIfNeeded()
     }

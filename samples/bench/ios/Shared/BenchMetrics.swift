@@ -26,17 +26,20 @@ struct HitchSummary: Codable, Sendable {
     let frameMaxMs: Double
 }
 
-struct UpdateLatencySummary: Codable, Sendable {
-    let editMedianMs: Double
-    let editP95Ms: Double
-    let reorderMedianMs: Double
-    let reorderP95Ms: Double
-    let bulkMedianMs: Double
-    let bulkP95Ms: Double
+/// Update start to the main-thread commit that holds the change (`commit`), and to the next
+/// display link callback after that commit (`frame`).
+struct UpdateSample: Codable, Sendable {
+    let kind: BenchUpdateKind
+    let tick: Int
+    let whileScrolling: Bool
+    let commitMs: Double
+    var frameMs: Double?
 }
 
 struct BenchRunReport: Codable, Sendable {
     let target: String
+    /// Set when the run did not finish. The runner rejects the run.
+    let failure: String?
     let bundleId: String
     let cardCount: Int
     let screenScale: Double
@@ -47,6 +50,9 @@ struct BenchRunReport: Codable, Sendable {
     let maxScrollOffsetPt: Double
     let scrolledDistancePt: Double
     let finalCount: Int
+    let contentSizeCategory: String
+    let darkMode: Bool
+    let updatesPlanned: Int
     let preMainMs: Double
     let firstFrameMs: Double
     let usableViewportMs: Double
@@ -56,7 +62,7 @@ struct BenchRunReport: Codable, Sendable {
     let scrollHitch: HitchSummary
     let updatesHitch: HitchSummary
     let overallHitch: HitchSummary
-    let updateLatency: UpdateLatencySummary
+    let updates: [UpdateSample]
     let settledFootprintMiB: Double
     let peakFootprintMiB: Double
     let postRunFootprintMiB: Double
@@ -213,21 +219,17 @@ enum BenchStats {
 }
 
 enum BenchResultWriter {
-    static func write(_ report: BenchRunReport) {
+    static func url(_ name: String) -> URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(name)
+    }
+
+    static func write(_ value: some Encodable, to name: String) {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        guard let data = try? encoder.encode(report) else { return }
-
-        if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
-            let fileName = ProcessInfo.processInfo.environment["BENCH_OUTPUT_NAME"] ?? "bench_result.json"
-            let url = docs.appendingPathComponent(fileName)
-            try? data.write(to: url, options: .atomic)
-        }
-        if let jsonString = String(data: data, encoding: .utf8) {
-            print("PERIGEE_IOS_BENCH_BEGIN")
-            print(jsonString)
-            print("PERIGEE_IOS_BENCH_END")
-            fflush(stdout)
+        do {
+            try encoder.encode(value).write(to: url(name), options: .atomic)
+        } catch {
+            fatalError("Could not write \(name): \(error)")
         }
     }
 }
