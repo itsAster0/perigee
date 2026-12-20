@@ -73,14 +73,57 @@ data class ViewPalette(
             highContrast = false,
         )
 
-        /** Resolves a [ViewPalette] purely from Android platform theme attributes (zero Material). */
-        fun fromContext(context: Context): ViewPalette {
+        /** Material 3 baseline light color scheme using pure ARGB tokens (zero Material dependency). */
+        val Material3Light: ViewPalette = ViewPalette(
+            surface = 0xFFFEF7FF.toInt(),
+            surfaceInk = 0xFF1D1B20.toInt(),
+            accent = 0xFF6750A4.toInt(),
+            accentInk = 0xFFFFFFFF.toInt(),
+            critical = 0xFFB3261E.toInt(),
+            criticalInk = 0xFFFFFFFF.toInt(),
+            tonal = 0xFFE8DEF8.toInt(),
+            tonalInk = 0xFF1D192B.toInt(),
+            criticalTonal = 0xFFF9DEDC.toInt(),
+            criticalTonalInk = 0xFF410E0B.toInt(),
+            outline = 0xFF79747E.toInt(),
+            dark = false,
+            highContrast = false,
+        )
+
+        /** Material 3 baseline dark color scheme using pure ARGB tokens (zero Material dependency). */
+        val Material3Dark: ViewPalette = ViewPalette(
+            surface = 0xFF141218.toInt(),
+            surfaceInk = 0xFFE6E0E9.toInt(),
+            accent = 0xFFD0BCFF.toInt(),
+            accentInk = 0xFF381E72.toInt(),
+            critical = 0xFFF2B8B5.toInt(),
+            criticalInk = 0xFF601410.toInt(),
+            tonal = 0xFF4A4458.toInt(),
+            tonalInk = 0xFFE8DEF8.toInt(),
+            criticalTonal = 0xFF8C1D18.toInt(),
+            criticalTonalInk = 0xFFF9DEDC.toInt(),
+            outline = 0xFF938F99.toInt(),
+            dark = true,
+            highContrast = false,
+        )
+
+        /**
+         * Resolves a [ViewPalette] purely from Android platform theme attributes or Android 12+
+         * dynamic system color resources (`android.R.color.system_*`) with zero Material dependencies.
+         */
+        fun fromContext(context: Context, dynamic: Boolean = false, darkOverride: Boolean? = null): ViewPalette {
             val nightMode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-            val dark = nightMode == Configuration.UI_MODE_NIGHT_YES
+            val dark = darkOverride ?: (nightMode == Configuration.UI_MODE_NIGHT_YES)
             val highContrast = hostContrast(context) == Contrast.High
+            if (dynamic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                dynamicFromContext(context, dark, highContrast)?.let { return it }
+            }
             val base = if (dark) Dark else Light
-            val surface = resolveAttrColor(context, android.R.attr.colorBackground) ?: base.surface
-            val surfaceInk = resolveAttrColor(context, android.R.attr.textColorPrimary) ?: base.surfaceInk
+            val attrSurface = resolveAttrColor(context, android.R.attr.colorBackground)
+            val attrInk = resolveAttrColor(context, android.R.attr.textColorPrimary)
+            val surfaceMatchesMode = attrSurface != null && (luminance(attrSurface) < 0.5) == dark
+            val surface = if (surfaceMatchesMode) attrSurface else base.surface
+            val surfaceInk = if (surfaceMatchesMode && attrInk != null) attrInk else base.surfaceInk
             val accent = resolveAttrColor(context, android.R.attr.colorAccent) ?: base.accent
             val critical = resolveAttrColor(context, android.R.attr.colorError) ?: base.critical
             val accentInk = if (luminance(accent) > 0.5) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
@@ -95,6 +138,43 @@ data class ViewPalette(
                 dark = dark,
                 highContrast = highContrast,
             )
+        }
+
+        /** Resolves Android 12+ platform dynamic Material You system palette (zero Material deps). */
+        fun dynamicFromContext(
+            context: Context,
+            dark: Boolean,
+            highContrast: Boolean = hostContrast(context) == Contrast.High,
+        ): ViewPalette? {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+            val base = if (dark) Material3Dark else Material3Light
+            return runCatching {
+                if (dark) {
+                    base.copy(
+                        surface = context.getColor(android.R.color.system_neutral1_900),
+                        surfaceInk = context.getColor(android.R.color.system_neutral1_100),
+                        accent = context.getColor(android.R.color.system_accent1_200),
+                        accentInk = context.getColor(android.R.color.system_accent1_800),
+                        tonal = context.getColor(android.R.color.system_accent2_700),
+                        tonalInk = context.getColor(android.R.color.system_accent2_100),
+                        outline = context.getColor(android.R.color.system_neutral2_400),
+                        dark = true,
+                        highContrast = highContrast,
+                    )
+                } else {
+                    base.copy(
+                        surface = context.getColor(android.R.color.system_neutral1_10),
+                        surfaceInk = context.getColor(android.R.color.system_neutral1_900),
+                        accent = context.getColor(android.R.color.system_accent1_600),
+                        accentInk = context.getColor(android.R.color.system_neutral1_0),
+                        tonal = context.getColor(android.R.color.system_accent2_100),
+                        tonalInk = context.getColor(android.R.color.system_accent2_900),
+                        outline = context.getColor(android.R.color.system_neutral2_500),
+                        dark = false,
+                        highContrast = highContrast,
+                    )
+                }
+            }.getOrNull()
         }
 
         private fun resolveAttrColor(context: Context, attr: Int): Int? {

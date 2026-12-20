@@ -6,12 +6,14 @@ import android.os.Looper
 import android.util.Log
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewTreeObserver
 
 const val BENCH_TAG = "PERIGEE_BENCH"
 
 /**
  * Times a change from its cause to the frame that shows it. The end is the commit callback of the
  * first frame that drew the expected state: a draw-only proxy, not the panel's present time.
+ * Registers its pre-draw listener only while an expectation is pending to avoid idle frame churn.
  */
 class Probe(private val view: View) {
     private class Pending(
@@ -20,24 +22,46 @@ class Probe(private val view: View) {
         val beforeDraw: () -> Boolean,
         val afterDraw: () -> Boolean,
         val done: () -> Unit,
+        var commitRegistered: Boolean = false,
     )
 
     private var pending: Pending? = null
+    private var listening: Boolean = false
     private var touchUp = 0L
     private val main = Handler.createAsync(Looper.getMainLooper())
 
     val pendingName: String? get() = pending?.name
 
-    init {
-        view.viewTreeObserver.addOnPreDrawListener {
-            pending?.let { p ->
-                if (p.beforeDraw()) {
-                    val committed = Runnable { committed(p) }
-                    if (Build.VERSION.SDK_INT >= 29) view.viewTreeObserver.registerFrameCommitCallback(committed)
-                    else view.post { view.post(committed) }
-                }
-            }
-            true
+    private val preDrawListener = ViewTreeObserver.OnPreDrawListener {
+        val p = pending
+        if (p == null) {
+            detachListener()
+            return@OnPreDrawListener true
+        }
+        if (!p.commitRegistered && p.beforeDraw()) {
+            p.commitRegistered = true
+            val committed = Runnable { committed(p) }
+            if (Build.VERSION.SDK_INT >= 29) view.viewTreeObserver.registerFrameCommitCallback(committed)
+            else view.post { view.post(committed) }
+        }
+        true
+    }
+
+    private fun attachListener() {
+        if (listening) return
+        val observer = view.viewTreeObserver
+        if (observer.isAlive) {
+            observer.addOnPreDrawListener(preDrawListener)
+            listening = true
+        }
+    }
+
+    private fun detachListener() {
+        if (!listening) return
+        listening = false
+        val observer = view.viewTreeObserver
+        if (observer.isAlive) {
+            observer.removeOnPreDrawListener(preDrawListener)
         }
     }
 
@@ -54,6 +78,7 @@ class Probe(private val view: View) {
     ) {
         pending?.let { Log.i(BENCH_TAG, "missed ${it.name}") }
         pending = Pending(name, start, beforeDraw, afterDraw, done)
+        attachListener()
     }
 
     fun expectFromTouch(
@@ -65,16 +90,24 @@ class Probe(private val view: View) {
 
     fun clear() {
         pending = null
+        detachListener()
     }
 
     private fun committed(p: Pending) {
         val at = System.nanoTime()
-        if (!finish(p, at)) main.post { finish(p, at) }
+        if (!finish(p, at)) {
+            main.post {
+                if (!finish(p, at) && p === pending) {
+                    p.commitRegistered = false
+                }
+            }
+        }
     }
 
     private fun finish(p: Pending, at: Long): Boolean {
         if (p !== pending || !p.afterDraw()) return false
         pending = null
+        detachListener()
         Log.i(BENCH_TAG, "${p.name} ${(at - p.start) / 1000} us")
         p.done()
         return true

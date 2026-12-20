@@ -1,6 +1,7 @@
 package dev.perigee.cards.view
 
 import android.content.Context
+import dev.perigee.view.Material3ViewPlugin
 import dev.perigee.view.RetroViewPlugin
 import dev.perigee.view.ViewBuiltinsPlugin
 import dev.perigee.view.ViewPlatformRegistry
@@ -73,10 +74,10 @@ class Feed(private val original: List<Card>) {
         mapOf("id" to card.id, "title" to card.title, "body" to card.body)
 }
 
-/** Builds the Cards View-renderer registry with built-in and retro pluggable designs. */
+/** Builds the Cards View-renderer registry with built-in, Material 3, and retro pluggable designs. */
 fun createCardsViewRegistry(design: String? = ViewBuiltinsPlugin.DESIGN): ViewPlatformRegistry =
     ViewPlatformRegistry(
-        plugins = listOf(ViewBuiltinsPlugin(), RetroViewPlugin()),
+        plugins = listOf(ViewBuiltinsPlugin(), Material3ViewPlugin(), RetroViewPlugin()),
         design = design,
     )
 

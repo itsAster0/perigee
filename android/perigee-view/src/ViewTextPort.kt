@@ -54,7 +54,7 @@ class ViewShapedText(
     val isBoring: Boolean,
     val isLtrOrEmpty: Boolean,
 ) {
-    internal fun fitsDefinite(widthPx: Int): Boolean = metrics.width <= widthPx
+    internal fun fitsDefinite(widthPx: Int): Boolean = metrics.width == widthPx
 
     internal fun fitsNatural(widthPx: Int, rtl: Boolean): Boolean {
         if (metrics.lines != 1 || metrics.overflow) return false
@@ -158,8 +158,19 @@ internal object AndroidViewTextShaper : ViewTextShaper {
             spToPx(it, environment.density, environment.fontScale, environment.displayMetrics)
         }
 
-        // Fast path: plain single-line text without explicit line-height override uses BoringLayout.
-        val boringMetrics = if (text is String && leadingPx == null && alignment == Layout.Alignment.ALIGN_NORMAL) {
+        // Fast path: plain single-line LTR text without explicit line-height override uses BoringLayout.
+        // Forced RTL or RTL-resolving paragraphs must use StaticLayout because BoringLayout hardcodes LTR.
+        val boringMetrics = if (
+            canAttemptBoringLayout(
+                isPlainString = text is String,
+                leadingPx = leadingPx,
+                alignment = alignment,
+                direction = resolved.direction,
+                rtl = rtl,
+                text = text,
+                heuristicIsRtl = direction.isRtl(text, 0, text.length),
+            )
+        ) {
             BoringLayout.isBoring(text, paint)
         } else {
             null
@@ -359,12 +370,22 @@ internal object HeadlessViewTextShaper : ViewTextShaper {
             lines = count,
             overflow = overflow,
         )
-        val isBoring = isPlainSingle && count == 1 && !overflow
+        val alignment = layoutAlignment(align, rtl)
+        val paragraphRtl = isParagraphRtl(plain, resolved.direction, rtl)
+        val isBoring = canAttemptBoringLayout(
+            isPlainString = isPlainSingle,
+            leadingPx = resolved.lineHeightSp,
+            alignment = alignment,
+            direction = resolved.direction,
+            rtl = rtl,
+            text = plain,
+            heuristicIsRtl = paragraphRtl,
+        ) && count == 1 && !overflow && (width is TextWidth.Max || (width is TextWidth.Definite && naturalWidth <= width.px))
         return ViewShapedText(
             layout = null,
             metrics = metrics,
             isBoring = isBoring,
-            isLtrOrEmpty = !rtl || plain.isEmpty(),
+            isLtrOrEmpty = plain.isEmpty() || !paragraphRtl,
         )
     }
 }
@@ -465,6 +486,8 @@ class ViewTextPort internal constructor(
         measureWith(request, env)
     }
 
+    override fun measureBatch(requests: List<TextRequest>): List<TextMetrics> = measureBatchRequests(requests)
+
     /** Measures a batch of requests in one pass, caching generation lookups across items. */
     fun measureBatchRequests(requests: List<TextRequest>): List<TextMetrics> =
         viewTraceSection("perigee.view.measureBatch") {
@@ -491,6 +514,7 @@ class ViewTextPort internal constructor(
         val normalizedSpans = stripSpanColors(request.spans)
         val definiteWidth = request.width as? TextWidth.Definite
         if (definiteWidth != null) {
+            val widthPx = definiteWidth.px.coerceAtLeast(0)
             val key = ViewTextLayoutKey(
                 generation = request.generation,
                 spans = normalizedSpans,
@@ -498,11 +522,23 @@ class ViewTextPort internal constructor(
                 ellipsis = request.ellipsis,
                 maxLines = request.maxLines,
                 rtl = request.rtl,
-                widthPx = definiteWidth.px,
+                widthPx = widthPx,
             )
             layoutCache.lookup(key)?.let { cached ->
                 cacheHitCounter.incrementAndGet()
-                return cached.metrics
+                val m = cached.metrics
+                return if (m.width == widthPx) {
+                    m
+                } else {
+                    TextMetrics(
+                        width = widthPx,
+                        height = m.height,
+                        baselines = m.baselines,
+                        lineEnds = m.lineEnds,
+                        lines = m.lines,
+                        overflow = m.overflow,
+                    )
+                }
             }
         }
         measureCounter.incrementAndGet()
@@ -529,7 +565,7 @@ class ViewTextPort internal constructor(
                     ellipsis = request.ellipsis,
                     maxLines = request.maxLines,
                     rtl = request.rtl,
-                    widthPx = width.px,
+                    widthPx = width.px.coerceAtLeast(0),
                 ),
                 shaped,
             )
@@ -586,10 +622,10 @@ class ViewTextPort internal constructor(
             align = align,
         )
         lookupShapedForDraw(key)?.let { return it }
-        // Single-line / normal-aligned text measured with default Start alignment can also be reused.
-        if (align != TextAlign.Start) {
+        // Single-line / normal-aligned text measured with default Start alignment can also be reused for LTR Justify.
+        if (align == TextAlign.Justify && !rtl) {
             val defaultKey = key.copy(align = TextAlign.Start)
-            layoutCache.lookup(defaultKey)?.takeIf { align == TextAlign.Justify && it.metrics.lines == 1 }?.let {
+            layoutCache.lookup(defaultKey)?.takeIf { it.metrics.lines == 1 && it.isLtrOrEmpty }?.let {
                 cacheHitCounter.incrementAndGet()
                 drawReuseCounter.incrementAndGet()
                 return it

@@ -51,6 +51,7 @@ internal class ViewSurfaceRenderer(
     private val allowance: ViewRepairAllowance = ViewRepairAllowance(),
     private val mountAdapter: ViewMountAdapter? = null,
     private var onTakeoverFailed: ((String) -> Unit)? = null,
+    private val onFramePending: (() -> Unit)? = null,
 ) {
     var store: ViewNodeStore = ViewNodeStore(components, mountAdapter)
         private set
@@ -71,8 +72,6 @@ internal class ViewSurfaceRenderer(
     var palettePresented: Long = 0L
         private set
 
-    private var paletteNoted: Long = 0L
-
     private inner class Connection : ViewLink {
         lateinit var attachment: Attachment
         override val attachmentId: Long
@@ -87,6 +86,10 @@ internal class ViewSurfaceRenderer(
         var seen = 0L
         private var good = 0L
         var noted = 0L
+        var notedPalette = 0L
+        private var publishedSurroundings: ViewSurroundings? = null
+        private var localPalette: ViewPalette? = null
+        private var localPaletteEnv: Long = 0L
         private var sequence = 0L
         private val deferred = ArrayList<() -> Unit>()
 
@@ -120,6 +123,18 @@ internal class ViewSurfaceRenderer(
             val revision = ++nextEnvironment
             staged[revision] = surroundings
             while (staged.size > MAX_STAGED) staged.remove(staged.keys.first())
+            val base = publishedSurroundings
+            if (base != null &&
+                !repairing &&
+                store.revision > 0L &&
+                surroundings.text === base.text &&
+                surroundings.palette != store.palette &&
+                surroundings.environment.copy(themeRevision = base.environment.themeRevision) == base.environment
+            ) {
+                localPalette = surroundings.palette
+                localPaletteEnv = revision
+                applyPaletteOnly(surroundings.palette)
+            }
             try {
                 attachment.environment(revision, surroundings.environment)
             } catch (error: PerigeeException) {
@@ -155,10 +170,18 @@ internal class ViewSurfaceRenderer(
             prepared: ViewNodeStore.Staged,
             surroundings: ViewSurroundings,
         ) {
+            val pendingPalette = localPalette
+            val effectiveSurroundings = if (pendingPalette != null && message.environment < localPaletteEnv) {
+                surroundings.copy(palette = pendingPalette)
+            } else {
+                surroundings
+            }
             publishing = true
             var gone = emptyList<ViewNode>()
             try {
-                val changes = store.commit(prepared, message.revision, message.environment, surroundings, this)
+                val changes = store.commit(
+                    prepared, message.revision, message.environment, effectiveSurroundings, this,
+                )
                 gone = changes.disconnected
                 gone.forEach(ViewNode::disconnect)
                 changes.reset.forEach(ViewNode::reset)
@@ -178,14 +201,22 @@ internal class ViewSurfaceRenderer(
             }
             onTakeoverFailed = null
             good = message.revision
+            publishedSurroundings = surroundings
+            if (message.environment >= localPaletteEnv) {
+                localPalette = null
+                localPaletteEnv = 0L
+            }
             staged.keys.removeAll { it < message.environment }
             repairing = false
+            onFramePending?.invoke()
             tell { attachment.ack(message.revision) }
             deferred.toList().also { deferred.clear() }.forEach { it() }
         }
 
         private fun repair() {
             repairing = true
+            localPalette = null
+            localPaletteEnv = 0L
             tell { attachment.resync(seen) }
         }
 
@@ -213,7 +244,6 @@ internal class ViewSurfaceRenderer(
         presented = 0L
         paletteRevision = 0L
         palettePresented = 0L
-        paletteNoted = 0L
         val next = Connection()
         connection = next
         try {
@@ -266,8 +296,10 @@ internal class ViewSurfaceRenderer(
 
     /** Re-tints all live views for a palette-only change with zero engine layout. */
     fun applyPaletteOnly(palette: ViewPalette) {
+        if (store.palette == palette) return
         paletteRevision += 1L
         store.applyPaletteOnly(palette)
+        onFramePending?.invoke()
     }
 
     /** Delivers a decoded message directly in unit tests (zero BoltFFI). */
@@ -279,22 +311,23 @@ internal class ViewSurfaceRenderer(
         if (revision > presented) presented = revision
     }
 
-    fun onDrawn(revision: Long) {
-        val active = connection ?: return
-        if (!active.live || revision <= active.noted) return
-        active.noted = revision
-        post {
-            if (connection === active && active.live) drawn(revision)
-        }
+    fun paletteDrawn(revision: Long) {
+        if (revision > palettePresented) palettePresented = revision
     }
 
-    fun onPaletteDrawn(revision: Long) {
+    /** Coalesces drawn revision and local palette revision into at most one main-thread post. */
+    fun onDrawn(revision: Long, paletteRev: Long = paletteRevision) {
         val active = connection ?: return
-        if (!active.live || revision <= paletteNoted) return
-        paletteNoted = revision
+        if (!active.live) return
+        val revChanged = revision > active.noted
+        val palChanged = paletteRev > active.notedPalette
+        if (!revChanged && !palChanged) return
+        if (revChanged) active.noted = revision
+        if (palChanged) active.notedPalette = paletteRev
         post {
-            if (connection === active && active.live && revision > palettePresented) {
-                palettePresented = revision
+            if (connection === active && active.live) {
+                if (revChanged) drawn(revision)
+                if (palChanged) paletteDrawn(paletteRev)
             }
         }
     }

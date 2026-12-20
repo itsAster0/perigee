@@ -17,6 +17,7 @@ import dev.perigee.api.PropValue
 import dev.perigee.api.PxRect
 import dev.perigee.api.Target
 import dev.perigee.api.ToRenderer
+import dev.perigee.view.Material3ViewPlugin
 import dev.perigee.view.PerigeeViewHost
 import dev.perigee.view.RetroViewPlugin
 import dev.perigee.view.ViewBuiltinsPlugin
@@ -65,12 +66,20 @@ class CardsViewHostTest {
         assertEquals(ViewBuiltinsPlugin.TEXT, retro["@perigee/text"])
         assertEquals(ViewBuiltinsPlugin.SCROLL, retro["@perigee/scroll"])
 
+        val material3 = registry.resolve(choices, design = Material3ViewPlugin.DESIGN).associate { it.codec.name to it.id }
+        assertEquals(Material3ViewPlugin.VIEW, material3["@perigee/view"])
+        assertEquals(Material3ViewPlugin.BUTTON, material3["@perigee/button"])
+        assertEquals(Material3ViewPlugin.SWITCH, material3["@perigee/switch"])
+        assertEquals(Material3ViewPlugin.SLIDER, material3["@perigee/slider"])
+        assertEquals(ViewBuiltinsPlugin.TEXT, material3["@perigee/text"])
+        assertEquals(ViewBuiltinsPlugin.SCROLL, material3["@perigee/scroll"])
+
         val restored = registry.resolve(choices, design = ViewBuiltinsPlugin.DESIGN).associate { it.codec.name to it.id }
         assertEquals(defaults, restored)
     }
 
     @Test
-    fun hostLiveSelectDesignSwitchesRetroAndRestoresAndroidView() {
+    fun hostLiveSelectDesignSwitchesMaterial3RetroAndRestoresAndroidView() {
         val choices = allBuiltinChoices()
         val engine = FakeCardsViewEngine(choices)
         val registry = createCardsViewRegistry()
@@ -88,8 +97,27 @@ class CardsViewHostTest {
             host.activeBindings.first { it.codec.name == "@perigee/view" }.id,
         )
 
-        host.selectDesign(design = RetroViewPlugin.DESIGN)
+        host.selectDesign(design = Material3ViewPlugin.DESIGN)
         assertEquals(1, stateChanges)
+        assertEquals(
+            Material3ViewPlugin.BUTTON,
+            host.activeBindings.first { it.codec.name == "@perigee/button" }.id,
+        )
+        assertEquals(
+            Material3ViewPlugin.VIEW,
+            host.activeBindings.first { it.codec.name == "@perigee/view" }.id,
+        )
+        assertEquals(
+            Material3ViewPlugin.SWITCH,
+            host.activeBindings.first { it.codec.name == "@perigee/switch" }.id,
+        )
+        assertEquals(
+            Material3ViewPlugin.SLIDER,
+            host.activeBindings.first { it.codec.name == "@perigee/slider" }.id,
+        )
+
+        host.selectDesign(design = RetroViewPlugin.DESIGN)
+        assertEquals(2, stateChanges)
         assertEquals(
             RetroViewPlugin.BUTTON,
             host.activeBindings.first { it.codec.name == "@perigee/button" }.id,
@@ -108,7 +136,7 @@ class CardsViewHostTest {
         )
 
         host.selectDesign(design = ViewBuiltinsPlugin.DESIGN)
-        assertEquals(2, stateChanges)
+        assertEquals(3, stateChanges)
         assertEquals(
             ViewBuiltinsPlugin.BUTTON,
             host.activeBindings.first { it.codec.name == "@perigee/button" }.id,

@@ -305,6 +305,9 @@ class PerigeeTextView(context: Context) : View(context) {
             displayMetrics = env.displayMetrics,
             paintColor = themeScope::resolve,
         )
+        val leadingPx = resolved.lineHeightSp?.let {
+            spToPx(it, env.density, env.fontScale, env.displayMetrics)
+        }
         val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, widthPx)
             .setAlignment(layoutAlignment(props.align, hostRtl))
             .setTextDirection(textDirectionHeuristic(resolved.direction, hostRtl))
@@ -314,6 +317,15 @@ class PerigeeTextView(context: Context) : View(context) {
                 if (props.ellipsis) {
                     setEllipsize(TextUtils.TruncateAt.END)
                     setEllipsizedWidth(widthPx)
+                }
+                if (leadingPx != null && leadingPx > 0f) {
+                    val fm = paint.fontMetrics
+                    val naturalLineHeight = (fm.descent - fm.ascent).coerceAtLeast(1f)
+                    val spacingAdd = (leadingPx - naturalLineHeight).coerceAtLeast(0f)
+                    setLineSpacing(spacingAdd, 1f)
+                }
+                if (props.align == dev.perigee.builtins.generated.TextAlign.Justify) {
+                    setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
                 }
             }
             .build()

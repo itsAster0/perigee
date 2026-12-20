@@ -31,9 +31,14 @@ import dev.perigee.api.handleKindHash
 import dev.perigee.builtins.generated.ButtonProps
 import dev.perigee.builtins.generated.ButtonVariant
 import dev.perigee.builtins.generated.ListProps
+import dev.perigee.builtins.generated.ScreenCodec
 import dev.perigee.builtins.generated.SheetCodec
 import dev.perigee.builtins.generated.StackCodec
 import dev.perigee.builtins.generated.StackOnTransitionPhase
+import dev.perigee.builtins.generated.TextAlign
+import android.text.Layout
+import dev.perigee.api.ControlKind
+import dev.perigee.api.Target
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -629,5 +634,577 @@ class ViewRendererTest {
         assertNotNull(moved)
         assertEquals(40, moved.topPx)
         assertTrue(moved.velocity > 0.0)
+    }
+
+    // 8. Native predictive back coordinator for Stack (blocked/commit/cancel/lifecycle) and Sheet overlay priority.
+
+    private fun navEventMask(vararg events: Int): Int =
+        events.fold(0) { acc, event -> acc or (1 shl (event - 1)) }
+
+    @Test
+    fun native_predictive_back_handles_stack_blocked_commit_cancel_lifecycle_and_sheet_overlay() {
+        val choices = fullChoices()
+        val stackKind = choices.indexOfFirst { it.name == "@perigee/stack" } + 1
+        val screenKind = choices.indexOfFirst { it.name == "@perigee/screen" } + 1
+        val sheetKind = choices.indexOfFirst { it.name == "@perigee/sheet" } + 1
+
+        val engine = FakeViewEngine(choices)
+        val registry = ViewPlatformRegistry(listOf(ViewBuiltinsPlugin()), design = ViewBuiltinsPlugin.DESIGN)
+        val waiting = ArrayDeque<() -> Unit>()
+        val problems = ArrayList<ViewSurfaceProblem>()
+        val renderer = ViewSurfaceRenderer(
+            engine = engine,
+            mount = dev.perigee.api.MountId(1, 1),
+            components = registry.select(choices),
+            post = { waiting += it },
+            onProblem = { problems += it },
+        )
+        renderer.offer(testSurroundings())
+        renderer.start()
+        val target = Target(1, 1, 1)
+
+        val stackBinding = Binding(1, navEventMask(StackCodec.ON_BACK_BLOCKED, StackCodec.ON_TRANSITION))
+        val screenBinding = Binding(1, navEventMask(ScreenCodec.ON_BACK_BLOCKED))
+        val sheetBinding = Binding(1, navEventMask(SheetCodec.ON_DISMISS, SheetCodec.ON_BACK_BLOCKED))
+
+        // Mount Stack with 2 screens (home, detail) and a closed Sheet.
+        renderer.receiveForTest(
+            ToRenderer.Snapshot(
+                target = target,
+                revision = 1L,
+                environment = 1L,
+                nodes = listOf(
+                    NodeRecord(1L, stackKind, null, mapOf(1 to PropValue.Str("detail"), 2 to PropValue.Bool(true)), stackBinding, PxRect(0, 0, 400, 800), null),
+                    NodeRecord(2L, screenKind, 1L, mapOf(1 to PropValue.Str("Home"), 3 to PropValue.Bool(true), 4 to PropValue.Str("home")), screenBinding, PxRect(0, 0, 400, 800), null),
+                    NodeRecord(3L, screenKind, 1L, mapOf(1 to PropValue.Str("Detail"), 3 to PropValue.Bool(true), 4 to PropValue.Str("detail")), screenBinding, PxRect(0, 0, 400, 800), null),
+                    NodeRecord(4L, sheetKind, null, mapOf(1 to PropValue.Bool(false), 3 to PropValue.Bool(true)), sheetBinding, PxRect(0, 0, 400, 800), null),
+                ),
+            ),
+        )
+        assertEquals(emptyList(), problems)
+
+        val dispatcher = LocalViewBackDispatcher()
+        @Suppress("UNCHECKED_CAST")
+        val stackScope = renderer.store[1L]!!.scope as ViewNodeScope<dev.perigee.builtins.generated.StackProps>
+        @Suppress("UNCHECKED_CAST")
+        val sheetScope = renderer.store[4L]!!.scope as ViewNodeScope<dev.perigee.builtins.generated.SheetProps>
+        var lastStackProgress = -1f
+        var lastSheetProgress = -1f
+        val stackHandler = ViewStackBackHandler(
+            controller = ViewStackBinding.controllerFor(stackScope),
+            onProgress = { lastStackProgress = it },
+        )
+        val sheetHandler = ViewSheetBackHandler(
+            onProgress = { lastSheetProgress = it },
+        )
+
+        stackHandler.sync(stackScope, dispatcher, attached = true)
+        sheetHandler.sync(sheetScope, dispatcher, attached = true)
+        assertEquals(1, dispatcher.activeCallbackCount, "closed sheet must not register back callback")
+
+        // A. Stack predictive back: start -> progress -> cancel.
+        engine.sent.clear()
+        assertTrue(dispatcher.beginPredictiveBack())
+        assertTrue(dispatcher.progressPredictiveBack(0.4f))
+        assertEquals(0.4f, lastStackProgress)
+        assertTrue(dispatcher.cancelPredictiveBack())
+        assertEquals(0f, lastStackProgress)
+        val cancelEvents = engine.sent.filterIsInstance<ToEngine.Event>()
+        assertEquals(2, cancelEvents.size)
+        assertEquals(PropValue.Whole(1), cancelEvents[0].payload[1])
+        assertEquals(PropValue.Choice(StackOnTransitionPhase.Begin.ordinal), cancelEvents[0].payload[2])
+        assertEquals(PropValue.Whole(1), cancelEvents[1].payload[1])
+        assertEquals(PropValue.Choice(StackOnTransitionPhase.Cancel.ordinal), cancelEvents[1].payload[2])
+
+        // B. Stack predictive back: start -> progress -> commit uses the same token.
+        engine.sent.clear()
+        assertTrue(dispatcher.beginPredictiveBack())
+        assertTrue(dispatcher.progressPredictiveBack(0.75f))
+        assertTrue(dispatcher.commitPredictiveBack())
+        assertEquals(0f, lastStackProgress)
+        val commitEvents = engine.sent.filterIsInstance<ToEngine.Event>()
+        assertEquals(2, commitEvents.size)
+        assertEquals(PropValue.Whole(2), commitEvents[0].payload[1])
+        assertEquals(PropValue.Choice(StackOnTransitionPhase.Begin.ordinal), commitEvents[0].payload[2])
+        assertEquals(PropValue.Whole(2), commitEvents[1].payload[1])
+        assertEquals(PropValue.Choice(StackOnTransitionPhase.Commit.ordinal), commitEvents[1].payload[2])
+
+        // C. Blocked active screen (screen.canDismiss = false): predictive start emits nothing; commit emits both screen + stack onBackBlocked.
+        renderer.receiveForTest(
+            ToRenderer.Batch(
+                target = target,
+                base = 1L,
+                revision = 2L,
+                environment = 1L,
+                ops = listOf(Op.Set(3L, mapOf(3 to PropValue.Bool(false)))),
+            ),
+        )
+        stackHandler.sync(stackScope, dispatcher, attached = true)
+        engine.sent.clear()
+        assertTrue(dispatcher.beginPredictiveBack())
+        assertTrue(dispatcher.progressPredictiveBack(0.5f))
+        assertEquals(emptyList(), engine.sent.filterIsInstance<ToEngine.Event>(), "blocked predictive start must not emit prematurely")
+        assertTrue(dispatcher.cancelPredictiveBack())
+        assertEquals(emptyList(), engine.sent.filterIsInstance<ToEngine.Event>(), "cancelling blocked gesture emits nothing")
+
+        assertTrue(dispatcher.beginPredictiveBack())
+        assertTrue(dispatcher.commitPredictiveBack())
+        val blockedEvents = engine.sent.filterIsInstance<ToEngine.Event>()
+        assertEquals(2, blockedEvents.size)
+        assertEquals(3L, blockedEvents[0].node)
+        assertEquals(ScreenCodec.ON_BACK_BLOCKED, blockedEvents[0].event)
+        assertEquals(1L, blockedEvents[1].node)
+        assertEquals(StackCodec.ON_BACK_BLOCKED, blockedEvents[1].event)
+
+        // Restore dismissible screen.
+        renderer.receiveForTest(
+            ToRenderer.Batch(
+                target = target,
+                base = 2L,
+                revision = 3L,
+                environment = 1L,
+                ops = listOf(Op.Set(3L, mapOf(3 to PropValue.Bool(true)))),
+            ),
+        )
+        stackHandler.sync(stackScope, dispatcher, attached = true)
+
+        // D. Open Sheet (PRIORITY_OVERLAY) intercepts BEFORE Stack: start -> progress -> cancel, then start -> commit.
+        renderer.receiveForTest(
+            ToRenderer.Batch(
+                target = target,
+                base = 3L,
+                revision = 4L,
+                environment = 1L,
+                ops = listOf(Op.Set(4L, mapOf(1 to PropValue.Bool(true), 3 to PropValue.Bool(true)))),
+            ),
+        )
+        sheetHandler.sync(sheetScope, dispatcher, attached = true)
+        assertEquals(2, dispatcher.activeCallbackCount)
+
+        engine.sent.clear()
+        assertTrue(dispatcher.beginPredictiveBack())
+        assertTrue(dispatcher.progressPredictiveBack(0.6f))
+        assertEquals(0.6f, lastSheetProgress)
+        assertTrue(dispatcher.cancelPredictiveBack())
+        assertEquals(0f, lastSheetProgress)
+        assertEquals(emptyList(), engine.sent.filterIsInstance<ToEngine.Event>(), "cancelled sheet gesture must not dismiss")
+
+        assertTrue(dispatcher.beginPredictiveBack())
+        assertTrue(dispatcher.commitPredictiveBack())
+        val sheetDismiss = engine.sent.filterIsInstance<ToEngine.Event>()
+        assertEquals(1, sheetDismiss.size)
+        assertEquals(4L, sheetDismiss[0].node)
+        assertEquals(SheetCodec.ON_DISMISS, sheetDismiss[0].event)
+
+        // E. Non-dismissible open Sheet blocks back and emits SheetCodec.ON_BACK_BLOCKED without reaching Stack.
+        renderer.receiveForTest(
+            ToRenderer.Batch(
+                target = target,
+                base = 4L,
+                revision = 5L,
+                environment = 1L,
+                ops = listOf(Op.Set(4L, mapOf(3 to PropValue.Bool(false)))),
+            ),
+        )
+        sheetHandler.sync(sheetScope, dispatcher, attached = true)
+        engine.sent.clear()
+        assertTrue(dispatcher.beginPredictiveBack())
+        assertTrue(dispatcher.progressPredictiveBack(0.5f))
+        assertEquals(0f, lastSheetProgress, "blocked sheet must not shift progress visually")
+        assertTrue(dispatcher.commitPredictiveBack())
+        val sheetBlocked = engine.sent.filterIsInstance<ToEngine.Event>()
+        assertEquals(1, sheetBlocked.size)
+        assertEquals(4L, sheetBlocked[0].node)
+        assertEquals(SheetCodec.ON_BACK_BLOCKED, sheetBlocked[0].event)
+
+        // F. Closing Sheet unregisters overlay so back falls back through to Stack, and detaching during predictive back sends Cancel before Detach!
+        renderer.receiveForTest(
+            ToRenderer.Batch(
+                target = target,
+                base = 5L,
+                revision = 6L,
+                environment = 1L,
+                ops = listOf(Op.Set(4L, mapOf(1 to PropValue.Bool(false)))),
+            ),
+        )
+        sheetHandler.sync(sheetScope, dispatcher, attached = true)
+        assertEquals(1, dispatcher.activeCallbackCount)
+
+        engine.sent.clear()
+        assertTrue(dispatcher.beginPredictiveBack())
+        renderer.stop()
+        val cancelIdx = engine.sent.indexOfLast {
+            it is ToEngine.Event &&
+                it.event == StackCodec.ON_TRANSITION &&
+                it.payload[2] == PropValue.Choice(StackOnTransitionPhase.Cancel.ordinal)
+        }
+        val detachIdx = engine.sent.indexOfLast { it is ToEngine.Control && it.kind == ControlKind.Detach }
+        assertTrue(cancelIdx >= 0, "stop() must cancel active predictive back")
+        assertTrue(detachIdx > cancelIdx, "cancel must be sent before Detach")
+        stackHandler.detach()
+        sheetHandler.detach()
+        assertEquals(0, dispatcher.activeCallbackCount)
+    }
+
+    // 9. Real system palette fast path without engine layout (matching Compose SurfaceRenderer.offer).
+
+    @Test
+    fun system_palette_surroundings_fast_path_applies_immediately_without_engine_layout_or_flicker() {
+        val engine = FakeViewEngine()
+        val port = ViewTextPort.headless()
+        val adapter = RecordingViewMountAdapter()
+        val waiting = ArrayDeque<() -> Unit>()
+        var pendingFrames = 0
+        val renderer = ViewSurfaceRenderer(
+            engine = engine,
+            mount = dev.perigee.api.MountId(1, 1),
+            components = vectorRegistry().select(engine.components),
+            post = { waiting += it },
+            onProblem = {},
+            mountAdapter = adapter,
+            onFramePending = { pendingFrames += 1 },
+        )
+
+        val day = testSurroundings(theme = 0, palette = ViewPalette.Light, port = port)
+        renderer.offer(day)
+        renderer.start()
+        val target = engine.listeners.single().first
+
+        renderer.receiveForTest(
+            ToRenderer.Snapshot(
+                target = target,
+                revision = 1L,
+                environment = 1L,
+                nodes = listOf(
+                    NodeRecord(1L, kind = 4, parent = null, props = emptyMap(), binding = Binding.None, rect = PxRect(0, 0, 400, 800), content = null),
+                    NodeRecord(2L, kind = 3, parent = 1L, props = mapOf(1 to PropValue.Str("Card")), binding = Binding.None, rect = PxRect(16, 16, 200, 28), content = null),
+                ),
+            ),
+        )
+        assertEquals(1L, renderer.store.relayoutCount)
+        assertEquals(0L, renderer.paletteRevision)
+        assertEquals(1, pendingFrames)
+
+        // Offer new surroundings differing ONLY in themeRevision + palette (real system dark mode change!).
+        engine.sent.clear()
+        val night = day.copy(
+            environment = day.environment.copy(themeRevision = 1),
+            palette = ViewPalette.Dark,
+        )
+        renderer.offer(night)
+
+        // BEFORE engine sends ANY batch back: palette is ALREADY applied locally with ZERO relayout!
+        assertEquals(ViewPalette.Dark, renderer.store.palette, "local palette fast path must apply immediately")
+        assertEquals(1L, renderer.paletteRevision)
+        assertEquals(1L, renderer.store.relayoutCount, "fast path must trigger ZERO relayouts")
+        assertEquals(2L, adapter.paletteInvalidateCount)
+        assertEquals(2, pendingFrames)
+        assertEquals(1, engine.sent.filterIsInstance<ToEngine.Surroundings>().size, "still notifies engine")
+
+        // An in-flight earlier engine batch (envRev=1 < localPaletteEnv=2) must NOT flicker back to Light!
+        renderer.receiveForTest(
+            ToRenderer.Batch(
+                target = target,
+                base = 1L,
+                revision = 2L,
+                environment = 1L,
+                ops = listOf(Op.Set(2L, mapOf(1 to PropValue.Str("Card Updated")))),
+            ),
+        )
+        assertEquals(ViewPalette.Dark, renderer.store.palette, "older engine batch must preserve pending local palette")
+
+        // Engine confirmation batch for envRev=2 with empty ops causes ZERO relayout and ZERO redundant palette invalidation!
+        val relayoutsBeforeConfirm = renderer.store.relayoutCount
+        val paletteInvalidatesBeforeConfirm = adapter.paletteInvalidateCount
+        renderer.receiveForTest(
+            ToRenderer.Batch(
+                target = target,
+                base = 2L,
+                revision = 3L,
+                environment = 2L,
+                ops = emptyList(),
+            ),
+        )
+        assertEquals(relayoutsBeforeConfirm, renderer.store.relayoutCount)
+        assertEquals(paletteInvalidatesBeforeConfirm, adapter.paletteInvalidateCount)
+        assertEquals(ViewPalette.Dark, renderer.store.palette)
+
+        // Duplicate applyPaletteOnly with same palette is a no-op (no bogus paletteRevision or pending frame).
+        val pRevBeforeDup = renderer.paletteRevision
+        val pendingBeforeDup = pendingFrames
+        renderer.applyPaletteOnly(ViewPalette.Dark)
+        assertEquals(pRevBeforeDup, renderer.paletteRevision)
+        assertEquals(pendingBeforeDup, pendingFrames)
+
+        renderer.stop()
+    }
+
+    // 10. Avoid redundant frame callbacks (coalesced onDrawn + zero duplicate posts).
+
+    @Test
+    fun frame_draw_notifications_coalesce_and_skip_redundant_posts() {
+        val engine = FakeViewEngine()
+        val port = ViewTextPort.headless()
+        val posted = ArrayDeque<() -> Unit>()
+        var postCount = 0
+        val renderer = ViewSurfaceRenderer(
+            engine = engine,
+            mount = dev.perigee.api.MountId(1, 1),
+            components = vectorRegistry().select(engine.components),
+            post = { work ->
+                postCount += 1
+                posted += work
+            },
+            onProblem = {},
+        )
+        val day = testSurroundings(theme = 0, palette = ViewPalette.Light, port = port)
+        renderer.offer(day)
+        renderer.start()
+        val target = engine.listeners.single().first
+
+        renderer.receiveForTest(
+            ToRenderer.Snapshot(
+                target = target,
+                revision = 1L,
+                environment = 1L,
+                nodes = listOf(
+                    NodeRecord(1L, kind = 4, parent = null, props = emptyMap(), binding = Binding.None, rect = PxRect(0, 0, 400, 800), content = null),
+                ),
+            ),
+        )
+        renderer.offer(day.copy(environment = day.environment.copy(themeRevision = 1), palette = ViewPalette.Dark))
+        assertEquals(1L, renderer.store.revision)
+        assertEquals(1L, renderer.paletteRevision)
+
+        postCount = 0
+        // Single coalesced onDrawn advances BOTH presented and palettePresented in ONE post!
+        renderer.onDrawn(renderer.store.revision, renderer.paletteRevision)
+        assertEquals(1, postCount, "revision + paletteRevision must coalesce into a single post")
+
+        // Repeated frame draws with unchanged revisions must schedule ZERO additional posts!
+        renderer.onDrawn(renderer.store.revision, renderer.paletteRevision)
+        renderer.onDrawn(renderer.store.revision, renderer.paletteRevision)
+        assertEquals(1, postCount, "redundant frame callbacks must not schedule extra posts")
+
+        while (posted.isNotEmpty()) posted.removeFirst()()
+        assertEquals(1L, renderer.presented)
+        assertEquals(1L, renderer.palettePresented)
+
+        renderer.stop()
+    }
+
+    // 11. Forced RTL BoringLayout guard + definite-width text contract.
+
+    @Test
+    fun forced_rtl_bypasses_boring_layout_and_definite_width_contract_holds() {
+        // Pure BoringLayout guard tests.
+        assertTrue(
+            canAttemptBoringLayout(
+                isPlainString = true,
+                leadingPx = null,
+                alignment = Layout.Alignment.ALIGN_NORMAL,
+                direction = Flow.Content,
+                rtl = false,
+                text = "Hello",
+            ),
+        )
+        assertFalse(
+            canAttemptBoringLayout(
+                isPlainString = true,
+                leadingPx = null,
+                alignment = Layout.Alignment.ALIGN_NORMAL,
+                direction = Flow.Rtl,
+                rtl = false,
+                text = "Hello",
+            ),
+            "forced Flow.Rtl on Latin text must never use BoringLayout",
+        )
+        assertFalse(
+            canAttemptBoringLayout(
+                isPlainString = true,
+                leadingPx = null,
+                alignment = Layout.Alignment.ALIGN_NORMAL,
+                direction = Flow.Rtl,
+                rtl = true,
+                text = "Hello",
+            ),
+        )
+        assertFalse(
+            canAttemptBoringLayout(
+                isPlainString = true,
+                leadingPx = null,
+                alignment = Layout.Alignment.ALIGN_NORMAL,
+                direction = Flow.Content,
+                rtl = true,
+                text = "123",
+            ),
+            "neutral/digit text in RTL host resolves RTL and must bypass BoringLayout",
+        )
+        assertFalse(
+            canAttemptBoringLayout(
+                isPlainString = true,
+                leadingPx = null,
+                alignment = Layout.Alignment.ALIGN_NORMAL,
+                direction = Flow.Content,
+                rtl = false,
+                text = "مرحبا",
+            ),
+            "Arabic text must bypass BoringLayout",
+        )
+
+        val port = ViewTextPort.headless()
+        val env = port.environment(ViewTextStyles.Default, density = 2f, fontScale = 1f)
+
+        // Headless shaper also marks forced RTL as non-boring and non-LTR, preventing invalid natural reuse.
+        val rtlRecipe = TextRecipe(TypeRole.Body, direction = Flow.Rtl)
+        val latin = listOf(TextSpan("Hello"))
+        val rtlMax = port.measure(
+            TextRequest(latin, rtlRecipe, false, 1, 2.0, 1.0, env.fontRevision, env.metrics.generation, "en", false, TextWidth.Max),
+        )
+        val rtlWider = port.resolveForDraw(
+            environment = env,
+            spans = latin,
+            recipe = rtlRecipe,
+            ellipsis = false,
+            maxLines = 1,
+            rtl = false,
+            widthPx = rtlMax.width + 120,
+        )
+        assertFalse(rtlWider.isBoring, "forced Flow.Rtl must never produce BoringLayout")
+        assertFalse(rtlWider.isLtrOrEmpty, "forced Flow.Rtl must report non-LTR")
+        assertEquals(rtlMax.width + 120, rtlWider.metrics.width)
+
+        // Definite-width contract: measure(Definite(px)) MUST ALWAYS return metrics.width == px,
+        // even when a narrower TextWidth.Max natural layout is already cached!
+        val shortSpans = listOf(TextSpan("Hi"))
+        val body = TextRecipe(TypeRole.Body)
+        val maxMetrics = port.measure(
+            TextRequest(shortSpans, body, false, 1, 2.0, 1.0, env.fontRevision, env.metrics.generation, "en", false, TextWidth.Max),
+        )
+        assertTrue(maxMetrics.width < 300)
+
+        val defMetrics = port.measure(
+            TextRequest(shortSpans, body, false, 1, 2.0, 1.0, env.fontRevision, env.metrics.generation, "en", false, TextWidth.Definite(300)),
+        )
+        assertEquals(300, defMetrics.width, "TextWidth.Definite(300) must return width=300 even after Max cache")
+        assertEquals(maxMetrics.height, defMetrics.height)
+
+        // Negative definite width clamps safely to 0.
+        val negDef = port.measure(
+            TextRequest(shortSpans, body, false, 1, 2.0, 1.0, env.fontRevision, env.metrics.generation, "en", false, TextWidth.Definite(-12)),
+        )
+        assertEquals(0, negDef.width)
+
+        // Exact definite-width cache requires exact width match (fitsDefinite).
+        val cache = ViewTextLayoutCache(maxEntries = 8)
+        val shaped300 = ViewShapedText(
+            layout = null,
+            metrics = dev.perigee.api.TextMetrics(300, 24, floatArrayOf(18f), intArrayOf(2), 1, false),
+            isBoring = true,
+            isLtrOrEmpty = true,
+        )
+        assertTrue(shaped300.fitsDefinite(300))
+        assertFalse(shaped300.fitsDefinite(320), "fitsDefinite must require exact definite width")
+        assertFalse(shaped300.fitsDefinite(280))
+        cache.putDefinite(ViewTextLayoutKey(1, shortSpans, body, false, 1, false, 300), shaped300)
+        assertNotNull(cache.lookup(ViewTextLayoutKey(1, shortSpans, body, false, 1, false, 300)))
+        assertNull(cache.lookup(ViewTextLayoutKey(1, shortSpans, body, false, 1, false, 301)))
+
+        // Arabic in LTR host must NOT reuse narrower natural layout at wider definite width.
+        val arabic = listOf(TextSpan("مرحبا"))
+        val arMax = port.measure(
+            TextRequest(arabic, body, false, 1, 2.0, 1.0, env.fontRevision, env.metrics.generation, "ar", false, TextWidth.Max),
+        )
+        val arDrawWider = port.resolveForDraw(
+            environment = env,
+            spans = arabic,
+            recipe = body,
+            ellipsis = false,
+            maxLines = 1,
+            rtl = false,
+            widthPx = arMax.width + 100,
+        )
+        assertEquals(arMax.width + 100, arDrawWider.metrics.width)
+        assertFalse(arDrawWider.isLtrOrEmpty)
+
+        // TextPort.measureBatch uses measureBatchRequests and honors definite widths.
+        val batchOut = port.measureBatch(
+            listOf(
+                TextRequest(shortSpans, body, false, 1, 2.0, 1.0, env.fontRevision, env.metrics.generation, "en", false, TextWidth.Definite(240)),
+                TextRequest(latin, body, false, 1, 2.0, 1.0, env.fontRevision, env.metrics.generation, "en", false, TextWidth.Definite(180)),
+            ),
+        )
+        assertEquals(listOf(240, 180), batchOut.map { it.width })
+    }
+
+    // 12. Optional Material 3 View design alongside Retro + live switching without new dependencies.
+
+    @Test
+    fun material3_view_design_coexists_with_retro_and_switches_live() {
+        val choices = fullChoices()
+        val engine = FakeViewEngine(choices)
+        val registry = ViewPlatformRegistry(
+            plugins = listOf(ViewBuiltinsPlugin(), Material3ViewPlugin(), RetroViewPlugin()),
+            design = ViewBuiltinsPlugin.DESIGN,
+        )
+        val port = ViewTextPort.headless()
+        val queue = ArrayDeque<() -> Unit>()
+        val host = PerigeeViewHost(
+            engine = engine,
+            textPort = port,
+            registry = registry,
+            surface = 1,
+            input = null,
+            onEvent = {},
+            post = { queue += it },
+        )
+        val lease = host.attach(RecordingViewMountAdapter())
+        lease.offer(testSurroundings(port = port, controls = host.controls))
+        val originalMount = host.mount
+        assertNotNull(originalMount)
+
+        // Switch default -> material3 on the same mount.
+        host.selectDesign(design = Material3ViewPlugin.DESIGN)
+        assertEquals(originalMount, host.mount)
+        assertEquals(Material3ViewPlugin.BUTTON, host.activeBindings[0].id)
+        assertEquals(Material3ViewPlugin.VIEW, host.activeBindings[3].id)
+        assertEquals(Material3ViewPlugin.SWITCH, host.activeBindings[4].id)
+        assertEquals(Material3ViewPlugin.SLIDER, host.activeBindings[5].id)
+        assertEquals(ViewBuiltinsPlugin.TEXT, host.activeBindings[2].id)
+        assertEquals(64f, host.controls["button.filled"]?.minWidth)
+        assertEquals(48f, host.controls["button.filled"]?.minHeight)
+        assertEquals(128f, host.controls["slider"]?.minWidth)
+
+        // Switch material3 -> retro seamlessly (no ambiguity across all 13 built-in components!).
+        host.selectDesign(design = RetroViewPlugin.DESIGN)
+        assertEquals(originalMount, host.mount)
+        assertEquals(RetroViewPlugin.BUTTON, host.activeBindings[0].id)
+        assertEquals(RetroViewPlugin.PANEL, host.activeBindings[3].id)
+        assertEquals(RetroViewPlugin.SWITCH, host.activeBindings[4].id)
+        assertEquals(RetroViewPlugin.SLIDER, host.activeBindings[5].id)
+        assertEquals(72f, host.controls["button.filled"]?.minWidth)
+
+        // Per-control mix: Material 3 design with Retro button override.
+        host.selectDesign(
+            design = Material3ViewPlugin.DESIGN,
+            overrides = mapOf("@perigee/button" to RetroViewPlugin.BUTTON),
+        )
+        assertEquals(RetroViewPlugin.BUTTON, host.activeBindings[0].id)
+        assertEquals(Material3ViewPlugin.SWITCH, host.activeBindings[4].id)
+        assertEquals(Material3ViewPlugin.SLIDER, host.activeBindings[5].id)
+
+        // Switch back to android-view default.
+        host.selectDesign(design = ViewBuiltinsPlugin.DESIGN)
+        assertEquals(ViewBuiltinsPlugin.BUTTON, host.activeBindings[0].id)
+        assertEquals(ViewBuiltinsPlugin.VIEW, host.activeBindings[3].id)
+
+        // Verify Material 3 baseline palettes & typography tokens exist.
+        assertFalse(ViewPalette.Material3Light.dark)
+        assertTrue(ViewPalette.Material3Dark.dark)
+        assertEquals(14f, Material3ViewPlugin.TEXT_STYLES.body.fontSizeSp)
+        assertEquals(22f, Material3ViewPlugin.TEXT_STYLES.title.fontSizeSp)
+
+        lease.end()
+        host.dispose()
     }
 }

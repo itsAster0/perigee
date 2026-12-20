@@ -1,14 +1,21 @@
 package dev.perigee.view
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.os.Build
 import android.text.TextPaint
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.window.BackEvent
+import android.window.OnBackAnimationCallback
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import dev.perigee.api.ColorPart
 import dev.perigee.api.ColorRole
 import dev.perigee.api.ControlMetrics
@@ -25,6 +32,167 @@ import dev.perigee.builtins.generated.TabsCodec
 import dev.perigee.builtins.generated.TabsProps
 import java.util.Collections
 import java.util.WeakHashMap
+
+// --- Predictive Back Dispatch ---
+
+/**
+ * Platform-neutral predictive-back callback bridged to Android's [OnBackInvokedDispatcher]
+ * (API 33+/34+) and [LocalViewBackDispatcher] (API 28-32 fallback and deterministic tests).
+ */
+interface ViewBackCallback {
+    fun onBackStarted() {}
+    fun onBackProgressed(progress: Float) {}
+    fun onBackInvoked()
+    fun onBackCancelled() {}
+}
+
+/** Active back callback registration handle. */
+fun interface ViewBackRegistration {
+    fun unregister()
+}
+
+/** Priority-ordered back dispatcher (higher priority wins; LIFO within equal priority). */
+interface ViewBackDispatcher {
+    fun register(priority: Int, callback: ViewBackCallback): ViewBackRegistration
+
+    companion object {
+        const val PRIORITY_DEFAULT: Int = 0
+        const val PRIORITY_OVERLAY: Int = 1_000_000
+    }
+}
+
+/**
+ * Pure Kotlin priority-ordered LIFO predictive-back dispatcher used as the API 28-32 host fallback
+ * on [PerigeeViewSurface] and as a deterministic test harness on JVM.
+ */
+class LocalViewBackDispatcher : ViewBackDispatcher {
+    private class Entry(val priority: Int, val order: Long, val callback: ViewBackCallback)
+
+    private val entries = ArrayList<Entry>()
+    private var nextOrder: Long = 0L
+    private var inFlight: Entry? = null
+
+    val activeCallbackCount: Int get() = entries.size
+    val hasActiveCallback: Boolean get() = entries.isNotEmpty()
+
+    override fun register(priority: Int, callback: ViewBackCallback): ViewBackRegistration {
+        val entry = Entry(priority, nextOrder++, callback)
+        entries += entry
+        return ViewBackRegistration {
+            if (inFlight === entry) {
+                inFlight = null
+            }
+            entries.remove(entry)
+        }
+    }
+
+    private fun topEntry(): Entry? =
+        entries.maxWithOrNull(compareBy<Entry> { it.priority }.thenBy { it.order })
+
+    fun beginPredictiveBack(): Boolean {
+        val target = topEntry() ?: return false
+        inFlight = target
+        target.callback.onBackStarted()
+        return true
+    }
+
+    fun progressPredictiveBack(progress: Float): Boolean {
+        val target = inFlight ?: return false
+        target.callback.onBackProgressed(progress.coerceIn(0f, 1f))
+        return true
+    }
+
+    fun commitPredictiveBack(): Boolean {
+        val target = inFlight ?: topEntry() ?: return false
+        inFlight = null
+        target.callback.onBackInvoked()
+        return true
+    }
+
+    fun cancelPredictiveBack(): Boolean {
+        val target = inFlight ?: return false
+        inFlight = null
+        target.callback.onBackCancelled()
+        return true
+    }
+
+    fun dispatchBackPress(): Boolean = commitPredictiveBack()
+}
+
+private fun findHostActivity(context: Context): Activity? {
+    var current: Context? = context
+    while (current != null) {
+        if (current is Activity) return current
+        current = (current as? ContextWrapper)?.baseContext
+    }
+    return null
+}
+
+private fun findEnclosingSurface(view: View): PerigeeViewSurface? {
+    var parent = view.parent
+    while (parent != null) {
+        if (parent is PerigeeViewSurface) return parent
+        parent = parent.parent
+    }
+    return null
+}
+
+/**
+ * Bridges a live Android [View] to BOTH Android's native [OnBackInvokedDispatcher] (API 33+, with
+ * full [OnBackAnimationCallback] on API 34+) AND the enclosing [PerigeeViewSurface.backDispatcher]
+ * (API 28-32 fallback and programmatic host dispatch).
+ */
+internal class AndroidViewBackDispatcher(private val view: View) : ViewBackDispatcher {
+    override fun register(priority: Int, callback: ViewBackCallback): ViewBackRegistration {
+        val localReg = findEnclosingSurface(view)?.backDispatcher?.register(priority, callback)
+        val platformReg = registerPlatform(priority, callback)
+        return ViewBackRegistration {
+            platformReg?.unregister()
+            localReg?.unregister()
+        }
+    }
+
+    private fun registerPlatform(priority: Int, callback: ViewBackCallback): ViewBackRegistration? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        val dispatcher = runCatching {
+            view.findOnBackInvokedDispatcher() ?: findHostActivity(view.context)?.onBackInvokedDispatcher
+        }.getOrNull() ?: return null
+        val androidPriority = if (priority >= ViewBackDispatcher.PRIORITY_OVERLAY) {
+            OnBackInvokedDispatcher.PRIORITY_OVERLAY
+        } else {
+            OnBackInvokedDispatcher.PRIORITY_DEFAULT
+        }
+        val nativeCallback: OnBackInvokedCallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            object : OnBackAnimationCallback {
+                override fun onBackStarted(backEvent: BackEvent) {
+                    callback.onBackStarted()
+                }
+
+                override fun onBackProgressed(backEvent: BackEvent) {
+                    callback.onBackProgressed(backEvent.progress)
+                }
+
+                override fun onBackInvoked() {
+                    callback.onBackInvoked()
+                }
+
+                override fun onBackCancelled() {
+                    callback.onBackCancelled()
+                }
+            }
+        } else {
+            OnBackInvokedCallback {
+                callback.onBackInvoked()
+            }
+        }
+        return runCatching {
+            dispatcher.registerOnBackInvokedCallback(androidPriority, nativeCallback)
+            ViewBackRegistration {
+                runCatching { dispatcher.unregisterOnBackInvokedCallback(nativeCallback) }
+            }
+        }.getOrNull()
+    }
+}
 
 // --- Stack ---
 
@@ -135,13 +303,60 @@ internal fun effectiveViewStackCanDismiss(stackProps: StackProps, activeChild: V
     return stackProps.canDismiss && childDismissible
 }
 
-/** Retained View for `@perigee/stack`, displaying the active child screen and coordinating back events. */
-class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
-    private var boundNode: ViewNodeScope<StackProps>? = null
-    private var activeChildIndex: Int = -1
+/**
+ * Coordinates native predictive-back registration and gesture lifecycle (`start` / `progress` /
+ * `commit` / `cancel` / `blocked`) for one `@perigee/stack` node against any [ViewBackDispatcher].
+ */
+internal class ViewStackBackHandler(
+    private val controller: ViewStackBackController,
+    private val onProgress: (Float) -> Unit = {},
+) {
+    private var currentNode: ViewNodeScope<StackProps>? = null
+    private var registration: ViewBackRegistration? = null
+    private var registeredDispatcher: ViewBackDispatcher? = null
 
-    fun bindStack(node: ViewNodeScope<StackProps>, controller: ViewStackBackController) {
-        boundNode = node
+    private val callback = object : ViewBackCallback {
+        override fun onBackStarted() {
+            val node = currentNode ?: return
+            val children = node.children
+            val active = activeViewStackChild(children, node.props.activeId)
+            val canDismiss = effectiveViewStackCanDismiss(node.props, active)
+            if (canDismiss && children.size > 1) {
+                controller.beginPredictiveBack(true, node.emitter)
+                onProgress(0f)
+            }
+        }
+
+        override fun onBackProgressed(progress: Float) {
+            if (controller.activeToken != null) {
+                onProgress(progress.coerceIn(0f, 1f))
+            }
+        }
+
+        override fun onBackInvoked() {
+            onProgress(0f)
+            val node = currentNode ?: return
+            val children = node.children
+            val active = activeViewStackChild(children, node.props.activeId)
+            val canDismiss = effectiveViewStackCanDismiss(node.props, active)
+            if (!canDismiss) {
+                if (active != null && (active.props as? ScreenProps)?.canDismiss == false) {
+                    active.emitter.emit(ScreenCodec.onBackBlocked())
+                }
+                controller.handleBack(false, node.emitter)
+            } else {
+                controller.handleBack(true, node.emitter)
+            }
+        }
+
+        override fun onBackCancelled() {
+            onProgress(0f)
+            controller.cancelPredictiveBack(currentNode?.emitter)
+        }
+    }
+
+    fun sync(node: ViewNodeScope<StackProps>, dispatcher: ViewBackDispatcher?, attached: Boolean) {
+        currentNode = node
         val props = node.props
         val children = node.children
         val active = activeViewStackChild(children, props.activeId)
@@ -149,16 +364,27 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
         val handlesBack = node.emitter.handles(StackCodec.ON_BACK_BLOCKED) ||
             node.emitter.handles(StackCodec.ON_TRANSITION) ||
             (active?.emitter?.handles(ScreenCodec.ON_BACK_BLOCKED) == true)
-        controller.syncRoute(active?.nodeId, props.activeId, handlesBack && children.size > 1 && canDismiss, node.emitter)
-        activeChildIndex = if (active == null) -1 else children.indexOf(active)
-        applySharedStyle(node.shared, node.theme, node.density)
-        applyViewAccessibility(this, resolveAccessibilityMetadata(node.shared, density = node.density))
-        syncActiveVisibility()
+        val canPredictBack = handlesBack && children.size > 1 && canDismiss
+        if (controller.syncRoute(active?.nodeId, props.activeId, canPredictBack, node.emitter) != null) {
+            onProgress(0f)
+        }
+        val shouldIntercept = attached && dispatcher != null && handlesBack && (children.size > 1 || !canDismiss)
+        if (!shouldIntercept) {
+            unregister()
+            if (controller.cancelPredictiveBack(node.emitter) != null) {
+                onProgress(0f)
+            }
+            return
+        }
+        if (registration == null || registeredDispatcher !== dispatcher) {
+            unregister()
+            registeredDispatcher = dispatcher
+            registration = dispatcher.register(ViewBackDispatcher.PRIORITY_DEFAULT, callback)
+        }
     }
 
-    /** Dispatches a host back press through this stack's `canDismiss` / transition token contract. */
     fun performBackPress(): Boolean {
-        val node = boundNode ?: return false
+        val node = currentNode ?: return false
         val children = node.children
         val active = activeViewStackChild(children, node.props.activeId)
         val canDismiss = effectiveViewStackCanDismiss(node.props, active)
@@ -166,17 +392,64 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
             node.emitter.handles(StackCodec.ON_TRANSITION) ||
             (active?.emitter?.handles(ScreenCodec.ON_BACK_BLOCKED) == true)
         if (!handlesBack || (children.size <= 1 && canDismiss)) return false
-
-        val controller = ViewStackBinding.controllerFor(node)
-        if (!canDismiss) {
-            if (active != null && (active.props as? ScreenProps)?.canDismiss == false) {
-                active.emitter.emit(ScreenCodec.onBackBlocked())
-            }
-            controller.handleBack(false, node.emitter)
-        } else {
-            controller.handleBack(true, node.emitter)
-        }
+        callback.onBackInvoked()
         return true
+    }
+
+    fun detach(emitter: ViewEmitter? = null) {
+        unregister()
+        onProgress(0f)
+        controller.cancelPredictiveBack(emitter ?: currentNode?.emitter)
+    }
+
+    private fun unregister() {
+        registration?.unregister()
+        registration = null
+        registeredDispatcher = null
+    }
+}
+
+/** Retained View for `@perigee/stack`, displaying the active child screen and coordinating predictive back. */
+class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
+    private var boundNode: ViewNodeScope<StackProps>? = null
+    private var activeChildIndex: Int = -1
+    private var backHandler: ViewStackBackHandler? = null
+    private val backDispatcher = AndroidViewBackDispatcher(this)
+    private var predictiveProgress: Float = 0f
+
+    fun bindStack(node: ViewNodeScope<StackProps>, controller: ViewStackBackController) {
+        boundNode = node
+        val handler = backHandler ?: ViewStackBackHandler(controller, ::applyPredictiveProgress).also {
+            backHandler = it
+        }
+        val props = node.props
+        val children = node.children
+        val active = activeViewStackChild(children, props.activeId)
+        activeChildIndex = if (active == null) -1 else children.indexOf(active)
+        applySharedStyle(node.shared, node.theme, node.density)
+        applyViewAccessibility(this, resolveAccessibilityMetadata(node.shared, density = node.density))
+        syncActiveVisibility()
+        handler.sync(node, backDispatcher, attached = isAttachedToWindow)
+    }
+
+    internal fun unbindBack() {
+        backHandler?.detach(boundNode?.emitter)
+        backHandler = null
+        boundNode = null
+    }
+
+    /** Dispatches a host back press through this stack's `canDismiss` / transition token contract. */
+    fun performBackPress(): Boolean = backHandler?.performBackPress() ?: false
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        val node = boundNode ?: return
+        backHandler?.sync(node, backDispatcher, attached = true)
+    }
+
+    override fun onDetachedFromWindow() {
+        backHandler?.detach(boundNode?.emitter)
+        super.onDetachedFromWindow()
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
@@ -189,14 +462,29 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
         super.layoutManagedChildren(parentWidth)
     }
 
+    private fun applyPredictiveProgress(progress: Float) {
+        predictiveProgress = progress
+        val activeView = if (activeChildIndex in 0 until childCount) getChildAt(activeChildIndex) else null
+        if (activeView != null) {
+            val shift = if (rtlMirror) -progress else progress
+            activeView.translationX = shift * width * 0.08f
+        }
+    }
+
     private fun syncActiveVisibility() {
         if (childCount <= 1) {
-            for (i in 0 until childCount) getChildAt(i).visibility = View.VISIBLE
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                child.visibility = View.VISIBLE
+                if (predictiveProgress == 0f && child.translationX != 0f) child.translationX = 0f
+            }
             return
         }
         val activeIdx = activeChildIndex.coerceIn(0, childCount - 1)
         for (i in 0 until childCount) {
-            getChildAt(i).visibility = if (i == activeIdx) View.VISIBLE else View.GONE
+            val child = getChildAt(i)
+            child.visibility = if (i == activeIdx) View.VISIBLE else View.GONE
+            if (i != activeIdx && child.translationX != 0f) child.translationX = 0f
         }
     }
 }
@@ -222,6 +510,10 @@ internal object ViewStackBinding : ViewComponentBinding<StackProps> {
 
     override fun updatePalette(view: View, node: ViewNodeScope<StackProps>) {
         (view as PerigeeStackView).refreshSharedPalette()
+    }
+
+    override fun destroyView(view: View, node: ViewNodeScope<StackProps>) {
+        (view as PerigeeStackView).unbindBack()
     }
 
     override fun connect(node: ViewNodeScope<StackProps>) {
@@ -454,10 +746,98 @@ internal fun handleViewSheetDismiss(canDismiss: Boolean, emitter: ViewEmitter): 
         false
     }
 
+/**
+ * Coordinates native predictive-back overlay registration (`PRIORITY_OVERLAY`) for one
+ * `@perigee/sheet` node so an open modal sheet intercepts back before any underlying stack.
+ */
+internal class ViewSheetBackHandler(
+    private val onProgress: (Float) -> Unit = {},
+) {
+    private var currentNode: ViewNodeScope<SheetProps>? = null
+    private var registration: ViewBackRegistration? = null
+    private var registeredDispatcher: ViewBackDispatcher? = null
+    private var inPredictiveBack: Boolean = false
+
+    private val callback = object : ViewBackCallback {
+        override fun onBackStarted() {
+            val node = currentNode ?: return
+            if (!node.props.open) return
+            inPredictiveBack = true
+            onProgress(0f)
+        }
+
+        override fun onBackProgressed(progress: Float) {
+            val node = currentNode ?: return
+            if (!inPredictiveBack || !node.props.open) return
+            if (node.props.canDismiss) {
+                onProgress(progress.coerceIn(0f, 1f))
+            } else {
+                onProgress(0f)
+            }
+        }
+
+        override fun onBackInvoked() {
+            inPredictiveBack = false
+            onProgress(0f)
+            val node = currentNode ?: return
+            if (!node.props.open) return
+            handleViewSheetDismiss(node.props.canDismiss, node.emitter)
+        }
+
+        override fun onBackCancelled() {
+            inPredictiveBack = false
+            onProgress(0f)
+        }
+    }
+
+    fun sync(node: ViewNodeScope<SheetProps>, dispatcher: ViewBackDispatcher?, attached: Boolean) {
+        currentNode = node
+        val shouldIntercept = attached && dispatcher != null && node.props.open
+        if (!shouldIntercept) {
+            unregister()
+            if (inPredictiveBack) {
+                inPredictiveBack = false
+                onProgress(0f)
+            }
+            return
+        }
+        if (!node.props.canDismiss && inPredictiveBack) {
+            onProgress(0f)
+        }
+        if (registration == null || registeredDispatcher !== dispatcher) {
+            unregister()
+            registeredDispatcher = dispatcher
+            registration = dispatcher.register(ViewBackDispatcher.PRIORITY_OVERLAY, callback)
+        }
+    }
+
+    fun performBackPress(): Boolean {
+        val node = currentNode ?: return false
+        if (!node.props.open) return false
+        callback.onBackInvoked()
+        return true
+    }
+
+    fun detach() {
+        unregister()
+        inPredictiveBack = false
+        onProgress(0f)
+    }
+
+    private fun unregister() {
+        registration?.unregister()
+        registration = null
+        registeredDispatcher = null
+    }
+}
+
 /** Retained View for `@perigee/sheet` rendering a modal scrim and detented bottom sheet surface. */
 class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
     private var props: SheetProps = SheetCodec.initial
     private var boundNode: ViewNodeScope<SheetProps>? = null
+    private val backDispatcher = AndroidViewBackDispatcher(this)
+    private val backHandler = ViewSheetBackHandler(::applyPredictiveProgress)
+    private var predictiveProgress: Float = 0f
 
     private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -474,22 +854,43 @@ class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
         visibility = if (props.open) View.VISIBLE else View.GONE
         applySharedStyle(node.shared, node.theme, node.density)
         applyViewAccessibility(this, resolveAccessibilityMetadata(node.shared, density = node.density))
+        backHandler.sync(node, backDispatcher, attached = isAttachedToWindow)
     }
 
-    fun performBackPress(): Boolean {
-        val node = boundNode ?: return false
-        if (!props.open) return false
-        handleViewSheetDismiss(props.canDismiss, node.emitter)
-        return true
+    internal fun unbindBack() {
+        backHandler.detach()
+        boundNode = null
+    }
+
+    fun performBackPress(): Boolean = backHandler.performBackPress()
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        val node = boundNode ?: return
+        backHandler.sync(node, backDispatcher, attached = true)
+    }
+
+    override fun onDetachedFromWindow() {
+        backHandler.detach()
+        super.onDetachedFromWindow()
+    }
+
+    private fun applyPredictiveProgress(progress: Float) {
+        if (predictiveProgress != progress) {
+            predictiveProgress = progress
+            invalidate()
+        }
     }
 
     private fun sheetTopPx(): Float {
         val h = height.toFloat()
-        return when (props.detent) {
+        val baseTop = when (props.detent) {
             SheetDetent.Large -> h * 0.12f
             SheetDetent.Medium -> h * 0.45f
             SheetDetent.Fit -> h * 0.55f
         }
+        val shift = predictiveProgress * (h - baseTop) * 0.18f
+        return (baseTop + shift).coerceIn(0f, h)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -542,5 +943,9 @@ internal object ViewSheetBinding : ViewComponentBinding<SheetProps> {
 
     override fun updatePalette(view: View, node: ViewNodeScope<SheetProps>) {
         (view as PerigeeSheetView).refreshSharedPalette()
+    }
+
+    override fun destroyView(view: View, node: ViewNodeScope<SheetProps>) {
+        (view as PerigeeSheetView).unbindBack()
     }
 }

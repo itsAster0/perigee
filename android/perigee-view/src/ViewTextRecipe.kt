@@ -211,6 +211,60 @@ internal fun textDirectionHeuristic(direction: Flow, rtl: Boolean): TextDirectio
     Flow.Content -> if (rtl) TextDirectionHeuristics.FIRSTSTRONG_RTL else TextDirectionHeuristics.FIRSTSTRONG_LTR
 }
 
+/**
+ * Pure-Kotlin paragraph directionality resolution mirroring Android's [TextDirectionHeuristics]
+ * (`LTR`, `RTL`, `FIRSTSTRONG_LTR`, `FIRSTSTRONG_RTL`).
+ */
+internal fun isParagraphRtl(text: CharSequence, direction: Flow, rtl: Boolean): Boolean = when (direction) {
+    Flow.Ltr -> false
+    Flow.Rtl -> true
+    Flow.Content -> {
+        var i = 0
+        var resolved: Boolean? = null
+        while (i < text.length) {
+            val cp = Character.codePointAt(text, i)
+            when (Character.getDirectionality(cp)) {
+                Character.DIRECTIONALITY_LEFT_TO_RIGHT -> {
+                    resolved = false
+                    break
+                }
+                Character.DIRECTIONALITY_RIGHT_TO_LEFT,
+                Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC,
+                -> {
+                    resolved = true
+                    break
+                }
+            }
+            i += Character.charCount(cp)
+        }
+        resolved ?: rtl
+    }
+}
+
+/**
+ * Guards Android's [android.text.BoringLayout] fast path.
+ *
+ * `BoringLayout` hardcodes `DIR_LEFT_TO_RIGHT` and ignores [TextDirectionHeuristic], so forced RTL
+ * ([Flow.Rtl]) and paragraphs resolving to RTL (including neutral/digit-only strings in an RTL host
+ * or RTL-script strings) must always route through [android.text.StaticLayout].
+ */
+internal fun canAttemptBoringLayout(
+    isPlainString: Boolean,
+    leadingPx: Float?,
+    alignment: Layout.Alignment,
+    direction: Flow,
+    rtl: Boolean,
+    text: CharSequence,
+    heuristicIsRtl: Boolean? = null,
+): Boolean {
+    if (!isPlainString || leadingPx != null || alignment != Layout.Alignment.ALIGN_NORMAL) {
+        return false
+    }
+    if (direction == Flow.Rtl) return false
+    if (heuristicIsRtl != null) return !heuristicIsRtl
+    return !isParagraphRtl(text, direction, rtl)
+}
+
 internal fun layoutAlignment(align: TextAlign, rtl: Boolean): Layout.Alignment = when (align) {
     TextAlign.Start -> Layout.Alignment.ALIGN_NORMAL
     TextAlign.End -> Layout.Alignment.ALIGN_OPPOSITE

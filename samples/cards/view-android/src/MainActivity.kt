@@ -25,6 +25,7 @@ import dev.perigee.boltffi.generated.perigeeEngine
 import dev.perigee.builtins.generated.ButtonProps
 import dev.perigee.builtins.generated.ScrollProps
 import dev.perigee.builtins.generated.TextProps
+import dev.perigee.view.Material3ViewPlugin
 import dev.perigee.view.PerigeeAccessibilityDelegate
 import dev.perigee.view.PerigeeCanvasGroup
 import dev.perigee.view.PerigeeTextView
@@ -71,6 +72,7 @@ private class CardsViewState {
     var hostOnly: Boolean = false
     var configured: Boolean = false
     var dark: Boolean = false
+    var dynamic: Boolean = false
     var fontScale: Float = 1f
     var workload: String = "edit"
     var timed: Boolean = false
@@ -104,8 +106,8 @@ private object CardsViewRuntime {
  * [PerigeeViewSurface] renderer (zero Compose, zero Material, zero `androidx.*`).
  *
  * Supports both the standard `bench.py` (`PERIGEE_BENCH`) protocol and View-specific commands:
- * - `workload:edit|reorder|bulk|none`, `time:<workload>`, `palette`, `font`, `alloc:<workload>`, `mounts:<n>`
- * - `design:retro` / `design:default`, `a11y_audit`
+ * - `workload:edit|reorder|bulk|none`, `time:<workload>`, `palette`, `dynamic`, `font`, `alloc:<workload>`, `mounts:<n>`
+ * - `design:default` / `design:material3` / `design:retro`, `a11y_audit`
  * Launch extras: `workload`, `host` (empty screen for in-host mounts), `press` (`x`, `y`).
  */
 class MainActivity : Activity() {
@@ -211,6 +213,13 @@ class MainActivity : Activity() {
             }
         }
         return handled
+    }
+
+    @Suppress("DEPRECATION")
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (surface.handleBackPressed()) return
+        super.onBackPressed()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -347,18 +356,26 @@ class MainActivity : Activity() {
                 val beforePalette = host.palettePresented
                 val nextDark = !state.dark
                 state.dark = nextDark
-                val nextPalette = if (nextDark) ViewPalette.Dark else ViewPalette.Light
+                val nextPalette = ViewPalette.fromContext(this, dynamic = state.dynamic, darkOverride = nextDark)
                 val beforeRelayouts = totalRelayoutCount(surface.canvasGroup)
                 window.decorView.setBackgroundColor(nextPalette.surface)
-                host.applyPaletteOnly(nextPalette)
-                surface.invalidate()
+                surface.setPaletteOverride(nextPalette)
                 probe.expect(
                     "palette",
                     afterDraw = { host.palettePresented > beforePalette || host.presented > before },
                 ) {
                     val delta = totalRelayoutCount(surface.canvasGroup) - beforeRelayouts
-                    Log.i(TAG, "VIEW_BENCH: palette_relayouts=$delta dark=$nextDark")
+                    Log.i(TAG, "VIEW_BENCH: palette_relayouts=$delta dark=$nextDark dynamic=${state.dynamic}")
                 }
+            }
+
+            "dynamic" -> {
+                val nextDynamic = !state.dynamic
+                state.dynamic = nextDynamic
+                val nextPalette = ViewPalette.fromContext(this, dynamic = nextDynamic, darkOverride = state.dark)
+                window.decorView.setBackgroundColor(nextPalette.surface)
+                surface.setPaletteOverride(nextPalette)
+                Log.i(TAG, "VIEW_BENCH: dynamic=$nextDynamic dark=${state.dark}")
             }
 
             "font" -> {
@@ -382,6 +399,7 @@ class MainActivity : Activity() {
                 }
                 val target = when (arg) {
                     "retro" -> RetroViewPlugin.DESIGN
+                    "material3", "m3" -> Material3ViewPlugin.DESIGN
                     "default", ViewBuiltinsPlugin.DESIGN -> ViewBuiltinsPlugin.DESIGN
                     else -> {
                         Log.w(TAG, "VIEW_BENCH: unknown design=$arg")

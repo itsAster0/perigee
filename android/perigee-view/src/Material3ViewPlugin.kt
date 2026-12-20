@@ -1,0 +1,641 @@
+package dev.perigee.view
+
+import android.content.Context
+import android.content.res.ColorStateList
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.text.TextPaint
+import android.view.MotionEvent
+import android.view.View
+import dev.perigee.api.ColorPart
+import dev.perigee.api.ColorRole
+import dev.perigee.api.ControlMetrics
+import dev.perigee.api.Edges
+import dev.perigee.builtins.generated.ButtonCodec
+import dev.perigee.builtins.generated.ButtonProps
+import dev.perigee.builtins.generated.ButtonVariant
+import dev.perigee.builtins.generated.SliderCodec
+import dev.perigee.builtins.generated.SliderProps
+import dev.perigee.builtins.generated.SwitchCodec
+import dev.perigee.builtins.generated.SwitchProps
+import dev.perigee.builtins.generated.ViewCodec
+import dev.perigee.builtins.generated.ViewProps
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/**
+ * Optional Material 3 View design (`design = "material3"`) built strictly on Android platform
+ * primitives (`View`, `RippleDrawable`, `GradientDrawable`, `Canvas`, `Path`) and the public
+ * [PerigeeViewPlugin] SDK with zero Compose, zero `androidx.*`, and zero Material dependencies.
+ *
+ * Coexists cleanly alongside [ViewBuiltinsPlugin] (`"android-view"`) and [RetroViewPlugin]
+ * (`"retro"`) in the same [ViewPlatformRegistry] for live `selectDesign` switching.
+ */
+class Material3ViewPlugin : PerigeeViewPlugin {
+    override val id: String = "@perigee/material3-view"
+
+    override fun register(registrar: ViewPlatformRegistrar) {
+        registrar.component(Material3SurfaceBinding)
+        registrar.component(Material3ButtonBinding)
+        registrar.component(Material3SwitchBinding)
+        registrar.component(Material3SliderBinding)
+    }
+
+    companion object {
+        const val DESIGN: String = "material3"
+        const val VIEW: String = "@perigee/m3-view"
+        const val BUTTON: String = "@perigee/m3-button"
+        const val SWITCH: String = "@perigee/m3-switch"
+        const val SLIDER: String = "@perigee/m3-slider"
+
+        /** Material 3 baseline typography scale (BodyMedium / TitleLarge / LabelLarge). */
+        val TEXT_STYLES: ViewTextStyles = ViewTextStyles(
+            body = ViewTextRoleStyle(14f, 20f, 0.25f, 400),
+            title = ViewTextRoleStyle(22f, 28f, 0f, 400),
+            label = ViewTextRoleStyle(14f, 20f, 0.1f, 500),
+        )
+    }
+}
+
+private fun makeRipple(rippleColor: Int, cornerRadiusPx: Float): RippleDrawable {
+    val mask = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = cornerRadiusPx
+        setColor(0xFFFFFFFF.toInt())
+    }
+    return RippleDrawable(ColorStateList.valueOf(rippleColor), null, mask)
+}
+
+// --- Material 3 Surface (`@perigee/view`) ---
+
+/** Material 3 tonal surface container with platform `RippleDrawable` state layer when clickable. */
+class Material3SurfaceView(context: Context) : PerigeeBoxView(context) {
+    private val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val tintRect = RectF()
+    private var rippleInteractive: Boolean = false
+    private var rippleRadiusPx: Float = -1f
+    private var rippleInk: Int = 0
+
+    fun bindMaterial3Surface(node: ViewNodeScope<ViewProps>) {
+        bindBox(node)
+        syncRipple()
+    }
+
+    fun refreshMaterial3Palette() {
+        syncRipple()
+        refreshSharedPalette()
+    }
+
+    private fun syncRipple() {
+        val interactive = isClickable && isEnabled
+        val theme = themeScope
+        if (!interactive || theme == null) {
+            if (rippleInteractive) {
+                foreground = null
+                rippleInteractive = false
+            }
+            return
+        }
+        val radiusPx = (sharedProps.radius.toFloat() * hostDensity).coerceAtLeast(0f)
+        val ink = argbWithAlpha(theme.resolve(ColorRole.Surface, ColorPart.Ink), 0.12f)
+        // Replacing a foreground requests layout. A palette change only needs new ink.
+        val ripple = foreground as? RippleDrawable
+        if (ripple != null && rippleInteractive && rippleRadiusPx == radiusPx) {
+            if (rippleInk != ink) ripple.setColor(ColorStateList.valueOf(ink))
+            rippleInk = ink
+        } else {
+            foreground = makeRipple(ink, radiusPx)
+            rippleInteractive = true
+            rippleRadiusPx = radiusPx
+            rippleInk = ink
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val theme = themeScope ?: return
+        if (sharedProps.background == null || width <= 0 || height <= 0) return
+        // Subtle M3 tonal elevation overlay (level 1 = 5% primary tint).
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val radiusPx = (sharedProps.radius.toFloat() * hostDensity).coerceAtMost(min(w, h) / 2f).coerceAtLeast(0f)
+        tintPaint.color = argbWithAlpha(theme.resolve(ColorRole.Accent, ColorPart.Fill), if (theme.palette.dark) 0.08f else 0.04f)
+        tintRect.set(0f, 0f, w, h)
+        if (radiusPx > 0f) canvas.drawRoundRect(tintRect, radiusPx, radiusPx, tintPaint)
+        else canvas.drawRect(tintRect, tintPaint)
+    }
+}
+
+internal object Material3SurfaceBinding : ViewComponentBinding<ViewProps> {
+    override val codec = ViewCodec
+    override val id = Material3ViewPlugin.VIEW
+    override val design = Material3ViewPlugin.DESIGN
+    override val behaviors = listOf("accessible_name", "disabled", "focus", "keyboard", "press")
+
+    override fun createView(context: Context): View = Material3SurfaceView(context)
+
+    override fun updateView(view: View, node: ViewNodeScope<ViewProps>) {
+        (view as Material3SurfaceView).bindMaterial3Surface(node)
+    }
+
+    override fun updatePalette(view: View, node: ViewNodeScope<ViewProps>) {
+        (view as Material3SurfaceView).refreshMaterial3Palette()
+    }
+}
+
+// --- Material 3 Button (`@perigee/button`) ---
+
+/** Material 3 full-pill button (Filled / Tonal / Outlined / Text) with native platform ripple. */
+class Material3ButtonView(context: Context) : View(context) {
+    private var props: ButtonProps = ButtonCodec.initial
+    private var themeScope: ViewTheme = ViewTheme.root { ViewPalette.Material3Light }
+    private var textEnv: ViewTextEnvironment? = null
+    private var hostDensity: Float = 1f
+    private var pressedVisual: Boolean = false
+    private var onPressCallback: (() -> Unit)? = null
+
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+    }
+    private val rectF = RectF()
+    private var lastRippleColor: Int = 0
+    private var lastRippleRadius: Float = -1f
+
+    init {
+        isClickable = true
+        isFocusable = true
+    }
+
+    fun bindMaterial3Button(node: ViewNodeScope<ButtonProps>) {
+        props = node.props
+        themeScope = node.theme
+        textEnv = node.textEnvironment
+        hostDensity = node.density
+        onPressCallback = { node.emit(ButtonCodec.onPress()) }
+
+        isEnabled = !props.disabled
+        isClickable = !props.disabled
+        setOnClickListener {
+            if (!props.disabled) onPressCallback?.invoke()
+        }
+        val targetAlpha = node.shared.opacity.toFloat().coerceIn(0f, 1f)
+        if (alpha != targetAlpha) alpha = targetAlpha
+
+        applyViewAccessibility(
+            this,
+            resolveAccessibilityMetadata(
+                shared = node.shared,
+                defaultLabel = props.label,
+                defaultRoleClassName = "android.widget.Button",
+                interactive = true,
+                enabled = !props.disabled,
+                density = node.density,
+            ),
+        )
+        syncRipple()
+        invalidate()
+    }
+
+    fun refreshPalette(theme: ViewTheme) {
+        themeScope = theme
+        syncRipple()
+        invalidate()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        syncRipple()
+    }
+
+    private fun syncRipple() {
+        if (props.disabled) {
+            foreground = null
+            lastRippleColor = 0
+            return
+        }
+        val colors = resolveButtonColors(props, themeScope)
+        val rippleColor = argbWithAlpha(colors.ink, 0.14f)
+        val radius = (height / 2f).coerceAtLeast(20f * hostDensity)
+        val ripple = foreground as? RippleDrawable
+        if (ripple != null && radius == lastRippleRadius) {
+            if (rippleColor != lastRippleColor) ripple.setColor(ColorStateList.valueOf(rippleColor))
+            lastRippleColor = rippleColor
+        } else {
+            foreground = makeRipple(rippleColor, radius)
+            lastRippleColor = rippleColor
+            lastRippleRadius = radius
+        }
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!props.disabled) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    pressedVisual = true
+                    invalidate()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (pressedVisual) {
+                        pressedVisual = false
+                        invalidate()
+                    }
+                }
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val colors = resolveButtonColors(props, themeScope)
+        val disabledAlpha = if (props.disabled) 0.38f else 1f
+        // Material 3 full-pill shape (40dp visual pill centered inside >= 48dp touch box).
+        val visualH = (40f * hostDensity).coerceAtMost(h)
+        val top = (h - visualH) / 2f
+        val bottom = top + visualH
+        val radius = visualH / 2f
+
+        if (colors.fill != 0) {
+            fillPaint.color = argbWithAlpha(colors.fill, if (props.disabled) 0.12f else 1f)
+            rectF.set(0f, top, w, bottom)
+            canvas.drawRoundRect(rectF, radius, radius, fillPaint)
+        }
+        if (pressedVisual && !props.disabled) {
+            fillPaint.color = argbWithAlpha(colors.ink, 0.12f)
+            rectF.set(0f, top, w, bottom)
+            canvas.drawRoundRect(rectF, radius, radius, fillPaint)
+        }
+
+        val border = when {
+            isFocused -> (2f * hostDensity) to themeScope.resolve(ColorRole.Accent, ColorPart.Fill)
+            colors.border != null -> (1f * hostDensity) to argbWithAlpha(colors.border, disabledAlpha)
+            else -> null
+        }
+        if (border != null) {
+            val (bw, bc) = border
+            computeBorderGeometry(w, visualH, bw, radius)?.let { g ->
+                strokePaint.color = bc
+                strokePaint.strokeWidth = g.strokeWidth
+                rectF.set(g.left, top + g.top, g.right, top + g.bottom)
+                canvas.drawRoundRect(rectF, g.cornerRadius, g.cornerRadius, strokePaint)
+            }
+        }
+
+        val env = textEnv
+        val style = resolveTextStyle(props.variant.textRecipe(), env?.styles ?: Material3ViewPlugin.TEXT_STYLES)
+        labelPaint.textSize = spToPx(style.fontSizeSp, hostDensity, env?.fontScale ?: 1f, env?.displayMetrics)
+        labelPaint.color = argbWithAlpha(colors.ink, disabledAlpha)
+        val fm = labelPaint.fontMetrics
+        val baseline = h / 2f - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(props.label, w / 2f, baseline, labelPaint)
+    }
+}
+
+internal object Material3ButtonBinding : ViewComponentBinding<ButtonProps> {
+    override val codec = ButtonCodec
+    override val id = Material3ViewPlugin.BUTTON
+    override val design = Material3ViewPlugin.DESIGN
+    override val behaviors = listOf("accessible_name", "disabled", "focus", "keyboard", "press")
+    override val variants = ButtonVariant.entries.map { it.name.lowercase() }
+
+    /** Material 3 pill button proportions (distinct from android-view and retro for live swap verification). */
+    override val metrics: Map<String, ControlMetrics> = ButtonVariant.entries.associate { variant ->
+        val horizontal = if (variant == ButtonVariant.Plain) 12f else 24f
+        variant.metricKey() to ControlMetrics(
+            inset = Edges(horizontal, 10f, horizontal, 10f),
+            minWidth = 64f,
+            minHeight = 48f,
+        )
+    }
+
+    override fun createView(context: Context): View = Material3ButtonView(context)
+
+    override fun updateView(view: View, node: ViewNodeScope<ButtonProps>) {
+        (view as Material3ButtonView).bindMaterial3Button(node)
+    }
+
+    override fun updatePalette(view: View, node: ViewNodeScope<ButtonProps>) {
+        (view as Material3ButtonView).refreshPalette(node.theme)
+    }
+}
+
+// --- Material 3 Switch (`@perigee/switch`) ---
+
+private val M3_SWITCH_METRICS = ControlMetrics(Edges(0f, 0f, 0f, 0f), 52f, 32f)
+
+/** Material 3 switch with 52×32dp pill track, 16dp/24dp/28dp thumb sizing, and checkmark icon. */
+class Material3SwitchView(context: Context) : View(context) {
+    private var props: SwitchProps = SwitchCodec.initial
+    private var themeScope: ViewTheme = ViewTheme.root { ViewPalette.Material3Light }
+    private var hostDensity: Float = 1f
+    private var pressedVisual: Boolean = false
+    private var toggleCallback: (() -> Unit)? = null
+
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val thumbPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val trackRect = RectF()
+    private val checkPath = Path()
+
+    init {
+        isClickable = true
+        isFocusable = true
+    }
+
+    fun bindMaterial3Switch(node: ViewNodeScope<SwitchProps>) {
+        props = node.props
+        themeScope = node.theme
+        hostDensity = node.density
+        toggleCallback = { node.emit(SwitchCodec.onChange(!props.checked)) }
+        isEnabled = !props.disabled
+        isClickable = !props.disabled
+        setOnClickListener {
+            if (!props.disabled) toggleCallback?.invoke()
+        }
+        applyViewAccessibility(
+            this,
+            resolveAccessibilityMetadata(
+                shared = node.shared,
+                defaultLabel = props.label,
+                defaultRoleClassName = "android.widget.Switch",
+                interactive = true,
+                enabled = !props.disabled,
+                checkedOverride = props.checked,
+                checkable = true,
+                density = node.density,
+            ),
+        )
+        invalidate()
+    }
+
+    fun refreshPalette(theme: ViewTheme) {
+        themeScope = theme
+        invalidate()
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!props.disabled) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    pressedVisual = true
+                    invalidate()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (pressedVisual) {
+                        pressedVisual = false
+                        invalidate()
+                    }
+                }
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val fade = if (props.disabled) 0.38f else 1f
+        val accent = themeScope.resolve(ColorRole.Accent, ColorPart.Fill)
+        val accentInk = themeScope.resolve(ColorRole.Accent, ColorPart.Ink)
+        val outline = themeScope.palette.outline
+
+        val trackW = (52f * hostDensity).coerceAtMost(w)
+        val trackH = (32f * hostDensity).coerceAtMost(h)
+        val left = (w - trackW) / 2f
+        val top = (h - trackH) / 2f
+        val radius = trackH / 2f
+
+        trackRect.set(left, top, left + trackW, top + trackH)
+        trackPaint.color = argbWithAlpha(if (props.checked) accent else themeScope.palette.tonal, fade)
+        canvas.drawRoundRect(trackRect, radius, radius, trackPaint)
+
+        if (!props.checked) {
+            borderPaint.color = argbWithAlpha(outline, fade)
+            borderPaint.strokeWidth = 2f * hostDensity
+            val inset = borderPaint.strokeWidth / 2f
+            trackRect.set(left + inset, top + inset, left + trackW - inset, top + trackH - inset)
+            canvas.drawRoundRect(
+                trackRect,
+                (radius - inset).coerceAtLeast(0f),
+                (radius - inset).coerceAtLeast(0f),
+                borderPaint,
+            )
+        }
+
+        // Material 3 thumb diameters: 28dp pressed, 24dp checked, 16dp unchecked.
+        val thumbDiameter = when {
+            pressedVisual && !props.disabled -> 28f * hostDensity
+            props.checked -> 24f * hostDensity
+            else -> 16f * hostDensity
+        }.coerceAtMost(trackH - 2f * hostDensity)
+        val thumbRadius = thumbDiameter / 2f
+        val thumbCx = if (props.checked) left + trackW - radius else left + radius
+        val thumbCy = top + radius
+
+        thumbPaint.color = argbWithAlpha(if (props.checked) accentInk else outline, fade)
+        canvas.drawCircle(thumbCx, thumbCy, thumbRadius, thumbPaint)
+
+        if (props.checked) {
+            val s = thumbRadius * 0.55f
+            checkPath.reset()
+            checkPath.moveTo(thumbCx - s * 0.75f, thumbCy + s * 0.05f)
+            checkPath.lineTo(thumbCx - s * 0.15f, thumbCy + s * 0.65f)
+            checkPath.lineTo(thumbCx + s * 0.8f, thumbCy - s * 0.55f)
+            iconPaint.color = argbWithAlpha(accent, fade)
+            iconPaint.strokeWidth = (2f * hostDensity).coerceAtLeast(1.5f)
+            canvas.drawPath(checkPath, iconPaint)
+        }
+    }
+}
+
+internal object Material3SwitchBinding : ViewComponentBinding<SwitchProps> {
+    override val codec = SwitchCodec
+    override val id = Material3ViewPlugin.SWITCH
+    override val design = Material3ViewPlugin.DESIGN
+    override val behaviors = listOf("accessible_name", "checked", "disabled", "focus", "keyboard", "toggle")
+    override val metrics = mapOf("switch" to M3_SWITCH_METRICS)
+
+    override fun createView(context: Context): View = Material3SwitchView(context)
+
+    override fun updateView(view: View, node: ViewNodeScope<SwitchProps>) {
+        (view as Material3SwitchView).bindMaterial3Switch(node)
+    }
+
+    override fun updatePalette(view: View, node: ViewNodeScope<SwitchProps>) {
+        (view as Material3SwitchView).refreshPalette(node.theme)
+    }
+}
+
+// --- Material 3 Slider (`@perigee/slider`) ---
+
+private val M3_SLIDER_METRICS = ControlMetrics(Edges(0f, 0f, 0f, 0f), 128f, 48f)
+
+/** Material 3 slider with rounded active/inactive tracks, discrete stop dots, and vertical pill handle. */
+class Material3SliderView(context: Context) : View(context) {
+    private var props: SliderProps = SliderCodec.initial
+    private var themeScope: ViewTheme = ViewTheme.root { ViewPalette.Material3Light }
+    private var hostDensity: Float = 1f
+    private var draggingValue: Double? = null
+    private var onChangeCallback: ((Double) -> Unit)? = null
+    private var onCommitCallback: ((Double) -> Unit)? = null
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val rectF = RectF()
+
+    init {
+        isFocusable = true
+    }
+
+    fun bindMaterial3Slider(node: ViewNodeScope<SliderProps>) {
+        props = node.props
+        themeScope = node.theme
+        hostDensity = node.density
+        onChangeCallback = { v -> node.emit(SliderCodec.onChange(v)) }
+        onCommitCallback = { v -> node.emit(SliderCodec.onCommit(v)) }
+        isEnabled = !props.disabled
+        applyViewAccessibility(
+            this,
+            resolveAccessibilityMetadata(
+                shared = node.shared,
+                defaultRoleClassName = "android.widget.SeekBar",
+                interactive = true,
+                enabled = !props.disabled,
+                density = node.density,
+            ),
+        )
+        invalidate()
+    }
+
+    fun refreshPalette(theme: ViewTheme) {
+        themeScope = theme
+        invalidate()
+    }
+
+    private fun valueForX(x: Float): Double {
+        val pad = 10f * hostDensity
+        val usable = (width - pad * 2f).coerceAtLeast(1f)
+        val fraction = ((x - pad) / usable).coerceIn(0f, 1f).toDouble()
+        val (lo, hi) = viewSliderRange(props.min, props.max)
+        val intervals = viewSliderIntervals(props.min, props.max, props.step)
+        val snapped = (fraction * intervals).roundToInt().coerceIn(0, intervals)
+        return lo + (snapped.toDouble() / intervals.toDouble()) * (hi - lo)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (props.disabled) return false
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                val next = valueForX(event.x)
+                draggingValue = next
+                onChangeCallback?.invoke(next)
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val committed = draggingValue ?: valueForX(event.x)
+                draggingValue = null
+                onCommitCallback?.invoke(committed)
+                invalidate()
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val fade = if (props.disabled) 0.38f else 1f
+        val (lo, hi) = viewSliderRange(props.min, props.max)
+        val current = (draggingValue ?: props.value).coerceIn(lo, hi)
+        val fraction = ((current - lo) / (hi - lo)).toFloat().coerceIn(0f, 1f)
+
+        val pad = 10f * hostDensity
+        val trackStart = pad
+        val trackEnd = (w - pad).coerceAtLeast(trackStart)
+        val trackCenterY = h / 2f
+        val trackH = 12f * hostDensity
+        val trackR = trackH / 2f
+        val handleW = if (draggingValue != null) 2f * hostDensity else 4f * hostDensity
+        val handleH = (32f * hostDensity).coerceAtMost(h - 4f * hostDensity)
+        val gap = 6f * hostDensity
+        val handleCx = trackStart + fraction * (trackEnd - trackStart)
+
+        val accent = themeScope.resolve(ColorRole.Accent, ColorPart.Fill)
+        val tonal = themeScope.palette.tonal
+
+        // Active track segment (left of handle gap).
+        val activeRight = (handleCx - gap).coerceAtLeast(trackStart)
+        if (activeRight > trackStart) {
+            paint.color = argbWithAlpha(accent, fade)
+            rectF.set(trackStart, trackCenterY - trackR, activeRight, trackCenterY + trackR)
+            canvas.drawRoundRect(rectF, trackR, trackR, paint)
+        }
+
+        // Inactive track segment (right of handle gap).
+        val inactiveLeft = (handleCx + gap).coerceAtMost(trackEnd)
+        if (trackEnd > inactiveLeft) {
+            paint.color = argbWithAlpha(tonal, fade)
+            rectF.set(inactiveLeft, trackCenterY - trackR, trackEnd, trackCenterY + trackR)
+            canvas.drawRoundRect(rectF, trackR, trackR, paint)
+        }
+
+        // Stop dots for discrete stepped sliders.
+        val step = props.step
+        if (step != null && step.isFinite() && step > 0.0) {
+            val intervals = viewSliderIntervals(props.min, props.max, step).coerceAtMost(24)
+            val dotR = 2f * hostDensity
+            for (i in 0..intervals) {
+                val x = trackStart + (i.toFloat() / intervals.toFloat()) * (trackEnd - trackStart)
+                if (kotlin.math.abs(x - handleCx) < gap + dotR) continue
+                paint.color = argbWithAlpha(
+                    if (x < handleCx) themeScope.resolve(ColorRole.Accent, ColorPart.Ink) else accent,
+                    fade * 0.7f,
+                )
+                canvas.drawCircle(x, trackCenterY, dotR, paint)
+            }
+        }
+
+        // Material 3 vertical pill handle.
+        paint.color = argbWithAlpha(accent, fade)
+        rectF.set(handleCx - handleW / 2f, trackCenterY - handleH / 2f, handleCx + handleW / 2f, trackCenterY + handleH / 2f)
+        canvas.drawRoundRect(rectF, handleW / 2f, handleW / 2f, paint)
+    }
+}
+
+internal object Material3SliderBinding : ViewComponentBinding<SliderProps> {
+    override val codec = SliderCodec
+    override val id = Material3ViewPlugin.SLIDER
+    override val design = Material3ViewPlugin.DESIGN
+    override val behaviors = listOf("accessible_name", "adjustable", "disabled", "focus", "keyboard")
+    override val metrics = mapOf("slider" to M3_SLIDER_METRICS)
+
+    override fun createView(context: Context): View = Material3SliderView(context)
+
+    override fun updateView(view: View, node: ViewNodeScope<SliderProps>) {
+        (view as Material3SliderView).bindMaterial3Slider(node)
+    }
+
+    override fun updatePalette(view: View, node: ViewNodeScope<SliderProps>) {
+        (view as Material3SliderView).refreshPalette(node.theme)
+    }
+}

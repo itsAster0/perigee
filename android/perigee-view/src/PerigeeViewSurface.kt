@@ -11,7 +11,6 @@ import android.provider.Settings
 import android.util.AttributeSet
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.widget.FrameLayout
 import dev.perigee.api.ControlMetrics
@@ -57,6 +56,7 @@ class PerigeeViewHost internal constructor(
     private var lastSurroundings: ViewSurroundings? = null
     private var activeLease: ViewSurfaceLease? = null
     private var activeMountAdapter: ViewMountAdapter? = null
+    private var activeFramePending: (() -> Unit)? = null
     private val repairAllowance = ViewRepairAllowance()
     internal val themeClock = ViewThemeClock()
     private var input: Any? = input
@@ -147,15 +147,20 @@ class PerigeeViewHost internal constructor(
         }
     }
 
-    internal fun attach(mountAdapter: ViewMountAdapter? = null): ViewSurfaceLease =
-        ViewSurfaceLease(this, mountAdapter).also {
+    internal fun attach(
+        mountAdapter: ViewMountAdapter? = null,
+        onFramePending: (() -> Unit)? = null,
+    ): ViewSurfaceLease =
+        ViewSurfaceLease(this, mountAdapter, onFramePending).also {
             activeLease = it
             activeMountAdapter = mountAdapter
+            activeFramePending = onFramePending
         }
 
     internal class ViewSurfaceLease(
         private val host: PerigeeViewHost,
         private val mountAdapter: ViewMountAdapter?,
+        private val onFramePending: (() -> Unit)?,
     ) {
         private var ended = false
 
@@ -174,6 +179,7 @@ class PerigeeViewHost internal constructor(
                     onProblem = host::failTerminally,
                     allowance = host.repairAllowance,
                     mountAdapter = mountAdapter,
+                    onFramePending = onFramePending,
                 )
                 host.renderer = made
                 made.offer(surroundings)
@@ -192,6 +198,7 @@ class PerigeeViewHost internal constructor(
                 host.renderer = null
                 host.activeLease = null
                 host.activeMountAdapter = null
+                host.activeFramePending = null
                 host.notifyStateChanged()
             }
         }
@@ -236,6 +243,7 @@ class PerigeeViewHost internal constructor(
         val prevControls = controls
         val prevKey = selectionKey
         val adapter = activeMountAdapter
+        val framePending = activeFramePending
         prevRenderer.stop()
 
         components = nextComponents
@@ -267,6 +275,7 @@ class PerigeeViewHost internal constructor(
                 onProblem = ::failTerminally,
                 allowance = repairAllowance,
                 mountAdapter = adapter,
+                onFramePending = framePending,
             )
             renderer = restored
             rollbackSurroundings?.let(restored::offer)
@@ -286,6 +295,7 @@ class PerigeeViewHost internal constructor(
             allowance = repairAllowance,
             mountAdapter = adapter,
             onTakeoverFailed = rollback,
+            onFramePending = framePending,
         )
         renderer = takeover
         nextSurroundings?.let(takeover::offer)
@@ -491,6 +501,31 @@ class PerigeeViewSurface @JvmOverloads constructor(
     defStyleAttr: Int = 0,
 ) : FrameLayout(context, attrs, defStyleAttr) {
     val canvasGroup: PerigeeCanvasGroup = PerigeeCanvasGroup(context)
+
+    /**
+     * Local priority-ordered back dispatcher bridged automatically by [PerigeeStackView] and
+     * [PerigeeSheetView] alongside Android's native `OnBackInvokedDispatcher` (API 33+/34+).
+     */
+    val backDispatcher: LocalViewBackDispatcher = LocalViewBackDispatcher()
+
+    /**
+     * 1×1 transparent sentinel view invalidated strictly when a new engine revision or local
+     * palette revision is committed, avoiding permanent `ViewTreeObserver.OnDrawListener` churn
+     * and redundant per-frame callbacks during idle, scroll, or unrelated window draws.
+     */
+    private val frameSentinel: View = object : View(context) {
+        init {
+            setWillNotDraw(false)
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            notifyFrameDrawn()
+        }
+    }
+
     private val mountAdapter = AndroidViewMountAdapter(context, canvasGroup)
     private var host: PerigeeViewHost? = null
     private var lease: PerigeeViewHost.ViewSurfaceLease? = null
@@ -500,17 +535,21 @@ class PerigeeViewSurface @JvmOverloads constructor(
     private var reducedMotion: Boolean = readReducedMotion(context)
     private var textStyles: ViewTextStyles = ViewTextStyles.Default
     private var fontScaleOverride: Float? = null
+    private var paletteOverride: ViewPalette? = null
     private var motionObserver: ContentObserver? = null
 
     private val hostStateListener: () -> Unit = { syncFallback() }
-    private val drawListener = ViewTreeObserver.OnDrawListener { notifyFrameDrawn() }
 
     init {
         addView(
             canvasGroup,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
         )
+        addView(frameSentinel, LayoutParams(1, 1))
     }
+
+    /** Dispatches a host back press (API 28-32 fallback or programmatic dispatch). */
+    fun handleBackPressed(): Boolean = backDispatcher.dispatchBackPress()
 
     /** Binds this surface to [viewHost] with an optional native [fallback] view builder. */
     fun bind(
@@ -518,7 +557,7 @@ class PerigeeViewSurface @JvmOverloads constructor(
         styles: ViewTextStyles = ViewTextStyles.Default,
         fallback: ((ViewSurfaceProblem) -> View)? = null,
     ) {
-        if (host === viewHost && fallbackFactory === fallback) return
+        if (host === viewHost && fallbackFactory === fallback && textStyles == styles) return
         unbind()
         host = viewHost
         textStyles = styles
@@ -542,7 +581,6 @@ class PerigeeViewSurface @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        viewTreeObserver.addOnDrawListener(drawListener)
         registerMotionObserver()
         if (host != null && lease == null) {
             startLease()
@@ -551,9 +589,6 @@ class PerigeeViewSurface @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
-        if (viewTreeObserver.isAlive) {
-            viewTreeObserver.removeOnDrawListener(drawListener)
-        }
         unregisterMotionObserver()
         lease?.end()
         lease = null
@@ -583,26 +618,28 @@ class PerigeeViewSurface @JvmOverloads constructor(
         offerCurrentSurroundings(width, height)
     }
 
-    override fun dispatchDraw(canvas: Canvas) {
-        super.dispatchDraw(canvas)
-        notifyFrameDrawn()
+    /**
+     * Overrides the resolved system [ViewPalette] (or pass `null` to follow system theme again)
+     * and re-offers surroundings through the real local palette fast path without engine layout.
+     */
+    fun setPaletteOverride(palette: ViewPalette?) {
+        if (paletteOverride == palette) return
+        paletteOverride = palette
+        offerCurrentSurroundings(width, height)
     }
 
     private fun notifyFrameDrawn() {
         val activeRenderer = host?.renderer ?: return
         val rev = activeRenderer.store.revision
-        if (rev > 0L) {
-            activeRenderer.onDrawn(rev)
-        }
         val pRev = activeRenderer.paletteRevision
-        if (pRev > 0L) {
-            activeRenderer.onPaletteDrawn(pRev)
+        if (rev > 0L || pRev > 0L) {
+            activeRenderer.onDrawn(rev, pRev)
         }
     }
 
     private fun startLease() {
         val activeHost = host ?: return
-        lease = activeHost.attach(mountAdapter)
+        lease = activeHost.attach(mountAdapter) { frameSentinel.invalidate() }
         if (width > 0 && height > 0) {
             offerCurrentSurroundings(width, height)
         }
@@ -616,7 +653,7 @@ class PerigeeViewSurface @JvmOverloads constructor(
         val config = resources.configuration
         val rtl = isRtlLayout()
         val contrast = hostContrast(context)
-        val palette = ViewPalette.fromContext(context)
+        val palette = paletteOverride ?: ViewPalette.fromContext(context)
         val mergedControls = DEFAULT_VIEW_CONTROL_METRICS + activeHost.controls
         val effectiveFontScale = fontScaleOverride ?: config.fontScale
         val textEnv = activeHost.textPort.environment(
