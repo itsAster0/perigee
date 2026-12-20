@@ -1857,7 +1857,8 @@ fn sibling_modules_share_slots_and_charge_retained_result_capacity_until_deliver
         let usage = engine.handle.plugin_usage("@test/shared").unwrap();
         assert_eq!((usage.slots.used, usage.slots.limit), (1, 1));
         assert!(usage.slots.refused > 0);
-        assert_eq!(engine.handle.usage().plugins.slots.used, 1);
+        // Deferred external jobs consume per-plugin capacity without occupying a Perigee worker.
+        assert_eq!(engine.handle.usage().plugins.slots.used, 0);
         assert!(engine.handle.plugin_usage("@test/x").is_none());
 
         let captured = x.captured.lock().unwrap().pop().unwrap();
@@ -1900,13 +1901,383 @@ fn a_module_whose_results_can_never_fit_its_plugin_is_refused_at_build() {
             .build()
             .map(|_| ())
     };
-    let allowed = Limits::default()
+    let pending_bytes = Limits::default()
         .plugin_limits("@test/big-plugin")
         .pending_bytes;
+    let allowed = pending_bytes - size_of::<Value>();
     assert!(build(allowed).is_ok());
     let error = build(allowed + 1).unwrap_err().to_string();
     assert!(
         error.contains("@test/big") && error.contains("pending_bytes"),
         "{error}"
     );
+    assert!(build(pending_bytes).is_err());
+
+    // A module right at the boundary must be able to execute a minimal Value::Null async call.
+    let offer = Offer::default();
+    offer.set(bundle_with_modules("app", &["@test/big"]));
+    let mut factory = DeferredFactory::new("@test/big", vec![]);
+    factory.spec.limits.max_result_bytes = allowed;
+    let plugin = Arc::new(ModulePlugin {
+        id: "@test/big-plugin".into(),
+        factories: vec![Arc::new(factory)],
+    });
+    let log = ScriptLog::default();
+    let cmds = CmdQueue::default();
+    let mut engine = build_driver_engine(
+        Limits::default(),
+        vec![plugin],
+        log.clone(),
+        cmds.clone(),
+        Arc::new(ManualClock::new()),
+        offer,
+    );
+    let mount = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle: engine.handle.load_bundle(&BTreeMap::new()).expect("bundle"),
+            env: env(),
+            input: None,
+        })
+        .expect("mount");
+    engine.settle();
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/big".to_owned(),
+        op: OpId(2),
+        args: Value::Null,
+        timeout_ms: None,
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    assert!(matches!(
+        log.take_sync()[0],
+        Ok(ModuleCallOutcome::Pending(_))
+    ));
+    let outcomes = log.take_outcomes();
+    assert_eq!(outcomes.len(), 1);
+    assert!(outcomes[0].2.is_ok());
+}
+
+#[test]
+fn deferred_jobs_do_not_starve_worker_pool_while_workers_saturate_it() {
+    let offer = Offer::default();
+    offer.set(bundle_with_modules(
+        "app",
+        &[
+            "@test/def-a",
+            "@test/def-b",
+            "@test/work-c",
+            "@test/work-d",
+            "@test/work-e",
+        ],
+    ));
+
+    let mut def_a = DeferredFactory::new("@test/def-a", vec![]);
+    def_a.spec.limits.max_result_bytes = 16 * 1024;
+    let def_a = Arc::new(def_a);
+    let mut def_b = DeferredFactory::new("@test/def-b", vec![]);
+    def_b.spec.limits.max_result_bytes = 16 * 1024;
+    let def_b = Arc::new(def_b);
+    let mut work_c = LatchWorkerFactory::new("@test/work-c", vec![]);
+    work_c.spec.limits.max_result_bytes = 16 * 1024;
+    let work_c = Arc::new(work_c);
+    let mut work_d = LatchWorkerFactory::new("@test/work-d", vec![]);
+    work_d.spec.limits.max_result_bytes = 16 * 1024;
+    let work_d = Arc::new(work_d);
+    let mut work_e = LatchWorkerFactory::new("@test/work-e", vec![]);
+    work_e.spec.limits.max_result_bytes = 16 * 1024;
+    let work_e = Arc::new(work_e);
+
+    let plugins: Vec<Arc<dyn Plugin>> = vec![
+        Arc::new(ModulePlugin {
+            id: "@test/def-a".to_owned(),
+            factories: vec![def_a.clone()],
+        }),
+        Arc::new(ModulePlugin {
+            id: "@test/def-b".to_owned(),
+            factories: vec![def_b.clone()],
+        }),
+        Arc::new(ModulePlugin {
+            id: "@test/work-c".to_owned(),
+            factories: vec![work_c.clone()],
+        }),
+        Arc::new(ModulePlugin {
+            id: "@test/work-d".to_owned(),
+            factories: vec![work_d.clone()],
+        }),
+        Arc::new(ModulePlugin {
+            id: "@test/work-e".to_owned(),
+            factories: vec![work_e.clone()],
+        }),
+    ];
+
+    let limits = Limits {
+        workers: 4,
+        workers_per_plugin: 2,
+        ..Limits::default()
+    };
+    let log = ScriptLog::default();
+    let cmds = CmdQueue::default();
+    let mut engine = build_driver_engine(
+        limits,
+        plugins,
+        log.clone(),
+        cmds.clone(),
+        Arc::new(ManualClock::new()),
+        offer,
+    );
+    let mount = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle: engine.handle.load_bundle(&BTreeMap::new()).expect("bundle"),
+            env: env(),
+            input: None,
+        })
+        .expect("mount");
+    engine.settle();
+
+    // (a) 2 plugins hold 4 total deferred external jobs (= limits.workers).
+    for module in ["@test/def-a", "@test/def-a", "@test/def-b", "@test/def-b"] {
+        cmds.push(Cmd::Call {
+            owner: OwnerId(0),
+            module: module.to_owned(),
+            op: OpId(4),
+            args: Value::Null,
+            timeout_ms: Some(1_000),
+        });
+    }
+    // A 3rd deferred call on def-a still respects its per-plugin slot limit (2).
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/def-a".to_owned(),
+        op: OpId(4),
+        args: Value::Null,
+        timeout_ms: Some(1_000),
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    let def_res = log.take_sync();
+    assert!(
+        def_res[..4]
+            .iter()
+            .all(|r| matches!(r, Ok(ModuleCallOutcome::Pending(_))))
+    );
+    assert_eq!(def_res[4].as_ref().unwrap_err().code, FaultCode::Limit);
+
+    let mid = engine.handle.worker_stats();
+    assert_eq!(mid.active_deferred, 4);
+    assert_eq!(mid.worker_slots.used, 0);
+    assert_eq!(engine.handle.usage().plugins.slots.used, 0);
+    assert_eq!(engine.handle.plugin_worker_used("@test/def-a"), 2);
+    assert_eq!(engine.handle.plugin_worker_used("@test/def-b"), 2);
+
+    // (b) While all 4 deferred calls are held, 3rd & 4th plugins run 4 Worker jobs cleanly,
+    // and the 5th plugin is refused once the shared 4-worker pool is saturated!
+    for module in [
+        "@test/work-c",
+        "@test/work-c",
+        "@test/work-d",
+        "@test/work-d",
+        "@test/work-e",
+    ] {
+        cmds.push(Cmd::Call {
+            owner: OwnerId(0),
+            module: module.to_owned(),
+            op: OpId(1),
+            args: Value::Str("run".to_owned()),
+            timeout_ms: Some(1_000),
+        });
+    }
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    let work_res = log.take_sync();
+    assert!(
+        work_res[..4]
+            .iter()
+            .all(|r| matches!(r, Ok(ModuleCallOutcome::Pending(_))))
+    );
+    assert_eq!(work_res[4].as_ref().unwrap_err().code, FaultCode::Limit);
+    work_c.started.wait_at_least(2);
+    work_d.started.wait_at_least(2);
+
+    let sat = engine.handle.worker_stats();
+    assert_eq!(sat.active_deferred, 4);
+    assert_eq!(sat.active_jobs, 4);
+    assert_eq!(sat.worker_slots.used, 4);
+    assert_eq!(engine.handle.usage().plugins.slots.used, 4);
+    assert_eq!(engine.handle.plugin_worker_used("@test/work-e"), 0);
+
+    // Cleanly release all deferred jobs and worker latches.
+    for factory in [&def_a, &def_b] {
+        for item in factory.captured.lock().expect("cap").drain(..) {
+            let _ = item.responder.expect("r").deliver_ok(Value::Null);
+            drop(item.exit_guard);
+        }
+    }
+    work_c.gate.release();
+    work_d.gate.release();
+    work_c.exited.wait_at_least(2);
+    work_d.exited.wait_at_least(2);
+    let mut delivered = Vec::new();
+    while delivered.len() < 8 {
+        engine.settle();
+        delivered.extend(log.take_outcomes());
+        if delivered.len() < 8 {
+            std::thread::yield_now();
+        }
+    }
+    assert!(delivered.iter().all(|(_, _, r)| r.is_ok()));
+
+    engine.handle.dispose(mount).expect("dispose");
+    engine.handle.stop();
+    engine.settle();
+    let after = after_worker_exit(&engine.handle);
+    assert_eq!(after.active_deferred, 0);
+    assert_eq!(after.active_jobs, 0);
+    assert_eq!(after.worker_slots.used, 0);
+    assert_eq!(after.pending_bytes.used, 0);
+}
+
+#[test]
+fn deferred_submit_panic_retires_plugin_and_emits_redacted_fault() {
+    struct PanicDeferredFactory {
+        spec: ModuleSpec,
+        calls: Arc<AtomicUsize>,
+    }
+    struct PanicDeferredModule {
+        calls: Arc<AtomicUsize>,
+    }
+    impl Module for PanicDeferredModule {
+        fn call(
+            &mut self,
+            _cx: &mut Call<'_>,
+            _op: OpId,
+            _args: Value,
+        ) -> Result<Reply, ModuleFault> {
+            self.calls.fetch_add(1, Ordering::AcqRel);
+            Ok(Reply::Pending(PendingWork::deferred(
+                |_responder, _exit_guard, _cancel| -> Result<(), ModuleFault> {
+                    panic!("PRIVATE_DEFERRED_SECRET_PAYLOAD");
+                },
+            )))
+        }
+    }
+    impl ModuleFactory for PanicDeferredFactory {
+        fn spec(&self) -> &ModuleSpec {
+            &self.spec
+        }
+        fn open(&self, _scope: ContextScope) -> Result<Box<dyn Module>, ModuleFault> {
+            Ok(Box::new(PanicDeferredModule {
+                calls: self.calls.clone(),
+            }))
+        }
+    }
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let factory = Arc::new(PanicDeferredFactory {
+        spec: ModuleSpec {
+            name: "@test/panic-deferred".into(),
+            version: Version::new(1, 0),
+            doc: String::new(),
+            platforms: vec![],
+            ops: vec![ModuleOpSpec::new(1, "boom", OpMode::Async)],
+            limits: ModuleLimits::default(),
+        },
+        calls: calls.clone(),
+    });
+    let sdk_obs = Arc::new(RecordingSdkObserver::default());
+    let offer = Offer::default();
+    offer.set(bundle_with_modules("app", &["@test/panic-deferred"]));
+    let log = ScriptLog::default();
+    let cmds = CmdQueue::default();
+    let mut engine = build_driver_engine(
+        Limits::default(),
+        vec![
+            Arc::new(ModulePlugin {
+                id: "@test/panic-deferred-plugin".to_owned(),
+                factories: vec![factory],
+            }),
+            Arc::new(SdkObserverPlugin(sdk_obs.clone())),
+        ],
+        log.clone(),
+        cmds.clone(),
+        Arc::new(ManualClock::new()),
+        offer,
+    );
+    let mount = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle: engine.handle.load_bundle(&BTreeMap::new()).expect("bundle"),
+            env: env(),
+            input: None,
+        })
+        .expect("mount");
+    engine.settle();
+
+    // First call panics in DeferredSubmit -> Internal redacted error, plugin retired.
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/panic-deferred".to_owned(),
+        op: OpId(1),
+        args: Value::Null,
+        timeout_ms: None,
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    let first = log.take_sync();
+    let err = first[0].as_ref().expect_err("panic refused");
+    assert_eq!(err.code, FaultCode::Internal);
+    assert!(!err.message.contains("PRIVATE_DEFERRED_SECRET_PAYLOAD"));
+
+    let stats = engine.handle.worker_stats();
+    assert_eq!(stats.panicked_workers, 1);
+    assert_eq!(stats.retired_plugins, 1);
+    assert_eq!(stats.active_deferred, 0);
+    assert_eq!(stats.pending_bytes.used, 0);
+    assert_eq!(
+        engine
+            .handle
+            .plugin_usage("@test/panic-deferred-plugin")
+            .unwrap()
+            .slots
+            .used,
+        0
+    );
+
+    let faults = sdk_obs.faults.lock().expect("faults");
+    assert_eq!(faults.len(), 1);
+    assert_eq!(faults[0].code, FaultCode::Internal);
+    assert_eq!(faults[0].phase, Phase::Task);
+    assert!(!format!("{:?}", faults[0]).contains("PRIVATE_DEFERRED_SECRET_PAYLOAD"));
+    drop(faults);
+
+    // Second call to the retired plugin is rejected with Unavailable without running submit again.
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: "@test/panic-deferred".to_owned(),
+        op: OpId(1),
+        args: Value::Null,
+        timeout_ms: None,
+    });
+    engine
+        .handle
+        .update_input(mount, Value::Null)
+        .expect("run 2");
+    engine.settle();
+    let second = log.take_sync();
+    assert_eq!(
+        second[0].as_ref().expect_err("retired").code,
+        FaultCode::Unavailable
+    );
+    // Module::call ran to construct PendingWork::Deferred, then WorkerPool::submit rejected it
+    // before invoking submit again (so panicked_workers stays 1).
+    assert_eq!(engine.handle.worker_stats().panicked_workers, 1);
+    assert_eq!(calls.load(Ordering::Acquire), 2);
 }

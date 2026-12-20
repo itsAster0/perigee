@@ -83,6 +83,10 @@ impl PluginBudgets {
             .map_or(0, |accounts| accounts.slots.used())
     }
 
+    pub fn worker_slots(&self) -> &Pool {
+        &self.host.slots
+    }
+
     pub fn pending_bytes(&self) -> &Pool {
         &self.host.pending_bytes
     }
@@ -138,7 +142,10 @@ impl Admission {
                 .or_insert_with(|| {
                     let configured = self.limits.plugin_limits(plugin);
                     PluginAccounts {
-                        slots: self.plugin_host.slots.split(configured.slots),
+                        // Independent of `plugin_host.slots` (the shared Perigee worker pool) so
+                        // deferred external jobs consume plugin capacity without occupying a
+                        // Perigee worker slot.
+                        slots: Pool::new(configured.slots),
                         pending_bytes: self
                             .plugin_host
                             .pending_bytes
@@ -234,7 +241,11 @@ fn check_result_room(registry: &Registry, limits: &Limits) -> Result<(), BuildEr
             continue;
         };
         let pending_bytes = limits.plugin_limits(plugin).pending_bytes;
-        if spec.limits.max_result_bytes > pending_bytes {
+        let min_call_bytes = spec
+            .limits
+            .max_result_bytes
+            .saturating_add(std::mem::size_of::<Value>());
+        if min_call_bytes > pending_bytes {
             return Err(BuildError::ResultTooLarge {
                 module: name.to_string(),
                 max_result_bytes: spec.limits.max_result_bytes,
@@ -332,7 +343,6 @@ impl EngineBuilder {
         let observers = Arc::new(Observers::new(registry.observers().to_vec()));
         let plugin_budgets = self.config.admission.plugin_budgets(&registry);
         let workers = Arc::new(WorkerPool::new(
-            &limits,
             plugin_budgets.clone(),
             wakeup.clone(),
             observers.clone(),
@@ -1041,6 +1051,13 @@ impl EngineHandle {
             }
         };
         let hash = snapshot.hash();
+        let mut pending = lock(&shared.pending_reload);
+        if shared.stopped.load(Ordering::Acquire) {
+            return Err(ReloadError::Stopped);
+        }
+        // Release any superseded pending reload before reserving replacement UI capacity.
+        drop(pending.take());
+
         let active_ui = {
             let mail = lock(&shared.mail);
             mail.values()
@@ -1056,11 +1073,13 @@ impl EngineHandle {
         for _ in 0..active_ui {
             let Ok((context, heap)) = shared.admission.admit(MountKind::Ui) else {
                 drop(slots);
+                drop(pending);
                 self.mark_reload_stale();
                 return Err(ReloadError::OverBudget);
             };
             let Ok(context_gen) = next_context_gen(&shared.context_gen) else {
                 drop(slots);
+                drop(pending);
                 self.mark_reload_stale();
                 return Err(ReloadError::OverBudget);
             };
@@ -1070,16 +1089,11 @@ impl EngineHandle {
                 heap,
             });
         }
-        {
-            let mut pending = lock(&shared.pending_reload);
-            if shared.stopped.load(Ordering::Acquire) {
-                return Err(ReloadError::Stopped);
-            }
-            *pending = Some(PendingReload {
-                bundle: snapshot,
-                slots,
-            });
-        }
+        *pending = Some(PendingReload {
+            bundle: snapshot,
+            slots,
+        });
+        drop(pending);
         shared.wakeup.notify();
         Ok(hash)
     }
@@ -1260,7 +1274,9 @@ impl Core {
         more |= self.ports.workers.has_completions();
         more |= self.shared.host_events.has_pending();
         more |= lock(&self.shared.pending_session).is_some();
-        more |= lock(&self.shared.pending_reload).is_some();
+        if DEV_TOOLS {
+            more |= lock(&self.shared.pending_reload).is_some();
+        }
 
         if self.surfaces.len() > 1 {
             self.surfaces.rotate_left(1);

@@ -548,11 +548,10 @@ impl HeadlessContext {
             again: &mut again,
         };
         let result = run(&mut *self.vm, &mut host);
+        result?;
         self.check_deadline(ports)?;
-        if result.is_ok() {
-            self.again |= again;
-        }
-        result
+        self.again |= again;
+        Ok(())
     }
 
     pub fn dispose(mut self, ports: &Ports) {

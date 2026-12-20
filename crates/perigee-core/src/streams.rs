@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use perigee_sdk::limits::{Pool, Reservation};
+use perigee_sdk::limits::{Full, Pool, Reservation};
 use perigee_sdk::{
     CancelFlag, StreamControl, StreamSendError, StreamSender, StreamSink, StreamUpdate,
     Subscription,
@@ -34,6 +34,7 @@ pub struct StreamStats {
 /// Engine-wide shared stream accounting and wakeup handle.
 pub(crate) struct StreamHub {
     budgets: Arc<PluginBudgets>,
+    buffered_bytes: Pool,
     active_streams: Arc<AtomicUsize>,
     cancelled_streams: Arc<AtomicUsize>,
     overflowed_streams: Arc<AtomicUsize>,
@@ -42,8 +43,10 @@ pub(crate) struct StreamHub {
 
 impl StreamHub {
     pub fn new(budgets: Arc<PluginBudgets>, wakeup: Arc<Wakeup>) -> Self {
+        let buffered_bytes = Pool::new(budgets.pending_bytes().limit());
         Self {
             budgets,
+            buffered_bytes,
             active_streams: Arc::new(AtomicUsize::new(0)),
             cancelled_streams: Arc::new(AtomicUsize::new(0)),
             overflowed_streams: Arc::new(AtomicUsize::new(0)),
@@ -54,10 +57,41 @@ impl StreamHub {
     pub fn stats(&self) -> StreamStats {
         StreamStats {
             active_streams: self.active_streams.load(Ordering::Acquire),
-            buffered_bytes: self.budgets.pending_bytes().into(),
+            buffered_bytes: (&self.buffered_bytes).into(),
             cancelled_streams: self.cancelled_streams.load(Ordering::Relaxed),
             overflowed_streams: self.overflowed_streams.load(Ordering::Relaxed),
         }
+    }
+}
+
+/// Reserves bytes against the stream/plugin/host `pending_bytes` hierarchy and mirrors the
+/// stream-only charge into [`StreamHub::buffered_bytes`].
+///
+/// `hub` drops before `plugin` so `hub.used() <= host.pending_bytes.used()` holds at every instant.
+struct StreamRoom {
+    hub: Reservation,
+    plugin: Reservation,
+}
+
+impl StreamRoom {
+    fn reserve(plugin_pool: &Pool, hub_pool: &Pool, size: usize) -> Result<Self, Full> {
+        let plugin = plugin_pool.reserve(size)?;
+        let hub = hub_pool.reserve(size)?;
+        Ok(Self { hub, plugin })
+    }
+
+    fn resize(&mut self, size: usize) -> Result<(), Full> {
+        if size > self.plugin.amount() {
+            self.plugin.resize(size)?;
+            if self.hub.resize(size).is_err() {
+                let _ = self.plugin.resize(self.hub.amount());
+                return Err(Full);
+            }
+        } else if size < self.plugin.amount() {
+            self.hub.resize(size)?;
+            self.plugin.resize(size)?;
+        }
+        Ok(())
     }
 }
 
@@ -68,8 +102,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 struct StateBuffer {
     known_version: Option<u64>,
     pending_snapshot: Option<(u64, Value)>,
-    snapshot_room: Option<Reservation>,
-    pending_patches: VecDeque<(u64, u64, Value, Reservation)>,
+    snapshot_room: Option<StreamRoom>,
+    pending_patches: VecDeque<(u64, u64, Value, StreamRoom)>,
     pending_refresh_error: Option<ModuleFault>,
     producer_closed: Option<Option<ModuleFault>>,
     needs_snapshot_resync: bool,
@@ -115,7 +149,7 @@ impl StateBuffer {
 }
 
 struct OrderedBuffer {
-    items: VecDeque<(Value, Reservation)>,
+    items: VecDeque<(Value, StreamRoom)>,
     producer_closed: Option<Option<ModuleFault>>,
     overflowed: bool,
 }
@@ -149,6 +183,7 @@ enum StreamBuffer {
 pub(crate) struct StreamChannel {
     limits: ModuleLimits,
     bytes: Pool,
+    hub_bytes: Pool,
     closed: AtomicBool,
     snapshot_requested: AtomicBool,
     wakeup: Arc<Wakeup>,
@@ -161,6 +196,7 @@ impl StreamChannel {
         initial_version: Option<u64>,
         limits: ModuleLimits,
         pending_bytes: &Pool,
+        hub_bytes: Pool,
         wakeup: Arc<Wakeup>,
     ) -> Arc<Self> {
         let buffer = match mode {
@@ -170,6 +206,7 @@ impl StreamChannel {
         Arc::new(Self {
             limits,
             bytes: pending_bytes.split(limits.max_queue_bytes),
+            hub_bytes,
             closed: AtomicBool::new(false),
             snapshot_requested: AtomicBool::new(false),
             wakeup,
@@ -292,16 +329,22 @@ impl StreamSink for StreamChannel {
                 let size = self.validate_value(&value)?;
                 // Discard obsolete patches first so their reservations free space in this stream's
                 // bounded slot before replacing the snapshot reservation.
+                let had_patches = !state.pending_patches.is_empty();
                 state.pending_patches.clear();
-                match state.snapshot_room.as_mut() {
-                    Some(room) => room.resize(size).map_err(|_| StreamSendError::Full)?,
-                    None => {
-                        let room = self
-                            .bytes
-                            .reserve(size)
-                            .map_err(|_| StreamSendError::Full)?;
+                let reserved = match state.snapshot_room.as_mut() {
+                    Some(room) => room.resize(size),
+                    None => StreamRoom::reserve(&self.bytes, &self.hub_bytes, size).map(|room| {
                         state.snapshot_room = Some(room);
+                    }),
+                };
+                if reserved.is_err() {
+                    if had_patches {
+                        state.needs_snapshot_resync = true;
+                        self.snapshot_requested.store(true, Ordering::Release);
+                        drop(buffer);
+                        self.wakeup.notify();
                     }
+                    return Err(StreamSendError::Full);
                 }
                 state.pending_snapshot = Some((version, value));
                 state.pending_refresh_error = None;
@@ -323,7 +366,7 @@ impl StreamSink for StreamChannel {
                 if !state.needs_snapshot_resync
                     && state.tail_version() == Some(base)
                     && state.pending_patches.len() < self.limits.max_queue_items
-                    && let Ok(room) = self.bytes.reserve(size)
+                    && let Ok(room) = StreamRoom::reserve(&self.bytes, &self.hub_bytes, size)
                 {
                     state
                         .pending_patches
@@ -366,7 +409,7 @@ impl StreamSink for StreamChannel {
                     self.wakeup.notify();
                     return Err(StreamSendError::Full);
                 }
-                let Ok(room) = self.bytes.reserve(size) else {
+                let Ok(room) = StreamRoom::reserve(&self.bytes, &self.hub_bytes, size) else {
                     ordered.overflowed = true;
                     self.closed.store(true, Ordering::Release);
                     drop(buffer);
@@ -395,7 +438,7 @@ impl StreamSink for StreamChannel {
                 }
                 let mut rooms = Vec::with_capacity(values.len());
                 for size in sizes {
-                    match self.bytes.reserve(size) {
+                    match StreamRoom::reserve(&self.bytes, &self.hub_bytes, size) {
                         Ok(room) => rooms.push(room),
                         Err(_) => {
                             drop(rooms);
@@ -594,6 +637,7 @@ impl StreamTable {
             initial_version,
             limits,
             &accounts.pending_bytes,
+            hub.buffered_bytes.clone(),
             hub.wakeup.clone(),
         );
         let sender = StreamSender::new(channel.clone());

@@ -752,3 +752,34 @@ fn reload_candidate_drops_stale_pre_reload_events_when_node_ids_are_reused() {
     assert_eq!(client.label(), "1");
     assert_eq!(rig.world.journal.count("press"), 1);
 }
+
+#[test]
+fn back_to_back_reload_candidate_before_turn_replaces_pending_without_over_budget() {
+    let mut rig = Rig::new();
+    let mut client = rig.show(1);
+    assert_eq!(rig.engine.handle.usage().ui_contexts.used, 1);
+
+    let h2 = rig
+        .engine
+        .handle
+        .reload_candidate(pack("cards-v2"))
+        .expect("first reload accepted");
+    assert_eq!(rig.engine.handle.reload_state(), ReloadState::Fresh);
+    assert_eq!(rig.engine.handle.usage().ui_contexts.used, 2);
+
+    // Calling reload_candidate again before the engine turns must release the superseded
+    // PendingReload slots instead of failing with OverBudget + Stale.
+    let h3 = rig
+        .engine
+        .handle
+        .reload_candidate(pack("cards-v3"))
+        .expect("second back-to-back reload accepted");
+    assert_ne!(h2, h3);
+    assert_eq!(rig.engine.handle.reload_state(), ReloadState::Fresh);
+    assert_eq!(rig.engine.handle.usage().ui_contexts.used, 2);
+
+    rig.settle();
+    assert_eq!(client.publish(), 1);
+    assert_eq!(rig.engine.handle.reload_state(), ReloadState::Fresh);
+    assert_eq!(rig.engine.handle.usage().ui_contexts.used, 1);
+}

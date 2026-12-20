@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use perigee_sdk::limits::{Limits, Pool, Reservation};
+use perigee_sdk::limits::{Pool, Reservation};
 use perigee_sdk::{CancelFlag, DeliveryClosed, ExitGuard, PendingWork, Responder, WorkerJob};
 use perigee_types::error::{FaultCode, Phase, safe_panic_message};
 use perigee_types::{
@@ -342,14 +342,14 @@ pub(crate) struct WorkerPool {
 
 impl WorkerPool {
     pub fn new(
-        limits: &Limits,
         budgets: Arc<PluginBudgets>,
         wakeup: Arc<Wakeup>,
         observers: Arc<Observers>,
         clock: Arc<dyn Clock>,
     ) -> Self {
+        let worker_slots = budgets.worker_slots().clone();
         Self {
-            worker_slots: Pool::new(limits.workers),
+            worker_slots,
             budgets,
             active_jobs: Arc::new(AtomicUsize::new(0)),
             active_deferred: Arc::new(AtomicUsize::new(0)),
@@ -473,10 +473,13 @@ impl WorkerPool {
                     Err(_) => {
                         slot.refuse_staging();
                         drop(lock(&exit_holder).take());
-                        Err(HostError::new(
-                            FaultCode::Internal,
-                            safe_panic_message(Phase::Task),
-                        ))
+                        self.panicked_workers.fetch_add(1, Ordering::AcqRel);
+                        self.budgets.retire(request.plugin);
+                        let fault_msg = safe_panic_message(Phase::Task);
+                        let (fault, _) =
+                            Fault::new_redacted(FaultCode::Internal, Phase::Task, fault_msg);
+                        self.observers.emit_fault(fault, self.clock.monotonic_ms());
+                        Err(HostError::new(FaultCode::Internal, fault_msg))
                     }
                 }
             }

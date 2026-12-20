@@ -943,7 +943,7 @@ fn rust_record(out: &mut String, name: &str, fields: &[ModuleField]) {
     for field in fields {
         let child = format!("{name}{}", pascal(&field.name));
         let ty = rust_schema(out, &child, &field.kind);
-        let ty = if field.required {
+        let ty = if field.required || matches!(field.kind, ModuleType::Optional(_)) {
             ty
         } else {
             format!("Option<{ty}>")
@@ -960,10 +960,18 @@ fn rust_record(out: &mut String, name: &str, fields: &[ModuleField]) {
         "        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {{"
     );
     let mutable = if fields.is_empty() { "" } else { "mut " };
-    line!(
-        out,
-        "            let Value::Record({mutable}fields) = value else {{ return Err(invalid()) }};"
-    );
+    let all_optional = !fields.is_empty() && fields.iter().all(|field| !field.required);
+    if all_optional {
+        line!(
+            out,
+            "            let {mutable}fields = match value {{\n                Value::Record(fields) => fields,\n                Value::Null => BTreeMap::new(),\n                _ => return Err(invalid()),\n            }};"
+        );
+    } else {
+        line!(
+            out,
+            "            let Value::Record({mutable}fields) = value else {{ return Err(invalid()) }};"
+        );
+    }
     line!(out, "            let result = Self {{");
     for field in fields {
         let key = &field.name;
@@ -1292,7 +1300,7 @@ pub fn luau_module(module: &Module) -> String {
                     &mut out,
                     &field.name,
                     &luau_module_type(&field.kind),
-                    !field.required,
+                    !field.required && !matches!(field.kind, ModuleType::Optional(_)),
                 );
             }
             line!(out, "}}");
@@ -1327,7 +1335,14 @@ pub fn luau_module(module: &Module) -> String {
         let op_pascal = pascal(&op.spec.name);
         let id = op.spec.id.0;
         let args_param = luau_args_param(op);
-        let pass_args = if op.args.is_empty() { "nil" } else { "args" };
+        let all_optional_args = !op.args.is_empty() && op.args.iter().all(|field| !field.required);
+        let pass_args = if op.args.is_empty() {
+            "nil"
+        } else if all_optional_args {
+            "args or {}"
+        } else {
+            "args"
+        };
         match op.spec.mode {
             OpMode::Sync => {
                 let params = args_param.unwrap_or_default();
@@ -1468,11 +1483,33 @@ fn luau_module_type(kind: &ModuleType) -> String {
 
 fn luau_inline_field(field: &ModuleField) -> String {
     let rendered = luau_module_type(&field.kind);
-    let optional = if field.required { "" } else { "?" };
-    let ty = if !field.required && rendered.contains(" | ") && !rendered.ends_with('>') {
+    let needs_optional = !field.required && !matches!(field.kind, ModuleType::Optional(_));
+    let optional = if needs_optional { "?" } else { "" };
+    let ty = if needs_optional && rendered.contains(" | ") && !rendered.ends_with('>') {
         format!("({rendered})")
     } else {
         rendered
     };
     format!("read {}: {ty}{optional}", field.name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optional_field_with_optional_type_does_not_double_wrap_option() {
+        let field = ModuleField {
+            name: "tag".to_owned(),
+            kind: ModuleType::Optional(Box::new(ModuleType::String)),
+            required: false,
+            doc: String::new(),
+        };
+        let mut out = String::new();
+        rust_record(&mut out, "FilterArgs", std::slice::from_ref(&field));
+        assert!(out.contains("pub tag: Option<String>,"), "{out}");
+        assert!(!out.contains("Option<Option<"), "{out}");
+        assert!(out.contains("Value::Null => BTreeMap::new(),"), "{out}");
+        assert_eq!(luau_inline_field(&field), "read tag: string?");
+    }
 }

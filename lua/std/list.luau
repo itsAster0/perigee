@@ -1241,7 +1241,7 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 				local cross = sample.cross_px
 				overscan_rows = sample.overscan or view.overscan or 4
 				apply_viewport({
-					viewport_top = sample.top_px / scale,
+					viewport_top = math.max(0, sample.top_px / scale),
 					viewport_height = sample.height_px / scale,
 					velocity_px_per_s = sample.velocity / scale,
 					width_px = if cross and cross > 0 then cross / scale else nil,

@@ -272,6 +272,7 @@ impl Mailbox {
     pub fn retire(&self, attachment: AttachmentId) {
         let mut inbox = self.lock();
         if inbox.attachment == Some(attachment) {
+            inbox.protected_events = 0;
             inbox.unlink();
         }
     }
@@ -513,6 +514,99 @@ mod tests {
         let (value, room) = mail.take_input().expect("present");
         assert_eq!(value, shrunk);
         drop(room);
+        assert_eq!(engine_pool.used(), 0);
+    }
+
+    #[test]
+    fn retire_clears_protected_events_and_unlinks_immediately() {
+        use perigee_types::{BindingGen, EventId};
+
+        let engine_pool = Pool::new(4096);
+        let mail = Mailbox::new(
+            mount_id(1),
+            true,
+            8,
+            engine_pool.split(4096),
+            engine_pool.clone(),
+        );
+        let target = Target {
+            surface: SurfaceId(1),
+            mount_gen: MountGen(1),
+            attachment: AttachmentId(1),
+        };
+        mail.post(ToEngine::Control(Control {
+            target,
+            kind: ControlKind::Attach,
+            seen: Rev(0),
+        }))
+        .expect("attach");
+        let _ = mail.take_control();
+
+        for seq in 1..=2 {
+            mail.post(ToEngine::Event(Event {
+                target,
+                seq,
+                observed_rev: Rev(1),
+                node: NodeId(1),
+                binding_gen: BindingGen(1),
+                name: EventId(1),
+                payload: PropSet::default(),
+            }))
+            .expect("event");
+        }
+        assert!(engine_pool.used() > 0);
+
+        let selection = {
+            use perigee_sdk::{
+                BundleProvider, BundleRequest, Plugin, PluginError, ProviderError, Registrar,
+                RegistryBuilder, Renderer, SDK_VERSION,
+            };
+            use perigee_types::VersionRange;
+            use perigee_types::pack::Candidate;
+            use perigee_types::schema::Platform;
+
+            struct DummyProvider;
+            impl BundleProvider for DummyProvider {
+                fn id(&self) -> &str {
+                    "@test/dummy"
+                }
+                fn resolve(&self, _: &BundleRequest<'_>) -> Result<Candidate, ProviderError> {
+                    Err(ProviderError::Unavailable("dummy".into()))
+                }
+            }
+            struct DummyPlugin;
+            impl Plugin for DummyPlugin {
+                fn id(&self) -> &str {
+                    "@test/dummy-plugin"
+                }
+                fn api(&self) -> VersionRange {
+                    VersionRange::compatible(SDK_VERSION)
+                }
+                fn register(&self, r: &mut Registrar<'_>) -> Result<(), PluginError> {
+                    r.bundle_provider(Arc::new(DummyProvider));
+                    Ok(())
+                }
+            }
+
+            RegistryBuilder::new(Platform::Android)
+                .renderer(Renderer {
+                    controls: vec![],
+                    design: None,
+                    overrides: BTreeMap::new(),
+                })
+                .plugin(Arc::new(DummyPlugin))
+                .bundles_from("@test/dummy")
+                .build()
+                .expect("registry")
+                .select_design(None, &BTreeMap::new())
+                .expect("selection")
+        };
+        mail.stage_design(Arc::new(selection), false)
+            .expect("stage design sets protected_events");
+        mail.retire(AttachmentId(1));
+
+        assert!(mail.next_event().is_none());
+        assert!(mail.take_control().unlinked);
         assert_eq!(engine_pool.used(), 0);
     }
 }

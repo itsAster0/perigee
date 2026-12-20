@@ -332,7 +332,9 @@ impl Pool {
 
     fn add(&self, amount: usize) {
         let before = self.0.used.fetch_add(amount, Ordering::AcqRel);
-        self.0.peak.fetch_max(before + amount, Ordering::Relaxed);
+        self.0
+            .peak
+            .fetch_max(before.saturating_add(amount), Ordering::Relaxed);
         if let Some(parent) = &self.0.parent {
             parent.add(amount);
         }

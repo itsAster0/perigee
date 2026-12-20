@@ -1081,3 +1081,194 @@ fn m2_island_and_fixed_measure_variants_validate_and_generate() {
         );
     }
 }
+
+#[test]
+fn all_optional_module_args_compile_with_rustc_and_decode_null() {
+    use std::process::Command;
+
+    let root = folder("mod-optional-args");
+    module_plugin(&root, "@acme/opts");
+    let descriptor = json!({
+        "module": "@acme/opts",
+        "version": "1.0",
+        "doc": "Exercises all-optional args and optional type fields.",
+        "ops": [
+            {
+                "id": 1,
+                "name": "search",
+                "mode": "sync",
+                "args": {
+                    "query": { "type": "string", "optional": true },
+                    "limit": { "type": { "optional": "int" }, "required": false }
+                },
+                "result": "string"
+            },
+            {
+                "id": 2,
+                "name": "refresh",
+                "mode": "async",
+                "args": {
+                    "force": { "type": "bool", "optional": true }
+                },
+                "result": "bool"
+            },
+            {
+                "id": 3,
+                "name": "feed",
+                "mode": "state",
+                "args": {
+                    "filter": { "type": "string", "optional": true }
+                },
+                "result": "string"
+            },
+            {
+                "id": 4,
+                "name": "log",
+                "mode": "ordered",
+                "args": {
+                    "since": { "type": "int", "optional": true }
+                },
+                "result": "string"
+            }
+        ]
+    });
+    write(
+        &root.join("schema/modules/opts.json"),
+        &descriptor.to_string(),
+    );
+    generate("--plugin", &root).expect("generate optional-args module");
+    checked(&root).expect("no drift");
+
+    let generated = files(&root.join("generated"));
+    let luau = &generated["luau/opts.luau"];
+    for needed in [
+        "read search: (args: SearchArgs?) -> SearchResult,",
+        "std.call_sync(\"@acme/opts\", 1, args or {})",
+        "read refresh: (args: RefreshArgs?) -> Pending<RefreshResult>,",
+        "std.call_async(\"@acme/opts\", 2, args or {})",
+        "read feed: (args: FeedArgs?) -> StateStream<FeedResult>,",
+        "std.subscribe_state(\"@acme/opts\", 3, args or {})",
+        "read log: (args: LogArgs?, on_item: (item: LogResult) -> (), options: OrderedOptions?) -> OrderedStream,",
+        "std.subscribe_ordered(\"@acme/opts\", 4, args or {}, on_item, options)",
+    ] {
+        assert!(luau.contains(needed), "missing `{needed}` in:\n{luau}");
+    }
+
+    let rust = &generated["rust/modules.rs"];
+    assert!(
+        !rust.contains("Option<Option<"),
+        "must not emit double Option<Option<T>>:\n{rust}"
+    );
+    assert!(rust.contains("pub limit: Option<i64>,"), "{rust}");
+    assert!(rust.contains("Value::Null => BTreeMap::new(),"), "{rust}");
+
+    // Compile the generated Rust module adapter with `rustc` and execute round-trip checks.
+    // Support both classic `target/<profile>/deps` and fine-grained `target/<profile>/build/*/*/out`.
+    let bin_dir = Path::new(env!("CARGO_BIN_EXE_perigee"))
+        .parent()
+        .expect("target profile dir");
+    let mut search_dirs = Vec::new();
+    let deps_dir = bin_dir.join("deps");
+    if deps_dir.is_dir() {
+        search_dirs.push(deps_dir);
+    }
+    let build_dir = bin_dir.join("build");
+    if build_dir.is_dir() {
+        for pkg in fs::read_dir(&build_dir).expect("read build dir").flatten() {
+            if !pkg.path().is_dir() {
+                continue;
+            }
+            for hash in fs::read_dir(pkg.path()).into_iter().flatten().flatten() {
+                let out = hash.path().join("out");
+                if out.is_dir() {
+                    search_dirs.push(out);
+                }
+            }
+        }
+    }
+    let find_rlib = |prefix: &str| {
+        let mut matches: Vec<_> = search_dirs
+            .iter()
+            .flat_map(|dir| fs::read_dir(dir).into_iter().flatten().flatten())
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(prefix) && name.ends_with(".rlib"))
+            })
+            .collect();
+        matches.sort_by_key(|path| fs::metadata(path).and_then(|meta| meta.modified()).ok());
+        matches
+            .pop()
+            .unwrap_or_else(|| panic!("missing {prefix}*.rlib in {}", bin_dir.display()))
+    };
+    let sdk_rlib = find_rlib("libperigee_sdk-");
+    let types_rlib = find_rlib("libperigee_types-");
+
+    let generated_rs = root.join("generated/rust/modules.rs");
+    let harness_rs = root.join("harness.rs");
+    let harness_bin = root.join("harness");
+    let harness_src = format!(
+        r#"
+#[path = {path:?}]
+mod generated_modules;
+
+use std::collections::BTreeMap;
+use generated_modules::ModuleValue;
+use generated_modules::opts::{{SearchArgs, RefreshArgs}};
+use perigee_types::Value;
+
+fn main() {{
+    let decoded = SearchArgs::from_module_value(Value::Null).expect("Value::Null decodes");
+    assert_eq!(decoded, SearchArgs {{ query: None, limit: None }});
+
+    let empty = SearchArgs::from_module_value(Value::Record(BTreeMap::new())).expect("empty record");
+    assert_eq!(empty, SearchArgs {{ query: None, limit: None }});
+
+    let filled = SearchArgs {{ query: Some("hello".into()), limit: Some(10) }};
+    let round_trip = SearchArgs::from_module_value(filled.clone().into_module_value().expect("encode"))
+        .expect("decode filled");
+    assert_eq!(round_trip, filled);
+
+    assert!(SearchArgs::from_module_value(Value::Number(1.0)).is_err());
+
+    let refresh = RefreshArgs::from_module_value(Value::Null).expect("RefreshArgs null");
+    assert_eq!(refresh, RefreshArgs {{ force: None }});
+}}
+"#,
+        path = generated_rs
+    );
+    write(&harness_rs, &harness_src);
+
+    let mut rustc = Command::new("rustc");
+    rustc.arg("--edition=2024");
+    for dir in &search_dirs {
+        rustc.arg("-L").arg(format!("dependency={}", dir.display()));
+    }
+    let compile = rustc
+        .arg("--extern")
+        .arg(format!("perigee_sdk={}", sdk_rlib.display()))
+        .arg("--extern")
+        .arg(format!("perigee_types={}", types_rlib.display()))
+        .arg(&harness_rs)
+        .arg("-o")
+        .arg(&harness_bin)
+        .output()
+        .expect("invoke rustc");
+    assert!(
+        compile.status.success(),
+        "rustc failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&compile.stdout),
+        String::from_utf8_lossy(&compile.stderr),
+    );
+
+    let run = Command::new(&harness_bin)
+        .output()
+        .expect("run compiled harness");
+    assert!(
+        run.status.success(),
+        "harness failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr),
+    );
+}

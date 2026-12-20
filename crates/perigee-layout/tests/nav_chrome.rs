@@ -145,6 +145,42 @@ fn tabs_and_nested_screen_reserve_non_overlapping_chrome_at_scaled_density() {
 }
 
 #[test]
+fn tabs_with_only_delimiters_and_spaces_reserves_no_bottom_bar() {
+    let mut stage = Stage::new(nav_env(360, 640, 1.0));
+    let (tab_node, body) = stage.build(|txn| {
+        let t = node(txn, SURFACE, tabs::NAME, &[(tabs::LABELS, "|||".into())]);
+        let b = node(txn, t, view::NAME, &[(id::GROW, n(1.0))]);
+        (t, b)
+    });
+
+    assert_eq!(stage.rect(body), (0, 0, 360, 640));
+
+    for empty_labels in [" , , ", " |  | ", "   "] {
+        stage.build(|txn| {
+            txn.set(tab_node, tabs::LABELS, &empty_labels.into())
+                .unwrap();
+        });
+        assert_eq!(
+            stage.rect(body),
+            (0, 0, 360, 640),
+            "labels `{empty_labels}` must not reserve bottom bar"
+        );
+    }
+
+    for valid_labels in ["One, Two", "|Valid|"] {
+        stage.build(|txn| {
+            txn.set(tab_node, tabs::LABELS, &valid_labels.into())
+                .unwrap();
+        });
+        assert_eq!(
+            stage.rect(body),
+            (0, 0, 360, 560),
+            "labels `{valid_labels}` must reserve 80dp bottom bar"
+        );
+    }
+}
+
+#[test]
 fn screen_reports_missing_metric_when_title_bar_active_without_metric() {
     let mut stage = Stage::new(env(360, 640, 1.0));
     let err = stage

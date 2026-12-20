@@ -928,6 +928,10 @@ impl Controls<'_> {
             None => true,
             Some(id) => match props.get(id) {
                 Some(PropValue::Bool(flag)) => *flag,
+                Some(PropValue::Str(text)) if frame.metric.as_ref() == "tabs.bar" => {
+                    let delimiter = if text.contains('|') { '|' } else { ',' };
+                    text.split(delimiter).any(|part| !part.trim().is_empty())
+                }
                 Some(PropValue::Str(text)) => !text.trim().is_empty(),
                 _ => false,
             },

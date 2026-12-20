@@ -1160,3 +1160,298 @@ fn subscriptions_and_buffered_updates_share_the_owning_plugins_budget() {
     let after = engine.handle.usage().plugins;
     assert_eq!((after.subscriptions.used, after.pending_bytes.used), (0, 0));
 }
+
+#[test]
+fn state_snapshot_full_after_pending_patches_requests_resync() {
+    use perigee_sdk::limits::PluginLimits;
+
+    let offer = Offer::default();
+    offer.set(bundle_with("app", &["@test/state-a", "@test/state-b"]));
+    let module_limits = ModuleLimits {
+        max_queue_bytes: 512,
+        max_result_bytes: 128,
+        ..ModuleLimits::default()
+    };
+    let state_a = Arc::new(StreamModuleFactory::state(
+        "@test/state-a",
+        Some((1, Value::Str("v1".to_owned()))),
+        module_limits,
+        vec![],
+    ));
+    let state_b = Arc::new(StreamModuleFactory::state(
+        "@test/state-b",
+        None,
+        module_limits,
+        vec![],
+    ));
+    let plugin = StreamPlugin {
+        id: "@test/resync-plugin",
+        factories: vec![state_a.clone(), state_b.clone()],
+        observers: vec![],
+    };
+    let mut limits = Limits::default();
+    limits.plugins.insert(
+        plugin.id.into(),
+        PluginLimits {
+            subscriptions: 4,
+            pending_bytes: 512,
+            ..PluginLimits::default()
+        },
+    );
+    let harness = Harness::default();
+    let mut engine = build_stream_engine(
+        limits,
+        plugin,
+        harness.clone(),
+        Arc::new(ManualClock::new()),
+        offer,
+    );
+    let mount = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle: engine.handle.load_bundle(&BTreeMap::new()).expect("bundle"),
+            env: env(),
+            input: None,
+        })
+        .expect("mount");
+    engine.settle();
+
+    for module in ["@test/state-a", "@test/state-b"] {
+        harness.push(StreamCmd::Call {
+            owner: OwnerId(0),
+            module,
+            op: OpId(1),
+        });
+    }
+    engine.handle.update_input(mount, Value::Null).unwrap();
+    engine.settle();
+    let _ = harness.take_outcomes();
+
+    let (sender_a, snapshot_requests_a) = {
+        let list = state_a.streams.lock().unwrap();
+        (list[0].sender.clone(), list[0].snapshot_requests.clone())
+    };
+    let sender_b = state_b.streams.lock().unwrap()[0].sender.clone();
+
+    // Queue a valid incremental patch on stream A (v1 -> v2).
+    sender_a
+        .try_send(StreamUpdate::Patch {
+            base: 1,
+            version: 2,
+            value: Value::Str("p2".to_owned()),
+        })
+        .expect("patch queued");
+
+    // Stream B occupies most of the shared 512-byte plugin pending_bytes pool.
+    sender_b
+        .try_send(StreamUpdate::Snapshot {
+            version: 1,
+            value: Value::Str(String::with_capacity(300)),
+        })
+        .expect("stream B snapshot");
+
+    // Sending a larger snapshot on stream A drops pending_patches and then fails with Full.
+    // It MUST mark needs_snapshot_resync + snapshot_requested instead of silently losing patches.
+    assert_eq!(
+        sender_a.try_send(StreamUpdate::Snapshot {
+            version: 3,
+            value: Value::Str(String::with_capacity(350)),
+        }),
+        Err(StreamSendError::Full)
+    );
+    assert!(sender_a.snapshot_requested());
+
+    // Settle drains stream B (freeing space) and invokes request_snapshot on stream A without
+    // delivering the dropped patch.
+    engine.settle();
+    assert_eq!(snapshot_requests_a.load(Ordering::Acquire), 1);
+    let events = harness.take_events();
+    assert!(
+        !events
+            .iter()
+            .any(|(_, _, ev)| matches!(ev, StreamEvent::Patch { .. })),
+        "discarded patches must not be delivered: {events:?}"
+    );
+
+    // Now the plugin budget is free again; resync snapshot v3 delivers cleanly.
+    sender_a
+        .try_send(StreamUpdate::Snapshot {
+            version: 3,
+            value: Value::Str("v3".to_owned()),
+        })
+        .expect("resync snapshot");
+    engine.settle();
+    let resync_events = harness.take_events();
+    assert!(resync_events.iter().any(|(_, _, ev)| matches!(
+        ev,
+        StreamEvent::Snapshot {
+            version: 3,
+            value: Value::Str(text)
+        } if text == "v3"
+    )));
+}
+
+#[test]
+fn stream_stats_buffered_bytes_excludes_worker_task_bytes() {
+    struct HeldTaskAndStreamFactory {
+        spec: ModuleSpec,
+        streams: Arc<Mutex<Vec<CapturedStream>>>,
+        held: Arc<Mutex<Vec<(perigee_sdk::Responder, perigee_sdk::ExitGuard)>>>,
+    }
+    struct HeldTaskAndStreamInstance {
+        streams: Arc<Mutex<Vec<CapturedStream>>>,
+        held: Arc<Mutex<Vec<(perigee_sdk::Responder, perigee_sdk::ExitGuard)>>>,
+    }
+    impl Module for HeldTaskAndStreamInstance {
+        fn call(
+            &mut self,
+            _cx: &mut Call<'_>,
+            op: OpId,
+            _args: Value,
+        ) -> Result<Reply, ModuleFault> {
+            if op.0 == 2 {
+                let held = self.held.clone();
+                return Ok(Reply::Pending(PendingWork::deferred(
+                    move |responder, exit_guard, _cancel| {
+                        held.lock().unwrap().push((responder, exit_guard));
+                        Ok(())
+                    },
+                )));
+            }
+            let streams = self.streams.clone();
+            Ok(Reply::Stream(Subscription::state(
+                None,
+                move |sender, cancel| {
+                    let cancels = Arc::new(AtomicUsize::new(0));
+                    let snapshot_requests = Arc::new(AtomicUsize::new(0));
+                    streams.lock().unwrap().push(CapturedStream {
+                        sender,
+                        cancel,
+                        cancels: cancels.clone(),
+                        snapshot_requests: snapshot_requests.clone(),
+                    });
+                    Box::new(RecordedControl {
+                        cancels,
+                        snapshot_requests,
+                    })
+                },
+            )))
+        }
+    }
+    impl ModuleFactory for HeldTaskAndStreamFactory {
+        fn spec(&self) -> &ModuleSpec {
+            &self.spec
+        }
+        fn open(&self, _scope: ContextScope) -> Result<Box<dyn Module>, ModuleFault> {
+            Ok(Box::new(HeldTaskAndStreamInstance {
+                streams: self.streams.clone(),
+                held: self.held.clone(),
+            }))
+        }
+    }
+
+    let offer = Offer::default();
+    offer.set(bundle_with("app", &["@test/mixed"]));
+    let factory = Arc::new(HeldTaskAndStreamFactory {
+        spec: ModuleSpec {
+            name: "@test/mixed".into(),
+            version: Version::new(1, 0),
+            doc: String::new(),
+            platforms: vec![],
+            ops: vec![
+                ModuleOpSpec::new(1, "watch", OpMode::Stream(StreamMode::State)),
+                ModuleOpSpec::new(2, "hold", OpMode::Async),
+            ],
+            limits: ModuleLimits {
+                max_result_bytes: 1024,
+                max_queue_bytes: 2048,
+                ..ModuleLimits::default()
+            },
+        },
+        streams: Arc::default(),
+        held: Arc::default(),
+    });
+    let plugin = StreamPlugin {
+        id: "@test/mixed-plugin",
+        factories: vec![factory.clone()],
+        observers: vec![],
+    };
+    let harness = Harness::default();
+    let mut engine = build_stream_engine(
+        Limits::default(),
+        plugin,
+        harness.clone(),
+        Arc::new(ManualClock::new()),
+        offer,
+    );
+    let mount = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle: engine.handle.load_bundle(&BTreeMap::new()).expect("bundle"),
+            env: env(),
+            input: None,
+        })
+        .expect("mount");
+    engine.settle();
+
+    // Open stream and start an in-flight async call holding arg_bytes + max_result_bytes.
+    harness.push(StreamCmd::Call {
+        owner: OwnerId(0),
+        module: "@test/mixed",
+        op: OpId(1),
+    });
+    harness.push(StreamCmd::Call {
+        owner: OwnerId(0),
+        module: "@test/mixed",
+        op: OpId(2),
+    });
+    engine.handle.update_input(mount, Value::Null).unwrap();
+    engine.settle();
+    let _ = harness.take_outcomes();
+
+    let worker_bytes = engine.handle.worker_stats().pending_bytes.used;
+    assert_eq!(worker_bytes, size_of::<Value>() + 1024);
+    // Stream stats must NOT include unrelated worker task bytes!
+    assert_eq!(engine.handle.stream_stats().buffered_bytes.used, 0);
+
+    // Buffer a snapshot in the stream: stream_stats reports ONLY stream bytes, while host
+    // pending_bytes equals worker_bytes + stream_bytes without double charging.
+    let sender = factory.streams.lock().unwrap()[0].sender.clone();
+    sender
+        .try_send(StreamUpdate::Snapshot {
+            version: 1,
+            value: Value::Str(String::with_capacity(128)),
+        })
+        .expect("snapshot");
+    let expected_stream_bytes = size_of::<Value>() + 128;
+    assert_eq!(
+        engine.handle.stream_stats().buffered_bytes.used,
+        expected_stream_bytes
+    );
+    assert_eq!(
+        engine.handle.usage().plugins.pending_bytes.used,
+        worker_bytes + expected_stream_bytes
+    );
+
+    // Draining the stream frees stream buffered_bytes back to 0 while task bytes remain charged.
+    engine.settle();
+    assert_eq!(engine.handle.stream_stats().buffered_bytes.used, 0);
+    assert_eq!(
+        engine.handle.usage().plugins.pending_bytes.used,
+        worker_bytes
+    );
+
+    // Finish the held deferred task and verify everything returns to 0.
+    for (responder, guard) in factory.held.lock().unwrap().drain(..) {
+        let _ = responder.deliver_ok(Value::Null);
+        drop(guard);
+    }
+    engine.settle();
+    assert_eq!(engine.handle.stream_stats().buffered_bytes.used, 0);
+    assert_eq!(engine.handle.worker_stats().pending_bytes.used, 0);
+    assert_eq!(engine.handle.usage().plugins.pending_bytes.used, 0);
+}

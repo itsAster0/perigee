@@ -172,6 +172,16 @@ impl Script for HeadlessDriver {
                 Phase::Task,
                 "headless crash",
             )),
+            ScriptInput::Data(Value::Str(cmd)) if cmd == "fail-after-deadline" => {
+                if let Some(clock) = &self.log.advance_on_data {
+                    clock.advance(50);
+                }
+                Err(VmFault::new(
+                    FaultCode::Script,
+                    Phase::Task,
+                    "primary script fault",
+                ))
+            }
             ScriptInput::Data(value) => {
                 if let Some(clock) = &self.log.advance_on_data {
                     clock.advance(10);
@@ -704,4 +714,33 @@ fn concurrent_ui_and_headless_contexts_share_host_heap_ceiling() {
     assert_eq!(usage.heap_bytes.used, 0);
     assert_eq!(usage.ui_contexts.used, 0);
     assert_eq!(usage.headless_contexts.used, 0);
+}
+
+#[test]
+fn headless_enter_preserves_primary_vm_fault_when_deadline_also_elapsed() {
+    let clock = Arc::new(ManualClock::new());
+    let offer = Offer::default();
+    offer.set(bundle_bg("app"));
+
+    let log = HeadlessLog {
+        advance_on_data: Some(clock.clone()),
+        ..HeadlessLog::default()
+    };
+    let sdk_obs = Arc::new(SdkLog::default());
+    let (mut engine, _) = build_engine(Limits::default(), None, log, sdk_obs.clone(), clock, offer);
+    let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+
+    let req = HeadlessRequest::new(bundle, env())
+        .input(Value::Str("fail-after-deadline".to_owned()))
+        .deadline_ms(10);
+    engine.handle.start_headless(req).expect("start headless");
+    engine.settle();
+
+    let faults = sdk_obs.faults.lock().expect("faults");
+    assert_eq!(faults.len(), 1, "expected one primary fault: {faults:?}");
+    assert_eq!(
+        faults[0].code,
+        FaultCode::Script,
+        "primary VM fault must not be overwritten by Deadline"
+    );
 }

@@ -173,3 +173,60 @@ fn measured_corrections_and_width_changes_move_the_native_anchor() {
         Some(&PropValue::Int(3))
     );
 }
+
+#[test]
+fn negative_top_px_on_viewport_clamps_to_zero_without_faulting() {
+    let mut screen = Screen::of(
+        r#"
+        local list = ui.virtual_list.create({
+            key = function(n: number) return n end,
+            estimate_height_px = 50,
+            width_px = 100,
+            margin_px = 0,
+        })
+        list.set_items({1, 2, 3, 4, 5, 6})
+        list.update_viewport({viewport_top = 100, viewport_height = 50})
+        return ui.View({
+            list.render({
+                overscan = 0,
+                render = function(item)
+                    return ui.Text({ text = function() return tostring(item()) end })
+                end,
+            }),
+        })
+    "#,
+    );
+    let node = screen
+        .records()
+        .into_iter()
+        .find(|node| node.props.contains_key(&list::CONTENT_EXTENT))
+        .expect("List");
+    assert_eq!(
+        node.props.get(&list::VIEWPORT_TOP),
+        Some(&PropValue::Number(100.0))
+    );
+
+    screen
+        .dispatch(&ScriptInput::Event {
+            node: node.id,
+            event: list::ON_VIEWPORT,
+            payload: Value::record([
+                ("top_px", Value::Number(-40.0)),
+                ("height_px", Value::Number(100.0)),
+                ("velocity", Value::Number(0.0)),
+                ("density", Value::Number(2.0)),
+                ("scroll_revision", Value::Number(1.0)),
+            ]),
+        })
+        .expect("overscroll negative top_px must clamp to zero without faulting");
+
+    let clamped = screen
+        .records()
+        .into_iter()
+        .find(|other| other.id == node.id)
+        .expect("same list");
+    assert_eq!(
+        clamped.props.get(&list::VIEWPORT_TOP),
+        Some(&PropValue::Number(0.0))
+    );
+}
