@@ -1388,12 +1388,47 @@ class ViewRendererTest {
 
         // Standard vector icon names & aliases resolve cleanly.
         for (icon in listOf(
-            "home", "calendar-days", "graduation-cap", "sparkles", "fingerprint", "utensils",
-            "log-out", "plug", "add", "close", "chevron-left", "map-pin", "briefcase",
-            "flask", "flame", "camera", "list", "bed",
+            "home", "calendar-days", "calendar-clock", "chart-column", "columns-3", "undo-2",
+            "files", "graduation-cap", "sparkles", "fingerprint", "utensils", "log-out", "plug",
+            "add", "close", "chevron-left", "map-pin", "briefcase", "flask", "flame", "camera",
+            "list", "bed",
         )) {
             assertTrue(ViewVectorIcons.isKnown(icon), "expected built-in vector icon $icon")
         }
+
+        // Material 3 Expressive floating tabs overlay child content (zero bottom inset reserve)
+        // and soften dark/monochrome accent overrides in light mode into a translucent active pill.
+        assertEquals(0f, M3_TABS_BAR_METRICS.inset.bottom)
+        val rootLightTheme = ViewTheme(parent = null, overrides = emptyMap(), host = { ViewPalette.Light })
+        val monoLightTheme = rootLightTheme.nested(
+            listOf(
+                mapOf(
+                    ColorRole.Accent to ColorPair(
+                        fill = ColorValue.Literal(0xFF1B1C1C.toInt(), 0xFF1B1C1C.toInt(), 0xFF1B1C1C.toInt(), 0xFF1B1C1C.toInt()),
+                        ink = ColorValue.Literal(0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt()),
+                    ),
+                ),
+            ),
+        )
+        val monoLightTokens = Material3ColorTokens.resolve(monoLightTheme)
+        val monoLightPill = resolveMaterial3TabActivePillStyle(
+            tokens = monoLightTokens,
+            useAccentOverride = true,
+            dark = false,
+        )
+        assertEquals(0xFF1B1C1C.toInt() and 0x00FFFFFF, monoLightPill.fill and 0x00FFFFFF)
+        val pillAlpha = (monoLightPill.fill ushr 24) and 0xFF
+        assertTrue(pillAlpha in 175..195, "expected ~0.72 translucent active pill alpha, got $pillAlpha")
+        assertTrue(((monoLightPill.rim ushr 24) and 0xFF) > 0, "expected subtle 1dp rim alpha")
+        assertEquals(0xFFFFFFFF.toInt(), monoLightPill.ink)
+
+        val defaultLightTokens = Material3ColorTokens.resolve(rootLightTheme)
+        val defaultLightPill = resolveMaterial3TabActivePillStyle(
+            tokens = defaultLightTokens,
+            useAccentOverride = false,
+            dark = false,
+        )
+        assertEquals(defaultLightTokens.secondaryContainer, defaultLightPill.fill)
         // Material3SurfaceView skips tonal overlay completely when elevation <= 0 and scales when > 0.
         assertEquals(0f, material3ElevationTintAlpha(0.0, dark = false))
         assertEquals(0f, material3ElevationTintAlpha(0.0, dark = true))

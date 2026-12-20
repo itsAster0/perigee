@@ -1970,6 +1970,14 @@ final class ControlsIntegrationTests: XCTestCase {
         )))
         XCTAssertEqual(input.layer.borderWidth, 0)
         XCTAssertNil(input.accessibilityHint)
+
+        // New Lucide-style standard icons map to valid SF Symbols in both outlined and filled variants.
+        for name in ["columns-3", "undo-2", "calendar-clock", "chart-column", "files"] {
+            XCTAssertNotNil(PerigeeIcons.sfSymbolName(for: name, filled: false), "missing outline SF Symbol for \(name)")
+            XCTAssertNotNil(PerigeeIcons.sfSymbolName(for: name, filled: true), "missing filled SF Symbol for \(name)")
+            XCTAssertNotNil(PerigeeIcons.uiImage(named: name, filled: false), "failed UIImage for \(name)")
+            XCTAssertNotNil(PerigeeIcons.uiImage(named: name, filled: true), "failed filled UIImage for \(name)")
+        }
     }
 }
 #endif

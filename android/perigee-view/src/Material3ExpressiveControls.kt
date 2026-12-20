@@ -56,11 +56,11 @@ import kotlin.math.sin
 internal fun blendArgb(base: Int, overlay: Int, amount: Float): Int {
     val t = amount.coerceIn(0f, 1f)
     val inv = 1f - t
-    val a = (Color.alpha(base) * inv + Color.alpha(overlay) * t).roundToInt().coerceIn(0, 255)
-    val r = (Color.red(base) * inv + Color.red(overlay) * t).roundToInt().coerceIn(0, 255)
-    val g = (Color.green(base) * inv + Color.green(overlay) * t).roundToInt().coerceIn(0, 255)
-    val b = (Color.blue(base) * inv + Color.blue(overlay) * t).roundToInt().coerceIn(0, 255)
-    return Color.argb(a, r, g, b)
+    val a = (((base ushr 24) and 0xFF) * inv + ((overlay ushr 24) and 0xFF) * t).roundToInt().coerceIn(0, 255)
+    val r = (((base ushr 16) and 0xFF) * inv + ((overlay ushr 16) and 0xFF) * t).roundToInt().coerceIn(0, 255)
+    val g = (((base ushr 8) and 0xFF) * inv + ((overlay ushr 8) and 0xFF) * t).roundToInt().coerceIn(0, 255)
+    val b = ((base and 0xFF) * inv + (overlay and 0xFF) * t).roundToInt().coerceIn(0, 255)
+    return (a shl 24) or (r shl 16) or (g shl 8) or b
 }
 
 internal fun computeExpressiveButtonCornerRadiusPx(
@@ -126,20 +126,57 @@ internal fun computeFloatingPillBounds(
 
 internal const val M3_FLOATING_TAB_BAR_RESERVE_DP: Float = 84f
 
+/**
+ * Floating pill tabs overlay scrolled child content (matching iOS Liquid Glass tabs and M3
+ * Expressive floating nav bars), so `tabs.bar` reserves `0dp` inset and child content flows
+ * cleanly beneath the translucent floating capsule while staying clipped above the system
+ * navigation safe area.
+ */
 internal val M3_TABS_BAR_METRICS = ControlMetrics(
-    inset = Edges(0f, 0f, 0f, M3_FLOATING_TAB_BAR_RESERVE_DP),
+    inset = Edges(0f, 0f, 0f, 0f),
     minWidth = 0f,
-    minHeight = M3_FLOATING_TAB_BAR_RESERVE_DP,
+    minHeight = 0f,
 )
+
+internal data class Material3TabActivePillStyle(
+    val fill: Int,
+    val rim: Int,
+    val ink: Int,
+)
+
+internal fun resolveMaterial3TabActivePillStyle(
+    tokens: Material3ColorTokens,
+    useAccentOverride: Boolean,
+    dark: Boolean,
+): Material3TabActivePillStyle =
+    when {
+        useAccentOverride && !dark -> Material3TabActivePillStyle(
+            fill = argbWithAlpha(tokens.primary, 0.72f),
+            rim = argbWithAlpha(tokens.primary, 0.24f),
+            ink = tokens.onPrimary,
+        )
+        useAccentOverride -> Material3TabActivePillStyle(
+            fill = argbWithAlpha(tokens.primary, 0.84f),
+            rim = argbWithAlpha(tokens.onPrimary, 0.16f),
+            ink = tokens.onPrimary,
+        )
+        else -> Material3TabActivePillStyle(
+            fill = tokens.secondaryContainer,
+            rim = argbWithAlpha(tokens.onSecondaryContainer, 0.10f),
+            ink = tokens.onSecondaryContainer,
+        )
+    }
 
 /**
  * Material 3 Expressive Floating Pill Navigation Bar:
  * - Centered `62dp` full-pill floating capsule (`14dp` horizontal margin, floating `10dp` above
- *   system navigation safe area) with `surfaceContainerHigh` tonal fill, `1dp` `outlineVariant`
- *   hairline rim, and soft elevation shadow.
- * - Full-pill sliding active indicator (`5dp` inset) driven by `MotionScheme.Expressive.FastSpatial`
- *   spring physics with subtle transition stretch and horizontal drag scrubbing across tabs.
- * - Clips child content strictly above the floating pill bar.
+ *   system navigation safe area) with `~96%`-alpha `surfaceContainerHigh` tonal fill, `1dp`
+ *   `outlineVariant` hairline rim, and soft elevation shadow floating over scrolled content.
+ * - Full-pill translucent active indicator (`5dp` inset) with a subtle `1dp` rim, driven by
+ *   `MotionScheme.Expressive.FastSpatial` spring physics with subtle transition stretch and
+ *   horizontal drag scrubbing across tabs.
+ * - Clips child content cleanly above the bottom system navigation inset while allowing content
+ *   to scroll underneath the floating pill.
  */
 class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
     private var props: TabsProps = TabsCodec.initial
@@ -262,10 +299,26 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
         return if (rtlMirror) tabs.lastIndex.toFloat() - raw else raw
     }
 
+    private fun isPointInFloatingBar(x: Float, y: Float, capsule: FloatingPillBounds): Boolean =
+        y >= capsule.top - 6f * hostDensity &&
+            x >= capsule.left - 8f * hostDensity &&
+            x <= capsule.right + 8f * hostDensity
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        if (tabs.isEmpty() || width <= 0 || height <= 0) return super.onInterceptTouchEvent(event)
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            val capsule = floatingCapsule()
+            if (isPointInFloatingBar(event.x, event.y, capsule)) {
+                return true
+            }
+        }
+        return super.onInterceptTouchEvent(event)
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (tabs.isEmpty() || width <= 0 || height <= 0) return super.onTouchEvent(event)
         val capsule = floatingCapsule()
-        val inBar = event.y >= capsule.top - 6f * hostDensity && event.x >= capsule.left - 8f * hostDensity && event.x <= capsule.right + 8f * hostDensity
+        val inBar = isPointInFloatingBar(event.x, event.y, capsule)
         if (inBar || pressedTabIndex >= 0 || scrubbing) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -326,20 +379,25 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
     }
 
     override fun dispatchDraw(canvas: Canvas) {
-        // Keep child pixels strictly within this TabsView's bounds (never bleeding into bottom gesture
-        // bar), while letting scrolled content pass naturally beneath the translucent floating capsule.
+        val safeBottom = bottomSafeAreaPx()
+        // Let scrolled child content span full height beneath the translucent floating capsule,
+        // while clipping strictly above the bottom system navigation-bar safe inset.
+        val childClipBottom = (height - safeBottom).coerceAtLeast(0f)
+        val childSave = canvas.save()
+        canvas.clipRect(0f, 0f, width.toFloat(), childClipBottom)
         super.dispatchDraw(canvas)
+        canvas.restoreToCount(childSave)
+
         val theme = themeScope
         if (theme == null || tabs.isEmpty() || width <= 0 || height <= 0) return
 
-        val safeBottom = bottomSafeAreaPx()
         val capsule = computeFloatingPillBounds(width.toFloat(), height.toFloat(), tabs.size, hostDensity, safeBottom)
         val tokens = Material3ColorTokens.resolve(theme)
         pillRect.set(capsule.left, capsule.top, capsule.right, capsule.bottom)
         val pillR = capsule.height / 2f
 
         // Soft layered elevation shadow beneath the floating capsule.
-        val shadowAlpha = if (theme.palette.dark) 0.34f else 0.12f
+        val shadowAlpha = if (theme.palette.dark) 0.36f else 0.14f
         shadowPaint.color = argbWithAlpha(0xFF000000.toInt(), shadowAlpha)
         shadowRect.set(
             pillRect.left + 2f * hostDensity,
@@ -349,8 +407,8 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
         )
         canvas.drawRoundRect(shadowRect, pillR, pillR, shadowPaint)
 
-        // Translucent elevated tonal container floating capsule (~95% alpha) + subtle 1dp hairline rim.
-        barPaint.color = argbWithAlpha(tokens.surfaceContainerHigh, 0.95f)
+        // Translucent elevated tonal container floating capsule (~96% alpha) + subtle 1dp hairline rim.
+        barPaint.color = argbWithAlpha(tokens.surfaceContainerHigh, 0.96f)
         canvas.drawRoundRect(pillRect, pillR, pillR, barPaint)
 
         computeBorderGeometry(pillRect.width(), pillRect.height(), 1f * hostDensity, pillR)?.let { g ->
@@ -369,10 +427,10 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
         val contentCenterY = pillRect.centerY()
         val selectedIndex = tabs.indexOf(props.selected)
 
-        // Theme-derived active indicator pill: custom accent overrides render high-contrast primary/onPrimary.
+        // Theme-derived translucent active indicator pill with a subtle 1dp rim.
         val useAccentPill = theme.overrides(dev.perigee.api.ColorRole.Accent)
-        val activePillFill = if (useAccentPill) tokens.primary else tokens.secondaryContainer
-        val activePillInk = if (useAccentPill) tokens.onPrimary else tokens.onSecondaryContainer
+        val activeStyle = resolveMaterial3TabActivePillStyle(tokens, useAccentPill, theme.palette.dark)
+        val activePillInk = activeStyle.ink
 
         // Spring-animated full-pill active indicator with subtle horizontal stretch during motion.
         if (selectedIndex in tabs.indices || scrubbing) {
@@ -388,8 +446,19 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
             val left = (cx - indHalfW).coerceAtLeast(innerLeft)
             val right = (cx + indHalfW).coerceAtMost(innerLeft + innerW)
             indicatorRect.set(left, contentCenterY - indicatorH / 2f, right, contentCenterY + indicatorH / 2f)
-            indicatorPaint.color = activePillFill
+            indicatorPaint.color = activeStyle.fill
             canvas.drawRoundRect(indicatorRect, indicatorR, indicatorR, indicatorPaint)
+            computeBorderGeometry(indicatorRect.width(), indicatorRect.height(), 1f * hostDensity, indicatorR)?.let { g ->
+                rimPaint.color = activeStyle.rim
+                rimPaint.strokeWidth = g.strokeWidth
+                shadowRect.set(
+                    indicatorRect.left + g.left,
+                    indicatorRect.top + g.top,
+                    indicatorRect.left + g.right,
+                    indicatorRect.top + g.bottom,
+                )
+                canvas.drawRoundRect(shadowRect, g.cornerRadius, g.cornerRadius, rimPaint)
+            }
         }
 
         // Subtle press highlight on tapped tab.

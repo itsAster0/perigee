@@ -37,15 +37,16 @@ internal object ViewVectorIcons {
     fun isKnown(raw: String): Boolean = canonicalName(raw) in KNOWN_NAMES
 
     private val KNOWN_NAMES: Set<String> = setOf(
-        "home", "calendar", "calendar-days", "clock", "book-open", "bar-chart", "graduation-cap",
-        "users", "user", "user-check", "layout-grid", "bell", "settings", "search", "filter",
-        "sparkles", "file-text", "folder", "globe", "mail", "phone", "lock", "eye", "eye-off",
-        "check", "x", "plus", "minus", "chevron-left", "chevron-right", "chevron-down", "chevron-up",
-        "arrow-left", "arrow-right", "refresh", "rotate-ccw", "sun", "moon", "coffee",
-        "door-open", "fingerprint", "utensils", "calculator", "history", "info", "alert-circle",
-        "shield", "palette", "sliders", "log-out", "external-link", "download", "upload",
-        "share", "star", "heart", "message-square", "plug", "edit", "menu", "more", "trash",
-        "copy", "send", "bookmark", "map-pin", "briefcase", "flask", "flame", "camera", "list", "bed",
+        "home", "calendar", "calendar-days", "calendar-clock", "clock", "book-open", "bar-chart",
+        "chart-column", "columns-3", "graduation-cap", "users", "user", "user-check",
+        "layout-grid", "bell", "settings", "search", "filter", "sparkles", "file-text", "files",
+        "folder", "globe", "mail", "phone", "lock", "eye", "eye-off", "check", "x", "plus",
+        "minus", "chevron-left", "chevron-right", "chevron-down", "chevron-up", "arrow-left",
+        "arrow-right", "undo-2", "refresh", "rotate-ccw", "sun", "moon", "coffee", "door-open",
+        "fingerprint", "utensils", "calculator", "history", "info", "alert-circle", "shield",
+        "palette", "sliders", "log-out", "external-link", "download", "upload", "share", "star",
+        "heart", "message-square", "plug", "edit", "menu", "more", "trash", "copy", "send",
+        "bookmark", "map-pin", "briefcase", "flask", "flame", "camera", "list", "bed",
     )
 
     fun draw(
@@ -114,27 +115,105 @@ internal object ViewVectorIcons {
                 solidIfFilled()
             }
             "calendar", "calendar-days" -> {
-                rect.set(px(3f), py(5f), px(21f), py(21f))
                 if (filled) {
+                    // Solid filled top header bar + sturdy outer frame + bold day tiles for crisp active tabs.
+                    rect.set(px(3f), py(5f), px(21f), py(10.2f))
                     paint.style = Paint.Style.FILL
-                    paint.color = argbWithAlpha(color, 0.22f)
+                    canvas.drawRoundRect(rect, 2.2f * scale, 2.2f * scale, paint)
+                    rect.set(px(3f), py(5f), px(21f), py(21f))
+                    paint.style = Paint.Style.FILL
+                    paint.color = argbWithAlpha(color, 0.24f)
                     canvas.drawRoundRect(rect, 2.5f * scale, 2.5f * scale, paint)
                     paint.color = color
-                }
-                paint.style = Paint.Style.STROKE
-                canvas.drawRoundRect(rect, 2.5f * scale, 2.5f * scale, paint)
-                path.moveTo(px(3f), py(10f)); path.lineTo(px(21f), py(10f))
-                path.moveTo(px(8f), py(3f)); path.lineTo(px(8f), py(6.5f))
-                path.moveTo(px(16f), py(3f)); path.lineTo(px(16f), py(6.5f))
-                strokePath()
-                if (key == "calendar-days") {
-                    paint.style = Paint.Style.FILL
-                    val r = 1.15f * scale
-                    for (row in floatArrayOf(13.5f, 17.5f)) {
-                        for (col in floatArrayOf(7.5f, 12f, 16.5f)) {
-                            canvas.drawCircle(px(col), py(row), r, paint)
+                    paint.style = Paint.Style.STROKE
+                    paint.strokeWidth = strokeW * 1.15f
+                    canvas.drawRoundRect(rect, 2.5f * scale, 2.5f * scale, paint)
+                    path.moveTo(px(8f), py(2.8f)); path.lineTo(px(8f), py(6.5f))
+                    path.moveTo(px(16f), py(2.8f)); path.lineTo(px(16f), py(6.5f))
+                    strokePath()
+                    paint.strokeWidth = strokeW
+                    if (key == "calendar-days") {
+                        paint.style = Paint.Style.FILL
+                        val half = 1.4f * scale
+                        val rr = 0.65f * scale
+                        for (row in floatArrayOf(13.4f, 17.4f)) {
+                            for (col in floatArrayOf(7.4f, 12f, 16.6f)) {
+                                rect.set(px(col) - half, py(row) - half, px(col) + half, py(row) + half)
+                                canvas.drawRoundRect(rect, rr, rr, paint)
+                            }
                         }
                     }
+                } else {
+                    rect.set(px(3f), py(5f), px(21f), py(21f))
+                    paint.style = Paint.Style.STROKE
+                    canvas.drawRoundRect(rect, 2.5f * scale, 2.5f * scale, paint)
+                    path.moveTo(px(3f), py(10f)); path.lineTo(px(21f), py(10f))
+                    path.moveTo(px(8f), py(3f)); path.lineTo(px(8f), py(6.5f))
+                    path.moveTo(px(16f), py(3f)); path.lineTo(px(16f), py(6.5f))
+                    strokePath()
+                    if (key == "calendar-days") {
+                        paint.style = Paint.Style.FILL
+                        val r = 1.15f * scale
+                        for (row in floatArrayOf(13.5f, 17.5f)) {
+                            for (col in floatArrayOf(7.5f, 12f, 16.5f)) {
+                                canvas.drawCircle(px(col), py(row), r, paint)
+                            }
+                        }
+                    }
+                }
+            }
+            "calendar-clock" -> {
+                if (filled) {
+                    // Solid filled top header bar + subtle tinted calendar frame + crisp clock badge.
+                    rect.set(px(3f), py(4.5f), px(19.5f), py(9.5f))
+                    paint.style = Paint.Style.FILL
+                    canvas.drawRoundRect(rect, 2f * scale, 2f * scale, paint)
+                    path.moveTo(px(10.5f), py(19.5f))
+                    path.lineTo(px(5f), py(19.5f))
+                    path.quadTo(px(3f), py(19.5f), px(3f), py(17.5f))
+                    path.lineTo(px(3f), py(6.5f))
+                    path.quadTo(px(3f), py(4.5f), px(5f), py(4.5f))
+                    path.lineTo(px(17.5f), py(4.5f))
+                    path.quadTo(px(19.5f), py(4.5f), px(19.5f), py(6.5f))
+                    path.lineTo(px(19.5f), py(10.5f))
+                    paint.strokeWidth = strokeW * 1.15f
+                    strokePath()
+                    path.reset()
+                    path.moveTo(px(7.5f), py(2.6f)); path.lineTo(px(7.5f), py(6f))
+                    path.moveTo(px(15f), py(2.6f)); path.lineTo(px(15f), py(6f))
+                    strokePath()
+                    paint.style = Paint.Style.FILL
+                    paint.color = argbWithAlpha(color, 0.28f)
+                    canvas.drawCircle(px(16.5f), py(16.5f), 4.6f * scale, paint)
+                    paint.color = color
+                    paint.style = Paint.Style.STROKE
+                    canvas.drawCircle(px(16.5f), py(16.5f), 4.6f * scale, paint)
+                    path.reset()
+                    path.moveTo(px(16.5f), py(14.1f))
+                    path.lineTo(px(16.5f), py(16.5f))
+                    path.lineTo(px(18.3f), py(17.5f))
+                    strokePath()
+                    paint.strokeWidth = strokeW
+                } else {
+                    path.moveTo(px(10.5f), py(19.5f))
+                    path.lineTo(px(5f), py(19.5f))
+                    path.quadTo(px(3f), py(19.5f), px(3f), py(17.5f))
+                    path.lineTo(px(3f), py(6.5f))
+                    path.quadTo(px(3f), py(4.5f), px(5f), py(4.5f))
+                    path.lineTo(px(17.5f), py(4.5f))
+                    path.quadTo(px(19.5f), py(4.5f), px(19.5f), py(6.5f))
+                    path.lineTo(px(19.5f), py(10.5f))
+                    path.moveTo(px(3f), py(9.5f)); path.lineTo(px(19.5f), py(9.5f))
+                    path.moveTo(px(7.5f), py(2.8f)); path.lineTo(px(7.5f), py(6f))
+                    path.moveTo(px(15f), py(2.8f)); path.lineTo(px(15f), py(6f))
+                    strokePath()
+                    paint.style = Paint.Style.STROKE
+                    canvas.drawCircle(px(16.5f), py(16.5f), 4.5f * scale, paint)
+                    path.reset()
+                    path.moveTo(px(16.5f), py(14.3f))
+                    path.lineTo(px(16.5f), py(16.5f))
+                    path.lineTo(px(18.2f), py(17.5f))
+                    strokePath()
                 }
             }
             "clock" -> {
@@ -152,23 +231,95 @@ internal object ViewVectorIcons {
                 strokePath()
             }
             "book-open" -> {
-                path.moveTo(px(2f), py(5.5f))
-                path.lineTo(px(9f), py(5.5f))
-                path.quadTo(px(12f), py(5.5f), px(12f), py(8.5f))
-                path.lineTo(px(12f), py(19.5f))
-                path.quadTo(px(12f), py(17.5f), px(9f), py(17.5f))
-                path.lineTo(px(2f), py(17.5f))
-                path.close()
-                fillOrStroke(0.24f)
-                path.reset()
-                path.moveTo(px(22f), py(5.5f))
-                path.lineTo(px(15f), py(5.5f))
-                path.quadTo(px(12f), py(5.5f), px(12f), py(8.5f))
-                path.lineTo(px(12f), py(19.5f))
-                path.quadTo(px(12f), py(17.5f), px(15f), py(17.5f))
-                path.lineTo(px(22f), py(17.5f))
-                path.close()
-                fillOrStroke(0.24f)
+                if (filled) {
+                    // Solid two-page silhouette with a clean spine gap down the center.
+                    path.moveTo(px(2.2f), py(5.2f))
+                    path.lineTo(px(8.5f), py(5.2f))
+                    path.quadTo(px(11.1f), py(5.2f), px(11.1f), py(8.2f))
+                    path.lineTo(px(11.1f), py(19.2f))
+                    path.quadTo(px(10.6f), py(17.6f), px(8.4f), py(17.6f))
+                    path.lineTo(px(2.2f), py(17.6f))
+                    path.close()
+                    paint.style = Paint.Style.FILL
+                    canvas.drawPath(path, paint)
+                    path.reset()
+                    path.moveTo(px(21.8f), py(5.2f))
+                    path.lineTo(px(15.5f), py(5.2f))
+                    path.quadTo(px(12.9f), py(5.2f), px(12.9f), py(8.2f))
+                    path.lineTo(px(12.9f), py(19.2f))
+                    path.quadTo(px(13.4f), py(17.6f), px(15.6f), py(17.6f))
+                    path.lineTo(px(21.8f), py(17.6f))
+                    path.close()
+                    canvas.drawPath(path, paint)
+                    paint.style = Paint.Style.STROKE
+                } else {
+                    path.moveTo(px(2f), py(5.5f))
+                    path.lineTo(px(9f), py(5.5f))
+                    path.quadTo(px(12f), py(5.5f), px(12f), py(8.5f))
+                    path.lineTo(px(12f), py(19.5f))
+                    path.quadTo(px(12f), py(17.5f), px(9f), py(17.5f))
+                    path.lineTo(px(2f), py(17.5f))
+                    path.close()
+                    strokePath()
+                    path.reset()
+                    path.moveTo(px(22f), py(5.5f))
+                    path.lineTo(px(15f), py(5.5f))
+                    path.quadTo(px(12f), py(5.5f), px(12f), py(8.5f))
+                    path.lineTo(px(12f), py(19.5f))
+                    path.quadTo(px(12f), py(17.5f), px(15f), py(17.5f))
+                    path.lineTo(px(22f), py(17.5f))
+                    path.close()
+                    strokePath()
+                }
+            }
+            "chart-column" -> {
+                path.moveTo(px(3.5f), py(4f))
+                path.lineTo(px(3.5f), py(19.5f))
+                path.lineTo(px(20.5f), py(19.5f))
+                strokePath()
+                if (filled) {
+                    paint.style = Paint.Style.FILL
+                    val r = 0.9f * scale
+                    val bars = arrayOf(
+                        floatArrayOf(6.8f, 12.2f, 9.8f, 17.2f),
+                        floatArrayOf(11.6f, 6.2f, 14.6f, 17.2f),
+                        floatArrayOf(16.4f, 9.6f, 19.4f, 17.2f),
+                    )
+                    for (b in bars) {
+                        rect.set(px(b[0]), py(b[1]), px(b[2]), py(b[3]))
+                        canvas.drawRoundRect(rect, r, r, paint)
+                    }
+                    paint.style = Paint.Style.STROKE
+                } else {
+                    path.reset()
+                    path.moveTo(px(8.5f), py(16.5f)); path.lineTo(px(8.5f), py(12.5f))
+                    path.moveTo(px(13.5f), py(16.5f)); path.lineTo(px(13.5f), py(6.5f))
+                    path.moveTo(px(18.5f), py(16.5f)); path.lineTo(px(18.5f), py(10f))
+                    strokePath()
+                }
+            }
+            "columns-3" -> {
+                if (filled) {
+                    paint.style = Paint.Style.FILL
+                    val r = 1.4f * scale
+                    val cols = arrayOf(
+                        floatArrayOf(3.2f, 4f, 8f, 20f),
+                        floatArrayOf(9.6f, 4f, 14.4f, 20f),
+                        floatArrayOf(16f, 4f, 20.8f, 20f),
+                    )
+                    for (c in cols) {
+                        rect.set(px(c[0]), py(c[1]), px(c[2]), py(c[3]))
+                        canvas.drawRoundRect(rect, r, r, paint)
+                    }
+                    paint.style = Paint.Style.STROKE
+                } else {
+                    rect.set(px(3.5f), py(4f), px(20.5f), py(20f))
+                    paint.style = Paint.Style.STROKE
+                    canvas.drawRoundRect(rect, 2.2f * scale, 2.2f * scale, paint)
+                    path.moveTo(px(9.17f), py(4f)); path.lineTo(px(9.17f), py(20f))
+                    path.moveTo(px(14.83f), py(4f)); path.lineTo(px(14.83f), py(20f))
+                    strokePath()
+                }
             }
             "bar-chart" -> {
                 val r = 1f * scale
@@ -205,17 +356,17 @@ internal object ViewVectorIcons {
                 strokePath()
             }
             "user", "user-check", "users" -> {
-                val headX = if (key == "users") 9.5f else 12f
+                val headX = if (key == "user") 12f else 9.5f
                 if (filled) {
                     paint.style = Paint.Style.FILL
-                    canvas.drawCircle(px(headX), py(7.5f), 3.6f * scale, paint)
+                    canvas.drawCircle(px(headX), py(7.5f), 3.7f * scale, paint)
                 } else {
                     paint.style = Paint.Style.STROKE
                     canvas.drawCircle(px(headX), py(7.5f), 3.6f * scale, paint)
                 }
-                path.moveTo(px(headX - 6.5f), py(20f))
-                path.quadTo(px(headX - 6.5f), py(14f), px(headX), py(14f))
-                path.quadTo(px(headX + 6.5f), py(14f), px(headX + 6.5f), py(20f))
+                path.moveTo(px(headX - 6.2f), py(20f))
+                path.quadTo(px(headX - 6.2f), py(13.8f), px(headX), py(13.8f))
+                path.quadTo(px(headX + 6.2f), py(13.8f), px(headX + 6.2f), py(20f))
                 if (filled) {
                     path.close()
                     paint.style = Paint.Style.FILL
@@ -232,20 +383,31 @@ internal object ViewVectorIcons {
                     strokePath()
                 } else if (key == "user-check") {
                     path.reset()
-                    path.moveTo(px(16f), py(11.5f))
-                    path.lineTo(px(18f), py(13.5f))
-                    path.lineTo(px(21.5f), py(9.5f))
+                    paint.strokeWidth = if (filled) strokeW * 1.25f else strokeW
+                    path.moveTo(px(15.6f), py(11.5f))
+                    path.lineTo(px(17.8f), py(13.7f))
+                    path.lineTo(px(21.6f), py(9.2f))
                     strokePath()
+                    paint.strokeWidth = strokeW
                 }
             }
             "layout-grid" -> {
-                val r = 1.5f * scale
-                val cells = arrayOf(
-                    floatArrayOf(3.5f, 3.5f, 10.5f, 10.5f),
-                    floatArrayOf(13.5f, 3.5f, 20.5f, 10.5f),
-                    floatArrayOf(3.5f, 13.5f, 10.5f, 20.5f),
-                    floatArrayOf(13.5f, 13.5f, 20.5f, 20.5f),
-                )
+                val r = (if (filled) 2.0f else 1.5f) * scale
+                val cells = if (filled) {
+                    arrayOf(
+                        floatArrayOf(3f, 3f, 10.7f, 10.7f),
+                        floatArrayOf(13.3f, 3f, 21f, 10.7f),
+                        floatArrayOf(3f, 13.3f, 10.7f, 21f),
+                        floatArrayOf(13.3f, 13.3f, 21f, 21f),
+                    )
+                } else {
+                    arrayOf(
+                        floatArrayOf(3.5f, 3.5f, 10.5f, 10.5f),
+                        floatArrayOf(13.5f, 3.5f, 20.5f, 10.5f),
+                        floatArrayOf(3.5f, 13.5f, 10.5f, 20.5f),
+                        floatArrayOf(13.5f, 13.5f, 20.5f, 20.5f),
+                    )
+                }
                 paint.style = if (filled) Paint.Style.FILL else Paint.Style.STROKE
                 for (c in cells) {
                     rect.set(px(c[0]), py(c[1]), px(c[2]), py(c[3]))
@@ -317,6 +479,35 @@ internal object ViewVectorIcons {
                 path.moveTo(px(9f), py(11.5f)); path.lineTo(px(16f), py(11.5f))
                 path.moveTo(px(9f), py(15.5f)); path.lineTo(px(16f), py(15.5f))
                 strokePath()
+            }
+            "files" -> {
+                // Back overlapping sheet (top-left).
+                path.moveTo(px(8.5f), py(18f))
+                path.lineTo(px(5.5f), py(18f))
+                path.quadTo(px(4f), py(18f), px(4f), py(16.5f))
+                path.lineTo(px(4f), py(4.5f))
+                path.quadTo(px(4f), py(3f), px(5.5f), py(3f))
+                path.lineTo(px(12.5f), py(3f))
+                path.lineTo(px(15.5f), py(6f))
+                strokePath()
+                // Front overlapping sheet (bottom-right).
+                path.reset()
+                path.moveTo(px(9f), py(6.5f))
+                path.lineTo(px(15.5f), py(6.5f))
+                path.lineTo(px(19.5f), py(10.5f))
+                path.lineTo(px(19.5f), py(19.5f))
+                path.quadTo(px(19.5f), py(21f), px(18f), py(21f))
+                path.lineTo(px(10.5f), py(21f))
+                path.quadTo(px(9f), py(21f), px(9f), py(19.5f))
+                path.close()
+                if (filled) {
+                    solidIfFilled()
+                } else {
+                    strokePath()
+                    path.reset()
+                    path.moveTo(px(15f), py(6.5f)); path.lineTo(px(15f), py(10.5f)); path.lineTo(px(19.5f), py(10.5f))
+                    strokePath()
+                }
             }
             "folder" -> {
                 path.moveTo(px(3f), py(6f))
@@ -441,6 +632,17 @@ internal object ViewVectorIcons {
                 path.moveTo(px(13f), py(6f)); path.lineTo(px(19f), py(12f)); path.lineTo(px(13f), py(18f))
                 strokePath()
             }
+            "undo-2" -> {
+                path.moveTo(px(9f), py(14f))
+                path.lineTo(px(4f), py(9f))
+                path.lineTo(px(9f), py(4f))
+                path.moveTo(px(4f), py(9f))
+                path.lineTo(px(14.5f), py(9f))
+                rect.set(px(9f), py(9f), px(20f), py(20f))
+                path.arcTo(rect, -90f, 180f, false)
+                path.lineTo(px(11f), py(20f))
+                strokePath()
+            }
             "refresh", "rotate-ccw", "history" -> {
                 rect.set(px(4f), py(4f), px(20f), py(20f))
                 if (key == "refresh") {
@@ -500,10 +702,28 @@ internal object ViewVectorIcons {
                 canvas.drawCircle(px(11f), py(12.5f), 1.1f * scale, paint)
             }
             "fingerprint" -> {
-                for (r in floatArrayOf(3.2f, 6f, 8.8f)) {
-                    rect.set(px(12f - r), py(12f - r), px(12f + r), py(12f + r))
-                    canvas.drawArc(rect, -160f, 240f, false, paint)
-                }
+                // 5 concentric fingerprint ridges matching Lucide's biometric silhouette.
+                paint.style = Paint.Style.STROKE
+                // Ridge 1: outermost top-left to right arch.
+                rect.set(px(3.2f), py(3.2f), px(20.8f), py(20.8f))
+                canvas.drawArc(rect, -162f, 152f, false, paint)
+                // Ridge 2: outer-mid arch wrapping down the right.
+                rect.set(px(5.4f), py(5.4f), px(18.6f), py(18.6f))
+                canvas.drawArc(rect, -172f, 212f, false, paint)
+                // Ridge 3: middle ridge arching over the core and trailing down.
+                rect.set(px(7.6f), py(7.6f), px(16.4f), py(16.4f))
+                canvas.drawArc(rect, -168f, 250f, false, paint)
+                // Ridge 4: inner ridge.
+                rect.set(px(9.8f), py(9.8f), px(14.2f), py(14.2f))
+                canvas.drawArc(rect, -155f, 240f, false, paint)
+                // Ridge 5: lower-left & center whorl tails.
+                path.moveTo(px(12f), py(12f))
+                path.quadTo(px(12f), py(16.2f), px(10.6f), py(19.5f))
+                path.moveTo(px(6.8f), py(14.2f))
+                path.quadTo(px(7.4f), py(17.4f), px(6f), py(19.8f))
+                path.moveTo(px(15.8f), py(15.4f))
+                path.quadTo(px(15.2f), py(18.2f), px(14f), py(20.4f))
+                strokePath()
             }
             "utensils" -> {
                 path.moveTo(px(7f), py(3.5f)); path.lineTo(px(7f), py(20.5f))
