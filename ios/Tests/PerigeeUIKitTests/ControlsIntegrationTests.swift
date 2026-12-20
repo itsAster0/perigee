@@ -1827,6 +1827,149 @@ final class ControlsIntegrationTests: XCTestCase {
         let input = try XCTUnwrap(replay.node(5)?.view as? PerigeeTextInputView)
         XCTAssertNotNil(input.leftView)
         XCTAssertGreaterThan(input.layer.borderWidth, 0)
+        XCTAssertEqual(input.accessibilityHint, "Invalid address")
+    }
+
+    @MainActor
+    func testIOSParityUpgradesTabularNumsOrganicBordersProgressThresholdSegmentedIconsFabAndBadges() throws {
+        // 1. TextKit2Port caches tabularNums independently and applies monospaced digit font descriptor.
+        let textPort = TextKit2Port()
+        let baseLayout = textPort.layoutForDrawing(
+            spans: [MetricSpan(text: "12:34:56")],
+            style: TextStyle(role: .display),
+            ellipsis: true,
+            maxLines: 1,
+            density: 2.0,
+            fontScale: 1.0,
+            fontRevision: 1,
+            locale: "en-US",
+            rtl: false,
+            widthPx: 400,
+            align: .start,
+            tabularNums: false
+        )
+        let tnumLayout = textPort.layoutForDrawing(
+            spans: [MetricSpan(text: "12:34:56")],
+            style: TextStyle(role: .display),
+            ellipsis: true,
+            maxLines: 1,
+            density: 2.0,
+            fontScale: 1.0,
+            fontRevision: 1,
+            locale: "en-US",
+            rtl: false,
+            widthPx: 400,
+            align: .start,
+            tabularNums: true
+        )
+        XCTAssertNotEqual(baseLayout.key, tnumLayout.key)
+        XCTAssertNotNil(tnumLayout.baseFont.fontDescriptor.object(forKey: .featureSettings))
+
+        // 2. Render organic bordered shape, elevated card, segmented w/ icons, progress w/ threshold & showStop=false,
+        //    FAB w/ calendar-days + secondary variant, NavRail w/ badge UILabels, and TextInput error clear.
+        let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()], design: BuiltinsUIKitPlugin.design)
+        let components = [
+            ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view"),
+            ComponentChoice(name: "@perigee/segmented", control: "@perigee/uikit-segmented"),
+            ComponentChoice(name: "@perigee/progress", control: "@perigee/uikit-progress"),
+            ComponentChoice(name: "@perigee/fab", control: "@perigee/uikit-fab"),
+            ComponentChoice(name: "@perigee/nav-rail", control: "@perigee/uikit-nav-rail"),
+            ComponentChoice(name: "@perigee/text-input", control: "@perigee/uikit-text-input"),
+        ]
+        let engine = FakeEngine(components: components)
+        let replay = try SurfaceReplay(engine: engine, registry: registry)
+        replay.attach(
+            environment: makeEnvironment(density: 2.0, themeRevision: 1),
+            palette: .defaultLight,
+            textPort: textPort
+        )
+        let target = Target(surface: 1, mountGeneration: 1, attachment: 1)
+
+        replay.deliver(.snapshot(Snapshot(
+            target: target,
+            revision: 1,
+            environment: 1,
+            nodes: [
+                NodeRecord(
+                    id: 1, kind: 1, parent: nil,
+                    props: [
+                        SharedPropID.shape: .choice(ShapeKind.cookie7.rawValue),
+                        SharedPropID.borderWidth: .number(2.0),
+                        SharedPropID.borderColor: .color(.role(.accent, .fill)),
+                    ],
+                    binding: .none,
+                    rect: PxRect(left: 0, top: 0, width: 640, height: 1000),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 2, kind: 2, parent: 1,
+                    props: [1: .string("Day|Week"), 2: .string("Day"), 5: .string("sun|calendar-days")],
+                    binding: Binding(generation: 1, events: eventMask(SegmentedEvents.onChange)),
+                    rect: PxRect(left: 16, top: 16, width: 400, height: 88),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 3, kind: 3, parent: 1,
+                    props: [1: .number(0.6), 2: .choice(ProgressVariant.linear.rawValue), 6: .bool(false), 7: .number(0.75)],
+                    binding: .none,
+                    rect: PxRect(left: 16, top: 120, width: 400, height: 24),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 4, kind: 4, parent: 1,
+                    props: [1: .string("calendar-days"), 2: .string("Add"), 3: .choice(FabSize.medium.rawValue), 4: .choice(FabVariant.secondary.rawValue)],
+                    binding: Binding(generation: 1, events: eventMask(FabEvents.onPress)),
+                    rect: PxRect(left: 16, top: 160, width: 200, height: 112),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 5, kind: 5, parent: 1,
+                    props: [1: .string("Home"), 2: .string("Home|Alerts"), 3: .string("home|bell"), 4: .string("|5"), 5: .bool(true)],
+                    binding: Binding(generation: 1, events: eventMask(NavRailEvents.onSelect)),
+                    rect: PxRect(left: 0, top: 300, width: 640, height: 400),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 6, kind: 6, parent: 1,
+                    props: [1: .string("ok"), 8: .string("Bad")],
+                    binding: .none,
+                    rect: PxRect(left: 16, top: 720, width: 400, height: 88),
+                    content: nil
+                ),
+            ]
+        )))
+
+        let rootView = try XCTUnwrap(replay.node(1)?.view)
+        XCTAssertNotNil(rootView.layer.sublayers?.first(where: { $0.name == "perigee.organic.border" }))
+
+        let seg = try XCTUnwrap(replay.node(2)?.view as? PerigeeSegmentedView)
+        XCTAssertNotNil(seg.segmentedControl.imageForSegment(at: 0))
+        XCTAssertNotNil(seg.segmentedControl.imageForSegment(at: 1))
+
+        let progress = try XCTUnwrap(replay.node(3)?.view as? PerigeeProgressView)
+        progress.layoutIfNeeded()
+        XCTAssertTrue(progress.stopDotLayer.isHidden)
+        XCTAssertFalse(progress.thresholdLayer.isHidden)
+
+        let fab = try XCTUnwrap(replay.node(4)?.view as? PerigeeFabView)
+        XCTAssertNotNil(fab.image(for: .normal))
+
+        let rail = try XCTUnwrap(replay.node(5)?.view as? PerigeeNavRailView)
+        XCTAssertEqual(rail.badgeLabels.count, 1)
+        XCTAssertEqual(rail.badgeLabels[0].text, "5")
+
+        // Clearing TextInput error removes border and accessibilityHint.
+        let input = try XCTUnwrap(replay.node(6)?.view as? PerigeeTextInputView)
+        XCTAssertGreaterThan(input.layer.borderWidth, 0)
+        replay.deliver(.batch(Batch(
+            target: target,
+            base: 1,
+            revision: 2,
+            environment: 1,
+            ops: [.set(id: 6, props: [8: .string("")])]
+        )))
+        XCTAssertEqual(input.layer.borderWidth, 0)
+        XCTAssertNil(input.accessibilityHint)
     }
 }
 #endif

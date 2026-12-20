@@ -26,6 +26,7 @@ private func parseDelimitedPreserveEmpty(_ raw: String) -> [String] {
 public final class PerigeeDialogView: UIView {
     public let scrimButton = UIButton(type: .custom)
     public let cardView = UIView()
+    private let cardBackdrop = UIVisualEffectView(effect: nil)
     public let titleLabel = UILabel()
     public let contentContainer = UIView()
     private var currentProps: DialogProps = DialogCodec.shared.initial
@@ -43,6 +44,8 @@ public final class PerigeeDialogView: UIView {
         cardView.layer.shadowOpacity = 0.22
         cardView.layer.shadowRadius = 16
         cardView.layer.shadowOffset = CGSize(width: 0, height: 8)
+        cardBackdrop.isUserInteractionEnabled = false
+        cardView.addSubview(cardBackdrop)
         addSubview(cardView)
 
         titleLabel.font = UIFont.systemFont(ofSize: 22, weight: .semibold)
@@ -54,6 +57,7 @@ public final class PerigeeDialogView: UIView {
     required init?(coder: NSCoder) { nil }
 
     func configure(props: DialogProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
+        let wasOpen = currentProps.open
         currentProps = props
         isHidden = !props.open
         titleLabel.text = props.title
@@ -74,6 +78,20 @@ public final class PerigeeDialogView: UIView {
             defaultTraits: []
         )
         setNeedsLayout()
+        if props.open && !wasOpen && window != nil && !UIAccessibility.isReduceMotionEnabled {
+            cardView.alpha = 0
+            cardView.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
+            UIView.animate(
+                withDuration: 0.24,
+                delay: 0,
+                usingSpringWithDamping: 0.86,
+                initialSpringVelocity: 0.4,
+                options: [.allowUserInteraction]
+            ) {
+                self.cardView.alpha = 1
+                self.cardView.transform = .identity
+            }
+        }
     }
 
     func updateAppearanceOnly(theme: UIKitTheme) {
@@ -81,7 +99,20 @@ public final class PerigeeDialogView: UIView {
     }
 
     private func applyTheme(_ theme: UIKitTheme) {
-        cardView.backgroundColor = theme.resolve(.surfaceHigh, .fill)
+        if PerigeeGlass.isLiquidGlassAvailable {
+            cardBackdrop.isHidden = false
+            PerigeeGlass.applyBackdrop(
+                to: cardBackdrop,
+                style: .regular,
+                interactive: false,
+                tintColor: theme.resolve(.surfaceHigh, .fill).withAlphaComponent(0.75),
+                cornerRadius: 28
+            )
+            cardView.backgroundColor = .clear
+        } else {
+            cardBackdrop.isHidden = true
+            cardView.backgroundColor = theme.resolve(.surfaceHigh, .fill)
+        }
         titleLabel.textColor = theme.resolve(.surface, .ink)
     }
 
@@ -104,6 +135,8 @@ public final class PerigeeDialogView: UIView {
             width: cardW,
             height: desiredH
         )
+        cardBackdrop.frame = cardView.bounds
+        cardView.layer.shadowPath = UIBezierPath(roundedRect: cardView.bounds, cornerRadius: 28).cgPath
         titleLabel.frame = CGRect(x: pad, y: pad, width: max(cardW - pad * 2, 0), height: titleH)
         let contentTop = pad + titleH + titleGap
         contentContainer.frame = CGRect(
@@ -378,6 +411,7 @@ public final class SearchBarUIKitBinding: UIKitComponentBinding {
 public final class PerigeeMenuView: UIView {
     public let scrimButton = UIButton(type: .custom)
     public let cardView = UIView()
+    private let cardBackdrop = UIVisualEffectView(effect: nil)
     public private(set) var rowButtons: [UIButton] = []
     private var currentProps: MenuProps = MenuCodec.shared.initial
     private var items: [String] = []
@@ -396,12 +430,15 @@ public final class PerigeeMenuView: UIView {
         cardView.layer.shadowOpacity = 0.18
         cardView.layer.shadowRadius = 12
         cardView.layer.shadowOffset = CGSize(width: 0, height: 6)
+        cardBackdrop.isUserInteractionEnabled = false
+        cardView.addSubview(cardBackdrop)
         addSubview(cardView)
     }
 
     required init?(coder: NSCoder) { nil }
 
     func configure(props: MenuProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
+        let wasOpen = currentProps.open
         currentProps = props
         items = parseDelimitedItems(props.items)
         icons = parseDelimitedPreserveEmpty(props.icons)
@@ -412,6 +449,20 @@ public final class PerigeeMenuView: UIView {
         applyTheme(theme)
         SharedViewStyle.applyAccessibility(to: self, shared: shared, node: node, defaultLabel: nil, defaultTraits: [])
         setNeedsLayout()
+        if props.open && !wasOpen && !items.isEmpty && window != nil && !UIAccessibility.isReduceMotionEnabled {
+            cardView.alpha = 0
+            cardView.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
+            UIView.animate(
+                withDuration: 0.2,
+                delay: 0,
+                usingSpringWithDamping: 0.86,
+                initialSpringVelocity: 0.4,
+                options: [.allowUserInteraction]
+            ) {
+                self.cardView.alpha = 1
+                self.cardView.transform = .identity
+            }
+        }
     }
 
     func updateAppearanceOnly(theme: UIKitTheme) {
@@ -444,10 +495,23 @@ public final class PerigeeMenuView: UIView {
     }
 
     private func applyTheme(_ theme: UIKitTheme) {
-        cardView.backgroundColor = theme.resolve(.surfaceContainer, .fill)
+        if PerigeeGlass.isLiquidGlassAvailable {
+            cardBackdrop.isHidden = false
+            PerigeeGlass.applyBackdrop(
+                to: cardBackdrop,
+                style: .regular,
+                interactive: true,
+                tintColor: theme.resolve(.surfaceContainer, .fill).withAlphaComponent(0.72),
+                cornerRadius: 16
+            )
+            cardView.backgroundColor = .clear
+        } else {
+            cardBackdrop.isHidden = true
+            cardView.backgroundColor = theme.resolve(.surfaceContainer, .fill)
+        }
         let normalInk = theme.resolve(.surface, .ink)
-        let selFill = theme.resolve(.secondary, .fill)
-        let selInk = theme.resolve(.secondary, .ink)
+        let selFill = theme.overrides(.accent) ? theme.resolve(.accent, .fill) : theme.resolve(.secondary, .fill)
+        let selInk = theme.overrides(.accent) ? theme.resolve(.accent, .ink) : theme.resolve(.secondary, .ink)
         for (idx, btn) in rowButtons.enumerated() {
             let isSelected = idx < items.count && !currentProps.selected.isEmpty && items[idx] == currentProps.selected
             btn.backgroundColor = isSelected ? selFill : .clear
@@ -468,6 +532,8 @@ public final class PerigeeMenuView: UIView {
             width: cardW,
             height: cardH
         )
+        cardBackdrop.frame = cardView.bounds
+        cardView.layer.shadowPath = UIBezierPath(roundedRect: cardView.bounds, cornerRadius: 16).cgPath
         for (idx, btn) in rowButtons.enumerated() {
             btn.frame = CGRect(x: 8, y: vPad + CGFloat(idx) * rowH, width: max(cardW - 16, 0), height: rowH - 2)
         }
@@ -628,7 +694,10 @@ public final class PickerUIKitBinding: UIKitComponentBinding {
 public final class PerigeeNavRailView: UIView {
     public let contentContainer = UIView()
     public let railContainer = UIView()
+    private let railBackdrop = UIVisualEffectView(effect: nil)
+    private let railDivider = UIView()
     public private(set) var itemButtons: [UIButton] = []
+    public private(set) var badgeLabels: [UILabel] = []
     private var currentProps: NavRailProps = NavRailCodec.shared.initial
     private var labels: [String] = []
     private var icons: [String] = []
@@ -639,6 +708,9 @@ public final class PerigeeNavRailView: UIView {
         super.init(frame: frame)
         clipsToBounds = true
         addSubview(contentContainer)
+        railBackdrop.isUserInteractionEnabled = false
+        railContainer.addSubview(railBackdrop)
+        railContainer.addSubview(railDivider)
         addSubview(railContainer)
     }
 
@@ -675,14 +747,15 @@ public final class PerigeeNavRailView: UIView {
 
     private func rebuildItems() {
         for btn in itemButtons { btn.removeFromSuperview() }
+        for b in badgeLabels { b.removeFromSuperview() }
         itemButtons.removeAll()
+        badgeLabels.removeAll()
         let activeIdx = selectedIndex()
         for (idx, label) in labels.enumerated() {
             let btn = UIButton(type: .system)
             let isSelected = idx == activeIdx
             var config = UIButton.Configuration.plain()
-            let badge = idx < badges.count ? badges[idx] : ""
-            config.title = badge.isEmpty ? label : "\(label) (\(badge))"
+            config.title = label
             config.imagePlacement = currentProps.expanded ? .leading : .top
             config.imagePadding = currentProps.expanded ? 10 : 4
             if idx < icons.count && !icons[idx].isEmpty {
@@ -701,19 +774,52 @@ public final class PerigeeNavRailView: UIView {
             }, for: .touchUpInside)
             railContainer.addSubview(btn)
             itemButtons.append(btn)
+
+            let badgeText = idx < badges.count ? badges[idx] : ""
+            if !badgeText.isEmpty {
+                let badgeLabel = UILabel()
+                badgeLabel.tag = idx
+                badgeLabel.text = (badgeText == "•" || badgeText == ".") ? "" : badgeText
+                badgeLabel.font = UIFont.systemFont(ofSize: 10, weight: .bold)
+                badgeLabel.textAlignment = .center
+                badgeLabel.clipsToBounds = true
+                badgeLabel.isUserInteractionEnabled = false
+                railContainer.addSubview(badgeLabel)
+                badgeLabels.append(badgeLabel)
+            }
         }
     }
 
     private func applyTheme(_ theme: UIKitTheme) {
-        railContainer.backgroundColor = theme.resolve(.surfaceContainer, .fill)
+        if PerigeeGlass.isLiquidGlassAvailable {
+            railBackdrop.isHidden = false
+            PerigeeGlass.applyBackdrop(
+                to: railBackdrop,
+                style: .regular,
+                interactive: false,
+                tintColor: theme.resolve(.surfaceContainer, .fill).withAlphaComponent(0.65),
+                cornerRadius: 0
+            )
+            railContainer.backgroundColor = .clear
+        } else {
+            railBackdrop.isHidden = true
+            railContainer.backgroundColor = theme.resolve(.surfaceContainer, .fill)
+        }
+        railDivider.backgroundColor = theme.palette.outline.withAlphaComponent(0.25)
         let accentFill = theme.resolve(.accent, .fill)
         let accentInk = theme.resolve(.accent, .ink)
         let surfaceInk = theme.resolve(.surface, .ink)
+        let criticalFill = theme.resolve(.critical, .fill)
+        let criticalInk = theme.resolve(.critical, .ink)
         let activeIdx = selectedIndex()
         for (idx, btn) in itemButtons.enumerated() {
             let isSelected = idx == activeIdx
             btn.backgroundColor = isSelected ? accentFill : .clear
             btn.tintColor = isSelected ? accentInk : surfaceInk
+        }
+        for badgeLabel in badgeLabels {
+            badgeLabel.backgroundColor = criticalFill
+            badgeLabel.textColor = criticalInk
         }
     }
 
@@ -722,12 +828,32 @@ public final class PerigeeNavRailView: UIView {
         updateChildVisibility()
         let railW: CGFloat = labels.isEmpty ? 0 : (currentProps.expanded ? 220 : 80)
         railContainer.frame = CGRect(x: 0, y: 0, width: railW, height: bounds.height)
+        railBackdrop.frame = railContainer.bounds
+        railDivider.frame = CGRect(x: max(0, railW - 0.5), y: 0, width: railW > 0 ? 0.5 : 0, height: bounds.height)
         contentContainer.frame = bounds
         let rowH: CGFloat = currentProps.expanded ? 48 : 58
         var y: CGFloat = safeAreaInsets.top + 16
         for btn in itemButtons {
             btn.frame = CGRect(x: 8, y: y, width: max(railW - 16, 0), height: rowH)
             y += rowH + 6
+        }
+        for badgeLabel in badgeLabels {
+            let idx = badgeLabel.tag
+            guard idx >= 0 && idx < itemButtons.count else { continue }
+            let btnFrame = itemButtons[idx].frame
+            if (badgeLabel.text ?? "").isEmpty {
+                let dot: CGFloat = 8
+                badgeLabel.frame = CGRect(x: btnFrame.maxX - dot - 8, y: btnFrame.minY + 6, width: dot, height: dot)
+                badgeLabel.layer.cornerRadius = dot * 0.5
+            } else {
+                let textW = badgeLabel.sizeThatFits(CGSize(width: 60, height: 16)).width
+                let bw = max(16, ceil(textW) + 8)
+                let bh: CGFloat = 16
+                let bx = currentProps.expanded ? (btnFrame.maxX - bw - 10) : (btnFrame.maxX - bw - 4)
+                let by = currentProps.expanded ? (btnFrame.midY - bh * 0.5) : (btnFrame.minY + 4)
+                badgeLabel.frame = CGRect(x: bx, y: by, width: bw, height: bh)
+                badgeLabel.layer.cornerRadius = bh * 0.5
+            }
         }
     }
 }

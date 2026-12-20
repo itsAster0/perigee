@@ -211,6 +211,23 @@ public final class PerigeeIconButtonView: UIButton {
         fatalError("init(coder:) has not been implemented")
     }
 
+    public override var isHighlighted: Bool {
+        didSet {
+            if isHighlighted != oldValue, !UIAccessibility.isReduceMotionEnabled, window != nil {
+                let target = (isEnabled && isHighlighted) ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
+                UIView.animate(
+                    withDuration: 0.16,
+                    delay: 0,
+                    usingSpringWithDamping: 0.8,
+                    initialSpringVelocity: 0.4,
+                    options: [.allowUserInteraction, .beginFromCurrentState]
+                ) {
+                    self.transform = target
+                }
+            }
+        }
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
         let side = min(bounds.width, bounds.height)
@@ -252,21 +269,23 @@ public final class PerigeeIconButtonView: UIButton {
         let accent = theme.resolve(.accent, .fill)
         let accentInk = theme.resolve(.accent, .ink)
         let surfaceInk = theme.resolve(.surface, .ink)
+        let tonalFill = theme.overrides(.accent) ? accent.withAlphaComponent(0.16) : theme.palette.tonal
+        let tonalInk = theme.overrides(.accent) ? accent : theme.palette.tonalInk
         let bg: UIColor
         let fg: UIColor
         let border: UIColor?
         switch currentProps.variant {
         case .standard:
-            bg = currentProps.selected ? theme.palette.tonal : .clear
-            fg = currentProps.selected ? theme.palette.tonalInk : surfaceInk
+            bg = currentProps.selected ? tonalFill : .clear
+            fg = currentProps.selected ? tonalInk : surfaceInk
             border = nil
         case .filled:
-            bg = currentProps.selected ? accent : theme.palette.tonal
+            bg = currentProps.selected ? accent : tonalFill
             fg = currentProps.selected ? accentInk : accent
             border = nil
         case .tonal:
-            bg = theme.palette.tonal
-            fg = theme.palette.tonalInk
+            bg = currentProps.selected ? accent : tonalFill
+            fg = currentProps.selected ? accentInk : tonalInk
             border = nil
         case .outlined:
             bg = currentProps.selected ? surfaceInk : .clear
@@ -537,8 +556,11 @@ public final class PerigeeChipView: UIView {
     }
 
     private func applyTheme(_ theme: UIKitTheme) {
-        let bg = currentProps.selected ? theme.palette.tonal : theme.resolve(.surface, .fill)
-        let fg = currentProps.selected ? theme.palette.tonalInk : theme.resolve(.surface, .ink)
+        let useAccent = theme.overrides(.accent)
+        let selectedBg = useAccent ? theme.resolve(.accent, .fill) : theme.palette.tonal
+        let selectedFg = useAccent ? theme.resolve(.accent, .ink) : theme.palette.tonalInk
+        let bg = currentProps.selected ? selectedBg : theme.resolve(.surface, .fill)
+        let fg = currentProps.selected ? selectedFg : theme.resolve(.surface, .ink)
         backgroundColor = bg
         mainButton.setTitleColor(fg, for: .normal)
         mainButton.tintColor = fg

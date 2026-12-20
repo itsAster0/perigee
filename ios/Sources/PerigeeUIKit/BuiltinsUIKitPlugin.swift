@@ -331,7 +331,8 @@ public final class PerigeeTextView: UIView {
             rtl: env?.rtl ?? false,
             widthPx: max(1, widthPx),
             align: props.align,
-            generation: env?.metrics.generation
+            generation: env?.metrics.generation,
+            tabularNums: props.tabularNums
         )
     }
 
@@ -398,6 +399,9 @@ private final class PerigeeButtonTitleView: UIView {
     var iconFilled: Bool = false {
         didSet { if iconFilled != oldValue { setNeedsDisplay() } }
     }
+    var fontSizePt: CGFloat? {
+        didSet { if fontSizePt != oldValue { setNeedsDisplay() } }
+    }
     var textColor: UIColor = .label {
         didSet { if textColor != oldValue { setNeedsDisplay() } }
     }
@@ -420,12 +424,20 @@ private final class PerigeeButtonTitleView: UIView {
 
     override func draw(_ rect: CGRect) {
         guard !text.isEmpty, bounds.width > 0, bounds.height > 0 else { return }
-        let font: UIFont = retro
-            ? UIFontMetrics(forTextStyle: .callout).scaledFont(
-                for: UIFont.monospacedSystemFont(ofSize: 15, weight: .bold),
+        let font: UIFont
+        if retro {
+            font = UIFontMetrics(forTextStyle: .callout).scaledFont(
+                for: UIFont.monospacedSystemFont(ofSize: fontSizePt ?? 15, weight: .bold),
                 compatibleWith: traitCollection
             )
-            : UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traitCollection)
+        } else if let customPt = fontSizePt {
+            font = UIFontMetrics(forTextStyle: .callout).scaledFont(
+                for: UIFont.systemFont(ofSize: customPt, weight: .semibold),
+                compatibleWith: traitCollection
+            )
+        } else {
+            font = UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traitCollection)
+        }
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
         paragraph.lineBreakMode = .byTruncatingTail
@@ -534,14 +546,42 @@ public final class PerigeeButtonView: UIButton {
         }
     }
 
+    private func resolvedCornerRadius(for props: ButtonProps, boundsSize: CGSize) -> CGFloat {
+        if isRetro { return 2 }
+        let isSquareResting = (props.shape == .square) != props.checked
+        let squareRadius: CGFloat
+        switch props.size {
+        case .xsmall, .small: squareRadius = 12
+        case .medium: squareRadius = 16
+        case .large, .xlarge: squareRadius = 28
+        }
+        let requested: Double = isSquareResting ? Double(squareRadius) : .infinity
+        if boundsSize.width > 0 && boundsSize.height > 0 {
+            return SharedViewStyle.clampedCornerRadius(requested, boundsSize: boundsSize)
+        }
+        return isSquareResting ? squareRadius : 20
+    }
+
+    private func resolvedFontSize(for size: ButtonSize) -> CGFloat? {
+        switch size {
+        case .xsmall, .small: return nil
+        case .medium: return 16
+        case .large: return 22
+        case .xlarge: return 28
+        }
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
         layoutPassCount += 1
+        let cornerRadius = resolvedCornerRadius(for: currentProps, boundsSize: bounds.size)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         chromeLayer.frame = bounds
+        chromeLayer.cornerRadius = cornerRadius
         CATransaction.commit()
         glassBackdrop.frame = bounds
+        glassBackdrop.layer.cornerRadius = cornerRadius
         let insetX: CGFloat = min(isRetro ? 10 : 8, bounds.width / 4)
         buttonTitleView.frame = bounds.insetBy(dx: insetX, dy: 2)
     }
@@ -637,12 +677,28 @@ public final class PerigeeButtonView: UIButton {
     }
 
     private func applyInteractiveOpacity(disabled: Bool) {
-        let opacity: Float = disabled ? 0.45 : (isHighlighted ? 0.82 : 1.0)
+        let targetOpacity: Float = disabled ? 0.45 : (isHighlighted ? 0.82 : 1.0)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        chromeLayer.opacity = opacity
+        chromeLayer.opacity = targetOpacity
         CATransaction.commit()
-        buttonTitleView.alpha = CGFloat(opacity)
+        buttonTitleView.alpha = CGFloat(targetOpacity)
+        if !UIAccessibility.isReduceMotionEnabled && window != nil {
+            let targetTransform = (!disabled && isHighlighted)
+                ? CGAffineTransform(scaleX: 0.97, y: 0.97)
+                : .identity
+            UIView.animate(
+                withDuration: 0.18,
+                delay: 0,
+                usingSpringWithDamping: 0.82,
+                initialSpringVelocity: 0.4,
+                options: [.allowUserInteraction, .beginFromCurrentState]
+            ) {
+                self.transform = targetTransform
+            }
+        } else {
+            transform = .identity
+        }
     }
 
     private func applyPaintColors(_ colors: ResolvedColors, props: ButtonProps) {
@@ -680,10 +736,10 @@ public final class PerigeeButtonView: UIButton {
         }
 
         let colors = resolveColors(props: props, theme: theme)
-        let isSquareResting = (props.shape == .square) != props.checked
-        let cornerRadius: CGFloat = isRetro ? 2 : (isSquareResting ? 12 : 20)
+        let cornerRadius = resolvedCornerRadius(for: props, boundsSize: bounds.size)
         buttonTitleView.iconName = props.icon
         buttonTitleView.iconFilled = props.checked
+        buttonTitleView.fontSizePt = resolvedFontSize(for: props.size)
         let borderWidth: CGFloat = isRetro
             ? (props.variant == .plain ? 0 : 2)
             : (props.variant == .outlined ? 1 : 0)
@@ -1215,6 +1271,9 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
             layer.borderColor = theme.resolve(.critical, .fill).cgColor
             layer.borderWidth = 1.5
             layer.cornerRadius = 8
+        } else {
+            layer.borderWidth = 0
+            layer.borderColor = nil
         }
 
         applyProgrammatic(value: props.value, editSeq: props.editSeq)
@@ -1228,6 +1287,7 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
             defaultLabel: props.label.isEmpty ? props.placeholder : props.label,
             defaultTraits: traits
         )
+        accessibilityHint = props.error.isEmpty ? nil : props.error
 
         reportIntrinsicSizeIfNeeded()
     }
@@ -1742,9 +1802,37 @@ func parseUIKitSegmentedOptions(_ raw: String) -> [String] {
         .filter { !$0.isEmpty }
 }
 
+private func parseUIKitDelimitedPreserveEmpty(_ raw: String) -> [String] {
+    if raw.isEmpty { return [] }
+    let separator: Character = raw.contains("|") ? "|" : ","
+    return raw
+        .split(separator: separator, omittingEmptySubsequences: false)
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+
+private func makeSegmentCompositeImage(icon: UIImage, title: String) -> UIImage {
+    let font = UIFont.systemFont(ofSize: 13, weight: .medium)
+    let titleSize = (title as NSString).size(withAttributes: [.font: font])
+    let gap: CGFloat = title.isEmpty ? 0 : 5
+    let iconSize = CGSize(width: 15, height: 15)
+    let totalW = ceil(iconSize.width + gap + titleSize.width)
+    let totalH = ceil(max(iconSize.height, titleSize.height))
+    let renderer = UIGraphicsImageRenderer(size: CGSize(width: max(1, totalW), height: max(1, totalH)))
+    let img = renderer.image { _ in
+        let iconRect = CGRect(x: 0, y: (totalH - iconSize.height) * 0.5, width: iconSize.width, height: iconSize.height)
+        icon.withTintColor(.label, renderingMode: .alwaysTemplate).draw(in: iconRect)
+        if !title.isEmpty {
+            let textRect = CGRect(x: iconSize.width + gap, y: (totalH - titleSize.height) * 0.5, width: titleSize.width, height: titleSize.height)
+            (title as NSString).draw(in: textRect, withAttributes: [.font: font, .foregroundColor: UIColor.label])
+        }
+    }
+    return img.withRenderingMode(.alwaysTemplate)
+}
+
 public final class PerigeeSegmentedView: UIView {
     public let segmentedControl = UISegmentedControl()
     private var options: [String] = []
+    private var icons: [String] = []
     private var changeHandler: ((String, Int32) -> Void)?
     private var isSyncing: Bool = false
 
@@ -1778,14 +1866,23 @@ public final class PerigeeSegmentedView: UIView {
         node: UIKitNode
     ) {
         let nextOptions = parseUIKitSegmentedOptions(props.options)
+        let nextIcons = parseUIKitDelimitedPreserveEmpty(props.icons)
         isSyncing = true
         defer { isSyncing = false }
 
-        if nextOptions != options {
+        if nextOptions != options || nextIcons != icons {
             options = nextOptions
+            icons = nextIcons
             segmentedControl.removeAllSegments()
             for (index, option) in nextOptions.enumerated() {
-                segmentedControl.insertSegment(withTitle: option, at: index, animated: false)
+                let iconName = index < nextIcons.count ? nextIcons[index] : ""
+                if !iconName.isEmpty, let img = PerigeeIcons.uiImage(named: iconName, filled: false, pointSize: 14) {
+                    let composite = makeSegmentCompositeImage(icon: img, title: option)
+                    segmentedControl.insertSegment(with: composite, at: index, animated: false)
+                    segmentedControl.setEnabled(true, forSegmentAt: index)
+                } else {
+                    segmentedControl.insertSegment(withTitle: option, at: index, animated: false)
+                }
             }
         }
 
@@ -1821,14 +1918,16 @@ public final class PerigeeSegmentedView: UIView {
 
     private func applyTheme(_ theme: UIKitTheme) {
         let accent = theme.resolve(.accent, .fill)
+        let accentInk = theme.resolve(.accent, .ink)
         let surfaceInk = theme.resolve(.surface, .ink)
-        segmentedControl.selectedSegmentTintColor = theme.palette.tonal
+        let useAccentPill = theme.overrides(.accent)
+        segmentedControl.selectedSegmentTintColor = useAccentPill ? accent : theme.palette.tonal
         segmentedControl.setTitleTextAttributes(
             [.foregroundColor: surfaceInk],
             for: .normal
         )
         segmentedControl.setTitleTextAttributes(
-            [.foregroundColor: theme.palette.tonalInk],
+            [.foregroundColor: useAccentPill ? accentInk : theme.palette.tonalInk],
             for: .selected
         )
         segmentedControl.tintColor = accent
@@ -1876,6 +1975,8 @@ public final class SegmentedUIKitBinding: UIKitComponentBinding {
 public final class PerigeeProgressView: UIView {
     public let linearProgressView = UIProgressView(progressViewStyle: .default)
     public let activityIndicator = UIActivityIndicatorView(style: .medium)
+    public let thresholdLayer = CAShapeLayer()
+    public let stopDotLayer = CAShapeLayer()
     private let indeterminateTrack = UIView()
     private let indeterminateBar = UIView()
     private let circularTrackLayer = CAShapeLayer()
@@ -1898,6 +1999,8 @@ public final class PerigeeProgressView: UIView {
         circularProgressLayer.lineCap = .round
         layer.addSublayer(circularTrackLayer)
         layer.addSublayer(circularProgressLayer)
+        layer.addSublayer(stopDotLayer)
+        layer.addSublayer(thresholdLayer)
     }
 
     required init?(coder: NSCoder) {
@@ -1932,6 +2035,34 @@ public final class PerigeeProgressView: UIView {
         circularTrackLayer.path = circlePath.cgPath
         circularProgressLayer.lineWidth = lineWidth
         circularProgressLayer.path = circlePath.cgPath
+
+        let isLinearDeterminate = currentProps.variant == .linear && currentProps.value != nil
+        if isLinearDeterminate && currentProps.showStop && w > 8 {
+            let dotR = min(2.0, barH * 0.45)
+            stopDotLayer.isHidden = false
+            stopDotLayer.path = UIBezierPath(
+                ovalIn: CGRect(x: w - dotR * 2 - 1, y: h / 2 - dotR, width: dotR * 2, height: dotR * 2)
+            ).cgPath
+        } else {
+            stopDotLayer.isHidden = true
+        }
+        if currentProps.variant == .linear,
+           let rawT = currentProps.threshold,
+           rawT.isFinite,
+           w > 4
+        {
+            let t = CGFloat(max(0.0, min(1.0, rawT)))
+            let markerX = min(max(1, w * t), w - 1)
+            let markerH = min(h, barH + 6)
+            let markerY = (h - markerH) * 0.5
+            thresholdLayer.isHidden = false
+            thresholdLayer.path = UIBezierPath(
+                roundedRect: CGRect(x: markerX - 1, y: markerY, width: 2, height: markerH),
+                cornerRadius: 1
+            ).cgPath
+        } else {
+            thresholdLayer.isHidden = true
+        }
         syncAnimations()
     }
 
@@ -1972,6 +2103,7 @@ public final class PerigeeProgressView: UIView {
         }
 
         applyTheme(theme)
+        setNeedsLayout()
         syncAnimations()
 
         let defaultLabel = props.value.map { v -> String in
@@ -2011,6 +2143,8 @@ public final class PerigeeProgressView: UIView {
         activityIndicator.color = active
         circularTrackLayer.strokeColor = track.cgColor
         circularProgressLayer.strokeColor = active.cgColor
+        stopDotLayer.fillColor = active.cgColor
+        thresholdLayer.fillColor = theme.resolve(.surface, .ink).withAlphaComponent(0.65).cgColor
     }
 
     private func syncAnimations() {
@@ -2079,13 +2213,15 @@ public final class ProgressUIKitBinding: UIKitComponentBinding {
 
 public final class PerigeeLoadingIndicatorView: UIView {
     public let activityIndicator = UIActivityIndicatorView(style: .medium)
-    private let containerView = UIView()
+    private let containerBackdrop = UIVisualEffectView(effect: nil)
+    private let organicLayer = CAShapeLayer()
     private var currentProps: LoadingIndicatorProps = LoadingIndicatorCodec.shared.initial
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
-        containerView.isUserInteractionEnabled = false
-        addSubview(containerView)
+        containerBackdrop.isUserInteractionEnabled = false
+        addSubview(containerBackdrop)
+        layer.addSublayer(organicLayer)
         activityIndicator.hidesWhenStopped = false
         addSubview(activityIndicator)
     }
@@ -2097,33 +2233,66 @@ public final class PerigeeLoadingIndicatorView: UIView {
     public override func layoutSubviews() {
         super.layoutSubviews()
         let side = min(bounds.width, bounds.height)
-        containerView.frame = CGRect(
+        containerBackdrop.frame = CGRect(
             x: (bounds.width - side) / 2,
             y: (bounds.height - side) / 2,
             width: side,
             height: side
         )
-        containerView.layer.cornerRadius = side * 0.5
+        containerBackdrop.layer.cornerRadius = side * 0.5
+        containerBackdrop.clipsToBounds = true
+        let glyphSide = side * (currentProps.contained ? 0.56 : 0.72)
+        organicLayer.frame = CGRect(
+            x: (bounds.width - glyphSide) * 0.5,
+            y: (bounds.height - glyphSide) * 0.5,
+            width: glyphSide,
+            height: glyphSide
+        )
+        organicLayer.path = SharedViewStyle.organicShapePath(
+            for: .cookie9,
+            in: CGRect(origin: .zero, size: organicLayer.bounds.size)
+        )
         activityIndicator.center = CGPoint(x: bounds.width / 2, y: bounds.height / 2)
+        syncAnimation()
     }
 
     public override func didMoveToWindow() {
         super.didMoveToWindow()
+        syncAnimation()
+    }
+
+    private func syncAnimation() {
+        let reduced = UIAccessibility.isReduceMotionEnabled
+        organicLayer.isHidden = reduced
+        activityIndicator.isHidden = !reduced
         if window != nil {
-            if !activityIndicator.isAnimating { activityIndicator.startAnimating() }
-        } else if activityIndicator.isAnimating {
-            activityIndicator.stopAnimating()
+            if reduced {
+                organicLayer.removeAnimation(forKey: "perigee.spin")
+                if !activityIndicator.isAnimating { activityIndicator.startAnimating() }
+            } else {
+                if activityIndicator.isAnimating { activityIndicator.stopAnimating() }
+                if organicLayer.animation(forKey: "perigee.spin") == nil {
+                    let rot = CABasicAnimation(keyPath: "transform.rotation.z")
+                    rot.fromValue = 0
+                    rot.toValue = Double.pi * 2
+                    rot.duration = 2.4
+                    rot.repeatCount = .infinity
+                    organicLayer.add(rot, forKey: "perigee.spin")
+                }
+            }
+        } else {
+            organicLayer.removeAnimation(forKey: "perigee.spin")
+            if activityIndicator.isAnimating { activityIndicator.stopAnimating() }
         }
     }
 
     func configure(props: LoadingIndicatorProps, theme: UIKitTheme, shared: SharedProps, node: UIKitNode) {
         currentProps = props
         alpha = CGFloat(max(0, min(1, shared.opacity)))
-        containerView.isHidden = !props.contained
+        containerBackdrop.isHidden = !props.contained
         applyTheme(theme)
-        if window != nil && !activityIndicator.isAnimating {
-            activityIndicator.startAnimating()
-        }
+        setNeedsLayout()
+        syncAnimation()
         SharedViewStyle.applyAccessibility(
             to: self,
             shared: shared,
@@ -2140,16 +2309,24 @@ public final class PerigeeLoadingIndicatorView: UIView {
     }
 
     private func applyTheme(_ theme: UIKitTheme) {
-        containerView.backgroundColor = theme.palette.tonal
+        let side = min(bounds.width, bounds.height)
+        PerigeeGlass.applyBackdrop(
+            to: containerBackdrop,
+            style: .regular,
+            interactive: false,
+            tintColor: theme.overrides(.accent) ? theme.resolve(.accent, .fill).withAlphaComponent(0.18) : theme.palette.tonal,
+            cornerRadius: side * 0.5
+        )
         let indicatorColor: UIColor
         if let custom = currentProps.color {
             indicatorColor = theme.resolve(custom)
-        } else if currentProps.contained {
+        } else if currentProps.contained && !theme.overrides(.accent) {
             indicatorColor = theme.palette.tonalInk
         } else {
             indicatorColor = theme.resolve(.accent, .fill)
         }
         activityIndicator.color = indicatorColor
+        organicLayer.fillColor = indicatorColor.cgColor
     }
 }
 
@@ -2384,8 +2561,13 @@ public final class PerigeeSplitButtonView: UIView {
             fg = ink
             border = nil
         case .tonal:
-            bg = theme.palette.tonal
-            fg = theme.palette.tonalInk
+            if theme.overrides(.accent) {
+                bg = fill.withAlphaComponent(0.16)
+                fg = fill
+            } else {
+                bg = theme.palette.tonal
+                fg = theme.palette.tonalInk
+            }
             border = nil
         case .outlined:
             bg = .clear
@@ -2436,25 +2618,16 @@ public final class SplitButtonUIKitBinding: UIKitComponentBinding {
 
 // MARK: - 19. Fab
 
-private func sfSymbolNameForFabIcon(_ icon: String) -> String? {
-    switch icon.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-    case "+", "add", "plus": return "plus"
-    case "edit", "compose": return "pencil"
-    case "check", "done": return "checkmark"
-    case "close", "x", "clear": return "xmark"
-    case "search": return "magnifyingglass"
-    case "share": return "square.and.arrow.up"
-    case "menu": return "line.3.horizontal"
-    default: return nil
-    }
-}
-
 public final class PerigeeFabView: UIButton {
+    private let glassBackdrop = UIVisualEffectView(effect: nil)
     private var currentProps: FabProps = FabCodec.shared.initial
     private var pressHandler: (() -> Void)?
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
+        glassBackdrop.isUserInteractionEnabled = false
+        glassBackdrop.isHidden = true
+        insertSubview(glassBackdrop, at: 0)
         titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
         addAction(
             UIAction { [weak self] _ in
@@ -2480,7 +2653,14 @@ public final class PerigeeFabView: UIButton {
         case .medium: requestedRadius = 16
         case .large: requestedRadius = 28
         }
-        layer.cornerRadius = SharedViewStyle.clampedCornerRadius(Double(requestedRadius), boundsSize: bounds.size)
+        let cr = SharedViewStyle.clampedCornerRadius(Double(requestedRadius), boundsSize: bounds.size)
+        layer.cornerRadius = cr
+        glassBackdrop.frame = bounds
+        glassBackdrop.layer.cornerRadius = cr
+        glassBackdrop.clipsToBounds = true
+        if bounds.width > 0 && bounds.height > 0 {
+            layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: cr).cgPath
+        }
     }
 
     func configure(
@@ -2496,7 +2676,13 @@ public final class PerigeeFabView: UIButton {
         pressHandler = { emitter.emit(FabCodec.onPress()) }
 
         let trimmedLabel = props.label.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let symbol = sfSymbolNameForFabIcon(props.icon), let image = UIImage(systemName: symbol) {
+        let iconPt: CGFloat
+        switch props.size {
+        case .small: iconPt = 18
+        case .medium: iconPt = 22
+        case .large: iconPt = 30
+        }
+        if let image = PerigeeIcons.uiImage(named: props.icon, filled: false, pointSize: iconPt) {
             setImage(image, for: .normal)
             setTitle(trimmedLabel.isEmpty ? nil : " \(trimmedLabel)", for: .normal)
         } else {
@@ -2529,11 +2715,33 @@ public final class PerigeeFabView: UIButton {
         let bg: UIColor
         let fg: UIColor
         switch currentProps.variant {
-        case .primary, .secondary, .tertiary:
-            bg = theme.palette.tonal
-            fg = theme.palette.tonalInk
+        case .primary:
+            glassBackdrop.isHidden = true
+            bg = theme.overrides(.accent) ? theme.resolve(.accent, .fill) : theme.palette.tonal
+            fg = theme.overrides(.accent) ? theme.resolve(.accent, .ink) : theme.palette.tonalInk
+        case .secondary:
+            glassBackdrop.isHidden = true
+            bg = theme.resolve(.secondary, .fill)
+            fg = theme.resolve(.secondary, .ink)
+        case .tertiary:
+            glassBackdrop.isHidden = true
+            bg = theme.resolve(.tertiary, .fill)
+            fg = theme.resolve(.tertiary, .ink)
         case .surface:
-            bg = theme.resolve(.surface, .fill)
+            if PerigeeGlass.isLiquidGlassAvailable {
+                glassBackdrop.isHidden = false
+                PerigeeGlass.applyBackdrop(
+                    to: glassBackdrop,
+                    style: .regular,
+                    interactive: !currentProps.disabled,
+                    tintColor: nil,
+                    cornerRadius: layer.cornerRadius
+                )
+                bg = .clear
+            } else {
+                glassBackdrop.isHidden = true
+                bg = theme.resolve(.surfaceHigh, .fill)
+            }
             fg = theme.resolve(.accent, .fill)
         }
         backgroundColor = bg

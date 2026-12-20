@@ -247,6 +247,7 @@ public enum SharedViewStyle {
         } else if view is PerigeeContainerView {
             view.backgroundColor = .clear
         }
+        let organicBorderLayerName = "perigee.organic.border"
         if let organic = Self.organicShapePath(for: shared.shape, in: view.bounds) {
             let mask = (view.layer.mask as? CAShapeLayer) ?? CAShapeLayer()
             mask.frame = view.bounds
@@ -255,10 +256,27 @@ public enum SharedViewStyle {
             view.layer.cornerRadius = 0
             view.layer.borderWidth = 0
             view.layer.borderColor = nil
+            if shared.borderWidth > 0, let borderColor = shared.borderColor {
+                let borderLayer = (view.layer.sublayers?.first { $0.name == organicBorderLayerName } as? CAShapeLayer)
+                    ?? {
+                        let layer = CAShapeLayer()
+                        layer.name = organicBorderLayerName
+                        layer.fillColor = UIColor.clear.cgColor
+                        view.layer.addSublayer(layer)
+                        return layer
+                    }()
+                borderLayer.frame = view.bounds
+                borderLayer.path = organic
+                borderLayer.strokeColor = theme.resolve(borderColor).cgColor
+                borderLayer.lineWidth = CGFloat(shared.borderWidth) * 2.0
+            } else {
+                view.layer.sublayers?.removeAll { $0.name == organicBorderLayerName }
+            }
         } else {
             if view.layer.mask is CAShapeLayer {
                 view.layer.mask = nil
             }
+            view.layer.sublayers?.removeAll { $0.name == organicBorderLayerName }
             view.layer.borderWidth = CGFloat(shared.borderWidth)
             if let borderColor = shared.borderColor {
                 view.layer.borderColor = theme.resolve(borderColor).cgColor
@@ -278,8 +296,15 @@ public enum SharedViewStyle {
             view.layer.shadowOpacity = theme.palette.dark ? 0.36 : 0.14
             view.layer.shadowRadius = max(2, elev * 1.4)
             view.layer.shadowOffset = CGSize(width: 0, height: max(1, elev * 0.5))
+            if view.bounds.width > 0 && view.bounds.height > 0 && !view.clipsToBounds {
+                let cr = view.layer.cornerRadius
+                view.layer.shadowPath = UIBezierPath(roundedRect: view.bounds, cornerRadius: cr).cgPath
+            } else {
+                view.layer.shadowPath = nil
+            }
         } else if !(view is PerigeeFloatingToolbarView) && !(view is PerigeeFabView) {
             view.layer.shadowOpacity = 0
+            view.layer.shadowPath = nil
         }
         view.isHidden = shared.hidden
         _ = scale
@@ -295,7 +320,11 @@ public enum SharedViewStyle {
             view.backgroundColor = theme.resolve(bg)
         }
         if let borderColor = shared.borderColor {
-            view.layer.borderColor = theme.resolve(borderColor).cgColor
+            let cgColor = theme.resolve(borderColor).cgColor
+            view.layer.borderColor = cgColor
+            if let organicBorder = view.layer.sublayers?.first(where: { $0.name == "perigee.organic.border" }) as? CAShapeLayer {
+                organicBorder.strokeColor = cgColor
+            }
         }
         view.setNeedsDisplay()
     }

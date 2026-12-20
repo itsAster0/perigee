@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import CoreGraphics
+import CoreText
 import Foundation
 import os.signpost
 import PerigeeAPI
@@ -19,6 +20,7 @@ public struct TextLayoutKey: Hashable, Sendable {
     public let width: TextWidth
     public let align: TextAlign
     public let contentSizeCategory: String
+    public let tabularNums: Bool
 
     public init(
         spans: [MetricSpan],
@@ -32,7 +34,8 @@ public struct TextLayoutKey: Hashable, Sendable {
         rtl: Bool,
         width: TextWidth,
         align: TextAlign = .start,
-        contentSizeCategory: String = UIContentSizeCategory.large.rawValue
+        contentSizeCategory: String = UIContentSizeCategory.large.rawValue,
+        tabularNums: Bool = false
     ) {
         self.spans = spans
         self.style = style
@@ -46,12 +49,14 @@ public struct TextLayoutKey: Hashable, Sendable {
         self.width = width
         self.align = align
         self.contentSizeCategory = contentSizeCategory
+        self.tabularNums = tabularNums
     }
 
     public init(
         request: TextRequest,
         align: TextAlign = .start,
-        contentSizeCategory: String = UIContentSizeCategory.large.rawValue
+        contentSizeCategory: String = UIContentSizeCategory.large.rawValue,
+        tabularNums: Bool = false
     ) {
         self.init(
             spans: request.spans,
@@ -65,7 +70,8 @@ public struct TextLayoutKey: Hashable, Sendable {
             rtl: request.rtl,
             width: request.width,
             align: align,
-            contentSizeCategory: contentSizeCategory
+            contentSizeCategory: contentSizeCategory,
+            tabularNums: tabularNums
         )
     }
 
@@ -81,7 +87,8 @@ public struct TextLayoutKey: Hashable, Sendable {
             locale: locale,
             rtl: rtl,
             align: align,
-            contentSizeCategory: contentSizeCategory
+            contentSizeCategory: contentSizeCategory,
+            tabularNums: tabularNums
         )
     }
 }
@@ -99,6 +106,7 @@ internal struct NaturalTextLayoutKey: Hashable, Sendable {
     let rtl: Bool
     let align: TextAlign
     let contentSizeCategory: String
+    let tabularNums: Bool
 }
 
 /// Pre-laid-out TextKit 2 object graph retained for drawing without re-measuring.
@@ -447,7 +455,8 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         widthPx: Int32,
         align: TextAlign,
         generation: Int32? = nil,
-        traitCollection overrideTraits: UITraitCollection? = nil
+        traitCollection overrideTraits: UITraitCollection? = nil,
+        tabularNums: Bool = false
     ) -> CachedTextLayout {
         let traits: UITraitCollection
         if let overrideTraits, overrideTraits.preferredContentSizeCategory != .unspecified {
@@ -476,7 +485,8 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
             rtl: rtl,
             width: .definite(clampedWidth),
             align: align,
-            contentSizeCategory: category
+            contentSizeCategory: category,
+            tabularNums: tabularNums
         )
         if let cached = cache.get(key) {
             lock.lock()
@@ -498,7 +508,8 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
                 rtl: rtl,
                 width: .definite(clampedWidth),
                 align: .start,
-                contentSizeCategory: category
+                contentSizeCategory: category,
+                tabularNums: tabularNums
             )
             if let cached = cache.get(startKey), cached.fitsNatural(widthPx: clampedWidth, rtl: rtl) {
                 lock.lock()
@@ -541,7 +552,8 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
             weight: request.style.weight,
             italic: false,
             fontScale: request.fontScale,
-            traits: traits
+            traits: traits,
+            tabularNums: key.tabularNums
         )
 
         let (attributed, spanRanges) = buildAttributedString(
@@ -551,7 +563,8 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
             fontScale: request.fontScale,
             rtl: request.rtl,
             align: align,
-            traits: traits
+            traits: traits,
+            tabularNums: key.tabularNums
         )
 
         let containerWidthPt: CGFloat
@@ -716,7 +729,8 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         fontScale: Double,
         rtl: Bool,
         align: TextAlign,
-        traits: UITraitCollection
+        traits: UITraitCollection,
+        tabularNums: Bool
     ) -> (NSAttributedString, [NSRange]) {
         let paragraph = NSMutableParagraphStyle()
         switch style.direction {
@@ -758,7 +772,8 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
                     weight: span.weight ?? style.weight,
                     italic: span.italic,
                     fontScale: fontScale,
-                    traits: traits
+                    traits: traits,
+                    tabularNums: tabularNums
                 )
             } else {
                 font = baseFont
@@ -784,7 +799,8 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         weight: UInt16?,
         italic: Bool,
         fontScale: Double,
-        traits: UITraitCollection
+        traits: UITraitCollection,
+        tabularNums: Bool = false
     ) -> UIFont {
         let textStyle: UIFont.TextStyle
         switch role {
@@ -819,6 +835,16 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
             if let descriptor = font.fontDescriptor.withSymbolicTraits(traitsMask) {
                 font = UIFont(descriptor: descriptor, size: pointSize)
             }
+        }
+        if tabularNums {
+            let featureSettings: [[UIFontDescriptor.FeatureKey: Any]] = [[
+                .type: kNumberSpacingType,
+                .selector: kMonospacedNumbersSelector,
+            ]]
+            let descriptor = font.fontDescriptor.addingAttributes([
+                .featureSettings: featureSettings,
+            ])
+            font = UIFont(descriptor: descriptor, size: pointSize)
         }
         return font
     }
