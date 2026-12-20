@@ -913,4 +913,39 @@ class NodeStoreTest {
         )
         assertEquals(annotated(multi), measureAnnotated(multi))
     }
+
+    @Test
+    fun nodeScope_exposes_live_attachment_for_controller_lease_verification_and_clears_on_disconnect() {
+        val rig = Rig()
+        var connectAttachment = -1L
+        var disconnectAttachment = -1L
+        rig.pad.onConnect = { scope -> connectAttachment = scope.attachment }
+        rig.pad.onDisconnect = { scope -> disconnectAttachment = scope.attachment }
+
+        rig.start().receive(snapshot(attachment = 1))
+        val padScope = rig.node(3).scope
+        assertEquals(1L, connectAttachment)
+        assertEquals(1L, padScope.attachment)
+
+        val kindHash = dev.perigee.api.handleKindHash("@test/pad", "controller")
+        val lease = dev.perigee.api.HandleLease(leaseId = 7L, attachment = 1L, kindHash = kindHash, generation = 1L)
+        val registry = dev.perigee.api.ControllerLeaseRegistry()
+        val controller = "pad-controller"
+        registry.authorize(lease, nodeId = 3L, controller = controller)
+
+        assertSame(
+            controller,
+            registry.acquire(lease, padScope.attachment, padScope.id, kindHash, String::class.java),
+        )
+        // Wrong node scope on the same attachment cannot acquire node 3's lease.
+        val textScope = rig.node(2).scope
+        assertEquals(1L, textScope.attachment)
+        assertNull(registry.acquire(lease, textScope.attachment, textScope.id, kindHash, String::class.java))
+
+        // After disconnect, attachment becomes 0L and lease acquisition fails.
+        rig.receive(batch(Op.Remove(3)))
+        assertEquals(0L, disconnectAttachment)
+        assertEquals(0L, padScope.attachment)
+        assertNull(registry.acquire(lease, padScope.attachment, padScope.id, kindHash, String::class.java))
+    }
 }

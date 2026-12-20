@@ -197,7 +197,6 @@ impl Loader {
                 return denied("module is not declared by this pack");
             }
             if self.scripts.contains_key(name) {
-                self.check_host_module_access(name)?;
                 return Ok(Module::Plugin(name.to_owned()));
             }
             return refuse("this app doesn't have it");

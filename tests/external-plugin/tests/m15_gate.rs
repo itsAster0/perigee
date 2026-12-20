@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use example_chip::modules::Update as StreamUpdate;
 use example_chip::{
-    ANDROID_EVENTS_MODULE, AndroidOnlyPlugin, Chips, CounterGate, FakeService, SubmitBehavior,
-    WorkLatch, WorkPlugin, components as chip_components,
+    ANDROID_EVENTS_MODULE, AndroidOnlyPlugin, Chips, CounterGate, FakeService, PlayerPlugin,
+    SubmitBehavior, WorkLatch, WorkPlugin, components as chip_components,
 };
 use perigee_builtins::{Components, components};
 use perigee_core::{
@@ -23,9 +23,9 @@ use perigee_core::{
 use perigee_luau::LuauFactory;
 use perigee_pack::{BundleSnapshot, PackError, PackSource, bundle};
 use perigee_sdk::{
-    BundleProvider, BundleRequest, Call, ContextScope, DeliveryClosed, LifecycleEvent, Module,
-    ModuleFactory, Observer as SdkObserver, PendingWork, Plugin, PluginError, ProviderError,
-    Registrar, RegistryBuilder, RegistryError, Reply, SDK_VERSION, StreamSendError,
+    BundleProvider, BundleRequest, Call, ContextScope, DeliveryClosed, GrantSet, LifecycleEvent,
+    Module, ModuleFactory, Observer as SdkObserver, PendingWork, Plugin, PluginError,
+    ProviderError, Registrar, RegistryBuilder, RegistryError, Reply, SDK_VERSION, StreamSendError,
 };
 use perigee_test::{FakeMeasurer, ManualClock, Mirror};
 use perigee_types::env::{ControlMetrics, Metrics};
@@ -261,6 +261,13 @@ fn make_bundle(
             .iter()
             .map(|name| ((*name).to_owned(), range("1.0..2.0")))
             .collect(),
+        grants: if required_modules.contains(&"@example/work")
+            || optional_modules.contains(&"@example/work")
+        {
+            vec!["session".to_owned()]
+        } else {
+            vec![]
+        },
         files: vec![],
     };
     let owned_files: Vec<(String, Vec<u8>)> = files
@@ -413,13 +420,16 @@ fn show(
 ) -> Client {
     let mount = engine
         .handle
-        .mount(MountRequest {
-            surface: SurfaceId(surface),
-            kind: MountKind::Ui,
-            bundle: bundle.clone(),
-            env: default_env(),
-            input: None,
-        })
+        .mount_with_grants(
+            MountRequest {
+                surface: SurfaceId(surface),
+                kind: MountKind::Ui,
+                bundle: bundle.clone(),
+                env: default_env(),
+                input: None,
+            },
+            GrantSet::from_iter(["session"]),
+        )
         .expect("mount");
     let mut client = Client::new(engine.handle.clone(), sink.clone(), mount);
     client.attach(default_env());
@@ -485,6 +495,7 @@ impl WrongModeFactory {
             version: Version::new(1, 0),
             doc: String::new(),
             platforms: vec![],
+            grants: vec![],
             ops: vec![
                 ModuleOpSpec::new(1, "bad", OpMode::Sync),
                 ModuleOpSpec::new(2, "secret_fail", OpMode::Sync),
@@ -551,6 +562,7 @@ impl Plugin for AuxiliaryWorkerPlugin {
                 version: Version::new(1, 0),
                 doc: String::new(),
                 platforms: vec![],
+                grants: vec![],
                 ops: vec![ModuleOpSpec::new(1, "hold", OpMode::Async)],
                 limits: ModuleLimits::default(),
             },
@@ -648,7 +660,9 @@ fn task18_bounded_values_isolation_undeclared_wrong_mode_and_deferred_lifecycle(
     .vm_factory(LuauFactory::new())
     .plugin(Components)
     .plugin(Chips)
+    .plugin(PlayerPlugin::default())
     .plugin(WorkPlugin::new(service.clone()).with_limits(tight_limits))
+    .allow_grants("work-bounds", ["session"])
     .plugin(WrongModePlugin)
     .plugin(offer.clone())
     .provider("@test/offer")
@@ -945,6 +959,7 @@ fn task18_save_panel_reducer_and_fault_reconciliation() {
     .vm_factory(LuauFactory::new())
     .plugin(Components)
     .plugin(WorkPlugin::new(service.clone()))
+    .allow_grants("save-panel-app", ["session"])
     .plugin(offer.clone())
     .provider("@test/offer")
     .text_port(Arc::new(FakeMeasurer::default()))
@@ -1234,6 +1249,7 @@ fn task18_saturation_timeout_panic_and_shared_session_isolation() {
     .vm_factory(LuauFactory::new())
     .plugin(Components)
     .plugin(WorkPlugin::new(service.clone()))
+    .allow_grants("sat-app", ["session"])
     .plugin(plugin_b)
     .plugin(plugin_c)
     .plugin(offer.clone())
@@ -1461,6 +1477,7 @@ fn task19_live_label_real_plugin_and_fake_source_parity() {
     .vm_factory(LuauFactory::new())
     .plugin(Components)
     .plugin(WorkPlugin::new(service.clone()))
+    .allow_grants("live-parity", ["session"])
     .plugin(offer.clone())
     .provider("@test/offer")
     .text_port(Arc::new(FakeMeasurer::default()))
@@ -1608,6 +1625,7 @@ fn task19_coalescing_ordered_delivery_overflow_patch_gap_and_consumer_throw() {
     .vm_factory(LuauFactory::new())
     .plugin(Components)
     .plugin(WorkPlugin::new(service.clone()))
+    .allow_grants("streams-app", ["session"])
     .plugin(offer.clone())
     .provider("@test/offer")
     .text_port(Arc::new(FakeMeasurer::default()))
@@ -1803,6 +1821,7 @@ fn task19_recycled_cell_disconnect_race_redaction_and_1000_mount_cycles() {
     .vm_factory(LuauFactory::new())
     .plugin(Components)
     .plugin(WorkPlugin::new(service.clone()))
+    .allow_grants("recycle-app", ["session"])
     .plugin(WrongModePlugin)
     .plugin(ObserverPlugin(failing_obs, "@example/fail-obs-plugin"))
     .plugin(ObserverPlugin(
@@ -1964,6 +1983,7 @@ end
     .vm_factory(LuauFactory::new())
     .plugin(Components)
     .plugin(WorkPlugin::new(cycle_service.clone()))
+    .allow_grants("cycle-app", ["session"])
     .plugin(cycle_offer.clone())
     .provider("@test/offer")
     .text_port(Arc::new(FakeMeasurer::default()))
@@ -2002,7 +2022,9 @@ end
     for _ in 0..1_000 {
         let id = cycle_engine
             .handle
-            .start_headless(HeadlessRequest::new(cycle_bundle.clone(), default_env()))
+            .start_headless(
+                HeadlessRequest::new(cycle_bundle.clone(), default_env()).grant("session"),
+            )
             .expect("start headless");
         cycle_engine.settle();
         cycle_engine.handle.dispose_headless(id).expect("dispose");
@@ -2242,6 +2264,7 @@ fn task20_headless_host_events_isolation_and_shared_heap_ceiling() {
     .vm_factory(LuauFactory::new())
     .plugin(Components)
     .plugin(WorkPlugin::new(service.clone()))
+    .allow_grants("headless-pack", ["session"])
     .plugin(ObserverPlugin(sdk_obs.clone(), "@example/headless-obs"))
     .plugin(offer.clone())
     .provider("@test/offer")
@@ -2313,6 +2336,7 @@ end
         .handle
         .start_headless(
             HeadlessRequest::new(bundle.clone(), default_env())
+                .grant("session")
                 .channel("app.events")
                 .deadline_ms(5_000),
         )
@@ -2357,7 +2381,11 @@ end
     // 5. Deadline expiry terminates headless context cleanly.
     let _h2 = headless_engine
         .handle
-        .start_headless(HeadlessRequest::new(bundle.clone(), default_env()).deadline_ms(1_000))
+        .start_headless(
+            HeadlessRequest::new(bundle.clone(), default_env())
+                .grant("session")
+                .deadline_ms(1_000),
+        )
         .expect("start h2");
     headless_engine.settle();
     assert_eq!(headless_engine.handle.usage().headless_contexts.used, 1);
@@ -2375,7 +2403,11 @@ end
         .expect("enqueue stale");
     let h3 = headless_engine
         .handle
-        .start_headless(HeadlessRequest::new(bundle.clone(), default_env()).channel("app.events"))
+        .start_headless(
+            HeadlessRequest::new(bundle.clone(), default_env())
+                .grant("session")
+                .channel("app.events"),
+        )
         .expect("start h3");
     headless_engine.settle();
     assert!(!service.is_committed("stale-op"));
@@ -2391,6 +2423,7 @@ end
         .handle
         .start_headless(
             HeadlessRequest::new(bundle.clone(), default_env())
+                .grant("session")
                 .input(Value::Str("try_ui".to_owned())),
         )
         .expect("start h_ui");
@@ -2429,6 +2462,7 @@ end
     .vm_factory(LuauFactory::new())
     .plugin(Components)
     .plugin(WorkPlugin::new(service.clone()))
+    .allow_grants("hl-pack", ["session"])
     .plugin(ObserverPlugin(shared_obs.clone(), "@example/shared-obs"))
     .plugin(shared_offer.clone())
     .provider("@test/offer")
@@ -2483,7 +2517,9 @@ end
     let hl_run = shared_engine
         .handle
         .start_headless(
-            HeadlessRequest::new(hl_bundle.clone(), default_env()).channel("app.events"),
+            HeadlessRequest::new(hl_bundle.clone(), default_env())
+                .grant("session")
+                .channel("app.events"),
         )
         .expect("hl mount");
     shared_engine.settle();
@@ -2540,7 +2576,9 @@ end
     let _hl_crash = shared_engine
         .handle
         .start_headless(
-            HeadlessRequest::new(hl_bundle, default_env()).input(Value::Str("crash".to_owned())),
+            HeadlessRequest::new(hl_bundle, default_env())
+                .grant("session")
+                .input(Value::Str("crash".to_owned())),
         )
         .expect("hl crash");
     shared_engine.settle();

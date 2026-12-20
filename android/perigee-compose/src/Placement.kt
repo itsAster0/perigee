@@ -32,11 +32,22 @@ fun RenderChild(child: NodeScope<*>, modifier: Modifier = Modifier) {
 }
 
 @Composable
-internal fun Placed(children: List<Node>, modifier: Modifier) {
+internal fun Placed(children: List<Node>, modifier: Modifier, revision: (() -> Long)? = null) {
+    val policy = if (revision == null) {
+        AtEngineRects
+    } else {
+        remember(revision) {
+            MeasurePolicy { measurables, constraints ->
+                traceSection("perigee.compose:${revision()}") {
+                    AtEngineRects.run { measure(measurables, constraints) }
+                }
+            }
+        }
+    }
     Layout(
         content = { for (child in children) key(child.id) { Draw(child) } },
         modifier = modifier,
-        measurePolicy = AtEngineRects,
+        measurePolicy = policy,
     )
 }
 

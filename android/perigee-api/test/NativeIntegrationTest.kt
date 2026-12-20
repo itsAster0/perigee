@@ -566,4 +566,74 @@ class NativeIntegrationTest {
             NativeIntegrationHost.create(platform = "android", dispatcher = ManualDispatcher(), maxQueuedEvents = -1)
         }.also { assertEquals(NativeIntegrationError.InvalidConfiguration, it.error) }
     }
+
+    @Test
+    fun `OS permission denial at start, mid-flight revocation, completion, and teardown`() {
+        val host = NativeIntegrationHost.create(
+            platform = "android",
+            dispatcher = ManualDispatcher(),
+        )
+        val camera = "android.permission.CAMERA"
+        val mic = "android.permission.RECORD_AUDIO"
+
+        // Default checker denies all permissions.
+        val deniedByDefault = host.startPermissionJob(camera) {}
+        assertTrue(deniedByDefault.isFailure)
+        val defaultErr = deniedByDefault.exceptionOrNull() as NativeIntegrationException
+        assertEquals(NativeIntegrationError.PermissionDenied, defaultErr.error)
+        assertEquals(0, host.activePermissionJobCount)
+
+        // Blank permission is denied even with a permissive checker.
+        val granted = linkedSetOf(camera, mic)
+        host.setPermissionChecker { it in granted }
+        val blankErr = host.startPermissionJob("   ") {}.let { result ->
+            assertTrue(result.isFailure)
+            result.exceptionOrNull() as NativeIntegrationException
+        }
+        assertEquals(NativeIntegrationError.PermissionDenied, blankErr.error)
+
+        // Start two camera jobs and one mic job.
+        var cam1Revokes = 0
+        var cam2Revokes = 0
+        var micRevokes = 0
+        val cam1 = host.startPermissionJob(camera) { cam1Revokes++ }.getOrThrow()
+        val cam2 = host.startPermissionJob(camera) { cam2Revokes++ }.getOrThrow()
+        val mic1 = host.startPermissionJob(mic) { micRevokes++ }.getOrThrow()
+        assertEquals(3, host.activePermissionJobCount)
+
+        // Completing cam2 before revocation prevents its onRevoked callback from firing.
+        assertTrue(host.finishPermissionJob(cam2))
+        assertFalse(host.finishPermissionJob(cam2))
+        assertEquals(2, host.activePermissionJobCount)
+
+        // Revoking camera mid-flight cancels cam1 exactly once and leaves mic1 intact.
+        granted.remove(camera)
+        assertEquals(1, host.onPermissionRevoked(camera))
+        assertEquals(0, host.onPermissionRevoked(camera))
+        assertEquals(1, cam1Revokes)
+        assertEquals(0, cam2Revokes)
+        assertEquals(0, micRevokes)
+        assertEquals(1, host.activePermissionJobCount)
+        assertFalse(host.finishPermissionJob(cam1))
+
+        // Starting a new camera job now fails with PermissionDenied.
+        val deniedAfterRevoke = host.startPermissionJob(camera) {}
+        assertTrue(deniedAfterRevoke.isFailure)
+        assertEquals(
+            NativeIntegrationError.PermissionDenied,
+            (deniedAfterRevoke.exceptionOrNull() as NativeIntegrationException).error,
+        )
+
+        // Teardown cancels remaining active permission jobs exactly once and blocks new ones.
+        host.onTeardown()
+        assertEquals(1, micRevokes)
+        assertEquals(0, host.activePermissionJobCount)
+        assertFalse(host.finishPermissionJob(mic1))
+        val deniedAfterTeardown = host.startPermissionJob(mic) {}
+        assertTrue(deniedAfterTeardown.isFailure)
+        assertEquals(
+            NativeIntegrationError.PermissionDenied,
+            (deniedAfterTeardown.exceptionOrNull() as NativeIntegrationException).error,
+        )
+    }
 }

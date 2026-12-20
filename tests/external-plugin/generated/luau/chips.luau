@@ -14,6 +14,8 @@ export type A11y = {
 	read live: ("off" | "polite" | "assertive")?,
 }
 
+export type Handle_example_player_session = { read __perigee_handle_kind: "@example/player:session" }
+
 export type ChipStyle = {
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
@@ -82,6 +84,46 @@ export type IslandBoxProps = {
 	read version_tag: component.Value<number>?,
 	read on_press: (() -> ())?,
 	read style: component.Value<IslandBoxStyle>?,
+	read a11y: component.Value<A11y>?,
+}
+
+export type PlayerViewStyle = {
+	read margin: (number | component.Space)?,
+	read margin_x: (number | component.Space)?,
+	read margin_y: (number | component.Space)?,
+	read margin_start: (number | component.Space)?,
+	read margin_top: (number | component.Space)?,
+	read margin_end: (number | component.Space)?,
+	read margin_bottom: (number | component.Space)?,
+	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
+	read grow: number?,
+	read shrink: number?,
+	read basis: (number | string | component.Space)?,
+	read width: (number | string | component.Space)?,
+	read height: (number | string | component.Space)?,
+	read min_width: (number | string | component.Space)?,
+	read min_height: (number | string | component.Space)?,
+	read max_width: (number | string | component.Space)?,
+	read max_height: (number | string | component.Space)?,
+	read aspect: number?,
+	read position: ("relative" | "absolute")?,
+	read inset_start: (number | string | component.Space)?,
+	read inset_top: (number | string | component.Space)?,
+	read inset_end: (number | string | component.Space)?,
+	read inset_bottom: (number | string | component.Space)?,
+	read background: component.Color?,
+	read border_width: number?,
+	read border_color: component.Color?,
+	read radius: number?,
+	read opacity: number?,
+	read clip: boolean?,
+}
+
+-- An external island surface bound to a @example/player controller handle.
+export type PlayerViewProps = {
+	read controller: component.Value<Handle_example_player_session>?,
+	read label: component.Value<string>?,
+	read style: component.Value<PlayerViewStyle>?,
 	read a11y: component.Value<A11y>?,
 }
 
@@ -179,4 +221,56 @@ return table.freeze({
 		},
 		events = { on_press = 1 },
 	}) :: (IslandBoxProps) -> component.Node,
+	PlayerView = component.define({
+		name = "@example/player-view",
+		fingerprint = "4183170bbb032f87",
+		children = "none",
+		props = {
+			controller = { 1 },
+			label = { 2 },
+		},
+		required = {  },
+		style = {
+			margin = { 33025, 33026, 33027, 33028 },
+			margin_x = { 33025, 33027 },
+			margin_y = { 33026, 33028 },
+			margin_start = { 33025 },
+			margin_top = { 33026 },
+			margin_end = { 33027 },
+			margin_bottom = { 33028 },
+			align_self = { 33029 },
+			grow = { 33030 },
+			shrink = { 33031 },
+			basis = { 33032 },
+			width = { 33033 },
+			height = { 33034 },
+			min_width = { 33035 },
+			min_height = { 33036 },
+			max_width = { 33037 },
+			max_height = { 33038 },
+			aspect = { 33039 },
+			position = { 33040 },
+			inset_start = { 33041 },
+			inset_top = { 33042 },
+			inset_end = { 33043 },
+			inset_bottom = { 33044 },
+			background = { 33281 },
+			border_width = { 33282 },
+			border_color = { 33283 },
+			radius = { 33284 },
+			opacity = { 33285 },
+			clip = { 33286 },
+		},
+		a11y = {
+			label = { 36865 },
+			value = { 36866 },
+			role = { 36867 },
+			selected = { 36868 },
+			checked = { 36869 },
+			hidden = { 36870 },
+			group = { 36871 },
+			live = { 36872 },
+		},
+		events = {  },
+	}) :: (PlayerViewProps) -> component.Node,
 })

@@ -1,0 +1,94 @@
+{
+  "module": "@example/player",
+  "version": "0.1",
+  "doc": "External media controller module proving sealed handles, attachment leases, and grant enforcement.",
+  "grants": ["player.control"],
+  "ops": [
+    {
+      "id": 1,
+      "name": "open",
+      "mode": "sync",
+      "doc": "Opens a new sealed player session handle bound to the caller's reactive owner.",
+      "result": {
+        "type": "handle",
+        "provider": "@example/player",
+        "resource": "session"
+      }
+    },
+    {
+      "id": 2,
+      "name": "play",
+      "mode": "sync",
+      "doc": "Starts playback on an attached player session.",
+      "args": {
+        "session": {
+          "type": "handle",
+          "provider": "@example/player",
+          "resource": "session"
+        }
+      },
+      "result": {
+        "record": {
+          "playing": "bool",
+          "position_ms": "int",
+          "command_count": "int"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "seek",
+      "mode": "sync",
+      "doc": "Seeks an attached player session to position_ms.",
+      "args": {
+        "session": {
+          "type": "handle",
+          "provider": "@example/player",
+          "resource": "session"
+        },
+        "position_ms": "int"
+      },
+      "result": {
+        "record": {
+          "playing": "bool",
+          "position_ms": "int",
+          "command_count": "int"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "status",
+      "mode": "state",
+      "doc": "Subscribes to player playback and attachment state.",
+      "args": {
+        "session": {
+          "type": "handle",
+          "provider": "@example/player",
+          "resource": "session"
+        }
+      },
+      "result": {
+        "record": {
+          "playing": "bool",
+          "position_ms": "int",
+          "attached": "bool"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "name": "close",
+      "mode": "sync",
+      "doc": "Closes a player session handle and releases its controller.",
+      "args": {
+        "session": {
+          "type": "handle",
+          "provider": "@example/player",
+          "resource": "session"
+        }
+      },
+      "result": "bool"
+    }
+  ]
+}

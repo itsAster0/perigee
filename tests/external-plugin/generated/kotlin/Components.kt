@@ -8,6 +8,7 @@ import dev.perigee.api.ColorRole
 import dev.perigee.api.ColorValue
 import dev.perigee.api.ComponentCodec
 import dev.perigee.api.EventPayload
+import dev.perigee.api.HandleLease
 import dev.perigee.api.LengthValue
 import dev.perigee.api.PropValue
 import dev.perigee.api.RichText
@@ -74,4 +75,29 @@ public object IslandBoxCodec : ComponentCodec<IslandBoxProps> {
     }
 
     public fun onPress(): EventPayload = EventPayload.of(ON_PRESS)
+}
+
+/** An external island surface bound to a @example/player controller handle. */
+public data class PlayerViewProps(
+    val controller: HandleLease? = null,
+    val label: String? = null,
+)
+
+public object PlayerViewCodec : ComponentCodec<PlayerViewProps> {
+    override val name: String = "@example/player-view"
+    override val version: String = "0.1"
+    override val fingerprint: Long = 4720642173564039047L
+    override val initial: PlayerViewProps = PlayerViewProps()
+
+    override fun set(props: PlayerViewProps, id: Int, value: PropValue): PlayerViewProps = when (id) {
+        1 -> props.copy(controller = value.handle())
+        2 -> props.copy(label = value.string())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: PlayerViewProps, id: Int): PlayerViewProps = when (id) {
+        1 -> props.copy(controller = initial.controller)
+        2 -> props.copy(label = initial.label)
+        else -> throw UnknownPropException(name, id)
+    }
 }

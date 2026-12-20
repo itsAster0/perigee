@@ -10,7 +10,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use example_chip::{Chips, FakeService, SubmitBehavior, WorkPlugin, components as chip_components};
+use example_chip::{
+    Chips, FakeService, PlayerPlugin, SubmitBehavior, WorkPlugin, components as chip_components,
+};
 use perigee_builtins::{Components, components};
 use perigee_core::{
     Admission, BatchSink, EngineBuilder, EngineConfig, EngineHandle, InspectError, Limits, Manual,
@@ -20,8 +22,8 @@ use perigee_core::{
 use perigee_luau::LuauFactory;
 use perigee_pack::{BundleSnapshot, PackSource, bundle};
 use perigee_sdk::{
-    BundleProvider, BundleRequest, Plugin, PluginError, ProviderError, Registrar, RegistryError,
-    SDK_VERSION,
+    BundleProvider, BundleRequest, GrantSet, Plugin, PluginError, ProviderError, Registrar,
+    RegistryError, SDK_VERSION,
 };
 use perigee_test::{FakeMeasurer, ManualClock, Mirror};
 use perigee_types::env::{ControlMetrics, Metrics};
@@ -222,6 +224,11 @@ fn make_bundle(
             .map(|name| ((*name).to_owned(), range("1.0..2.0")))
             .collect(),
         optional: BTreeMap::new(),
+        grants: if required_modules.contains(&"@example/work") {
+            vec!["session".to_owned()]
+        } else {
+            vec![]
+        },
         files: vec![],
     };
     let owned_files: Vec<(String, Vec<u8>)> = files
@@ -425,13 +432,16 @@ fn show(
 ) -> Client {
     let mount = engine
         .handle
-        .mount(MountRequest {
-            surface: SurfaceId(surface),
-            kind: MountKind::Ui,
-            bundle: bundle.clone(),
-            env: default_env(),
-            input,
-        })
+        .mount_with_grants(
+            MountRequest {
+                surface: SurfaceId(surface),
+                kind: MountKind::Ui,
+                bundle: bundle.clone(),
+                env: default_env(),
+                input,
+            },
+            GrantSet::from_iter(["session"]),
+        )
         .expect("mount");
     let mut client = Client::new(engine.handle.clone(), sink.clone(), mount);
     client.attach(default_env());
@@ -462,6 +472,7 @@ fn m2_external_island_async_sizing_and_oscillation_bound() {
     .vm_factory(LuauFactory::new())
     .plugin(Components)
     .plugin(Chips)
+    .plugin(PlayerPlugin::default())
     .plugin(offer.clone())
     .provider("@test/offer")
     .text_port(Arc::new(FakeMeasurer::default()))
@@ -684,6 +695,7 @@ fn m2_live_design_system_replacement_and_rejection() {
     .vm_factory(LuauFactory::new())
     .plugin(Components)
     .plugin(Chips)
+    .plugin(PlayerPlugin::default())
     .plugin(offer.clone())
     .provider("@test/offer")
     .text_port(text_port.clone())
@@ -857,6 +869,7 @@ fn m2_hot_reload_rejection_stale_marker_and_memory_budget() {
         .vm_factory(LuauFactory::new())
         .plugin(Components)
         .plugin(Chips)
+        .plugin(PlayerPlugin::default())
         .plugin(offer.clone())
         .provider("@test/offer")
         .text_port(Arc::new(FakeMeasurer::default()))
@@ -930,7 +943,10 @@ end
     .vm_factory(LuauFactory::new())
     .plugin(Components)
     .plugin(Chips)
+    .plugin(PlayerPlugin::default())
     .plugin(WorkPlugin::new(service.clone()))
+    .allow_grants("reload-v1", ["session"])
+    .allow_grants("reload-v2", ["session"])
     .plugin(offer.clone())
     .provider("@test/offer")
     .text_port(Arc::new(FakeMeasurer::default()))
@@ -1194,6 +1210,7 @@ fn m2_todo_10k_virtualized_list_ime_navigation_and_inspector() {
         .vm_factory(LuauFactory::new())
         .plugin(Components)
         .plugin(Chips)
+        .plugin(PlayerPlugin::default())
         .plugin(offer.clone())
         .provider("@test/offer")
         .text_port(Arc::new(FakeMeasurer::default()))
@@ -1436,6 +1453,7 @@ fn m2_todo_10k_virtualized_list_ime_navigation_and_inspector() {
         .vm_factory(LuauFactory::new())
         .plugin(Components)
         .plugin(Chips)
+        .plugin(PlayerPlugin::default())
         .plugin(offer.clone())
         .provider("@test/offer")
         .text_port(Arc::new(FakeMeasurer::default()))

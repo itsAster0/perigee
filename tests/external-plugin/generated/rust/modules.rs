@@ -13,6 +13,7 @@ use perigee_sdk::{
     CancelFlag, DeliveryClosed, ExitGuard, Responder, StreamControl, StreamSendError, StreamSender,
     StreamUpdate,
 };
+use perigee_types::{HandleRef, handle_kind_hash};
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
@@ -27,6 +28,33 @@ fn invalid() -> ModuleFault {
 
 fn invalid_result() -> ModuleFault {
     ModuleFault::internal("result does not match the module schema")
+}
+
+pub fn decode_handle(value: Value, expected_kind_hash: u64) -> Result<HandleRef, ModuleFault> {
+    match value {
+        Value::Handle(handle) if handle.kind_hash == expected_kind_hash => Ok(handle),
+        _ => Err(invalid()),
+    }
+}
+
+pub fn encode_handle(handle: HandleRef, expected_kind_hash: u64) -> Result<Value, ModuleFault> {
+    if handle.kind_hash == expected_kind_hash {
+        Ok(Value::Handle(handle))
+    } else {
+        Err(invalid_result())
+    }
+}
+
+impl ModuleValue for HandleRef {
+    fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+        match value {
+            Value::Handle(handle) => Ok(handle),
+            _ => Err(invalid()),
+        }
+    }
+    fn into_module_value(self) -> Result<Value, ModuleFault> {
+        Ok(Value::Handle(self))
+    }
 }
 
 macro_rules! scalar {
@@ -270,7 +298,244 @@ impl<T: ModuleValue> Sender<T> {
 }
 /// Every module descriptor of this plugin.
 pub fn modules() -> Vec<ModuleSpec> {
-    vec![spec_work()]
+    vec![spec_player(), spec_work()]
+}
+
+pub fn spec_player() -> ModuleSpec {
+    player::spec()
+}
+
+/// External media controller module proving sealed handles, attachment leases, and grant enforcement.
+pub mod player {
+    use super::*;
+
+    pub const NAME: &str = "@example/player";
+    pub const SCRIPT: &str = include_str!("../luau/player.luau");
+    pub const OP_OPEN: OpId = OpId(1);
+    pub const OP_PLAY: OpId = OpId(2);
+    pub const OP_SEEK: OpId = OpId(3);
+    pub const OP_STATUS: OpId = OpId(4);
+    pub const OP_CLOSE: OpId = OpId(5);
+    pub type OpenArgs = ();
+    pub type OpenResult = HandleRef;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct PlayArgs {
+        pub session: HandleRef,
+    }
+    impl ModuleValue for PlayArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                session: decode_handle(fields.remove("session").ok_or_else(invalid)?, handle_kind_hash("@example/player", "session"))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("session".to_owned(), encode_handle(self.session, handle_kind_hash("@example/player", "session"))?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct PlayResult {
+        pub command_count: i64,
+        pub playing: bool,
+        pub position_ms: i64,
+    }
+    impl ModuleValue for PlayResult {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                command_count: ModuleValue::from_module_value(fields.remove("command_count").ok_or_else(invalid)?)?,
+                playing: ModuleValue::from_module_value(fields.remove("playing").ok_or_else(invalid)?)?,
+                position_ms: ModuleValue::from_module_value(fields.remove("position_ms").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("command_count".to_owned(), self.command_count.into_module_value()?);
+            fields.insert("playing".to_owned(), self.playing.into_module_value()?);
+            fields.insert("position_ms".to_owned(), self.position_ms.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct SeekArgs {
+        pub position_ms: i64,
+        pub session: HandleRef,
+    }
+    impl ModuleValue for SeekArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                position_ms: ModuleValue::from_module_value(fields.remove("position_ms").ok_or_else(invalid)?)?,
+                session: decode_handle(fields.remove("session").ok_or_else(invalid)?, handle_kind_hash("@example/player", "session"))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("position_ms".to_owned(), self.position_ms.into_module_value()?);
+            fields.insert("session".to_owned(), encode_handle(self.session, handle_kind_hash("@example/player", "session"))?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct SeekResult {
+        pub command_count: i64,
+        pub playing: bool,
+        pub position_ms: i64,
+    }
+    impl ModuleValue for SeekResult {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                command_count: ModuleValue::from_module_value(fields.remove("command_count").ok_or_else(invalid)?)?,
+                playing: ModuleValue::from_module_value(fields.remove("playing").ok_or_else(invalid)?)?,
+                position_ms: ModuleValue::from_module_value(fields.remove("position_ms").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("command_count".to_owned(), self.command_count.into_module_value()?);
+            fields.insert("playing".to_owned(), self.playing.into_module_value()?);
+            fields.insert("position_ms".to_owned(), self.position_ms.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct StatusArgs {
+        pub session: HandleRef,
+    }
+    impl ModuleValue for StatusArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                session: decode_handle(fields.remove("session").ok_or_else(invalid)?, handle_kind_hash("@example/player", "session"))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("session".to_owned(), encode_handle(self.session, handle_kind_hash("@example/player", "session"))?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct StatusResult {
+        pub attached: bool,
+        pub playing: bool,
+        pub position_ms: i64,
+    }
+    impl ModuleValue for StatusResult {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                attached: ModuleValue::from_module_value(fields.remove("attached").ok_or_else(invalid)?)?,
+                playing: ModuleValue::from_module_value(fields.remove("playing").ok_or_else(invalid)?)?,
+                position_ms: ModuleValue::from_module_value(fields.remove("position_ms").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("attached".to_owned(), self.attached.into_module_value()?);
+            fields.insert("playing".to_owned(), self.playing.into_module_value()?);
+            fields.insert("position_ms".to_owned(), self.position_ms.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct CloseArgs {
+        pub session: HandleRef,
+    }
+    impl ModuleValue for CloseArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                session: decode_handle(fields.remove("session").ok_or_else(invalid)?, handle_kind_hash("@example/player", "session"))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("session".to_owned(), encode_handle(self.session, handle_kind_hash("@example/player", "session"))?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type CloseResult = bool;
+
+    pub fn spec() -> ModuleSpec {
+        ModuleSpec {
+            name: NAME.into(),
+            version: Version::new(0, 1),
+            doc: "External media controller module proving sealed handles, attachment leases, and grant enforcement.".into(),
+            platforms: vec![],
+            grants: vec!["player.control".into()],
+            ops: vec![
+                ModuleOpSpec::new(1, "open", OpMode::Sync).doc("Opens a new sealed player session handle bound to the caller's reactive owner."),
+                ModuleOpSpec::new(2, "play", OpMode::Sync).doc("Starts playback on an attached player session."),
+                ModuleOpSpec::new(3, "seek", OpMode::Sync).doc("Seeks an attached player session to position_ms."),
+                ModuleOpSpec::new(4, "status", OpMode::Stream(StreamMode::State)).doc("Subscribes to player playback and attachment state."),
+                ModuleOpSpec::new(5, "close", OpMode::Sync).doc("Closes a player session handle and releases its controller."),
+            ],
+            limits: ModuleLimits {
+                max_arg_bytes: 65536,
+                max_result_bytes: 262144,
+                max_queue_items: 64,
+                max_queue_bytes: 262144,
+                default_timeout_ms: 30000,
+            },
+        }
+    }
+}
+
+/// External media controller module proving sealed handles, attachment leases, and grant enforcement.
+pub trait PlayerModule {
+    /// Opens a new sealed player session handle bound to the caller's reactive owner.
+    fn open(&mut self, cx: &mut Call<'_>, args: player::OpenArgs) -> Result<player::OpenResult, ModuleFault>;
+    /// Starts playback on an attached player session.
+    fn play(&mut self, cx: &mut Call<'_>, args: player::PlayArgs) -> Result<player::PlayResult, ModuleFault>;
+    /// Seeks an attached player session to position_ms.
+    fn seek(&mut self, cx: &mut Call<'_>, args: player::SeekArgs) -> Result<player::SeekResult, ModuleFault>;
+    /// Subscribes to player playback and attachment state.
+    fn status(&mut self, cx: &mut Call<'_>, args: player::StatusArgs) -> Result<Stream<player::StatusResult>, ModuleFault>;
+    /// Closes a player session handle and releases its controller.
+    fn close(&mut self, cx: &mut Call<'_>, args: player::CloseArgs) -> Result<player::CloseResult, ModuleFault>;
+
+    fn on_session_change(&mut self, _session: SessionGen) {}
+}
+
+pub struct PlayerAdapter<T>(pub T);
+
+impl<T: PlayerModule> Module for PlayerAdapter<T> {
+    fn call(&mut self, cx: &mut Call<'_>, op: OpId, args: Value) -> Result<Reply, ModuleFault> {
+        let (expected, reply) = match op {
+            player::OP_OPEN => (OpMode::Sync, { let value = self.0.open(cx, ModuleValue::from_module_value(args)?)?; Reply::Ready(encode_handle(value, handle_kind_hash("@example/player", "session"))?) }),
+            player::OP_PLAY => (OpMode::Sync, Reply::Ready(self.0.play(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            player::OP_SEEK => (OpMode::Sync, Reply::Ready(self.0.seek(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            player::OP_STATUS => (OpMode::Stream(StreamMode::State), Reply::Stream(self.0.status(cx, ModuleValue::from_module_value(args)?)?.0)),
+            player::OP_CLOSE => (OpMode::Sync, Reply::Ready(self.0.close(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            _ => return Err(ModuleFault::invalid_argument("unknown op")),
+        };
+        if !reply.matches_mode(expected) {
+            return Err(ModuleFault::internal("reply mode mismatch"));
+        }
+        Ok(reply)
+    }
+
+    fn on_session_change(&mut self, session: SessionGen) {
+        self.0.on_session_change(session);
+    }
 }
 
 pub fn spec_work() -> ModuleSpec {
@@ -419,6 +684,7 @@ pub mod work {
             version: Version::new(1, 0),
             doc: "Synthetic external work module exercising sync, worker, deferred, state and ordered delivery.".into(),
             platforms: vec![],
+            grants: vec![],
             ops: vec![
                 ModuleOpSpec::new(1, "echo", OpMode::Sync).doc("Echoes a bounded string synchronously."),
                 ModuleOpSpec::new(2, "compute", OpMode::Async).doc("Runs bounded work on the shared worker pool."),

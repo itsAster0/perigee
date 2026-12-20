@@ -40,6 +40,7 @@ pub fn perigee_engine(
         .plugin(Components)
         .plugin(example_chip::Chips)
         .plugin(example_chip::WorkPlugin::default())
+        .plugin(example_chip::PlayerPlugin::default())
         .plugin(BundledAssets::new(bundle))
         .provider(BundledAssets::PROVIDER);
         PerigeeEngine::start(builder, Callbacks { text, sink, host })

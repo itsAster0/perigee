@@ -115,7 +115,7 @@ class ComposeTextPort internal constructor(internal val fonts: FontFamily.Resolv
     // Not safe to share between threads, so each measuring thread gets its own.
     private val measurers = ThreadLocal<TextMeasurer>()
 
-    override fun measure(request: TextRequest): TextMetrics {
+    override fun measure(request: TextRequest): TextMetrics = traceSection("perigee.measure") {
         val text = find(request.generation)
         val style = measureStyleFor(request.recipe, text)
         val spans = measureAnnotated(request.spans)
@@ -133,7 +133,7 @@ class ComposeTextPort internal constructor(internal val fonts: FontFamily.Resolv
         // The engine has its own cache, with a limit.
         val measurer = measurers.get()
             ?: TextMeasurer(fonts, text.density, direction, cacheSize = 0).also(measurers::set)
-        return measurer.measure(
+        measurer.measure(
             text = spans,
             style = style,
             overflow = overflow(request.ellipsis),

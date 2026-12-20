@@ -8,7 +8,7 @@ import java.nio.charset.CodingErrorAction
 
 public enum class Malformed {
     /** The other side was built for another version. Nothing can work until one is rebuilt. */
-    Protocol, Truncated, TrailingBytes, TooLarge, NotUtf8, NotFinite, UnorderedKeys, UnknownTag,
+    Protocol, Truncated, TrailingBytes, TooLarge, NotUtf8, NotFinite, UnorderedKeys, HandleNotAllowed, UnknownTag,
 }
 
 public class ProtocolException(public val reason: Malformed, message: String) : Exception(message)
@@ -18,10 +18,11 @@ public class ProtocolException(public val reason: Malformed, message: String) : 
  * `tests/vectors` pins them.
  */
 public object Protocol {
-    public const val VERSION: Int = 2
+    public const val VERSION: Int = 3
     private const val MAX_MESSAGE = 8 * 1024 * 1024
 
     public fun decode(bytes: ByteArray): ToRenderer = read(bytes) { toRenderer() }
+    public fun decodeToEngine(bytes: ByteArray): ToEngine = read(bytes) { toEngine() }
     public fun encode(message: ToEngine): ByteArray = write { message(message) }
     public fun encode(environment: Environment): ByteArray = write { environment(environment) }
     public fun decodeTextRequest(bytes: ByteArray): TextRequest = read(bytes) { textRequest() }
@@ -29,6 +30,7 @@ public object Protocol {
 
     /** `null`, booleans, numbers, strings, lists, and maps with string keys. */
     public fun encodeData(value: Any?): ByteArray = write { data(value, 0) }
+    public fun decodeData(bytes: ByteArray): Any? = read(bytes) { data(0, DataBudget()) }
 
     private inline fun <T> read(bytes: ByteArray, body: Reader.() -> T): T {
         if (bytes.size > MAX_MESSAGE) fail(Malformed.TooLarge, "message over its limit")
@@ -51,6 +53,38 @@ public object Protocol {
 private fun fail(reason: Malformed, message: String): Nothing = throw ProtocolException(reason, message)
 
 private const val MAX_TEXT = 64 * 1024
+private const val MAX_DATA_DEPTH = 32
+private const val MAX_DATA_ENTRIES = 10_000
+private const val MAX_DATA_BYTES = 2 * 1024 * 1024
+
+/** UTF-8 sorts by code point. Kotlin's strings sort by UTF-16 unit, which differs for emoji. */
+private val UTF8_BYTE_ORDER = Comparator<String> { a, b ->
+    var i = 0
+    while (i < a.length && i < b.length && a[i] == b[i]) i++
+    when {
+        i == a.length || i == b.length -> a.length - b.length
+        a[i].isSurrogate() != b[i].isSurrogate() -> if (a[i].isSurrogate()) 1 else -1
+        else -> a[i].compareTo(b[i])
+    }
+}
+
+private class DataBudget {
+    var entries: Int = 0
+    var bytes: Int = 0
+
+    fun chargeEntry() {
+        if (entries >= MAX_DATA_ENTRIES) fail(Malformed.TooLarge, "data has too many entries")
+        entries++
+    }
+
+    fun chargeBytes(length: Int) {
+        if (length > MAX_DATA_BYTES - bytes) fail(Malformed.TooLarge, "data is too large")
+        bytes += length
+    }
+
+    fun remainingEntries(): Int = MAX_DATA_ENTRIES - entries
+    fun remainingBytes(): Int = MAX_DATA_BYTES - bytes
+}
 
 private class Reader(val input: ByteBuffer) {
     private fun need(count: Int) {
@@ -61,6 +95,10 @@ private class Reader(val input: ByteBuffer) {
     fun u16(): Int { need(2); return input.short.toInt() and 0xffff }
     fun i32(): Int { need(4); return input.int }
     fun i64(): Long { need(8); return input.long }
+    fun f32(): Float {
+        need(4)
+        return input.float.also { if (!it.isFinite()) fail(Malformed.NotFinite, "number is not finite") }
+    }
     fun f64(): Double {
         need(8)
         return input.double.also { if (!it.isFinite()) fail(Malformed.NotFinite, "number is not finite") }
@@ -82,8 +120,8 @@ private class Reader(val input: ByteBuffer) {
 
     inline fun <T : Any> optional(read: () -> T): T? = if (bool()) read() else null
 
-    fun string(): String {
-        val length = count(1, MAX_TEXT)
+    fun string(limit: Int = MAX_TEXT): String {
+        val length = count(1, limit)
         val bytes = input.slice().limit(length) as ByteBuffer
         val text = try {
             Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).decode(bytes).toString()
@@ -99,20 +137,26 @@ private class Reader(val input: ByteBuffer) {
         return ArrayList<T>(count).also { list -> repeat(count) { list += read() } }
     }
 
-    inline fun <K : Comparable<K>, V> map(readKey: () -> K, readValue: () -> V): Map<K, V> {
+    inline fun <K, V> map(comparator: Comparator<K>, readKey: () -> K, readValue: () -> V): Map<K, V> {
         val count = count(2, 1024)
         val map = LinkedHashMap<K, V>(count * 2)
         var last: K? = null
         repeat(count) {
             val key = readKey()
-            if (last?.let { it >= key } == true) fail(Malformed.UnorderedKeys, "keys out of order")
+            if (last != null && comparator.compare(last, key) >= 0) {
+                fail(Malformed.UnorderedKeys, "keys out of order")
+            }
             last = key
             map[key] = readValue()
         }
         return map
     }
 
+    inline fun <K : Comparable<K>, V> map(readKey: () -> K, readValue: () -> V): Map<K, V> =
+        map(naturalOrder(), readKey, readValue)
+
     fun target() = Target(i32(), i32(), i64())
+    fun handleLease() = HandleLease(i64(), i64(), i64(), i64())
     fun rect() = PxRect(i32(), i32(), i32(), i32())
     fun size() = PxSize(i32(), i32())
     fun binding() = Binding(i32(), i32())
@@ -145,6 +189,7 @@ private class Reader(val input: ByteBuffer) {
         7 -> PropValue.Length(length())
         8 -> PropValue.Spans(list(8, 256) { span() })
         9 -> PropValue.Scopes(list(4, 16) { scope() })
+        10 -> PropValue.Handle(handleLease())
         else -> tag("value")
     }
 
@@ -170,6 +215,94 @@ private class Reader(val input: ByteBuffer) {
         1 -> ToRenderer.Batch(target(), i64(), i64(), i64(), list(9, Int.MAX_VALUE) { op() })
         2 -> ToRenderer.Snapshot(target(), i64(), i64(), list(41, Int.MAX_VALUE) { node() })
         else -> tag("message")
+    }
+
+    fun environment(): Environment {
+        val width = i32()
+        val height = i32()
+        val insets = Edges(i32(), i32(), i32(), i32())
+        val density = f32()
+        val fontScale = f32()
+        val locale = string()
+        val rtl = bool()
+        val contrast = entry(Contrast.entries, "contrast", first = 0)
+        val reducedMotion = bool()
+        val reducedTransparency = bool()
+        val differentiateWithoutColor = bool()
+        val fontRevision = i32()
+        val themeRevision = i32()
+        val generation = i32()
+        val controls = map(UTF8_BYTE_ORDER, { string() }) {
+            ControlMetrics(Edges(f32(), f32(), f32(), f32()), f32(), f32())
+        }
+        return Environment(
+            width, height, insets, density, fontScale, locale, rtl, contrast,
+            reducedMotion, reducedTransparency, differentiateWithoutColor,
+            fontRevision, themeRevision, Metrics(generation, controls),
+        )
+    }
+
+    fun toEngine(): ToEngine = when (u8()) {
+        1 -> {
+            val target = target()
+            val node = i64()
+            val bindingGeneration = i32()
+            val observed = i64()
+            val event = u8()
+            val sequence = i64()
+            val payload = props()
+            if (payload.values.any { it is PropValue.Handle }) {
+                fail(Malformed.HandleNotAllowed, "handles cannot cross this wire boundary")
+            }
+            ToEngine.Event(target, node, bindingGeneration, observed, event, sequence, payload)
+        }
+        2 -> ToEngine.Ack(target(), i64())
+        3 -> ToEngine.Control(target(), entry(ControlKind.entries, "control"), i64())
+        4 -> ToEngine.Surroundings(target(), i64(), environment())
+        5 -> ToEngine.IslandReport(target(), i64(), i64(), i64(), i64(), i32(), i32())
+        else -> tag("message")
+    }
+
+    private fun dataString(budget: DataBudget): String {
+        val limit = minOf(MAX_TEXT, budget.remainingBytes())
+        val start = input.position()
+        val text = string(limit)
+        budget.chargeBytes(input.position() - start - 4)
+        return text
+    }
+
+    fun data(depth: Int, budget: DataBudget): Any? {
+        budget.chargeEntry()
+        return when (u8()) {
+            0 -> null
+            1 -> bool()
+            2 -> f64()
+            3 -> dataString(budget)
+            4 -> {
+                if (depth >= MAX_DATA_DEPTH) fail(Malformed.TooLarge, "data nested too deep")
+                val count = count(1, budget.remainingEntries())
+                ArrayList<Any?>(minOf(count, 64)).also { list ->
+                    repeat(count) { list += data(depth + 1, budget) }
+                }
+            }
+            5 -> {
+                if (depth >= MAX_DATA_DEPTH) fail(Malformed.TooLarge, "data nested too deep")
+                val count = count(5, budget.remainingEntries())
+                val map = LinkedHashMap<String, Any?>(minOf(count, 64) * 2)
+                var last: String? = null
+                repeat(count) {
+                    val key = dataString(budget)
+                    if (last != null && UTF8_BYTE_ORDER.compare(last, key) >= 0) {
+                        fail(Malformed.UnorderedKeys, "keys out of order")
+                    }
+                    last = key
+                    map[key] = data(depth + 1, budget)
+                }
+                map
+            }
+            6 -> fail(Malformed.HandleNotAllowed, "handles cannot cross this wire boundary")
+            else -> tag("data")
+        }
     }
 
     fun textRequest(): TextRequest {
@@ -254,6 +387,9 @@ private class Writer {
     }
 
     fun target(target: Target) { i32(target.surface); i32(target.mountGeneration); i64(target.attachment) }
+    fun handleLease(lease: HandleLease) {
+        i64(lease.leaseId); i64(lease.attachment); i64(lease.kindHash); i64(lease.generation)
+    }
 
     fun color(color: ColorValue) = when (color) {
         is ColorValue.Role -> { u8(1); u8(color.role.ordinal + 1); u8(color.part.ordinal + 1) }
@@ -295,6 +431,7 @@ private class Writer {
                     for ((role, pair) in scope.toSortedMap()) { u8(role.ordinal + 1); color(pair.fill); color(pair.ink) }
                 }
             }
+            is PropValue.Handle -> { u8(10); handleLease(value.lease) }
         }
     }
 
@@ -306,6 +443,9 @@ private class Writer {
     fun message(message: ToEngine) {
         when (message) {
             is ToEngine.Event -> {
+                if (message.payload.values.any { it is PropValue.Handle }) {
+                    fail(Malformed.HandleNotAllowed, "handles cannot cross this wire boundary")
+                }
                 u8(1); target(message.target)
                 i64(message.node); i32(message.bindingGeneration); i64(message.observed); u8(message.event)
                 i64(message.sequence); props(message.payload)
@@ -333,7 +473,7 @@ private class Writer {
         i32(env.fontRevision); i32(env.themeRevision)
         i32(env.metrics.generation)
         i32(env.metrics.controls.size)
-        for ((name, control) in env.metrics.controls.toSortedMap(BYTE_ORDER)) {
+        for ((name, control) in env.metrics.controls.toSortedMap(UTF8_BYTE_ORDER)) {
             string(name)
             with(control.inset) { f32(start); f32(top); f32(end); f32(bottom) }
             f32(control.minWidth); f32(control.minHeight)
@@ -354,6 +494,8 @@ private class Writer {
             is Boolean -> { u8(1); bool(value) }
             is Number -> { u8(2); f64(value.toDouble()) }
             is String -> { u8(3); string(value) }
+            is HandleLease, is PropValue.Handle ->
+                fail(Malformed.HandleNotAllowed, "handles cannot cross this wire boundary")
             is Collection<*> -> { u8(4); i32(value.size); value.forEach { data(it, depth + 1) } }
             is Map<*, *> -> {
                 u8(5)
@@ -361,22 +503,9 @@ private class Writer {
                 val fields = value.entries.associate { (name, field) ->
                     (name as? String ?: throw IllegalArgumentException("keys must be strings")) to field
                 }
-                for ((name, field) in fields.toSortedMap(BYTE_ORDER)) { string(name); data(field, depth + 1) }
+                for ((name, field) in fields.toSortedMap(UTF8_BYTE_ORDER)) { string(name); data(field, depth + 1) }
             }
             else -> throw IllegalArgumentException("${value::class} can't cross to the scripts")
-        }
-    }
-
-    private companion object {
-        /** UTF-8 sorts by code point. Kotlin's strings sort by UTF-16 unit, which differs for emoji. */
-        val BYTE_ORDER = Comparator<String> { a, b ->
-            var i = 0
-            while (i < a.length && i < b.length && a[i] == b[i]) i++
-            when {
-                i == a.length || i == b.length -> a.length - b.length
-                a[i].isSurrogate() != b[i].isSurrogate() -> if (a[i].isSurrogate()) 1 else -1
-                else -> a[i].compareTo(b[i])
-            }
         }
     }
 }

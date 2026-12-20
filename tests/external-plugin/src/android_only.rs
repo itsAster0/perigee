@@ -107,6 +107,7 @@ impl AndroidEventsFactory {
                 version: Version::new(1, 0),
                 doc: "Synthetic Android-only event probe.".into(),
                 platforms: vec![Platform::Android],
+                grants: vec![],
                 ops: vec![ModuleOpSpec::new(1, "ping", OpMode::Sync)],
                 limits: ModuleLimits::default(),
             },

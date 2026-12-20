@@ -1,6 +1,6 @@
 {
   "id": "extension-host",
   "targets": { "android": { "renderer": "@perigee/compose" } },
-  "packs": ["lua", "todo"],
+  "packs": ["lua", "todo", "player"],
   "plugins": ["../../crates/perigee-builtins", "../external-plugin"]
 }

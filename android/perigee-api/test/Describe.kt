@@ -47,6 +47,14 @@ private fun describe(value: PropValue): Any = when (value) {
             }
         },
     )
+    is PropValue.Handle -> mapOf(
+        "handle" to mapOf(
+            "lease_id" to value.lease.leaseId.toULong().toString(),
+            "attachment" to value.lease.attachment.toULong().toString(),
+            "kind_hash" to value.lease.kindHash.toULong().toString(),
+            "generation" to value.lease.generation.toULong().toString(),
+        ),
+    )
 }
 
 private fun describe(props: Map<Int, PropValue>) = props.entries.associate { (id, value) -> "$id" to describe(value) }

@@ -18,11 +18,14 @@ import dev.example.chips.generated.*
 import dev.perigee.api.*
 import dev.perigee.compose.*
 
-class ChipPlugin : PerigeePlugin {
+class ChipPlugin(
+    val playerView: PlayerViewBinding = PlayerViewBinding(),
+) : PerigeePlugin {
     override val id = "@example/chips"
     override fun register(registrar: PlatformRegistrar) {
         registrar.component(Chip)
         registrar.component(IslandBoxBinding)
+        registrar.component(playerView)
     }
 }
 

@@ -6,6 +6,28 @@ public open class SchemaException(message: String) : Exception(message)
 public class UnknownPropException(component: String, id: Int) :
     SchemaException("$component has no property #$id")
 
+/** Deterministic FNV-1a 64-bit hash of `<provider>:<resource>`, matching Rust `handle_kind_hash`. */
+public fun handleKindHash(provider: String, resource: String): Long {
+    var hash = 0xcbf29ce484222325UL
+    val prime = 0x100000001b3UL
+    for (byte in provider.toByteArray(Charsets.UTF_8)) {
+        hash = (hash xor (byte.toInt() and 0xff).toULong()) * prime
+    }
+    hash = (hash xor ':'.code.toULong()) * prime
+    for (byte in resource.toByteArray(Charsets.UTF_8)) {
+        hash = (hash xor (byte.toInt() and 0xff).toULong()) * prime
+    }
+    return hash.toLong()
+}
+
+/** Provider-authorized native attachment lease carried on a node prop in Protocol v3. */
+public data class HandleLease(
+    val leaseId: Long,
+    val attachment: Long,
+    val kindHash: Long,
+    val generation: Long,
+)
+
 /** A checked property value, as the engine sends it. */
 public sealed interface PropValue {
     public data class Bool(val value: Boolean) : PropValue
@@ -19,6 +41,8 @@ public sealed interface PropValue {
     public data class Spans(val value: List<TextSpan>) : PropValue
     /** The overrides of nested themes, outermost first. */
     public data class Scopes(val value: List<ColorScope>) : PropValue
+    /** Provider-authorized native attachment lease for a controller handle. */
+    public data class Handle(val lease: HandleLease) : PropValue
 
     public fun bool(): Boolean = (this as? Bool)?.value ?: wrong("a boolean")
     public fun int(): Int = (this as? Whole)?.value ?: wrong("a whole number")
@@ -27,6 +51,7 @@ public sealed interface PropValue {
     public fun color(): ColorValue = (this as? Color)?.value ?: wrong("a colour")
     public fun length(): LengthValue = (this as? Length)?.value ?: wrong("a length")
     public fun scopes(): List<ColorScope> = (this as? Scopes)?.value ?: wrong("theme scopes")
+    public fun handle(): HandleLease = (this as? Handle)?.lease ?: wrong("a handle")
     public fun text(): RichText = when (this) {
         is Str -> RichText(value)
         is Spans -> RichText(value)

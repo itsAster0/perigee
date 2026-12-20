@@ -24,10 +24,16 @@ class ProtocolTest {
     @Test
     fun `damaged messages are refused for the same reason`() {
         val bad = all.filter { "error" in it }
-        assertTrue(bad.size >= 9)
+        assertTrue(bad.size >= 10)
         for (vector in bad) {
+            val raw = bytes(vector["bytes"] as String)
             val error = assertFailsWith<ProtocolException>(vector["name"] as String) {
-                Protocol.decode(bytes(vector["bytes"] as String))
+                when (vector["type"]) {
+                    "to_renderer" -> Protocol.decode(raw)
+                    "to_engine" -> Protocol.decodeToEngine(raw)
+                    "value" -> Protocol.decodeData(raw)
+                    else -> error("unexpected vector type ${vector["type"]}")
+                }
             }
             val name = error.reason.name.replace(Regex("(?<!^)([A-Z])"), "_$1").lowercase()
             assertEquals(vector["error"], name, vector["name"] as String)
@@ -42,8 +48,9 @@ class ProtocolTest {
             val ops = (Protocol.decode(bytes(batch)) as ToRenderer.Batch).ops
             (ops.first { it is Op.Set } as Op.Set).props
         }
+        val eventProps = everyProp.filterValues { it !is PropValue.Handle }
         val messages = mapOf(
-            "an event with a payload" to ToEngine.Event(target, 2, 4, 42, 1, 8, everyProp),
+            "an event with a payload" to ToEngine.Event(target, 2, 4, 42, 1, 8, eventProps),
             "an ack" to ToEngine.Ack(target, 42),
             "attach" to ToEngine.Control(target, ControlKind.Attach, 41),
             "detach" to ToEngine.Control(target, ControlKind.Detach, 41),
@@ -55,9 +62,47 @@ class ProtocolTest {
         val vectors = good("to_engine")
         assertEquals(messages.keys, vectors.map { it["name"] }.toSet())
         for (vector in vectors) {
-            assertEquals(vector["bytes"], hex(Protocol.encode(messages.getValue(vector["name"] as String))), "${vector["name"]}")
+            val message = messages.getValue(vector["name"] as String)
+            val encoded = Protocol.encode(message)
+            assertEquals(vector["bytes"], hex(encoded), "${vector["name"]}")
+            assertEquals(message, Protocol.decodeToEngine(encoded), "roundtrip ${vector["name"]}")
         }
         assertEquals(good("env").single()["bytes"], hex(Protocol.encode(environment)))
+    }
+
+    @Test
+    fun `handleKindHash matches Rust FNV-1a and handles are rejected on event and data boundaries`() {
+        val kindHash = handleKindHash("@test/media", "player")
+        assertEquals(5609796509140257751L, kindHash)
+        assertTrue(kindHash != handleKindHash("@test/media", "audio"))
+        assertTrue(kindHash != handleKindHash("@other/media", "player"))
+
+        val lease = HandleLease(leaseId = 7L, attachment = 0x0102030405060708L, kindHash = kindHash, generation = 3L)
+        val prop = PropValue.Handle(lease)
+        assertEquals(lease, prop.handle())
+        assertFailsWith<SchemaException> { PropValue.Str("not-a-handle").handle() }
+
+        // EventPayload.of refuses handles.
+        assertFailsWith<SchemaException> { EventPayload.of(1, 1 to lease) }
+        assertFailsWith<SchemaException> { EventPayload.of(1, 1 to prop) }
+
+        // Encoding ToEngine.Event with a handle fails with HandleNotAllowed.
+        val target = Target(7, 3, 0x0102030405060708L)
+        val encodeEventErr = assertFailsWith<ProtocolException> {
+            Protocol.encode(ToEngine.Event(target, 2, 4, 42, 1, 9, mapOf(1 to prop)))
+        }
+        assertEquals(Malformed.HandleNotAllowed, encodeEventErr.reason)
+
+        // Encoding plain host data with a handle (top-level or nested) fails with HandleNotAllowed.
+        for (bad in listOf<Any>(lease, prop, listOf(lease), mapOf("h" to prop))) {
+            val err = assertFailsWith<ProtocolException> { Protocol.encodeData(bad) }
+            assertEquals(Malformed.HandleNotAllowed, err.reason)
+        }
+
+        // Decoding tag 6 in host data fails with HandleNotAllowed.
+        val rawTag6 = byteArrayOf(Protocol.VERSION.toByte(), 0, 6)
+        val decodeErr = assertFailsWith<ProtocolException> { Protocol.decodeData(rawTag6) }
+        assertEquals(Malformed.HandleNotAllowed, decodeErr.reason)
     }
 
     @Test
@@ -75,7 +120,9 @@ class ProtocolTest {
     @Test
     fun `host data matches`() {
         val vector = good("value").single()
-        assertEquals(vector["bytes"], hex(Protocol.encodeData(vector["value"])))
+        val encoded = Protocol.encodeData(vector["value"])
+        assertEquals(vector["bytes"], hex(encoded))
+        assertEquals(vector["value"], Protocol.decodeData(encoded))
         // An emoji sorts after every other character in UTF-8, but not in UTF-16.
         val sorted = hex(Protocol.encodeData(mapOf("\uD83D\uDC4B" to null, "\uFB01" to null)))
         assertTrue(sorted.indexOf("efac81") < sorted.indexOf("f09f918b"))

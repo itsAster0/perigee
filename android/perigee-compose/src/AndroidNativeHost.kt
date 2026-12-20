@@ -2,11 +2,14 @@ package dev.perigee.compose
 
 import android.app.Activity
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.os.Bundle
 import dev.perigee.api.EventDispatchResult
 import dev.perigee.api.EventDispatcher
+import dev.perigee.api.MemoryPressure
 import dev.perigee.api.NativeEvent
 import dev.perigee.api.NativeIntegrationHost
+import dev.perigee.api.PerigeeEngine
 import dev.perigee.api.Value
 import java.util.IdentityHashMap
 import java.util.concurrent.ExecutorService
@@ -57,11 +60,21 @@ class BackgroundEventDispatcher(
  * so neither the host nor registered plugins retain [Activity] references across recreation.
  * Decoupled from BoltFFI and plugin internals.
  */
-class AndroidNativeBridge(val host: NativeIntegrationHost) {
+class AndroidNativeBridge(
+    val host: NativeIntegrationHost,
+    engine: PerigeeEngine? = null,
+) {
     private val lock = Any()
+    @Volatile
+    private var attachedEngine: PerigeeEngine? = engine
     private val nextTokenId = AtomicLong(0L)
     private val activities = IdentityHashMap<Any, ActivityToken>()
     private val startedActivities = IdentityHashMap<Any, Unit>()
+
+    /** Attaches or clears the [PerigeeEngine] that receives memory pressure and grant revocation signals. */
+    fun attachEngine(engine: PerigeeEngine?) {
+        attachedEngine = engine
+    }
 
     /** Number of live activity instances currently tracked by this bridge. */
     val trackedActivityCount: Int
@@ -88,11 +101,59 @@ class AndroidNativeBridge(val host: NativeIntegrationHost) {
 
     /** Releases all tracked activity references and tears down [host]. Idempotent. */
     fun onTeardown() {
+        attachedEngine = null
         synchronized(lock) {
             activities.clear()
             startedActivities.clear()
         }
         host.onTeardown()
+    }
+
+    /**
+     * Translates Android [ComponentCallbacks2] trim memory levels into engine [MemoryPressure]
+     * notifications (`Moderate` or `Critical`) when an engine is attached.
+     */
+    @Suppress("DEPRECATION")
+    fun onTrimMemory(level: Int) {
+        if (host.isTornDown) return
+        val pressure = when (level) {
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+            ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
+            -> MemoryPressure.Critical
+
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE,
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
+            ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
+            ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+            ComponentCallbacks2.TRIM_MEMORY_MODERATE,
+            -> MemoryPressure.Moderate
+
+            else -> return
+        }
+        attachedEngine?.memoryPressure(pressure)
+    }
+
+    /**
+     * Cancels all active permission-bound jobs in [host] for [permission], and revokes [grant]
+     * on the attached [PerigeeEngine] when provided.
+     */
+    fun onPermissionRevoked(permission: String, grant: String? = null): Int {
+        var cancelled = 0
+        var firstFailure: Throwable? = null
+        try {
+            cancelled = host.onPermissionRevoked(permission)
+        } catch (t: Throwable) {
+            firstFailure = t
+        }
+        if (grant != null) {
+            try {
+                attachedEngine?.revokeGrant(grant)
+            } catch (t: Throwable) {
+                if (firstFailure == null) firstFailure = t else firstFailure.addSuppressed(t)
+            }
+        }
+        if (firstFailure != null) throw firstFailure
+        return cancelled
     }
 
     /**

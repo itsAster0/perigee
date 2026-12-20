@@ -1,0 +1,7 @@
+{
+  "id": "player-example",
+  "version": "1.0",
+  "entry": "player.luau",
+  "modules": ["@example/player"],
+  "grants": ["player.control"]
+}

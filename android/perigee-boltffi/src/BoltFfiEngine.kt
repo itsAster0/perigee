@@ -7,6 +7,7 @@ import dev.perigee.api.ControlSpec
 import dev.perigee.api.Environment
 import dev.perigee.api.ErrorCode
 import dev.perigee.api.EventPayload
+import dev.perigee.api.MemoryPressure
 import dev.perigee.api.MessageListener
 import dev.perigee.api.MountEvent
 import dev.perigee.api.MountEventKind
@@ -54,6 +55,10 @@ internal interface NativeHandle : AutoCloseable {
     fun prepareDesign(mount: PerigeeMount, design: String?, overrides: List<PerigeeEntry>)
     fun updateInput(mount: PerigeeMount, value: ByteArray)
     fun dispose(mount: PerigeeMount)
+    fun setSurfaceGrants(surface: UInt, grants: List<String>)
+    fun revokeGrant(grant: String)
+    fun retireSession(session: ULong)
+    fun memoryPressure(level: UByte)
     fun reloadCandidate(candidate: ByteArray): String
     fun inspect(surface: UInt): String
     fun stop()
@@ -70,6 +75,10 @@ private class GeneratedHandle(private val native: NativeEngine) : NativeHandle {
         native.prepareDesign(mount, design, overrides)
     override fun updateInput(mount: PerigeeMount, value: ByteArray) = native.updateInput(mount, value)
     override fun dispose(mount: PerigeeMount) = native.dispose(mount)
+    override fun setSurfaceGrants(surface: UInt, grants: List<String>) = native.setSurfaceGrants(surface, grants)
+    override fun revokeGrant(grant: String) = native.revokeGrant(grant)
+    override fun retireSession(session: ULong) = native.retireSession(session)
+    override fun memoryPressure(level: UByte) = native.memoryPressure(level)
     override fun reloadCandidate(candidate: ByteArray) = native.reloadCandidate(candidate)
     override fun inspect(surface: UInt) = native.inspect(surface)
     override fun stop() = native.stop()
@@ -146,6 +155,18 @@ class BoltFfiEngine internal constructor(
     }
 
     override fun dispose(mount: MountId) = call { it.dispose(mount.generated()) }
+
+    override fun setSurfaceGrants(surface: Int, grants: List<String>) =
+        call { it.setSurfaceGrants(surface.toUInt(), grants) }
+
+    override fun revokeGrant(grant: String) =
+        call { it.revokeGrant(grant) }
+
+    override fun retireSession(session: Long) =
+        call { it.retireSession(session.toULong()) }
+
+    override fun memoryPressure(level: MemoryPressure) =
+        call { it.memoryPressure(level.wireValue) }
 
     /** Debug-only hot reload of an encoded candidate bundle. Returns the accepted bundle hash. */
     fun reloadCandidate(candidate: ByteArray): String = call { it.reloadCandidate(candidate) }

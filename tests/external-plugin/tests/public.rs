@@ -1,14 +1,17 @@
-use example_chip::{Chips, components};
+use example_chip::{Chips, PlayerPlugin, components};
 use perigee_sdk::Plugin;
 
 #[test]
 fn public_chip_contract() {
     assert_eq!(Chips.id(), "@example/chips");
+    assert_eq!(PlayerPlugin::default().id(), "@example/player");
     assert_eq!(components::chip::NAME, "@example/chip");
     assert_eq!(components::island_box::NAME, "@example/island-box");
-    assert_eq!(components::components().len(), 2);
+    assert_eq!(components::player_view::NAME, "@example/player-view");
+    assert_eq!(components::components().len(), 3);
     assert!(components::SCRIPT.contains("on_press"));
     assert!(components::SCRIPT.contains("IslandBox"));
+    assert!(components::SCRIPT.contains("PlayerView"));
 }
 
 #[test]

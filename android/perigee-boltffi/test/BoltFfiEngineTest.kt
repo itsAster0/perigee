@@ -1,6 +1,7 @@
 package dev.perigee.boltffi
 
 import dev.perigee.api.ErrorCode
+import dev.perigee.api.MemoryPressure
 import dev.perigee.api.MountId
 import dev.perigee.api.PerigeeException
 import dev.perigee.api.TextMetrics
@@ -29,6 +30,10 @@ class BoltFfiEngineTest {
         private val onComponents: () -> List<PerigeeComponent> = { emptyList() },
         private val onStop: () -> Unit = {},
         private val onPrepareDesign: (PerigeeMount, String?, List<PerigeeEntry>) -> Unit = { _, _, _ -> },
+        private val onSetSurfaceGrants: (UInt, List<String>) -> Unit = { _, _ -> },
+        private val onRevokeGrant: (String) -> Unit = {},
+        private val onRetireSession: (ULong) -> Unit = {},
+        private val onMemoryPressure: (UByte) -> Unit = {},
         private val onReloadCandidate: (ByteArray) -> String = { "0".repeat(64) },
         private val onInspect: (UInt) -> String = { """{"surface":1,"reload_state":"fresh"}""" },
     ) : NativeHandle {
@@ -38,6 +43,10 @@ class BoltFfiEngineTest {
         var lastReloadBytes: ByteArray? = null
         var lastInspectedSurface: UInt? = null
         val preparedCalls = ArrayList<Triple<PerigeeMount, String?, List<PerigeeEntry>>>()
+        val grantCalls = ArrayList<Pair<UInt, List<String>>>()
+        val revokedGrants = ArrayList<String>()
+        val retiredSessions = ArrayList<ULong>()
+        val pressureLevels = ArrayList<UByte>()
 
         override fun loadBundle(targeting: List<PerigeeEntry>) = "hash"
         override fun components() = onComponents()
@@ -50,6 +59,22 @@ class BoltFfiEngineTest {
         }
         override fun updateInput(mount: PerigeeMount, value: ByteArray) = Unit
         override fun dispose(mount: PerigeeMount) = Unit
+        override fun setSurfaceGrants(surface: UInt, grants: List<String>) {
+            grantCalls += surface to grants
+            onSetSurfaceGrants(surface, grants)
+        }
+        override fun revokeGrant(grant: String) {
+            revokedGrants += grant
+            onRevokeGrant(grant)
+        }
+        override fun retireSession(session: ULong) {
+            retiredSessions += session
+            onRetireSession(session)
+        }
+        override fun memoryPressure(level: UByte) {
+            pressureLevels += level
+            onMemoryPressure(level)
+        }
         override fun reloadCandidate(candidate: ByteArray): String {
             lastReloadBytes = candidate
             return onReloadCandidate(candidate)
@@ -234,5 +259,63 @@ class BoltFfiEngineTest {
             engine.prepareDesign(MountId(2, 5), "@perigee/material", emptyMap())
         }
         assertEquals(ErrorCode.Stopped, afterClose.code)
+    }
+
+    @Test
+    fun grants_session_retirement_and_memory_pressure_delegate_translate_errors_and_reject_after_close() {
+        val native = FakeNative(
+            onSetSurfaceGrants = { surface, grants ->
+                if (grants.contains("bad!")) throw PerigeeError(PerigeeErrorCode.INVALID, "invalid grant")
+                if (surface == 99u) throw PerigeeError(PerigeeErrorCode.NO_MOUNT, "no mount")
+            },
+            onRevokeGrant = { grant ->
+                if (grant.isEmpty()) throw PerigeeError(PerigeeErrorCode.INVALID, "blank grant")
+            },
+            onRetireSession = { session ->
+                if (session == 0uL) throw PerigeeError(PerigeeErrorCode.INVALID, "zero session")
+            },
+        )
+        val engine = BoltFfiEngine(
+            unusedText, emptyList(),
+            openHandle = { _, _, _, _ -> native },
+            spawnClose = { it() },
+        )
+
+        engine.setSurfaceGrants(3, listOf("camera.capture", "location.foreground"))
+        engine.revokeGrant("camera.capture")
+        engine.retireSession(42L)
+        engine.memoryPressure(MemoryPressure.Moderate)
+        engine.memoryPressure(MemoryPressure.Critical)
+
+        assertEquals(listOf(3u to listOf("camera.capture", "location.foreground")), native.grantCalls)
+        assertEquals(listOf("camera.capture"), native.revokedGrants)
+        assertEquals(listOf(42uL), native.retiredSessions)
+        assertEquals(listOf<UByte>(1u, 2u), native.pressureLevels)
+
+        assertEquals(
+            ErrorCode.Invalid,
+            assertFailsWith<PerigeeException> { engine.setSurfaceGrants(3, listOf("bad!")) }.code,
+        )
+        assertEquals(
+            ErrorCode.NoMount,
+            assertFailsWith<PerigeeException> { engine.setSurfaceGrants(99, emptyList()) }.code,
+        )
+        assertEquals(
+            ErrorCode.Invalid,
+            assertFailsWith<PerigeeException> { engine.revokeGrant("") }.code,
+        )
+        assertEquals(
+            ErrorCode.Invalid,
+            assertFailsWith<PerigeeException> { engine.retireSession(0L) }.code,
+        )
+
+        engine.close()
+        assertEquals(ErrorCode.Stopped, assertFailsWith<PerigeeException> { engine.setSurfaceGrants(1, emptyList()) }.code)
+        assertEquals(ErrorCode.Stopped, assertFailsWith<PerigeeException> { engine.revokeGrant("camera") }.code)
+        assertEquals(ErrorCode.Stopped, assertFailsWith<PerigeeException> { engine.retireSession(1L) }.code)
+        assertEquals(
+            ErrorCode.Stopped,
+            assertFailsWith<PerigeeException> { engine.memoryPressure(MemoryPressure.Critical) }.code,
+        )
     }
 }

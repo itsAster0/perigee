@@ -16,6 +16,7 @@ import dev.perigee.api.ToRenderer
 
 /** Where events go. It belongs to one attachment for good, so an old one never gets a new address. */
 internal interface Link {
+    val attachmentId: Long get() = 0L
     fun send(node: Long, generation: Int, payload: EventPayload)
     fun reportIsland(node: Long, envRev: Long, measureRev: Long, sequence: Long, widthPx: Int, heightPx: Int)
 }
@@ -66,6 +67,8 @@ internal class SurfaceRenderer(
 
     private inner class Connection : Link {
         lateinit var attachment: Attachment
+        override val attachmentId: Long
+            get() = if (::attachment.isInitialized) attachment.target.attachment else 0L
         val store = this@SurfaceRenderer.store
         val staged = LinkedHashMap<Long, Surroundings>()
         var live = true

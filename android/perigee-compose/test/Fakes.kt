@@ -18,6 +18,7 @@ import dev.perigee.api.Edges
 import dev.perigee.api.Environment
 import dev.perigee.api.ErrorCode
 import dev.perigee.api.EventPayload
+import dev.perigee.api.MemoryPressure
 import dev.perigee.api.MessageListener
 import dev.perigee.api.MountId
 import dev.perigee.api.MountListener
@@ -131,6 +132,10 @@ class FakeEngine(override val components: List<ComponentChoice> = emptyList()) :
     override fun loadBundle(targeting: Map<String, String>) = ""
     override fun mount(surface: Int, environment: Environment, input: Any?, headless: Boolean) = MountId(surface, 1)
     val prepared = mutableListOf<Map<String, String>>()
+    val surfaceGrants = mutableListOf<Pair<Int, List<String>>>()
+    val revokedGrants = mutableListOf<String>()
+    val retiredSessions = mutableListOf<Long>()
+    val memoryPressures = mutableListOf<MemoryPressure>()
     var prepareError: PerigeeException? = null
     var inputError: PerigeeException? = null
     val mountListeners = ArrayList<MountListener>()
@@ -142,6 +147,18 @@ class FakeEngine(override val components: List<ComponentChoice> = emptyList()) :
         inputError?.let { throw it }
     }
     override fun dispose(mount: MountId) = Unit
+    override fun setSurfaceGrants(surface: Int, grants: List<String>) {
+        surfaceGrants += surface to grants
+    }
+    override fun revokeGrant(grant: String) {
+        revokedGrants += grant
+    }
+    override fun retireSession(session: Long) {
+        retiredSessions += session
+    }
+    override fun memoryPressure(level: MemoryPressure) {
+        memoryPressures += level
+    }
     override fun addListener(listener: MountListener) {
         mountListeners += listener
     }

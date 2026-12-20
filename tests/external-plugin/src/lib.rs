@@ -9,9 +9,11 @@ pub mod components;
 pub mod modules;
 
 pub mod android_only;
+pub mod player;
 pub mod work;
 
 pub use android_only::{ANDROID_EVENT_RECEIVER, ANDROID_EVENTS_MODULE, AndroidOnlyPlugin};
+pub use player::{PlayerControllerState, PlayerHandleSnapshot, PlayerPlugin};
 pub use work::{
     CounterGate, DeferredCall, FakeService, StreamHandle, SubmitBehavior, WorkLatch, WorkPlugin,
 };
@@ -31,9 +33,8 @@ impl Plugin for Chips {
     }
 
     fn register(&self, registrar: &mut Registrar<'_>) -> Result<(), PluginError> {
-        for spec in components::components() {
-            registrar.component(spec);
-        }
+        registrar.component(components::chip::spec());
+        registrar.component(components::island_box::spec());
         registrar.script(components::SCRIPT);
         Ok(())
     }

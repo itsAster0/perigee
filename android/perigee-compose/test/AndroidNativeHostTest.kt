@@ -1,10 +1,14 @@
 package dev.perigee.compose
 
+import android.content.ComponentCallbacks2
 import dev.perigee.api.ActivityLifecycleListener
 import dev.perigee.api.EventDispatchResult
 import dev.perigee.api.EventDispatcher
 import dev.perigee.api.HostLifecycleEvent
+import dev.perigee.api.MemoryPressure
 import dev.perigee.api.NativeEvent
+import dev.perigee.api.NativeIntegrationError
+import dev.perigee.api.NativeIntegrationException
 import dev.perigee.api.NativeIntegrationHost
 import dev.perigee.api.NativeIntegrationPlugin
 import dev.perigee.api.NativeRegistrar
@@ -274,5 +278,82 @@ class AndroidNativeHostTest {
             assertFalse(dispatcher.isClosed)
         }
         assertTrue(bg.isClosed)
+    }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun onTrimMemory_forwards_moderate_and_critical_pressure_to_attached_engine() {
+        val host = NativeIntegrationHost.create(
+            platform = "android",
+            dispatcher = ManualDispatcher(),
+        )
+        val engine = FakeEngine()
+        val bridge = AndroidNativeBridge(host, engine)
+
+        bridge.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE)
+        bridge.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
+        bridge.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)
+        bridge.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+        bridge.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+        bridge.onTrimMemory(0) // ignored
+
+        assertEquals(
+            listOf(
+                MemoryPressure.Moderate,
+                MemoryPressure.Moderate,
+                MemoryPressure.Moderate,
+                MemoryPressure.Critical,
+                MemoryPressure.Critical,
+            ),
+            engine.memoryPressures,
+        )
+
+        // Detaching engine or tearing down stops further forwarding.
+        bridge.attachEngine(null)
+        bridge.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+        assertEquals(5, engine.memoryPressures.size)
+
+        bridge.attachEngine(engine)
+        bridge.onTeardown()
+        bridge.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+        assertEquals(5, engine.memoryPressures.size)
+    }
+
+    @Test
+    fun onPermissionRevoked_cancels_active_jobs_and_revokes_engine_grant() {
+        val host = NativeIntegrationHost.create(
+            platform = "android",
+            dispatcher = ManualDispatcher(),
+        )
+        val engine = FakeEngine()
+        val bridge = AndroidNativeBridge(host, engine)
+        val permission = "android.permission.CAMERA"
+
+        // Denied before permission checker grants it.
+        val denied = host.startPermissionJob(permission) {}
+        assertTrue(denied.isFailure)
+        assertEquals(
+            NativeIntegrationError.PermissionDenied,
+            (denied.exceptionOrNull() as NativeIntegrationException).error,
+        )
+
+        var granted = true
+        host.setPermissionChecker { it == permission && granted }
+        var revocations = 0
+        val jobId = host.startPermissionJob(permission) { revocations++ }.getOrThrow()
+        assertEquals(1, host.activePermissionJobCount)
+
+        // Mid-flight OS revocation cancels the job exactly once and revokes the engine grant.
+        granted = false
+        assertEquals(1, bridge.onPermissionRevoked(permission, grant = "camera.capture"))
+        assertEquals(1, revocations)
+        assertEquals(0, host.activePermissionJobCount)
+        assertEquals(listOf("camera.capture"), engine.revokedGrants)
+        assertFalse(host.finishPermissionJob(jobId))
+
+        // Repeat revocation does not re-fire job callback, and omits engine grant when null.
+        assertEquals(0, bridge.onPermissionRevoked(permission))
+        assertEquals(1, revocations)
+        assertEquals(listOf("camera.capture"), engine.revokedGrants)
     }
 }

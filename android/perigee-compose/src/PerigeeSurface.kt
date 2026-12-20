@@ -428,12 +428,13 @@ private fun Screen(renderer: SurfaceRenderer, host: SurfaceHost) {
     if (store.text == null) return
     val theme = remember(store) { ThemeScope(null, emptyMap()) { store.palette!! } }
     val text = remember(store) { { store.text!! } }
+    val revision = remember(store) { { store.revision } }
     CompositionLocalProvider(
         LocalTheme provides theme,
         LocalTextEnvironment provides text,
         LocalFontFamilyResolver provides host.textPort.fonts,
     ) {
-        Placed(store.roots, Modifier)
+        Placed(store.roots, Modifier, revision = revision)
         // Its own layer, so that noting a frame draws nothing else again.
         Box(
             Modifier.requiredSize(1.dp).graphicsLayer {}.drawBehind { renderer.onDrawn(store.revision) },

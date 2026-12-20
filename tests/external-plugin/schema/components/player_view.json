@@ -1,0 +1,28 @@
+{
+  "component": "@example/player-view",
+  "luau": "PlayerView",
+  "version": "0.1",
+  "doc": "An external island surface bound to a @example/player controller handle.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": { "island": { "width": 200, "height": 96 } },
+  "a11y": { "role": "none" },
+  "behaviors": ["accessible_name"],
+  "grants": ["player.control"],
+  "props": [
+    {
+      "id": 1,
+      "name": "controller",
+      "type": "handle",
+      "provider": "@example/player",
+      "resource": "session",
+      "required": false
+    },
+    {
+      "id": 2,
+      "name": "label",
+      "type": "string",
+      "required": false
+    }
+  ]
+}

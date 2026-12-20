@@ -1,5 +1,11 @@
 package dev.perigee.api
 
+/** Host memory pressure level forwarded to the engine to trim reconstructible caches. */
+public enum class MemoryPressure(public val wireValue: UByte) {
+    Moderate(1u),
+    Critical(2u),
+}
+
 public enum class ErrorCode {
     Stopped, NoMount, Retired, Full, Invalid, Protocol, Malformed, Incompatible, Unavailable, Panicked,
 }
@@ -75,6 +81,18 @@ public interface PerigeeEngine : AutoCloseable {
 
     /** [MountEventKind.Disposed] follows when everything is released. */
     public fun dispose(mount: MountId)
+
+    /** Replaces user grants for the active mount on [surface]. */
+    public fun setSurfaceGrants(surface: Int, grants: List<String>) {}
+
+    /** Revokes [grant] across all active and pending mounts and headless contexts. */
+    public fun revokeGrant(grant: String) {}
+
+    /** Retires [session], cancelling tasks/streams, releasing handles/leases and unmounting its surfaces. */
+    public fun retireSession(session: Long) {}
+
+    /** Signals host memory pressure to trim reconstructible caches. */
+    public fun memoryPressure(level: MemoryPressure) {}
 
     public fun addListener(listener: MountListener)
     public fun removeListener(listener: MountListener)

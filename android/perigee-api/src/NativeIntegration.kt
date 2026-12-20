@@ -96,6 +96,11 @@ public fun interface EventDispatcher {
     public fun dispatch(block: () -> Unit)
 }
 
+/** Checks whether an OS runtime permission is currently granted. */
+public fun interface PermissionChecker {
+    public fun isGranted(permission: String): Boolean
+}
+
 /** Extension registrar passed to [NativeIntegrationPlugin.register]. */
 public interface NativeRegistrar {
     /** Declares a platform requirement that the host must explicitly accept. */
@@ -127,6 +132,7 @@ public enum class NativeIntegrationError {
     ConflictingRequirement,
     ConflictingReceiver,
     RequiredPluginMissing,
+    PermissionDenied,
     InvalidConfiguration,
 }
 
@@ -179,11 +185,19 @@ public class NativeIntegrationHost private constructor(
     private val clockMs: () -> Long,
     private val maxQueuedEvents: Int,
 ) {
+    private class PermissionJob(
+        val permission: String,
+        val onRevoked: () -> Unit,
+    )
+
     private val lock = Any()
     private var started = false
     private var tornDown = false
     private var foreground: Boolean? = null
     private val activeActivities = LinkedHashMap<Any, List<ActivityLifecycleListener>>()
+    private var permissionChecker: PermissionChecker = PermissionChecker { false }
+    private var nextPermissionJobId = 0L
+    private val permissionJobs = LinkedHashMap<String, PermissionJob>()
     private var consumer: NativeEventConsumer? = null
     private var consumerGeneration = 0L
     private val pendingQueue = ArrayDeque<NativeEvent>()
@@ -201,6 +215,84 @@ public class NativeIntegrationHost private constructor(
     public val attachedActivityCount: Int get() = synchronized(lock) { activeActivities.size }
 
     public val queuedEventCount: Int get() = synchronized(lock) { pendingQueue.size }
+
+    public val activePermissionJobCount: Int get() = synchronized(lock) { permissionJobs.size }
+
+    /** Replaces the OS permission checker used by [startPermissionJob]. */
+    public fun setPermissionChecker(checker: PermissionChecker) {
+        synchronized(lock) {
+            permissionChecker = checker
+        }
+    }
+
+    /**
+     * Checks [permission] via the installed [PermissionChecker] and registers an active job whose
+     * [onRevoked] callback runs at most once if [permission] is revoked or the host tears down.
+     */
+    public fun startPermissionJob(permission: String, onRevoked: () -> Unit): Result<String> {
+        if (permission.isBlank()) {
+            return Result.failure(
+                NativeIntegrationException(
+                    NativeIntegrationError.PermissionDenied,
+                    "permission must not be blank",
+                ),
+            )
+        }
+        synchronized(lock) {
+            if (tornDown) {
+                return Result.failure(
+                    NativeIntegrationException(
+                        NativeIntegrationError.PermissionDenied,
+                        "host is torn down; permission '$permission' cannot start a job",
+                    ),
+                )
+            }
+            if (!permissionChecker.isGranted(permission)) {
+                return Result.failure(
+                    NativeIntegrationException(
+                        NativeIntegrationError.PermissionDenied,
+                        "permission '$permission' is denied",
+                    ),
+                )
+            }
+            val jobId = "perm-job-${++nextPermissionJobId}"
+            permissionJobs[jobId] = PermissionJob(permission, onRevoked)
+            return Result.success(jobId)
+        }
+    }
+
+    /** Marks a permission-bound job complete so later revocations will not cancel it. */
+    public fun finishPermissionJob(jobId: String): Boolean = synchronized(lock) {
+        permissionJobs.remove(jobId) != null
+    }
+
+    /**
+     * Cancels all active jobs bound to [permission], invoking each job's `onRevoked` callback
+     * exactly once outside the lock, and returns how many jobs were cancelled.
+     */
+    public fun onPermissionRevoked(permission: String): Int {
+        val cancelled = ArrayList<() -> Unit>()
+        synchronized(lock) {
+            val iterator = permissionJobs.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (entry.value.permission == permission) {
+                    cancelled += entry.value.onRevoked
+                    iterator.remove()
+                }
+            }
+        }
+        var firstFailure: Throwable? = null
+        for (callback in cancelled) {
+            try {
+                callback()
+            } catch (t: Throwable) {
+                if (firstFailure == null) firstFailure = t else firstFailure.addSuppressed(t)
+            }
+        }
+        if (firstFailure != null) throw firstFailure
+        return cancelled.size
+    }
 
     public fun hasPlugin(id: String): Boolean = id in activePlugins
 
@@ -290,9 +382,11 @@ public class NativeIntegrationHost private constructor(
      */
     public fun onTeardown() {
         val remainingActivities: List<Pair<Any, List<ActivityLifecycleListener>>>
+        val remainingPermissionJobs: List<() -> Unit>
         val shouldDispatch = synchronized(lock) {
             if (tornDown) {
                 remainingActivities = emptyList()
+                remainingPermissionJobs = emptyList()
                 false
             } else {
                 tornDown = true
@@ -301,12 +395,21 @@ public class NativeIntegrationHost private constructor(
                 pendingQueue.clear()
                 remainingActivities = activeActivities.entries.map { (token, listeners) -> token to listeners }
                 activeActivities.clear()
+                remainingPermissionJobs = permissionJobs.values.map { it.onRevoked }
+                permissionJobs.clear()
                 true
             }
         }
         if (!shouldDispatch) return
 
         var firstFailure: Throwable? = null
+        for (callback in remainingPermissionJobs.asReversed()) {
+            try {
+                callback()
+            } catch (t: Throwable) {
+                if (firstFailure == null) firstFailure = t else firstFailure.addSuppressed(t)
+            }
+        }
         for ((token, listeners) in remainingActivities.asReversed()) {
             firstFailure = detachListeners(token, listeners, firstFailure)
         }

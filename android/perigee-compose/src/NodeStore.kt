@@ -85,6 +85,9 @@ internal class Node(val id: Long, val binding: ComponentBinding<*>, look: Look, 
 class NodeScope<P : Any> internal constructor(internal val node: Node) {
     val id: Long get() = node.id
 
+    /** Active attachment ID owning this node, or `0L` if detached. */
+    val attachment: Long get() = node.measureLink?.attachmentId ?: 0L
+
     @Suppress("UNCHECKED_CAST") // The codec of the same binding made them.
     val props: P get() = node.look.props as P
     val shared: SharedProps get() = node.look.shared
@@ -385,7 +388,7 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
         envRev: Long,
         surroundings: Surroundings,
         link: Link,
-    ): Changes {
+    ): Changes = traceSection("perigee.apply:$revision") {
         var created: HashMap<Long, Node>? = null
         var connected: ArrayList<Node>? = null
         var disconnected: ArrayList<Node>? = null
@@ -468,7 +471,7 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
             }
             created?.let(nodes::putAll)
         }
-        return Changes(connected ?: emptyList(), reset ?: emptyList(), disconnected ?: emptyList())
+        Changes(connected ?: emptyList(), reset ?: emptyList(), disconnected ?: emptyList())
     }
 
     /** Empties the store and returns what was in it. */

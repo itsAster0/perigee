@@ -12,7 +12,7 @@ pub const SCRIPT: &str = include_str!("../luau/chips.luau");
 
 /// Every component of this plugin.
 pub fn components() -> Vec<ComponentSpec> {
-    vec![chip::spec(), island_box::spec()]
+    vec![chip::spec(), island_box::spec(), player_view::spec()]
 }
 
 /// An icon and a short action label.
@@ -43,6 +43,7 @@ pub mod chip {
             platforms: vec![Platform::Android],
             behaviors: vec!["accessible_name".into(), "focus".into(), "keyboard".into(), "press".into()],
             variants: None,
+            grants: vec![],
         }
     }
 }
@@ -77,6 +78,38 @@ pub mod island_box {
             platforms: vec![Platform::Android],
             behaviors: vec!["accessible_name".into(), "press".into()],
             variants: None,
+            grants: vec![],
+        }
+    }
+}
+
+/// An external island surface bound to a @example/player controller handle.
+pub mod player_view {
+    use super::*;
+
+    pub const NAME: &str = "@example/player-view";
+    pub const CONTROLLER: PropId = PropId(1);
+    pub const LABEL: PropId = PropId(2);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(0, 1),
+            fingerprint: 0x4183170bbb032f87,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "controller", Kind::Handle { provider: std::borrow::Cow::Borrowed("@example/player"), resource: std::borrow::Cow::Borrowed("session") }),
+                PropSpec::new(2, "label", Kind::Str),
+            ],
+            events: vec![
+            ],
+            children: ChildRule::None,
+            measure: Measure::Island(Some((200.0, 96.0))),
+            a11y: A11ySpec { role: A11yRole::None, name_from: None },
+            platforms: vec![Platform::Android],
+            behaviors: vec!["accessible_name".into()],
+            variants: None,
+            grants: vec!["player.control".into()],
         }
     }
 }
