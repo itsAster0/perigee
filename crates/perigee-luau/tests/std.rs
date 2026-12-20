@@ -906,3 +906,30 @@ fn data_reaches_the_first_screen_and_later_ones() {
     let changes = screen.dispatch(&ScriptInput::Env(Arc::new(env)));
     assert_eq!(changes.expect("nobody asked for it").ops, []);
 }
+
+#[test]
+fn repeated_failed_replacements_preserve_the_sibling() {
+    let mut screen = Screen::of(
+        "local n, set = ui.signal(0)
+        return ui.View({
+            ui.Catch({
+                render = function()
+                    local lost = ui.Button({ label = 'lost', on_press = function() error('stale') end })
+                    error('broken panel')
+                end,
+                fallback = function(_, reset)
+                    return ui.Button({ label = 'retry', on_press = reset })
+                end,
+            }),
+            ui.Button({ label = function() return tostring(n()) end, on_press = function() set(n()+1) end }),
+        })",
+    );
+    for i in 0..110 {
+        assert_eq!(screen.reports().len(), 1);
+        screen.press("retry");
+        screen.again().expect("reset turn");
+        screen.press(&i.to_string());
+        assert_eq!(screen.tree.len(), 3);
+        assert_eq!(screen.texts(), ["retry".to_owned(), (i + 1).to_string()]);
+    }
+}

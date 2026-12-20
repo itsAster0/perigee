@@ -599,3 +599,44 @@ fn a_lost_snapshot_is_noticed() {
     rig.settle();
     assert_eq!(rig.events(client.mount), ["failed Renderer Deadline"]);
 }
+
+#[test]
+fn repeated_mounts_release_admission_and_transport_charges() {
+    let mut rig = Rig::new();
+    for cycle in 0..110 {
+        let mut client = rig.show(1);
+        client.press();
+        rig.settle();
+        client.publish();
+        assert_eq!(client.label(), "1");
+        client.control(ControlKind::Detach).expect("current");
+        rig.settle();
+        let mut rotated = env();
+        rotated.viewport_px = (rotated.viewport_px.1, rotated.viewport_px.0);
+        client.attach(rotated);
+        rig.settle();
+        client.publish();
+        assert_eq!(client.label(), "1");
+        client.control(ControlKind::Detach).expect("current");
+        rig.engine.handle.dispose(client.mount).expect("live");
+        rig.settle();
+        assert_eq!(
+            rig.events(client.mount).last().map(String::as_str),
+            Some("disposed")
+        );
+        let u = rig.engine.handle.usage();
+        assert_eq!(
+            [
+                u.queued_bytes.used,
+                u.wire_bytes.used,
+                u.heap_bytes.used,
+                u.ui_contexts.used,
+                rig.world.sink.waiting()
+            ],
+            [0; 5],
+            "cycle {cycle}"
+        );
+        rig.world.journal.take();
+        rig.world.text.take();
+    }
+}
