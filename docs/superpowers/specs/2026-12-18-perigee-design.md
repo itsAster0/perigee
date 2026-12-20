@@ -161,7 +161,7 @@ crates/perigee-test     fakes and harnesses (dev-dependency only)
 <plugin>/schema/        component and module descriptors owned by each plugin
 <plugin>/generated/     typed Luau modules, Rust validators and platform codecs
 lua/std/                @perigee/std runtime: signals, owners, components, Show/For/Catch
-android/                perigee-compose renderer + host
+android/                perigee-api contracts, perigee-boltffi adapter and perigee-compose renderer
 ios/                    PerigeeSwiftUI package (milestone 4)
 samples/cards/          the milestone app: lua/, android/, and bridge/ (its composition root)
 ```
@@ -408,8 +408,7 @@ return Preview
     The host uses only immutable, thread-safe resources (a font-resolver snapshot on Android,
     TextKit on iOS), never a live composition or view. The request carries everything that changes
     the result: constraints, locale, direction, font identity and load revision, text scale, weight,
-    spans, line spacing, break strategy, hyphenation, truncation, max lines. It returns size,
-    baselines, line count and overflow.
+    spans, line spacing, truncation, max lines. It returns size, baselines, line count and overflow.
   - **Fixed** components (switch, slider, icon button) use per-platform sizes from their schema for
     the current environment. No call is needed.
   - **Islands** (text input, complex `Native` components) get a slot from Taffy and lay out their own

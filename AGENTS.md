@@ -4,7 +4,7 @@ Perigee is a standalone application framework built with Rust and Luau. Screens 
 features live in Lua packs. A Rust engine thread runs the VM, the UI tree and Taffy layout. Native
 renderers draw the result: Compose on Android now, SwiftUI on iOS later, maybe web.
 
-Status: **M0 is done. M1 is in progress.** Results of the experiments are in `docs/spikes/`.
+Status: **M0 is done. M1 Cards gate is deferred (open items in `docs/milestones/m1-cards.md`). M1.5 is in progress: Task 17 (external chip) is done and Task 18 is next.** Results of the experiments are in `docs/spikes/`.
 
 ## Read first
 
@@ -13,9 +13,12 @@ Status: **M0 is done. M1 is in progress.** Results of the experiments are in `do
 | `docs/superpowers/specs/2026-12-18-perigee-design.md` | What Perigee is: goals, protocol, layout, navigation, packs, milestones |
 | `docs/ARCHITECTURE.md` | Crate layers, plugins, pack delivery, engine transport, 40 rules and CI guards |
 | `docs/superpowers/plans/2026-12-18-m1-cards.md` | M0 experiments (1–4b), M1 Cards (5–16) and M1.5 extensions (17–20) |
+| `docs/milestones/m1-cards.md` | M1 Cards gate results, deferred decision and open items |
+| `docs/milestones/m1-extensions.md` | M1.5 external chip verification, bridge setup and emulator results |
 | `docs/research/reports/Release optimization for Perigee.md` | Compiler probes, capability selection and shipped size |
 | `docs/research/reports/Perigee extension lessons from history.md` | Control replacement, renderer compatibility and upgrades |
 | `docs/research/reports/Perigee runtime and extensibility.md` | Owner loop, external runtimes, service lifetimes and Iroh |
+| `docs/research/reports/Runtime customization for Perigee.md` | Independent plugin executors, reply tokens and dispatch measurements |
 | `docs/research/reports/Memory and performance budgets for Perigee.md` | VM probes, memory accounting and native benchmark targets |
 | `docs/research/reports/Error handling and recovery for Perigee.md` | Failure ownership, isolated probes, retry limits and recovery tests |
 | `docs/research/reports/Styling and theming for Perigee.md` | Typed styles, nested themes, native defaults and palette benchmarks |
@@ -93,4 +96,4 @@ dependency checks, generated code and strict Luau. Run it before saying a task i
 - `mise run cards-assets` builds the Cards pack into the app. `perigee test samples/cards/lua` replays it headless.
 - `mise run check-completions` after changing the generator or the Luau tools.
 
-Task 17 adds the external plugin build and tests.
+`mise run check` includes the external plugin and extension host checks.
