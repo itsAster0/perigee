@@ -12,7 +12,10 @@ mise run bench-cold -- reference reference
 mise run bench-frames -- reference reference
 ```
 
-Names after `--` are targets from `samples/bench/bench.py`. Task 16 adds the empty engine and Cards.
+To compare the two release apps, run `mise run cards-build` after building the reference.
+Pass `-- reference cards` to each benchmark. This records APK sizes, cold launches and
+scroll frames. Only the reference supports the synthetic press and warm mount probes.
+Run the reference alone for its additional frame probes. The empty engine is pending.
 Repeating a name compares a build with itself, which shows the noise. Add `--quick` only to check the
 tool. Raw samples go to `build/bench/`. A full comparison of two targets takes about 20 minutes.
 
@@ -70,7 +73,7 @@ The apps take commands as `am start` extras. `samples/cards-reference/src/MainAc
 | Memory | Settled, after the run, after each 20 mounts | PSS. Peak RSS is sampled between phases | 1 to 3 |
 
 - **Ends are draw-only proxies.** The frame was handed to the system then. It reaches the screen later.
-- The cold run first checks that a press at the usable marker really counts.
+- The reference cold run first checks that a press at the usable marker really counts.
 - Allocation covers the Java heap only. Task 16 counts Rust and Luau separately.
 - A missed frame finished after its deadline. Don't add percentiles of separate stages together.
 

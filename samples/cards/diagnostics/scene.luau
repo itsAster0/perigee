@@ -2,7 +2,16 @@
 -- failures on command.
 local ui = require("@perigee/std")
 
-type Input = { read command: string }
+-- One string of the corpus at one width.
+type Sample = {
+	read id: string,
+	read text: string | { ui.Span },
+	read role: "body" | "title",
+	read width: number,
+	read lines: number?,
+}
+
+type Input = { read command: string, read samples: { Sample }? }
 
 local campus: ui.Pair = {
 	fill = { kind = "color", light = "#0B57D0", dark = "#A8C7FA" },
@@ -19,7 +28,7 @@ local function Card(props: { read title: () -> string, read pick: () -> () })
 	})
 end
 
-local Scene: ui.Screen<Input> = function(input)
+local Scene: ui.Screen<Input> = function(input: () -> Input)
 	local themed, setThemed = ui.signal(false)
 	local picked, setPicked = ui.signal("none")
 	local presses, setPresses = ui.signal(0)
@@ -78,6 +87,20 @@ local Scene: ui.Screen<Input> = function(input)
 		}),
 		ui.Text({ text = function() return `presses {presses()}` end }),
 		ui.Text({ text = function() return `setups {setups}, command {command()}` end }),
+		ui.For({
+			each = function(): { Sample } return input().samples or {} end,
+			key = function(sample) return sample.id end,
+			render = function(sample)
+				local it = sample()
+				return ui.Text({
+					text = it.text,
+					role = it.role,
+					max_lines = it.lines,
+					ellipsis = it.lines ~= nil,
+					style = { width = it.width, shrink = 0 },
+				})
+			end,
+		}),
 	})
 end
 

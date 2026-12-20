@@ -1,7 +1,9 @@
 package dev.perigee.cards.checks
 
+import android.os.Handler
 import android.os.Looper
 import dev.perigee.api.Attachment
+import dev.perigee.api.Environment
 import dev.perigee.api.EventPayload
 import dev.perigee.api.MessageListener
 import dev.perigee.api.MountEvent
@@ -11,9 +13,11 @@ import dev.perigee.api.Op
 import dev.perigee.api.PerigeeEngine
 import dev.perigee.api.Protocol
 import dev.perigee.api.PxRect
+import dev.perigee.api.TextMetrics
 import dev.perigee.api.TextPort
 import dev.perigee.api.TextRequest
 import dev.perigee.api.ToRenderer
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -33,6 +37,15 @@ class Spy(private val engine: PerigeeEngine) : PerigeeEngine by engine {
     @Volatile var holding = false
     val held = CopyOnWriteArrayList<() -> Unit>()
 
+    /** Changes a message on its way. Null loses it. */
+    @Volatile var tamper: (ToRenderer, ByteArray) -> ByteArray? = { _, bytes -> bytes }
+
+    /** Acknowledgements take this long. */
+    @Volatile var ackDelayMs = 0L
+    val resyncs = AtomicInteger()
+    val environments = AtomicInteger()
+    private val later = Handler(Looper.getMainLooper())
+
     init {
         engine.addListener { heard += it }
     }
@@ -43,7 +56,8 @@ class Spy(private val engine: PerigeeEngine) : PerigeeEngine by engine {
             val message = Protocol.decode(bytes)
             if (message is ToRenderer.Batch) ops += message.ops
             nodes.apply(message)
-            if (holding) held += { listener.onMessage(bytes) } else listener.onMessage(bytes)
+            val sent = tamper(message, bytes) ?: return@attach
+            if (holding) held += { listener.onMessage(sent) } else listener.onMessage(sent)
         }
         attachments += attachment
         return object : Attachment by attachment {
@@ -52,6 +66,21 @@ class Spy(private val engine: PerigeeEngine) : PerigeeEngine by engine {
             ) {
                 events += Sent(node, bindingGeneration, observed, sequence)
                 attachment.event(node, bindingGeneration, observed, sequence, payload)
+            }
+
+            override fun ack(revision: Long) {
+                if (ackDelayMs == 0L) return attachment.ack(revision)
+                later.postDelayed({ runCatching { attachment.ack(revision) } }, ackDelayMs)
+            }
+
+            override fun resync(seen: Long) {
+                resyncs.incrementAndGet()
+                attachment.resync(seen)
+            }
+
+            override fun environment(revision: Long, environment: Environment) {
+                environments.incrementAndGet()
+                attachment.environment(revision, environment)
             }
         }
     }
@@ -107,7 +136,17 @@ class Mirror {
     fun binding(id: Long): Int = nodes.getValue(id).binding
 }
 
+/** The real measurer, with a record of its answers. It can be slow. */
 class SpyText(private val port: TextPort) : TextPort {
     val requests = AtomicInteger()
-    override fun measure(request: TextRequest) = port.measure(request).also { requests.incrementAndGet() }
+    val answers = ConcurrentHashMap<TextRequest, TextMetrics>()
+    @Volatile var delayMs = 0L
+
+    override fun measure(request: TextRequest): TextMetrics {
+        if (delayMs > 0) Thread.sleep(delayMs)
+        return port.measure(request).also {
+            answers[request] = it
+            requests.incrementAndGet()
+        }
+    }
 }

@@ -79,6 +79,7 @@ cargo run --quiet --locked -p perigee-cli -- pack build samples/cards/lua --out 
 # The checks are an app of their own, so that none of them can ship with the sample.
 mkdir -p samples/cards/checks/assets
 cargo run --quiet --locked -p perigee-cli -- pack build samples/cards/diagnostics --out samples/cards/checks/assets/diagnostics.bundle
+cp samples/cards/android/assets/* tests/text-corpus/corpus.json samples/cards/checks/assets/
 """
 
 [tasks.check-android]
@@ -101,3 +102,8 @@ run = "uv run --no-project samples/bench/bench.py frames"
 [tasks.bench-size]
 description = "APK, estimated download and native library sizes"
 run = "uv run --no-project samples/bench/bench.py size"
+
+[tasks.cards-build]
+description = "Build the signed Cards release for emulator benchmarks"
+depends = ["bindings", "cards-assets"]
+run = "uv run --no-project samples/bench/bench.py build cards"

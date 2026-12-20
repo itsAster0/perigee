@@ -6,6 +6,7 @@ SDK = pathlib.Path(os.environ.get("ANDROID_HOME", pathlib.Path.home() / "Library
 DEVICE = "emulator-5554"  # Never a phone.
 OUT = ROOT / "build/bench"
 TARGETS = {
+    "cards": {"dir": ROOT / "samples/cards/android", "package": "dev.perigee.cards"},
     "reference": {"dir": ROOT / "samples/cards-reference", "package": "dev.perigee.cards.reference"},
 }
 ADD = (707, 168)  # Centre of the Add button in pixels. `cold` checks it.
@@ -64,9 +65,9 @@ def build(target):
     OUT.mkdir(parents=True, exist_ok=True)
     (t["dir"] / "assets").mkdir(exist_ok=True)
     shutil.copy(ROOT / "samples/data/cards.json", t["dir"] / "assets/cards.json")
-    subprocess.run(["kotlin", "clean"], cwd=t["dir"], check=True, capture_output=True)
     subprocess.run(["kotlin", "build", "-v", "release"], cwd=t["dir"], check=True)
-    built = list((t["dir"] / "build/tasks").glob("*buildAndroidRelease/*-unsigned.apk"))
+    project = ROOT if target == "cards" else t["dir"]
+    built = list((project / "build/tasks").glob(f"_{t['dir'].name}_buildAndroidRelease/*-unsigned.apk"))
     assert len(built) == 1, built
     shutil.copy(built[0], apk(target))
     # The debug key: these builds are only ever installed on the emulator.
@@ -116,6 +117,9 @@ def cold(labels):
     for i, l in enumerate(labels):  # One warm-up launch each, not counted. It also proves the marker.
         stop(l)
         start(l, f"--ez press true --ef x {ADD[0]} --ef y {ADD[1]} --es workload none")
+        if l == "cards":
+            wait_log(r"Fully (drawn)")
+            continue
         assert wait_log(r"press count=(\d+)")[0] == "1", "the usable viewport ignored a press"
     for round_ in range(10):
         order = list(results) if round_ % 2 == 0 else list(results)[::-1]
@@ -128,6 +132,10 @@ def cold(labels):
             full = wait_log(r"Fully drawn \S+: (?:\+)?(?:(\d+)s)?(\d+)ms")[0]
             results[i]["usable"].append(int(full[0] or 0) * 1000 + int(full[1]))
     for i, l in enumerate(labels):
+        if l == "cards":
+            print(f"cards: displayed {summary(results[i]['displayed'])}")
+            print(f"cards: usable {summary(results[i]['usable'])}")
+            continue
         stop(l)
         start(l, "--ez host true --es workload none")
         time.sleep(1)
@@ -136,6 +144,8 @@ def cold(labels):
         results[i]["mount"] = probes("mount")[1:]  # The first one loads classes.
         results[i]["first_mount"] = probes("mount")[:1]
     for r in results.values():
+        if r["label"] == "cards":
+            continue
         print(f"{r['label']}: displayed {summary(r['displayed'])}")
         print(f"{r['label']}: usable    {summary(r['usable'])}")
         print(f"{r['label']}: in-host mount, first {r['first_mount'][0]:.1f} ms, then {summary(r['mount'])}")
@@ -217,6 +227,11 @@ def frames(labels, quick=False):
             wait_log(r"Fully (drawn)")
             time.sleep(3)
             results[i]["scroll"].append(scroll(labels[i]))
+    if "cards" in labels:
+        for r in results.values():
+            for run_data in r["scroll"]:
+                print(r["label"], summary(run_data["frames"]), "missed", run_data["missed"])
+        return list(results.values())
     for i, l in enumerate(labels):
         r = results[i]
         stop(l)
