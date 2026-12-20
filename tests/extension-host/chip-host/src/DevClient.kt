@@ -11,9 +11,13 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -58,6 +62,7 @@ internal class DevClient(
 ) : AutoCloseable {
     private val started = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
+    private val pendingSocket = AtomicReference<Socket?>(null)
     private val activeConnection = AtomicReference<WsConnection?>(null)
     private val stopped = CountDownLatch(1)
     private var lastAppliedHash: String? = initialHash
@@ -78,11 +83,21 @@ internal class DevClient(
         if (closed.get()) return
         onStatus(DevStatus.Connecting)
         val connection = try {
-            WsConnection.connect(host, port, connectTimeoutMs)
+            WsConnection.connect(host, port, connectTimeoutMs) { socket ->
+                pendingSocket.set(socket)
+                if (closed.get()) {
+                    pendingSocket.compareAndSet(socket, null)
+                    runCatching { socket.close() }
+                    throw IOException("closed")
+                }
+            }
         } catch (error: Exception) {
-            onStatus(DevStatus.Disconnected(error.message ?: error.javaClass.simpleName))
+            pendingSocket.set(null)
+            val reason = if (closed.get()) "closed" else (error.message ?: error.javaClass.simpleName)
+            onStatus(DevStatus.Disconnected(reason))
             return
         }
+        pendingSocket.set(null)
         activeConnection.set(connection)
         if (closed.get()) {
             connection.closeQuietly()
@@ -165,7 +180,7 @@ internal class DevClient(
             onStatus(DevStatus.Fresh(hash, revision))
         } catch (error: PerigeeException) {
             stale = true
-            onStatus(DevStatus.Stale(error.code.name.lowercase(), error.message.orEmpty(), lastAppliedHash))
+            onStatus(DevStatus.Stale(error.code.name.lowercase(Locale.ROOT), error.message.orEmpty(), lastAppliedHash))
         } catch (error: Exception) {
             stale = true
             onStatus(DevStatus.Stale("reload", error.message ?: error.javaClass.simpleName, lastAppliedHash))
@@ -183,7 +198,7 @@ internal class DevClient(
                 """{"error":${DevJson.quote("invalid inspection payload")},"code":"invalid"}"""
             }
         } catch (error: PerigeeException) {
-            """{"error":${DevJson.quote(error.message.orEmpty())},"code":${DevJson.quote(error.code.name.lowercase())}}"""
+            """{"error":${DevJson.quote(error.message.orEmpty())},"code":${DevJson.quote(error.code.name.lowercase(Locale.ROOT))}}"""
         } catch (error: Exception) {
             val msg = error.message ?: error.javaClass.simpleName
             """{"error":${DevJson.quote(msg)},"code":"error"}"""
@@ -195,8 +210,8 @@ internal class DevClient(
     /** Sends an asynchronous shutdown signal; safe to invoke from the Android main thread. */
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
-        val conn = activeConnection.getAndSet(null)
-        conn?.closeQuietly()
+        pendingSocket.getAndSet(null)?.let { runCatching { it.close() } }
+        activeConnection.getAndSet(null)?.closeQuietly()
         if (!started.get()) stopped.countDown()
     }
 
@@ -310,11 +325,18 @@ internal class WsConnection private constructor(
         private const val OPCODE_PING = 0x9
         private const val OPCODE_PONG = 0xA
 
-        fun connect(host: String, port: Int, connectTimeoutMs: Int): WsConnection {
+        fun connect(
+            host: String,
+            port: Int,
+            connectTimeoutMs: Int,
+            onSocketCreated: (Socket) -> Unit = {},
+        ): WsConnection {
             val socket = Socket()
             try {
+                onSocketCreated(socket)
                 socket.connect(InetSocketAddress(host, port), connectTimeoutMs)
                 socket.tcpNoDelay = true
+                socket.soTimeout = connectTimeoutMs
                 val input = BufferedInputStream(socket.getInputStream())
                 val output = BufferedOutputStream(socket.getOutputStream())
 
@@ -335,19 +357,27 @@ internal class WsConnection private constructor(
 
                 val lines = readHttpHeaders(input)
                 val status = lines.firstOrNull().orEmpty()
-                if (!status.startsWith("HTTP/1.") || !status.contains(" 101 ")) {
+                val statusParts = status.split(' ', limit = 3)
+                val versionOk = statusParts.size >= 2 &&
+                    statusParts[0].length == 8 &&
+                    statusParts[0].startsWith("HTTP/1.") &&
+                    statusParts[0][7] in '0'..'9'
+                if (!versionOk || statusParts[1] != "101") {
                     throw IOException("expected HTTP 101, got `$status`")
                 }
                 val headers = HashMap<String, String>()
                 for (i in 1 until lines.size) {
                     val colon = lines[i].indexOf(':')
                     if (colon > 0) {
-                        val name = lines[i].substring(0, colon).trim().lowercase()
+                        val name = lines[i].substring(0, colon).trim().lowercase(Locale.ROOT)
                         val value = lines[i].substring(colon + 1).trim()
-                        headers[name] = value
+                        val existing = headers[name]
+                        headers[name] = if (existing == null) value else "$existing, $value"
                     }
                 }
-                val upgradeOk = headers["upgrade"]?.equals("websocket", ignoreCase = true) == true
+                val upgradeOk = headers["upgrade"]
+                    ?.split(',')
+                    ?.any { it.trim().equals("websocket", ignoreCase = true) } == true
                 val connectionOk = headers["connection"]
                     ?.split(',')
                     ?.any { it.trim().equals("upgrade", ignoreCase = true) } == true
@@ -355,6 +385,7 @@ internal class WsConnection private constructor(
                 if (!upgradeOk || !connectionOk || accept != expectedAccept) {
                     throw IOException("invalid WebSocket handshake response")
                 }
+                socket.soTimeout = 0
                 return WsConnection(socket, input, output)
             } catch (error: Exception) {
                 runCatching { socket.close() }
@@ -461,16 +492,31 @@ internal class WsConnection private constructor(
             output.flush()
         }
 
+        private fun decodeStrictUtf8(
+            bytes: ByteArray,
+            offset: Int = 0,
+            length: Int = bytes.size - offset,
+        ): String {
+            val decoder = Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+            return try {
+                decoder.decode(ByteBuffer.wrap(bytes, offset, length)).toString()
+            } catch (error: CharacterCodingException) {
+                throw IOException("invalid UTF-8 in WebSocket frame", error)
+            }
+        }
+
         private fun decodeClose(payload: ByteArray): WsFrame.Close {
             if (payload.isEmpty()) return WsFrame.Close(null, "")
             if (payload.size < 2) throw IOException("truncated close payload")
             val code = ((payload[0].toInt() and 0xFF) shl 8) or (payload[1].toInt() and 0xFF)
-            val reason = String(payload, 2, payload.size - 2, Charsets.UTF_8)
+            val reason = decodeStrictUtf8(payload, 2, payload.size - 2)
             return WsFrame.Close(code, reason)
         }
 
         private fun finishData(opcode: Int, payload: ByteArray): WsFrame = when (opcode) {
-            OPCODE_TEXT -> WsFrame.Text(String(payload, Charsets.UTF_8))
+            OPCODE_TEXT -> WsFrame.Text(decodeStrictUtf8(payload))
             OPCODE_BINARY -> WsFrame.Binary(payload)
             else -> throw IOException("unexpected data opcode $opcode")
         }
@@ -510,7 +556,7 @@ internal object DevJson {
                 '\r' -> append("\\r")
                 '\t' -> append("\\t")
                 else -> if (ch.code < 0x20) {
-                    append("\\u%04x".format(ch.code))
+                    append(String.format(Locale.ROOT, "\\u%04x", ch.code))
                 } else {
                     append(ch)
                 }
@@ -613,7 +659,20 @@ internal object DevJson {
                             't' -> out.append('\t')
                             'u' -> {
                                 require(pos + 4 <= text.length) { "truncated unicode escape at $pos" }
-                                out.append(text.substring(pos, pos + 4).toInt(16).toChar())
+                                var codeUnit = 0
+                                for (i in 0 until 4) {
+                                    val hex = text[pos + i]
+                                    val digit = when (hex) {
+                                        in '0'..'9' -> hex - '0'
+                                        in 'a'..'f' -> hex - 'a' + 10
+                                        in 'A'..'F' -> hex - 'A' + 10
+                                        else -> throw IllegalArgumentException(
+                                            "invalid hex digit '$hex' in unicode escape at ${pos + i}",
+                                        )
+                                    }
+                                    codeUnit = (codeUnit shl 4) or digit
+                                }
+                                out.append(codeUnit.toChar())
                                 pos += 4
                             }
                             else -> throw IllegalArgumentException("invalid escape '\\$esc' at $pos")
@@ -635,21 +694,39 @@ internal object DevJson {
         private fun parseNumber(): Number {
             val start = pos
             if (peek('-')) pos++
+            require(pos < text.length && text[pos] in '0'..'9') { "invalid JSON number at $start" }
+            if (text[pos] == '0') {
+                pos++
+                require(pos >= text.length || text[pos] !in '0'..'9') {
+                    "leading zero in JSON number at $start"
+                }
+            } else {
+                while (pos < text.length && text[pos] in '0'..'9') pos++
+            }
             var isFloat = false
-            while (pos < text.length && text[pos] in '0'..'9') pos++
             if (peek('.')) {
                 isFloat = true
                 pos++
+                val fracStart = pos
                 while (pos < text.length && text[pos] in '0'..'9') pos++
+                require(pos > fracStart) { "missing fraction digits in JSON number at $start" }
             }
             if (peek('e') || peek('E')) {
                 isFloat = true
                 pos++
                 if (peek('+') || peek('-')) pos++
+                val expStart = pos
                 while (pos < text.length && text[pos] in '0'..'9') pos++
+                require(pos > expStart) { "missing exponent digits in JSON number at $start" }
             }
             val raw = text.substring(start, pos)
-            return if (isFloat) raw.toDouble() else raw.toLongOrNull() ?: raw.toBigInteger()
+            return if (isFloat) {
+                val value = raw.toDouble()
+                require(value.isFinite()) { "non-finite JSON number '$raw' at $start" }
+                value
+            } else {
+                raw.toLongOrNull() ?: raw.toBigInteger()
+            }
         }
 
         private fun peek(ch: Char): Boolean = pos < text.length && text[pos] == ch

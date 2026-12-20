@@ -247,22 +247,33 @@ print("PASS native lifecycle, foreground/background, activity recreation and sin
 adb("shell", "am", "start", "-S", "-W", "-n", APP + "/.MainActivity", "--ez", "todo", "true")
 
 
-def todo_window():
-    root = tree()
-    rows = {}
-    mounted = None
-    for node in root.iter("node"):
-        if node.get("package") != APP:
-            continue
-        label = node.get("text", "")
-        task = re.fullmatch(r"Task #(\d+)", label)
-        if task:
-            rows[int(task[1])] = bounds(node)
-        summary = re.match(r"count=10000;mounted=(\d+);", label)
-        if summary:
-            mounted = int(summary[1])
-    assert rows and mounted is not None and len(rows) <= mounted <= 24, (rows, mounted)
-    return rows
+def todo_window(timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while True:
+        root = tree()
+        rows = {}
+        mounted = None
+        labels = []
+        for node in root.iter("node"):
+            if node.get("package") != APP:
+                continue
+            label = node.get("text", "")
+            if label:
+                labels.append(label)
+            task = re.fullmatch(r"Task #(\d+)", label)
+            if task:
+                rows[int(task[1])] = bounds(node)
+            summary = re.match(r"count=10000;mounted=(\d+);", label)
+            if summary:
+                mounted = int(summary[1])
+        if rows and mounted is not None:
+            assert len(rows) <= mounted <= 24, (rows, mounted)
+            return rows
+        if time.monotonic() >= deadline:
+            raise AssertionError(
+                f"Todo screen did not settle: rows={rows}, mounted={mounted}, labels={labels}"
+            )
+        time.sleep(0.25)
 
 
 before = todo_window()

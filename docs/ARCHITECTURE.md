@@ -106,7 +106,7 @@ without adding them to the production graph. Check those edges separately.
 | `perigee-layout` | `types` | The persistent Taffy tree, measurement classes, snapping, cache | `mlua`, platforms. Taffy stays private |
 | `perigee-core` | `vm`, `sdk`, `types`, `pack`, `ui`, `layout`, `rustix` | The engine loop, mailboxes, grants, disposal, registries | Luau (it takes a `VmFactory`), Kotlin, Swift |
 | `perigee-ffi` | `core`, `types`, `boltffi` | Thin exports, generated conversions, the only `unsafe` | App features, a global engine singleton |
-| `perigee-cli` | `core`, `luau`, `pack`, `types`, `builtins`, `sdk` | `generate`, `check`, `test`, later `dev` | App features |
+| `perigee-cli` | `core`, `luau`, `pack`, `types`, `builtins`, `sdk` | `generate`, `check`, `test`, `dev` | App features |
 | `perigee-plugin-*` (later, optional) | `sdk`, `types` | First-party plugins such as channels, delta transfer and signing, built exactly like third-party ones | Every other Perigee crate |
 | `perigee-test` | `types`, `sdk`, `vm` | Fakes: `FakeMeasurer`, `ManualClock`, `RecordingHost`, `FakeVm`, local bundle fixtures | Dev-dependency only, never in a production graph |
 

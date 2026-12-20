@@ -467,20 +467,7 @@ impl WorkModule for WorkInstance {
                     drop(exit_guard);
                     Ok(())
                 }
-                SubmitBehavior::Defer => {
-                    service.actual_sends.fetch_add(1, Ordering::AcqRel);
-                    lock(&service.committed).insert(op_id.clone(), payload.clone());
-                    lock(&service.deferred).push_back(DeferredCall {
-                        op_id,
-                        payload,
-                        session,
-                        cancel,
-                        responder: Some(responder),
-                        exit_guard: Some(exit_guard),
-                    });
-                    Ok(())
-                }
-                SubmitBehavior::AcceptAndLoseResponse => {
+                SubmitBehavior::Defer | SubmitBehavior::AcceptAndLoseResponse => {
                     service.actual_sends.fetch_add(1, Ordering::AcqRel);
                     lock(&service.committed).insert(op_id.clone(), payload.clone());
                     lock(&service.deferred).push_back(DeferredCall {

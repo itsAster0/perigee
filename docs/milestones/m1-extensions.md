@@ -93,7 +93,12 @@ Marginal cost (`N=0 -> N=50`): `0.34 ms` and `+10.8 KB` (`+297.3` lines) per pro
 
 | Bridge | Unique normal crates | Delta vs. minimal | Forbidden (`iroh`/`gpui`/`tokio`/dev) | Unstripped arm64 `.so` |
 |---|---:|---|---:|---:|
-| Minimal (`samples/cards/bridge`) | 89 | baseline | 0 | 46,818,896 B (3,625,448 B stripped in APK) |
-| Plugin (`tests/extension-host/bridge`) | 90 | +1 (`example-chip`) | 0 | 47,793,776 B (+952 KiB unstripped) |
+| Minimal (`samples/cards/bridge`) | 89 | baseline | 0 (`dev-tools` off) | 46,818,896 B (3,625,448 B stripped in APK) |
+| Plugin (`tests/extension-host/bridge`) | 90 | +1 (`example-chip`) | 0 (M1.5 baseline; M2 enables `perigee-ffi/dev-tools`) | 47,793,776 B (+952 KiB unstripped) |
+
+In M2, `mise run check` enforces that the shipping minimal bridge (`samples/cards/bridge`) keeps
+`dev-tools` disabled, while the standalone debug fixture bridge (`tests/extension-host/bridge`)
+enables `perigee-ffi/dev-tools` for `dev_emulator.py` (and `perigee-core` uses `rustix` for
+thread CPU time).
 
 Privileged services remain deferred to M3 and iOS delegate tests to M4.

@@ -13,12 +13,14 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.util.Base64
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -307,6 +309,253 @@ class DevClientTest {
             val last = generateSequence { statuses.poll(100, TimeUnit.MILLISECONDS) }.last()
             assertTrue(last is DevStatus.Disconnected, "expected Disconnected, got $last")
         }
+    }
+
+    @Test
+    fun closeInterruptsStalledHandshakePromptly() {
+        val accepted = CountDownLatch(1)
+        val releaseServer = CountDownLatch(1)
+        val statuses = LinkedBlockingQueue<DevStatus>()
+        var touched = false
+        val target = object : DevTarget {
+            override fun reloadCandidate(candidate: ByteArray): String {
+                touched = true
+                return ""
+            }
+
+            override fun inspect(surface: Int): String {
+                touched = true
+                return "{}"
+            }
+        }
+
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val serverThread = thread(name = "test-stalled-handshake-server") {
+                runCatching {
+                    server.accept().use { socket ->
+                        accepted.countDown()
+                        // Stall during HTTP handshake without sending any response bytes.
+                        releaseServer.await(5, TimeUnit.SECONDS)
+                        socket.close()
+                    }
+                }
+            }
+            val client = DevClient(
+                host = "127.0.0.1",
+                port = server.localPort,
+                target = target,
+                connectTimeoutMs = 30_000,
+                onStatus = { statuses.put(it) },
+            )
+            try {
+                client.start()
+                assertTrue(accepted.await(2, TimeUnit.SECONDS), "server should accept TCP socket")
+                client.close()
+                assertTrue(client.awaitStopped(2_000), "close() must interrupt stalled handshake promptly")
+            } finally {
+                releaseServer.countDown()
+                serverThread.join(5_000)
+                client.close()
+            }
+        }
+
+        assertFalse(touched, "target must not be invoked on closed handshake")
+        val seen = ArrayList<DevStatus>()
+        statuses.drainTo(seen)
+        assertTrue(seen.lastOrNull() is DevStatus.Disconnected, "expected Disconnected, got $seen")
+    }
+
+    @Test
+    fun stalledHandshakeTimesOutCleanly() {
+        val releaseServer = CountDownLatch(1)
+        val statuses = LinkedBlockingQueue<DevStatus>()
+        val target = object : DevTarget {
+            override fun reloadCandidate(candidate: ByteArray): String = error("unexpected reload")
+            override fun inspect(surface: Int): String = error("unexpected inspect")
+        }
+
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val serverThread = thread(name = "test-timeout-handshake-server") {
+                runCatching {
+                    server.accept().use { socket ->
+                        releaseServer.await(5, TimeUnit.SECONDS)
+                        socket.close()
+                    }
+                }
+            }
+            val client = DevClient(
+                host = "127.0.0.1",
+                port = server.localPort,
+                target = target,
+                connectTimeoutMs = 150,
+                onStatus = { statuses.put(it) },
+            )
+            try {
+                client.start()
+                assertTrue(client.awaitStopped(2_000), "stalled HTTP handshake must time out cleanly")
+            } finally {
+                releaseServer.countDown()
+                serverThread.join(5_000)
+                client.close()
+            }
+        }
+
+        val seen = ArrayList<DevStatus>()
+        statuses.drainTo(seen)
+        assertTrue(seen.lastOrNull() is DevStatus.Disconnected, "expected Disconnected, got $seen")
+    }
+
+    @Test
+    fun rejectsInvalidUtf8InTextAndCloseFrames() {
+        val invalidFrames = listOf(
+            // Invalid UTF-8 text frame: 0xFF 0xFE
+            Pair(0x1, byteArrayOf('{'.code.toByte(), 0xFF.toByte(), 0xFE.toByte(), '}'.code.toByte())),
+            // Invalid UTF-8 in Close frame reason: code 1000 + 0xC3 0x28
+            Pair(0x8, byteArrayOf(0x03, 0xE8.toByte(), 0xC3.toByte(), 0x28.toByte())),
+        )
+        for ((opcode, payload) in invalidFrames) {
+            val statuses = LinkedBlockingQueue<DevStatus>()
+            var touched = false
+            val target = object : DevTarget {
+                override fun reloadCandidate(candidate: ByteArray): String {
+                    touched = true
+                    return ""
+                }
+
+                override fun inspect(surface: Int): String {
+                    touched = true
+                    return "{}"
+                }
+            }
+
+            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+                val serverThread = thread(name = "test-invalid-utf8-server") {
+                    runCatching {
+                        server.accept().use { socket ->
+                            socket.soTimeout = 5_000
+                            val input = BufferedInputStream(socket.getInputStream())
+                            val output = BufferedOutputStream(socket.getOutputStream())
+                            val reqLines = readHttpLines(input)
+                            val key = reqLines.first { it.lowercase().startsWith("sec-websocket-key:") }
+                                .substringAfter(':').trim()
+                            val accept = WsConnection.websocketAccept(key)
+                            output.write(
+                                (
+                                    "HTTP/1.1 101 Switching Protocols\r\n" +
+                                        "Upgrade: websocket\r\n" +
+                                        "Connection: Upgrade\r\n" +
+                                        "Sec-WebSocket-Accept: $accept\r\n\r\n"
+                                    ).toByteArray(Charsets.US_ASCII),
+                            )
+                            output.flush()
+                            readMaskedClientFrame(input) // host_hello
+                            writeServerFrame(output, fin = true, opcode = opcode, payload = payload)
+                        }
+                    }
+                }
+                val client = DevClient(
+                    host = "127.0.0.1",
+                    port = server.localPort,
+                    target = target,
+                    onStatus = { statuses.put(it) },
+                )
+                client.start()
+                assertTrue(client.awaitStopped(5_000), "client must exit on invalid UTF-8 frame (opcode=$opcode)")
+                serverThread.join(5_000)
+                client.close()
+            }
+
+            assertFalse(touched, "target must not be called on invalid UTF-8")
+            val seen = ArrayList<DevStatus>()
+            statuses.drainTo(seen)
+            assertFalse(seen.any { it is DevStatus.Stale }, "invalid UTF-8 must fail framing before JSON: $seen")
+            val last = seen.lastOrNull() as? DevStatus.Disconnected
+            assertTrue(
+                last != null && last.reason.contains("UTF-8", ignoreCase = true),
+                "expected UTF-8 disconnect reason for opcode=$opcode, got $seen",
+            )
+        }
+    }
+
+    @Test
+    fun acceptsEmptyReasonPhraseAndSplitDuplicateConnectionHeaders() {
+        val statuses = LinkedBlockingQueue<DevStatus>()
+        val serverErrors = CopyOnWriteArrayList<Throwable>()
+        val target = object : DevTarget {
+            override fun reloadCandidate(candidate: ByteArray): String = ""
+            override fun inspect(surface: Int): String = "{}"
+        }
+
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val serverThread = thread(name = "test-http-edge-server") {
+                try {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 5_000
+                        val input = BufferedInputStream(socket.getInputStream())
+                        val output = BufferedOutputStream(socket.getOutputStream())
+                        val reqLines = readHttpLines(input)
+                        val key = reqLines.first { it.lowercase().startsWith("sec-websocket-key:") }
+                            .substringAfter(':').trim()
+                        val accept = WsConnection.websocketAccept(key)
+                        val response = "HTTP/1.1 101\r\n" +
+                            "Upgrade: websocket\r\n" +
+                            "Connection: Upgrade\r\n" +
+                            "Connection: keep-alive\r\n" +
+                            "Sec-WebSocket-Accept: $accept\r\n\r\n"
+                        output.write(response.toByteArray(Charsets.US_ASCII))
+                        output.flush()
+
+                        val hello = readMaskedClientFrame(input)
+                        assertEquals(0x1, hello.opcode)
+                        writeServerFrame(output, fin = true, opcode = 0x8, payload = byteArrayOf(0x03, 0xE8.toByte()))
+                        val closeAck = readMaskedClientFrame(input)
+                        assertEquals(0x8, closeAck.opcode)
+                    }
+                } catch (error: Throwable) {
+                    serverErrors += error
+                }
+            }
+
+            val client = DevClient(
+                host = "127.0.0.1",
+                port = server.localPort,
+                target = target,
+                onStatus = { statuses.put(it) },
+            )
+            client.start()
+            assertTrue(client.awaitStopped(5_000), "client should complete handshake and close cleanly")
+            serverThread.join(5_000)
+            client.close()
+        }
+
+        assertEquals(emptyList(), serverErrors, "server errors: $serverErrors")
+        val seen = ArrayList<DevStatus>()
+        statuses.drainTo(seen)
+        assertTrue(seen.contains(DevStatus.Connected), "expected Connected status, got $seen")
+    }
+
+    @Test
+    fun rejectsMalformedUnicodeEscapesLeadingZeroesAndNonFiniteNumbers() {
+        val malformed = listOf(
+            "\"\\u+041\"",
+            "\"\\u-041\"",
+            "\"\\u004g\"",
+            "01",
+            "-01",
+            "1e9999",
+            "-1e9999",
+            "1.",
+            "1e+",
+        )
+        for (input in malformed) {
+            assertFailsWith<IllegalArgumentException>("expected failure for JSON input: $input") {
+                DevJson.parse(input)
+            }
+        }
+        assertEquals(0L, DevJson.parse("0"))
+        assertEquals(0L, DevJson.parse("-0"))
+        assertEquals(0.5, DevJson.parse("0.5"))
+        assertEquals(0.0, DevJson.parse("0e0"))
     }
 
     private data class ClientFrame(val opcode: Int, val payload: ByteArray)

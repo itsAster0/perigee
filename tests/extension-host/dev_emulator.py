@@ -3,10 +3,12 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
 HOST = Path(__file__).resolve().parent
+ROOT = HOST.parents[1]
 APP = "dev.example.chiphost"
 PORT = "tcp:8089"
 MARKER = "cache/perigee-dev"
@@ -14,6 +16,26 @@ MARKER = "cache/perigee-dev"
 
 def adb(*args):
     return subprocess.check_output(["adb", "-s", "emulator-5554", *args], text=True)
+
+
+def run_cleanup(label, fn):
+    try:
+        fn()
+    except Exception as err:
+        print(f"WARN cleanup {label}: {err}", file=sys.stderr)
+
+
+def ensure_perigee_cli():
+    cli = ROOT / "target/debug/perigee"
+    if not cli.is_file():
+        subprocess.run(
+            ["cargo", "build", "--quiet", "--locked", "-p", "perigee-cli"],
+            cwd=ROOT,
+            check=True,
+        )
+        if not cli.is_file():
+            raise FileNotFoundError(f"Expected perigee CLI binary at {cli}")
+    return cli
 
 
 def launch():
@@ -32,8 +54,14 @@ def wait_status(pid, status):
 
 
 def check_screen():
-    xml = adb("exec-out", "uiautomator", "dump", "/dev/tty")
-    assert 'text="Reload verified"' in xml, "Missing updated label"
+    xml = ""
+    for attempt in range(5):
+        xml = adb("exec-out", "uiautomator", "dump", "/dev/tty")
+        if 'text="Reload verified"' in xml:
+            return
+        if attempt < 4:
+            time.sleep(0.3)
+    raise AssertionError(f"Missing updated label: {xml[:400]}")
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -44,7 +72,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "perigee.json").write_text(json.dumps(config))
     shutil.copytree(HOST / "lua", root / "lua")
     entry = root / "lua/main.luau"
-    cli = HOST.parents[1] / "target/debug/perigee"
+    cli = ensure_perigee_cli()
     subprocess.run([cli, "generate", "--app", root], check=True)
     with subprocess.Popen([cli, "dev", "--port", "0", entry.parent],
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as server:
@@ -55,7 +83,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert first.startswith("reload #"), first
             adb("reverse", "--no-rebind", PORT, f"tcp:{port}")
             try:
-                adb("shell", "run-as", APP, "mkdir", MARKER)
+                adb("shell", "run-as", APP, "mkdir", "-p", MARKER)
                 try:
                     pid = launch()
                     wait_status(pid, "Connected")
@@ -79,9 +107,17 @@ ws.onmessage = ({data}) => {
                     check_screen()
                     print("PASS live reload, structural inspection and retained screen on rejection")
                 finally:
-                    adb("shell", "am", "force-stop", APP)
-                    adb("shell", "run-as", APP, "rmdir", MARKER)
+                    run_cleanup("force-stop", lambda: adb("shell", "am", "force-stop", APP))
+                    run_cleanup("remove marker", lambda: adb("shell", "run-as", APP, "rmdir", MARKER))
             finally:
-                adb("reverse", "--remove", PORT)
+                run_cleanup("adb reverse --remove", lambda: adb("reverse", "--remove", PORT))
         finally:
-            server.terminate()
+            def stop_server():
+                server.terminate()
+                try:
+                    server.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+                    server.wait(timeout=5)
+
+            run_cleanup("stop dev server", stop_server)
