@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import Foundation
+import os
 import PerigeeAPI
 import PerigeeBoltFFI
 import PerigeeUIKit
@@ -296,12 +297,9 @@ final class CardsBoltFFIIntegrationTests: XCTestCase {
         defer { engine.closeAndWait() }
 
         _ = try engine.loadBundle()
-        let lock = NSLock()
-        var events: [MountEvent] = []
+        let events = OSAllocatedUnfairLock(initialState: [MountEvent]())
         let token = engine.addListener { event in
-            lock.lock()
-            events.append(event)
-            lock.unlock()
+            events.withLock { $0.append(event) }
         }
         defer { engine.removeListener(token) }
 
@@ -312,14 +310,13 @@ final class CardsBoltFFIIntegrationTests: XCTestCase {
 
         XCTAssertTrue(
             waitUntil(timeout: 5.0) {
-                lock.lock(); defer { lock.unlock() }
-                return events.contains { $0.kind == .failed || $0.kind == .blockedFallback || $0.kind == .warning }
+                events.withLock { captured in
+                    captured.contains { $0.kind == .failed || $0.kind == .blockedFallback || $0.kind == .warning }
+                }
             },
             "Expected engine to emit failure/fallback event when TextPort throws"
         )
-        lock.lock()
-        let captured = events
-        lock.unlock()
+        let captured = events.withLock { $0 }
         for event in captured {
             XCTAssertFalse(
                 event.message.contains("TOP_SECRET_TOKEN_12345"),

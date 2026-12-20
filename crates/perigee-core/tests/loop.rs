@@ -408,6 +408,22 @@ fn a_headless_mount_has_no_layout() {
 }
 
 #[test]
+fn paint_alone_does_not_retry_a_failed_measurement() {
+    let mut rig = Rig::new();
+    let mut client = rig.show(1);
+    rig.world.text.answer_with(|_, _| Err(MeasureError::Failed));
+    rig.tell(client.mount, "set:bad");
+    assert!(!rig.world.text.take().is_empty());
+    client.set_env(Env {
+        theme_rev: 1,
+        ..env()
+    });
+    rig.settle();
+    assert!(rig.world.text.take().is_empty());
+    assert!(client.take().is_empty(), "keep the last good frame");
+}
+
+#[test]
 fn a_bad_layout_takes_no_presses() {
     let mut rig = Rig::new();
     let mut client = rig.show(1);

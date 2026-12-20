@@ -1,0 +1,1116 @@
+#if canImport(UIKit)
+import CoreGraphics
+import Foundation
+import PerigeeAPI
+import UIKit
+import XCTest
+@testable import PerigeeUIKit
+
+final class ControlsIntegrationTests: XCTestCase {
+    private func makeEnvironment(
+        width: Int32 = 800,
+        height: Int32 = 1600,
+        density: Float = 2.0,
+        themeRevision: Int32 = 1,
+        fontRevision: Int32 = 1,
+        rtl: Bool = false,
+        controls: [String: ControlMetrics] = ButtonUIKitBinding.defaultMetrics
+    ) -> Environment {
+        Environment(
+            width: width,
+            height: height,
+            insets: Edges(start: 0, top: 0, end: 0, bottom: 0),
+            density: density,
+            fontScale: 1.0,
+            locale: "en-US",
+            rtl: rtl,
+            contrast: .standard,
+            reducedMotion: false,
+            reducedTransparency: false,
+            differentiateWithoutColor: false,
+            fontRevision: fontRevision,
+            themeRevision: themeRevision,
+            metrics: Metrics(generation: 1, controls: controls)
+        )
+    }
+
+    private func eventMask(_ events: UInt8...) -> UInt32 {
+        events.reduce(0) { acc, event in acc | (UInt32(1) << UInt32(event - 1)) }
+    }
+
+    private func viewportEvents(from engine: FakeEngine) -> [Event] {
+        engine.sent.compactMap { msg in
+            if case let .event(e) = msg, e.event == ListEvents.onViewport {
+                return e
+            }
+            return nil
+        }
+    }
+
+    private func editEvents(from engine: FakeEngine) -> [Event] {
+        engine.sent.compactMap { msg in
+            if case let .event(e) = msg, e.event == TextInputEvents.onEdit {
+                return e
+            }
+            return nil
+        }
+    }
+
+    private func islandReports(from engine: FakeEngine) -> [IslandReport] {
+        engine.sent.compactMap { msg in
+            if case let .islandReport(r) = msg {
+                return r
+            }
+            return nil
+        }
+    }
+
+    // MARK: - 1. List Virtualization: windowOffset via childContainer, viewportTop on scrollRevision, initial & resize viewport
+
+    @MainActor
+    func testListVirtualizationWindowOffsetViaChildContainerVerticalAndHorizontal() throws {
+        let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()])
+        let engine = FakeEngine(components: [
+            ComponentChoice(name: "@perigee/list", control: "@perigee/uikit-list"),
+            ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view"),
+        ])
+        let replay = try SurfaceReplay(engine: engine, registry: registry)
+        replay.attach(environment: makeEnvironment(density: 2.0), palette: .defaultLight)
+
+        let target = Target(surface: 1, mountGeneration: 1, attachment: 1)
+        replay.deliver(.snapshot(Snapshot(
+            target: target,
+            revision: 1,
+            environment: 1,
+            nodes: [
+                NodeRecord(
+                    id: 1, kind: 1, parent: nil,
+                    props: [
+                        4: .choice(ListAxis.vertical.rawValue),
+                        5: .number(5000.0), // contentExtent (pt)
+                        6: .number(1200.0), // windowOffset (pt)
+                        7: .number(1200.0), // viewportTop (pt)
+                        8: .whole(1),       // scrollRevision
+                    ],
+                    binding: Binding(generation: 1, events: eventMask(ListEvents.onViewport)),
+                    rect: PxRect(left: 0, top: 0, width: 400, height: 800),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 2, kind: 2, parent: 1,
+                    props: [:],
+                    binding: .none,
+                    rect: PxRect(left: 0, top: 0, width: 400, height: 120),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 3, kind: 2, parent: 1,
+                    props: [:],
+                    binding: .none,
+                    rect: PxRect(left: 0, top: 120, width: 400, height: 160),
+                    content: nil
+                ),
+            ]
+        )))
+
+        let listView = try XCTUnwrap(replay.node(1)?.view as? PerigeeListView)
+        let row1 = try XCTUnwrap(replay.node(2)?.view)
+        let row2 = try XCTUnwrap(replay.node(3)?.view)
+        let listBinding = ListUIKitBinding()
+        let container = listBinding.childContainer(for: listView)
+
+        XCTAssertTrue(container !== listView, "List must host windowed rows inside a dedicated childContainer")
+        XCTAssertTrue(row1.superview === container)
+        XCTAssertTrue(row2.superview === container)
+        XCTAssertEqual(listView.contentSize, CGSize(width: 200, height: 5000))
+        XCTAssertEqual(container.frame.origin.x, 0, accuracy: 0.5)
+        XCTAssertEqual(container.frame.origin.y, 1200, accuracy: 0.5)
+        XCTAssertEqual(row1.convert(row1.bounds, to: listView).origin.y, 1200, accuracy: 0.5)
+        XCTAssertEqual(row2.convert(row2.bounds, to: listView).origin.y, 1260, accuracy: 0.5)
+
+        // Advance windowOffset to 2400 -> childContainer origin moves without remounting rows.
+        replay.deliver(.batch(Batch(
+            target: target,
+            base: 1,
+            revision: 2,
+            environment: 1,
+            ops: [
+                .set(id: 1, props: [6: .number(2400.0)]),
+            ]
+        )))
+        XCTAssertEqual(container.frame.origin.y, 2400, accuracy: 0.5)
+        XCTAssertEqual(row1.convert(row1.bounds, to: listView).origin.y, 2400, accuracy: 0.5)
+        XCTAssertEqual(row2.convert(row2.bounds, to: listView).origin.y, 2460, accuracy: 0.5)
+
+        // Switch axis to horizontal with windowOffset = 800 -> childContainer shifts along X.
+        replay.deliver(.batch(Batch(
+            target: target,
+            base: 2,
+            revision: 3,
+            environment: 1,
+            ops: [
+                .set(id: 1, props: [
+                    4: .choice(ListAxis.horizontal.rawValue),
+                    5: .number(4000.0),
+                    6: .number(800.0),
+                ]),
+                .place(id: 2, rect: PxRect(left: 80, top: 0, width: 120, height: 800), content: nil, measureRev: nil),
+            ]
+        )))
+        XCTAssertEqual(listView.contentSize, CGSize(width: 4000, height: 400))
+        XCTAssertEqual(container.frame.origin.x, 800, accuracy: 0.5)
+        XCTAssertEqual(container.frame.origin.y, 0, accuracy: 0.5)
+        XCTAssertEqual(row1.convert(row1.bounds, to: listView).origin.x, 840, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testListAppliesViewportTopOnMountAndScrollRevisionAndPreservesLiveScroll() throws {
+        let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()])
+        let engine = FakeEngine(components: [
+            ComponentChoice(name: "@perigee/list", control: "@perigee/uikit-list"),
+        ])
+        let replay = try SurfaceReplay(engine: engine, registry: registry)
+        replay.attach(environment: makeEnvironment(density: 2.0), palette: .defaultLight)
+
+        let target = Target(surface: 1, mountGeneration: 1, attachment: 1)
+        replay.deliver(.snapshot(Snapshot(
+            target: target,
+            revision: 1,
+            environment: 1,
+            nodes: [
+                NodeRecord(
+                    id: 1, kind: 1, parent: nil,
+                    props: [
+                        4: .choice(ListAxis.vertical.rawValue),
+                        5: .number(4000.0),
+                        6: .number(200.0),
+                        7: .number(300.0), // initial viewportTop
+                        8: .whole(0),      // scrollRevision 0
+                    ],
+                    binding: Binding(generation: 1, events: eventMask(ListEvents.onViewport)),
+                    rect: PxRect(left: 0, top: 0, width: 400, height: 800),
+                    content: nil
+                ),
+            ]
+        )))
+
+        let listView = try XCTUnwrap(replay.node(1)?.view as? PerigeeListView)
+        XCTAssertEqual(listView.contentOffset.y, 300, accuracy: 0.5, "Initial viewportTop must apply on mount")
+
+        // User scrolls live to y = 650.
+        engine.sent.removeAll()
+        listView.setContentOffset(CGPoint(x: 0, y: 650), animated: false)
+        let scrollEvents = viewportEvents(from: engine)
+        XCTAssertEqual(scrollEvents.count, 1)
+        XCTAssertEqual(scrollEvents.first?.payload[1], .whole(1300)) // 650pt * 2x
+        XCTAssertEqual(scrollEvents.first?.payload[6], .whole(0))    // scrollRevision 0
+
+        // Normal window response keeps scrollRevision = 0: must NOT overwrite live scroll offset!
+        replay.deliver(.batch(Batch(
+            target: target,
+            base: 1,
+            revision: 2,
+            environment: 1,
+            ops: [
+                .set(id: 1, props: [
+                    6: .number(500.0),
+                    7: .number(300.0),
+                    8: .whole(0),
+                ]),
+            ]
+        )))
+        XCTAssertEqual(listView.contentOffset.y, 650, accuracy: 0.5, "Same scrollRevision must preserve live scroll offset")
+
+        // Anchor correction / jump advances scrollRevision to 1 -> applies new viewportTop = 1500!
+        engine.sent.removeAll()
+        replay.deliver(.batch(Batch(
+            target: target,
+            base: 2,
+            revision: 3,
+            environment: 1,
+            ops: [
+                .set(id: 1, props: [
+                    6: .number(1400.0),
+                    7: .number(1500.0),
+                    8: .whole(1),
+                ]),
+            ]
+        )))
+        XCTAssertEqual(listView.contentOffset.y, 1500, accuracy: 0.5, "Advancing scrollRevision must apply viewportTop")
+        XCTAssertTrue(viewportEvents(from: engine).isEmpty, "Programmatic scrollRevision jump must not echo onViewport")
+
+        // Out-of-range viewportTop clamps to max scroll (4000 - 400 = 3600).
+        replay.deliver(.batch(Batch(
+            target: target,
+            base: 3,
+            revision: 4,
+            environment: 1,
+            ops: [
+                .set(id: 1, props: [
+                    7: .number(99999.0),
+                    8: .whole(2),
+                ]),
+            ]
+        )))
+        XCTAssertEqual(listView.contentOffset.y, 3600, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testListEmitsInitialAndResizeViewportEvents() throws {
+        let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()])
+        let engine = FakeEngine(components: [
+            ComponentChoice(name: "@perigee/list", control: "@perigee/uikit-list"),
+        ])
+        let replay = try SurfaceReplay(engine: engine, registry: registry)
+        replay.attach(environment: makeEnvironment(density: 2.0), palette: .defaultLight)
+
+        let target = Target(surface: 1, mountGeneration: 1, attachment: 1)
+        engine.sent.removeAll()
+
+        // Initial mount with non-zero rect must emit onViewport without waiting for a scroll gesture.
+        replay.deliver(.snapshot(Snapshot(
+            target: target,
+            revision: 1,
+            environment: 1,
+            nodes: [
+                NodeRecord(
+                    id: 1, kind: 1, parent: nil,
+                    props: [
+                        3: .whole(6),       // overscan
+                        4: .choice(ListAxis.vertical.rawValue),
+                        5: .number(3000.0), // contentExtent
+                        7: .number(100.0),  // viewportTop
+                        8: .whole(0),       // scrollRevision
+                    ],
+                    binding: Binding(generation: 1, events: eventMask(ListEvents.onViewport)),
+                    rect: PxRect(left: 0, top: 0, width: 400, height: 800),
+                    content: nil
+                ),
+            ]
+        )))
+
+        let initialEvents = viewportEvents(from: engine)
+        XCTAssertEqual(initialEvents.count, 1, "Initial non-zero list mount must emit onViewport")
+        XCTAssertEqual(initialEvents.first?.payload[1], .whole(200))  // topPx = 100pt * 2
+        XCTAssertEqual(initialEvents.first?.payload[2], .whole(800))  // heightPx
+        XCTAssertEqual(initialEvents.first?.payload[4], .number(2.0)) // density
+        XCTAssertEqual(initialEvents.first?.payload[5], .whole(6))    // overscan
+        XCTAssertEqual(initialEvents.first?.payload[6], .whole(0))    // scrollRevision
+        XCTAssertEqual(initialEvents.first?.payload[7], .whole(400))  // crossPx
+
+        // Re-delivering the same rect must NOT emit a duplicate viewport event.
+        engine.sent.removeAll()
+        replay.deliver(.batch(Batch(
+            target: target,
+            base: 1,
+            revision: 2,
+            environment: 1,
+            ops: [
+                .place(id: 1, rect: PxRect(left: 0, top: 0, width: 400, height: 800), content: nil, measureRev: nil),
+            ]
+        )))
+        XCTAssertTrue(viewportEvents(from: engine).isEmpty)
+
+        // Resizing via engine placement must emit a fresh viewport event with the new heightPx & crossPx.
+        engine.sent.removeAll()
+        replay.deliver(.batch(Batch(
+            target: target,
+            base: 2,
+            revision: 3,
+            environment: 1,
+            ops: [
+                .place(id: 1, rect: PxRect(left: 0, top: 0, width: 600, height: 1000), content: nil, measureRev: nil),
+            ]
+        )))
+        let resizeEvents = viewportEvents(from: engine)
+        XCTAssertEqual(resizeEvents.count, 1, "Resizing list viewport must emit onViewport")
+        XCTAssertEqual(resizeEvents.first?.payload[2], .whole(1000)) // new heightPx
+        XCTAssertEqual(resizeEvents.first?.payload[7], .whole(600))  // new crossPx
+
+        // Direct UIKit bounds resize also reports updated viewport dimensions.
+        let listView = try XCTUnwrap(replay.node(1)?.view as? PerigeeListView)
+        engine.sent.removeAll()
+        listView.frame = CGRect(x: 0, y: 0, width: 320, height: 480)
+        listView.layoutIfNeeded()
+        let boundsResizeEvents = viewportEvents(from: engine)
+        XCTAssertEqual(boundsResizeEvents.count, 1)
+        XCTAssertEqual(boundsResizeEvents.first?.payload[2], .whole(960))
+        XCTAssertEqual(boundsResizeEvents.first?.payload[7], .whole(640))
+    }
+
+    // MARK: - 2. TextInput: IME pending engine values, editSeq monotonicity, UTF-16 surrogate clamping, reset
+
+    @MainActor
+    func testTextInputEditSeqGuardAndImePendingReplacement() throws {
+        let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()])
+        let engine = FakeEngine(components: [
+            ComponentChoice(name: "@perigee/text-input", control: "@perigee/uikit-text-input"),
+        ])
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        let replay = try SurfaceReplay(engine: engine, registry: registry, rootView: window)
+        window.makeKeyAndVisible()
+        replay.attach(environment: makeEnvironment(density: 2.0), palette: .defaultLight)
+
+        let target = Target(surface: 1, mountGeneration: 1, attachment: 1)
+        replay.deliver(.snapshot(Snapshot(
+            target: target,
+            revision: 1,
+            environment: 1,
+            nodes: [
+                NodeRecord(
+                    id: 1, kind: 1, parent: nil,
+                    props: [
+                        1: .string("hello"),
+                        2: .string("Type here"),
+                        6: .whole(40), // initial editSeq = 40
+                    ],
+                    binding: Binding(generation: 1, events: eventMask(TextInputEvents.onEdit, TextInputEvents.onSubmit)),
+                    rect: PxRect(left: 0, top: 0, width: 600, height: 88),
+                    content: nil,
+                    measureRev: 1
+                ),
+            ]
+        )))
+
+        let input = try XCTUnwrap(replay.node(1)?.view as? PerigeeTextInputView)
+        XCTAssertEqual(input.text, "hello")
+        XCTAssertEqual(input.localEditSeq, 40, "Programmatic initial editSeq must synchronize localEditSeq")
+        XCTAssertTrue(input.becomeFirstResponder())
+        defer { input.resignFirstResponder() }
+
+        // User types two characters -> localEditSeq advances 41, 42.
+        engine.sent.removeAll()
+        input.insertText("!")
+        input.insertText("!")
+        let typed = editEvents(from: engine)
+        XCTAssertEqual(typed.count, 2)
+        XCTAssertEqual(typed[0].payload[1], .string("hello!"))
+        XCTAssertEqual(typed[0].payload[2], .whole(41))
+        XCTAssertEqual(typed[1].payload[1], .string("hello!!"))
+        XCTAssertEqual(typed[1].payload[2], .whole(42))
+        XCTAssertEqual(input.localEditSeq, 42)
+
+        // Delayed stale clear at editSeq = 41 MUST be ignored while edit 42 is live!
+        replay.deliver(.batch(Batch(
+            target: target,
+            base: 1,
+            revision: 2,
+            environment: 1,
+            ops: [
+                .set(id: 1, props: [1: .string(""), 6: .whole(41)]),
+            ]
+        )))
+        XCTAssertEqual(input.text, "hello!!", "Stale editSeq must not clobber newer local edit")
+        XCTAssertEqual(input.localEditSeq, 42)
+
+        // Matching editSeq = 42 applies cleanly.
+        replay.deliver(.batch(Batch(
+            target: target,
+            base: 2,
+            revision: 3,
+            environment: 1,
+            ops: [
+                .set(id: 1, props: [1: .string("cleared"), 6: .whole(42)]),
+            ]
+        )))
+        XCTAssertEqual(input.text, "cleared")
+        XCTAssertEqual(input.localEditSeq, 42)
+
+        // IME Subcase A: Active composition defers engine value; unmarking unchanged text applies pending value!
+        engine.sent.removeAll()
+        input.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0))
+        XCTAssertNotNil(input.markedTextRange, "UITextField in key window must have active markedTextRange")
+        let seqDuringCompose = input.localEditSeq
+        XCTAssertEqual(seqDuringCompose, 43)
+
+        replay.deliver(.batch(Batch(
+            target: target,
+            base: 3,
+            revision: 4,
+            environment: 1,
+            ops: [
+                .set(id: 1, props: [1: .string("from_script"), 6: .whole(seqDuringCompose)]),
+            ]
+        )))
+        XCTAssertNotEqual(input.text, "from_script", "Engine update must defer while IME composition is active")
+        XCTAssertNotNil(input.markedTextRange)
+
+        engine.sent.removeAll()
+        input.unmarkText()
+        XCTAssertNil(input.markedTextRange)
+        XCTAssertEqual(input.text, "from_script", "Deferred engine value must apply when composition ends without new edit")
+        XCTAssertTrue(editEvents(from: engine).isEmpty, "Applying deferred engine value must not emit a bogus onEdit")
+
+        // IME Subcase B: Engine sends replacement at seq 44 during composition, then IME commits new kanji -> kanji wins!
+        input.setMarkedText("wo", selectedRange: NSRange(location: 2, length: 0))
+        XCTAssertNotNil(input.markedTextRange)
+        let seqBeforeKanji = input.localEditSeq
+        XCTAssertEqual(seqBeforeKanji, 44)
+
+        replay.deliver(.batch(Batch(
+            target: target,
+            base: 4,
+            revision: 5,
+            environment: 1,
+            ops: [
+                .set(id: 1, props: [1: .string("stale_override"), 6: .whole(seqBeforeKanji)]),
+            ]
+        )))
+        engine.sent.removeAll()
+        input.insertText("我") // Commits kanji, replacing marked "wo" and advancing localEditSeq to 45
+        XCTAssertNil(input.markedTextRange)
+        XCTAssertEqual(input.text, "from_script我", "Committed IME kanji must win over stale deferred engine value")
+        XCTAssertEqual(input.localEditSeq, 45)
+        let kanjiEdits = editEvents(from: engine)
+        XCTAssertEqual(kanjiEdits.last?.payload[1], .string("from_script我"))
+        XCTAssertEqual(kanjiEdits.last?.payload[2], .whole(45))
+
+        // IME Subcase C: Engine sends a strictly NEWER editSeq (50) during composition -> applies even after commit (47).
+        input.setMarkedText("hi", selectedRange: NSRange(location: 2, length: 0))
+        XCTAssertEqual(input.localEditSeq, 46)
+        replay.deliver(.batch(Batch(
+            target: target,
+            base: 5,
+            revision: 6,
+            environment: 1,
+            ops: [
+                .set(id: 1, props: [1: .string("force_reset"), 6: .whole(50)]),
+            ]
+        )))
+        input.insertText("日")
+        XCTAssertEqual(input.text, "force_reset", "Pending replacement with newer editSeq must apply on composition end")
+        XCTAssertEqual(input.localEditSeq, 50)
+
+        // Mid-surrogate UTF-16 clamping must never split a surrogate pair.
+        XCTAssertEqual(PerigeeTextInputView.clampUTF16(7, in: "Hello 👋"), 6)
+        XCTAssertEqual(PerigeeTextInputView.clampUTF16(8, in: "Hello 👋"), 8)
+        XCTAssertEqual(PerigeeTextInputView.clampUTF16(0, in: "Hello 👋"), 0)
+
+        // Binding generation reset clears sequence state and applies fresh props.
+        replay.deliver(.batch(Batch(
+            target: target,
+            base: 6,
+            revision: 7,
+            environment: 1,
+            ops: [
+                .set(id: 1, props: [1: .string("fresh"), 6: .whole(0)]),
+                .bind(id: 1, binding: Binding(generation: 2, events: eventMask(TextInputEvents.onEdit, TextInputEvents.onSubmit))),
+            ]
+        )))
+        XCTAssertEqual(input.text, "fresh")
+        XCTAssertEqual(input.localEditSeq, 0)
+    }
+
+    // MARK: - 3. Paint-only updates across controls (especially Button)
+
+    @MainActor
+    func testPaletteOnlyUpdateSkipsLayoutForButtonAndAllControls() throws {
+        let registry = try UIKitPlatformRegistry(
+            plugins: [BuiltinsUIKitPlugin(), RetroUIKitPlugin()],
+            design: BuiltinsUIKitPlugin.design
+        )
+        let components = [
+            ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view"),
+            ComponentChoice(name: "@perigee/text", control: "@perigee/uikit-text"),
+            ComponentChoice(name: "@perigee/button", control: "@perigee/uikit-button"),
+            ComponentChoice(name: "@perigee/scroll", control: "@perigee/uikit-scroll"),
+            ComponentChoice(name: "@perigee/image", control: "@perigee/uikit-image"),
+            ComponentChoice(name: "@perigee/switch", control: "@perigee/uikit-switch"),
+            ComponentChoice(name: "@perigee/slider", control: "@perigee/uikit-slider"),
+            ComponentChoice(name: "@perigee/text-input", control: "@perigee/uikit-text-input"),
+            ComponentChoice(name: "@perigee/list", control: "@perigee/uikit-list"),
+        ]
+        let engine = FakeEngine(components: components)
+        let textPort = TextKit2Port()
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
+        let replay = try SurfaceReplay(engine: engine, registry: registry, rootView: window)
+        window.makeKeyAndVisible()
+        replay.attach(
+            environment: makeEnvironment(density: 2.0, themeRevision: 1),
+            palette: .defaultLight,
+            textPort: textPort
+        )
+
+        let target = Target(surface: 1, mountGeneration: 1, attachment: 1)
+        replay.deliver(.snapshot(Snapshot(
+            target: target,
+            revision: 1,
+            environment: 1,
+            nodes: [
+                NodeRecord(
+                    id: 1, kind: 1, parent: nil,
+                    props: [SharedPropID.background: .color(.role(.surface, .fill))],
+                    binding: .none,
+                    rect: PxRect(left: 0, top: 0, width: 800, height: 1600),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 2, kind: 2, parent: 1,
+                    props: [1: .string("Palette Paint Test")],
+                    binding: .none,
+                    rect: PxRect(left: 20, top: 20, width: 400, height: 60),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 3, kind: 3, parent: 1,
+                    props: [1: .string("Filled"), 2: .choice(ButtonVariant.filled.rawValue)],
+                    binding: Binding(generation: 1, events: eventMask(ButtonEvents.onPress)),
+                    rect: PxRect(left: 20, top: 100, width: 240, height: 88),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 4, kind: 3, parent: 1,
+                    props: [1: .string("Tonal"), 2: .choice(ButtonVariant.tonal.rawValue)],
+                    binding: Binding(generation: 1, events: eventMask(ButtonEvents.onPress)),
+                    rect: PxRect(left: 20, top: 200, width: 240, height: 88),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 5, kind: 3, parent: 1,
+                    props: [1: .string("Outlined"), 2: .choice(ButtonVariant.outlined.rawValue)],
+                    binding: Binding(generation: 1, events: eventMask(ButtonEvents.onPress)),
+                    rect: PxRect(left: 20, top: 300, width: 240, height: 88),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 6, kind: 4, parent: 1,
+                    props: [:],
+                    binding: .none,
+                    rect: PxRect(left: 20, top: 400, width: 400, height: 120),
+                    content: PxSize(width: 400, height: 300)
+                ),
+                NodeRecord(
+                    id: 7, kind: 5, parent: 1,
+                    props: [1: .string("star.fill"), 3: .color(.role(.accent, .fill))],
+                    binding: .none,
+                    rect: PxRect(left: 20, top: 540, width: 64, height: 64),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 8, kind: 6, parent: 1,
+                    props: [1: .bool(true)],
+                    binding: Binding(generation: 1, events: eventMask(SwitchEvents.onChange)),
+                    rect: PxRect(left: 20, top: 620, width: 102, height: 88),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 9, kind: 7, parent: 1,
+                    props: [1: .number(0.5), 2: .number(0.0), 3: .number(1.0)],
+                    binding: Binding(generation: 1, events: eventMask(SliderEvents.onChange)),
+                    rect: PxRect(left: 20, top: 720, width: 240, height: 88),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 10, kind: 8, parent: 1,
+                    props: [1: .string("Hello")],
+                    binding: Binding(generation: 1, events: eventMask(TextInputEvents.onEdit)),
+                    rect: PxRect(left: 20, top: 820, width: 320, height: 88),
+                    content: nil,
+                    measureRev: 1
+                ),
+                NodeRecord(
+                    id: 11, kind: 9, parent: 1,
+                    props: [5: .number(2000.0), 6: .number(0.0), 7: .number(0.0), 8: .whole(0)],
+                    binding: Binding(generation: 1, events: eventMask(ListEvents.onViewport)),
+                    rect: PxRect(left: 20, top: 920, width: 320, height: 200),
+                    content: nil
+                ),
+            ]
+        )))
+
+        // Flush initial layout so every view starts clean.
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+
+        let textView = try XCTUnwrap(replay.node(2)?.view as? PerigeeTextView)
+        let filledButton = try XCTUnwrap(replay.node(3)?.view as? PerigeeButtonView)
+        let tonalButton = try XCTUnwrap(replay.node(4)?.view as? PerigeeButtonView)
+        let outlinedButton = try XCTUnwrap(replay.node(5)?.view as? PerigeeButtonView)
+        let imageView = try XCTUnwrap(replay.node(7)?.view as? UIImageView)
+        let switchView = try XCTUnwrap(replay.node(8)?.view as? PerigeeSwitchView)
+        let sliderView = try XCTUnwrap(replay.node(9)?.view as? PerigeeSliderView)
+        let textInput = try XCTUnwrap(replay.node(10)?.view as? PerigeeTextInputView)
+
+        let allControlViews: [UIView] = (1...11).compactMap { replay.node(UInt64($0))?.view }
+        XCTAssertEqual(allControlViews.count, 11)
+        for v in allControlViews {
+            XCTAssertFalse(v.layer.needsLayout(), "View \(type(of: v)) should be laid out cleanly before palette switch")
+        }
+
+        textView.resetDiagnostics()
+        filledButton.resetDiagnostics()
+        tonalButton.resetDiagnostics()
+        outlinedButton.resetDiagnostics()
+        replay.renderer.store.resetDiagnostics()
+        textPort.resetDiagnostics()
+        engine.sent.removeAll()
+
+        let lightFilledBg = filledButton.resolvedBackgroundColor
+        let lightFilledFg = filledButton.resolvedForegroundColor
+        let lightTonalFg = tonalButton.resolvedForegroundColor
+        let lightOutlinedStroke = outlinedButton.resolvedStrokeColor
+
+        // Palette-only surroundings change + empty batch (0 ops).
+        replay.offer(
+            environment: makeEnvironment(density: 2.0, themeRevision: 2),
+            palette: .defaultDark,
+            textPort: textPort
+        )
+        replay.deliver(.batch(Batch(target: target, base: 1, revision: 2, environment: 2, ops: [])))
+
+        // Assert ZERO views requested layout during the palette-only switch (especially UIButton!).
+        XCTAssertEqual(replay.renderer.store.layoutApplyCount, 0)
+        XCTAssertEqual(replay.renderer.store.appearanceOnlyCount, 1)
+        XCTAssertEqual(textPort.measureCalls, 0)
+        XCTAssertTrue(islandReports(from: engine).isEmpty, "Palette-only switch must not trigger TextInput island report")
+        for v in allControlViews {
+            XCTAssertFalse(
+                v.layer.needsLayout(),
+                "Palette-only update must not dirty layout on \(type(of: v))"
+            )
+        }
+
+        // Flush layout and verify TextView and Buttons still had 0 layout passes and updated paint colors!
+        window.layoutIfNeeded()
+        XCTAssertEqual(textView.layoutPassCount, 0)
+        XCTAssertEqual(textView.displayInvalidateCount, 1)
+        XCTAssertEqual(textView.defaultColor, UIKitPalette.defaultDark.surfaceInk)
+        XCTAssertEqual(filledButton.layoutPassCount, 0)
+        XCTAssertEqual(filledButton.displayInvalidateCount, 1)
+        XCTAssertEqual(filledButton.resolvedBackgroundColor, UIKitPalette.defaultDark.accent)
+        XCTAssertEqual(filledButton.resolvedForegroundColor, UIKitPalette.defaultDark.accentInk)
+        XCTAssertNotEqual(filledButton.resolvedBackgroundColor, lightFilledBg)
+        XCTAssertNotEqual(filledButton.resolvedForegroundColor, lightFilledFg)
+        XCTAssertEqual(tonalButton.layoutPassCount, 0)
+        XCTAssertEqual(tonalButton.displayInvalidateCount, 1)
+        XCTAssertEqual(tonalButton.resolvedForegroundColor, UIKitPalette.defaultDark.tonalInk)
+        XCTAssertNotEqual(tonalButton.resolvedForegroundColor, lightTonalFg)
+        XCTAssertEqual(outlinedButton.layoutPassCount, 0)
+        XCTAssertEqual(outlinedButton.displayInvalidateCount, 1)
+        XCTAssertEqual(outlinedButton.resolvedStrokeColor, UIKitPalette.defaultDark.outline)
+        XCTAssertNotEqual(outlinedButton.resolvedStrokeColor, lightOutlinedStroke)
+        XCTAssertEqual(imageView.tintColor, UIKitPalette.defaultDark.accent)
+        XCTAssertEqual(switchView.onTintColor, UIKitPalette.defaultDark.accent)
+        XCTAssertEqual(sliderView.minimumTrackTintColor, UIKitPalette.defaultDark.accent)
+        XCTAssertEqual(textInput.textColor, UIKitPalette.defaultDark.surfaceInk)
+        XCTAssertEqual(textInput.tintColor, UIKitPalette.defaultDark.accent)
+        // Filled, tonal and outlined buttons must still keep accessibility labels.
+        XCTAssertEqual(filledButton.accessibilityLabel, "Filled")
+        XCTAssertEqual(tonalButton.accessibilityLabel, "Tonal")
+        XCTAssertEqual(outlinedButton.accessibilityLabel, "Outlined")
+    }
+
+    // MARK: - 4. TextKit 2 natural width cache reuse, alignment & thread safety
+
+    func testTextKit2NaturalWidthCacheReuseAndAlignment() throws {
+        let traits = UITraitCollection(preferredContentSizeCategory: .large)
+        let port = TextKit2Port(traitCollection: traits, cacheCapacity: 128)
+        port.update(traitCollection: traits, generation: 1)
+
+        let spans = [MetricSpan(text: "Hello world")]
+        let style = TextStyle(role: .body)
+
+        // 1. Measure natural single-line width (.max).
+        let maxReq = TextRequest(
+            spans: spans,
+            style: style,
+            ellipsis: true,
+            maxLines: nil,
+            density: 2.0,
+            fontScale: 1.0,
+            fontRevision: 1,
+            generation: 1,
+            locale: "en-US",
+            rtl: false,
+            width: .max
+        )
+        let natural = try port.measure(maxReq)
+        XCTAssertEqual(natural.lines, 1)
+        XCTAssertFalse(natural.overflow)
+        XCTAssertGreaterThan(natural.width, 0)
+        XCTAssertEqual(port.measureCalls, 1)
+
+        // 2. Drawing at wider width with .start LTR MUST reuse the natural layout without re-measuring!
+        let widerWidth = natural.width + 160
+        let startLayout = port.layoutForDrawing(
+            spans: spans,
+            style: style,
+            ellipsis: true,
+            maxLines: nil,
+            density: 2.0,
+            fontScale: 1.0,
+            fontRevision: 1,
+            locale: "en-US",
+            rtl: false,
+            widthPx: widerWidth,
+            align: .start
+        )
+        XCTAssertEqual(port.measureCalls, 1, "Wider LTR .start draw must reuse .max natural layout")
+        XCTAssertEqual(port.drawReuses, 1)
+        XCTAssertEqual(startLayout.metrics.width, natural.width)
+
+        // 3. Definite measure at wider width also reuses the natural cache!
+        let defReq = TextRequest(
+            spans: spans,
+            style: style,
+            ellipsis: true,
+            maxLines: nil,
+            density: 2.0,
+            fontScale: 1.0,
+            fontRevision: 1,
+            generation: 1,
+            locale: "en-US",
+            rtl: false,
+            width: .definite(widerWidth)
+        )
+        let defMetrics = try port.measure(defReq)
+        XCTAssertEqual(defMetrics, natural)
+        XCTAssertEqual(port.measureCalls, 1)
+        XCTAssertEqual(port.cacheHits, 1)
+
+        // 4. Narrower width MUST miss so text wraps/truncates!
+        let narrowWidth = max(1, natural.width / 2)
+        let narrowLayout = port.layoutForDrawing(
+            spans: spans,
+            style: style,
+            ellipsis: true,
+            maxLines: nil,
+            density: 2.0,
+            fontScale: 1.0,
+            fontRevision: 1,
+            locale: "en-US",
+            rtl: false,
+            widthPx: narrowWidth,
+            align: .start
+        )
+        XCTAssertEqual(port.measureCalls, 2, "Narrower width than natural must miss and re-layout")
+        XCTAssertLessThanOrEqual(narrowLayout.metrics.width, narrowWidth)
+
+        // 5. Center and End alignment at wider width MUST miss natural .start layout so text aligns properly!
+        let centerLayout = port.layoutForDrawing(
+            spans: spans,
+            style: style,
+            ellipsis: true,
+            maxLines: nil,
+            density: 2.0,
+            fontScale: 1.0,
+            fontRevision: 1,
+            locale: "en-US",
+            rtl: false,
+            widthPx: widerWidth,
+            align: .center
+        )
+        XCTAssertEqual(port.measureCalls, 3, "Centered wider text must not reuse left-aligned natural layout")
+        XCTAssertEqual(centerLayout.key.align, .center)
+
+        // Second identical .center draw hits the definite cache.
+        _ = port.layoutForDrawing(
+            spans: spans,
+            style: style,
+            ellipsis: true,
+            maxLines: nil,
+            density: 2.0,
+            fontScale: 1.0,
+            fontRevision: 1,
+            locale: "en-US",
+            rtl: false,
+            widthPx: widerWidth,
+            align: .center
+        )
+        XCTAssertEqual(port.measureCalls, 3)
+        XCTAssertEqual(port.drawReuses, 2)
+
+        let endLayout = port.layoutForDrawing(
+            spans: spans,
+            style: style,
+            ellipsis: true,
+            maxLines: nil,
+            density: 2.0,
+            fontScale: 1.0,
+            fontRevision: 1,
+            locale: "en-US",
+            rtl: false,
+            widthPx: widerWidth,
+            align: .end
+        )
+        XCTAssertEqual(port.measureCalls, 4, "End-aligned wider text must not reuse left-aligned natural layout")
+        XCTAssertEqual(endLayout.key.align, .end)
+
+        // 6. RTL layout: exact natural width reuses natural cache, wider width misses for right alignment.
+        let rtlNatural = try port.measure(TextRequest(
+            spans: spans,
+            style: style,
+            ellipsis: true,
+            maxLines: nil,
+            density: 2.0,
+            fontScale: 1.0,
+            fontRevision: 1,
+            generation: 1,
+            locale: "ar",
+            rtl: true,
+            width: .max
+        ))
+        let callsAfterRtlNatural = port.measureCalls
+        _ = port.layoutForDrawing(
+            spans: spans,
+            style: style,
+            ellipsis: true,
+            maxLines: nil,
+            density: 2.0,
+            fontScale: 1.0,
+            fontRevision: 1,
+            locale: "ar",
+            rtl: true,
+            widthPx: rtlNatural.width,
+            align: .start
+        )
+        XCTAssertEqual(port.measureCalls, callsAfterRtlNatural, "Exact width RTL draw reuses natural layout")
+
+        _ = port.layoutForDrawing(
+            spans: spans,
+            style: style,
+            ellipsis: true,
+            maxLines: nil,
+            density: 2.0,
+            fontScale: 1.0,
+            fontRevision: 1,
+            locale: "ar",
+            rtl: true,
+            widthPx: rtlNatural.width + 120,
+            align: .start
+        )
+        XCTAssertEqual(port.measureCalls, callsAfterRtlNatural + 1, "Wider RTL draw must miss natural layout for right alignment")
+
+        // 7. Auto-RTL Arabic content in LTR container also misses when wider than natural width.
+        let arabic = [MetricSpan(text: "مرحبا")]
+        let arabicNatural = try port.measure(TextRequest(
+            spans: arabic,
+            style: style,
+            ellipsis: true,
+            maxLines: nil,
+            density: 2.0,
+            fontScale: 1.0,
+            fontRevision: 1,
+            generation: 1,
+            locale: "en-US",
+            rtl: false,
+            width: .max
+        ))
+        let callsAfterArabic = port.measureCalls
+        _ = port.layoutForDrawing(
+            spans: arabic,
+            style: style,
+            ellipsis: true,
+            maxLines: nil,
+            density: 2.0,
+            fontScale: 1.0,
+            fontRevision: 1,
+            locale: "en-US",
+            rtl: false,
+            widthPx: arabicNatural.width + 120,
+            align: .start
+        )
+        XCTAssertEqual(port.measureCalls, callsAfterArabic + 1, "Auto-RTL content in wider box must not reuse natural layout")
+    }
+
+    func testTextKit2ConcurrentMeasureDrawAndInvalidationThreadSafety() throws {
+        let traits = UITraitCollection(preferredContentSizeCategory: .large)
+        let port = TextKit2Port(traitCollection: traits, cacheCapacity: 64)
+        port.update(traitCollection: traits, generation: 1)
+        port.update(traitCollection: UITraitCollection(preferredContentSizeCategory: .extraLarge), generation: 2)
+
+        let sharedSpans = [
+            MetricSpan(text: "Shared "),
+            MetricSpan(text: "Label", weight: 700),
+        ]
+        let style = TextStyle(role: .body)
+
+        // Pre-populate a shared cached layout that multiple threads will draw concurrently.
+        let sharedLayout = port.layoutForDrawing(
+            spans: sharedSpans,
+            style: style,
+            ellipsis: true,
+            maxLines: nil,
+            density: 2.0,
+            fontScale: 1.0,
+            fontRevision: 1,
+            locale: "en-US",
+            rtl: false,
+            widthPx: 300,
+            align: .start
+        )
+
+        let group = DispatchGroup()
+        let errorLock = NSLock()
+        var errors: [Error] = []
+
+        for worker in 0..<8 {
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { group.leave() }
+                for iter in 0..<25 {
+                    do {
+                        let gen: Int32 = (iter % 2 == 0) ? 1 : 2
+                        let req = TextRequest(
+                            spans: [MetricSpan(text: "Item \(worker)-\(iter % 5) café")],
+                            style: style,
+                            ellipsis: true,
+                            maxLines: 2,
+                            density: 2.0,
+                            fontScale: 1.0,
+                            fontRevision: 1,
+                            generation: gen,
+                            locale: "en-US",
+                            rtl: false,
+                            width: (iter % 3 == 0) ? .max : .definite(280)
+                        )
+                        let m = try port.measure(req)
+                        if m.width <= 0 || m.height <= 0 {
+                            throw TextUnavailableError("Invalid metrics \(m)")
+                        }
+                        // Exercise concurrent draw on the same shared CachedTextLayout!
+                        let colorSpace = CGColorSpaceCreateDeviceRGB()
+                        if let ctx = CGContext(
+                            data: nil,
+                            width: 150,
+                            height: 40,
+                            bitsPerComponent: 8,
+                            bytesPerRow: 0,
+                            space: colorSpace,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                        ) {
+                            let fg: UIColor = (worker % 2 == 0) ? .black : .white
+                            sharedLayout.draw(in: ctx, defaultColor: fg, spanColors: [nil, .systemBlue])
+                        }
+                    } catch {
+                        errorLock.lock()
+                        errors.append(error)
+                        errorLock.unlock()
+                    }
+                }
+            }
+        }
+
+        XCTAssertEqual(group.wait(timeout: .now() + 15.0), .success)
+        XCTAssertTrue(errors.isEmpty, "Concurrent TextKit2Port operations threw errors: \(errors)")
+
+        // Invalidate generation 1 -> subsequent measure for generation 1 must throw TextUnavailableError.
+        port.invalidateGeneration(1)
+        let staleReq = TextRequest(
+            spans: sharedSpans,
+            style: style,
+            ellipsis: true,
+            maxLines: nil,
+            density: 2.0,
+            fontScale: 1.0,
+            fontRevision: 1,
+            generation: 1,
+            locale: "en-US",
+            rtl: false,
+            width: .max
+        )
+        XCTAssertThrowsError(try port.measure(staleReq)) { err in
+            XCTAssertTrue(err is TextUnavailableError)
+        }
+    }
+
+    func testTextKit2GenerationRetentionBoundedAndNoFallbackOnReorderedOrInvalidated() throws {
+        let smallTraits = UITraitCollection(preferredContentSizeCategory: .small)
+        let hugeTraits = UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraLarge)
+        let port = TextKit2Port(traitCollection: smallTraits, cacheCapacity: 128)
+        let spans = [MetricSpan(text: "Dynamic Type Generation")]
+        let style = TextStyle(role: .body)
+
+        func makeReq(generation: Int32) -> TextRequest {
+            TextRequest(
+                spans: spans,
+                style: style,
+                ellipsis: true,
+                maxLines: nil,
+                density: 2.0,
+                fontScale: 1.0,
+                fontRevision: 1,
+                generation: generation,
+                locale: "en-US",
+                rtl: false,
+                width: .max
+            )
+        }
+
+        // Register gen 1 (small) then gen 2 (accessibility XXL).
+        port.update(traitCollection: smallTraits, generation: 1)
+        port.update(traitCollection: hugeTraits, generation: 2)
+
+        // Reordered measurement for gen 1 after gen 2 must use gen 1's small traits, NOT newest huge traits!
+        let m2 = try port.measure(makeReq(generation: 2))
+        let m1 = try port.measure(makeReq(generation: 1))
+        XCTAssertLessThan(m1.height, m2.height, "Older retained generation must use its own traits, not newest")
+
+        // Unregistered future generation must throw, NOT fall back to newest traits.
+        XCTAssertThrowsError(try port.measure(makeReq(generation: 99))) { err in
+            XCTAssertTrue(err is TextUnavailableError)
+        }
+
+        // Invalidating ALL registered generations must still reject measurements (never fall back to newest traits).
+        port.invalidateGeneration(1)
+        port.invalidateGeneration(2)
+        XCTAssertEqual(port.retainedGenerationCount, 0)
+        XCTAssertThrowsError(try port.measure(makeReq(generation: 2))) { err in
+            XCTAssertTrue(err is TextUnavailableError)
+        }
+
+        // Register 70 generations -> retention is bounded to 64 staged environments (oldest 6 evicted).
+        for gen in Int32(101)...Int32(170) {
+            port.update(traitCollection: smallTraits, generation: gen)
+        }
+        XCTAssertEqual(port.retainedGenerationCount, TextKit2Port.maxRetainedGenerations)
+        XCTAssertEqual(TextKit2Port.maxRetainedGenerations, 64)
+
+        // Oldest 6 (101...106) were evicted and must throw TextUnavailableError without falling back.
+        for evicted in Int32(101)...Int32(106) {
+            XCTAssertThrowsError(try port.measure(makeReq(generation: evicted))) { err in
+                XCTAssertTrue(err is TextUnavailableError)
+            }
+        }
+        // Newest 64 (107...170) remain valid.
+        XCTAssertGreaterThan(try port.measure(makeReq(generation: 107)).height, 0)
+        XCTAssertGreaterThan(try port.measure(makeReq(generation: 170)).height, 0)
+    }
+
+    // MARK: - 5. Distinct Retro button metrics
+
+    func testRetroButtonMetricsAreDistinctAndCompatible() throws {
+        let registry = try UIKitPlatformRegistry(
+            plugins: [BuiltinsUIKitPlugin(), RetroUIKitPlugin()],
+            design: BuiltinsUIKitPlugin.design
+        )
+        let defaultButton = try XCTUnwrap(registry.binding(for: "@perigee/uikit-button"))
+        let retroButton = try XCTUnwrap(registry.binding(for: "@perigee/retro-button"))
+
+        let requiredKeys = ["button.filled", "button.tonal", "button.outlined", "button.plain"]
+        for key in requiredKeys {
+            let defMetric = try XCTUnwrap(defaultButton.metrics[key], "Missing default metric \(key)")
+            let retroMetric = try XCTUnwrap(retroButton.metrics[key], "Missing retro metric \(key)")
+            XCTAssertNotEqual(
+                retroMetric,
+                defMetric,
+                "Retro button metric for \(key) must be distinct from default UIKit button metric"
+            )
+            XCTAssertGreaterThanOrEqual(retroMetric.minHeight, 44, "Retro button \(key) must meet 44pt HIG minimum")
+        }
+
+        // Verify registry.resolve accepts switching from default to retro and yields distinct controlMetrics.
+        let choices = [
+            ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view"),
+            ComponentChoice(name: "@perigee/button", control: "@perigee/uikit-button"),
+            ComponentChoice(name: "@perigee/text", control: "@perigee/uikit-text"),
+        ]
+        let defaultSelected = try registry.select(choices)
+        let retroSelected = try registry.resolve(components: choices, design: RetroUIKitPlugin.design)
+        XCTAssertNotEqual(
+            UIKitPlatformRegistry.controlMetrics(for: retroSelected),
+            UIKitPlatformRegistry.controlMetrics(for: defaultSelected)
+        )
+    }
+}
+#endif

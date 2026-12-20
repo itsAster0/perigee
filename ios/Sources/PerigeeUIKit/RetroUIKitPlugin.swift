@@ -8,6 +8,15 @@ import UIKit
 public final class RetroUIKitPlugin: UIKitPerigeePlugin {
     public static let design: String = "retro"
 
+    /// Distinct retro button proportions so live `selectDesign("retro")` yields fresh engine metrics
+    /// while preserving Apple HIG >= 44pt minimum height and every required button variant key.
+    public static let buttonMetrics: [String: ControlMetrics] = [
+        "button.filled": ControlMetrics(inset: Edges(start: 20, top: 12, end: 20, bottom: 12), minWidth: 72, minHeight: 52),
+        "button.tonal": ControlMetrics(inset: Edges(start: 20, top: 12, end: 20, bottom: 12), minWidth: 72, minHeight: 52),
+        "button.outlined": ControlMetrics(inset: Edges(start: 20, top: 12, end: 20, bottom: 12), minWidth: 72, minHeight: 52),
+        "button.plain": ControlMetrics(inset: Edges(start: 16, top: 12, end: 16, bottom: 12), minWidth: 56, minHeight: 52),
+    ]
+
     public let id: String = "@perigee/retro-uikit"
 
     public init() {}
@@ -19,7 +28,7 @@ public final class RetroUIKitPlugin: UIKitPerigeePlugin {
             id: "@perigee/retro-button",
             design: Self.design,
             retro: true,
-            metrics: ButtonUIKitBinding.defaultMetrics
+            metrics: Self.buttonMetrics
         ))
         registrar.component(ScrollUIKitBinding(id: "@perigee/retro-scroll", design: Self.design))
         registrar.component(ImageUIKitBinding(id: "@perigee/retro-image", design: Self.design))

@@ -123,6 +123,34 @@ final class UIKitRendererTests: XCTestCase {
         host.dispose()
     }
 
+    func testDesignAndFailureStayLocalToOneWindow() throws {
+        let registry = try UIKitPlatformRegistry(
+            plugins: [BuiltinsUIKitPlugin(), RetroUIKitPlugin()], design: BuiltinsUIKitPlugin.design
+        )
+        let engine = FakeEngine(components: [ComponentChoice(name: "@perigee/button", control: "@perigee/uikit-button")])
+        let first = try SurfaceHost(engine: engine, textPort: TextKit2Port(), registry: registry, surface: 1)
+        let second = try SurfaceHost(engine: engine, textPort: TextKit2Port(), registry: registry, surface: 2)
+        defer { first.dispose(); second.dispose() }
+        let original = UIKitSurroundings(environment: sampleEnvironment(), palette: .defaultLight)
+        first.offer(original)
+        second.offer(original)
+        let other = try XCTUnwrap(second.renderer)
+        try first.selectDesign(design: RetroUIKitPlugin.design)
+        XCTAssertEqual(first.currentMetricsGeneration, 2)
+        XCTAssertEqual(second.currentMetricsGeneration, 1)
+        XCTAssertEqual(second.activeDesign, BuiltinsUIKitPlugin.design)
+        try first.selectDesign(design: BuiltinsUIKitPlugin.design)
+        XCTAssertEqual(first.currentMetricsGeneration, 3)
+        XCTAssertEqual(first.mount?.generation, 1)
+        first.detach()
+        engine.attachErrorOnAttempt = 5
+        first.offer(original)
+        XCTAssertNotNil(first.problem)
+        XCTAssertTrue(other === second.renderer)
+        XCTAssertNil(second.problem)
+        XCTAssertEqual(second.mount?.surface, 2)
+    }
+
     func testRealPresentationConfirmsOnlyCurrentUsableAttachment() throws {
         let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()])
         let engine = FakeEngine(components: [ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view")])

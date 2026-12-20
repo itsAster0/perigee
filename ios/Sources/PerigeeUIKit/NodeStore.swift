@@ -4,6 +4,11 @@ import os.signpost
 import PerigeeAPI
 import UIKit
 
+/// Internal hook for navigation containers that reconcile child views/state after `UIKitNodeStore` syncs children.
+internal protocol PerigeeChildSyncAware: AnyObject {
+    func didSyncChildren(for node: UIKitNode)
+}
+
 /// Attachment link owned by one live renderer connection.
 internal protocol SurfaceLink: AnyObject {
     var attachmentId: UInt64 { get }
@@ -311,7 +316,47 @@ public final class UIKitNodeStore {
     public init(components: [AnyUIKitComponentBinding], rootView: UIView = UIView()) {
         self.components = components
         self.rootView = rootView
-        self.rootView.translatesAutoresizingMaskIntoConstraints = true
+    }
+
+    /// Converts a start-relative Taffy `PxRect` into a physical UIKit `CGRect` in points.
+    /// Right-to-left mirroring happens exactly once here against `parentWidthPx`.
+    public static func resolveFrame(
+        rect: PxRect,
+        parentWidthPx: Int32,
+        scale: CGFloat,
+        rtl: Bool
+    ) -> CGRect {
+        let safeScale = max(1.0, scale)
+        let w = max(0, rect.width)
+        let h = max(0, rect.height)
+        let physicalX = rtl ? (parentWidthPx - rect.left - w) : rect.left
+        return CGRect(
+            x: CGFloat(physicalX) / safeScale,
+            y: CGFloat(rect.top) / safeScale,
+            width: CGFloat(w) / safeScale,
+            height: CGFloat(h) / safeScale
+        )
+    }
+
+    private static func childContainerWidthPx(for node: UIKitNode) -> Int32 {
+        max(node.place.rect.width, node.place.content?.width ?? 0)
+    }
+
+    private static func applyFrame(_ targetFrame: CGRect, to view: UIView) {
+        if view.transform == .identity {
+            if view.frame != targetFrame {
+                view.frame = targetFrame
+            }
+        } else {
+            let newBounds = CGRect(origin: .zero, size: targetFrame.size)
+            let newCenter = CGPoint(x: targetFrame.midX, y: targetFrame.midY)
+            if view.bounds != newBounds {
+                view.bounds = newBounds
+            }
+            if view.center != newCenter {
+                view.center = newCenter
+            }
+        }
     }
 
     public subscript(id: UInt64) -> UIKitNode? {
@@ -631,9 +676,16 @@ public final class UIKitNodeStore {
         return staged
     }
 
-    /// Commits staged mutations onto the retained `UIView` hierarchy.
-    /// When a batch has zero structural/geometry ops and only the palette changed, runs the
-    /// paint-only appearance update path with zero layout work!
+    /// Paints the current tree without consuming a protocol revision or changing geometry.
+    func repaint(_ surroundings: UIKitSurroundings) {
+        self.surroundings = surroundings
+        guard palette != surroundings.palette else { return }
+        palette = surroundings.palette
+        let rootTheme = UIKitTheme(palette: surroundings.palette)
+        applyAppearanceOnlyTree(roots, parentTheme: rootTheme, surroundings: surroundings)
+        appearanceOnlyCount += 1
+    }
+
     func commit(
         _ staged: Staged,
         revision: UInt64,
@@ -645,18 +697,32 @@ public final class UIKitNodeStore {
         let applyState = Self.signposter.beginInterval("perigee.apply", id: applyID, "rev=\(revision)")
         defer { Self.signposter.endInterval("perigee.apply", applyState) }
 
+        let prevSurroundings = self.surroundings
         let paletteChanged = self.palette != surroundings.palette
-        let isPaletteOnly = !staged.isSnapshot && staged.drafts.isEmpty && staged.removed.isEmpty && staged.rootIds == nil
+        let scaleChanged = prevSurroundings.map { $0.environment.density != surroundings.environment.density } ?? false
+        let fontChanged = prevSurroundings.map {
+            $0.environment.fontScale != surroundings.environment.fontScale
+                || $0.environment.fontRevision != surroundings.environment.fontRevision
+                || $0.environment.locale != surroundings.environment.locale
+                || $0.traitCollection.preferredContentSizeCategory != surroundings.traitCollection.preferredContentSizeCategory
+                || $0.textPort !== surroundings.textPort
+        } ?? false
+        let rtlChanged = prevSurroundings.map { $0.environment.rtl != surroundings.environment.rtl } ?? false
+        let rootSizeChanged = prevSurroundings.map {
+            $0.environment.width != surroundings.environment.width
+                || $0.environment.height != surroundings.environment.height
+        } ?? false
+        let metricsChanged = prevSurroundings.map { $0.environment.metrics != surroundings.environment.metrics } ?? false
+        let environmentNeedsRefresh = scaleChanged || fontChanged || rtlChanged || rootSizeChanged || metricsChanged
+        let isPaletteOnly = !staged.isSnapshot
+            && staged.drafts.isEmpty
+            && staged.removed.isEmpty
+            && staged.rootIds == nil
+            && !environmentNeedsRefresh
 
         if isPaletteOnly {
-            self.palette = surroundings.palette
-            self.surroundings = surroundings
+            repaint(surroundings)
             self.revision = revision
-            if paletteChanged {
-                let rootTheme = UIKitTheme(palette: surroundings.palette)
-                applyAppearanceOnlyTree(roots, parentTheme: rootTheme, surroundings: surroundings)
-                appearanceOnlyCount += 1
-            }
             return Changes(connected: [], reset: [], disconnected: [])
         }
 
@@ -704,6 +770,7 @@ public final class UIKitNodeStore {
         }
 
         var dirtyNodes: [UIKitNode] = []
+        var resizedParents: Set<UInt64> = []
         var hierarchyChanged = staged.isSnapshot || staged.rootIds != nil
 
         for id in staged.draftOrder {
@@ -725,6 +792,18 @@ public final class UIKitNodeStore {
                 emitter = node.emitter
             } else {
                 emitter = UIKitEmitter(link: link, node: draft.id, binding: draft.handlers)
+            }
+
+            if draft.node != nil {
+                let prevChildWidth = Self.childContainerWidthPx(for: node)
+                let nextChildWidth = max(draft.place.rect.width, draft.place.content?.width ?? 0)
+                if prevChildWidth != nextChildWidth
+                    || node.place.rect.width != draft.place.rect.width
+                    || node.place.rect.height != draft.place.rect.height
+                    || node.place.content != draft.place.content
+                {
+                    resizedParents.insert(node.id)
+                }
             }
 
             node.props = draft.props
@@ -780,13 +859,18 @@ public final class UIKitNodeStore {
         let layoutState = Self.signposter.beginInterval("perigee.layout", id: layoutID, "rev=\(revision)")
         defer { Self.signposter.endInterval("perigee.layout", layoutState) }
 
+        let forceFullRefresh = scaleChanged || fontChanged || rtlChanged || metricsChanged
         syncViews(
             parentView: rootView,
             nodes: roots,
+            parentWidthPx: surroundings.environment.width,
             parentTheme: rootTheme,
             surroundings: surroundings,
             forceAppearance: paletteChanged,
+            forceFullRefresh: forceFullRefresh,
+            parentSizeChanged: rootSizeChanged,
             dirtySet: Set(dirtyNodes.map(\.id)),
+            resizedParents: resizedParents,
             syncHierarchy: hierarchyChanged
         )
         layoutApplyCount += 1
@@ -814,13 +898,18 @@ public final class UIKitNodeStore {
     private func syncViews(
         parentView: UIView,
         nodes list: [UIKitNode],
+        parentWidthPx: Int32,
         parentTheme: UIKitTheme,
         surroundings: UIKitSurroundings,
         forceAppearance: Bool,
+        forceFullRefresh: Bool,
+        parentSizeChanged: Bool,
         dirtySet: Set<UInt64>,
+        resizedParents: Set<UInt64>,
         syncHierarchy: Bool
     ) {
         let scale = surroundings.scale
+        let rtl = surroundings.environment.rtl
         var desiredSubviews: [UIView] = []
         desiredSubviews.reserveCapacity(list.count)
 
@@ -840,20 +929,18 @@ public final class UIKitNodeStore {
                 view = created
             }
 
-            if isNew || dirtySet.contains(node.id) {
+            let needsUpdate = isNew || dirtySet.contains(node.id) || forceFullRefresh || parentSizeChanged
+            if needsUpdate {
                 SharedViewStyle.applyDecoration(to: view, shared: node.shared, theme: nodeTheme, scale: scale)
-                node.binding.updateView(view, for: node)
-                // Direct Taffy frame placement — zero Auto Layout pass.
-                let rect = node.place.rect
-                let targetFrame = CGRect(
-                    x: CGFloat(rect.left) / scale,
-                    y: CGFloat(rect.top) / scale,
-                    width: CGFloat(rect.width) / scale,
-                    height: CGFloat(rect.height) / scale
+                // Direct Taffy frame placement with single-pass RTL mirroring — zero Auto Layout pass.
+                let targetFrame = Self.resolveFrame(
+                    rect: node.place.rect,
+                    parentWidthPx: parentWidthPx,
+                    scale: scale,
+                    rtl: rtl
                 )
-                if view.frame != targetFrame {
-                    view.frame = targetFrame
-                }
+                Self.applyFrame(targetFrame, to: view)
+                node.binding.updateView(view, for: node)
             } else if forceAppearance {
                 SharedViewStyle.applyAppearanceOnly(to: view, shared: node.shared, theme: nodeTheme)
                 node.binding.updateAppearance(view, for: node)
@@ -864,12 +951,17 @@ public final class UIKitNodeStore {
             syncViews(
                 parentView: container,
                 nodes: node.children,
+                parentWidthPx: Self.childContainerWidthPx(for: node),
                 parentTheme: nodeTheme,
                 surroundings: surroundings,
                 forceAppearance: forceAppearance,
+                forceFullRefresh: forceFullRefresh,
+                parentSizeChanged: resizedParents.contains(node.id),
                 dirtySet: dirtySet,
+                resizedParents: resizedParents,
                 syncHierarchy: syncHierarchy || isNew
             )
+            (view as? PerigeeChildSyncAware)?.didSyncChildren(for: node)
         }
 
         if syncHierarchy {

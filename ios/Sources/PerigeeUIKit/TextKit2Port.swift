@@ -18,6 +18,7 @@ public struct TextLayoutKey: Hashable, Sendable {
     public let rtl: Bool
     public let width: TextWidth
     public let align: TextAlign
+    public let contentSizeCategory: String
 
     public init(
         spans: [MetricSpan],
@@ -30,7 +31,8 @@ public struct TextLayoutKey: Hashable, Sendable {
         locale: String,
         rtl: Bool,
         width: TextWidth,
-        align: TextAlign = .start
+        align: TextAlign = .start,
+        contentSizeCategory: String = UIContentSizeCategory.large.rawValue
     ) {
         self.spans = spans
         self.style = style
@@ -43,9 +45,14 @@ public struct TextLayoutKey: Hashable, Sendable {
         self.rtl = rtl
         self.width = width
         self.align = align
+        self.contentSizeCategory = contentSizeCategory
     }
 
-    public init(request: TextRequest, align: TextAlign = .start) {
+    public init(
+        request: TextRequest,
+        align: TextAlign = .start,
+        contentSizeCategory: String = UIContentSizeCategory.large.rawValue
+    ) {
         self.init(
             spans: request.spans,
             style: request.style,
@@ -57,9 +64,41 @@ public struct TextLayoutKey: Hashable, Sendable {
             locale: request.locale,
             rtl: request.rtl,
             width: request.width,
-            align: align
+            align: align,
+            contentSizeCategory: contentSizeCategory
         )
     }
+
+    internal var naturalKey: NaturalTextLayoutKey {
+        NaturalTextLayoutKey(
+            spans: spans,
+            style: style,
+            ellipsis: ellipsis,
+            maxLines: maxLines,
+            densityBits: densityBits,
+            fontScaleBits: fontScaleBits,
+            fontRevision: fontRevision,
+            locale: locale,
+            rtl: rtl,
+            align: align,
+            contentSizeCategory: contentSizeCategory
+        )
+    }
+}
+
+/// Cache key for unconstrained single-line (`.max`) natural-width layouts.
+internal struct NaturalTextLayoutKey: Hashable, Sendable {
+    let spans: [MetricSpan]
+    let style: TextStyle
+    let ellipsis: Bool
+    let maxLines: Int32?
+    let densityBits: UInt64
+    let fontScaleBits: UInt64
+    let fontRevision: Int32
+    let locale: String
+    let rtl: Bool
+    let align: TextAlign
+    let contentSizeCategory: String
 }
 
 /// Pre-laid-out TextKit 2 object graph retained for drawing without re-measuring.
@@ -72,6 +111,9 @@ public final class CachedTextLayout: @unchecked Sendable {
     public let baseFont: UIFont
     public let scale: CGFloat
     public let spanRanges: [NSRange]
+    public let isLtrOrEmpty: Bool
+
+    private let drawLock = NSLock()
 
     init(
         key: TextLayoutKey,
@@ -81,7 +123,8 @@ public final class CachedTextLayout: @unchecked Sendable {
         textContainer: NSTextContainer,
         baseFont: UIFont,
         scale: CGFloat,
-        spanRanges: [NSRange]
+        spanRanges: [NSRange],
+        isLtrOrEmpty: Bool = true
     ) {
         self.key = key
         self.metrics = metrics
@@ -91,10 +134,26 @@ public final class CachedTextLayout: @unchecked Sendable {
         self.baseFont = baseFont
         self.scale = scale
         self.spanRanges = spanRanges
+        self.isLtrOrEmpty = isLtrOrEmpty
+    }
+
+    /// Returns `true` when this single-line natural (`.max`) layout is valid at `widthPx`.
+    /// Wider containers only reuse natural layouts when alignment stays pinned to the left edge
+    /// (LTR layout and LTR/empty content); RTL or auto-RTL content requires definite layout when wider.
+    internal func fitsNatural(widthPx: Int32, rtl: Bool) -> Bool {
+        guard metrics.lines == 1 && !metrics.overflow else { return false }
+        guard metrics.width <= widthPx else { return false }
+        if widthPx > metrics.width {
+            return !rtl && isLtrOrEmpty
+        }
+        return true
     }
 
     /// Applies paint colors via TextKit 2 rendering attributes without invalidating layout, then draws.
+    /// Serialized via `drawLock` so shared cached layouts can be drawn safely across concurrent callers.
     public func draw(in context: CGContext, defaultColor: UIColor, spanColors: [UIColor?]) {
+        drawLock.lock()
+        defer { drawLock.unlock() }
         if let docRange = layoutManager.documentRange as NSTextRange? {
             layoutManager.setRenderingAttributes([.foregroundColor: defaultColor], for: docRange)
             for (index, range) in spanRanges.enumerated() where index < spanColors.count {
@@ -114,92 +173,135 @@ public final class CachedTextLayout: @unchecked Sendable {
 }
 
 /// Thread-safe bounded LRU cache of TextKit 2 layouts keyed strictly by non-paint inputs.
+/// Keeps both definite-width and natural single-line (`.max`) entries so unconstrained measurements
+/// can be reused at wider definite draw widths without re-shaping.
 public final class TextLayoutCache: @unchecked Sendable {
-    private final class Entry {
-        let key: TextLayoutKey
-        var value: CachedTextLayout
-        var prev: Entry?
-        var next: Entry?
+    private final class LRUStore<K: Hashable> {
+        final class Entry {
+            let key: K
+            var value: CachedTextLayout
+            var prev: Entry?
+            var next: Entry?
 
-        init(key: TextLayoutKey, value: CachedTextLayout) {
-            self.key = key
-            self.value = value
+            init(key: K, value: CachedTextLayout) {
+                self.key = key
+                self.value = value
+            }
+        }
+
+        private let capacity: Int
+        private var map: [K: Entry] = [:]
+        private var head: Entry?
+        private var tail: Entry?
+
+        init(capacity: Int) {
+            self.capacity = max(1, capacity)
+        }
+
+        var count: Int { map.count }
+
+        func get(_ key: K) -> CachedTextLayout? {
+            guard let entry = map[key] else { return nil }
+            moveToFront(entry)
+            return entry.value
+        }
+
+        func put(_ key: K, _ layout: CachedTextLayout) {
+            if let existing = map[key] {
+                existing.value = layout
+                moveToFront(existing)
+                return
+            }
+            let entry = Entry(key: key, value: layout)
+            map[key] = entry
+            insertAtFront(entry)
+            if map.count > capacity, let evicted = tail {
+                remove(evicted)
+                map.removeValue(forKey: evicted.key)
+            }
+        }
+
+        func clear() {
+            map.removeAll()
+            head = nil
+            tail = nil
+        }
+
+        private func moveToFront(_ entry: Entry) {
+            guard head !== entry else { return }
+            remove(entry)
+            insertAtFront(entry)
+        }
+
+        private func insertAtFront(_ entry: Entry) {
+            entry.prev = nil
+            entry.next = head
+            head?.prev = entry
+            head = entry
+            if tail == nil {
+                tail = entry
+            }
+        }
+
+        private func remove(_ entry: Entry) {
+            let prev = entry.prev
+            let next = entry.next
+            prev?.next = next
+            next?.prev = prev
+            if head === entry { head = next }
+            if tail === entry { tail = prev }
+            entry.prev = nil
+            entry.next = nil
         }
     }
 
     private let lock = NSLock()
-    private let capacity: Int
-    private var map: [TextLayoutKey: Entry] = [:]
-    private var head: Entry?
-    private var tail: Entry?
+    private let definite: LRUStore<TextLayoutKey>
+    private let natural: LRUStore<NaturalTextLayoutKey>
 
     public init(capacity: Int = 512) {
-        self.capacity = max(1, capacity)
+        self.definite = LRUStore<TextLayoutKey>(capacity: capacity)
+        self.natural = LRUStore<NaturalTextLayoutKey>(capacity: capacity)
     }
 
     public var count: Int {
         lock.lock(); defer { lock.unlock() }
-        return map.count
+        return definite.count
+    }
+
+    public var naturalCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return natural.count
     }
 
     public func get(_ key: TextLayoutKey) -> CachedTextLayout? {
         lock.lock()
         defer { lock.unlock() }
-        guard let entry = map[key] else { return nil }
-        moveToFront(entry)
-        return entry.value
+        if let hit = definite.get(key) {
+            return hit
+        }
+        if case let .definite(widthPx) = key.width {
+            if let nat = natural.get(key.naturalKey), nat.fitsNatural(widthPx: widthPx, rtl: key.rtl) {
+                return nat
+            }
+        }
+        return nil
     }
 
     public func put(_ key: TextLayoutKey, _ layout: CachedTextLayout) {
         lock.lock()
         defer { lock.unlock() }
-        if let existing = map[key] {
-            existing.value = layout
-            moveToFront(existing)
-            return
-        }
-        let entry = Entry(key: key, value: layout)
-        map[key] = entry
-        insertAtFront(entry)
-        if map.count > capacity, let evicted = tail {
-            remove(evicted)
-            map.removeValue(forKey: evicted.key)
+        definite.put(key, layout)
+        if key.width == .max && layout.metrics.lines == 1 && !layout.metrics.overflow {
+            natural.put(key.naturalKey, layout)
         }
     }
 
     public func clear() {
         lock.lock()
         defer { lock.unlock() }
-        map.removeAll()
-        head = nil
-        tail = nil
-    }
-
-    private func moveToFront(_ entry: Entry) {
-        guard head !== entry else { return }
-        remove(entry)
-        insertAtFront(entry)
-    }
-
-    private func insertAtFront(_ entry: Entry) {
-        entry.prev = nil
-        entry.next = head
-        head?.prev = entry
-        head = entry
-        if tail == nil {
-            tail = entry
-        }
-    }
-
-    private func remove(_ entry: Entry) {
-        let prev = entry.prev
-        let next = entry.next
-        prev?.next = next
-        next?.prev = prev
-        if head === entry { head = next }
-        if tail === entry { tail = prev }
-        entry.prev = nil
-        entry.next = nil
+        definite.clear()
+        natural.clear()
     }
 }
 
@@ -210,13 +312,17 @@ public final class TextLayoutCache: @unchecked Sendable {
 /// - Resolves fonts with `UIFont.preferredFont(forTextStyle:compatibleWith:)` from a captured `UITraitCollection`.
 /// - Subtracts `max(0, font.leading)` from TextKit's height.
 /// - Uses `.natural` base writing direction for `.content` with explicit left/right alignment.
-/// - Measures at `widthPx / scale` points and caches the layout so `PerigeeTextView` draws without re-measuring.
+/// - Measures at `widthPx / scale` points and caches both definite and natural single-line layouts so
+///   `PerigeeTextView` draws without re-measuring.
 public final class TextKit2Port: TextPort, @unchecked Sendable {
+    public static let maxRetainedGenerations: Int = 64
     private static let signposter = OSSignposter(subsystem: "dev.perigee.uikit", category: "measure")
 
     private let lock = NSLock()
     private var traitCollection: UITraitCollection
-    private var validGenerations: Set<Int32>
+    private var hasRegisteredGeneration: Bool = false
+    private var generationOrder: [Int32] = []
+    private var generationTraits: [Int32: UITraitCollection] = [:]
     private let cache: TextLayoutCache
 
     private var _measureCalls: Int = 0
@@ -243,23 +349,40 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         cacheCapacity: Int = 512
     ) {
         self.traitCollection = traitCollection
-        self.validGenerations = []
         self.cache = TextLayoutCache(capacity: cacheCapacity)
     }
 
-    /// Captures the latest main-thread `UITraitCollection` and registers an active metrics generation.
+    /// Number of currently retained metrics generations (bounded by `maxRetainedGenerations`).
+    public var retainedGenerationCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return generationTraits.count
+    }
+
+    /// Captures the latest main-thread `UITraitCollection` and registers an active metrics generation
+    /// within the bounded retention window (`maxRetainedGenerations`).
     public func update(traitCollection: UITraitCollection, generation: Int32? = nil) {
         lock.lock()
         self.traitCollection = traitCollection
         if let generation {
-            validGenerations.insert(generation)
+            hasRegisteredGeneration = true
+            if generationTraits[generation] != nil {
+                generationOrder.removeAll { $0 == generation }
+            }
+            generationOrder.append(generation)
+            generationTraits[generation] = traitCollection
+            while generationOrder.count > Self.maxRetainedGenerations {
+                let evicted = generationOrder.removeFirst()
+                generationTraits.removeValue(forKey: evicted)
+            }
         }
         lock.unlock()
     }
 
     public func invalidateGeneration(_ generation: Int32) {
         lock.lock()
-        validGenerations.remove(generation)
+        hasRegisteredGeneration = true
+        generationTraits.removeValue(forKey: generation)
+        generationOrder.removeAll { $0 == generation }
         lock.unlock()
     }
 
@@ -281,16 +404,20 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         defer { Self.signposter.endInterval("perigee.measure", state) }
 
         lock.lock()
-        let traits = traitCollection
-        let hasGenFilter = !validGenerations.isEmpty
-        let genValid = !hasGenFilter || validGenerations.contains(request.generation)
+        let resolvedTraits: UITraitCollection?
+        if hasRegisteredGeneration {
+            resolvedTraits = generationTraits[request.generation]
+        } else {
+            resolvedTraits = traitCollection
+        }
         lock.unlock()
 
-        if !genValid {
+        guard let traits = resolvedTraits else {
             throw TextUnavailableError("generation \(request.generation) is no longer available")
         }
 
-        let key = TextLayoutKey(request: request, align: .start)
+        let category = traits.preferredContentSizeCategory.rawValue
+        let key = TextLayoutKey(request: request, align: .start, contentSizeCategory: category)
         if let cached = cache.get(key) {
             lock.lock()
             _cacheHits += 1
@@ -318,8 +445,25 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         locale: String,
         rtl: Bool,
         widthPx: Int32,
-        align: TextAlign
+        align: TextAlign,
+        generation: Int32? = nil,
+        traitCollection overrideTraits: UITraitCollection? = nil
     ) -> CachedTextLayout {
+        let traits: UITraitCollection
+        if let overrideTraits, overrideTraits.preferredContentSizeCategory != .unspecified {
+            traits = overrideTraits
+        } else {
+            lock.lock()
+            if let generation, let genTraits = generationTraits[generation] {
+                traits = genTraits
+            } else {
+                traits = self.traitCollection
+            }
+            lock.unlock()
+        }
+        let category = traits.preferredContentSizeCategory.rawValue
+        let clampedWidth = max(0, widthPx)
+
         let key = TextLayoutKey(
             spans: spans,
             style: style,
@@ -330,8 +474,9 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
             fontRevision: fontRevision,
             locale: locale,
             rtl: rtl,
-            width: .definite(widthPx),
-            align: align
+            width: .definite(clampedWidth),
+            align: align,
+            contentSizeCategory: category
         )
         if let cached = cache.get(key) {
             lock.lock()
@@ -339,10 +484,29 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
             lock.unlock()
             return cached
         }
-        // If measured with default `.start` alignment and drawing uses `.start`, share the exact entry.
-        lock.lock()
-        let traits = traitCollection
-        lock.unlock()
+        // Single-line justified text aligns identically to `.start`, so it can reuse a `.start` entry.
+        if align == .justify {
+            let startKey = TextLayoutKey(
+                spans: spans,
+                style: style,
+                ellipsis: ellipsis,
+                maxLines: maxLines,
+                density: density,
+                fontScale: fontScale,
+                fontRevision: fontRevision,
+                locale: locale,
+                rtl: rtl,
+                width: .definite(clampedWidth),
+                align: .start,
+                contentSizeCategory: category
+            )
+            if let cached = cache.get(startKey), cached.fitsNatural(widthPx: clampedWidth, rtl: rtl) {
+                lock.lock()
+                _drawReuses += 1
+                lock.unlock()
+                return cached
+            }
+        }
         let request = TextRequest(
             spans: spans,
             style: style,
@@ -354,7 +518,7 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
             generation: 0,
             locale: locale,
             rtl: rtl,
-            width: .definite(widthPx)
+            width: .definite(clampedWidth)
         )
         let built = buildLayout(key: key, request: request, traits: traits, align: align)
         cache.put(key, built)
@@ -482,6 +646,8 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
             overflow: overflow
         )
 
+        let isLtrOrEmpty = Self.isLtrOrEmptyText(attributed.string, direction: request.style.direction)
+
         return CachedTextLayout(
             key: key,
             metrics: metrics,
@@ -490,8 +656,57 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
             textContainer: container,
             baseFont: baseFont,
             scale: scale,
-            spanRanges: spanRanges
+            spanRanges: spanRanges,
+            isLtrOrEmpty: isLtrOrEmpty
         )
+    }
+
+    private static func isLtrOrEmptyText(_ text: String, direction: PerigeeAPI.TextDirection) -> Bool {
+        switch direction {
+        case .ltr:
+            return true
+        case .rtl:
+            return false
+        case .content:
+            for scalar in text.unicodeScalars {
+                if isStrongRTL(scalar) {
+                    return false
+                }
+                if isStrongLTR(scalar) {
+                    return true
+                }
+            }
+            return true
+        }
+    }
+
+    private static func isStrongRTL(_ scalar: UnicodeScalar) -> Bool {
+        let v = scalar.value
+        switch v {
+        case 0x0590...0x05FF:
+            // Hebrew (skip combining marks)
+            return !(0x0591...0x05C7).contains(v)
+        case 0x0600...0x08FF:
+            // Arabic / Syriac / Thaana / NKo / Samaritan / Mandaic (skip marks & Arabic-Indic digits)
+            if (0x0610...0x061A).contains(v) || (0x064B...0x065F).contains(v) || (0x0660...0x0669).contains(v) || (0x06F0...0x06F9).contains(v) {
+                return false
+            }
+            return true
+        case 0x200F, 0x202B, 0x202E, 0x2067:
+            return true
+        case 0xFB1D...0xFDFF, 0xFE70...0xFEFC, 0x10800...0x10FFF, 0x1E800...0x1EFFF:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func isStrongLTR(_ scalar: UnicodeScalar) -> Bool {
+        let v = scalar.value
+        if v == 0x200E || v == 0x202A || v == 0x202D || v == 0x2066 {
+            return true
+        }
+        return scalar.properties.isAlphabetic && !isStrongRTL(scalar)
     }
 
     private func buildAttributedString(

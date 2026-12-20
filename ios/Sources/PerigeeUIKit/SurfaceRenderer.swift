@@ -167,9 +167,7 @@ public final class SurfaceRenderer {
             // In-flight revisions still own their geometry, but must use the latest paint.
             staged = staged.mapValues { $0.replacing(paint: paint) }
             guard let current = store.surroundings else { return }
-            let empty = UIKitNodeStore.Staged(components: [], base: [:], known: [:], currentRoots: [], isSnapshot: false)
-            _ = store.commit(empty, revision: store.revision, envRev: owner.nextEnvironment,
-                             surroundings: current.replacing(paint: paint), link: self)
+            store.repaint(current.replacing(paint: paint))
         }
 
         func offer(_ surroundings: UIKitSurroundings) {

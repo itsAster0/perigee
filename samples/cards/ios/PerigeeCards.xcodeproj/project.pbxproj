@@ -11,10 +11,24 @@
 		110000010000000000000002 /* CardsViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110000020000000000000002 /* CardsViewController.swift */; };
 		110000010000000000000003 /* cards.bundle in Resources */ = {isa = PBXBuildFile; fileRef = 110000020000000000000003 /* cards.bundle */; };
 		110000010000000000000004 /* cards.json in Resources */ = {isa = PBXBuildFile; fileRef = 110000020000000000000004 /* cards.json */; };
+		110000010000000000000005 /* CardsRecoveryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110000020000000000000007 /* CardsRecoveryView.swift */; };
+		110000010000000000000006 /* CardsViewControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 110000020000000000000008 /* CardsViewControllerTests.swift */; };
 		110000010000000000000010 /* PerigeeAPI in Frameworks */ = {isa = PBXBuildFile; productRef = 110000090000000000000001 /* PerigeeAPI */; };
 		110000010000000000000011 /* PerigeeUIKit in Frameworks */ = {isa = PBXBuildFile; productRef = 110000090000000000000002 /* PerigeeUIKit */; };
 		110000010000000000000012 /* PerigeeBoltFFI in Frameworks */ = {isa = PBXBuildFile; productRef = 110000090000000000000003 /* PerigeeBoltFFI */; };
+		110000010000000000000013 /* PerigeeAPI in Frameworks */ = {isa = PBXBuildFile; productRef = 110000090000000000000004 /* PerigeeAPI */; };
+		110000010000000000000014 /* PerigeeUIKit in Frameworks */ = {isa = PBXBuildFile; productRef = 110000090000000000000005 /* PerigeeUIKit */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		1100000C0000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 110000080000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 110000050000000000000001;
+			remoteInfo = PerigeeCards;
+		};
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
 		110000020000000000000001 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AppDelegate.swift; sourceTree = "<group>"; };
@@ -23,6 +37,9 @@
 		110000020000000000000004 /* cards.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = cards.json; path = ../../data/cards.json; sourceTree = "<group>"; };
 		110000020000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		110000020000000000000006 /* PerigeeCards.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PerigeeCards.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		110000020000000000000007 /* CardsRecoveryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/CardsRecoveryView.swift; sourceTree = "<group>"; };
+		110000020000000000000008 /* CardsViewControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/CardsViewControllerTests.swift; sourceTree = "<group>"; };
+		110000020000000000000009 /* PerigeeCardsTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PerigeeCardsTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -36,6 +53,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		110000030000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				110000010000000000000013 /* PerigeeAPI in Frameworks */,
+				110000010000000000000014 /* PerigeeUIKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -43,7 +69,9 @@
 			isa = PBXGroup;
 			children = (
 				110000020000000000000001 /* AppDelegate.swift */,
+				110000020000000000000007 /* CardsRecoveryView.swift */,
 				110000020000000000000002 /* CardsViewController.swift */,
+				110000020000000000000008 /* CardsViewControllerTests.swift */,
 				110000020000000000000003 /* cards.bundle */,
 				110000020000000000000004 /* cards.json */,
 				110000020000000000000005 /* Info.plist */,
@@ -55,6 +83,7 @@
 			isa = PBXGroup;
 			children = (
 				110000020000000000000006 /* PerigeeCards.app */,
+				110000020000000000000009 /* PerigeeCardsTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -84,6 +113,27 @@
 			productReference = 110000020000000000000006 /* PerigeeCards.app */;
 			productType = "com.apple.product-type.application";
 		};
+		110000050000000000000002 /* PerigeeCardsTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 110000070000000000000003 /* Build configuration list for PBXNativeTarget "PerigeeCardsTests" */;
+			buildPhases = (
+				110000060000000000000003 /* Sources */,
+				110000030000000000000002 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				1100000D0000000000000001 /* PBXTargetDependency */,
+			);
+			name = PerigeeCardsTests;
+			packageProductDependencies = (
+				110000090000000000000004 /* PerigeeAPI */,
+				110000090000000000000005 /* PerigeeUIKit */,
+			);
+			productName = PerigeeCardsTests;
+			productReference = 110000020000000000000009 /* PerigeeCardsTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -93,6 +143,11 @@
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 1600;
 				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					110000050000000000000002 = {
+						TestTargetID = 110000050000000000000001;
+					};
+				};
 			};
 			buildConfigurationList = 110000070000000000000001 /* Build configuration list for PBXProject "PerigeeCards" */;
 			compatibilityVersion = "Xcode 14.0";
@@ -111,6 +166,7 @@
 			projectRoot = "";
 			targets = (
 				110000050000000000000001 /* PerigeeCards */,
+				110000050000000000000002 /* PerigeeCardsTests */,
 			);
 		};
 /* End PBXProject section */
@@ -133,11 +189,28 @@
 			buildActionMask = 2147483647;
 			files = (
 				110000010000000000000001 /* AppDelegate.swift in Sources */,
+				110000010000000000000005 /* CardsRecoveryView.swift in Sources */,
 				110000010000000000000002 /* CardsViewController.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		110000060000000000000003 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				110000010000000000000006 /* CardsViewControllerTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		1100000D0000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 110000050000000000000001 /* PerigeeCards */;
+			targetProxy = 1100000C0000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		1100000B0000000000000001 /* Debug */ = {
@@ -145,8 +218,12 @@
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
+				ENABLE_TESTABILITY = YES;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_VERSION = 5.0;
 			};
 			name = Debug;
@@ -156,6 +233,7 @@
 			buildSettings = {
 				ALWAYS_SEARCH_USER_PATHS = NO;
 				CLANG_ENABLE_MODULES = YES;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.0;
@@ -166,14 +244,18 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGNING_ALLOWED = NO;
+				ENABLE_TESTABILITY = YES;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Info.plist;
+				INFOPLIST_PREPROCESS = YES;
+				INFOPLIST_PREPROCESSOR_DEFINITIONS = "CARDS_AUTOMATION=1";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.perigee.cards.ios;
 				PRODUCT_NAME = PerigeeCards;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -185,6 +267,7 @@
 				CODE_SIGNING_ALLOWED = NO;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Info.plist;
+				INFOPLIST_PREPROCESS = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -192,6 +275,44 @@
 				PRODUCT_BUNDLE_IDENTIFIER = dev.perigee.cards.ios;
 				PRODUCT_NAME = PerigeeCards;
 				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		1100000B0000000000000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGNING_ALLOWED = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.perigee.cards.ios.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PerigeeCards.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/PerigeeCards";
+			};
+			name = Debug;
+		};
+		1100000B0000000000000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGNING_ALLOWED = NO;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = dev.perigee.cards.ios.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/PerigeeCards.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/PerigeeCards";
 			};
 			name = Release;
 		};
@@ -212,6 +333,15 @@
 			buildConfigurations = (
 				1100000B0000000000000003 /* Debug */,
 				1100000B0000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		110000070000000000000003 /* Build configuration list for PBXNativeTarget "PerigeeCardsTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1100000B0000000000000005 /* Debug */,
+				1100000B0000000000000006 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
@@ -244,6 +374,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 1100000A0000000000000002 /* XCLocalSwiftPackageReference "../../../ios/BoltFFI" */;
 			productName = PerigeeBoltFFI;
+		};
+		110000090000000000000004 /* PerigeeAPI */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 1100000A0000000000000001 /* XCLocalSwiftPackageReference "../../../ios" */;
+			productName = PerigeeAPI;
+		};
+		110000090000000000000005 /* PerigeeUIKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 1100000A0000000000000001 /* XCLocalSwiftPackageReference "../../../ios" */;
+			productName = PerigeeUIKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

@@ -196,7 +196,8 @@ public final class PerigeeTextView: UIView {
             locale: env?.locale ?? "en",
             rtl: env?.rtl ?? false,
             widthPx: max(1, widthPx),
-            align: props.align
+            align: props.align,
+            generation: env?.metrics.generation
         )
     }
 
@@ -251,21 +252,42 @@ public final class TextUIKitBinding: UIKitComponentBinding {
     }
 }
 
-// MARK: - 3. Button (UIButton.Configuration + Liquid Glass on iOS 26+ + 44pt min hit target)
+// MARK: - 3. Button (Paint-only palette updates + Liquid Glass on iOS 26+ + 44pt min hit target)
 
 public final class PerigeeButtonView: UIButton {
     public static let minHitTargetPt: CGFloat = 44.0
 
     public let glassBackdrop: UIVisualEffectView
+    public private(set) var layoutPassCount: Int = 0
+    public private(set) var displayInvalidateCount: Int = 0
+    public private(set) var resolvedBackgroundColor: UIColor = .clear
+    public private(set) var resolvedForegroundColor: UIColor = .label
+    public private(set) var resolvedStrokeColor: UIColor?
+    public var titleText: String? { buttonTitleLabel.text }
+
+    private let chromeLayer = CALayer()
+    private let buttonTitleLabel = UILabel()
     private var pressHandler: (() -> Void)?
-    private var isRetro: Bool
+    private let isRetro: Bool
+    private var currentProps = ButtonProps()
+    private var backdropConfiguredForTonal: Bool = false
+    private var backdropInteractive: Bool = true
 
     public init(retro: Bool = false) {
         self.isRetro = retro
         self.glassBackdrop = UIVisualEffectView(effect: nil)
         super.init(frame: .zero)
+        layer.insertSublayer(chromeLayer, at: 0)
         glassBackdrop.isUserInteractionEnabled = false
+        glassBackdrop.isHidden = true
         insertSubview(glassBackdrop, at: 0)
+        buttonTitleLabel.textAlignment = .center
+        buttonTitleLabel.lineBreakMode = .byTruncatingTail
+        buttonTitleLabel.isUserInteractionEnabled = false
+        buttonTitleLabel.font = retro
+            ? UIFont.monospacedSystemFont(ofSize: 15, weight: .bold)
+            : UIFont.preferredFont(forTextStyle: .callout)
+        addSubview(buttonTitleLabel)
         addTarget(self, action: #selector(handleTouchUpInside), for: .touchUpInside)
     }
 
@@ -273,9 +295,28 @@ public final class PerigeeButtonView: UIButton {
         fatalError("init(coder:) has not been implemented")
     }
 
+    public override var isHighlighted: Bool {
+        didSet {
+            guard isHighlighted != oldValue else { return }
+            applyInteractiveOpacity(disabled: currentProps.disabled)
+        }
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
+        layoutPassCount += 1
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        chromeLayer.frame = bounds
+        CATransaction.commit()
         glassBackdrop.frame = bounds
+        let insetX: CGFloat = min(isRetro ? 10 : 8, bounds.width / 4)
+        buttonTitleLabel.frame = bounds.insetBy(dx: insetX, dy: 2)
+    }
+
+    public func resetDiagnostics() {
+        layoutPassCount = 0
+        displayInvalidateCount = 0
     }
 
     /// Expands hit testing to at least 44×44 pt per Apple HIG even when visual bounds are smaller.
@@ -286,7 +327,104 @@ public final class PerigeeButtonView: UIButton {
         return expanded.contains(point)
     }
 
+    private struct ResolvedColors {
+        let background: UIColor
+        let foreground: UIColor
+        let stroke: UIColor?
+        let glassTint: UIColor?
+    }
+
+    private func resolveColors(props: ButtonProps, theme: UIKitTheme) -> ResolvedColors {
+        let role: ColorRole = props.destructive ? .critical : .accent
+        let fill = theme.resolve(role, .fill)
+        let ink = theme.resolve(role, .ink)
+
+        if isRetro {
+            let bg: UIColor
+            let fg: UIColor
+            switch props.variant {
+            case .filled, .tonal:
+                bg = fill
+                fg = ink
+            case .outlined:
+                bg = theme.resolve(.surface, .fill)
+                fg = fill
+            case .plain:
+                bg = .clear
+                fg = fill
+            }
+            let stroke: UIColor? = props.variant == .plain ? nil : theme.palette.surfaceInk
+            return ResolvedColors(background: bg, foreground: fg, stroke: stroke, glassTint: nil)
+        }
+
+        switch props.variant {
+        case .filled:
+            return ResolvedColors(background: fill, foreground: ink, stroke: nil, glassTint: nil)
+        case .tonal:
+            let tintBg: UIColor
+            let tintFg: UIColor
+            if theme.overrides(role) {
+                tintBg = fill
+                tintFg = ink
+            } else {
+                tintBg = props.destructive ? theme.palette.criticalTonal : theme.palette.tonal
+                tintFg = props.destructive ? theme.palette.criticalTonalInk : theme.palette.tonalInk
+            }
+            let bg: UIColor = PerigeeGlass.isLiquidGlassAvailable ? .clear : tintBg
+            return ResolvedColors(
+                background: bg,
+                foreground: tintFg,
+                stroke: nil,
+                glassTint: fill.withAlphaComponent(0.22)
+            )
+        case .outlined:
+            return ResolvedColors(
+                background: .clear,
+                foreground: fill,
+                stroke: theme.palette.outline,
+                glassTint: nil
+            )
+        case .plain:
+            return ResolvedColors(background: .clear, foreground: fill, stroke: nil, glassTint: nil)
+        }
+    }
+
+    private func applyInteractiveOpacity(disabled: Bool) {
+        let opacity: Float = disabled ? 0.45 : (isHighlighted ? 0.82 : 1.0)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        chromeLayer.opacity = opacity
+        CATransaction.commit()
+        buttonTitleLabel.alpha = CGFloat(opacity)
+    }
+
+    private func applyPaintColors(_ colors: ResolvedColors, props: ButtonProps) {
+        resolvedBackgroundColor = colors.background
+        resolvedForegroundColor = colors.foreground
+        resolvedStrokeColor = colors.stroke
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        chromeLayer.backgroundColor = colors.background.cgColor
+        chromeLayer.borderColor = colors.stroke?.cgColor
+        CATransaction.commit()
+
+        buttonTitleLabel.textColor = colors.foreground
+        applyInteractiveOpacity(disabled: props.disabled)
+
+        if !isRetro && props.variant == .tonal, let glassTint = colors.glassTint {
+            if #available(iOS 26, *) {
+                if let glass = glassBackdrop.effect as? UIGlassEffect {
+                    glass.tintColor = glassTint
+                }
+            } else {
+                glassBackdrop.backgroundColor = glassTint.withAlphaComponent(0.18)
+            }
+        }
+    }
+
     func configure(props: ButtonProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
+        currentProps = props
         isEnabled = !props.disabled
         pressHandler = {
             if !props.disabled {
@@ -294,56 +432,40 @@ public final class PerigeeButtonView: UIButton {
             }
         }
 
-        let role: ColorRole = props.destructive ? .critical : .accent
-        let fill = theme.resolve(role, .fill)
-        let ink = theme.resolve(role, .ink)
+        let colors = resolveColors(props: props, theme: theme)
+        let cornerRadius: CGFloat = isRetro ? 2 : 12
+        let borderWidth: CGFloat = isRetro
+            ? (props.variant == .plain ? 0 : 2)
+            : (props.variant == .outlined ? 1 : 0)
 
-        var config: UIButton.Configuration
-        if isRetro {
-            config = .bordered()
-            config.cornerStyle = .fixed
-            config.background.cornerRadius = 2
-            config.background.strokeColor = theme.palette.surfaceInk
-            config.background.strokeWidth = 2
-            config.baseBackgroundColor = props.variant == .plain ? .clear : fill
-            config.baseForegroundColor = props.variant == .plain ? fill : ink
-            glassBackdrop.isHidden = true
-        } else {
-            switch props.variant {
-            case .filled:
-                config = .filled()
-                config.baseBackgroundColor = fill
-                config.baseForegroundColor = ink
-                glassBackdrop.isHidden = true
-            case .tonal:
-                config = .tinted()
-                let tintBg = props.destructive ? theme.palette.criticalTonal : theme.palette.tonal
-                let tintFg = props.destructive ? theme.palette.criticalTonalInk : theme.palette.tonalInk
-                config.baseBackgroundColor = PerigeeGlass.isLiquidGlassAvailable ? .clear : tintBg
-                config.baseForegroundColor = tintFg
-                glassBackdrop.isHidden = false
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        chromeLayer.cornerRadius = cornerRadius
+        chromeLayer.borderWidth = borderWidth
+        CATransaction.commit()
+
+        if !isRetro && props.variant == .tonal {
+            glassBackdrop.isHidden = false
+            if !backdropConfiguredForTonal || backdropInteractive != !props.disabled {
                 PerigeeGlass.applyBackdrop(
                     to: glassBackdrop,
                     style: .regular,
                     interactive: !props.disabled,
-                    tintColor: fill.withAlphaComponent(0.22),
-                    cornerRadius: 12
+                    tintColor: colors.glassTint,
+                    cornerRadius: cornerRadius
                 )
-            case .outlined:
-                config = .bordered()
-                config.baseBackgroundColor = .clear
-                config.baseForegroundColor = fill
-                config.background.strokeColor = theme.palette.outline
-                config.background.strokeWidth = 1
-                glassBackdrop.isHidden = true
-            case .plain:
-                config = .plain()
-                config.baseForegroundColor = fill
-                glassBackdrop.isHidden = true
+                backdropConfiguredForTonal = true
+                backdropInteractive = !props.disabled
             }
+        } else {
+            glassBackdrop.isHidden = true
+            backdropConfiguredForTonal = false
         }
-        config.title = props.label
-        configuration = config
+
+        if buttonTitleLabel.text != props.label {
+            buttonTitleLabel.text = props.label
+        }
+        applyPaintColors(colors, props: props)
 
         var traits: UIAccessibilityTraits = [.button]
         if props.disabled { traits.insert(.notEnabled) }
@@ -354,6 +476,15 @@ public final class PerigeeButtonView: UIButton {
             defaultLabel: props.label,
             defaultTraits: traits
         )
+    }
+
+    /// Paint-only update: resolves and applies button colors without triggering layout.
+    func updateAppearanceOnly(props: ButtonProps, theme: UIKitTheme) {
+        currentProps = props
+        let colors = resolveColors(props: props, theme: theme)
+        applyPaintColors(colors, props: props)
+        displayInvalidateCount += 1
+        setNeedsDisplay()
     }
 
     /// Triggers the button's press handler directly (useful in hostless XCTest environments where `UIApp` is nil).
@@ -409,6 +540,11 @@ public final class ButtonUIKitBinding: UIKitComponentBinding {
             node: scope.node
         )
     }
+
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<ButtonProps>) {
+        guard let button = view as? PerigeeButtonView else { return }
+        button.updateAppearanceOnly(props: scope.props, theme: scope.theme)
+    }
 }
 
 // MARK: - 4. Scroll (UIScrollView with contentSize from Taffy Place.content)
@@ -448,6 +584,10 @@ public final class ScrollUIKitBinding: UIKitComponentBinding {
             )
         }
         SharedViewStyle.applyAccessibility(to: scroll, shared: scope.shared, node: scope.node)
+    }
+
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<ScrollProps>) {
+        view.setNeedsDisplay()
     }
 }
 
@@ -507,9 +647,7 @@ public final class ImageUIKitBinding: UIKitComponentBinding {
 
     public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<ImageProps>) {
         guard let imageView = view as? UIImageView else { return }
-        if let tint = scope.props.tint {
-            imageView.tintColor = scope.theme.resolve(tint)
-        }
+        imageView.tintColor = scope.props.tint.map { scope.theme.resolve($0) }
         imageView.setNeedsDisplay()
     }
 }
@@ -549,6 +687,11 @@ public final class PerigeeSwitchView: UISwitch {
         accessibilityValue = props.checked ? "1" : "0"
     }
 
+    func updateAppearanceOnly(theme: UIKitTheme) {
+        onTintColor = theme.resolve(.accent, .fill)
+        setNeedsDisplay()
+    }
+
     @objc private func handleValueChanged() {
         changeHandler?(isOn)
     }
@@ -575,6 +718,11 @@ public final class SwitchUIKitBinding: UIKitComponentBinding {
     public func updateView(_ view: UIView, scope: UIKitNodeScope<SwitchProps>) {
         guard let sw = view as? PerigeeSwitchView else { return }
         sw.configure(props: scope.props, theme: scope.theme, emitter: scope.emitter, shared: scope.shared, node: scope.node)
+    }
+
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<SwitchProps>) {
+        guard let sw = view as? PerigeeSwitchView else { return }
+        sw.updateAppearanceOnly(theme: scope.theme)
     }
 }
 
@@ -616,6 +764,11 @@ public final class PerigeeSliderView: UISlider {
             node: node,
             defaultTraits: traits
         )
+    }
+
+    func updateAppearanceOnly(theme: UIKitTheme) {
+        minimumTrackTintColor = theme.resolve(.accent, .fill)
+        setNeedsDisplay()
     }
 
     private func snappedValue() -> Double {
@@ -662,17 +815,33 @@ public final class SliderUIKitBinding: UIKitComponentBinding {
         guard let slider = view as? PerigeeSliderView else { return }
         slider.configure(props: scope.props, theme: scope.theme, emitter: scope.emitter, shared: scope.shared, node: scope.node)
     }
+
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<SliderProps>) {
+        guard let slider = view as? PerigeeSliderView else { return }
+        slider.updateAppearanceOnly(theme: scope.theme)
+    }
 }
 
 // MARK: - 8. TextInput (UITextField with markedTextRange IME deferral, editSeq guard, UTF-16 clamping, reportSize)
 
 public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
     public private(set) var localEditSeq: Int32 = 0
-    private var pendingPropValue: String?
+    public private(set) var lastAppliedSeq: Int32 = 0
+    private var pendingReplacement: (value: String, seq: Int32)?
+    private var editorText: String = ""
+    private var wasComposing: Bool = false
+    private var markedTextActive: Bool = false
+    private var isSyncingFromEngine: Bool = false
     private var emitter: UIKitEmitter?
     private var reportSizeCallback: ((Int32, Int32) -> Void)?
     private var scale: CGFloat = 1.0
+    private var currentMeasureRev: UInt64?
+    private var lastReportedMeasureRev: UInt64?
     private var lastReportedPx: (Int32, Int32) = (0, 0)
+
+    private var isEffectivelyComposing: Bool {
+        markedTextRange != nil || markedTextActive
+    }
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -692,27 +861,22 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
     ) {
         self.emitter = scope.emitter
         self.scale = scope.surroundings?.scale ?? 1.0
+        self.currentMeasureRev = scope.measureRev
         self.reportSizeCallback = { widthPx, heightPx in
             scope.reportSize(widthPx: widthPx, heightPx: heightPx)
         }
 
         isEnabled = !props.disabled
-        placeholder = props.placeholder
-        isSecureTextEntry = props.secure
+        if placeholder != props.placeholder {
+            placeholder = props.placeholder
+        }
+        if isSecureTextEntry != props.secure {
+            isSecureTextEntry = props.secure
+        }
         textColor = theme.resolve(.surface, .ink)
         tintColor = theme.resolve(.accent, .fill)
 
-        // Guard against clobbering uncommitted local edits or active IME composition (`markedTextRange`).
-        if props.editSeq >= localEditSeq {
-            if markedTextRange != nil {
-                pendingPropValue = props.value
-            } else {
-                pendingPropValue = nil
-                if text != props.value {
-                    text = props.value
-                }
-            }
-        }
+        applyProgrammatic(value: props.value, editSeq: props.editSeq)
 
         var traits: UIAccessibilityTraits = []
         if props.disabled { traits.insert(.notEnabled) }
@@ -727,42 +891,154 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
         reportIntrinsicSizeIfNeeded()
     }
 
-    func resetEditState() {
-        localEditSeq = 0
-        pendingPropValue = nil
+    /// Paint-only update: resolves text and cursor colors without triggering layout or island reporting.
+    func updateAppearanceOnly(theme: UIKitTheme) {
+        textColor = theme.resolve(.surface, .ink)
+        tintColor = theme.resolve(.accent, .fill)
+        setNeedsDisplay()
+    }
+
+    @discardableResult
+    private func applyProgrammatic(value: String, editSeq: Int32) -> Bool {
+        // Reject stale programmatic updates whose editSeq precedes live local edits or last applied seq.
+        guard editSeq >= localEditSeq && editSeq >= lastAppliedSeq else {
+            return false
+        }
+        if isEffectivelyComposing {
+            if pendingReplacement == nil || editSeq >= pendingReplacement!.seq {
+                pendingReplacement = (value, editSeq)
+            }
+            return false
+        }
+        if (text ?? "") == value && editSeq == lastAppliedSeq {
+            return false
+        }
+        applyProgrammaticImmediately(value: value, editSeq: editSeq)
+        return true
+    }
+
+    private func applyProgrammaticImmediately(value: String, editSeq: Int32) {
+        isSyncingFromEngine = true
+        defer { isSyncingFromEngine = false }
+        if text != value {
+            text = value
+        }
+        editorText = value
+        lastAppliedSeq = max(lastAppliedSeq, editSeq)
+        localEditSeq = max(localEditSeq, editSeq)
+        pendingReplacement = nil
+        wasComposing = false
+        markedTextActive = false
+    }
+
+    func resetEditState(value: String = "", editSeq: Int32 = 0) {
+        isSyncingFromEngine = true
+        defer { isSyncingFromEngine = false }
+        localEditSeq = editSeq
+        lastAppliedSeq = editSeq
+        pendingReplacement = nil
+        wasComposing = false
+        markedTextActive = false
+        lastReportedMeasureRev = nil
+        lastReportedPx = (0, 0)
+        if text != value {
+            text = value
+        }
+        editorText = value
     }
 
     public func reportIntrinsicSizeIfNeeded() {
+        guard currentMeasureRev != nil else { return }
         let fitting = sizeThatFits(CGSize(width: max(bounds.width, 120), height: CGFloat.greatestFiniteMagnitude))
         let wPx = Int32(ceil(max(44, fitting.width) * scale))
         let hPx = Int32(ceil(max(44, fitting.height) * scale))
-        if lastReportedPx != (wPx, hPx) {
+        if lastReportedMeasureRev != currentMeasureRev || lastReportedPx != (wPx, hPx) {
+            lastReportedMeasureRev = currentMeasureRev
             lastReportedPx = (wPx, hPx)
             reportSizeCallback?(wPx, hPx)
         }
     }
 
-    /// Clamps a UTF-16 selection offset safely within `[0, text.utf16.count]`.
+    /// Clamps a UTF-16 selection offset safely within `[0, text.utf16.count]` without splitting surrogate pairs.
     public static func clampUTF16(_ offset: Int, in text: String) -> Int32 {
-        Int32(max(0, min(offset, text.utf16.count)))
+        let utf16 = Array(text.utf16)
+        let clamped = max(0, min(offset, utf16.count))
+        if clamped > 0 && clamped < utf16.count {
+            let prev = utf16[clamped - 1]
+            let curr = utf16[clamped]
+            if (0xD800...0xDBFF).contains(prev) && (0xDC00...0xDFFF).contains(curr) {
+                return Int32(clamped - 1)
+            }
+        }
+        return Int32(clamped)
+    }
+
+    public override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        super.setMarkedText(markedText, selectedRange: selectedRange)
+        markedTextActive = (markedTextRange != nil) || (markedText != nil && !(markedText?.isEmpty ?? true))
+        processUserEdit(composing: isEffectivelyComposing)
+    }
+
+    public override func unmarkText() {
+        super.unmarkText()
+        markedTextActive = (markedTextRange != nil)
+        processUserEdit(composing: isEffectivelyComposing)
+    }
+
+    public override func insertText(_ text: String) {
+        super.insertText(text)
+        if markedTextRange == nil {
+            markedTextActive = false
+        }
+        processUserEdit(composing: isEffectivelyComposing)
     }
 
     @objc private func handleEditingChanged() {
-        // Defer emitting/applying while IME composition is active.
-        guard markedTextRange == nil else { return }
-        if let deferred = pendingPropValue, deferred == text {
-            pendingPropValue = nil
+        if isFirstResponder && markedTextRange == nil {
+            markedTextActive = false
         }
-        let current = text ?? ""
-        localEditSeq += 1
+        processUserEdit(composing: isEffectivelyComposing)
+    }
 
+    private func processUserEdit(composing: Bool) {
+        guard !isSyncingFromEngine else { return }
+        let current = text ?? ""
+        let textChanged = current != editorText
+        let compositionEnded = wasComposing && !composing
+
+        editorText = current
+        wasComposing = composing
+
+        if textChanged {
+            localEditSeq += 1
+            emitCurrentEdit(text: current, seq: localEditSeq)
+            reportIntrinsicSizeIfNeeded()
+        }
+
+        if compositionEnded {
+            flushPendingReplacementIfValid()
+        }
+    }
+
+    private func flushPendingReplacementIfValid() {
+        guard !isEffectivelyComposing, let pending = pendingReplacement else { return }
+        pendingReplacement = nil
+        if pending.seq >= localEditSeq && pending.seq >= lastAppliedSeq {
+            applyProgrammaticImmediately(value: pending.value, editSeq: pending.seq)
+            reportIntrinsicSizeIfNeeded()
+        }
+    }
+
+    private func emitCurrentEdit(text current: String, seq: Int32) {
         let startUTF16: Int32
         let endUTF16: Int32
         if let selectedRange = selectedTextRange {
             let s = offset(from: beginningOfDocument, to: selectedRange.start)
             let e = offset(from: beginningOfDocument, to: selectedRange.end)
-            startUTF16 = Self.clampUTF16(s, in: current)
-            endUTF16 = Self.clampUTF16(e, in: current)
+            let clampedS = Self.clampUTF16(s, in: current)
+            let clampedE = Self.clampUTF16(e, in: current)
+            startUTF16 = min(clampedS, clampedE)
+            endUTF16 = max(clampedS, clampedE)
         } else {
             let end = Int32(current.utf16.count)
             startUTF16 = end
@@ -770,11 +1046,16 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
         }
         emitter?.emit(TextInputCodec.onEdit(
             text: current,
-            seq: localEditSeq,
+            seq: seq,
             selectionStart: startUTF16,
             selectionEnd: endUTF16
         ))
-        reportIntrinsicSizeIfNeeded()
+    }
+
+    public func textFieldDidEndEditing(_ textField: UITextField) {
+        markedTextActive = false
+        wasComposing = false
+        flushPendingReplacementIfValid()
     }
 
     public func textFieldShouldReturn(_ textField: UITextField) -> Bool {
@@ -803,29 +1084,72 @@ public final class TextInputUIKitBinding: UIKitComponentBinding {
         input.configure(props: scope.props, theme: scope.theme, scope: scope)
     }
 
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<TextInputProps>) {
+        guard let input = view as? PerigeeTextInputView else { return }
+        input.updateAppearanceOnly(theme: scope.theme)
+    }
+
     public func reset(scope: UIKitNodeScope<TextInputProps>) {
         if let input = scope.node.view as? PerigeeTextInputView {
-            input.resetEditState()
+            input.resetEditState(value: scope.props.value, editSeq: scope.props.editSeq)
         }
     }
 }
 
-// MARK: - 9. List (Virtualized UIScrollView emitting onViewport)
+// MARK: - 9. List (Virtualized UIScrollView with windowOffset childContainer, scrollRevision viewportTop & viewport reporting)
 
 public final class PerigeeListView: UIScrollView, UIScrollViewDelegate {
+    private static let movingThrottlePx: Int32 = 8
+
+    /// Subview positioned at `props.windowOffset` that hosts mounted virtualized rows.
+    public let contentContainer = UIView()
+
     private var emitter: UIKitEmitter?
     private var currentProps = ListProps()
     private var scale: CGFloat = 1.0
+    private var appliedScrollRevision: Int32?
+    private var isApplyingProgrammaticOffset: Bool = false
+    private var lastViewportSizePt: CGSize = .zero
+    private var lastReportedDimensions: (mainPx: Int32, crossPx: Int32, axis: ListAxis)?
+    private var lastReportedTopPx: Int32?
     private var lastOffset: CGFloat = 0
     private var lastTimestamp: TimeInterval = 0
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
         delegate = self
+        contentContainer.translatesAutoresizingMaskIntoConstraints = true
+        addSubview(contentContainer)
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    public override var frame: CGRect {
+        didSet {
+            if frame.size != oldValue.size && bounds.width > 0 && bounds.height > 0 {
+                lastViewportSizePt = bounds.size
+                emitViewportForCurrentSizeIfNeeded()
+            }
+        }
+    }
+
+    public override var bounds: CGRect {
+        didSet {
+            if bounds.size != oldValue.size && bounds.width > 0 && bounds.height > 0 {
+                lastViewportSizePt = bounds.size
+                emitViewportForCurrentSizeIfNeeded()
+            }
+        }
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        if bounds.width > 0 && bounds.height > 0 {
+            lastViewportSizePt = bounds.size
+            emitViewportForCurrentSizeIfNeeded()
+        }
     }
 
     func configure(props: ListProps, scope: UIKitNodeScope<ListProps>) {
@@ -837,40 +1161,177 @@ public final class PerigeeListView: UIScrollView, UIScrollViewDelegate {
 
         let viewportW = CGFloat(scope.rect.width) / scale
         let viewportH = CGFloat(scope.rect.height) / scale
+        lastViewportSizePt = CGSize(width: viewportW, height: viewportH)
+
+        let nextContentSize: CGSize
         if let extent = props.contentExtent {
+            let extentPt = CGFloat(extent.isFinite ? max(0, extent) : 0)
             if props.axis == .vertical {
-                contentSize = CGSize(width: viewportW, height: max(viewportH, CGFloat(extent)))
+                nextContentSize = CGSize(width: viewportW, height: max(viewportH, extentPt))
             } else {
-                contentSize = CGSize(width: max(viewportW, CGFloat(extent)), height: viewportH)
+                nextContentSize = CGSize(width: max(viewportW, extentPt), height: viewportH)
             }
         } else if let content = scope.contentSize {
-            contentSize = CGSize(width: CGFloat(content.width) / scale, height: CGFloat(content.height) / scale)
+            nextContentSize = CGSize(
+                width: CGFloat(content.width) / scale,
+                height: CGFloat(content.height) / scale
+            )
+        } else {
+            nextContentSize = CGSize(width: viewportW, height: viewportH)
         }
+        if contentSize != nextContentSize {
+            contentSize = nextContentSize
+        }
+
+        // Offset mounted child rectangles by logical windowOffset via the dedicated childContainer.
+        let offsetPt = CGFloat(props.windowOffset.isFinite ? max(0, props.windowOffset) : 0)
+        let targetContainerFrame: CGRect
+        if props.axis == .vertical {
+            targetContainerFrame = CGRect(
+                x: 0,
+                y: offsetPt,
+                width: nextContentSize.width,
+                height: max(0, nextContentSize.height - offsetPt)
+            )
+        } else {
+            targetContainerFrame = CGRect(
+                x: offsetPt,
+                y: 0,
+                width: max(0, nextContentSize.width - offsetPt),
+                height: nextContentSize.height
+            )
+        }
+        if contentContainer.frame != targetContainerFrame {
+            contentContainer.frame = targetContainerFrame
+        }
+
+        // Apply viewportTop only on mount or when scrollRevision advances so live native scrolling is preserved.
+        if props.contentExtent != nil && appliedScrollRevision != props.scrollRevision {
+            appliedScrollRevision = props.scrollRevision
+            let targetTopPt = CGFloat(props.viewportTop.isFinite ? max(0, props.viewportTop) : 0)
+            let clampedOffset: CGPoint
+            let mainClamped: CGFloat
+            if props.axis == .vertical {
+                let maxY = max(0, nextContentSize.height - viewportH)
+                mainClamped = min(targetTopPt, maxY)
+                clampedOffset = CGPoint(x: 0, y: mainClamped)
+            } else {
+                let maxX = max(0, nextContentSize.width - viewportW)
+                mainClamped = min(targetTopPt, maxX)
+                clampedOffset = CGPoint(x: mainClamped, y: 0)
+            }
+            isApplyingProgrammaticOffset = true
+            if contentOffset != clampedOffset {
+                setContentOffset(clampedOffset, animated: false)
+            }
+            isApplyingProgrammaticOffset = false
+            lastOffset = mainClamped
+            lastReportedTopPx = Int32(round(mainClamped * scale))
+        }
+
         SharedViewStyle.applyAccessibility(to: self, shared: scope.shared, node: scope.node)
+
+        // Emit initial viewport on first valid non-zero size, or whenever viewport dimensions/axis change.
+        let mainPx = props.axis == .vertical ? scope.rect.height : scope.rect.width
+        let crossPx = props.axis == .vertical ? scope.rect.width : scope.rect.height
+        emitViewportIfDimensionsChanged(mainPx: mainPx, crossPx: crossPx)
+    }
+
+    func resetListState() {
+        appliedScrollRevision = nil
+        lastReportedDimensions = nil
+        lastReportedTopPx = nil
+        lastOffset = 0
+        lastTimestamp = 0
     }
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        emitViewport()
+        guard !isApplyingProgrammaticOffset else { return }
+        emitViewport(moving: isDragging || isDecelerating)
     }
 
-    public func emitViewport() {
+    public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate {
+            emitViewport(moving: false)
+        }
+    }
+
+    public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        emitViewport(moving: false)
+    }
+
+    private func emitViewportForCurrentSizeIfNeeded() {
+        guard !isApplyingProgrammaticOffset else { return }
+        let mainPt = currentProps.axis == .vertical ? bounds.height : bounds.width
+        let crossPt = currentProps.axis == .vertical ? bounds.width : bounds.height
+        let mainPx = Int32(round(mainPt * scale))
+        let crossPx = Int32(round(crossPt * scale))
+        emitViewportIfDimensionsChanged(mainPx: mainPx, crossPx: crossPx)
+    }
+
+    private func emitViewportIfDimensionsChanged(mainPx: Int32, crossPx: Int32) {
+        guard mainPx > 0 && crossPx > 0 else { return }
+        guard let emitter, emitter.handles(ListEvents.onViewport) else { return }
+        let nextDims = (mainPx: mainPx, crossPx: crossPx, axis: currentProps.axis)
+        if let prev = lastReportedDimensions,
+           prev.mainPx == nextDims.mainPx && prev.crossPx == nextDims.crossPx && prev.axis == nextDims.axis {
+            return
+        }
+        let mainOffset = max(0, currentProps.axis == .vertical ? contentOffset.y : contentOffset.x)
+        let topPx = Int32(round(mainOffset * scale))
+        lastReportedDimensions = nextDims
+        lastReportedTopPx = topPx
+        lastOffset = mainOffset
+        lastTimestamp = ProcessInfo.processInfo.systemUptime
+        emitter.emit(ListCodec.onViewport(
+            topPx: topPx,
+            heightPx: mainPx,
+            velocity: 0.0,
+            density: Double(scale),
+            overscan: currentProps.overscan,
+            scrollRevision: currentProps.scrollRevision,
+            crossPx: crossPx
+        ))
+    }
+
+    public func emitViewport(moving: Bool = false) {
+        guard let emitter, emitter.handles(ListEvents.onViewport) else { return }
+        let viewportSize = (bounds.width > 0 && bounds.height > 0) ? bounds.size : lastViewportSizePt
+        let mainExtent = currentProps.axis == .vertical ? viewportSize.height : viewportSize.width
+        let crossExtent = currentProps.axis == .vertical ? viewportSize.width : viewportSize.height
+        let mainPx = Int32(round(mainExtent * scale))
+        let crossPx = Int32(round(crossExtent * scale))
+        guard mainPx > 0 && crossPx > 0 else { return }
+
         let now = ProcessInfo.processInfo.systemUptime
-        let mainOffset = currentProps.axis == .vertical ? contentOffset.y : contentOffset.x
-        let mainExtent = currentProps.axis == .vertical ? bounds.height : bounds.width
-        let crossExtent = currentProps.axis == .vertical ? bounds.width : bounds.height
+        let mainOffset = max(0, currentProps.axis == .vertical ? contentOffset.y : contentOffset.x)
+        let topPx = Int32(round(mainOffset * scale))
+        let nextDims = (mainPx: mainPx, crossPx: crossPx, axis: currentProps.axis)
+        let dimsChanged = lastReportedDimensions.map {
+            $0.mainPx != nextDims.mainPx || $0.crossPx != nextDims.crossPx || $0.axis != nextDims.axis
+        } ?? true
+
+        if !dimsChanged, let prevTop = lastReportedTopPx {
+            if topPx == prevTop || (moving && abs(topPx - prevTop) < Self.movingThrottlePx) {
+                return
+            }
+        }
+
         let dt = max(0.001, now - lastTimestamp)
-        let velocity = lastTimestamp > 0 ? Double((mainOffset - lastOffset) / CGFloat(dt)) : 0.0
+        let velocity = lastTimestamp > 0 ? Double((mainOffset - lastOffset) * scale / CGFloat(dt)) : 0.0
         lastOffset = mainOffset
         lastTimestamp = now
+        lastReportedDimensions = nextDims
+        lastReportedTopPx = topPx
 
-        emitter?.emit(ListCodec.onViewport(
-            topPx: Int32(round(mainOffset * scale)),
-            heightPx: Int32(round(mainExtent * scale)),
+        emitter.emit(ListCodec.onViewport(
+            topPx: topPx,
+            heightPx: mainPx,
             velocity: velocity,
             density: Double(scale),
             overscan: currentProps.overscan,
             scrollRevision: currentProps.scrollRevision,
-            crossPx: Int32(round(crossExtent * scale))
+            crossPx: crossPx
         ))
     }
 }
@@ -893,6 +1354,20 @@ public final class ListUIKitBinding: UIKitComponentBinding {
     public func updateView(_ view: UIView, scope: UIKitNodeScope<ListProps>) {
         guard let list = view as? PerigeeListView else { return }
         list.configure(props: scope.props, scope: scope)
+    }
+
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<ListProps>) {
+        view.setNeedsDisplay()
+    }
+
+    public func childContainer(for view: UIView) -> UIView {
+        (view as? PerigeeListView)?.contentContainer ?? view
+    }
+
+    public func reset(scope: UIKitNodeScope<ListProps>) {
+        if let list = scope.node.view as? PerigeeListView {
+            list.resetListState()
+        }
     }
 }
 #endif

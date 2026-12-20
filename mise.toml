@@ -214,8 +214,9 @@ run = "swift test --package-path ios"
 description = "Build arm64 iOS simulator XCFrameworks and Swift BoltFFI bindings for Cards and Tracker"
 run = """
 set -eu
-(cd samples/cards/bridge && boltffi pack apple --release --simulator-only)
-(cd samples/tracker/bridge && boltffi pack apple --release --simulator-only)
+export IPHONEOS_DEPLOYMENT_TARGET=17.0
+(cd samples/cards/bridge && boltffi pack apple --release --deny-skipped)
+(cd samples/tracker/bridge && boltffi pack apple --release --deny-skipped)
 """
 
 [tasks.check-ios-simulator]
@@ -223,11 +224,12 @@ description = "Run UIKit and both real adapters on a booted iOS simulator"
 depends = ["ios-bridge", "cards-assets", "tracker-assets"]
 run = """
 set -eu
-SIM_ID="$(xcrun simctl list devices booted 'iOS' | grep -oE '[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}' | head -n 1)"
+SIM_ID="$(xcrun simctl list devices booted iOS | grep -oE '[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}' | head -n 1)"
 test -n "$SIM_ID" || { echo "Boot an iOS simulator first"; exit 1; }
 for pair in ios:Perigee-Package ios/BoltFFI:PerigeeBoltFFI ios/BoltFFI-Tracker:PerigeeTrackerBoltFFI; do
     (cd "${pair%:*}" && xcodebuild test -quiet -scheme "${pair#*:}" -destination "platform=iOS Simulator,id=$SIM_ID" -parallel-testing-enabled NO)
 done
+xcodebuild test -quiet -project samples/cards/ios/PerigeeCards.xcodeproj -scheme PerigeeCards -destination "platform=iOS Simulator,id=$SIM_ID" -parallel-testing-enabled NO
 """
 
 [tasks.ios-cards]
@@ -235,10 +237,45 @@ description = "Build, install, and launch PerigeeCards on the booted iOS Simulat
 depends = ["cards-assets", "ios-bridge"]
 run = """
 set -eu
-SIM_ID="$(xcrun simctl list devices booted | grep -oE '[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}' | head -n 1)"
+SIM_ID="$(xcrun simctl list devices booted iOS | grep -oE '[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}' | head -n 1)"
 if [ -z "$SIM_ID" ]; then echo "No booted iOS simulator found"; exit 1; fi
 xcodebuild -project samples/cards/ios/PerigeeCards.xcodeproj -scheme PerigeeCards -configuration Debug -destination "platform=iOS Simulator,id=$SIM_ID" -derivedDataPath build/ios-cards -quiet build
 xcrun simctl terminate "$SIM_ID" dev.perigee.cards.ios >/dev/null 2>&1 || true
 xcrun simctl install "$SIM_ID" build/ios-cards/Build/Products/Debug-iphonesimulator/PerigeeCards.app
 xcrun simctl launch "$SIM_ID" dev.perigee.cards.ios
+"""
+
+[tasks.check-ios-release]
+description = "Check simulator dead stripping, link map, dSYM and symbol lookup"
+depends = ["cards-assets", "ios-bridge"]
+run = """
+set -eu
+out="$PWD/build/ios-release"
+xcodebuild -project samples/cards/ios/PerigeeCards.xcodeproj -scheme PerigeeCards -configuration Release -destination 'generic/platform=iOS Simulator' -derivedDataPath "$out" -quiet build ARCHS=arm64 ONLY_ACTIVE_ARCH=YES DEBUG_INFORMATION_FORMAT=dwarf-with-dsym LD_GENERATE_MAP_FILE=YES DEAD_CODE_STRIPPING=YES
+products="$out/Build/Products/Release-iphonesimulator"
+binary="$products/PerigeeCards.app/PerigeeCards"
+if plutil -extract CFBundleURLTypes xml1 -o - "$products/PerigeeCards.app/Info.plist" >/dev/null 2>&1; then
+    echo "Release Cards must omit debug automation URLs"
+    exit 1
+fi
+symbols="$products/PerigeeCards.app.dSYM/Contents/Resources/DWARF/PerigeeCards"
+map="$(find "$out" -name 'PerigeeCards-LinkMap*arm64*.txt' -print -quit)"
+test -s "$map"
+grep -q '^# Dead Stripped Symbols:' "$map"
+uuid="$(xcrun dwarfdump --uuid "$binary" | awk '{print $2}')"
+test -n "$uuid"
+test "$uuid" = "$(xcrun dwarfdump --uuid "$symbols" | awk '{print $2}')"
+# Simulate a fault inside viewDidLoad at a different load address.
+entry="$(awk '$1 ~ /^0x/ && $NF ~ /14ViewControllerC11viewDidLoadyyF$/ {print $1; exit}' "$map")"
+test -n "$entry"
+load=0x110000000
+pc="$(printf '0x%x' "$((entry - 0x100000000 + load + 32))")"
+resolved="$(xcrun atos -arch arm64 -o "$symbols" -l "$load" "$pc")"
+echo "Release simulator $uuid, $pc -> $resolved"
+echo "$resolved" | grep -Eq 'CardsViewController.*CardsViewController.swift:[1-9]'
+archive="$out/symbols/$uuid"
+mkdir -p "$archive"
+ditto "$products/PerigeeCards.app.dSYM" "$archive/PerigeeCards.app.dSYM"
+cp "$map" "$archive/LinkMap.txt"
+echo "$uuid $load $pc $resolved" > "$archive/synthetic-frame.txt"
 """

@@ -3,39 +3,439 @@ import Foundation
 import PerigeeAPI
 import UIKit
 
-// MARK: - 10. Stack (Navigation stack with back/gesture transition tokens & canDismiss)
+// MARK: - 10. Stack (Navigation stack with active selection, swipe-back tokens, UI back controls & lifecycle)
 
-public final class PerigeeStackView: UIView {
-    public private(set) var currentProps = StackProps()
-    private var emitter: UIKitEmitter?
+/// Result of handling a back action on a `PerigeeStackView`.
+public enum StackBackOutcome: Equatable, Sendable {
+    case blocked
+    case committed(Int32)
+    case ignored
+}
+
+/// Deterministic back and interactive swipe-back transition coordinator isolated per `PerigeeStackView`.
+/// Emits `onBackBlocked` when dismissal is disallowed, or balanced `begin` -> `commit` / `cancel`
+/// transition tokens when allowed.
+public final class StackBackController {
     private var nextToken: Int32 = 1
+    public private(set) var activeToken: Int32?
+    private var activeEmitter: UIKitEmitter?
+    private var activeRouteKey: (nodeId: UInt64?, activeId: String?)?
+
+    public init() {}
+
+    public func advancePast(_ token: Int32) {
+        if token >= nextToken && token < Int32.max {
+            nextToken = token + 1
+        }
+    }
+
+    @discardableResult
+    public func syncRoute(
+        activeNodeId: UInt64?,
+        activeId: String?,
+        canPredictBack: Bool,
+        emitter: UIKitEmitter
+    ) -> Int32? {
+        let changed: Bool
+        if let prev = activeRouteKey {
+            changed = prev.nodeId != activeNodeId || prev.activeId != activeId
+        } else {
+            changed = false
+        }
+        activeRouteKey = (activeNodeId, activeId)
+        if !canPredictBack || changed {
+            return cancelPredictiveBack(emitter: emitter)
+        }
+        return nil
+    }
+
+    @discardableResult
+    public func beginPredictiveBack(
+        canDismiss: Bool,
+        emitter: UIKitEmitter,
+        activeScreenEmitter: UIKitEmitter? = nil,
+        activeScreenCanDismiss: Bool = true
+    ) -> Int32? {
+        if !canDismiss {
+            cancelPredictiveBack(emitter: emitter)
+            if !activeScreenCanDismiss {
+                activeScreenEmitter?.emit(ScreenCodec.onBackBlocked())
+            }
+            emitter.emit(StackCodec.onBackBlocked())
+            return nil
+        }
+        if activeToken != nil {
+            cancelPredictiveBack(emitter: emitter)
+        }
+        let token = allocateToken()
+        activeToken = token
+        activeEmitter = emitter
+        emitter.emit(StackCodec.onTransition(token: token, phase: .begin))
+        return token
+    }
+
+    @discardableResult
+    public func commitPredictiveBack(
+        emitter: UIKitEmitter? = nil,
+        matching expectedToken: Int32? = nil
+    ) -> Int32? {
+        guard let token = activeToken else { return nil }
+        if let expectedToken, token != expectedToken { return nil }
+        let target = emitter ?? activeEmitter
+        activeToken = nil
+        activeEmitter = nil
+        target?.emit(StackCodec.onTransition(token: token, phase: .commit))
+        return token
+    }
+
+    @discardableResult
+    public func cancelPredictiveBack(
+        emitter: UIKitEmitter? = nil,
+        matching expectedToken: Int32? = nil
+    ) -> Int32? {
+        guard let token = activeToken else { return nil }
+        if let expectedToken, token != expectedToken { return nil }
+        let target = emitter ?? activeEmitter
+        activeToken = nil
+        activeEmitter = nil
+        target?.emit(StackCodec.onTransition(token: token, phase: .cancel))
+        return token
+    }
+
+    @discardableResult
+    public func handleBack(
+        canDismiss: Bool,
+        emitter: UIKitEmitter,
+        activeScreenEmitter: UIKitEmitter? = nil,
+        activeScreenCanDismiss: Bool = true
+    ) -> StackBackOutcome {
+        if !canDismiss {
+            cancelPredictiveBack(emitter: emitter)
+            if !activeScreenCanDismiss {
+                activeScreenEmitter?.emit(ScreenCodec.onBackBlocked())
+            }
+            emitter.emit(StackCodec.onBackBlocked())
+            return .blocked
+        }
+        let token: Int32
+        if let existing = activeToken {
+            token = existing
+        } else {
+            token = allocateToken()
+            emitter.emit(StackCodec.onTransition(token: token, phase: .begin))
+        }
+        activeToken = nil
+        activeEmitter = nil
+        emitter.emit(StackCodec.onTransition(token: token, phase: .commit))
+        return .committed(token)
+    }
+
+    public func reset(emitter: UIKitEmitter? = nil) {
+        cancelPredictiveBack(emitter: emitter)
+        activeToken = nil
+        activeEmitter = nil
+        activeRouteKey = nil
+    }
+
+    private func allocateToken() -> Int32 {
+        let token = nextToken
+        if nextToken < Int32.max {
+            nextToken += 1
+        }
+        return token
+    }
+}
+
+public final class PerigeeStackView: UIView, UIGestureRecognizerDelegate, PerigeeChildSyncAware {
+    public let contentContainer = UIView()
+    public let backController = StackBackController()
+    public let swipeBackGestureRecognizer = UIScreenEdgePanGestureRecognizer()
+
+    public private(set) var currentProps = StackProps()
+    public private(set) var childNodes: [UIKitNode] = []
+    public private(set) var activeChildNode: UIKitNode?
+    public var activeChildView: UIView? { activeChildNode?.view }
+
+    private var emitter: UIKitEmitter?
+    private var isRTL: Bool = false
+    private var gestureToken: Int32?
+    private var gestureActiveView: UIView?
+    private var gestureUnderlayView: UIView?
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        addSubview(contentContainer)
+        swipeBackGestureRecognizer.addTarget(self, action: #selector(handleEdgePan(_:)))
+        swipeBackGestureRecognizer.edges = .left
+        swipeBackGestureRecognizer.delegate = self
+        addGestureRecognizer(swipeBackGestureRecognizer)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        contentContainer.frame = bounds
+    }
+
+    public static func resolveActiveChild(in children: [UIKitNode], activeId: String?) -> UIKitNode? {
+        guard !children.isEmpty else { return nil }
+        if let activeId, !activeId.isEmpty {
+            if let match = children.first(where: { ($0.props as? ScreenProps)?.routeId == activeId }) {
+                return match
+            }
+        }
+        return children.last
+    }
+
+    public static func effectiveCanDismiss(stackProps: StackProps, activeChild: UIKitNode?) -> Bool {
+        let screenCanDismiss = (activeChild?.props as? ScreenProps)?.canDismiss ?? true
+        return stackProps.canDismiss && screenCanDismiss
+    }
 
     func configure(props: StackProps, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
         self.currentProps = props
         self.emitter = emitter
+        self.isRTL = node.surroundings?.environment.rtl ?? false
+        if props.pendingToken > 0 {
+            backController.advancePast(props.pendingToken)
+        }
+        contentContainer.frame = bounds
+        swipeBackGestureRecognizer.edges = isRTL ? .right : .left
         SharedViewStyle.applyAccessibility(to: self, shared: shared, node: node)
     }
 
-    /// Invoked by native back/interactive pop gestures. Emits `onBackBlocked` when `canDismiss == false`,
+    func didSyncChildren(for node: UIKitNode) {
+        contentContainer.frame = bounds
+        childNodes = node.children
+        let active = Self.resolveActiveChild(in: childNodes, activeId: currentProps.activeId)
+        activeChildNode = active
+
+        let canDismiss = Self.effectiveCanDismiss(stackProps: currentProps, activeChild: active)
+        let handlesBack = isBackHandled(active: active)
+        let canPredictBack = handlesBack && childNodes.count > 1 && canDismiss
+
+        if let emitter {
+            if backController.syncRoute(
+                activeNodeId: active?.id,
+                activeId: currentProps.activeId,
+                canPredictBack: canPredictBack,
+                emitter: emitter
+            ) != nil {
+                endSwipeVisuals()
+            }
+        }
+
+        swipeBackGestureRecognizer.edges = isRTL ? .right : .left
+        swipeBackGestureRecognizer.isEnabled = handlesBack && (childNodes.count > 1 || !canDismiss)
+
+        reconcileChildVisibilityAndControls(active: active)
+    }
+
+    private func isBackHandled(active: UIKitNode?) -> Bool {
+        (emitter?.handles(StackEvents.onBackBlocked) == true)
+            || (emitter?.handles(StackEvents.onTransition) == true)
+            || (active?.emitter.handles(ScreenEvents.onBackBlocked) == true)
+    }
+
+    private func previousChildNode(for active: UIKitNode?) -> UIKitNode? {
+        guard childNodes.count > 1, let active else { return nil }
+        guard let idx = childNodes.firstIndex(where: { $0 === active }), idx > 0 else { return nil }
+        return childNodes[idx - 1]
+    }
+
+    private func reconcileChildVisibilityAndControls(active: UIKitNode?) {
+        let activeView = active?.view
+        for (index, child) in childNodes.enumerated() {
+            guard let childView = child.view else { continue }
+            let isActive = (child === active)
+            let isGestureUnderlay = (gestureToken != nil && childView === gestureUnderlayView)
+
+            if isActive {
+                childView.isHidden = child.shared.hidden
+                childView.isUserInteractionEnabled = !child.shared.hidden
+                childView.accessibilityElementsHidden = child.shared.hidden
+            } else if isGestureUnderlay {
+                childView.isHidden = child.shared.hidden
+                childView.isUserInteractionEnabled = false
+                childView.accessibilityElementsHidden = true
+            } else {
+                childView.isHidden = true
+                childView.isUserInteractionEnabled = false
+                childView.accessibilityElementsHidden = true
+            }
+
+            if let screenView = childView as? PerigeeScreenView {
+                let canGoBack = childNodes.count > 1 && index > 0
+                let prevTitle = index > 0 ? ((childNodes[index - 1].props as? ScreenProps)?.title ?? "") : ""
+                screenView.configureStackNavigation(
+                    canGoBack: canGoBack,
+                    backTitle: prevTitle
+                ) { [weak self] in
+                    guard let self else { return false }
+                    switch self.performBackAction() {
+                    case .committed:
+                        return true
+                    case .blocked, .ignored:
+                        return false
+                    }
+                }
+            }
+        }
+        if let activeView, activeView.superview === contentContainer {
+            contentContainer.bringSubviewToFront(activeView)
+        }
+    }
+
+    /// Dispatches a discrete UI back action (e.g. tapping the navigation bar back control).
+    @discardableResult
+    public func performBackAction() -> StackBackOutcome {
+        guard let emitter else { return .ignored }
+        let active = activeChildNode
+        let canDismiss = Self.effectiveCanDismiss(stackProps: currentProps, activeChild: active)
+        let handlesBack = isBackHandled(active: active)
+        if !handlesBack || (childNodes.count <= 1 && canDismiss) {
+            return .ignored
+        }
+        endSwipeVisuals()
+        let activeScreenCanDismiss = (active?.props as? ScreenProps)?.canDismiss ?? true
+        return backController.handleBack(
+            canDismiss: canDismiss,
+            emitter: emitter,
+            activeScreenEmitter: active?.emitter,
+            activeScreenCanDismiss: activeScreenCanDismiss
+        )
+    }
+
+    /// Invoked by native back/interactive pop gestures. Emits `onBackBlocked` when dismissal is blocked,
     /// otherwise emits `.begin` transition event and returns the issued transition token.
     @discardableResult
     public func beginBackTransition() -> Int32? {
-        guard currentProps.canDismiss else {
-            emitter?.emit(StackCodec.onBackBlocked())
-            return nil
+        guard let emitter else { return nil }
+        if currentProps.pendingToken > 0 {
+            backController.advancePast(currentProps.pendingToken)
         }
-        let token = max(nextToken, currentProps.pendingToken + 1)
-        nextToken = token + 1
-        emitter?.emit(StackCodec.onTransition(token: token, phase: .begin))
-        return token
+        let active = activeChildNode
+        let canDismiss = Self.effectiveCanDismiss(stackProps: currentProps, activeChild: active)
+        let activeScreenCanDismiss = (active?.props as? ScreenProps)?.canDismiss ?? true
+        return backController.beginPredictiveBack(
+            canDismiss: canDismiss,
+            emitter: emitter,
+            activeScreenEmitter: active?.emitter,
+            activeScreenCanDismiss: activeScreenCanDismiss
+        )
     }
 
     public func commitBackTransition(token: Int32) {
-        emitter?.emit(StackCodec.onTransition(token: token, phase: .commit))
+        endSwipeVisuals()
+        backController.commitPredictiveBack(emitter: emitter, matching: token)
     }
 
     public func cancelBackTransition(token: Int32) {
-        emitter?.emit(StackCodec.onTransition(token: token, phase: .cancel))
+        endSwipeVisuals()
+        backController.cancelPredictiveBack(emitter: emitter, matching: token)
+    }
+
+    /// Processes interactive edge-pan swipe-back updates (both from `UIScreenEdgePanGestureRecognizer` and tests).
+    public func handleSwipeBack(
+        state: UIGestureRecognizer.State,
+        translationX: CGFloat,
+        velocityX: CGFloat
+    ) {
+        let signedTranslation = isRTL ? -translationX : translationX
+        let signedVelocity = isRTL ? -velocityX : velocityX
+
+        switch state {
+        case .began:
+            let active = activeChildNode
+            let canDismiss = Self.effectiveCanDismiss(stackProps: currentProps, activeChild: active)
+            if !canDismiss {
+                endSwipeVisuals()
+                _ = beginBackTransition()
+                return
+            }
+            guard childNodes.count > 1, let activeView = active?.view else { return }
+            guard let token = beginBackTransition() else { return }
+            gestureToken = token
+            gestureActiveView = activeView
+            gestureUnderlayView = previousChildNode(for: active)?.view
+            if let underlay = gestureUnderlayView {
+                underlay.isHidden = false
+                underlay.isUserInteractionEnabled = false
+                let parallax = (isRTL ? 1 : -1) * max(1, bounds.width) * 0.3
+                underlay.transform = CGAffineTransform(translationX: parallax, y: 0)
+            }
+            contentContainer.bringSubviewToFront(activeView)
+
+        case .changed:
+            guard gestureToken != nil, let activeView = gestureActiveView else { return }
+            let width = max(1, bounds.width)
+            let clamped = max(0, min(width, signedTranslation))
+            let progress = clamped / width
+            activeView.transform = CGAffineTransform(translationX: isRTL ? -clamped : clamped, y: 0)
+            if let underlay = gestureUnderlayView {
+                let parallax = (isRTL ? 1 : -1) * width * 0.3 * (1 - progress)
+                underlay.transform = CGAffineTransform(translationX: parallax, y: 0)
+            }
+
+        case .ended:
+            guard let token = gestureToken else { return }
+            let width = max(1, bounds.width)
+            let progress = max(0, min(1, signedTranslation / width))
+            let shouldCommit = (progress >= 0.35 && signedVelocity > -250) || signedVelocity >= 500
+            endSwipeVisuals()
+            if shouldCommit {
+                backController.commitPredictiveBack(emitter: emitter, matching: token)
+            } else {
+                backController.cancelPredictiveBack(emitter: emitter, matching: token)
+            }
+
+        case .cancelled, .failed:
+            guard let token = gestureToken else {
+                endSwipeVisuals()
+                return
+            }
+            endSwipeVisuals()
+            backController.cancelPredictiveBack(emitter: emitter, matching: token)
+
+        default:
+            break
+        }
+    }
+
+    private func endSwipeVisuals() {
+        gestureActiveView?.transform = .identity
+        gestureUnderlayView?.transform = .identity
+        if let underlay = gestureUnderlayView, underlay !== activeChildNode?.view {
+            underlay.isHidden = true
+        }
+        gestureToken = nil
+        gestureActiveView = nil
+        gestureUnderlayView = nil
+    }
+
+    func resetBackState(emitter: UIKitEmitter) {
+        endSwipeVisuals()
+        backController.reset(emitter: emitter)
+    }
+
+    func cancelBackOnDisconnect(emitter: UIKitEmitter) {
+        endSwipeVisuals()
+        backController.cancelPredictiveBack(emitter: emitter)
+    }
+
+    @objc private func handleEdgePan(_ recognizer: UIScreenEdgePanGestureRecognizer) {
+        let translation = recognizer.translation(in: self)
+        let velocity = recognizer.velocity(in: self)
+        handleSwipeBack(state: recognizer.state, translationX: translation.x, velocityX: velocity.x)
+    }
+
+    public override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === swipeBackGestureRecognizer else { return true }
+        let canDismiss = Self.effectiveCanDismiss(stackProps: currentProps, activeChild: activeChildNode)
+        return childNodes.count > 1 || !canDismiss
     }
 }
 
@@ -58,17 +458,52 @@ public final class StackUIKitBinding: UIKitComponentBinding {
         guard let stack = view as? PerigeeStackView else { return }
         stack.configure(props: scope.props, emitter: scope.emitter, shared: scope.shared, node: scope.node)
     }
+
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<StackProps>) {
+        view.setNeedsDisplay()
+    }
+
+    public func childContainer(for view: UIView) -> UIView {
+        (view as? PerigeeStackView)?.contentContainer ?? view
+    }
+
+    public func connect(scope: UIKitNodeScope<StackProps>) {
+        guard let stack = scope.node.view as? PerigeeStackView else { return }
+        let pending = scope.props.pendingToken
+        if pending > 0 {
+            stack.backController.advancePast(pending)
+            if stack.backController.activeToken == nil {
+                scope.emit(StackCodec.onTransition(token: pending, phase: .cancel))
+            }
+        }
+    }
+
+    public func reset(scope: UIKitNodeScope<StackProps>) {
+        guard let stack = scope.node.view as? PerigeeStackView else { return }
+        stack.resetBackState(emitter: scope.emitter)
+    }
+
+    public func disconnect(scope: UIKitNodeScope<StackProps>) {
+        guard let stack = scope.node.view as? PerigeeStackView else { return }
+        stack.cancelBackOnDisconnect(emitter: scope.emitter)
+    }
 }
 
-// MARK: - 11. Screen (Navigation bar + Liquid Glass bar chrome on iOS 26+)
+// MARK: - 11. Screen (Navigation bar + UI back controls + Liquid Glass bar chrome on iOS 26+)
 
 public final class PerigeeScreenView: UIView {
     public let barBackdrop = UIVisualEffectView(effect: nil)
     public let navigationBar = UINavigationBar()
     public let contentContainer = UIView()
+    public private(set) var showsBackButton: Bool = false
+    public private(set) var backButtonItem: UIBarButtonItem?
+
     private let navItem = UINavigationItem()
     private var currentProps = ScreenProps()
     private var emitter: UIKitEmitter?
+    private var stackBackHandler: (() -> Bool)?
+    private var backTitle: String = ""
+    private var isRTL: Bool = false
     private let retro: Bool
 
     public init(retro: Bool = false) {
@@ -90,16 +525,44 @@ public final class PerigeeScreenView: UIView {
         barBackdrop.frame = CGRect(x: 0, y: 0, width: bounds.width, height: barHeight)
         navigationBar.frame = barBackdrop.frame
         contentContainer.frame = bounds
+        bringSubviewToFront(barBackdrop)
+        bringSubviewToFront(navigationBar)
     }
 
     func configure(props: ScreenProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
         self.currentProps = props
         self.emitter = emitter
+        self.isRTL = node.surroundings?.environment.rtl ?? false
+
         navItem.title = props.title
         navigationBar.prefersLargeTitles = props.largeTitle
         navigationBar.isHidden = props.title.isEmpty
         barBackdrop.isHidden = props.title.isEmpty
 
+        let semantic: UISemanticContentAttribute = isRTL ? .forceRightToLeft : .forceLeftToRight
+        navigationBar.semanticContentAttribute = semantic
+        barBackdrop.semanticContentAttribute = semantic
+
+        applyChromeAppearance(theme: theme)
+        updateBackButtonItem()
+
+        SharedViewStyle.applyAccessibility(
+            to: self,
+            shared: shared,
+            node: node,
+            defaultLabel: props.title.isEmpty ? nil : props.title
+        )
+        contentContainer.frame = bounds
+        setNeedsLayout()
+    }
+
+    func updateAppearance(theme: UIKitTheme) {
+        applyChromeAppearance(theme: theme)
+        navigationBar.setNeedsDisplay()
+        barBackdrop.setNeedsDisplay()
+    }
+
+    private func applyChromeAppearance(theme: UIKitTheme) {
         if retro {
             barBackdrop.effect = nil
             barBackdrop.backgroundColor = theme.palette.surface
@@ -114,16 +577,60 @@ public final class PerigeeScreenView: UIView {
             )
             navigationBar.tintColor = theme.resolve(.accent, .fill)
         }
-        SharedViewStyle.applyAccessibility(
-            to: self,
-            shared: shared,
-            node: node,
-            defaultLabel: props.title.isEmpty ? nil : props.title
-        )
-        setNeedsLayout()
+        navigationBar.titleTextAttributes = [.foregroundColor: theme.resolve(.surface, .ink)]
+        navigationBar.largeTitleTextAttributes = [.foregroundColor: theme.resolve(.surface, .ink)]
     }
 
+    internal func configureStackNavigation(
+        canGoBack: Bool,
+        backTitle: String,
+        onBack: @escaping () -> Bool
+    ) {
+        self.showsBackButton = canGoBack
+        self.backTitle = backTitle
+        self.stackBackHandler = onBack
+        updateBackButtonItem()
+    }
+
+    private func updateBackButtonItem() {
+        guard showsBackButton && !currentProps.title.isEmpty else {
+            backButtonItem = nil
+            navItem.leftBarButtonItem = nil
+            return
+        }
+        let item: UIBarButtonItem
+        if let existing = backButtonItem {
+            item = existing
+        } else {
+            let chevron = UIImage(systemName: "chevron.backward")
+            item = UIBarButtonItem(
+                image: chevron,
+                style: .plain,
+                target: self,
+                action: #selector(handleBackButtonTap)
+            )
+            item.accessibilityIdentifier = "perigee.screen.back"
+            backButtonItem = item
+        }
+        item.accessibilityLabel = backTitle.isEmpty ? "Back" : "Back to \(backTitle)"
+        navItem.leftBarButtonItem = item
+    }
+
+    /// Triggers the navigation bar back control programmatically or from a button tap.
+    @discardableResult
+    public func triggerBack() -> Bool {
+        requestBack()
+    }
+
+    @objc private func handleBackButtonTap() {
+        _ = requestBack()
+    }
+
+    @discardableResult
     public func requestBack() -> Bool {
+        if let stackBackHandler {
+            return stackBackHandler()
+        }
         if !currentProps.canDismiss {
             emitter?.emit(ScreenCodec.onBackBlocked())
             return false
@@ -158,18 +665,29 @@ public final class ScreenUIKitBinding: UIKitComponentBinding {
         screen.configure(props: scope.props, theme: scope.theme, emitter: scope.emitter, shared: scope.shared, node: scope.node)
     }
 
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<ScreenProps>) {
+        guard let screen = view as? PerigeeScreenView else { return }
+        screen.updateAppearance(theme: scope.theme)
+    }
+
     public func childContainer(for view: UIView) -> UIView {
         (view as? PerigeeScreenView)?.contentContainer ?? view
     }
 }
 
-// MARK: - 12. Tabs (UITabBar + tab selection)
+// MARK: - 12. Tabs (UITabBar + tab selection + child reconciliation)
 
-public final class PerigeeTabsView: UIView, UITabBarDelegate {
+public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAware {
     public let contentContainer = UIView()
     public let tabBar = UITabBar()
-    private var tabKeys: [String] = []
+
+    public private(set) var currentProps = TabsProps()
+    public private(set) var tabKeys: [String] = []
+    public private(set) var activeChildNode: UIKitNode?
+    public var activeChildView: UIView? { activeChildNode?.view }
+
     private var emitter: UIKitEmitter?
+    private var isRTL: Bool = false
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -187,28 +705,114 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate {
         let barHeight: CGFloat = tabKeys.isEmpty ? 0 : 49
         tabBar.frame = CGRect(x: 0, y: max(0, bounds.height - barHeight), width: bounds.width, height: barHeight)
         contentContainer.frame = bounds
+        bringSubviewToFront(tabBar)
+    }
+
+    /// Parses tab labels using `|` when present (preserving commas inside labels), otherwise `,`.
+    public static func parseLabels(_ labels: String) -> [String] {
+        let trimmed = labels.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        let delimiter: Character = trimmed.contains("|") ? "|" : ","
+        return trimmed
+            .split(separator: delimiter)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
     }
 
     func configure(props: TabsProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
+        self.currentProps = props
         self.emitter = emitter
-        let parsed = props.labels
-            .split { $0 == "|" || $0 == "," }
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        tabKeys = parsed
-        let items = parsed.enumerated().map { idx, title in
-            UITabBarItem(title: title, image: nil, tag: idx)
+        self.isRTL = node.surroundings?.environment.rtl ?? false
+
+        let parsed = Self.parseLabels(props.labels)
+        if parsed != tabKeys {
+            tabKeys = parsed
+            tabBar.items = parsed.enumerated().map { idx, title in
+                UITabBarItem(title: title, image: nil, tag: idx)
+            }
         }
-        tabBar.items = items
-        if let selectedIndex = parsed.firstIndex(of: props.selected) {
+
+        let items = tabBar.items ?? []
+        if let selectedIndex = tabKeys.firstIndex(of: props.selected), selectedIndex < items.count {
             tabBar.selectedItem = items[selectedIndex]
-        } else {
+        } else if props.selected.isEmpty {
             tabBar.selectedItem = items.first
+        } else {
+            tabBar.selectedItem = nil
         }
-        tabBar.tintColor = theme.resolve(.accent, .fill)
+
+        tabBar.semanticContentAttribute = isRTL ? .forceRightToLeft : .forceLeftToRight
         tabBar.isHidden = items.isEmpty
+        applyTabAppearance(theme: theme)
         SharedViewStyle.applyAccessibility(to: self, shared: shared, node: node)
+        contentContainer.frame = bounds
         setNeedsLayout()
+    }
+
+    func updateAppearance(theme: UIKitTheme) {
+        applyTabAppearance(theme: theme)
+        tabBar.setNeedsDisplay()
+    }
+
+    private func applyTabAppearance(theme: UIKitTheme) {
+        tabBar.tintColor = theme.resolve(.accent, .fill)
+        tabBar.unselectedItemTintColor = theme.resolve(.surface, .ink).withAlphaComponent(0.65)
+        tabBar.barTintColor = theme.resolve(.surface, .fill)
+    }
+
+    func didSyncChildren(for node: UIKitNode) {
+        contentContainer.frame = bounds
+        let children = node.children
+        guard !children.isEmpty else {
+            activeChildNode = nil
+            return
+        }
+        if children.count == 1 {
+            let only = children[0]
+            activeChildNode = only
+            if let view = only.view {
+                view.isHidden = only.shared.hidden
+                view.isUserInteractionEnabled = !only.shared.hidden
+                view.accessibilityElementsHidden = only.shared.hidden
+            }
+            return
+        }
+
+        let matchedByKey = children.first { child in
+            if let screenProps = child.props as? ScreenProps, let routeId = screenProps.routeId {
+                return routeId == currentProps.selected
+            }
+            if let stackProps = child.props as? StackProps, let activeId = stackProps.activeId {
+                return activeId == currentProps.selected
+            }
+            return false
+        }
+        let active: UIKitNode
+        if let matchedByKey {
+            active = matchedByKey
+        } else if let idx = tabKeys.firstIndex(of: currentProps.selected), idx < children.count {
+            active = children[idx]
+        } else {
+            active = children[0]
+        }
+
+        activeChildNode = active
+        for child in children {
+            guard let view = child.view else { continue }
+            if child === active {
+                view.isHidden = child.shared.hidden
+                view.isUserInteractionEnabled = !child.shared.hidden
+                view.accessibilityElementsHidden = child.shared.hidden
+            } else {
+                view.isHidden = true
+                view.isUserInteractionEnabled = false
+                view.accessibilityElementsHidden = true
+            }
+        }
+        if let activeView = active.view, activeView.superview === contentContainer {
+            contentContainer.bringSubviewToFront(activeView)
+        }
+        bringSubviewToFront(tabBar)
     }
 
     public func selectTab(at index: Int) {
@@ -217,6 +821,11 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate {
             tabBar.selectedItem = items[index]
         }
         emitter?.emit(TabsCodec.onSelect(tab: tabKeys[index]))
+    }
+
+    public func selectTab(key: String) {
+        guard let index = tabKeys.firstIndex(of: key) else { return }
+        selectTab(at: index)
     }
 
     public func tabBar(_ tabBar: UITabBar, didSelect item: UITabBarItem) {
@@ -247,22 +856,138 @@ public final class TabsUIKitBinding: UIKitComponentBinding {
         tabs.configure(props: scope.props, theme: scope.theme, emitter: scope.emitter, shared: scope.shared, node: scope.node)
     }
 
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<TabsProps>) {
+        guard let tabs = view as? PerigeeTabsView else { return }
+        tabs.updateAppearance(theme: scope.theme)
+    }
+
     public func childContainer(for view: UIView) -> UIView {
         (view as? PerigeeTabsView)?.contentContainer ?? view
     }
 }
 
-// MARK: - 13. Sheet (UISheetPresentationController detents + canDismiss / onBackBlocked / onDismiss)
+// MARK: - 13. Sheet (Real modal UIViewController + UISheetPresentationController detents, blocking & lifecycle)
 
-public final class PerigeeSheetView: UIView, UISheetPresentationControllerDelegate {
+internal final class PerigeeSheetViewController: UIViewController {
+    private weak var hostedContent: UIView?
+
+    func attachContent(_ content: UIView) {
+        loadViewIfNeeded()
+        hostedContent = content
+        if content.superview !== view {
+            content.removeFromSuperview()
+            content.translatesAutoresizingMaskIntoConstraints = true
+            view.addSubview(content)
+        }
+        content.isHidden = false
+        content.frame = view.bounds
+    }
+
+    func applyAppearance(theme: UIKitTheme) {
+        loadViewIfNeeded()
+        view.backgroundColor = theme.resolve(.surface, .fill)
+        overrideUserInterfaceStyle = theme.palette.dark ? .dark : .light
+        view.setNeedsDisplay()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        if let hostedContent, hostedContent.superview === view {
+            hostedContent.frame = view.bounds
+        }
+    }
+}
+
+public final class PerigeeSheetView: UIView, UISheetPresentationControllerDelegate, PerigeeChildSyncAware {
+    public static let fitDetentIdentifier = UISheetPresentationController.Detent.Identifier("perigee.fit")
+
+    public let contentContainer = UIView()
     public private(set) var currentProps = SheetProps()
-    private var emitter: UIKitEmitter?
+    public private(set) var presentedController: UIViewController?
 
-    func configure(props: SheetProps, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
+    public var isPresented: Bool {
+        guard let vc = presentedController else { return false }
+        return vc.presentingViewController != nil || presentingController?.presentedViewController === vc
+    }
+
+    private var emitter: UIKitEmitter?
+    private var currentTheme: UIKitTheme = UIKitTheme(palette: .defaultLight)
+    private var isRTL: Bool = false
+    private var reducedMotion: Bool = false
+    private var isSharedHidden: Bool = false
+    private weak var presentingController: UIViewController?
+    private var controllersPendingDismiss: [UIViewController] = []
+    private var dismissedByUserWhileOpen: Bool = false
+    private var isTornDown: Bool = false
+    private var lastOpenProp: Bool = false
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        addSubview(contentContainer)
+        isHidden = true
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        if contentContainer.superview === self {
+            contentContainer.frame = bounds
+        }
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            syncPresentation()
+        } else if presentedController != nil {
+            dismissProgrammatically(reSyncAfter: false)
+        }
+    }
+
+    func configure(props: SheetProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
+        let wasOpen = lastOpenProp
+        lastOpenProp = props.open
+        if !props.open || (props.open && !wasOpen) {
+            dismissedByUserWhileOpen = false
+        }
+
         self.currentProps = props
+        self.currentTheme = theme
         self.emitter = emitter
-        isHidden = !props.open
+        self.isRTL = node.surroundings?.environment.rtl ?? false
+        self.reducedMotion = node.surroundings?.environment.reducedMotion ?? false
+        self.isSharedHidden = shared.hidden
+        self.isTornDown = false
+
         SharedViewStyle.applyAccessibility(to: self, shared: shared, node: node)
+        syncPresentation()
+    }
+
+    func updateAppearance(theme: UIKitTheme) {
+        currentTheme = theme
+        if let sheetVC = presentedController as? PerigeeSheetViewController {
+            sheetVC.applyAppearance(theme: theme)
+        }
+    }
+
+    func didSyncChildren(for node: UIKitNode) {
+        if currentProps.detent == .fit, let sheet = presentedController?.sheetPresentationController {
+            sheet.invalidateDetents()
+        }
+        syncPresentation()
+    }
+
+    /// Computes the fitted sheet height from visible rendered children (falling back to the node's own bounds height).
+    public func measuredFitHeight(maximumDetentValue: CGFloat) -> CGFloat {
+        var maxChildY: CGFloat = 0
+        for sub in contentContainer.subviews where !sub.isHidden {
+            maxChildY = max(maxChildY, sub.frame.maxY)
+        }
+        let desired = maxChildY > 0 ? maxChildY : bounds.height
+        return min(maximumDetentValue, max(160, desired))
     }
 
     /// Returns the UIKit sheet detents matching `SheetDetent`.
@@ -273,17 +998,195 @@ public final class PerigeeSheetView: UIView, UISheetPresentationControllerDelega
         case .large:
             return [.large()]
         case .fit:
-            return [.custom(identifier: .init("perigee.fit")) { context in
-                min(context.maximumDetentValue, max(160, self.bounds.height))
+            return [.custom(identifier: Self.fitDetentIdentifier) { [weak self] context in
+                guard let self else { return min(context.maximumDetentValue, 160) }
+                return self.measuredFitHeight(maximumDetentValue: context.maximumDetentValue)
             }]
+        }
+    }
+
+    public func resolvedSelectedDetentIdentifier() -> UISheetPresentationController.Detent.Identifier {
+        switch currentProps.detent {
+        case .medium: return .medium
+        case .large: return .large
+        case .fit: return Self.fitDetentIdentifier
         }
     }
 
     /// Applies sheet detents and dismissal policy to a presenting `UISheetPresentationController`.
     public func configureSheetController(_ sheet: UISheetPresentationController) {
         sheet.detents = resolvedDetents()
+        sheet.selectedDetentIdentifier = resolvedSelectedDetentIdentifier()
         sheet.prefersGrabberVisible = true
+        sheet.prefersScrollingExpandsWhenScrolledToEdge = true
         sheet.delegate = self
+    }
+
+    private func syncPresentation() {
+        guard !isTornDown else { return }
+        let shouldBeOpen = currentProps.open && !dismissedByUserWhileOpen
+
+        if shouldBeOpen {
+            if let sheetVC = presentedController as? PerigeeSheetViewController {
+                updatePresentedSheet(sheetVC)
+                isHidden = true
+                isUserInteractionEnabled = false
+                return
+            }
+
+            if let presenter = findPresentingViewController() {
+                if let existing = presenter.presentedViewController {
+                    if existing.isBeingDismissed || controllersPendingDismiss.contains(where: { $0 === existing }) {
+                        existing.transitionCoordinator?.animate(alongsideTransition: nil) { [weak self] _ in
+                            self?.syncPresentation()
+                        }
+                    }
+                    return
+                }
+                let sheetVC = PerigeeSheetViewController()
+                sheetVC.modalPresentationStyle = .pageSheet
+                sheetVC.isModalInPresentation = !currentProps.canDismiss
+                sheetVC.applyAppearance(theme: currentTheme)
+                sheetVC.view.semanticContentAttribute = isRTL ? .forceRightToLeft : .forceLeftToRight
+                sheetVC.attachContent(contentContainer)
+                if let sheet = sheetVC.sheetPresentationController {
+                    configureSheetController(sheet)
+                }
+
+                presentedController = sheetVC
+                presentingController = presenter
+                isHidden = true
+                isUserInteractionEnabled = false
+                let animated = UIView.areAnimationsEnabled && !reducedMotion
+                presenter.present(sheetVC, animated: animated) { [weak self, weak sheetVC, weak presenter] in
+                    guard let self else { return }
+                    if let sheetVC, let idx = self.controllersPendingDismiss.firstIndex(where: { $0 === sheetVC }) {
+                        self.controllersPendingDismiss.remove(at: idx)
+                        let host = sheetVC.presentingViewController ?? presenter
+                        host?.dismiss(animated: false) { [weak self] in
+                            self?.syncPresentation()
+                        }
+                        return
+                    }
+                    if self.isTornDown || !self.currentProps.open || self.dismissedByUserWhileOpen {
+                        self.dismissProgrammatically(reSyncAfter: false)
+                    } else if let current = self.presentedController as? PerigeeSheetViewController {
+                        self.updatePresentedSheet(current)
+                    }
+                }
+            } else {
+                // Headless / unattached host: keep content container inline until moved to a window.
+                reattachContentContainer()
+                isHidden = isSharedHidden
+                isUserInteractionEnabled = !isSharedHidden
+                contentContainer.frame = bounds
+            }
+        } else {
+            isHidden = true
+            isUserInteractionEnabled = false
+            if presentedController != nil {
+                dismissProgrammatically(reSyncAfter: true)
+            }
+        }
+    }
+
+    private func updatePresentedSheet(_ sheetVC: PerigeeSheetViewController) {
+        sheetVC.isModalInPresentation = !currentProps.canDismiss
+        sheetVC.applyAppearance(theme: currentTheme)
+        sheetVC.view.semanticContentAttribute = isRTL ? .forceRightToLeft : .forceLeftToRight
+        sheetVC.attachContent(contentContainer)
+        guard let sheet = sheetVC.sheetPresentationController else { return }
+        let detents = resolvedDetents()
+        let selected = resolvedSelectedDetentIdentifier()
+        sheet.delegate = self
+        if UIView.areAnimationsEnabled && !reducedMotion {
+            sheet.animateChanges {
+                sheet.detents = detents
+                sheet.selectedDetentIdentifier = selected
+            }
+        } else {
+            sheet.detents = detents
+            sheet.selectedDetentIdentifier = selected
+        }
+    }
+
+    private func reattachContentContainer() {
+        if contentContainer.superview !== self {
+            contentContainer.removeFromSuperview()
+            contentContainer.translatesAutoresizingMaskIntoConstraints = true
+            addSubview(contentContainer)
+        }
+        contentContainer.frame = bounds
+    }
+
+    private func dismissProgrammatically(reSyncAfter: Bool) {
+        guard let sheetVC = presentedController else { return }
+        let presenter = sheetVC.presentingViewController ?? presentingController
+        presentedController = nil
+        presentingController = nil
+        sheetVC.presentationController?.delegate = nil
+        reattachContentContainer()
+
+        if sheetVC.isBeingPresented {
+            if !controllersPendingDismiss.contains(where: { $0 === sheetVC }) {
+                controllersPendingDismiss.append(sheetVC)
+            }
+            sheetVC.transitionCoordinator?.animate(alongsideTransition: nil) { [weak self, weak sheetVC, weak presenter] _ in
+                guard let self, let sheetVC else { return }
+                if let idx = self.controllersPendingDismiss.firstIndex(where: { $0 === sheetVC }) {
+                    self.controllersPendingDismiss.remove(at: idx)
+                    let host = sheetVC.presentingViewController ?? presenter
+                    host?.dismiss(animated: false) { [weak self] in
+                        if reSyncAfter, let self, !self.isTornDown {
+                            self.syncPresentation()
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        guard let presenter,
+              presenter.presentedViewController === sheetVC || sheetVC.presentingViewController != nil
+        else {
+            return
+        }
+        let animated = UIView.areAnimationsEnabled && !reducedMotion && !isTornDown
+        presenter.dismiss(animated: animated) { [weak self] in
+            guard let self else { return }
+            if reSyncAfter && !self.isTornDown {
+                self.syncPresentation()
+            }
+        }
+    }
+
+    func teardownModal() {
+        isTornDown = true
+        dismissProgrammatically(reSyncAfter: false)
+    }
+
+    private func findPresentingViewController() -> UIViewController? {
+        var responder: UIResponder? = next
+        var hostVC: UIViewController?
+        while let current = responder {
+            if let vc = current as? UIViewController {
+                hostVC = vc
+                break
+            }
+            responder = current.next
+        }
+        if hostVC == nil {
+            hostVC = window?.rootViewController
+        }
+        guard var top = hostVC else { return nil }
+        while let nextPresented = top.presentedViewController,
+              !nextPresented.isBeingDismissed,
+              nextPresented !== presentedController,
+              !controllersPendingDismiss.contains(where: { $0 === nextPresented })
+        {
+            top = nextPresented
+        }
+        return top
     }
 
     /// Attempts user dismissal (e.g. swipe down or scrim tap). Emits `onBackBlocked` when locked.
@@ -293,6 +1196,8 @@ public final class PerigeeSheetView: UIView, UISheetPresentationControllerDelega
             emitter?.emit(SheetCodec.onBackBlocked())
             return false
         }
+        dismissedByUserWhileOpen = true
+        dismissProgrammatically(reSyncAfter: false)
         emitter?.emit(SheetCodec.onDismiss())
         return true
     }
@@ -305,7 +1210,22 @@ public final class PerigeeSheetView: UIView, UISheetPresentationControllerDelega
         return true
     }
 
+    public func presentationControllerDidAttemptToDismiss(_ presentationController: UIPresentationController) {
+        if !currentProps.canDismiss {
+            emitter?.emit(SheetCodec.onBackBlocked())
+        }
+    }
+
     public func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+        guard let current = presentedController,
+              presentationController.presentedViewController === current
+        else {
+            return
+        }
+        presentedController = nil
+        presentingController = nil
+        reattachContentContainer()
+        dismissedByUserWhileOpen = true
         emitter?.emit(SheetCodec.onDismiss())
     }
 }
@@ -327,7 +1247,21 @@ public final class SheetUIKitBinding: UIKitComponentBinding {
 
     public func updateView(_ view: UIView, scope: UIKitNodeScope<SheetProps>) {
         guard let sheet = view as? PerigeeSheetView else { return }
-        sheet.configure(props: scope.props, emitter: scope.emitter, shared: scope.shared, node: scope.node)
+        sheet.configure(props: scope.props, theme: scope.theme, emitter: scope.emitter, shared: scope.shared, node: scope.node)
+    }
+
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<SheetProps>) {
+        guard let sheet = view as? PerigeeSheetView else { return }
+        sheet.updateAppearance(theme: scope.theme)
+    }
+
+    public func childContainer(for view: UIView) -> UIView {
+        (view as? PerigeeSheetView)?.contentContainer ?? view
+    }
+
+    public func disconnect(scope: UIKitNodeScope<SheetProps>) {
+        guard let sheet = scope.node.view as? PerigeeSheetView else { return }
+        sheet.teardownModal()
     }
 }
 #endif
