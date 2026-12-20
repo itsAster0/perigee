@@ -223,7 +223,7 @@ impl<T: ModuleValue> Stream<T> {
         connect: impl FnOnce(Sender<T>, CancelFlag) -> Box<dyn StreamControl> + Send + 'static,
     ) -> Result<Self, ModuleFault> {
         let initial = initial
-            .map(|(version, value)| Ok((version, value.into_module_value()?)))
+            .map(|(version, value)| Ok::<_, ModuleFault>((version, value.into_module_value()?)))
             .transpose()?;
         Ok(Self(
             Subscription::state(initial, move |sender, cancel| {
