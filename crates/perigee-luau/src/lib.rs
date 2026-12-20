@@ -2,17 +2,21 @@
 
 #![forbid(unsafe_code)]
 
+mod convert;
 mod loader;
 mod sandbox;
+mod ui;
 
 use std::rc::Rc;
 
-use mlua::{Function, Table};
+use mlua::{Function, IntoLuaMulti, Lua, Table};
 use perigee_sdk::limits::Reservation;
 use perigee_types::Version;
 use perigee_types::error::{FaultCode, Phase};
 use perigee_types::pack::Program;
 use perigee_vm::{Host, ScriptInput, ScriptVm, VmConfig, VmFactory, VmFault};
+
+pub use loader::{RUNTIME, RuntimeModule};
 
 use loader::Loader;
 use sandbox::{Sandbox, Stop};
@@ -54,15 +58,19 @@ impl VmFactory for LuauFactory {
             sandbox.enable_codegen();
         }
         let sandbox = Rc::new(sandbox);
-        let (loader, init) = sandbox
+        let debug = config.debug;
+        let (loader, init, functions) = sandbox
             .enter(|lua| {
-                let loader = Loader::new(sandbox.clone(), config.scripts, &lua.create_table()?)?;
+                let functions = ui::table(lua, &sandbox, config.components, debug)?;
+                let loader = Loader::new(sandbox.clone(), config.scripts, functions.clone())?;
                 let init = loader.init(lua)?;
-                Ok((loader, init))
+                Ok((loader, init, functions))
             })
             .map_err(refuse)?;
         Ok(Box::new(LuauVm {
             init,
+            functions,
+            debug,
             loader,
             sandbox,
             state: State::New,
@@ -80,6 +88,8 @@ enum State {
 
 struct LuauVm {
     init: Table,
+    functions: Table,
+    debug: bool,
     loader: Rc<Loader>,
     sandbox: Rc<Sandbox>,
     state: State,
@@ -87,58 +97,92 @@ struct LuauVm {
     _heap: Reservation,
 }
 
+/// What ended the mount, if anything did: code, phase, message and whether that is safe to show.
+type Ending = (Option<String>, Option<String>, Option<String>, Option<bool>);
+
 impl LuauVm {
-    fn run(
+    /// Calls one of the runtime's entries, which handle a whole turn.
+    fn run<A: IntoLuaMulti>(
         &mut self,
         phase: Phase,
-        work: impl FnOnce(&Self, &mlua::Lua) -> mlua::Result<()>,
+        entry: &str,
+        host: &mut dyn Host,
+        arguments: impl FnOnce(&Self, &Lua) -> mlua::Result<A>,
     ) -> Result<(), VmFault> {
-        let result = self.sandbox.enter(|lua| work(self, lua));
-        result.map_err(|stop| {
-            let fault = VmFault::new(stop.code(), phase, &stop.message());
-            self.state = State::Retired(fault.clone());
-            fault
-        })
+        if let State::Retired(fault) = &self.state {
+            return Err(fault.clone());
+        }
+        let mut ended = None;
+        let result = self.sandbox.enter(|lua| {
+            let gate = self.sandbox.gate();
+            ui::with_host(lua, &self.functions, &gate, self.debug, host, || {
+                let entry: Function = self.init.raw_get(entry)?;
+                let ending: Ending = entry.call(arguments(self, lua)?)?;
+                if let (Some(code), Some(phase), Some(message), safe) = ending {
+                    let keep = self.debug || safe == Some(true);
+                    let (fault, diagnostic) = ui::fault(&code, &phase, &message, keep)?;
+                    ended = Some(VmFault { fault, diagnostic });
+                }
+                Ok(())
+            })
+        });
+        // A breach wins over whatever the script reported.
+        let fault = match result {
+            Ok(()) => ended,
+            Err(stop) => {
+                let message = match &stop {
+                    Stop::Script(_) if !self.debug => ui::redact(&stop.message()),
+                    _ => stop.message(),
+                };
+                Some(VmFault::new(stop.code(), phase, &message))
+            }
+        };
+        match fault {
+            None => Ok(()),
+            Some(fault) => {
+                self.state = State::Retired(fault.clone());
+                Err(fault)
+            }
+        }
     }
 }
 
 impl ScriptVm for LuauVm {
-    fn mount(&mut self, program: &Program, _host: &mut dyn Host) -> Result<(), VmFault> {
-        match &self.state {
-            State::New => {}
-            State::Retired(fault) => return Err(fault.clone()),
-            State::Mounted => {
-                let message = "a context mounts one program";
-                return Err(VmFault::new(FaultCode::Internal, Phase::Setup, message));
-            }
+    fn mount(&mut self, program: &Program, host: &mut dyn Host) -> Result<(), VmFault> {
+        if let State::Mounted = self.state {
+            let message = "a context mounts one program";
+            return Err(VmFault::new(FaultCode::Internal, Phase::Setup, message));
         }
+        self.run(Phase::Setup, "mount", host, |vm, lua| {
+            vm.loader.entry(lua, program)
+        })?;
         self.state = State::Mounted;
-        self.run(Phase::Setup, |vm, lua| {
-            let setup = vm.loader.entry(lua, program)?;
-            vm.init.raw_get::<Function>("mount")?.call(setup)
-        })
+        Ok(())
     }
 
-    fn dispatch(&mut self, input: &ScriptInput, _host: &mut dyn Host) -> Result<(), VmFault> {
-        if let State::Retired(fault) = &self.state {
-            return Err(fault.clone());
+    fn dispatch(&mut self, input: &ScriptInput, host: &mut dyn Host) -> Result<(), VmFault> {
+        match input {
+            ScriptInput::Event {
+                node,
+                event,
+                payload,
+            } => self.run(Phase::Event, "event", host, |_, lua| {
+                Ok((node.0, event.0, convert::write(lua, payload)?))
+            }),
+            ScriptInput::Data(value) => self.run(Phase::Effect, "input", host, |_, lua| {
+                convert::write(lua, value)
+            }),
+            ScriptInput::Env(env) => self.run(Phase::Effect, "env", host, |_, lua| {
+                convert::write(lua, &convert::environment(env))
+            }),
+            ScriptInput::Again => self.run(Phase::Setup, "again", host, |_, _| Ok(())),
         }
-        let (phase, kind) = match input {
-            ScriptInput::Event { .. } => (Phase::Event, "event"),
-            ScriptInput::Data(_) => (Phase::Effect, "data"),
-            ScriptInput::Env(_) => (Phase::Effect, "env"),
-        };
-        self.run(phase, |vm, _| {
-            vm.init.raw_get::<Function>("dispatch")?.call(kind)
-        })
     }
 
-    fn dispose(&mut self, _host: &mut dyn Host) {
+    fn dispose(&mut self, host: &mut dyn Host) {
         if matches!(self.state, State::Mounted) {
             // The tree goes either way, so there is nobody to tell.
-            let _ = self.run(Phase::Effect, |vm, _| {
-                vm.init.raw_get::<Function>("dispose")?.call(())
-            });
+            let _ = self.run(Phase::Effect, "dispose", host, |_, _| Ok(()));
         }
     }
 

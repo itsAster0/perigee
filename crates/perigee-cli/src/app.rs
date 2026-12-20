@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Component as PathPart, Path, PathBuf};
 
+use perigee_luau::RUNTIME;
 use perigee_types::schema::{ComponentTable, Platform};
 use serde::Deserialize;
 use serde_json::json;
@@ -14,14 +15,7 @@ use crate::outputs::{MARK, Mode, Outputs, apply_single, read};
 use crate::plugin::{Android, Plugin};
 use crate::{Result, emit};
 
-/// Modules that ship with the engine. They need the built-in components.
-const RUNTIME: &[(&str, &str)] = &[
-    ("component", include_str!("../../../lua/std/component.luau")),
-    ("std", include_str!("../../../lua/std/std.luau")),
-];
 const BUILTINS: &str = "@perigee/builtins";
-/// Only the runtime itself may import it.
-const PRIVATE: &str = "@perigee/ui";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -139,13 +133,14 @@ impl App {
 
     /// The same modules under the same names for the editor, the checker and the tests.
     fn write_modules(&self, selected: &BTreeSet<String>, outputs: &mut Outputs) {
-        for (name, source) in RUNTIME {
-            let source = source.replacen(
+        for module in RUNTIME {
+            let name = module.name.trim_start_matches('@');
+            let source = module.source.replacen(
                 "--!strict\n",
                 &format!("--!strict\n-- {MARK} from the engine's own copy.\n"),
                 1,
             );
-            outputs.add(format!("luau/perigee/{name}.luau"), source);
+            outputs.add(format!("luau/{name}.luau"), source);
         }
         for id in selected {
             let path = format!("luau/{}.luau", id.trim_start_matches('@'));
@@ -270,13 +265,12 @@ impl Selection {
         }
         for pack in &app.packs {
             for (module, files) in &pack.imports {
-                if module == PRIVATE {
+                let runtime = RUNTIME.iter().find(|known| known.name == module);
+                if runtime.is_some_and(|known| !known.public) {
                     let files: Vec<_> = files.iter().map(String::as_str).collect();
-                    return Err(format!("{} can't import {PRIVATE}", files.join(", ")));
+                    return Err(format!("{} can't import {module}", files.join(", ")));
                 }
-                let runtime =
-                    (RUNTIME.iter()).any(|(name, _)| *module == format!("@perigee/{name}"));
-                let id = if runtime { BUILTINS } else { module };
+                let id = if runtime.is_some() { BUILTINS } else { module };
                 if let (Err(_), Some(fallback)) = (usable(id), pack.json.optional.get(module)) {
                     let pack = pack.json.id.clone();
                     selection

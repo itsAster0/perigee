@@ -169,6 +169,18 @@ fn reachable(graph: &Closure, start: &str) -> BTreeSet<String> {
     seen
 }
 
+/// The layers that a package may use, and those that they may use in turn.
+fn layers_below(package: &str) -> Option<BTreeSet<&'static str>> {
+    let mut found = BTreeSet::new();
+    let mut next = allowed_layers(package)?.to_vec();
+    while let Some(layer) = next.pop() {
+        if found.insert(layer) {
+            next.extend(allowed_layers(layer).unwrap_or_default());
+        }
+    }
+    Some(found)
+}
+
 /// Catches what a direct check can't see, such as a library that pulls in `mlua` by itself.
 fn transitive_violations(packages: &[Package], graph: &Closure) -> Vec<String> {
     let mut found = Vec::new();
@@ -178,13 +190,13 @@ fn transitive_violations(packages: &[Package], graph: &Closure) -> Vec<String> {
         if name != FAKES && reached.contains(FAKES) {
             found.push(format!("{name} ships {FAKES}"));
         }
-        let Some(allowed) = allowed_layers(name) else {
+        let Some(allowed) = layers_below(name) else {
             continue;
         };
         for target in &reached {
             let expected = match owner_of(target) {
                 Some(owner) => name == owner || reached.contains(owner),
-                None if target.starts_with("perigee-") => allowed.contains(&target.as_str()),
+                None if target.starts_with("perigee-") => allowed.contains(target.as_str()),
                 None => true,
             };
             if !expected {

@@ -26,6 +26,8 @@ perigee() { cargo run --quiet --locked -p perigee-cli -- "$@"; }
 perigee generate --plugin crates/perigee-builtins --check
 perigee generate --app tests/luau-tools
 perigee check tests/luau-tools/valid
+# The runtime itself, including the parts that no pack may import.
+luau-analyze --mode=strict tests/luau-tools/.perigee/luau/*/*.luau
 """
 
 [tasks.generate]

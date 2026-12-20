@@ -19,3 +19,4 @@ perigee-vm.workspace = true
 [dev-dependencies]
 perigee-builtins.workspace = true
 perigee-test.workspace = true
+perigee-ui.workspace = true

@@ -1,0 +1,323 @@
+--!strict
+-- Values that tell their readers when they change.
+--
+-- A change only marks what depends on it. Computed values settle when something reads them, and
+-- effects run when the turn ends, so nobody ever sees half of a change.
+
+local host = require("@perigee/ui")
+local owner = require("@perigee/owner")
+
+type Reader = owner.Reader
+type Source = owner.Source
+
+local now = owner.now
+
+local CLEAN = 0
+-- Something further up changed, which may turn out not to matter.
+local CHECK = 1
+local DIRTY = 2
+
+-- How often one effect may run in a turn before it counts as a loop.
+local RERUNS = 100
+
+-- Effects that wait for the end of the turn.
+local queue: { Reader } = {}
+-- Effects run in the order they were made, so a parent runs before its children.
+local made = 0
+local turn = 0
+
+local warned: { [string]: true } = {}
+
+local function warn_about_snapshot()
+	local where = host.where()
+	if where and not warned[where] then
+		warned[where] = true
+		host.warn(
+			`{where}: this reads a signal once, so the result never changes. `
+				.. "Pass the getter or a function that reads it, or use untrack"
+		)
+	end
+end
+
+local function track(source: Source)
+	local reader = now.reader
+	if reader then
+		if not source.subs[reader] then
+			source.subs[reader] = true
+			table.insert(reader.deps, source)
+		end
+	elseif host.debug and now.phase == "setup" and now.scope and not now.untracked then
+		warn_about_snapshot()
+	end
+end
+
+local function mark(reader: Reader, state: number)
+	local before = reader.state
+	if before >= state then
+		return
+	end
+	reader.state = state
+	if before ~= CLEAN then
+		return
+	end
+	if reader.subs then
+		for sub in reader.subs do
+			mark(sub, CHECK)
+		end
+	else
+		table.insert(queue, reader)
+	end
+end
+
+-- Returns the getter and the setter.
+local function signal<T>(initial: T): (() -> T, (T) -> ())
+	local source: Source = { subs = {}, value = initial }
+
+	local function get(): T
+		track(source)
+		return source.value
+	end
+
+	-- Luau lets a caller leave out a nullable argument, which would clear the value by accident.
+	local function set(...: T)
+		if select("#", ...) ~= 1 then
+			owner.raise("invalid_argument", `a setter takes one value, received {select("#", ...)}`)
+		elseif now.pure then
+			owner.raise("invalid_argument", "a getter or computed can't change a signal")
+		end
+		local value = ...
+		if rawequal(source.value, value) then
+			return
+		end
+		source.value = value
+		for sub in source.subs do
+			mark(sub, DIRTY)
+		end
+	end
+
+	return get, set
+end
+
+-- Finds out whether a possible change was a real one.
+local settle: (reader: Reader) -> ()
+
+local function update(node: any)
+	settle(node)
+	if node.state ~= DIRTY then
+		return
+	end
+	owner.unlink(node)
+	node.state = CLEAN
+	node.running = true
+	local context: owner.Context =
+		{ scope = node.scope, reader = node, pure = true, phase = "getter" }
+	local ok, value = owner.run(context, node.compute)
+	node.running = false
+	local changed = ok ~= node.ok or not rawequal(value, node.value)
+	node.ok, node.value = ok, value
+	if node.closed then
+		-- Its scope is gone, so it can't follow anything and starts over each time.
+		owner.unlink(node)
+		node.state = DIRTY
+	end
+	if changed then
+		for sub in node.subs do
+			-- The others are running right now and get the new value anyway.
+			if sub.state == CHECK then
+				sub.state = DIRTY
+			end
+		end
+	end
+end
+
+function settle(reader: Reader)
+	if reader.state ~= CHECK then
+		return
+	end
+	for _, source in reader.deps do
+		if source.compute then
+			update(source)
+			if reader.state == DIRTY then
+				return
+			end
+		end
+	end
+	reader.state = CLEAN
+end
+
+local function computed<T>(compute: () -> T): () -> T
+	if type(compute) ~= "function" then
+		owner.raise("invalid_argument", `computed expects a function, received {type(compute)}`)
+	end
+	local node: any = {
+		state = DIRTY,
+		subs = {},
+		deps = {},
+		compute = compute,
+		scope = now.scope,
+		running = false,
+		closed = false,
+		ok = true,
+	}
+	if now.scope then
+		table.insert(now.scope.readers, node)
+	end
+
+	return function(): T
+		if node.running then
+			owner.raise("script", "this computed reads itself", compute)
+		end
+		-- Only then does the caller follow it, so a first result doesn't count as a change.
+		update(node)
+		track(node)
+		if not node.ok then
+			-- The same failure for every reader, until something it depends on changes.
+			error(node.value, 0)
+		end
+		return node.value
+	end
+end
+
+-- `step` runs at the end of the turn, and again after a change. It reports its own failures.
+local function watch(step: (reader: Reader) -> ()): Reader
+	made += 1
+	local scope = now.scope :: owner.Scope
+	local reader: Reader = {
+		state = DIRTY,
+		deps = {},
+		closed = false,
+		order = made,
+		step = step,
+		boundary = scope.boundary,
+		turn = 0,
+		runs = 0,
+	}
+	table.insert(scope.readers, reader)
+	return reader
+end
+
+local function schedule(step: (reader: Reader) -> ())
+	table.insert(queue, watch(step))
+end
+
+local function effect(fn: () -> ())
+	local scope = owner.current("effect")
+	if type(fn) ~= "function" then
+		owner.raise("invalid_argument", `effect expects a function, received {type(fn)}`)
+	end
+	local execution: owner.Scope?
+	schedule(function(reader)
+		local failure = execution and owner.dispose(execution)
+		if not failure then
+			local inner = owner.open(scope)
+			execution = inner
+			local ok, result =
+				owner.run({ scope = inner, reader = reader, phase = "effect" }, fn)
+			failure = if ok then nil else result
+		end
+		if failure then
+			scope.boundary.fail(failure)
+		end
+	end)
+end
+
+-- Runs `read` now and hands the value to `apply`. Does both again after each change.
+local function bind(read: () -> any, apply: (any) -> ())
+	local scope = now.scope :: owner.Scope
+	local function step(reader: Reader): owner.Failure?
+		local ok, result =
+			owner.run({ scope = scope, reader = reader, pure = true, phase = "getter" }, read)
+		if ok then
+			ok, result = owner.run({ scope = scope, phase = "getter" }, apply, result)
+		end
+		if ok then
+			return nil
+		end
+		return result
+	end
+	local reader = watch(function(reader)
+		local failure = step(reader)
+		if failure then
+			scope.boundary.fail(failure)
+		end
+	end)
+	reader.state = CLEAN
+	local failure = step(reader)
+	if failure then
+		error(failure, 0)
+	end
+end
+
+-- Every turn is one batch already. This only keeps the promise that nothing can suspend it.
+local function batch(fn: () -> ())
+	local context: owner.Context = {
+		scope = now.scope,
+		reader = now.reader,
+		pure = now.pure,
+		untracked = now.untracked,
+		phase = now.phase,
+	}
+	local ok, failure = owner.run(context, fn)
+	if not ok then
+		error(failure, 0)
+	end
+end
+
+local function untrack<T>(read: () -> T): T
+	local context: owner.Context = { scope = now.scope, pure = now.pure, untracked = true, phase = now.phase }
+	local ok, result = owner.run(context, read)
+	if not ok then
+		error(result, 0)
+	end
+	return result
+end
+
+local function by_order(a: Reader, b: Reader): boolean
+	return a.order < b.order
+end
+
+-- Runs what is waiting, and whatever that sets off.
+local function flush()
+	turn += 1
+	while #queue > 0 do
+		local round = queue
+		queue = {}
+		table.sort(round, by_order)
+		for _, reader in round do
+			if now.fatal then
+				return
+			end
+			if reader.closed then
+				continue
+			end
+			settle(reader)
+			if reader.state ~= DIRTY then
+				continue
+			end
+			if reader.turn ~= turn then
+				reader.turn, reader.runs = turn, 0
+			end
+			reader.runs += 1
+			owner.unlink(reader)
+			reader.state = CLEAN
+			if reader.runs > RERUNS then
+				reader.boundary.fail(
+					owner.new_failure("limit", "effect", "an effect keeps changing what it reads", true)
+				)
+			else
+				reader.step(reader)
+			end
+		end
+	end
+end
+
+return {
+	signal = signal,
+	computed = computed,
+	effect = effect,
+	batch = batch,
+	untrack = untrack,
+	schedule = schedule,
+	bind = bind,
+	flush = flush,
+}

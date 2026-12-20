@@ -390,6 +390,8 @@ impl Kind {
                 }
                 PropValue::Spans(spans.iter().map(read_span).collect::<Result<_, _>>()?)
             }
+            // Luau can't tell an empty list from an empty record.
+            (Self::Text, Value::Record(fields)) if fields.is_empty() => PropValue::Spans(vec![]),
             (Self::Choice(names), Value::Str(text)) => {
                 let index = names.iter().position(|name| name == text);
                 PropValue::Choice(index.ok_or_else(|| Reason::UnknownChoice(bounded(text)))? as u16)

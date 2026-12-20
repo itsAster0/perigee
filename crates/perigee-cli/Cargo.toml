@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 argh.workspace = true
 blake3.workspace = true
+perigee-luau.workspace = true
 perigee-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true

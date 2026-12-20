@@ -17,6 +17,7 @@ use perigee_types::{Clock, NodeId, Value};
 use perigee_vm::{ScriptInput, ScriptVm, VmConfig, VmFactory, VmFault};
 
 const HEAP: usize = 8 << 20;
+const EMPTY: &str = "return function() return require('@perigee/std').View({}) end";
 
 struct Setup {
     pool: Pool,
@@ -37,14 +38,18 @@ impl Default for Setup {
     }
 }
 
+fn components() -> Arc<ComponentTable> {
+    let components = perigee_builtins::components::components();
+    Arc::new(ComponentTable::new(components).expect("unique names"))
+}
+
 impl Setup {
     fn create(&self) -> Result<Box<dyn ScriptVm>, VmFault> {
-        let components = perigee_builtins::components::components();
         LuauFactory::new().create(VmConfig {
             heap: self.pool.reserve(self.heap).expect("room for the heap"),
             turn_ms: 10_000,
             clock: self.clock.clone(),
-            components: Arc::new(ComponentTable::new(components).expect("unique names")),
+            components: components(),
             scripts: Arc::new(self.scripts.clone()),
             debug: true,
         })
@@ -86,7 +91,7 @@ fn modules_load_lazily_and_once() {
         local a, b = require('./screens/home'), require('./count')
         assert(b.add() == 2, 'the same copy')
         assert(not pcall(function() a.extra = 1 end), 'frozen')
-        return function() assert(require('./late') == 'late') end";
+        return function() assert(require('./late') == 'late') return require('@perigee/std').View({}) end";
     mount(&[
         ("main.luau", main),
         (
@@ -137,7 +142,7 @@ fn packs_can_not_shadow_the_engine() {
     let fake = "return { fake = true }";
     let main = "
         assert(require('@perigee/component').fake == nil)
-        return function() end";
+        return function() return require('@perigee/std').View({}) end";
     mount(&[
         ("main.luau", main),
         ("@perigee/component.luau", fake),
@@ -193,7 +198,7 @@ fn a_failed_module_can_be_tried_again() {
         assert(not pcall(function() return require('./flaky') end))
         switch.set()
         assert(require('./flaky') == 'fine')
-        return function() end";
+        return function() return require('@perigee/std').View({}) end";
     mount(&[
         ("main.luau", main),
         (
@@ -223,7 +228,7 @@ fn contexts_share_nothing() {
         program(&[
             (
                 "main.luau",
-                "local shared = require('./shared') return function() shared() end",
+                "local shared = require('./shared') return function() shared() return require('@perigee/std').View({}) end",
             ),
             ("shared.luau", text),
         ])
@@ -300,8 +305,8 @@ fn a_failed_creation_returns_its_memory_once() {
 
 #[test]
 fn a_context_mounts_once() {
-    let mut vm = mount(&[("main.luau", "return function() end")]).expect("a mount");
-    let again = program(&[("main.luau", "return function() end")]);
+    let mut vm = mount(&[("main.luau", EMPTY)]).expect("a mount");
+    let again = program(&[("main.luau", EMPTY)]);
     let fault = vm.mount(&again, &mut RecordingHost::default());
     let fault = fault.expect_err("a remount needs a new context");
     assert_eq!(fault.fault.code, FaultCode::Internal);
@@ -335,7 +340,7 @@ fn the_factory_works_on_another_thread() {
         let pool = pool.clone();
         thread::spawn(move || {
             let mut host = RecordingHost::default();
-            let good = program(&[("main.luau", "return function() end")]);
+            let good = program(&[("main.luau", EMPTY)]);
             let bad = program(&[("main.luau", "return nil")]);
             for (heap, program) in [
                 (HEAP, &good),
@@ -347,8 +352,8 @@ fn the_factory_works_on_another_thread() {
                     heap: pool.reserve(heap).expect("the last one is gone"),
                     turn_ms: 1_000_000,
                     clock: Arc::new(Watched(ManualClock::new(), thread::current().id())),
-                    components: Arc::default(),
-                    scripts: Arc::default(),
+                    components: components(),
+                    scripts: Arc::new(Setup::default().scripts),
                     debug: false,
                 });
                 let Ok(mut vm) = made else {
@@ -365,4 +370,23 @@ fn the_factory_works_on_another_thread() {
     };
     engine.join().expect("everything stayed on that thread");
     assert_eq!(pool.used(), 0);
+}
+
+#[test]
+fn scripts_from_another_descriptor_are_refused() {
+    let mut setup = Setup::default();
+    let script = &setup.scripts["@perigee/builtins"];
+    let old = script.replace("fingerprint = \"", "fingerprint = \"0");
+    (setup.scripts).insert("@perigee/builtins".into(), old.as_str().into());
+    let mut vm = setup.create().expect("nothing uses it yet");
+    let fault = vm.mount(
+        &program(&[("main.luau", EMPTY)]),
+        &mut RecordingHost::default(),
+    );
+    let fault = fault.expect_err("they disagree");
+    let message = fault.diagnostic.message();
+    assert!(
+        message.contains("another version of its descriptor"),
+        "{message}"
+    );
 }

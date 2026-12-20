@@ -232,6 +232,9 @@ return Counter
   source line.
 - A host can update a bounded, read-only input signal scoped to the current mount. This lets
   an embedded surface receive fresh data without routing it through a UI event or remounting.
+  The setup function receives its getter, as in `local Screen: ui.Screen<Input> = function(input)`.
+- `ui.env` has one getter for each fact that a screen can adapt to, such as `ui.env.width()` and
+  `ui.env.reduced_motion()`.
 - Apps provide modules (`require("@app/...")`) and native components. Async module calls return
   promises that Lua awaits inside owned tasks. State subscriptions expose the latest value.
   Ordered subscriptions deliver every item to a consumer, including consecutive identical items.
@@ -338,7 +341,8 @@ return Preview
 - Validate each layer before a shallow merge. Apply component defaults, then the app base
   style, then the selected variant and finally explicit instance overrides. Expand logical
   edge shorthands inside each layer and reject conflicting aliases. Replace composite values as units. Preserve `0` and `false`. Removing a
-  field reveals the previous layer or emits `Reset` when no layer supplies it. Copy validated
+  field reveals the previous layer or emits `Reset` when no layer supplies it. Combine layers
+  with `ui.merge(base, compact, own)`, which skips `nil`. Copy validated
   data or deeply freeze owned constants. Leave caller tables untouched.
 - Resolve a role at the consuming node, starting with the nearest override, then ancestors,
   app theme and host defaults. Only roles inherit. Keep `fill` and `ink` together as a

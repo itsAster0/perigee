@@ -1,15 +1,81 @@
 --!strict
--- Where the engine enters. Only the engine imports it.
+-- Where the engine enters. Each function handles one turn completely and returns nothing, or
+-- what ended the mount.
 
--- Builds the screen that the pack's entry module returned.
-local function mount(setup: () -> any)
-	setup()
+local env = require("@perigee/env")
+local flow = require("@perigee/flow")
+local nodes = require("@perigee/nodes")
+local owner = require("@perigee/owner")
+local signals = require("@perigee/signals")
+
+local root = owner.open()
+root.host = 0
+local surface = nodes.surface(root)
+-- What the host shows on this screen. The setup function gets the getter.
+local data, set_data = signals.signal(nil :: any)
+
+local function finish(): (string?, string?, string?, boolean?)
+	if not owner.now.fatal then
+		signals.flush()
+	end
+	local fatal = owner.now.fatal
+	if fatal then
+		return fatal.code, fatal.phase, fatal.message, fatal.safe
+	end
+	return nil, nil, nil, nil
 end
 
--- Handles one input and everything that follows from it.
-local function dispatch(_kind: string, ...: any) end
+local function mount(setup: (input: () -> any) -> nodes.Node)
+	local ok, result = nodes.build(root, "what the screen returns", setup, data)
+	if ok then
+		ok, result = owner.run({ scope = root, phase = "setup" }, nodes.fill, surface, { result })
+	end
+	if not ok then
+		owner.terminal.fail(result)
+	end
+	return finish()
+end
 
--- Runs every cleanup.
-local function dispose() end
+local function event(node: number, id: number, payload: any)
+	local handlers = owner.handlers[node]
+	local handler = handlers and handlers[id]
+	if handler then
+		local ok, failure = owner.run({ phase = "event" }, handler.call, payload)
+		if not ok then
+			handler.boundary.fail(failure)
+		end
+	end
+	return finish()
+end
 
-return { mount = mount, dispatch = dispatch, dispose = dispose }
+local function input(value: any)
+	set_data(value)
+	return finish()
+end
+
+local function update_env(value: any)
+	env.update(value)
+	return finish()
+end
+
+-- Something asked for this turn earlier.
+local function again()
+	local ok, failure = owner.run({ phase = "setup" }, flow.run_resets)
+	if not ok then
+		owner.terminal.fail(failure)
+	end
+	return finish()
+end
+
+local function dispose()
+	owner.close(root)
+end
+
+return {
+	mount = mount,
+	event = event,
+	input = input,
+	env = update_env,
+	again = again,
+	dispose = dispose,
+}
