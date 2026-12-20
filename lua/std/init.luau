@@ -4,6 +4,7 @@
 
 local env = require("@perigee/env")
 local flow = require("@perigee/flow")
+local inspect = require("@perigee/inspect")
 local nodes = require("@perigee/nodes")
 local owner = require("@perigee/owner")
 local signals = require("@perigee/signals")
@@ -92,5 +93,6 @@ return {
 	again = again,
 	on_task_resolved = on_task_resolved,
 	on_stream_update = on_stream_update,
+	debug_inspect = inspect.snapshot,
 	dispose = dispose,
 }

@@ -2,6 +2,8 @@
 -- Roles that mean something else in one part of the screen, and styles made of layers.
 
 local component = require("@perigee/component")
+local host = require("@perigee/ui")
+local inspect = require("@perigee/inspect")
 local nodes = require("@perigee/nodes")
 local owner = require("@perigee/owner")
 local signals = require("@perigee/signals")
@@ -145,14 +147,68 @@ end
 -- Later layers win, field by field. `padding` counts as its four sides.
 local function merge(...: any): any
 	local merged: { [any]: any } = {}
+	if not host.debug then
+		for at = 1, select("#", ...) do
+			local layer = select(at, ...)
+			if layer ~= nil then
+				for name, value in component.expand("merge", layer) do
+					merged[name] = value
+				end
+			end
+		end
+		return merged
+	end
+	local origins: { [string]: inspect.LayerOrigin } = {}
+	local layer_offset = 0
 	for at = 1, select("#", ...) do
 		local layer = select(at, ...)
 		if layer ~= nil then
-			for name, value in component.expand("merge", layer) do
-				merged[name] = value
+			local expanded, from = component.expand_with_sources("merge", layer)
+			local nested = inspect.get_merge_origins(layer)
+			if nested then
+				local max_sub = 0
+				for name, value in expanded do
+					merged[name] = value
+					local prev = nested[name]
+					if prev then
+						local idx = prev.layer + layer_offset
+						if prev.layer > max_sub then
+							max_sub = prev.layer
+						end
+						origins[name] = {
+							layer = idx,
+							layer_name = `layer:{idx}`,
+							source_field = prev.source_field,
+						}
+					else
+						local idx = layer_offset + 1
+						if 1 > max_sub then
+							max_sub = 1
+						end
+						origins[name] = {
+							layer = idx,
+							layer_name = `layer:{idx}`,
+							source_field = from[name] or name,
+						}
+					end
+				end
+				layer_offset += max_sub
+			else
+				layer_offset += 1
+				local idx = layer_offset
+				local tag = `layer:{idx}`
+				for name, value in expanded do
+					merged[name] = value
+					origins[name] = {
+						layer = idx,
+						layer_name = tag,
+						source_field = from[name] or name,
+					}
+				end
 			end
 		end
 	end
+	inspect.record_merge(merged, origins)
 	return merged
 end
 

@@ -11,11 +11,11 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use mlua::{Function, IntoLuaMulti, Lua, Table};
+use mlua::{Function, IntoLuaMulti, Lua, Table, Value as LuaValue};
 use perigee_sdk::limits::Reservation;
-use perigee_types::Version;
 use perigee_types::error::{FaultCode, Phase};
 use perigee_types::pack::Program;
+use perigee_types::{Value, ValueLimits, Version};
 use perigee_vm::{Host, ScriptInput, ScriptVm, VmConfig, VmFactory, VmFault};
 
 pub use loader::{RUNTIME, RuntimeModule};
@@ -44,14 +44,9 @@ impl LuauFactory {
         self.native = true;
         self
     }
-}
 
-impl VmFactory for LuauFactory {
-    fn std_version(&self) -> Version {
-        STD_VERSION
-    }
-
-    fn create(&self, config: VmConfig) -> Result<Box<dyn ScriptVm>, VmFault> {
+    /// Creates a concrete [`LuauVm`] for callers that also use debug-only inspection hooks.
+    pub fn create_luau(&self, config: VmConfig) -> Result<LuauVm, VmFault> {
         let refuse = |stop: Stop| VmFault::new(stop.code(), Phase::Setup, &stop.message());
         let sandbox = Sandbox::new(config.heap.amount(), config.turn_ms, config.clock)
             .map_err(|error| refuse(Stop::Script(error)))?;
@@ -75,7 +70,7 @@ impl VmFactory for LuauFactory {
                 Ok((loader, init, functions))
             })
             .map_err(refuse)?;
-        Ok(Box::new(LuauVm {
+        Ok(LuauVm {
             init,
             functions,
             declared,
@@ -84,7 +79,17 @@ impl VmFactory for LuauFactory {
             sandbox,
             state: State::New,
             _heap: config.heap,
-        }))
+        })
+    }
+}
+
+impl VmFactory for LuauFactory {
+    fn std_version(&self) -> Version {
+        STD_VERSION
+    }
+
+    fn create(&self, config: VmConfig) -> Result<Box<dyn ScriptVm>, VmFault> {
+        Ok(Box::new(self.create_luau(config)?))
     }
 }
 
@@ -95,7 +100,7 @@ enum State {
     Retired(VmFault),
 }
 
-struct LuauVm {
+pub struct LuauVm {
     init: Table,
     functions: Table,
     declared: Rc<RefCell<BTreeSet<String>>>,
@@ -105,6 +110,36 @@ struct LuauVm {
     state: State,
     /// The last field, because fields drop in order and the heap has to go first.
     _heap: Reservation,
+}
+
+/// Bounds on a debug inspector snapshot read across the VM boundary.
+const DEBUG_INSPECT_LIMITS: ValueLimits = ValueLimits {
+    max_depth: 16,
+    max_entries: 65_536,
+    max_bytes: 4 << 20,
+};
+
+impl LuauVm {
+    /// Captures the debug-only inspector snapshot (signal dependencies, winning style layers,
+    /// theme roles, and active theme scopes). Always returns `Ok(None)` in release mode with
+    /// zero VM work.
+    pub fn debug_inspect(&self) -> Result<Option<Value>, VmFault> {
+        if !self.debug || matches!(self.state, State::Retired(_)) {
+            return Ok(None);
+        }
+        self.sandbox
+            .enter(|_lua| {
+                let hook: Function = self.init.raw_get("debug_inspect")?;
+                let value: LuaValue = hook.call(())?;
+                if value.is_nil() {
+                    return Ok(None);
+                }
+                convert::read_with(&value, DEBUG_INSPECT_LIMITS)
+                    .map(Some)
+                    .map_err(mlua::Error::runtime)
+            })
+            .map_err(|stop| VmFault::new(stop.code(), Phase::Effect, &stop.message()))
+    }
 }
 
 /// What ended the mount, if anything did: code, phase, message and whether that is safe to show.

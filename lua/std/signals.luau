@@ -5,6 +5,7 @@
 -- effects run when the turn ends, so nobody ever sees half of a change.
 
 local host = require("@perigee/ui")
+local inspect = require("@perigee/inspect")
 local owner = require("@perigee/owner")
 
 type Reader = owner.Reader
@@ -72,6 +73,9 @@ end
 -- Returns the getter and the setter.
 local function signal<T>(initial: T): (() -> T, (T) -> ())
 	local source: Source = { subs = {}, value = initial }
+	if host.debug then
+		source.debug_id = inspect.register_signal(host.where(), "signal")
+	end
 
 	local function get(): T
 		track(source)
@@ -159,6 +163,9 @@ local function computed<T>(compute: () -> T): () -> T
 		closed = false,
 		ok = true,
 	}
+	if host.debug then
+		node.debug_id = inspect.register_signal(host.where(compute), "computed")
+	end
 	if now.scope then
 		table.insert(now.scope.readers, node)
 	end
@@ -222,12 +229,15 @@ local function effect(fn: () -> ())
 end
 
 -- Runs `read` now and hands the value to `apply`. Does both again after each change.
-local function bind(read: () -> any, apply: (any) -> ())
+local function bind(read: () -> any, apply: (any) -> (), on_track: (({ Source }) -> ())?)
 	local scope = now.scope :: owner.Scope
 	local function step(reader: Reader): owner.Failure?
 		local ok, result =
 			owner.run({ scope = scope, reader = reader, pure = true, phase = "getter" }, read)
 		if ok then
+			if host.debug and on_track then
+				on_track(reader.deps)
+			end
 			ok, result = owner.run({ scope = scope, phase = "getter" }, apply, result)
 		end
 		if ok then

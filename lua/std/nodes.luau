@@ -3,6 +3,7 @@
 -- between their neighbours, so a late branch has to find its place.
 
 local host = require("@perigee/ui")
+local inspect = require("@perigee/inspect")
 local owner = require("@perigee/owner")
 
 -- What scripts hold. It tells them nothing.
@@ -117,10 +118,34 @@ local function set_theme(slot: Slot)
 	end
 end
 
+local function collect_effective_overrides(slot: Slot): { { [string]: any } }
+	local overrides: { { [string]: any } } = {}
+	local up = slot.up
+	while up do
+		if up.override ~= nil then
+			table.insert(overrides, 1, up.override)
+		end
+		up = up.up
+	end
+	return overrides
+end
+
+local function refresh_inspect_theme(slot: Slot)
+	if slot.id then
+		inspect.record_theme_scope(slot.id, collect_effective_overrides(slot))
+	end
+	for _, child in slot.items do
+		refresh_inspect_theme(child)
+	end
+end
+
 -- Puts everything in the slot before `before`. Returns what comes first now.
 local function place(slot: Slot, parent: number, before: number?): number?
 	if slot.id then
 		set_theme(slot)
+		if host.debug then
+			refresh_inspect_theme(slot)
+		end
 		owner.expect(host.place(parent, slot.id, before))
 		return slot.id
 	end
@@ -186,6 +211,9 @@ local function retheme(region: Slot)
 		if item.id then
 			if parent_of(item) then
 				set_theme(item)
+				if host.debug then
+					refresh_inspect_theme(item)
+				end
 			end
 		else
 			retheme(item)

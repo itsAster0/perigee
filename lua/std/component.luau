@@ -2,6 +2,7 @@
 -- What generated component modules are made of. Screens import `@perigee/std` instead.
 
 local host = require("@perigee/ui")
+local inspect = require("@perigee/inspect")
 local nodes = require("@perigee/nodes")
 local owner = require("@perigee/owner")
 local signals = require("@perigee/signals")
@@ -115,7 +116,12 @@ local function check_table(where: string, value: any, site: any?)
 end
 
 -- Replaces each shorthand in one layer with its edges. The layer itself stays as it is.
-local function expand(where: string, layer: any, site: any?, fields: Fields?): { [string]: any }
+local function expand_with_sources(
+	where: string,
+	layer: any,
+	site: any?,
+	fields: Fields?
+): ({ [string]: any }, { [string]: string })
 	check_table(where, layer, site)
 	local expanded: { [string]: any } = {}
 	local from: { [string]: string } = {}
@@ -134,6 +140,11 @@ local function expand(where: string, layer: any, site: any?, fields: Fields?): {
 			from[edge], expanded[edge] = name, value
 		end
 	end
+	return expanded, from
+end
+
+local function expand(where: string, layer: any, site: any?, fields: Fields?): { [string]: any }
+	local expanded = expand_with_sources(where, layer, site, fields)
 	return expanded
 end
 
@@ -167,11 +178,18 @@ local function define(descriptor: Descriptor): any
 
 	-- A constant, or a getter that is followed. `put` gets each value and, for messages, the
 	-- getter it came from.
-	local function follow(value: any, put: (value: any, site: any?) -> ())
+	local function follow(id: number, prop_name: string, value: any, put: (value: any, site: any?) -> ())
 		if type(value) == "function" then
+			local on_track: (({ owner.Source }) -> ())? = nil
+			if host.debug then
+				local site = host.where(value)
+				on_track = function(deps: { owner.Source })
+					inspect.record_binding(id, prop_name, deps, site)
+				end
+			end
 			signals.bind(value, function(found)
 				put(found, value)
-			end)
+			end, on_track)
 		else
 			put(value, nil)
 		end
@@ -187,13 +205,16 @@ local function define(descriptor: Descriptor): any
 		if code then
 			owner.raise(code, advise(message or "refused", value), site)
 		end
+		if host.debug then
+			inspect.record_prop_role(id, field, value)
+		end
 	end
 
 	local function put_group(id: number, group: string, fields: Fields)
 		local before: { [string]: any } = {}
 		return function(value: any, site: any?)
 			local where = `{name} · {group}`
-			local expanded = expand(where, value, site, fields)
+			local expanded, from = expand_with_sources(where, value, site, fields)
 			for field in before do
 				if expanded[field] == nil then
 					put_field(id, field, fields[field][1], nil, site)
@@ -205,6 +226,9 @@ local function define(descriptor: Descriptor): any
 				end
 			end
 			before = expanded
+			if host.debug and group == "style" then
+				inspect.record_style(id, value, expanded, from)
+			end
 		end
 	end
 
@@ -252,17 +276,23 @@ local function define(descriptor: Descriptor): any
 			return owner.raise(code or "internal", message or "refused")
 		end
 		local node, slot = nodes.new(id)
+		if host.debug then
+			inspect.record_node(id, name)
+			table.insert(scope.cleanups, function()
+				inspect.remove_node(id)
+			end)
+		end
 		for prop, ids in props do
 			local value = given[prop]
 			if value ~= nil then
-				follow(value, function(found, site)
+				follow(id, prop, value, function(found, site)
 					put_field(id, prop, ids[1], found, site)
 				end)
 			end
 		end
 		for group, fields in groups do
 			if given[group] ~= nil then
-				follow(given[group], put_group(id, group, fields))
+				follow(id, group, given[group], put_group(id, group, fields))
 			end
 		end
 		local bound = 0
@@ -284,4 +314,4 @@ local function define(descriptor: Descriptor): any
 	end
 end
 
-return { define = define, expand = expand }
+return { define = define, expand = expand, expand_with_sources = expand_with_sources }

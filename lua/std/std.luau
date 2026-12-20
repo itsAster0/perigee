@@ -5,6 +5,9 @@ local builtins = require("@perigee/builtins")
 local component = require("@perigee/component")
 local environment = require("@perigee/env")
 local flow = require("@perigee/flow")
+local inspect = require("@perigee/inspect")
+local list = require("@perigee/list")
+local nav = require("@perigee/nav")
 local owner = require("@perigee/owner")
 local signals = require("@perigee/signals")
 local streams = require("@perigee/streams")
@@ -36,6 +39,40 @@ export type TaskHandle = tasks.TaskHandle
 export type StateStream<T> = streams.StateStream<T>
 export type OrderedOptions = streams.OrderedOptions
 export type OrderedStream = streams.OrderedStream
+
+export type RouteParams = nav.RouteParams
+export type StackEntry = nav.StackEntry
+export type SnapshotEntry = nav.SnapshotEntry
+export type StackSnapshot = nav.StackSnapshot
+export type PendingTransition = nav.PendingTransition
+export type StackConfig = nav.StackConfig
+export type Stack = nav.Stack
+export type TabDef = nav.TabDef
+export type TabsSnapshot = nav.TabsSnapshot
+export type TabsConfig = nav.TabsConfig
+export type Tabs = nav.Tabs
+export type SheetDetent = nav.SheetDetent
+export type SheetConfig = nav.SheetConfig
+export type Sheet = nav.Sheet
+
+export type BoundaryMode = list.BoundaryMode
+export type PendingReplacement = list.PendingReplacement
+export type EditorState = list.EditorState
+export type EditStatus = list.EditStatus
+export type EditOutcome = list.EditOutcome
+export type RowKey = list.RowKey
+export type ListAnchor = list.ListAnchor
+export type CellSlot<T> = list.CellSlot<T>
+export type ViewportUpdate = list.ViewportUpdate
+export type VirtualListConfig<T> = list.VirtualListConfig<T>
+export type VirtualList<T> = list.VirtualList<T>
+
+export type SignalInfo = inspect.SignalInfo
+export type BindingEdge = inspect.BindingEdge
+export type StyleFieldInfo = inspect.StyleFieldInfo
+export type ThemeScopeInfo = inspect.ThemeScopeInfo
+export type NodeInspect = inspect.NodeInspect
+export type DebugSnapshot = inspect.DebugSnapshot
 
 export type Overrides = { read surface: Pair?, read accent: Pair?, read critical: Pair? }
 
@@ -80,6 +117,10 @@ return table.freeze({
 	await = tasks.await,
 	subscribe_state = streams.subscribe_state,
 	subscribe_ordered = streams.subscribe_ordered,
+	nav = nav,
+	utf16 = list.utf16,
+	virtual_list = list.virtual_list,
+	debug_inspect = inspect.snapshot,
 
 	View = builtins.View,
 	Text = builtins.Text,
