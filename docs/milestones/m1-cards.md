@@ -51,3 +51,10 @@ Still pending are the empty host, warm mounts, input and update traces, keyed
 versus broad selection, provider and dispatch costs, release and codegen variants,
 split downloads, idle cost, allocation and retention cycles, cache and GC tuning,
 and bridge and queue accounting. No hardware or distribution claims.
+
+## Headless lifetime checks
+
+After ten warmups, 100 edit, detach, rotate, reattach and dispose cycles returned
+the engine test double's queue, wire, heap and context charges to zero each time.
+Across another 110 failed panel replacements in Luau, the tree kept three nodes
+and the sibling button advanced on every turn. Native memory sampling remains open.
