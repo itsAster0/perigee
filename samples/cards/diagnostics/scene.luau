@@ -89,15 +89,15 @@ local Scene: ui.Screen<Input> = function(input: () -> Input)
 		ui.Text({ text = function() return `setups {setups}, command {command()}` end }),
 		ui.For({
 			each = function(): { Sample } return input().samples or {} end,
-			key = function(sample) return sample.id end,
-			render = function(sample)
-				local it = sample()
+			key = function(sample: Sample) return sample.id end,
+			render = function(sample: () -> Sample)
+				local lines = ui.untrack(sample).lines
 				return ui.Text({
-					text = it.text,
-					role = it.role,
-					max_lines = it.lines,
-					ellipsis = it.lines ~= nil,
-					style = { width = it.width, shrink = 0 },
+					text = function() return sample().text end,
+					role = function() return sample().role end,
+					max_lines = if lines ~= nil then function() return sample().lines or lines end else nil,
+					ellipsis = function() return sample().lines ~= nil end,
+					style = function(): ui.TextStyle return { width = sample().width, shrink = 0 } end,
 				})
 			end,
 		}),

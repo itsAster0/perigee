@@ -31,7 +31,7 @@ fn bundle(app: &App, path: &Path) -> Result<Vec<u8>> {
     let id = &pack.json.id;
     let version = (pack.json.version.as_deref())
         .ok_or_else(|| format!("{id} needs a `version` in its pack.json"))?;
-    // ponytail: asks for every component of a plugin, so a pack can need one that it never uses.
+    // shortcut: asks for every component of a plugin, so a pack can need one that it never uses.
     // Read the uses from the sources if that ever keeps a pack from an older app.
     let components = (pack.imports.keys())
         .filter(|module| !pack.json.optional.contains_key(*module))

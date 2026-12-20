@@ -15,7 +15,18 @@ pub fn imports(source: &str) -> Result<Vec<String>, usize> {
             Token::End => return Ok(found),
             Token::Name("require") if !matches!(before, Token::Symbol('.' | ':')) => {
                 let line = tokens.line;
-                let name = match tokens.next() {
+                let next = tokens.next();
+                let table_key = matches!(before, Token::Symbol('{' | ',' | ';'))
+                    && matches!(next, Token::Assign);
+                let type_key = matches!(
+                    before,
+                    Token::Symbol('{' | ',' | ';') | Token::Name("read" | "write")
+                ) && matches!(next, Token::Symbol(':'));
+                if table_key || type_key {
+                    before = next;
+                    continue;
+                }
+                let name = match next {
                     Token::Text(name) => Some(name),
                     Token::Symbol('(') => match (tokens.next(), tokens.next()) {
                         (Token::Text(name), Token::Symbol(')')) => Some(name),
@@ -37,7 +48,10 @@ enum Token<'a> {
     Name(&'a str),
     /// A plain string. Escapes are left alone, because no module name needs one.
     Text(&'a str),
+    /// A single `=`, as opposed to `==`.
+    Assign,
     Symbol(char),
+    Other,
     End,
 }
 
@@ -76,6 +90,12 @@ impl<'a> Tokens<'a> {
                 let length = end.unwrap_or(start.len());
                 self.skip(length);
                 return Token::Name(&start[..length]);
+            } else if start.starts_with("==") {
+                self.skip(2);
+                return Token::Other;
+            } else if first == '=' {
+                self.skip(1);
+                return Token::Assign;
             } else {
                 self.skip(first.len_utf8());
                 match (first, self.holes.last_mut()) {
@@ -184,8 +204,27 @@ mod tests {
             "local load = require",
             "require(\"./a\" .. name)",
             "pcall(require, \"./a\")",
+            "local x = { require }",
+            "local x = { require == true }",
+            "local x = { require = require(name) }",
         ] {
             assert_eq!(imports(&format!("\n\n{call}\n")), Err(3), "{call}");
         }
+    }
+
+    #[test]
+    fn table_keys_and_members_named_require_are_not_calls() {
+        let source = r#"
+            local a = { require = true }
+            local b = { x = 1, require = "no", y = 2 }
+            local c = { x = 1; require = 2 }
+            local d = { require = require("./real") }
+            local e = obj.require(name)
+            local f = obj:require(name)
+            local g = obj.require("./not-an-import")
+            local h = obj:require("./not-an-import")
+            type Config = { require: boolean, read require: string }
+        "#;
+        assert_eq!(imports(source), Ok(vec!["./real".to_owned()]));
     }
 }

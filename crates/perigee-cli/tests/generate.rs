@@ -302,3 +302,198 @@ fn provider_fixtures_match_the_rules() {
         }
     }
 }
+
+#[test]
+fn non_json_entries_in_components_folder_are_ignored() {
+    let clean = chip("non-json-clean");
+    let dirty = chip("non-json-dirty");
+    write(&dirty.join("schema/components/.DS_Store"), "binary-ish");
+    write(&dirty.join("schema/components/README.md"), "# notes");
+    write(
+        &dirty.join("schema/components/subdir.json/junk.json"),
+        "not a component",
+    );
+    generate("--plugin", &clean).expect("clean generate");
+    generate("--plugin", &dirty).expect("dirty generate");
+    assert_eq!(
+        files(&clean.join("generated")),
+        files(&dirty.join("generated"))
+    );
+}
+
+#[test]
+fn defaults_for_color_percent_space_and_spans_emit_valid_code() {
+    let root = folder("defaults-emit");
+    plugin(&root, "@acme/defaults");
+    let descriptor = json!({
+        "component": "@acme/box",
+        "luau": "Box",
+        "version": "1.0",
+        "children": "none",
+        "measure": "container",
+        "a11y": { "role": "none" },
+        "props": [
+            {
+                "id": 1,
+                "name": "tint",
+                "type": "color",
+                "default": { "kind": "color", "role": "accent", "part": "fill" }
+            },
+            {
+                "id": 2,
+                "name": "custom",
+                "type": "color",
+                "default": { "kind": "color", "light": "#0B57D0", "dark": "#A8C7FA" }
+            },
+            {
+                "id": 3,
+                "name": "ratio",
+                "type": { "length": { "percent": true } },
+                "default": "50%"
+            },
+            {
+                "id": 4,
+                "name": "inset",
+                "type": { "length": {} },
+                "default": { "kind": "space", "id": "md" }
+            },
+            {
+                "id": 5,
+                "name": "caption",
+                "type": "text",
+                "default": [{
+                    "text": "Hi",
+                    "italic": true,
+                    "color": { "kind": "color", "role": "critical", "part": "ink" }
+                }]
+            }
+        ]
+    });
+    write(
+        &root.join("schema/components/box.json"),
+        &descriptor.to_string(),
+    );
+    generate("--plugin", &root).expect("generate");
+    let generated = files(&root.join("generated"));
+    let kotlin = &generated["kotlin/Components.kt"];
+    assert!(
+        kotlin
+            .contains("val tint: ColorValue = ColorValue.Role(ColorRole.Accent, ColorPart.Fill),"),
+        "{kotlin}"
+    );
+    assert!(
+        kotlin.contains("val custom: ColorValue = ColorValue.Literal(0xFF0B57D0.toInt(), 0xFFA8C7FA.toInt(), 0xFF0B57D0.toInt(), 0xFFA8C7FA.toInt()),"),
+        "{kotlin}"
+    );
+    assert!(
+        kotlin.contains("val ratio: LengthValue = LengthValue.Percent(50.0),"),
+        "{kotlin}"
+    );
+    assert!(
+        kotlin.contains("val inset: LengthValue = LengthValue.Named(Space.Md),"),
+        "{kotlin}"
+    );
+    assert!(
+        kotlin.contains("val caption: RichText = RichText(listOf(TextSpan(text = \"Hi\", italic = true, color = ColorValue.Role(ColorRole.Critical, ColorPart.Ink)))),"),
+        "{kotlin}"
+    );
+
+    let rust = &generated["rust/components.rs"];
+    for needed in [
+        "Color::Role(ColorRole::Accent, ColorPart::Fill)",
+        "Color::Literal(Palette {",
+        "Length::Percent(50.0)",
+        "Length::Space(Space::Md)",
+        "PropValue::Spans(vec![Span { text: \"Hi\".into(), size: None, weight: None, italic: true, color: Some(Color::Role(ColorRole::Critical, ColorPart::Ink)) }])",
+    ] {
+        assert!(rust.contains(needed), "missing `{needed}` in:\n{rust}");
+    }
+    assert!(rust.contains("Color, ColorPart, ColorRole"), "{rust}");
+    assert!(rust.contains("Palette"), "{rust}");
+    assert!(rust.contains("Span"), "{rust}");
+}
+
+#[test]
+fn kotlin_hard_keywords_including_continue_are_escaped() {
+    let root = folder("kotlin-keywords");
+    plugin(&root, "@acme/kw");
+    let descriptor = json!({
+        "component": "@acme/kw",
+        "luau": "Kw",
+        "version": "1.0",
+        "children": "none",
+        "measure": "container",
+        "a11y": { "role": "none" },
+        "props": [
+            { "id": 1, "name": "continue", "type": "bool", "default": false },
+            { "id": 2, "name": "when", "type": "bool", "default": false }
+        ]
+    });
+    write(
+        &root.join("schema/components/kw.json"),
+        &descriptor.to_string(),
+    );
+    generate("--plugin", &root).expect("generate");
+    let kotlin = &files(&root.join("generated"))["kotlin/Components.kt"];
+    assert!(
+        kotlin.contains("val `continue`: Boolean = false,"),
+        "{kotlin}"
+    );
+    assert!(
+        kotlin.contains("props.copy(`continue` = value.bool())"),
+        "{kotlin}"
+    );
+    assert!(
+        kotlin.contains("props.copy(`continue` = initial.`continue`)"),
+        "{kotlin}"
+    );
+    assert!(kotlin.contains("val `when`: Boolean = false,"), "{kotlin}");
+}
+
+#[test]
+fn multiline_docs_stay_valid_comments_in_all_languages() {
+    let root = folder("multiline-docs");
+    plugin(&root, "@acme/docs");
+    let descriptor = json!({
+        "component": "@acme/note",
+        "luau": "Note",
+        "version": "1.0",
+        "doc": "First line.\nSecond line.\nContains */ safely.",
+        "children": "none",
+        "measure": "container",
+        "a11y": { "role": "none" },
+        "props": [
+            { "id": 1, "name": "body", "type": "string", "doc": "Prop line one.\nProp line two." }
+        ]
+    });
+    write(
+        &root.join("schema/components/note.json"),
+        &descriptor.to_string(),
+    );
+    generate("--plugin", &root).expect("generate");
+    let generated = files(&root.join("generated"));
+
+    let rust = &generated["rust/components.rs"];
+    assert!(
+        rust.contains("/// First line.\n/// Second line.\n/// Contains */ safely.\npub mod note"),
+        "{rust}"
+    );
+
+    let luau = &generated["luau/docs.luau"];
+    assert!(
+        luau.contains(
+            "-- First line.\n-- Second line.\n-- Contains */ safely.\nexport type NoteProps"
+        ),
+        "{luau}"
+    );
+    assert!(
+        luau.contains("\t-- Prop line one.\n\t-- Prop line two.\n\tread body:"),
+        "{luau}"
+    );
+
+    let kotlin = &generated["kotlin/Components.kt"];
+    assert!(
+        kotlin.contains("/**\n * First line.\n * Second line.\n * Contains * / safely.\n */\npublic data class NoteProps"),
+        "{kotlin}"
+    );
+}

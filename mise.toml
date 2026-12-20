@@ -34,7 +34,10 @@ perigee generate --plugin tests/external-plugin --check
 perigee generate --app tests/extension-host
 perigee check tests/extension-host/lua
 cargo fmt --manifest-path tests/external-plugin/Cargo.toml --check
+cargo clippy --manifest-path tests/external-plugin/Cargo.toml --all-targets --locked -- -D warnings
 cargo test --manifest-path tests/external-plugin/Cargo.toml --locked
+cargo fmt --manifest-path tests/extension-host/bridge/Cargo.toml --check
+cargo clippy --manifest-path tests/extension-host/bridge/Cargo.toml --all-targets --locked -- -D warnings
 # The runtime itself, including the parts that no pack may import.
 luau-analyze --mode=strict tests/luau-tools/.perigee/luau/*/*.luau
 """

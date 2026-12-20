@@ -6,6 +6,110 @@ local nodes = require("@perigee/nodes")
 local owner = require("@perigee/owner")
 local signals = require("@perigee/signals")
 
+local ROLES: { [string]: true } = { surface = true, accent = true, critical = true }
+local PARTS: { [string]: true } = { fill = true, ink = true }
+local PAIR_KEYS: { [string]: true } = { fill = true, ink = true }
+local ROLE_KEYS: { [string]: true } = { kind = true, role = true, part = true }
+local LITERAL_KEYS: { [string]: true } = {
+	kind = true,
+	light = true,
+	dark = true,
+	light_contrast = true,
+	dark_contrast = true,
+}
+
+local function is_hex(value: string): boolean
+	return string.match(value, "^#%x%x%x%x%x%x$") ~= nil
+		or string.match(value, "^#%x%x%x%x%x%x%x%x$") ~= nil
+end
+
+local function plain_table(value: any, message: string, site: any?): { [any]: any }
+	if type(value) ~= "table" or getmetatable(value) ~= nil then
+		owner.raise("invalid_prop", message, site)
+	end
+	return value :: { [any]: any }
+end
+
+local function check_color(value: any, site: any?): { [string]: any }
+	local message = "Theme · override · expected a color such as ui.accent.fill"
+	local fields = plain_table(value, message, site)
+	if fields.kind ~= "color" then
+		owner.raise("invalid_prop", message, site)
+	end
+	if fields.role ~= nil then
+		for key in fields do
+			if type(key) ~= "string" or not ROLE_KEYS[key] then
+				owner.raise("invalid_prop", message, site)
+			end
+		end
+		if type(fields.role) ~= "string" then
+			owner.raise("invalid_prop", message, site)
+		elseif not ROLES[fields.role] then
+			owner.raise("invalid_prop", `Theme · override · no role is called \`{fields.role}\``, site)
+		end
+		if type(fields.part) ~= "string" or not PARTS[fields.part] then
+			owner.raise("invalid_prop", message, site)
+		end
+		return { kind = "color", role = fields.role, part = fields.part }
+	end
+	for key in fields do
+		if type(key) ~= "string" or not LITERAL_KEYS[key] then
+			owner.raise("invalid_prop", message, site)
+		end
+	end
+	if fields.light == nil or fields.dark == nil then
+		owner.raise("invalid_prop", "Theme · override · a literal color needs light and dark", site)
+	end
+	for _, key in { "light", "dark", "light_contrast", "dark_contrast" } do
+		local found = fields[key]
+		if found ~= nil then
+			if type(found) ~= "string" then
+				owner.raise("invalid_prop", message, site)
+			elseif not is_hex(found) then
+				owner.raise("invalid_prop", "Theme · override · expected #RRGGBB or #RRGGBBAA", site)
+			end
+		end
+	end
+	local copy: { [string]: any } = { kind = "color", light = fields.light, dark = fields.dark }
+	if fields.light_contrast ~= nil then
+		copy.light_contrast = fields.light_contrast
+	end
+	if fields.dark_contrast ~= nil then
+		copy.dark_contrast = fields.dark_contrast
+	end
+	return copy
+end
+
+local function check_override(value: any, site: any?): { [string]: any }
+	if type(value) ~= "table" then
+		local message = `Theme · override · expected a table of pairs, received {type(value)}`
+		owner.raise("invalid_prop", message, site)
+	elseif getmetatable(value) ~= nil then
+		owner.raise("invalid_prop", "Theme · override · expected a plain table", site)
+	end
+	local checked: { [string]: any } = {}
+	for name, pair in value :: { [any]: any } do
+		if type(name) ~= "string" or not ROLES[name] then
+			local shown = if type(name) == "string" then name else `a {type(name)}`
+			owner.raise("invalid_prop", `Theme · override · no role is called \`{shown}\``, site)
+		end
+		local fields = plain_table(pair, "Theme · override · a pair needs fill and ink colors", site)
+		for key in fields do
+			if type(key) ~= "string" or not PAIR_KEYS[key] then
+				owner.raise("invalid_prop", "Theme · override · a pair needs fill and ink colors", site)
+			end
+		end
+		if fields.fill == nil or fields.ink == nil then
+			owner.raise("invalid_prop", "Theme · override · a pair needs fill and ink colors", site)
+		end
+		checked[name] = {
+			fill = check_color(fields.fill, site),
+			ink = check_color(fields.ink, site),
+		}
+	end
+	return checked
+end
+
 local function Theme(props: { read override: any, read render: () -> nodes.Node }): nodes.Node
 	if type(props) ~= "table" then
 		owner.raise("invalid_argument", `Theme expects a table, received {type(props)}`)
@@ -17,14 +121,11 @@ local function Theme(props: { read override: any, read render: () -> nodes.Node 
 		end
 	end
 	local override = props.override
+	local site = if type(override) == "function" then override else nil
 	local node, region = nodes.new()
 
 	local function apply(value: any)
-		if type(value) ~= "table" then
-			local message = `Theme · override · expected a table of pairs, received {type(value)}`
-			owner.raise("invalid_prop", message, if type(override) == "function" then override else nil)
-		end
-		region.override = value
+		region.override = check_override(value, site)
 		nodes.retheme(region)
 	end
 

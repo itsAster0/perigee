@@ -132,7 +132,7 @@ impl App {
             let selection = Selection::new(self, target, platform)
                 .map_err(|error| format!("{} for {name}: {error}", self.json.id))?;
             modules.extend(selection.plugins.keys().cloned());
-            selection.write(self, name, target, &mut outputs)?;
+            selection.write(self, name, target, platform, &mut outputs)?;
         }
         self.write_modules(&modules, &mut outputs);
         let default = self.root.join(".perigee");
@@ -165,7 +165,11 @@ impl App {
     }
 
     fn pack_config(&self, pack: &Pack, selected: &BTreeSet<String>) -> String {
-        let up = pack.folder.components().count();
+        let up = pack
+            .folder
+            .components()
+            .filter(|part| matches!(part, PathPart::Normal(_)))
+            .count();
         config(selected, &format!("{}.perigee/luau", "../".repeat(up)))
     }
 }
@@ -206,7 +210,36 @@ impl Pack {
 
     /// Reads every file reachable from the entry, whichever branch imports it.
     fn follow(&mut self, root: &Path) -> Result<()> {
-        let mut next = VecDeque::from([PathBuf::from(&self.json.entry)]);
+        let entry = PathBuf::from(&self.json.entry);
+        let inside = !entry.is_absolute()
+            && entry
+                .components()
+                .any(|part| matches!(part, PathPart::Normal(_)))
+            && entry
+                .components()
+                .all(|part| matches!(part, PathPart::Normal(_) | PathPart::CurDir));
+        if !inside {
+            return Err(format!(
+                "{}: entry `{}` must be inside the pack",
+                self.folder.display(),
+                self.json.entry
+            ));
+        }
+        let root_real = root.canonicalize().map_err(|error| error.to_string())?;
+        if let Ok(resolved) = root.join(&entry).canonicalize()
+            && !resolved.starts_with(&root_real)
+        {
+            return Err(format!(
+                "{}: entry `{}` must be inside the pack",
+                self.folder.display(),
+                self.json.entry
+            ));
+        }
+        let entry: PathBuf = entry
+            .components()
+            .filter(|part| !matches!(part, PathPart::CurDir))
+            .collect();
+        let mut next = VecDeque::from([entry]);
         let mut seen = BTreeSet::from([next[0].clone()]);
         while let Some(file) = next.pop_front() {
             let shown = self.folder.join(&file).display().to_string();
@@ -255,7 +288,9 @@ fn relative(folder: &Path, name: &str) -> Option<PathBuf> {
 }
 
 fn normal(path: &Path) -> PathBuf {
-    path.components().collect()
+    path.components()
+        .filter(|part| !matches!(part, PathPart::CurDir))
+        .collect()
 }
 
 /// What one target ships.
@@ -341,11 +376,21 @@ impl Selection {
         app: &App,
         name: &str,
         target: &TargetJson,
+        platform: Platform,
         outputs: &mut Outputs,
     ) -> Result<()> {
-        let specs = self.selected(app).flat_map(|plugin| &plugin.components);
-        let table = ComponentTable::new(specs.map(|component| component.spec.clone()).collect())
-            .map_err(|name| format!("two plugins define {name}"))?;
+        let mut names = BTreeSet::new();
+        let mut here = Vec::new();
+        for component in self.selected(app).flat_map(|plugin| &plugin.components) {
+            if !names.insert(component.spec.name.as_ref()) {
+                return Err(format!("two plugins define {}", component.spec.name));
+            }
+            if component.spec.platforms.contains(&platform) {
+                here.push(component.spec.clone());
+            }
+        }
+        let table =
+            ComponentTable::new(here).map_err(|name| format!("two plugins define {name}"))?;
         for component in target.controls.keys() {
             if table.find(component).is_none() {
                 return Err(format!(

@@ -93,10 +93,14 @@ impl Plugin {
         if folder.exists() {
             let entries = fs::read_dir(&folder).map_err(|error| error.to_string())?;
             for entry in entries {
-                files.push(entry.map_err(|error| error.to_string())?.path());
+                let entry = entry.map_err(|error| error.to_string())?;
+                let path = entry.path();
+                if path.is_file() && path.extension().is_some_and(|ext| ext == "json") {
+                    files.push(path);
+                }
             }
         }
-        // Sorted by name below, so the order on disk never matters.
+        files.sort();
         let mut names: BTreeMap<String, PathBuf> = BTreeMap::new();
         let mut components = Vec::new();
         for file in files {

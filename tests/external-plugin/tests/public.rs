@@ -24,8 +24,7 @@ fn rejects_incompatible_renderers_before_bundle_loading() {
                 overrides: Default::default(),
             })
             .build()
-            .err()
-            .expect("no bundle provider in this fixture")
+            .expect_err("no bundle provider in this fixture")
     };
     let spec = components::chip::spec();
     let good = ProviderSpec {

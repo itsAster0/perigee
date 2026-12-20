@@ -344,3 +344,101 @@ fn packs_stay_inside_the_app() {
     }
     let _: &Path = &app.0;
 }
+
+#[test]
+fn platform_specific_components_do_not_misalign_ids() {
+    let app = App::new("platform-ids");
+    app.plugin("mixed", "@acme/mixed", json!({}));
+    app.config(|json| {
+        json["plugins"]
+            .as_array_mut()
+            .expect("a list")
+            .push(json!("plugins/mixed"));
+    });
+    let alpha = json!({
+        "component": "@acme/alpha",
+        "luau": "Alpha",
+        "version": "1.0",
+        "children": "none",
+        "measure": "container",
+        "a11y": { "role": "none" },
+        "platforms": ["android"],
+    });
+    let beta = json!({
+        "component": "@acme/beta",
+        "luau": "Beta",
+        "version": "1.0",
+        "children": "none",
+        "measure": "container",
+        "a11y": { "role": "none" },
+    });
+    app.file(
+        "plugins/mixed/schema/components/alpha.json",
+        &alpha.to_string(),
+    );
+    app.file(
+        "plugins/mixed/schema/components/beta.json",
+        &beta.to_string(),
+    );
+    app.file("one/main.luau", "return require(\"@acme/mixed\")");
+    app.generate().expect("generate");
+
+    let ids = |target: &str| -> Vec<(u64, String)> {
+        app.selection(target)["components"]
+            .as_array()
+            .expect("components")
+            .iter()
+            .map(|c| {
+                (
+                    c["id"].as_u64().expect("id"),
+                    c["name"].as_str().expect("name").to_owned(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        ids("android"),
+        vec![(1, "@acme/alpha".to_owned()), (2, "@acme/beta".to_owned()),]
+    );
+    assert_eq!(ids("ios"), vec![(1, "@acme/beta".to_owned())]);
+
+    app.config(|json| {
+        json["plugins"]
+            .as_array_mut()
+            .expect("a list")
+            .push(json!("plugins/mixed"));
+        json["targets"]["ios"]["controls"] = json!({ "@acme/alpha": "@acme/flat" });
+    });
+    assert!(
+        app.generate()
+            .expect_err("android-only component on ios")
+            .contains("which isn't selected")
+    );
+}
+
+#[test]
+fn pack_entry_must_stay_inside_the_pack() {
+    let app = App::new("entry-escape");
+    for bad in [
+        "../two/main.luau",
+        "/etc/passwd",
+        "sub/../../two/main.luau",
+        "",
+        ".",
+    ] {
+        app.pack("one", json!({ "entry": bad }), "return nil");
+        let error = app.generate().expect_err(bad);
+        assert!(error.contains("must be inside the pack"), "{bad}: {error}");
+        assert!(!app.0.join(".perigee").exists(), "wrote output for {bad}");
+    }
+}
+
+#[test]
+fn dot_slash_pack_path_computes_correct_luaurc_depth() {
+    let app = App::new("dot-slash");
+    app.config(|json| json["packs"] = json!(["./one"]));
+    app.generate().expect("generate");
+    let rc = fs::read_to_string(app.0.join("one/.luaurc")).expect(".luaurc");
+    assert!(rc.contains("\"../.perigee/luau/perigee\""), "{rc}");
+    assert!(!rc.contains("../../.perigee"), "{rc}");
+}

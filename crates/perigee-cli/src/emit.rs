@@ -6,7 +6,7 @@ use perigee_types::schema::{
     ChildRule, Effect, EventSpec, Kind, Measure, PropSpec, RoleSource, TextRecipe,
 };
 use perigee_types::shared::{self, Field, Group, SHORTHANDS};
-use perigee_types::value::{Length, PropValue};
+use perigee_types::value::{Color, Length, PropValue, Span};
 use perigee_types::{PropId, shared::Shorthand};
 use serde_json::json;
 
@@ -27,7 +27,7 @@ pub fn rust(plugin: &Plugin) -> String {
     let mut out = format!("//! {MARK}. Edit `schema/` instead.\n\n");
     out += "#![allow(dead_code, unused_imports, clippy::all)]\n\n";
     out += "use perigee_types::schema::*;\nuse perigee_types::shared::Group;\n";
-    out += "use perigee_types::value::{Length, PropValue};\n";
+    out += "use perigee_types::value::{Color, ColorPart, ColorRole, Length, Palette, PropValue, Space, Span};\n";
     out += "use perigee_types::{EventId, PropId};\n\n";
     out += "/// The Luau module with their types and constructors.\n";
     let script = format!("../luau/{}.luau", plugin.short_name());
@@ -55,9 +55,20 @@ fn module(component: &Component) -> String {
         .replace('-', "_")
 }
 
+fn rust_doc(out: &mut String, doc: &str) {
+    for part in doc.lines() {
+        if part.is_empty() {
+            line!(out, "///");
+        } else {
+            line!(out, "/// {part}");
+        }
+    }
+}
+
 fn rust_component(out: &mut String, component: &Component) {
     let spec = &component.spec;
-    line!(out, "\n/// {}", component.doc);
+    out.push('\n');
+    rust_doc(out, &component.doc);
     line!(out, "pub mod {} {{\n    use super::*;\n", module(component));
     line!(out, "    pub const NAME: &str = {:?};", spec.name);
     for prop in &spec.props {
@@ -188,16 +199,42 @@ fn rust_prop(prop: &PropSpec) -> String {
     if let Some(default) = &prop.default {
         let value = match default {
             PropValue::Str(text) => format!("PropValue::Str({text:?}.into())"),
+            PropValue::Color(color) => format!("PropValue::Color({})", rust_color(color)),
             PropValue::Length(Length::Space(space)) => {
-                format!("PropValue::Length(Length::Space(perigee_types::value::Space::{space:?}))")
+                format!("PropValue::Length(Length::Space(Space::{space:?}))")
             }
             PropValue::Length(length) => format!("PropValue::Length(Length::{length:?})"),
+            PropValue::Spans(spans) => {
+                let items: Vec<_> = spans.iter().map(rust_span).collect();
+                format!("PropValue::Spans(vec![{}])", items.join(", "))
+            }
             // The rest print as the code that builds them.
             other => format!("PropValue::{other:?}"),
         };
         write!(out, ".default({value})").expect("write to a string");
     }
     out
+}
+
+fn rust_color(color: &Color) -> String {
+    match color {
+        Color::Role(role, part) => format!("Color::Role(ColorRole::{role:?}, ColorPart::{part:?})"),
+        Color::Literal(palette) => format!(
+            "Color::Literal(Palette {{ light: {:#010x}, dark: {:#010x}, light_contrast: {:#010x}, dark_contrast: {:#010x} }})",
+            palette.light, palette.dark, palette.light_contrast, palette.dark_contrast
+        ),
+    }
+}
+
+fn rust_span(span: &Span) -> String {
+    let color = match &span.color {
+        Some(color) => format!("Some({})", rust_color(color)),
+        None => "None".to_owned(),
+    };
+    format!(
+        "Span {{ text: {:?}.into(), size: {:?}, weight: {:?}, italic: {}, color: {color} }}",
+        span.text, span.size, span.weight, span.italic
+    )
 }
 
 fn rust_measure(measure: &Measure) -> String {
@@ -289,9 +326,19 @@ fn luau_field(out: &mut String, name: &str, kind: &str, optional: bool) {
     line!(out, "\tread {name}: {kind}{mark},");
 }
 
+fn luau_doc(out: &mut String, indent: &str, doc: &str) {
+    for part in doc.lines() {
+        if part.is_empty() {
+            line!(out, "{indent}--");
+        } else {
+            line!(out, "{indent}-- {part}");
+        }
+    }
+}
+
 fn luau_note(out: &mut String, doc: Option<&String>) {
     if let Some(doc) = doc.filter(|doc| !doc.is_empty()) {
-        line!(out, "\t-- {doc}");
+        luau_doc(out, "\t", doc);
     }
 }
 
@@ -329,7 +376,8 @@ fn luau_types(out: &mut String, component: &Component) {
         }
         line!(out, "}}");
     }
-    line!(out, "\n-- {}", component.doc);
+    out.push('\n');
+    luau_doc(out, "", &component.doc);
     line!(out, "export type {name}Props = {{");
     for prop in &spec.props {
         luau_note(out, component.docs.get(prop.name.as_ref()));
@@ -427,9 +475,11 @@ pub fn kotlin(plugin: &Plugin, package: &str) -> String {
     let mut out = format!("// {MARK}. Edit `schema/` instead.\n");
     out += "@file:Suppress(\"RedundantVisibilityModifier\")\n\n";
     line!(out, "package {package}\n");
+    out += "import dev.perigee.api.ColorPart\nimport dev.perigee.api.ColorRole\n";
     out += "import dev.perigee.api.ColorValue\nimport dev.perigee.api.ComponentCodec\n";
     out += "import dev.perigee.api.EventPayload\nimport dev.perigee.api.LengthValue\n";
     out += "import dev.perigee.api.PropValue\nimport dev.perigee.api.RichText\n";
+    out += "import dev.perigee.api.Space\nimport dev.perigee.api.TextSpan\n";
     out += "import dev.perigee.api.UnknownPropException\n";
     for component in &plugin.components {
         kotlin_component(&mut out, component);
@@ -456,22 +506,33 @@ fn camel(name: &str, first_upper: bool) -> String {
 fn kotlin_name(name: &str) -> String {
     const KEYWORDS: &[&str] = &[
         "as",
+        "break",
         "class",
+        "continue",
+        "do",
+        "else",
+        "false",
+        "for",
         "fun",
+        "if",
+        "in",
         "interface",
         "is",
         "null",
         "object",
         "package",
+        "return",
         "super",
         "this",
         "throw",
+        "true",
         "try",
         "typealias",
         "typeof",
         "val",
         "var",
         "when",
+        "while",
     ];
     let name = camel(name, false);
     if KEYWORDS.contains(&name.as_str()) {
@@ -509,19 +570,79 @@ fn kotlin_default(kind: &str, prop: &PropSpec) -> Option<String> {
         (Some(PropValue::Number(value)), _) => Some(format!("{value:?}")),
         (Some(PropValue::Str(text)), Kind::Text) => Some(format!("RichText({})", quoted(text))),
         (Some(PropValue::Str(text)), _) => Some(quoted(text)),
+        (Some(PropValue::Spans(spans)), Kind::Text) => {
+            let items: Vec<_> = spans.iter().map(kotlin_span).collect();
+            Some(format!("RichText(listOf({}))", items.join(", ")))
+        }
         (Some(PropValue::Choice(index)), Kind::Choice(names)) => Some(format!(
             "{kind}.{}",
             camel(&names[usize::from(*index)], true)
         )),
+        (Some(PropValue::Color(color)), _) => Some(kotlin_color(color)),
         (Some(PropValue::Length(Length::Auto)), _) => Some("LengthValue.Auto".to_owned()),
         (Some(PropValue::Length(Length::Fixed(value))), _) => {
             Some(format!("LengthValue.Fixed({value:?})"))
+        }
+        (Some(PropValue::Length(Length::Percent(value))), _) => {
+            Some(format!("LengthValue.Percent({value:?})"))
+        }
+        (Some(PropValue::Length(Length::Space(space))), _) => {
+            Some(format!("LengthValue.Named(Space.{space:?})"))
         }
         // The engine refuses a node without it, so this value never reaches the screen.
         (None, Kind::Str) if prop.required => Some("\"\"".to_owned()),
         (None, Kind::Text) if prop.required => Some("RichText(\"\")".to_owned()),
         // Nothing to write down here. The engine sends the value.
         _ => None,
+    }
+}
+
+fn kotlin_color(color: &Color) -> String {
+    match color {
+        Color::Role(role, part) => {
+            format!("ColorValue.Role(ColorRole.{role:?}, ColorPart.{part:?})")
+        }
+        Color::Literal(palette) => format!(
+            "ColorValue.Literal(0x{:08X}.toInt(), 0x{:08X}.toInt(), 0x{:08X}.toInt(), 0x{:08X}.toInt())",
+            palette.light, palette.dark, palette.light_contrast, palette.dark_contrast
+        ),
+    }
+}
+
+fn kotlin_span(span: &Span) -> String {
+    let mut args = vec![format!("text = {}", quoted(&span.text))];
+    if let Some(size) = span.size {
+        args.push(format!("size = {size:?}"));
+    }
+    if let Some(weight) = span.weight {
+        args.push(format!("weight = {weight}"));
+    }
+    if span.italic {
+        args.push("italic = true".to_owned());
+    }
+    if let Some(color) = &span.color {
+        args.push(format!("color = {}", kotlin_color(color)));
+    }
+    format!("TextSpan({})", args.join(", "))
+}
+
+fn kotlin_doc(out: &mut String, doc: &str) {
+    let safe = doc.replace("/*", "/ *").replace("*/", "* /");
+    let lines: Vec<_> = safe.lines().collect();
+    match lines.as_slice() {
+        [] => {}
+        [only] => line!(out, "/** {only} */"),
+        many => {
+            line!(out, "/**");
+            for part in many {
+                if part.is_empty() {
+                    line!(out, " *");
+                } else {
+                    line!(out, " * {part}");
+                }
+            }
+            line!(out, " */");
+        }
     }
 }
 
@@ -546,7 +667,8 @@ fn kotlin_component(out: &mut String, component: &Component) {
             line!(out, "\npublic enum class {kind} {{ {} }}", names.join(", "));
         }
     }
-    line!(out, "\n/** {} */", component.doc);
+    out.push('\n');
+    kotlin_doc(out, &component.doc);
     if spec.props.is_empty() {
         line!(out, "public data object {name}Props");
     } else {
@@ -625,7 +747,7 @@ fn kotlin_event(out: &mut String, component: &str, event: &EventSpec) {
         parameters.push(format!("{member}: {kind}{mark}"));
         values.push(format!("{} to {member}", field.id.0));
     }
-    let (function, constant) = (camel(&event.name, false), event.name.to_uppercase());
+    let (function, constant) = (kotlin_name(&event.name), event.name.to_uppercase());
     let values = values
         .iter()
         .map(|value| format!(", {value}"))

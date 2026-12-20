@@ -102,7 +102,7 @@ local function set_theme(slot: Slot)
 	local overrides = {}
 	local up = slot.up
 	while up and not up.id do
-		if up.override and next(up.override) ~= nil then
+		if up.override ~= nil then
 			table.insert(overrides, 1, up.override)
 		end
 		up = up.up

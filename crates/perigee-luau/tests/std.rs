@@ -933,3 +933,294 @@ fn repeated_failed_replacements_preserve_the_sibling() {
         assert_eq!(screen.texts(), ["retry".to_owned(), (i + 1).to_string()]);
     }
 }
+
+#[test]
+fn child_rule_one_is_enforced_in_component_check() {
+    use perigee_luau::LuauFactory;
+    use perigee_sdk::limits::Pool;
+    use perigee_test::ManualClock;
+    use perigee_types::error::Diagnostic;
+    use perigee_types::pack::Program;
+    use perigee_types::schema::{
+        A11yRole, A11ySpec, ChildRule, ComponentSpec, ComponentTable, Measure, Platform, Version,
+    };
+    use perigee_types::{ComponentId, EventSet, Fault, NodeId, OwnerId, PropId};
+    use perigee_ui::{Tree, UiLimits};
+    use perigee_vm::{Host, HostError, VmConfig, VmFactory};
+
+    let slot_spec = ComponentSpec {
+        name: "@test/slot".into(),
+        version: Version::new(1, 0),
+        fingerprint: 0x0123_4567_89ab_cdef,
+        groups: vec![],
+        props: vec![],
+        events: vec![],
+        children: ChildRule::One,
+        measure: Measure::Container,
+        a11y: A11ySpec {
+            role: A11yRole::None,
+            name_from: None,
+        },
+        platforms: vec![Platform::Android, Platform::Ios],
+        behaviors: vec![],
+        variants: None,
+    };
+    let slot_script = r#"--!strict
+local component = require("@perigee/component")
+return table.freeze({
+    Slot = component.define({
+        name = "@test/slot",
+        fingerprint = "0123456789abcdef",
+        children = "one",
+        props = {},
+        required = {},
+        style = {},
+        a11y = {},
+        events = {},
+    }),
+})"#;
+
+    let run = |body: &str| {
+        let mut specs = perigee_builtins::components::components();
+        specs.push(slot_spec.clone());
+        let components = Arc::new(ComponentTable::new(specs).expect("unique"));
+        let scripts = Arc::new(
+            [
+                (
+                    "@perigee/builtins".to_owned(),
+                    perigee_builtins::components::SCRIPT.into(),
+                ),
+                ("@test/slot".to_owned(), slot_script.into()),
+            ]
+            .into(),
+        );
+        let heap = Pool::new(8 << 20).reserve(8 << 20).expect("room");
+        let mut vm = LuauFactory::new()
+            .create(VmConfig {
+                heap,
+                turn_ms: 1_000,
+                clock: Arc::new(ManualClock::new()),
+                components: components.clone(),
+                scripts,
+                debug: true,
+            })
+            .expect("vm");
+        let mut tree = Tree::new(
+            components,
+            UiLimits {
+                nodes: 5_000,
+                depth: 50,
+            },
+        );
+        struct Direct<'a, 'b>(&'a mut perigee_ui::Txn<'b>);
+        fn map<T>(r: Result<T, perigee_ui::UiFault>) -> Result<T, HostError> {
+            r.map_err(|f| HostError::new(f.code, f.message))
+        }
+        impl Host for Direct<'_, '_> {
+            fn open_owner(&mut self, parent: OwnerId) -> Result<OwnerId, HostError> {
+                map(self.0.open_owner(parent))
+            }
+            fn release_owner(&mut self, owner: OwnerId) -> Result<(), HostError> {
+                map(self.0.release_owner(owner))
+            }
+            fn create(&mut self, owner: OwnerId, kind: ComponentId) -> Result<NodeId, HostError> {
+                map(self.0.create(owner, kind))
+            }
+            fn set(&mut self, id: NodeId, prop: PropId, value: &Value) -> Result<(), HostError> {
+                map(self.0.set(id, prop, value))
+            }
+            fn reset(&mut self, id: NodeId, prop: PropId) -> Result<(), HostError> {
+                map(self.0.reset(id, prop))
+            }
+            fn bind(&mut self, id: NodeId, events: EventSet) -> Result<(), HostError> {
+                map(self.0.bind(id, events))
+            }
+            fn place(
+                &mut self,
+                parent: NodeId,
+                id: NodeId,
+                before: Option<NodeId>,
+            ) -> Result<(), HostError> {
+                map(self.0.place(parent, id, before))
+            }
+            fn remove(&mut self, id: NodeId) -> Result<(), HostError> {
+                map(self.0.remove(id))
+            }
+            fn report(&mut self, _: Fault, _: Diagnostic) {}
+            fn warn(&mut self, _: &str) {}
+            fn request_turn(&mut self) {}
+        }
+        let main = format!(
+            "local ui = require('@perigee/std')\nlocal ext = require('@test/slot')\nreturn function() {body} end"
+        );
+        let program = Program {
+            pack: "test".into(),
+            entry: "main.luau".into(),
+            sources: [("main.luau".to_owned(), main.into())].into(),
+            modules: vec![],
+        };
+        let res = {
+            let mut txn = tree.begin();
+            let res = vm.mount(&program, &mut Direct(&mut txn));
+            if res.is_ok() {
+                txn.commit();
+            }
+            res
+        };
+        (res, tree.len())
+    };
+
+    assert!(run("return ext.Slot({})").0.is_ok());
+    assert!(
+        run("return ext.Slot({ ui.Text({ text = 'ok' }) })")
+            .0
+            .is_ok()
+    );
+
+    let (err, _) = run("return ext.Slot({ ui.Text({ text = 'a' }), ui.Text({ text = 'b' }) })");
+    let found = ending(err);
+    assert!(found.starts_with("invalid_child in setup:"), "{found}");
+    assert!(found.contains("@test/slot takes one child"), "{found}");
+
+    // Even two hidden Show regions are two positional children and must be rejected in check().
+    let (err, _) = run(
+        "local function off() return ui.Show({ when = function() return false end, render = function() return ui.View({}) end }) end
+        return ext.Slot({ off(), off() })",
+    );
+    let found = ending(err);
+    assert!(found.starts_with("invalid_child in setup:"), "{found}");
+    assert!(found.contains("@test/slot takes one child"), "{found}");
+
+    // Rejected before creating any node inside Catch.
+    let (ok, count) = run("return ui.View({
+            ui.Catch({
+                render = function()
+                    return ext.Slot({ ui.Text({ text = 'a' }), ui.Text({ text = 'b' }) })
+                end,
+                fallback = function() return ui.Text({ text = 'safe' }) end,
+            }),
+        })");
+    assert!(ok.is_ok());
+    assert_eq!(count, 2, "only root View and fallback Text");
+}
+
+#[test]
+fn catch_fallback_placement_error_terminates_cleanly() {
+    // At root, even inside an outer Catch: a fallback that fails placement must end the mount.
+    let found = refusal(
+        "return ui.Catch({
+            render = function()
+                return ui.Catch({
+                    render = function() error('first') end,
+                    fallback = function()
+                        return ui.For({
+                            each = function() return { 1, 2 } end,
+                            key = tostring,
+                            render = function() return ui.View({}) end,
+                        })
+                    end,
+                })
+            end,
+            fallback = function() return ui.Text({ text = 'outer must not catch' }) end,
+        })",
+    );
+    assert!(found.starts_with("invalid_child in setup:"), "{found}");
+    assert!(found.contains("a screen has one root"), "{found}");
+
+    // On an event turn, a fallback placement error (depth limit) terminates with `limit`, not `script`.
+    let mut screen = Screen::of(
+        "local function deep(n)
+            if n == 0 then return ui.Text({ text = 'leaf' }) end
+            return ui.View({ deep(n - 1) })
+        end
+        return ui.View({
+            ui.Catch({
+                render = function()
+                    return ui.Button({ label = 'Go', on_press = function() error('boom') end })
+                end,
+                fallback = function() return deep(55) end,
+            }),
+        })",
+    );
+    let found = ending(screen.try_press("Go"));
+    assert!(found.starts_with("limit in setup:"), "{found}");
+    assert!(found.contains("more than 50 levels"), "{found}");
+}
+
+#[test]
+fn theme_preserves_empty_override_scopes() {
+    let mut screen = Screen::of(
+        "local function pair(light)
+            local color = { kind = 'color', light = light, dark = light }
+            return { fill = color, ink = color }
+        end
+        local ov, set_ov = ui.signal({ accent = pair('#111111') })
+        return ui.View({
+            ui.Theme({
+                override = {},
+                render = function() return ui.Text({ text = 'empty' }) end,
+            }),
+            ui.Theme({
+                override = ov,
+                render = function() return ui.Text({ text = 'toggle' }) end,
+            }),
+            ui.Button({ label = 'clear', on_press = function() set_ov({}) end }),
+        })",
+    );
+    assert_eq!(
+        screen.prop("empty", id::THEME),
+        Some(PropValue::Scopes(vec![Default::default()]))
+    );
+    screen.press("clear");
+    assert_eq!(
+        screen.prop("toggle", id::THEME),
+        Some(PropValue::Scopes(vec![Default::default()]))
+    );
+}
+
+#[test]
+fn theme_validates_overrides_eagerly_without_children() {
+    let hidden = "ui.Show({ when = function() return false end, render = function() return ui.View({}) end })";
+    for bad in [
+        "{ brand = ui.surface }",
+        "{ accent = { fill = ui.accent.fill } }",
+        "{ accent = { fill = { kind = 'color', light = 'bad', dark = '#000000' }, ink = ui.accent.ink } }",
+        "setmetatable({}, {})",
+    ] {
+        let body = format!(
+            "return ui.View({{ ui.Theme({{ override = {bad}, render = function() return {hidden} end }}) }})"
+        );
+        let found = refusal(&body);
+        assert!(
+            found.starts_with("invalid_prop in setup:"),
+            "{bad} -> {found}"
+        );
+    }
+
+    let mut screen = Screen::of(&format!(
+        "local ov, set_ov = ui.signal({{}})
+        return ui.View({{
+            ui.Theme({{ override = ov, render = function() return {hidden} end }}),
+            ui.Button({{ label = 'break', on_press = function() set_ov({{ brand = ui.surface }}) end }}),
+        }})"
+    ));
+    let found = ending(screen.try_press("break"));
+    assert!(found.starts_with("invalid_prop in getter:"), "{found}");
+}
+
+#[test]
+fn batch_and_untrack_reject_non_functions_with_invalid_argument() {
+    for (call, expected) in [
+        ("ui.batch(5)", "batch expects a function"),
+        ("ui.batch(nil)", "batch expects a function"),
+        ("ui.untrack('no')", "untrack expects a function"),
+        ("ui.untrack(nil)", "untrack expects a function"),
+    ] {
+        let found = refusal(&format!("{call} return ui.View({{}})"));
+        assert!(
+            found.starts_with("invalid_argument in setup:"),
+            "{call} -> {found}"
+        );
+        assert!(found.contains(expected), "{call} -> {found}");
+    }
+}

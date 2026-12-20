@@ -202,11 +202,12 @@ local function Catch(props: {
 			host.request_turn()
 		end
 		local ok, result = nodes.build(inner, "the fallback", fallback, fault, reset)
+		if ok then
+			ok, result = owner.run({ scope = inner, phase = "setup" }, nodes.fill, region, { result })
+		end
 		if not ok then
 			owner.terminal.fail(result)
-			return
 		end
-		nodes.fill(region, { result })
 	end
 
 	function attempt()
@@ -222,8 +223,9 @@ local function Catch(props: {
 		inner = owner.open(scope, boundary)
 		local ok, result = nodes.build(inner, "what Catch renders", render)
 		if ok then
-			nodes.fill(region, { result })
-		else
+			ok, result = owner.run({ scope = inner, phase = "setup" }, nodes.fill, region, { result })
+		end
+		if not ok then
 			boundary.fail(result)
 		end
 	end

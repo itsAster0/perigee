@@ -3,12 +3,16 @@
 
 package dev.perigee.builtins.generated
 
+import dev.perigee.api.ColorPart
+import dev.perigee.api.ColorRole
 import dev.perigee.api.ColorValue
 import dev.perigee.api.ComponentCodec
 import dev.perigee.api.EventPayload
 import dev.perigee.api.LengthValue
 import dev.perigee.api.PropValue
 import dev.perigee.api.RichText
+import dev.perigee.api.Space
+import dev.perigee.api.TextSpan
 import dev.perigee.api.UnknownPropException
 
 public enum class ButtonVariant { Filled, Tonal, Outlined, Plain }

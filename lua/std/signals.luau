@@ -250,6 +250,9 @@ end
 
 -- Every turn is one batch already. This only keeps the promise that nothing can suspend it.
 local function batch(fn: () -> ())
+	if type(fn) ~= "function" then
+		owner.raise("invalid_argument", `batch expects a function, received {type(fn)}`)
+	end
 	local context: owner.Context = {
 		scope = now.scope,
 		reader = now.reader,
@@ -264,6 +267,9 @@ local function batch(fn: () -> ())
 end
 
 local function untrack<T>(read: () -> T): T
+	if type(read) ~= "function" then
+		owner.raise("invalid_argument", `untrack expects a function, received {type(read)}`)
+	end
 	local context: owner.Context = { scope = now.scope, pure = now.pure, untracked = true, phase = now.phase }
 	local ok, result = owner.run(context, read)
 	if not ok then

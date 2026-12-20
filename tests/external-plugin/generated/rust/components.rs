@@ -4,7 +4,7 @@
 
 use perigee_types::schema::*;
 use perigee_types::shared::Group;
-use perigee_types::value::{Length, PropValue};
+use perigee_types::value::{Color, ColorPart, ColorRole, Length, Palette, PropValue, Space, Span};
 use perigee_types::{EventId, PropId};
 
 /// The Luau module with their types and constructors.

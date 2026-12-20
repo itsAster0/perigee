@@ -234,6 +234,8 @@ local function define(descriptor: Descriptor): any
 			owner.raise("invalid_child", `{name} · a child is missing. Use Show for optional ones`)
 		elseif count > 0 and children == "none" then
 			owner.raise("invalid_child", `{name} takes no children`)
+		elseif count > 1 and children == "one" then
+			owner.raise("invalid_child", `{name} takes one child`)
 		end
 		return count
 	end
