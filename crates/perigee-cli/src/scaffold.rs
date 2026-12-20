@@ -910,6 +910,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.View
+import dev.perigee.api.DevReloadClient
 import dev.perigee.api.HostConfig
 import dev.perigee.api.MountEventKind
 import dev.perigee.api.PerigeeEngine
@@ -934,6 +935,7 @@ class MainActivity : Activity() {{
     private var surface: PerigeeViewSurface? = null
     private var engine: PerigeeEngine? = null
     private var host: PerigeeViewHost? = null
+    private var devClient: DevReloadClient? = null
 
     /** Increases with every start and stop, so that a late start can't replace a newer one. */
     private var run = 0
@@ -955,6 +957,7 @@ class MainActivity : Activity() {{
 
         val appContext = applicationContext
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val devUrl = if (isDebuggable) intent?.getStringExtra("perigee_dev_url")?.trim() else null
         thread(name = "perigee-start") {{
             val result = runCatching {{
                 val registry = ViewPlatformRegistry(
@@ -976,19 +979,20 @@ class MainActivity : Activity() {{
                     debug = isDebuggable,
                     hostConfig = hostConfig,
                 )
-                runCatching {{ started.loadBundle() }}.onFailure {{ started.close() }}.getOrThrow()
-                Triple(started, textPort, registry)
+                val initialHash = runCatching {{ started.loadBundle() }}.onFailure {{ started.close() }}.getOrThrow()
+                Pair(Triple(started, textPort, registry), initialHash)
             }}
             main.post {{
                 if (mine != run) {{
-                    result.onSuccess {{ (started) -> started.close() }}
+                    result.onSuccess {{ (triple) -> triple.first.close() }}
                     return@post
                 }}
-                val (started, textPort, registry) = result.getOrElse {{ error ->
+                val (triple, initialHash) = result.getOrElse {{ error ->
                     val code = (error as? PerigeeException)?.code?.name?.lowercase() ?: "start"
                     setContentView(recovery(code, "$error"))
                     return@post
                 }}
+                val (started, textPort, registry) = triple
                 engine = started
                 val createdHost = PerigeeViewHost(
                     engine = started,
@@ -1000,6 +1004,9 @@ class MainActivity : Activity() {{
                 host = createdHost
                 shown.bind(createdHost) {{ problem -> recovery(problem.code, problem.message) }}
                 confirmWhenUsable(createdHost)
+                if (!devUrl.isNullOrEmpty()) {{
+                    devClient = DevReloadClient.fromUrl(devUrl, started, initialHash = initialHash)?.also {{ it.start() }}
+                }}
             }}
         }}
     }}
@@ -1017,6 +1024,8 @@ class MainActivity : Activity() {{
 
     private fun stop() {{
         run++
+        devClient?.close()
+        devClient = null
         surface?.unbind()
         surface = null
         host?.dispose()
@@ -1069,6 +1078,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import dev.perigee.api.DevReloadClient
 import dev.perigee.api.HostConfig
 import dev.perigee.api.MountEventKind
 import dev.perigee.api.PerigeeEngine
@@ -1091,6 +1101,7 @@ class MainActivity : ComponentActivity() {{
     private val main = Handler(Looper.getMainLooper())
     private var engine: PerigeeEngine? = null
     private var host by mutableStateOf<SurfaceHost?>(null)
+    private var devClient: DevReloadClient? = null
 
     /** Increases with every start and stop, so that a late start can't replace a newer one. */
     private var run = 0
@@ -1110,6 +1121,7 @@ class MainActivity : ComponentActivity() {{
 
         val appContext = applicationContext
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val devUrl = if (isDebuggable) intent?.getStringExtra("perigee_dev_url")?.trim() else null
         thread(name = "perigee-start") {{
             val result = runCatching {{
                 val registry = PlatformRegistry(
@@ -1131,19 +1143,20 @@ class MainActivity : ComponentActivity() {{
                     debug = isDebuggable,
                     hostConfig = hostConfig,
                 )
-                runCatching {{ started.loadBundle() }}.onFailure {{ started.close() }}.getOrThrow()
-                Triple(started, textPort, registry)
+                val initialHash = runCatching {{ started.loadBundle() }}.onFailure {{ started.close() }}.getOrThrow()
+                Pair(Triple(started, textPort, registry), initialHash)
             }}
             main.post {{
                 if (mine != run) {{
-                    result.onSuccess {{ (started) -> started.close() }}
+                    result.onSuccess {{ (triple) -> triple.first.close() }}
                     return@post
                 }}
-                val (started, textPort, registry) = result.getOrElse {{ error ->
+                val (triple, initialHash) = result.getOrElse {{ error ->
                     val code = (error as? PerigeeException)?.code?.name?.lowercase() ?: "start"
                     showRecovery(code, "$error")
                     return@post
                 }}
+                val (started, textPort, registry) = triple
                 engine = started
                 host = SurfaceHost(
                     started,
@@ -1151,6 +1164,9 @@ class MainActivity : ComponentActivity() {{
                     registry,
                     onEvent = {{ event -> if (event.kind == MountEventKind.Healthy) retriedCode = null }},
                 )
+                if (!devUrl.isNullOrEmpty()) {{
+                    devClient = DevReloadClient.fromUrl(devUrl, started, initialHash = initialHash)?.also {{ it.start() }}
+                }}
             }}
         }}
     }}
@@ -1186,6 +1202,8 @@ class MainActivity : ComponentActivity() {{
 
     private fun stop() {{
         run++
+        devClient?.close()
+        devClient = null
         host?.dispose()
         host = null
         engine?.close()
@@ -1353,6 +1371,9 @@ final class MainViewController: UIViewController {{
     private var engine: BoltFfiEngine?
     private var host: SurfaceHost?
     private var textPort: TextKit2Port?
+    #if DEBUG
+    private var devClient: DevReloadClient?
+    #endif
     private var themeRevision: Int32 = 1
     private var metricsGeneration: Int32 = 1
     /// Increases with every start and stop, so that a late start can't replace a newer one.
@@ -1401,6 +1422,9 @@ final class MainViewController: UIViewController {{
     }}
 
     deinit {{
+        #if DEBUG
+        devClient?.close()
+        #endif
         host?.dispose()
         engine?.close()
     }}
@@ -1442,6 +1466,7 @@ final class MainViewController: UIViewController {{
         let engine: BoltFfiEngine
         let textPort: TextKit2Port
         let registry: UIKitPlatformRegistry
+        let initialHash: String
     }}
 
     nonisolated private static func makeEngine(traits: UITraitCollection, generation: Int32) throws -> Started {{
@@ -1458,21 +1483,27 @@ final class MainViewController: UIViewController {{
         let fm = FileManager.default
         let dataDir = try? fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).path
         let cacheDir = fm.urls(for: .cachesDirectory, in: .userDomainMask).first?.path
+        #if DEBUG
+        let isDebug = true
+        #else
+        let isDebug = false
+        #endif
         let engine = try BoltFfiEngine(
             bundle: bundle,
-            debug: false,
+            debug: isDebug,
             text: port,
             controls: registry.controls,
             design: registry.design,
             hostConfig: HostConfig(dataDir: dataDir, cacheDir: cacheDir)
         )
+        let initialHash: String
         do {{
-            _ = try engine.loadBundle()
+            initialHash = try engine.loadBundle()
         }} catch {{
             engine.close()
             throw error
         }}
-        return Started(engine: engine, textPort: port, registry: registry)
+        return Started(engine: engine, textPort: port, registry: registry, initialHash: initialHash)
     }}
 
     private func finishStart(_ result: Result<Started, Error>) {{
@@ -1500,6 +1531,17 @@ final class MainViewController: UIViewController {{
             )
             statusLabel.isHidden = true
             offerSurroundings()
+            #if DEBUG
+            if let devUrl = ProcessInfo.processInfo.environment["PERIGEE_DEV_URL"], !devUrl.isEmpty {{
+                let client = DevReloadClient(
+                    urlString: devUrl,
+                    target: started.engine,
+                    initialHash: started.initialHash
+                )
+                devClient = client
+                client?.start()
+            }}
+            #endif
         }} catch {{
             stopEngine()
             let code = (error as? PerigeeAPI.PerigeeError)?.code.rawValue.lowercased()
@@ -1510,6 +1552,10 @@ final class MainViewController: UIViewController {{
 
     private func stopEngine() {{
         run += 1
+        #if DEBUG
+        devClient?.close()
+        devClient = nil
+        #endif
         host?.dispose()
         host = nil
         engine?.close()

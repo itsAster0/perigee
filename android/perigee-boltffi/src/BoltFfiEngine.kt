@@ -4,6 +4,7 @@ import dev.perigee.api.Attachment
 import dev.perigee.api.ComponentChoice
 import dev.perigee.api.ControlKind
 import dev.perigee.api.ControlSpec
+import dev.perigee.api.DevReloadTarget
 import dev.perigee.api.Environment
 import dev.perigee.api.ErrorCode
 import dev.perigee.api.EventPayload
@@ -109,7 +110,7 @@ class BoltFfiEngine internal constructor(
     private val spawnClose: (() -> Unit) -> Unit = { work ->
         thread(name = "perigee-close", isDaemon = true, block = work)
     },
-) : PerigeeEngine, dev.perigee.api.HeadlessEngine {
+) : PerigeeEngine, dev.perigee.api.HeadlessEngine, DevReloadTarget {
     constructor(
         text: TextPort,
         controls: List<ControlSpec>,
@@ -221,10 +222,10 @@ class BoltFfiEngine internal constructor(
         call { it.memoryPressure(level.wireValue) }
 
     /** Debug-only hot reload of an encoded candidate bundle. Returns the accepted bundle hash. */
-    fun reloadCandidate(candidate: ByteArray): String = call { it.reloadCandidate(candidate) }
+    override fun reloadCandidate(candidate: ByteArray): String = call { it.reloadCandidate(candidate) }
 
     /** Debug-only structural inspection of a live surface encoded as safe JSON. */
-    fun inspect(surface: Int = 1): String = call { it.inspect(surface.toUInt()) }
+    override fun inspect(surface: Int): String = call { it.inspect(surface.toUInt()) }
 
     private fun send(message: ToEngine) {
         val bytes = translated { Protocol.encode(message) }

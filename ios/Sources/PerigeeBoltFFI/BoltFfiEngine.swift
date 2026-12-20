@@ -742,6 +742,10 @@ public final class BoltFfiEngine: PerigeeAPI.PerigeeEngine, HeadlessEngine, @unc
     }
 }
 
+#if DEBUG
+extension BoltFfiEngine: DevReloadTarget {}
+#endif
+
 private final class BoltFfiAttachment: Attachment, @unchecked Sendable {
     private let engine: BoltFfiEngine
     private let router: CallbackRouter
