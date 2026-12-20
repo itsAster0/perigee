@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use perigee_types::schema::{
-    A11yRole, A11ySpec, ChildRule, ComponentSpec, Effect, EventSpec, Frame, Kind, Measure, Name,
-    Platform, PropSpec, RoleSource, TextRecipe, TextRole, Variants,
+    A11yRole, A11ySpec, ChildRule, ComponentSpec, ContainerFrame, Effect, EventSpec, Frame, Kind,
+    Measure, Name, Platform, PropSpec, RoleSource, TextRecipe, TextRole, Variants,
 };
 use perigee_types::shared::{self, Group};
 use perigee_types::{
@@ -221,6 +221,7 @@ impl fmt::Display for RequirementJson {
 
 enum MeasureJson {
     Container,
+    FramedContainer(ContainerFrameJson),
     Scroll(ScrollJson),
     Text(Box<TextJson>),
     Fixed(FixedJson),
@@ -244,12 +245,14 @@ impl<'de> Deserialize<'de> for MeasureJson {
                 #[derive(Deserialize)]
                 #[serde(rename_all = "snake_case", deny_unknown_fields)]
                 enum Tagged {
+                    Container(ContainerFrameJson),
                     Scroll(ScrollJson),
                     Text(Box<TextJson>),
                     Fixed(FixedJson),
                     Island(IslandJson),
                 }
                 match serde_json::from_value::<Tagged>(value).map_err(D::Error::custom)? {
+                    Tagged::Container(frame) => Ok(Self::FramedContainer(frame)),
                     Tagged::Scroll(scroll) => Ok(Self::Scroll(scroll)),
                     Tagged::Text(text) => Ok(Self::Text(text)),
                     Tagged::Fixed(fixed) => Ok(Self::Fixed(fixed)),
@@ -262,6 +265,14 @@ impl<'de> Deserialize<'de> for MeasureJson {
             _ => Err(D::Error::custom("measure must be a string or an object")),
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ContainerFrameJson {
+    metric: String,
+    when: Option<String>,
+    by: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -799,6 +810,44 @@ impl Find<'_> {
     fn measure(&self, json: &MeasureJson) -> Result<Measure> {
         Ok(match json {
             MeasureJson::Container => Measure::Container,
+            MeasureJson::FramedContainer(frame) => {
+                if frame.metric.trim().is_empty() {
+                    return Err("a container frame metric name cannot be empty".to_owned());
+                }
+                let when = match &frame.when {
+                    Some(name) => {
+                        let prop = self.prop(name, "string or boolean", |kind| {
+                            matches!(kind, Kind::Str | Kind::Bool)
+                        })?;
+                        if prop.effect != Effect::Geometry {
+                            return Err(format!(
+                                "`{name}` controls container chrome and must have geometry effect"
+                            ));
+                        }
+                        Some(prop.id)
+                    }
+                    None => None,
+                };
+                let by = match &frame.by {
+                    Some(name) => {
+                        let prop = self.prop(name, "boolean or choice", |kind| {
+                            matches!(kind, Kind::Bool | Kind::Choice(_))
+                        })?;
+                        if prop.effect != Effect::Geometry {
+                            return Err(format!(
+                                "`{name}` selects container chrome metrics and must have geometry effect"
+                            ));
+                        }
+                        Some(prop.id)
+                    }
+                    None => None,
+                };
+                Measure::FramedContainer(ContainerFrame {
+                    metric: frame.metric.clone().into(),
+                    when,
+                    by,
+                })
+            }
             MeasureJson::Fixed(fixed) => {
                 let metric = fixed.metric();
                 if metric.trim().is_empty() {
@@ -937,11 +986,39 @@ struct ModuleFieldObjJson {
     doc: String,
 }
 
+pub(crate) fn pascal(name: &str) -> String {
+    let mut out = String::new();
+    for part in name.split(['_', '-']) {
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            out.push(first.to_ascii_uppercase());
+            out.extend(chars);
+        }
+    }
+    out
+}
+
+fn check_rust_name(name: &str, taken: &mut BTreeSet<String>) -> Result<()> {
+    let ident = pascal(name);
+    if !taken.insert(ident.clone()) {
+        return Err(format!(
+            "`{name}` generates the same Rust name `{ident}` as another entry"
+        ));
+    }
+    Ok(())
+}
+
 /// Parses and validates a versioned module descriptor JSON.
 pub fn parse_module(text: &str, scope: &str) -> Result<Module> {
     let json: ModuleDescriptorJson =
         serde_json::from_str(text).map_err(|error| error.to_string())?;
     qualified(&json.module)?;
+    if matches!(
+        json.module.split('/').next_back(),
+        Some("self" | "super" | "crate")
+    ) {
+        return Err(format!("reserved Rust module name `{}`", json.module));
+    }
     if json.module.split('/').next() != Some(scope) {
         return Err(format!("`{}` must be in {scope}", json.module));
     }
@@ -964,14 +1041,19 @@ pub fn parse_module(text: &str, scope: &str) -> Result<Module> {
     }
 
     let mut op_names = BTreeSet::new();
+    let mut rust_names = BTreeSet::new();
     let mut op_ids: BTreeMap<u16, String> = BTreeMap::new();
     let mut op_specs = Vec::with_capacity(json.ops.len());
     let mut ops = Vec::with_capacity(json.ops.len());
     for raw in json.ops {
-        if matches!(raw.name.as_str(), "self" | "super" | "crate") {
-            return Err(format!("op `{}` is a reserved Rust keyword", raw.name));
+        if matches!(
+            raw.name.as_str(),
+            "self" | "super" | "crate" | "on_session_change"
+        ) {
+            return Err(format!("op `{}` is a reserved Rust name", raw.name));
         }
         member(&raw.name, &mut op_names)?;
+
         if raw.id == 0 {
             return Err(format!("op `{}`: ID must be at least 1", raw.name));
         }
@@ -1013,6 +1095,21 @@ pub fn parse_module(text: &str, scope: &str) -> Result<Module> {
             ),
             None => None,
         };
+        let prefix = pascal(&raw.name);
+        let arg_name = format!("{prefix}Args");
+        check_rust_name(&arg_name, &mut rust_names)?;
+        check_field_names(&arg_name, &args, &mut rust_names)?;
+        let result_name = format!("{prefix}Result");
+        check_rust_name(&result_name, &mut rust_names)?;
+        match &result {
+            Some(ModuleType::Record(fields)) => {
+                check_field_names(&result_name, fields, &mut rust_names)?
+            }
+            Some(kind @ (ModuleType::List(_) | ModuleType::Map(_) | ModuleType::Optional(_))) => {
+                check_type_name(&format!("{result_name}Item"), kind, &mut rust_names)?
+            }
+            _ => {}
+        }
         let mut op_spec = ModuleOpSpec::new(raw.id, raw.name.clone(), mode);
         if !raw.doc.is_empty() {
             op_spec = op_spec.doc(raw.doc);
@@ -1052,11 +1149,45 @@ pub fn parse_module(text: &str, scope: &str) -> Result<Module> {
     })
 }
 
+// Nested type names share the operation's namespace. A field named a_b can
+// collide with a nested field b under a.
+fn check_field_names(
+    prefix: &str,
+    fields: &[ModuleField],
+    taken: &mut BTreeSet<String>,
+) -> Result<()> {
+    for field in fields {
+        check_type_name(
+            &format!("{prefix}{}", pascal(&field.name)),
+            &field.kind,
+            taken,
+        )?;
+    }
+    Ok(())
+}
+
+fn check_type_name(name: &str, kind: &ModuleType, taken: &mut BTreeSet<String>) -> Result<()> {
+    match kind {
+        ModuleType::List(inner) | ModuleType::Map(inner) | ModuleType::Optional(inner) => {
+            check_type_name(name, inner, taken)
+        }
+        ModuleType::Record(fields) => {
+            check_rust_name(name, taken)?;
+            check_field_names(name, fields, taken)
+        }
+        ModuleType::Choice(_) => check_rust_name(name, taken),
+        _ => Ok(()),
+    }
+}
+
 fn parse_module_fields(fields: &BTreeMap<String, serde_json::Value>) -> Result<Vec<ModuleField>> {
     let mut taken = BTreeSet::new();
     let mut out = Vec::with_capacity(fields.len());
     for (name, raw) in fields {
         member(name, &mut taken)?;
+        if matches!(name.as_str(), "self" | "super" | "crate") {
+            return Err(format!("field `{name}` is a reserved Rust name"));
+        }
         let (mut kind, mut required, doc) = if let Some(obj) = raw.as_object()
             && obj.contains_key("type")
         {
@@ -1128,11 +1259,16 @@ fn parse_module_type(value: &serde_json::Value) -> Result<ModuleType> {
                     }
                     let mut taken = BTreeSet::new();
                     let mut names = Vec::with_capacity(items.len());
+                    let mut rust_names = BTreeSet::new();
                     for item in items {
                         let name = item
                             .as_str()
                             .ok_or_else(|| "choice entries must be strings".to_owned())?;
                         word(name, &mut taken)?;
+                        if pascal(name) == "Self" {
+                            return Err(format!("choice `{name}` is a reserved Rust name"));
+                        }
+                        check_rust_name(name, &mut rust_names)?;
                         names.push(name.to_owned());
                     }
                     Ok(ModuleType::Choice(names))

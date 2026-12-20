@@ -59,6 +59,10 @@ struct Inbox {
     input: Option<(Value, Held)>,
     /// Preserved across attachment replacement (`unlink`) so a design switch isn't lost on attach.
     staged_design: Option<Arc<DesignSelection>>,
+    // Only this FIFO prefix survives unlink. Its reservations remain charged until dispatch.
+    protected_events: usize,
+    next_design: Option<Arc<DesignSelection>>,
+    awaiting_design_env: bool,
     control: Pending,
 }
 
@@ -68,6 +72,7 @@ pub(crate) struct Pending {
     /// The link to the previous renderer is gone.
     pub unlinked: bool,
     pub attach: Option<AttachmentId>,
+    pub design: Option<Arc<DesignSelection>>,
     pub env: Option<EnvUpdate>,
     pub ack: Option<Rev>,
     /// With the newest revision the renderer had when it asked.
@@ -151,13 +156,20 @@ impl Mailbox {
                 inbox.newest = Some(target.attachment);
                 inbox.attachment = Some(target.attachment);
                 inbox.control.attach = Some(target.attachment);
+                inbox.awaiting_design_env = inbox.next_design.is_some();
             }
             ToEngine::Control(Control { target, kind, seen }) => {
                 inbox.current(&target)?;
                 let control = &mut inbox.control;
                 match kind {
                     ControlKind::Attach => unreachable!("handled above"),
-                    ControlKind::Detach => inbox.unlink(),
+                    ControlKind::Detach => {
+                        // Finish what an installed link accepted. One that never published has nothing.
+                        if !control.unlinked {
+                            inbox.protected_events = inbox.events.len();
+                        }
+                        inbox.unlink();
+                    }
                     ControlKind::Resync => control.resync = control.resync.max(Some(seen)),
                     ControlKind::ConfirmHealthy => control.healthy = true,
                 }
@@ -265,7 +277,16 @@ impl Mailbox {
     }
 
     pub fn take_control(&self) -> Pending {
-        std::mem::take(&mut self.lock().control)
+        let mut inbox = self.lock();
+        if inbox.control.unlinked && inbox.protected_events > 0 {
+            return Pending::default();
+        }
+        let mut control = std::mem::take(&mut inbox.control);
+        if control.env.is_some() && inbox.awaiting_design_env {
+            inbox.awaiting_design_env = false;
+            control.design = inbox.next_design.take();
+        }
+        control
     }
 
     pub fn take_input(&self) -> Option<(Value, Held)> {
@@ -273,7 +294,14 @@ impl Mailbox {
     }
 
     pub fn next_event(&self) -> Option<(Event, Reservation)> {
-        self.lock().events.pop_front()
+        let mut inbox = self.lock();
+        if inbox.protected_events > 0 {
+            inbox.protected_events -= 1;
+        } else if inbox.control.unlinked {
+            // New callbacks belong to the link that the next turn will install.
+            return None;
+        }
+        inbox.events.pop_front()
     }
 
     pub fn take_island_reports(&self) -> Vec<(IslandReport, Reservation)> {
@@ -286,17 +314,40 @@ impl Mailbox {
         self.lock().island_reports.retain(|node, _| keep(*node));
     }
 
-    pub fn stage_design(&self, selection: Arc<DesignSelection>) -> Result<(), Refused> {
+    pub fn stage_design(
+        &self,
+        selection: Arc<DesignSelection>,
+        on_attach: bool,
+    ) -> Result<(), Refused> {
         let mut inbox = self.open()?;
         if !self.renders {
             return Err(Refused::Invalid("a headless mount has no renderer"));
         }
-        inbox.staged_design = Some(selection);
+        // An attachment still awaiting installation has no published frame to edit.
+        if !inbox.control.unlinked {
+            inbox.protected_events = inbox.events.len();
+        }
+        inbox.awaiting_design_env = false;
+        if on_attach {
+            inbox.next_design = Some(selection);
+            inbox.staged_design = None;
+        } else {
+            inbox.staged_design = Some(selection);
+            inbox.next_design = None;
+        }
         Ok(())
     }
 
     pub fn take_staged_design(&self) -> Option<Arc<DesignSelection>> {
-        self.lock().staged_design.take()
+        let mut inbox = self.lock();
+        if inbox.protected_events > 0 || inbox.control.unlinked {
+            return None;
+        }
+        inbox.staged_design.take()
+    }
+
+    pub fn replacing_link(&self) -> bool {
+        self.lock().control.unlinked
     }
 
     pub fn has_data(&self) -> bool {
@@ -320,7 +371,7 @@ impl Inbox {
 
     fn unlink(&mut self) {
         self.attachment = None;
-        self.events.clear();
+        self.events.truncate(self.protected_events);
         self.island_reports.clear();
         self.control = Pending {
             unlinked: true,
@@ -333,21 +384,27 @@ fn has_spare(pool: &Pool, needs: usize) -> bool {
     pool.limit().saturating_sub(pool.used()) >= needs
 }
 
-/// Bytes that a value keeps alive, roughly.
+/// Bytes that a value retains in memory, including allocated string and list capacities.
 pub(crate) fn weight(value: &Value) -> usize {
-    let inner = match value {
+    size_of::<Value>().saturating_add(inner_weight(value))
+}
+
+fn inner_weight(value: &Value) -> usize {
+    match value {
         Value::Null | Value::Bool(_) | Value::Number(_) => 0,
-        Value::Str(text) => text.len(),
-        Value::List(items) => items
-            .iter()
-            .fold(0_usize, |sum, item| sum.saturating_add(weight(item))),
+        Value::Str(text) => text.capacity(),
+        Value::List(items) => {
+            let slots = items.capacity().saturating_mul(size_of::<Value>());
+            items
+                .iter()
+                .fold(slots, |sum, item| sum.saturating_add(inner_weight(item)))
+        }
         Value::Record(fields) => fields.iter().fold(0_usize, |sum, (name, value)| {
             sum.saturating_add(size_of::<String>())
-                .saturating_add(name.len())
+                .saturating_add(name.capacity())
                 .saturating_add(weight(value))
         }),
-    };
-    size_of::<Value>().saturating_add(inner)
+    }
 }
 
 fn props_weight(props: &PropSet) -> usize {

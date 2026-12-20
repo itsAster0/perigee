@@ -10,7 +10,8 @@
   "behaviors": ["navigation", "predictive_back"],
   "props": [
     { "id": 1, "name": "active_id", "type": "string", "effect": "paint" },
-    { "id": 2, "name": "can_dismiss", "type": "bool", "default": true, "effect": "paint" }
+    { "id": 2, "name": "can_dismiss", "type": "bool", "default": true, "effect": "paint" },
+    { "id": 3, "name": "pending_token", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Pending native gesture token for reconnect cancellation, or zero when idle." }
   ],
   "events": [
     { "id": 1, "name": "on_back_blocked" },

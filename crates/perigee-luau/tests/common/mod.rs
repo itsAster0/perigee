@@ -92,6 +92,7 @@ impl Screen {
         let vm = LuauFactory::new().create(VmConfig {
             heap,
             turn_ms: 1_000,
+            turn_elapsed_ms: 1_000,
             clock: Arc::new(ManualClock::new()),
             components: components.clone(),
             scripts: Arc::new([("@perigee/builtins".to_owned(), script)].into()),

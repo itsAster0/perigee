@@ -146,9 +146,18 @@ export type ListProps = {
 	read estimated_row_height: component.Value<number>?,
 	-- Stable key to keep anchored across updates.
 	read anchor_key: component.Value<string>?,
+	-- Extra rows on each side, subject to the window budget.
 	read overscan: component.Value<number>?,
 	read axis: component.Value<"vertical" | "horizontal">?,
-	read on_viewport: (({ read top_px: (number), read height_px: (number), read velocity: (number) }) -> ())?,
+	-- Full logical scroll length including unmounted rows.
+	read content_extent: component.Value<number>?,
+	-- Logical origin of the mounted child rectangles.
+	read window_offset: component.Value<number>?,
+	-- Logical offset to restore on mount or a new scroll revision.
+	read viewport_top: component.Value<number>?,
+	-- Advance for jumps and anchor corrections. Native scroll feedback keeps the revision.
+	read scroll_revision: component.Value<number>?,
+	read on_viewport: (({ read top_px: (number), read height_px: (number), read velocity: (number), read density: (number)?, read overscan: (number)?, read scroll_revision: (number)?, read cross_px: (number)? }) -> ())?,
 	read style: component.Value<ListStyle>?,
 	read a11y: component.Value<A11y>?,
 	read [number]: component.Node,
@@ -414,6 +423,8 @@ export type StackStyle = {
 export type StackProps = {
 	read active_id: component.Value<string>?,
 	read can_dismiss: component.Value<boolean>?,
+	-- Pending native gesture token for reconnect cancellation, or zero when idle.
+	read pending_token: component.Value<number>?,
 	read on_back_blocked: (() -> ())?,
 	read on_transition: (({ read token: (number), read phase: ("begin" | "commit" | "cancel") }) -> ())?,
 	read style: component.Value<StackStyle>?,
@@ -773,13 +784,17 @@ return table.freeze({
 	}) :: (ImageProps) -> component.Node,
 	List = component.define({
 		name = "@perigee/list",
-		fingerprint = "28d158e16749aac6",
+		fingerprint = "45364150a9cf2d4d",
 		children = "many",
 		props = {
 			estimated_row_height = { 1 },
 			anchor_key = { 2 },
 			overscan = { 3 },
 			axis = { 4 },
+			content_extent = { 5 },
+			window_offset = { 6 },
+			viewport_top = { 7 },
+			scroll_revision = { 8 },
 		},
 		required = {  },
 		style = {
@@ -841,7 +856,7 @@ return table.freeze({
 	}) :: (ListProps) -> component.Node,
 	Screen = component.define({
 		name = "@perigee/screen",
-		fingerprint = "71b73ef52d290da1",
+		fingerprint = "5af2dd8906d6b435",
 		children = "many",
 		props = {
 			title = { 1 },
@@ -1090,11 +1105,12 @@ return table.freeze({
 	}) :: (SliderProps) -> component.Node,
 	Stack = component.define({
 		name = "@perigee/stack",
-		fingerprint = "541dba33a6371f5d",
+		fingerprint = "5c0a7964f94d8bc3",
 		children = "many",
 		props = {
 			active_id = { 1 },
 			can_dismiss = { 2 },
+			pending_token = { 3 },
 		},
 		required = {  },
 		style = {
@@ -1203,7 +1219,7 @@ return table.freeze({
 	}) :: (SwitchProps) -> component.Node,
 	Tabs = component.define({
 		name = "@perigee/tabs",
-		fingerprint = "2c0b3e63d0aea778",
+		fingerprint = "7336067e609a8d69",
 		children = "many",
 		props = {
 			selected = { 1 },

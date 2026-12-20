@@ -19,15 +19,15 @@ mod workers;
 
 pub use engine::{
     Account, Admission, BuildError, EngineBuilder, EngineConfig, EngineHandle, InspectError,
-    InspectedNode, InspectedProp, Inspection, LoadError, MountKind, MountRequest, Refused,
-    ReloadError, ReloadState, SelectDesignError, Usage,
+    InspectedNode, InspectedProp, Inspection, LoadError, MountKind, MountRequest, PluginUsage,
+    Refused, ReloadError, ReloadState, SelectDesignError, Usage,
 };
 pub use headless::{HeadlessId, HeadlessRequest, HostEventStats};
 pub use observer::ObserverStats;
 // Whoever builds an engine needs these too.
 pub use perigee_layout::Recovery;
 pub use perigee_sdk::Renderer;
-pub use perigee_sdk::limits::Limits;
+pub use perigee_sdk::limits::{Limits, PluginLimits};
 
 pub use lifecycle::{MountEvent, MountId, Observer};
 pub use streams::StreamStats;

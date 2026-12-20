@@ -347,7 +347,7 @@ impl RegistryBuilder {
             }
         }
         let components = components(offers.components, self.platform)?;
-        let modules = modules(offers.modules, self.platform)?;
+        let (modules, module_owners) = modules(offers.modules, self.platform)?;
         let observers = observers(offers.observers)?;
         let requirements = requirements(
             offers.requirements,
@@ -369,8 +369,10 @@ impl RegistryBuilder {
         };
         Ok(Registry {
             platform: self.platform,
+            plugins: ids,
             components: Arc::new(components),
             modules,
+            module_owners,
             observers,
             requirements,
             catalog,
@@ -431,12 +433,18 @@ fn validate_module_spec(plugin: &str, spec: &ModuleSpec) -> Result<(), RegistryE
     Ok(())
 }
 
+type ActiveModules = (
+    BTreeMap<Name, Arc<dyn ModuleFactory>>,
+    BTreeMap<Name, String>,
+);
+
 fn modules(
     offered: Vec<(String, Arc<dyn ModuleFactory>)>,
     platform: Platform,
-) -> Result<BTreeMap<Name, Arc<dyn ModuleFactory>>, RegistryError> {
+) -> Result<ActiveModules, RegistryError> {
     let mut owners: BTreeMap<Name, String> = BTreeMap::new();
     let mut active: BTreeMap<Name, Arc<dyn ModuleFactory>> = BTreeMap::new();
+    let mut active_owners: BTreeMap<Name, String> = BTreeMap::new();
     for (plugin, factory) in offered {
         let spec = factory.spec();
         validate_module_spec(&plugin, spec)?;
@@ -447,10 +455,12 @@ fn modules(
             });
         }
         if spec.supports_platform(platform) {
-            active.insert(spec.name.clone(), factory);
+            let name = spec.name.clone();
+            active_owners.insert(name.clone(), plugin);
+            active.insert(name, factory);
         }
     }
-    Ok(active)
+    Ok((active, active_owners))
 }
 
 fn observers(
@@ -617,6 +627,30 @@ fn collect_required_metrics(spec: &ComponentSpec, out: &mut BTreeSet<String>) {
         Measure::Fixed(metric) => {
             out.insert(metric.to_string());
         }
+        Measure::FramedContainer(frame) => match frame.by {
+            None => {
+                out.insert(frame.metric.to_string());
+            }
+            Some(prop_id) => match spec.prop(prop_id) {
+                Some(prop) => match &prop.kind {
+                    Kind::Choice(names) => {
+                        for name in names {
+                            out.insert(format!("{}.{}", frame.metric, name));
+                        }
+                    }
+                    Kind::Bool => {
+                        out.insert(frame.metric.to_string());
+                        out.insert(format!("{}.{}", frame.metric, prop.name));
+                    }
+                    _ => {
+                        out.insert(frame.metric.to_string());
+                    }
+                },
+                None => {
+                    out.insert(frame.metric.to_string());
+                }
+            },
+        },
         Measure::Text(recipe) => {
             if let Some(frame) = &recipe.frame {
                 match frame.by {
@@ -738,8 +772,10 @@ fn control_for<'a>(
 /// Everything an engine may use, with each choice already made and the full provider catalog retained.
 pub struct Registry {
     platform: Platform,
+    plugins: BTreeSet<String>,
     components: Arc<ComponentTable>,
     modules: BTreeMap<Name, Arc<dyn ModuleFactory>>,
+    module_owners: BTreeMap<Name, String>,
     observers: Vec<Arc<dyn Observer>>,
     requirements: Vec<NativeRequirement>,
     catalog: Vec<ProviderSpec>,
@@ -774,6 +810,11 @@ impl Registry {
         &self.components
     }
 
+    /// Qualified IDs of every registered plugin.
+    pub fn plugins(&self) -> &BTreeSet<String> {
+        &self.plugins
+    }
+
     /// All modules available on this platform, keyed by qualified name.
     pub fn modules(&self) -> &BTreeMap<Name, Arc<dyn ModuleFactory>> {
         &self.modules
@@ -782,6 +823,11 @@ impl Registry {
     /// Looks up one active module factory by qualified name.
     pub fn module(&self, name: &str) -> Option<&Arc<dyn ModuleFactory>> {
         self.modules.get(name)
+    }
+
+    /// Owning plugin ID for an active module.
+    pub fn module_owner(&self, name: &str) -> Option<&str> {
+        self.module_owners.get(name).map(String::as_str)
     }
 
     /// All registered diagnostic and lifecycle observers.

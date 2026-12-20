@@ -235,20 +235,31 @@ fn parse_headers(lines: &[String]) -> HashMap<String, String> {
     map
 }
 
-fn read_server_handshake(reader: &mut BufReader<TcpStream>) -> io::Result<String> {
-    let lines = read_http_headers(reader)?;
-    let request_line = lines
-        .first()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing HTTP request line"))?;
+enum HandshakeError {
+    BadRequest,
+    Forbidden,
+}
+
+fn read_server_handshake(
+    reader: &mut BufReader<TcpStream>,
+) -> std::result::Result<String, HandshakeError> {
+    let lines = read_http_headers(reader).map_err(|_| HandshakeError::BadRequest)?;
+    let request_line = lines.first().ok_or(HandshakeError::BadRequest)?;
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let _path = parts.next().unwrap_or("");
     let version = parts.next().unwrap_or("");
     if method != "GET" || !version.starts_with("HTTP/1.") {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid WebSocket HTTP request line",
-        ));
+        return Err(HandshakeError::BadRequest);
+    }
+    // Native dev tools and debug hosts send no Origin header. Reject any browser Origin
+    // (including `null` or duplicate headers) to block cross-site WebSocket hijacking.
+    let has_origin = lines[1..].iter().any(|line| {
+        line.split_once(':')
+            .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("origin"))
+    });
+    if has_origin {
+        return Err(HandshakeError::Forbidden);
     }
     let headers = parse_headers(&lines[1..]);
     let upgrade_ok = headers
@@ -265,12 +276,9 @@ fn read_server_handshake(reader: &mut BufReader<TcpStream>) -> io::Result<String
         .get("sec-websocket-key")
         .map(String::as_str)
         .filter(|k| !k.trim().is_empty())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing Sec-WebSocket-Key"))?;
+        .ok_or(HandshakeError::BadRequest)?;
     if !upgrade_ok || !connection_ok || !version_ok {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "missing WebSocket upgrade headers",
-        ));
+        return Err(HandshakeError::BadRequest);
     }
     let accept = websocket_accept(key);
     Ok(format!(
@@ -1051,7 +1059,13 @@ fn handle_client(
     let mut reader = BufReader::new(stream);
     let response = match read_server_handshake(&mut reader) {
         Ok(resp) => resp,
-        Err(_) => {
+        Err(HandshakeError::Forbidden) => {
+            let mut w = writer_raw;
+            let _ = w.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+            let _ = w.flush();
+            return;
+        }
+        Err(HandshakeError::BadRequest) => {
             let mut w = writer_raw;
             let _ = w.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
             let _ = w.flush();
@@ -1361,15 +1375,19 @@ pub fn run(path: &Path, port: u16, once: bool) -> Result<()> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let server = DevServer::bind(DevSession::new(path), addr)?;
     println!("perigee dev listening on ws://{}", server.local_addr());
+    // Scan before building, so an edit saved during the build still triggers a reload.
+    let mut last_snapshot = tree_fingerprint(path)?;
     print_outcome(&server.reload());
 
-    let mut last_snapshot = tree_fingerprint(path)?;
     let (_stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
     while matches!(
         stop_rx.recv_timeout(Duration::from_millis(250)),
         Err(std::sync::mpsc::RecvTimeoutError::Timeout)
     ) {
-        let current = tree_fingerprint(path)?;
+        // Editors replace files while saving. A failed scan is retried on the next tick.
+        let Ok(current) = tree_fingerprint(path) else {
+            continue;
+        };
         if current != last_snapshot {
             last_snapshot = current;
             print_outcome(&server.reload());

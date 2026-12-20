@@ -92,12 +92,16 @@ public data class ListProps(
     val anchorKey: String? = null,
     val overscan: Int = 4,
     val axis: ListAxis = ListAxis.Vertical,
+    val contentExtent: Double? = null,
+    val windowOffset: Double = 0.0,
+    val viewportTop: Double = 0.0,
+    val scrollRevision: Int = 0,
 )
 
 public object ListCodec : ComponentCodec<ListProps> {
     override val name: String = "@perigee/list"
     override val version: String = "1.0"
-    override val fingerprint: Long = 2941229756773411526L
+    override val fingerprint: Long = 4987245452061519181L
     override val initial: ListProps = ListProps()
     public const val ON_VIEWPORT: Int = 1
 
@@ -106,6 +110,10 @@ public object ListCodec : ComponentCodec<ListProps> {
         2 -> props.copy(anchorKey = value.string())
         3 -> props.copy(overscan = value.int())
         4 -> props.copy(axis = value.choice(ListAxis.entries))
+        5 -> props.copy(contentExtent = value.number())
+        6 -> props.copy(windowOffset = value.number())
+        7 -> props.copy(viewportTop = value.number())
+        8 -> props.copy(scrollRevision = value.int())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -114,10 +122,14 @@ public object ListCodec : ComponentCodec<ListProps> {
         2 -> props.copy(anchorKey = initial.anchorKey)
         3 -> props.copy(overscan = initial.overscan)
         4 -> props.copy(axis = initial.axis)
+        5 -> props.copy(contentExtent = initial.contentExtent)
+        6 -> props.copy(windowOffset = initial.windowOffset)
+        7 -> props.copy(viewportTop = initial.viewportTop)
+        8 -> props.copy(scrollRevision = initial.scrollRevision)
         else -> throw UnknownPropException(name, id)
     }
 
-    public fun onViewport(topPx: Int, heightPx: Int, velocity: Double): EventPayload = EventPayload.of(ON_VIEWPORT, 1 to topPx, 2 to heightPx, 3 to velocity)
+    public fun onViewport(topPx: Int, heightPx: Int, velocity: Double, density: Double? = null, overscan: Int? = null, scrollRevision: Int? = null, crossPx: Int? = null): EventPayload = EventPayload.of(ON_VIEWPORT, 1 to topPx, 2 to heightPx, 3 to velocity, 4 to density, 5 to overscan, 6 to scrollRevision, 7 to crossPx)
 }
 
 /** A navigation screen with native top bar chrome. */
@@ -131,7 +143,7 @@ public data class ScreenProps(
 public object ScreenCodec : ComponentCodec<ScreenProps> {
     override val name: String = "@perigee/screen"
     override val version: String = "1.0"
-    override val fingerprint: Long = 8194087269769481633L
+    override val fingerprint: Long = 6553543988372485173L
     override val initial: ScreenProps = ScreenProps()
     public const val ON_BACK_BLOCKED: Int = 1
 
@@ -260,12 +272,13 @@ public enum class StackOnTransitionPhase { Begin, Commit, Cancel }
 public data class StackProps(
     val activeId: String? = null,
     val canDismiss: Boolean = true,
+    val pendingToken: Int = 0,
 )
 
 public object StackCodec : ComponentCodec<StackProps> {
     override val name: String = "@perigee/stack"
     override val version: String = "1.0"
-    override val fingerprint: Long = 6061205404505284445L
+    override val fingerprint: Long = 6632246875842776003L
     override val initial: StackProps = StackProps()
     public const val ON_BACK_BLOCKED: Int = 1
     public const val ON_TRANSITION: Int = 2
@@ -273,12 +286,14 @@ public object StackCodec : ComponentCodec<StackProps> {
     override fun set(props: StackProps, id: Int, value: PropValue): StackProps = when (id) {
         1 -> props.copy(activeId = value.string())
         2 -> props.copy(canDismiss = value.bool())
+        3 -> props.copy(pendingToken = value.int())
         else -> throw UnknownPropException(name, id)
     }
 
     override fun reset(props: StackProps, id: Int): StackProps = when (id) {
         1 -> props.copy(activeId = initial.activeId)
         2 -> props.copy(canDismiss = initial.canDismiss)
+        3 -> props.copy(pendingToken = initial.pendingToken)
         else -> throw UnknownPropException(name, id)
     }
 
@@ -327,7 +342,7 @@ public data class TabsProps(
 public object TabsCodec : ComponentCodec<TabsProps> {
     override val name: String = "@perigee/tabs"
     override val version: String = "1.0"
-    override val fingerprint: Long = 3173698960836437880L
+    override val fingerprint: Long = 8301830102960475497L
     override val initial: TabsProps = TabsProps()
     public const val ON_SELECT: Int = 1
 

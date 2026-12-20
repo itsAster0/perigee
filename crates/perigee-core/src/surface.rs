@@ -159,6 +159,7 @@ impl Surface {
         let vm = ports.factory.create(VmConfig {
             heap: arrival.heap,
             turn_ms: limits.turn_ms,
+            turn_elapsed_ms: limits.turn_elapsed_ms,
             clock: ports.clock.clone(),
             components: components.clone(),
             scripts: ports.registry.scripts().clone(),
@@ -271,6 +272,7 @@ impl Surface {
         let vm = ports.factory.create(VmConfig {
             heap,
             turn_ms: limits.turn_ms,
+            turn_elapsed_ms: limits.turn_elapsed_ms,
             clock: ports.clock.clone(),
             components: components.clone(),
             scripts: ports.registry.scripts().clone(),
@@ -356,7 +358,11 @@ impl Surface {
     /// Moves the active renderer link onto a freshly mounted reload replacement.
     pub fn take_link_from(&mut self, previous: &mut Self) {
         if let Some(mut link) = previous.link.take() {
+            // Untrust pre-reload revisions until the replacement publishes its first snapshot,
+            // so stale events targeting reused node IDs cannot trigger reloaded handlers.
+            link.trusted = None;
             link.last_press.clear();
+            self.mail.prune_island_reports(|_| false);
             self.link = Some(link);
             self.snapshot_due = true;
             self.pending.clear();
@@ -527,15 +533,19 @@ impl Surface {
         if let Some(selection) = self.mail.take_staged_design() {
             self.apply_design_selection(selection);
         }
-        self.arrange(ports);
-        self.apply_island_reports(ports);
-        self.deliver(ports)?;
+        let replacing = self.mail.replacing_link();
+        if !replacing {
+            self.arrange(ports);
+            self.apply_island_reports(ports);
+            self.deliver(ports)?;
+        }
         let deadline = [self.repairs.deadline(), self.tasks.next_deadline()]
             .into_iter()
             .flatten()
             .min();
         Ok(Wants {
-            more: more
+            more: replacing
+                || more
                 || self.again
                 || !self.pending_stream_events.is_empty()
                 || self.streams.has_pending(),
@@ -607,6 +617,9 @@ impl Surface {
             });
             self.snapshot_due = true;
         }
+        if let Some(selection) = control.design {
+            self.apply_design_selection(selection);
+        }
         if let Some(update) = control.env {
             self.change_env(update, ports)?;
         }
@@ -616,10 +629,11 @@ impl Surface {
         if let Some(seen) = control.resync {
             self.repair(seen, now, ports)?;
         }
-        if self
-            .repairs
-            .deadline()
-            .is_some_and(|deadline| now >= deadline)
+        if !self.mail.replacing_link()
+            && self
+                .repairs
+                .deadline()
+                .is_some_and(|deadline| now >= deadline)
         {
             let why = "the renderer didn't publish its repair in time";
             let fault = VmFault::new(FaultCode::Deadline, Phase::Renderer, why);
@@ -1299,7 +1313,7 @@ impl Host for Turn<'_, '_> {
                 };
                 let slot = self.workers.submit(SubmitRequest {
                     key,
-                    plugin: prepared.module,
+                    plugin: prepared.plugin,
                     arg_bytes: prepared.arg_bytes,
                     limits: prepared.limits,
                     session_scoped: prepared.session_scoped,
@@ -1316,6 +1330,7 @@ impl Host for Turn<'_, '_> {
             }
             Reply::Stream(subscription) => {
                 let opened = self.streams.open(
+                    &prepared.plugin,
                     owner,
                     scope.session,
                     prepared.session_scoped,

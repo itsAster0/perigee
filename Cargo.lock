@@ -623,6 +623,7 @@ name = "perigee-core"
 version = "0.0.0"
 dependencies = [
  "perigee-builtins",
+ "perigee-core",
  "perigee-layout",
  "perigee-pack",
  "perigee-sdk",
@@ -630,6 +631,7 @@ dependencies = [
  "perigee-types",
  "perigee-ui",
  "perigee-vm",
+ "rustix",
  "tracing",
 ]
 
@@ -640,6 +642,7 @@ dependencies = [
  "boltffi",
  "perigee-builtins",
  "perigee-core",
+ "perigee-ffi",
  "perigee-pack",
  "perigee-sdk",
  "perigee-test",

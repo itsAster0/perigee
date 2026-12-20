@@ -241,6 +241,25 @@ fn a_later_engine_fault_reports_itself() {
 #[test]
 fn bad_calls_name_their_problem() {
     let app = App::new(|_| {});
+    let invalid = PerigeeEntry {
+        key: "@test/unknown".into(),
+        value: "@test/missing".into(),
+    };
+    assert_eq!(
+        code(app.engine.prepare_design(app.mount, None, vec![invalid])),
+        PerigeeErrorCode::Invalid
+    );
+    let stale = PerigeeMount {
+        mount_gen: app.mount.mount_gen + 1,
+        ..app.mount
+    };
+    assert_eq!(
+        code(app.engine.prepare_design(stale, None, vec![])),
+        PerigeeErrorCode::NoMount
+    );
+    app.engine
+        .prepare_design(app.mount, Some("@test/design".into()), vec![])
+        .unwrap();
     let mut other = ToEngine::Ack(Ack {
         target: app.target,
         rev: Rev(1),
@@ -332,4 +351,147 @@ fn the_bundle_hash_is_stable() {
     let app = App::new(|_| {});
     let again = app.engine.load_bundle(vec![]).expect("good");
     assert_eq!(app.engine.load_bundle(vec![]), Ok(again));
+}
+
+#[test]
+fn reload_candidate_and_inspect_round_trip_through_ffi() {
+    let app = App::new(|_| {});
+    let first = app.batches.recv().expect("a first frame");
+    let ToRenderer::Snapshot(snapshot) = first else {
+        panic!("a snapshot comes first")
+    };
+    app.send(ToEngine::Ack(Ack {
+        target: app.target,
+        rev: snapshot.rev,
+    }))
+    .expect("ack");
+    app.wait(PerigeeEventKind::FirstFrameApplied);
+
+    let secret = "top-secret-ffi-value-98765";
+    app.tell(&format!("set:{secret}"));
+    app.batches.recv().expect("updated batch");
+
+    let raw = app.engine.inspect(1).expect("debug inspect");
+    assert!(
+        !raw.contains(secret),
+        "FFI inspect must never expose private prop values: {raw}"
+    );
+    let inspected: serde_json::Value = serde_json::from_str(&raw).expect("valid inspection JSON");
+    assert_eq!(inspected["surface"], 1);
+    assert_eq!(inspected["reload_state"], "fresh");
+    assert_eq!(inspected["design"], "@test/design");
+    let selection = inspected["selection_id"]
+        .as_str()
+        .expect("a decimal string");
+    assert!(selection.parse::<u64>().is_ok(), "{inspected}");
+    assert!(
+        inspected["tree"]
+            .as_array()
+            .is_some_and(|nodes| nodes.len() == 4),
+        "{inspected}"
+    );
+    assert!(inspected["rects"].is_object(), "{inspected}");
+    assert!(inspected["props"].is_object(), "{inspected}");
+    assert!(inspected["tasks"].is_object(), "{inspected}");
+
+    assert_eq!(code(app.engine.inspect(99)), PerigeeErrorCode::NoMount);
+    assert_eq!(
+        code(app.engine.reload_candidate(vec![99, 0, 1])),
+        PerigeeErrorCode::Protocol
+    );
+    let mut bad_candidate = perigee_types::pack::FORMAT_VERSION.to_le_bytes().to_vec();
+    bad_candidate.push(255);
+    assert_eq!(
+        code(app.engine.reload_candidate(bad_candidate)),
+        PerigeeErrorCode::Malformed
+    );
+
+    let v2_hash = app
+        .engine
+        .reload_candidate(engine::pack("cards-v2").encode())
+        .expect("v2 reload accepted");
+    assert_eq!(v2_hash.len(), 64);
+    let reloaded = app.batches.recv().expect("post-reload snapshot");
+    assert!(
+        matches!(reloaded, ToRenderer::Snapshot(_)),
+        "reload pushes a fresh snapshot"
+    );
+    let after_v2: serde_json::Value =
+        serde_json::from_str(&app.engine.inspect(1).expect("inspect after reload"))
+            .expect("valid JSON");
+    assert_eq!(after_v2["reload_state"], "fresh");
+
+    let incompatible = engine::pack_with("future", |manifest| {
+        manifest.api = "9.0..10.0".parse().expect("range");
+    });
+    assert_eq!(
+        code(app.engine.reload_candidate(incompatible.encode())),
+        PerigeeErrorCode::Incompatible
+    );
+    let stale: serde_json::Value =
+        serde_json::from_str(&app.engine.inspect(1).expect("inspect stale")).expect("valid JSON");
+    assert_eq!(stale["reload_state"], "stale");
+
+    app.engine.join().expect("clean join");
+}
+
+#[test]
+fn reload_candidate_and_inspect_are_unavailable_in_release_mode() {
+    let (batches, _taken) = channel();
+    let (events, _seen) = channel();
+    let native = Arc::new(Native {
+        measure: Box::new(measure),
+        deliver: Box::new(|| Ok(())),
+        notified: Box::new(|| Ok(())),
+        batches: Mutex::new(batches),
+        events: Mutex::new(events),
+    });
+    let callbacks = Callbacks {
+        text: native.clone(),
+        sink: native.clone(),
+        host: native,
+    };
+    let world = World::new(Limits::default());
+    let factory = perigee_test::FakeFactory::new(|_config: &perigee_vm::VmConfig| {
+        struct Empty;
+        impl perigee_test::Script for Empty {
+            fn mount(
+                &mut self,
+                _program: &perigee_types::pack::Program,
+                _host: &mut dyn perigee_vm::Host,
+            ) -> Result<(), perigee_vm::VmFault> {
+                Ok(())
+            }
+            fn dispatch(
+                &mut self,
+                _input: &perigee_vm::ScriptInput,
+                _host: &mut dyn perigee_vm::Host,
+            ) -> Result<(), perigee_vm::VmFault> {
+                Ok(())
+            }
+            fn dispose(&mut self, _host: &mut dyn perigee_vm::Host) {}
+        }
+        Ok(Box::new(Empty) as Box<dyn perigee_test::Script>)
+    });
+    let builder = perigee_core::EngineBuilder::new(perigee_core::EngineConfig {
+        admission: world.admission.clone(),
+        platform: perigee_types::schema::Platform::Android,
+        renderer: Some(controls()),
+        debug: false,
+    })
+    .vm_factory(factory)
+    .plugin(perigee_builtins::Components)
+    .plugin(world.offer.clone())
+    .provider("@test/offer");
+    let engine = PerigeeEngine::start(builder, callbacks).expect("release engine");
+    engine.load_bundle(vec![]).expect("bundle");
+    engine.mount(1, false, env().encode(), None).expect("mount");
+
+    assert_eq!(
+        code(engine.reload_candidate(engine::pack("cards-v2").encode())),
+        PerigeeErrorCode::Unavailable
+    );
+    assert_eq!(code(engine.inspect(1)), PerigeeErrorCode::Unavailable);
+
+    engine.join().expect("clean join");
 }

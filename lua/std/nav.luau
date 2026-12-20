@@ -38,10 +38,12 @@ export type StackConfig = {
 	read initial: string,
 	read initial_params: RouteParams?,
 	read max_mounted: number?,
+	read max_deep_links: number?,
 	read restore: any?,
 	read allow_route: ((route: string, params: RouteParams?) -> boolean)?,
 	read on_back_blocked: ((entry: StackEntry) -> ())?,
 	read on_evict: ((entry: StackEntry) -> ())?,
+	read on_deep_link_dropped: ((route: string, params: RouteParams?) -> ())?,
 }
 
 export type Stack = {
@@ -74,9 +76,11 @@ export type TabDef = {
 	read initial: string,
 	read initial_params: RouteParams?,
 	read max_mounted: number?,
+	read max_deep_links: number?,
 	read allow_route: ((route: string, params: RouteParams?) -> boolean)?,
 	read on_back_blocked: ((entry: StackEntry) -> ())?,
 	read on_evict: ((entry: StackEntry) -> ())?,
+	read on_deep_link_dropped: ((route: string, params: RouteParams?) -> ())?,
 }
 
 export type TabsSnapshot = {
@@ -128,6 +132,7 @@ export type Sheet = {
 
 local SNAPSHOT_VERSION = 1
 local DEFAULT_MAX_MOUNTED = 5
+local DEFAULT_MAX_DEEP_LINKS = 32
 local MAX_SNAPSHOT_DEPTH = 32
 
 -- Monotonic across the context so restored or duplicate routes always get fresh IDs.
@@ -255,12 +260,22 @@ local function create_stack(config: StackConfig): Stack
 		max_mounted = m
 	end
 
+	local max_deep_links = DEFAULT_MAX_DEEP_LINKS
+	if config.max_deep_links ~= nil then
+		local limit = config.max_deep_links
+		if not is_finite_number(limit) or limit < 1 or math.floor(limit) ~= limit then
+			owner.raise("invalid_argument", "max_deep_links must be a positive integer")
+		end
+		max_deep_links = limit
+	end
+
 	local routes = config.routes
 	local initial_route = config.initial
 	local initial_params = check_params(config.initial_params, "nav.create_stack")
 	local allow_route = config.allow_route
 	local on_back_blocked = config.on_back_blocked
 	local on_evict = config.on_evict
+	local on_deep_link_dropped = config.on_deep_link_dropped
 
 	local function validate_route(route: any, where: string): string
 		if type(route) ~= "string" or routes[route] == nil then
@@ -534,7 +549,17 @@ local function create_stack(config: StackConfig): Stack
 			owner.raise("invalid_argument", `enqueue_deep_link expects a string route, received {type(route)}`)
 		end
 		local valid_params = check_params(params, "enqueue_deep_link")
+		local dropped: { DeepLink } = {}
+		while #deep_links >= max_deep_links do
+			local removed = table.remove(deep_links, 1) :: DeepLink
+			table.insert(dropped, removed)
+		end
 		table.insert(deep_links, { route = route, params = valid_params })
+		if on_deep_link_dropped then
+			for _, item in dropped do
+				on_deep_link_dropped(item.route, item.params)
+			end
+		end
 		drain_deep_links()
 	end
 
@@ -690,9 +715,11 @@ local function create_tabs(config: TabsConfig): Tabs
 			initial = tab.initial,
 			initial_params = tab.initial_params,
 			max_mounted = tab.max_mounted,
+			max_deep_links = tab.max_deep_links,
 			allow_route = tab.allow_route,
 			on_back_blocked = tab.on_back_blocked,
 			on_evict = tab.on_evict,
+			on_deep_link_dropped = tab.on_deep_link_dropped,
 		})
 	end
 
@@ -934,6 +961,7 @@ end
 return table.freeze({
 	SNAPSHOT_VERSION = SNAPSHOT_VERSION,
 	DEFAULT_MAX_MOUNTED = DEFAULT_MAX_MOUNTED,
+	DEFAULT_MAX_DEEP_LINKS = DEFAULT_MAX_DEEP_LINKS,
 	create_stack = create_stack,
 	create_tabs = create_tabs,
 	create_sheet = create_sheet,

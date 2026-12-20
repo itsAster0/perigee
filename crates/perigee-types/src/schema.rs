@@ -138,6 +138,20 @@ pub struct Frame {
     pub by: Option<PropId>,
 }
 
+/// Native chrome space that a container reserves around its children. The host measures it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ContainerFrame {
+    /// Base metric name in `Metrics`, such as `screen.bar` or `tabs.bar`.
+    pub metric: Name,
+    /// Optional geometry prop enabling the chrome: non-blank string or `true` bool.
+    /// When `None`, the inset always applies.
+    pub when: Option<PropId>,
+    /// Optional geometry bool or choice prop selecting a variant suffix:
+    /// choice props use `<metric>.<choice>`, bool props use `<metric>.<prop_name>` when `true`
+    /// and `<metric>` when `false`.
+    pub by: Option<PropId>,
+}
+
 /// Which props decide the size of some text. Break strategy and hyphenation are missing on
 /// purpose, because iOS can't set them.
 #[derive(Clone, Debug, PartialEq)]
@@ -158,6 +172,8 @@ pub struct TextRecipe {
 pub enum Measure {
     /// Layout decides from the children.
     Container,
+    /// A container that reserves native chrome insets around its children from `Metrics`.
+    FramedContainer(ContainerFrame),
     /// A container that its children may outgrow along one axis.
     Scroll {
         /// A choice between `vertical` and `horizontal`, in this order.

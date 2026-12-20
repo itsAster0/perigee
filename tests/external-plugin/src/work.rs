@@ -5,15 +5,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use perigee_sdk::{
-    Call, CancelFlag, ContextScope, DeliveryClosed, ExitGuard, Module, ModuleFactory, PendingWork,
-    Plugin, PluginError, Registrar, Responder, SDK_VERSION, StreamControl, StreamSender,
-    StreamUpdate, Subscription,
+    Call, CancelFlag, ContextScope, DeliveryClosed, ExitGuard, Module, ModuleFactory, Plugin,
+    PluginError, Registrar, SDK_VERSION, StreamControl,
 };
-use perigee_types::{
-    ModuleFault, ModuleLimits, ModuleSpec, SessionGen, StreamMode, Value, VersionRange,
-};
+use perigee_types::{ModuleFault, ModuleLimits, ModuleSpec, SessionGen, StreamMode, VersionRange};
 
-use crate::modules::{WorkAdapter, WorkModule, work};
+use crate::modules::{
+    Pending, Sender, Stream, TypedResponder, Update, WorkAdapter, WorkModule, work,
+};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -98,7 +97,7 @@ pub struct DeferredCall {
     pub payload: String,
     pub session: SessionGen,
     pub cancel: CancelFlag,
-    responder: Option<Responder>,
+    responder: Option<TypedResponder<work::SubmitResult>>,
     exit_guard: Option<ExitGuard>,
 }
 
@@ -107,10 +106,10 @@ impl DeferredCall {
         let Some(responder) = self.responder.take() else {
             return Err(DeliveryClosed);
         };
-        let value = Value::record([
-            ("status", Value::Str("confirmed".to_owned())),
-            ("op_id", Value::Str(self.op_id.clone())),
-        ]);
+        let value = work::SubmitResult {
+            status: "confirmed".to_owned(),
+            op_id: self.op_id.clone(),
+        };
         responder.deliver_ok(value)
     }
 
@@ -142,7 +141,7 @@ pub struct StreamHandle {
     pub topic: String,
     pub mode: StreamMode,
     pub session: SessionGen,
-    pub sender: StreamSender,
+    pub sender: Sender<String>,
     pub cancel: CancelFlag,
     cancels: Arc<AtomicUsize>,
     snapshot_requests: Arc<AtomicUsize>,
@@ -382,36 +381,27 @@ struct WorkInstance {
     echo_calls: u64,
 }
 
-fn require_string(args: &Value, field: &str) -> Result<String, ModuleFault> {
-    let Value::Record(map) = args else {
-        return Err(ModuleFault::invalid_argument("args must be a record"));
-    };
-    match map.get(field) {
-        Some(Value::Str(text)) => Ok(text.clone()),
-        _ => Err(ModuleFault::invalid_argument("missing string field")),
-    }
-}
-
 impl WorkModule for WorkInstance {
-    fn echo(&mut self, _cx: &mut Call<'_>, args: Value) -> Result<Value, ModuleFault> {
-        let text = require_string(&args, "text")?;
+    fn echo(&mut self, _cx: &mut Call<'_>, args: work::EchoArgs) -> Result<String, ModuleFault> {
+        let text = args.text;
         self.echo_calls += 1;
         if text == "__instance__" {
-            return Ok(Value::Str(format!(
-                "ctx:{}#{}",
-                self.context_id, self.echo_calls
-            )));
+            return Ok(format!("ctx:{}#{}", self.context_id, self.echo_calls));
         }
         if text == "__huge__" {
-            return Ok(Value::Str("x".repeat(512 * 1024)));
+            return Ok("x".repeat(512 * 1024));
         }
-        Ok(Value::Str(text))
+        Ok(text)
     }
 
-    fn compute(&mut self, _cx: &mut Call<'_>, args: Value) -> Result<PendingWork, ModuleFault> {
-        let input = require_string(&args, "input")?;
+    fn compute(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: work::ComputeArgs,
+    ) -> Result<Pending<String>, ModuleFault> {
+        let input = args.input;
         let service = self.service.clone();
-        Ok(PendingWork::worker(move |cancel| {
+        Ok(Pending::worker(move |cancel| {
             service.worker_started.inc();
             struct ExitCounter(CounterGate);
             impl Drop for ExitCounter {
@@ -430,7 +420,7 @@ impl WorkModule for WorkInstance {
                 } else {
                     "not_found"
                 };
-                return Ok(Value::Str(status.to_owned()));
+                return Ok(status.to_owned());
             }
             if input.starts_with("hold:")
                 && let Some(latch) = lock(&service.worker_latch).clone()
@@ -441,85 +431,91 @@ impl WorkModule for WorkInstance {
                 return Err(ModuleFault::cancelled("compute cancelled"));
             }
             if input == "huge" {
-                return Ok(Value::Str("z".repeat(512 * 1024)));
+                return Ok("z".repeat(512 * 1024));
             }
-            Ok(Value::Str(format!("computed:{input}")))
+            Ok(format!("computed:{input}"))
         }))
     }
 
-    fn submit(&mut self, cx: &mut Call<'_>, args: Value) -> Result<PendingWork, ModuleFault> {
-        let op_id = require_string(&args, "op_id")?;
-        let payload = require_string(&args, "payload")?;
+    fn submit(
+        &mut self,
+        cx: &mut Call<'_>,
+        args: work::SubmitArgs,
+    ) -> Result<Pending<work::SubmitResult>, ModuleFault> {
+        let op_id = args.op_id;
+        let payload = args.payload;
         let service = self.service.clone();
         let session = cx.scope.session;
 
-        Ok(PendingWork::deferred(
-            move |responder, exit_guard, cancel| {
-                if service.stopped.load(Ordering::Acquire) {
-                    return Err(ModuleFault::unavailable("external service stopped"));
+        Ok(Pending::deferred(move |responder, exit_guard, cancel| {
+            if service.stopped.load(Ordering::Acquire) {
+                return Err(ModuleFault::unavailable("external service stopped"));
+            }
+            let behavior = lock(&service.submit_behaviors)
+                .pop_front()
+                .unwrap_or(SubmitBehavior::InlineAccept);
+            match behavior {
+                SubmitBehavior::Refuse(fault) => Err(fault),
+                SubmitBehavior::InlineAccept => {
+                    service.actual_sends.fetch_add(1, Ordering::AcqRel);
+                    lock(&service.committed).insert(op_id.clone(), payload);
+                    let result = work::SubmitResult {
+                        status: "confirmed".to_owned(),
+                        op_id,
+                    };
+                    let _ = responder.deliver_ok(result);
+                    drop(exit_guard);
+                    Ok(())
                 }
-                let behavior = lock(&service.submit_behaviors)
-                    .pop_front()
-                    .unwrap_or(SubmitBehavior::InlineAccept);
-                match behavior {
-                    SubmitBehavior::Refuse(fault) => Err(fault),
-                    SubmitBehavior::InlineAccept => {
-                        service.actual_sends.fetch_add(1, Ordering::AcqRel);
-                        lock(&service.committed).insert(op_id.clone(), payload);
-                        let result = Value::record([
-                            ("status", Value::Str("confirmed".to_owned())),
-                            ("op_id", Value::Str(op_id)),
-                        ]);
-                        let _ = responder.deliver_ok(result);
-                        drop(exit_guard);
-                        Ok(())
-                    }
-                    SubmitBehavior::Defer => {
-                        service.actual_sends.fetch_add(1, Ordering::AcqRel);
-                        lock(&service.committed).insert(op_id.clone(), payload.clone());
-                        lock(&service.deferred).push_back(DeferredCall {
-                            op_id,
-                            payload,
-                            session,
-                            cancel,
-                            responder: Some(responder),
-                            exit_guard: Some(exit_guard),
-                        });
-                        Ok(())
-                    }
-                    SubmitBehavior::AcceptAndLoseResponse => {
-                        service.actual_sends.fetch_add(1, Ordering::AcqRel);
-                        lock(&service.committed).insert(op_id.clone(), payload.clone());
-                        lock(&service.deferred).push_back(DeferredCall {
-                            op_id,
-                            payload,
-                            session,
-                            cancel,
-                            responder: Some(responder),
-                            exit_guard: Some(exit_guard),
-                        });
-                        Ok(())
-                    }
+                SubmitBehavior::Defer => {
+                    service.actual_sends.fetch_add(1, Ordering::AcqRel);
+                    lock(&service.committed).insert(op_id.clone(), payload.clone());
+                    lock(&service.deferred).push_back(DeferredCall {
+                        op_id,
+                        payload,
+                        session,
+                        cancel,
+                        responder: Some(responder),
+                        exit_guard: Some(exit_guard),
+                    });
+                    Ok(())
                 }
-            },
-        ))
+                SubmitBehavior::AcceptAndLoseResponse => {
+                    service.actual_sends.fetch_add(1, Ordering::AcqRel);
+                    lock(&service.committed).insert(op_id.clone(), payload.clone());
+                    lock(&service.deferred).push_back(DeferredCall {
+                        op_id,
+                        payload,
+                        session,
+                        cancel,
+                        responder: Some(responder),
+                        exit_guard: Some(exit_guard),
+                    });
+                    Ok(())
+                }
+            }
+        }))
     }
 
-    fn status(&mut self, cx: &mut Call<'_>, args: Value) -> Result<Subscription, ModuleFault> {
-        let topic = require_string(&args, "topic")?;
+    fn status(
+        &mut self,
+        cx: &mut Call<'_>,
+        args: work::StatusArgs,
+    ) -> Result<Stream<String>, ModuleFault> {
+        let topic = args.topic;
         let initial = lock(&self.service.initial_state)
             .get(&topic)
-            .map(|(ver, val)| (*ver, Value::Str(val.clone())));
+            .map(|(ver, val)| (*ver, val.clone()));
         let service = self.service.clone();
         let session = cx.scope.session;
-        Ok(Subscription::state(initial, move |sender, cancel| {
+        Stream::state(initial, move |sender, cancel| {
             let cancels = Arc::new(AtomicUsize::new(0));
             let snapshot_requests = Arc::new(AtomicUsize::new(0));
             let race = lock(&service.race_on_connect).remove(&topic);
             if let Some((ver, val)) = race {
-                let _ = sender.try_send(StreamUpdate::Snapshot {
+                let _ = sender.try_send(Update::Snapshot {
                     version: ver,
-                    value: Value::Str(val),
+                    value: val,
                 });
             }
             lock(&service.streams).push(StreamHandle {
@@ -535,14 +531,18 @@ impl WorkModule for WorkInstance {
                 cancels,
                 snapshot_requests,
             })
-        }))
+        })
     }
 
-    fn events(&mut self, cx: &mut Call<'_>, args: Value) -> Result<Subscription, ModuleFault> {
-        let topic = require_string(&args, "topic")?;
+    fn events(
+        &mut self,
+        cx: &mut Call<'_>,
+        args: work::EventsArgs,
+    ) -> Result<Stream<String>, ModuleFault> {
+        let topic = args.topic;
         let service = self.service.clone();
         let session = cx.scope.session;
-        Ok(Subscription::ordered(move |sender, cancel| {
+        Ok(Stream::ordered(move |sender, cancel| {
             let cancels = Arc::new(AtomicUsize::new(0));
             let snapshot_requests = Arc::new(AtomicUsize::new(0));
             lock(&service.streams).push(StreamHandle {
@@ -564,5 +564,59 @@ impl WorkModule for WorkInstance {
     fn on_session_change(&mut self, session: SessionGen) {
         self.session = session;
         lock(&self.service.sessions).push(session);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modules::ModuleValue;
+    use perigee_types::{Value, error::FaultCode};
+
+    #[test]
+    fn generated_records_reject_malformed_arguments_and_encode_replies() {
+        for input in [
+            Value::Null,
+            Value::record([]),
+            Value::record([("text", Value::Bool(true))]),
+            Value::record([("text", Value::Str("ok".into())), ("extra", Value::Null)]),
+        ] {
+            assert_eq!(
+                work::EchoArgs::from_module_value(input).unwrap_err().code,
+                FaultCode::InvalidArgument
+            );
+        }
+        let reply = work::SubmitResult {
+            op_id: "1".into(),
+            status: "confirmed".into(),
+        };
+        let wire = Value::record([
+            ("op_id", Value::Str("1".into())),
+            ("status", Value::Str("confirmed".into())),
+        ]);
+        assert_eq!(reply.clone().into_module_value().unwrap(), wire);
+        assert_eq!(work::SubmitResult::from_module_value(wire).unwrap(), reply);
+    }
+
+    #[test]
+    fn generated_collections_validate_nested_numbers_in_both_directions() {
+        type Rows = Vec<BTreeMap<String, Option<i64>>>;
+        for n in [1.5, f64::NAN, f64::INFINITY, 9_007_199_254_740_992.0] {
+            let input = Value::List(vec![Value::record([("n", Value::Number(n))])]);
+            assert_eq!(
+                Rows::from_module_value(input).unwrap_err().code,
+                FaultCode::InvalidArgument
+            );
+        }
+        let rows: Rows = vec![BTreeMap::from([("n".into(), Some(i64::MAX))])];
+        assert_eq!(
+            rows.into_module_value().unwrap_err().code,
+            FaultCode::Internal
+        );
+        assert!(f64::NAN.into_module_value().is_err());
+        assert_eq!(
+            Rows::from_module_value(Value::record([])).unwrap(),
+            Rows::new()
+        );
     }
 }

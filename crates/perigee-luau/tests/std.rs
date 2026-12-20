@@ -999,6 +999,7 @@ return table.freeze({
             .create(VmConfig {
                 heap,
                 turn_ms: 1_000,
+                turn_elapsed_ms: 1_000,
                 clock: Arc::new(ManualClock::new()),
                 components: components.clone(),
                 scripts,

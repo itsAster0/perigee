@@ -6,7 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use perigee_sdk::limits::{Limits, Pool, Reservation};
+use perigee_sdk::limits::{Pool, Reservation};
 use perigee_sdk::{
     CancelFlag, StreamControl, StreamSendError, StreamSender, StreamSink, StreamUpdate,
     Subscription,
@@ -17,7 +17,7 @@ use perigee_types::{
 };
 use perigee_vm::{HostError, StreamEvent};
 
-use crate::engine::Account;
+use crate::engine::{Account, PluginBudgets};
 use crate::observer::Observers;
 use crate::queue::weight;
 use crate::tick::Wakeup;
@@ -33,7 +33,7 @@ pub struct StreamStats {
 
 /// Engine-wide shared stream accounting and wakeup handle.
 pub(crate) struct StreamHub {
-    buffered_bytes: Pool,
+    budgets: Arc<PluginBudgets>,
     active_streams: Arc<AtomicUsize>,
     cancelled_streams: Arc<AtomicUsize>,
     overflowed_streams: Arc<AtomicUsize>,
@@ -41,12 +41,9 @@ pub(crate) struct StreamHub {
 }
 
 impl StreamHub {
-    pub fn new(limits: &Limits, wakeup: Arc<Wakeup>) -> Self {
-        let pool_limit = limits
-            .engine_bytes
-            .max(4usize.saturating_mul(ModuleLimits::DEFAULT_QUEUE_BYTES));
+    pub fn new(budgets: Arc<PluginBudgets>, wakeup: Arc<Wakeup>) -> Self {
         Self {
-            buffered_bytes: Pool::new(pool_limit),
+            budgets,
             active_streams: Arc::new(AtomicUsize::new(0)),
             cancelled_streams: Arc::new(AtomicUsize::new(0)),
             overflowed_streams: Arc::new(AtomicUsize::new(0)),
@@ -57,7 +54,7 @@ impl StreamHub {
     pub fn stats(&self) -> StreamStats {
         StreamStats {
             active_streams: self.active_streams.load(Ordering::Acquire),
-            buffered_bytes: (&self.buffered_bytes).into(),
+            buffered_bytes: self.budgets.pending_bytes().into(),
             cancelled_streams: self.cancelled_streams.load(Ordering::Relaxed),
             overflowed_streams: self.overflowed_streams.load(Ordering::Relaxed),
         }
@@ -68,65 +65,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Holds one or more reservations covering a coalesced state snapshot so replacement never loses
-/// the previous snapshot under temporary contention.
-struct HeldBytes {
-    parts: Vec<Reservation>,
-    bytes: usize,
-}
-
-impl HeldBytes {
-    fn new(room: Reservation) -> Self {
-        let bytes = room.amount();
-        Self {
-            parts: vec![room],
-            bytes,
-        }
-    }
-
-    fn replace(
-        slot: &mut Option<Self>,
-        pool: &Pool,
-        new_size: usize,
-    ) -> Result<(), StreamSendError> {
-        if let Some(held) = slot.as_mut() {
-            if new_size > held.bytes {
-                let delta = new_size - held.bytes;
-                let extra = pool.reserve(delta).map_err(|_| StreamSendError::Full)?;
-                held.bytes = held.bytes.saturating_add(extra.amount());
-                held.parts.push(extra);
-                if held.parts.len() > 16
-                    && pool.limit().saturating_sub(pool.used()) >= held.bytes
-                    && let Ok(compact) = pool.reserve(held.bytes)
-                {
-                    *held = Self::new(compact);
-                }
-            } else {
-                while held.parts.len() > 1
-                    && held.bytes - held.parts.last().expect("non-empty").amount() >= new_size
-                {
-                    let extra = held.parts.pop().expect("non-empty");
-                    held.bytes -= extra.amount();
-                }
-                if held.bytes > new_size
-                    && pool.limit().saturating_sub(pool.used()) >= new_size
-                    && let Ok(compact) = pool.reserve(new_size)
-                {
-                    *held = Self::new(compact);
-                }
-            }
-            return Ok(());
-        }
-        let room = pool.reserve(new_size).map_err(|_| StreamSendError::Full)?;
-        *slot = Some(Self::new(room));
-        Ok(())
-    }
-}
-
 struct StateBuffer {
     known_version: Option<u64>,
     pending_snapshot: Option<(u64, Value)>,
-    snapshot_room: Option<HeldBytes>,
+    snapshot_room: Option<Reservation>,
     pending_patches: VecDeque<(u64, u64, Value, Reservation)>,
     pending_refresh_error: Option<ModuleFault>,
     producer_closed: Option<Option<ModuleFault>>,
@@ -218,7 +160,8 @@ impl StreamChannel {
         mode: StreamMode,
         initial_version: Option<u64>,
         limits: ModuleLimits,
-        hub: &StreamHub,
+        pending_bytes: &Pool,
+        wakeup: Arc<Wakeup>,
     ) -> Arc<Self> {
         let buffer = match mode {
             StreamMode::State => StreamBuffer::State(StateBuffer::new(initial_version)),
@@ -226,10 +169,10 @@ impl StreamChannel {
         };
         Arc::new(Self {
             limits,
-            bytes: hub.buffered_bytes.split(limits.max_queue_bytes),
+            bytes: pending_bytes.split(limits.max_queue_bytes),
             closed: AtomicBool::new(false),
             snapshot_requested: AtomicBool::new(false),
-            wakeup: hub.wakeup.clone(),
+            wakeup,
             buffer: Mutex::new(buffer),
         })
     }
@@ -350,7 +293,16 @@ impl StreamSink for StreamChannel {
                 // Discard obsolete patches first so their reservations free space in this stream's
                 // bounded slot before replacing the snapshot reservation.
                 state.pending_patches.clear();
-                HeldBytes::replace(&mut state.snapshot_room, &self.bytes, size)?;
+                match state.snapshot_room.as_mut() {
+                    Some(room) => room.resize(size).map_err(|_| StreamSendError::Full)?,
+                    None => {
+                        let room = self
+                            .bytes
+                            .reserve(size)
+                            .map_err(|_| StreamSendError::Full)?;
+                        state.snapshot_room = Some(room);
+                    }
+                }
                 state.pending_snapshot = Some((version, value));
                 state.pending_refresh_error = None;
                 state.needs_snapshot_resync = false;
@@ -547,6 +499,7 @@ struct StreamEntry {
     control: Option<Box<dyn StreamControl>>,
     cancelled_counter: Arc<AtomicUsize>,
     producer_ended: bool,
+    _subscription: Reservation,
     _active: ActiveGuard,
 }
 
@@ -603,6 +556,7 @@ impl StreamTable {
     #[allow(clippy::too_many_arguments)]
     pub fn open(
         &mut self,
+        plugin: &str,
         owner: OwnerId,
         session: SessionGen,
         session_scoped: bool,
@@ -611,6 +565,20 @@ impl StreamTable {
         subscription: Subscription,
         hub: &StreamHub,
     ) -> Result<OpenedStream, HostError> {
+        if hub.budgets.is_retired(plugin) {
+            return Err(HostError::new(
+                FaultCode::Unavailable,
+                "plugin retired after panic",
+            ));
+        }
+        let accounts = hub
+            .budgets
+            .plugin(plugin)
+            .ok_or_else(|| HostError::new(FaultCode::Internal, "unknown plugin budget"))?;
+        let subscription_room = accounts
+            .subscriptions
+            .reserve(1)
+            .map_err(|_| HostError::new(FaultCode::Limit, "plugin subscription limit exhausted"))?;
         let next = self
             .next_id
             .checked_add(1)
@@ -621,7 +589,13 @@ impl StreamTable {
         let mode = subscription.mode;
         let initial = subscription.initial;
         let initial_version = initial.as_ref().map(|(version, _)| *version);
-        let channel = StreamChannel::new(mode, initial_version, limits, hub);
+        let channel = StreamChannel::new(
+            mode,
+            initial_version,
+            limits,
+            &accounts.pending_bytes,
+            hub.wakeup.clone(),
+        );
         let sender = StreamSender::new(channel.clone());
 
         let connect = subscription.connect;
@@ -650,6 +624,7 @@ impl StreamTable {
             control: Some(control),
             cancelled_counter: hub.cancelled_streams.clone(),
             producer_ended: false,
+            _subscription: subscription_room,
             _active: ActiveGuard::new(hub.active_streams.clone()),
         };
         self.streams.insert(id, entry);

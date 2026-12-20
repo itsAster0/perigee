@@ -609,10 +609,15 @@ fn module_descriptor_generates_rust_dispatch_and_strict_luau() {
         "max_queue_bytes: 131072",
         "default_timeout_ms: 5000",
         "pub trait EchoModule",
-        "fn ping(&mut self, cx: &mut Call<'_>, args: Value) -> Result<Value, ModuleFault>;",
-        "fn slow(&mut self, cx: &mut Call<'_>, args: Value) -> Result<PendingWork, ModuleFault>;",
-        "fn status(&mut self, cx: &mut Call<'_>, args: Value) -> Result<Subscription, ModuleFault>;",
-        "fn events(&mut self, cx: &mut Call<'_>, args: Value) -> Result<Subscription, ModuleFault>;",
+        "pub struct PingArgs",
+        "pub times: Option<i64>",
+        "pub struct SlowResult",
+        "pub enum StatusResult",
+        "pub type EventsResult = Vec<String>",
+        "args: echo::PingArgs) -> Result<echo::PingResult, ModuleFault>",
+        "args: echo::SlowArgs) -> Result<Pending<echo::SlowResult>, ModuleFault>",
+        "args: echo::StatusArgs) -> Result<Stream<echo::StatusResult>, ModuleFault>",
+        "args: echo::EventsArgs) -> Result<Stream<echo::EventsResult>, ModuleFault>",
         "pub struct EchoAdapter<T>(pub T);",
         "impl<T: EchoModule> Module for EchoAdapter<T>",
         "reply.matches_mode(expected)",
@@ -679,7 +684,7 @@ fn module_output_is_deterministic_and_docs_preserve_structure() {
     let rust = &files(&one.join("generated"))["rust/modules.rs"];
     assert!(rust.contains("pub const OP_PING: OpId = OpId(1);"));
     assert!(rust.contains(
-        "fn ping(&mut self, cx: &mut Call<'_>, args: Value) -> Result<Value, ModuleFault>;"
+        "fn ping(&mut self, cx: &mut Call<'_>, args: echo::PingArgs) -> Result<echo::PingResult, ModuleFault>;"
     ));
     let luau = &files(&one.join("generated"))["luau/echo.luau"];
     assert!(luau.contains("read ping: (args: PingArgs) -> PingResult,"));
@@ -689,6 +694,23 @@ fn module_output_is_deterministic_and_docs_preserve_structure() {
 fn invalid_module_descriptors_are_rejected_with_details() {
     let root = echo_plugin("mod-invalid");
     let cases = [
+        (
+            r#""message": "string""#,
+            r#""a_b": {"record": {}}, "a": {"record": {"b": {"record": {}}}}"#,
+            "same Rust name",
+        ),
+        (r#""idle", "busy""#, r#""idle", "idle_""#, "same Rust name"),
+        (
+            r#""message": "string""#,
+            r#""self": "string""#,
+            "reserved Rust",
+        ),
+        (r#""name": "slow""#, r#""name": "ping_""#, "same Rust name"),
+        (
+            r#""name": "slow""#,
+            r#""name": "on_session_change""#,
+            "reserved",
+        ),
         ("\"id\": 2,", "\"id\": 1,", "both use op ID 1"),
         ("\"id\": 1,", "\"id\": 0,", "ID must be at least 1"),
         (

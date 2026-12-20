@@ -141,7 +141,7 @@ impl Props<'_> {
         };
         let is_leaf = !matches!(
             self.spec.measure,
-            Measure::Container | Measure::Scroll { .. }
+            Measure::Container | Measure::FramedContainer(_) | Measure::Scroll { .. }
         );
         if is_leaf {
             // The renderer draws the content in whole pixels, so what surrounds it is whole too.
@@ -151,6 +151,11 @@ impl Props<'_> {
             padding.right = whole(padding.right).saturating_add(frame.end) as f32;
             padding.bottom = whole(padding.bottom).saturating_add(frame.bottom) as f32;
             border = border.map(|length| whole(length) as f32);
+        } else if frame != Edges::default() {
+            padding.left += frame.start as f32;
+            padding.top += frame.top as f32;
+            padding.right += frame.end as f32;
+            padding.bottom += frame.bottom as f32;
         }
         let mut style = Style {
             display: Display::Flex,

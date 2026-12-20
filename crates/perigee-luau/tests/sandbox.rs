@@ -48,6 +48,7 @@ impl Setup {
         LuauFactory::new().create(VmConfig {
             heap: self.pool.reserve(self.heap).expect("room for the heap"),
             turn_ms: 10_000,
+            turn_elapsed_ms: 10_000,
             clock: self.clock.clone(),
             components: components(),
             scripts: Arc::new(self.scripts.clone()),
@@ -321,6 +322,11 @@ impl Clock for Watched {
         self.0.monotonic_ms()
     }
 
+    fn thread_cpu_ms(&self) -> u64 {
+        assert_eq!(thread::current().id(), self.1);
+        self.0.thread_cpu_ms()
+    }
+
     fn wall_ms(&self) -> i64 {
         self.0.wall_ms()
     }
@@ -351,6 +357,7 @@ fn the_factory_works_on_another_thread() {
                 let made = factory.create(VmConfig {
                     heap: pool.reserve(heap).expect("the last one is gone"),
                     turn_ms: 1_000_000,
+                    turn_elapsed_ms: 1_000_000,
                     clock: Arc::new(Watched(ManualClock::new(), thread::current().id())),
                     components: components(),
                     scripts: Arc::new(Setup::default().scripts),

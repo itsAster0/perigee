@@ -2,10 +2,13 @@
 //! bytes belong to Perigee and stay the same under any other transport.
 
 use std::collections::BTreeMap;
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 use boltffi::{data, error};
-use perigee_core::{LoadError, MountEvent, MountId, Refused, Renderer, Usage};
+use perigee_core::{
+    InspectError, Inspection, LoadError, MountEvent, MountId, Refused, ReloadError, ReloadState,
+    Renderer, Usage,
+};
 use perigee_types::error::Diagnostic;
 use perigee_types::schema::ProviderSpec;
 use perigee_types::wire::{Target, WireError};
@@ -68,6 +71,182 @@ impl From<LoadError> for PerigeeError {
         };
         Self::new(code, &error)
     }
+}
+
+impl From<ReloadError> for PerigeeError {
+    fn from(error: ReloadError) -> Self {
+        let code = match &error {
+            ReloadError::Unavailable(_) => PerigeeErrorCode::Unavailable,
+            ReloadError::Stopped => PerigeeErrorCode::Stopped,
+            ReloadError::Pack(_) => PerigeeErrorCode::Incompatible,
+            ReloadError::OverBudget => PerigeeErrorCode::Full,
+        };
+        Self::new(code, &error)
+    }
+}
+
+impl From<InspectError> for PerigeeError {
+    fn from(error: InspectError) -> Self {
+        let code = match &error {
+            InspectError::Unavailable => PerigeeErrorCode::Unavailable,
+            InspectError::Stopped => PerigeeErrorCode::Stopped,
+            InspectError::NoSurface => PerigeeErrorCode::NoMount,
+        };
+        Self::new(code, &error)
+    }
+}
+
+fn push_json_str(out: &mut String, text: &str) {
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0C}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// Encodes a safe debug-only `Inspection` snapshot as JSON with zero private prop values.
+/// The 64-bit selection id is a string because JSON readers often lose large integers.
+pub(crate) fn inspection_json(inspection: &Inspection) -> String {
+    let mut out = String::with_capacity(512);
+    let reload_state = match inspection.reload_state {
+        ReloadState::Fresh => "fresh",
+        ReloadState::Stale => "stale",
+    };
+    let _ = write!(
+        out,
+        "{{\"surface\":{},\"mount_gen\":{},\"rev\":{},\"env_rev\":{},\"reload_state\":\"{}\",\"selection_id\":\"{}\",\"design\":",
+        inspection.surface.0,
+        inspection.mount_gen.0,
+        inspection.rev.0,
+        inspection.env_rev.0,
+        reload_state,
+        inspection.selection_id,
+    );
+    match &inspection.design {
+        Some(design) => push_json_str(&mut out, design),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\"providers\":{");
+    for (idx, (component, provider)) in inspection.providers.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        push_json_str(&mut out, component);
+        out.push(':');
+        push_json_str(&mut out, provider);
+    }
+    out.push_str("},\"tree\":[");
+    for (idx, node) in inspection.nodes.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "{{\"id\":{},\"kind\":{},\"component\":",
+            node.id.0, node.kind.0
+        );
+        push_json_str(&mut out, &node.component);
+        out.push_str(",\"parent\":");
+        match node.parent {
+            Some(parent) => {
+                let _ = write!(out, "{}", parent.0);
+            }
+            None => out.push_str("null"),
+        }
+        let _ = write!(
+            out,
+            ",\"binding_gen\":{},\"events\":{},\"measure_rev\":",
+            node.binding_gen.0, node.events.0
+        );
+        match node.measure_rev {
+            Some(rev) => {
+                let _ = write!(out, "{}", rev.0);
+            }
+            None => out.push_str("null"),
+        }
+        out.push_str(",\"props\":[");
+        for (pidx, prop) in node.props.iter().enumerate() {
+            if pidx > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "{{\"id\":{},\"name\":", prop.id.0);
+            push_json_str(&mut out, &prop.name);
+            out.push_str(",\"kind\":");
+            push_json_str(&mut out, prop.kind);
+            out.push('}');
+        }
+        let _ = write!(
+            out,
+            "],\"rect\":{{\"x\":{},\"y\":{},\"w\":{},\"h\":{}}},\"content\":",
+            node.rect.x, node.rect.y, node.rect.w, node.rect.h
+        );
+        match node.content {
+            Some((w, h)) => {
+                let _ = write!(out, "{{\"w\":{w},\"h\":{h}}}");
+            }
+            None => out.push_str("null"),
+        }
+        out.push('}');
+    }
+    out.push_str("],\"props\":{");
+    for (idx, node) in inspection.nodes.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "\"{}\":[", node.id.0);
+        for (pidx, prop) in node.props.iter().enumerate() {
+            if pidx > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "{{\"id\":{},\"name\":", prop.id.0);
+            push_json_str(&mut out, &prop.name);
+            out.push_str(",\"kind\":");
+            push_json_str(&mut out, prop.kind);
+            out.push('}');
+        }
+        out.push(']');
+    }
+    out.push_str("},\"rects\":{");
+    for (idx, node) in inspection.nodes.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let _ = write!(
+            out,
+            "\"{}\":{{\"x\":{},\"y\":{},\"w\":{},\"h\":{}}}",
+            node.id.0, node.rect.x, node.rect.y, node.rect.w, node.rect.h
+        );
+    }
+    let w = &inspection.worker_stats;
+    let s = &inspection.stream_stats;
+    let _ = write!(
+        out,
+        "}},\"tasks\":{{\"active_tasks\":{},\"active_streams\":{},\"workers\":{{\"active_jobs\":{},\"active_deferred\":{},\"active_threads\":{},\"panicked_workers\":{},\"retired_plugins\":{}}},\"streams\":{{\"active_streams\":{},\"buffered_bytes\":{},\"cancelled_streams\":{},\"overflowed_streams\":{}}}}}}}",
+        inspection.active_tasks,
+        inspection.active_streams,
+        w.active_jobs,
+        w.active_deferred,
+        w.active_threads,
+        w.panicked_workers,
+        w.retired_plugins,
+        s.active_streams,
+        s.buffered_bytes.used,
+        s.cancelled_streams,
+        s.overflowed_streams,
+    );
+    out
 }
 
 #[data]

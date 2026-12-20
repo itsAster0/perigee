@@ -94,22 +94,30 @@ pub mod list {
     pub const ANCHOR_KEY: PropId = PropId(2);
     pub const OVERSCAN: PropId = PropId(3);
     pub const AXIS: PropId = PropId(4);
+    pub const CONTENT_EXTENT: PropId = PropId(5);
+    pub const WINDOW_OFFSET: PropId = PropId(6);
+    pub const VIEWPORT_TOP: PropId = PropId(7);
+    pub const SCROLL_REVISION: PropId = PropId(8);
     pub const ON_VIEWPORT: EventId = EventId(1);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x28d158e16749aac6,
+            fingerprint: 0x45364150a9cf2d4d,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "estimated_row_height", Kind::Number { min: 1.0, max: 10000.0 }).paint().default(PropValue::Number(64.0)),
                 PropSpec::new(2, "anchor_key", Kind::Str).paint(),
                 PropSpec::new(3, "overscan", Kind::Int { min: 0, max: 100 }).paint().default(PropValue::Int(4)),
                 PropSpec::new(4, "axis", Kind::Choice(vec!["vertical".into(), "horizontal".into()])).default(PropValue::Choice(0)),
+                PropSpec::new(5, "content_extent", Kind::Number { min: 0.0, max: f64::MAX }).paint(),
+                PropSpec::new(6, "window_offset", Kind::Number { min: 0.0, max: f64::MAX }).paint().default(PropValue::Number(0.0)),
+                PropSpec::new(7, "viewport_top", Kind::Number { min: 0.0, max: f64::MAX }).paint().default(PropValue::Number(0.0)),
+                PropSpec::new(8, "scroll_revision", Kind::Int { min: 0, max: i32::MAX }).paint().default(PropValue::Int(0)),
             ],
             events: vec![
-                EventSpec { id: EventId(1), name: "on_viewport".into(), payload: vec![PropSpec::new(1, "top_px", Kind::Int { min: i32::MIN, max: i32::MAX }).required(), PropSpec::new(2, "height_px", Kind::Int { min: 0, max: i32::MAX }).required(), PropSpec::new(3, "velocity", Kind::Number { min: f64::MIN, max: f64::MAX }).required()], positional: false },
+                EventSpec { id: EventId(1), name: "on_viewport".into(), payload: vec![PropSpec::new(1, "top_px", Kind::Int { min: i32::MIN, max: i32::MAX }).required(), PropSpec::new(2, "height_px", Kind::Int { min: 0, max: i32::MAX }).required(), PropSpec::new(3, "velocity", Kind::Number { min: f64::MIN, max: f64::MAX }).required(), PropSpec::new(4, "density", Kind::Number { min: 0.001, max: f64::MAX }), PropSpec::new(5, "overscan", Kind::Int { min: 0, max: 100 }), PropSpec::new(6, "scroll_revision", Kind::Int { min: 0, max: i32::MAX }), PropSpec::new(7, "cross_px", Kind::Int { min: 0, max: i32::MAX })], positional: false },
             ],
             children: ChildRule::Many,
             measure: Measure::Scroll { axis: PropId(4) },
@@ -136,11 +144,11 @@ pub mod screen {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x71b73ef52d290da1,
+            fingerprint: 0x5af2dd8906d6b435,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
-                PropSpec::new(1, "title", Kind::Str).paint().default(PropValue::Str("".into())),
-                PropSpec::new(2, "large_title", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(1, "title", Kind::Str).default(PropValue::Str("".into())),
+                PropSpec::new(2, "large_title", Kind::Bool).default(PropValue::Bool(false)),
                 PropSpec::new(3, "can_dismiss", Kind::Bool).paint().default(PropValue::Bool(true)),
                 PropSpec::new(4, "route_id", Kind::Str).paint(),
             ],
@@ -148,7 +156,7 @@ pub mod screen {
                 EventSpec { id: EventId(1), name: "on_back_blocked".into(), payload: vec![], positional: false },
             ],
             children: ChildRule::Many,
-            measure: Measure::Container,
+            measure: Measure::FramedContainer(ContainerFrame { metric: "screen.bar".into(), when: Some(PropId(1)), by: Some(PropId(2)) }),
             a11y: A11ySpec { role: A11yRole::None, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["navigation".into(), "top_bar".into()],
@@ -268,6 +276,7 @@ pub mod stack {
     pub const NAME: &str = "@perigee/stack";
     pub const ACTIVE_ID: PropId = PropId(1);
     pub const CAN_DISMISS: PropId = PropId(2);
+    pub const PENDING_TOKEN: PropId = PropId(3);
     pub const ON_BACK_BLOCKED: EventId = EventId(1);
     pub const ON_TRANSITION: EventId = EventId(2);
 
@@ -275,11 +284,12 @@ pub mod stack {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x541dba33a6371f5d,
+            fingerprint: 0x5c0a7964f94d8bc3,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "active_id", Kind::Str).paint(),
                 PropSpec::new(2, "can_dismiss", Kind::Bool).paint().default(PropValue::Bool(true)),
+                PropSpec::new(3, "pending_token", Kind::Int { min: 0, max: i32::MAX }).paint().default(PropValue::Int(0)),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_back_blocked".into(), payload: vec![], positional: false },
@@ -342,17 +352,17 @@ pub mod tabs {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x2c0b3e63d0aea778,
+            fingerprint: 0x7336067e609a8d69,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "selected", Kind::Str).paint().default(PropValue::Str("".into())),
-                PropSpec::new(2, "labels", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(2, "labels", Kind::Str).default(PropValue::Str("".into())),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_select".into(), payload: vec![PropSpec::new(1, "tab", Kind::Str).required()], positional: false },
             ],
             children: ChildRule::Many,
-            measure: Measure::Container,
+            measure: Measure::FramedContainer(ContainerFrame { metric: "tabs.bar".into(), when: Some(PropId(2)), by: None }),
             a11y: A11ySpec { role: A11yRole::None, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["navigation".into(), "tabs".into()],

@@ -17,9 +17,20 @@ fn default_limits_are_valid() {
 #[test]
 fn impossible_limits_are_named() {
     type Change = fn(&mut Limits);
-    let cases: [(&str, &str, Change); 5] = [
+    let cases: [(&str, &str, Change); 9] = [
         ("surface_messages", "is zero", |l| l.surface_messages = 0),
         ("turn_ms", "is too large", |l| l.turn_ms = u64::MAX),
+        ("turn_ms", "is too large", |l| {
+            l.turn_ms = Limits::MAX_TURN_MS + 1;
+            l.turn_elapsed_ms = Limits::MAX_TURN_ELAPSED_MS;
+        }),
+        ("turn_elapsed_ms", "is zero", |l| l.turn_elapsed_ms = 0),
+        ("turn_elapsed_ms", "is too large", |l| {
+            l.turn_elapsed_ms = Limits::MAX_TURN_ELAPSED_MS + 1
+        }),
+        ("turn_elapsed_ms", "is shorter than turn_ms", |l| {
+            l.turn_elapsed_ms = l.turn_ms - 1
+        }),
         ("wire_bytes", "is too large", |l| l.wire_bytes = usize::MAX),
         ("ui_heap_bytes", "is larger than", |l| {
             l.ui_heap_bytes = l.host_heap_bytes + 1
@@ -34,6 +45,24 @@ fn impossible_limits_are_named() {
         let error = limits.validate().expect_err(name);
         assert_eq!(error.name, name);
         assert!(error.why.contains(why), "{error}");
+    }
+}
+
+#[test]
+fn a_host_can_set_both_turn_limits() {
+    let limits = Limits::default();
+    assert_eq!((limits.turn_ms, limits.turn_elapsed_ms), (250, 2_000));
+    for (turn_ms, turn_elapsed_ms) in [
+        (1, 1),
+        (500, 5_000),
+        (Limits::MAX_TURN_MS, Limits::MAX_TURN_ELAPSED_MS),
+    ] {
+        let limits = Limits {
+            turn_ms,
+            turn_elapsed_ms,
+            ..Limits::default()
+        };
+        assert_eq!(limits.validate(), Ok(()));
     }
 }
 
@@ -89,4 +118,42 @@ fn threads_never_exceed_the_limit() {
     });
     assert_eq!(pool.used(), 0);
     assert!(pool.peak() <= 100);
+}
+
+#[test]
+fn plugin_allowances_fit_the_shared_host_and_resize_rolls_back() {
+    use perigee_sdk::limits::PluginLimits;
+    let mut limits = Limits::default();
+    let settings = PluginLimits::default();
+    assert_eq!(settings, limits.plugin_limits("@test/default"));
+    for invalid in [
+        PluginLimits {
+            slots: limits.workers + 1,
+            ..settings
+        },
+        PluginLimits {
+            pending_bytes: limits.pending_bytes + 1,
+            ..settings
+        },
+        PluginLimits {
+            subscriptions: limits.subscriptions + 1,
+            ..settings
+        },
+        PluginLimits {
+            pending_bytes: 0,
+            ..settings
+        },
+    ] {
+        limits.plugins.insert("@test/small".into(), invalid);
+        assert!(limits.validate().is_err());
+    }
+    let host = Pool::new(10);
+    let plugin = host.split(9);
+    let _other = host.reserve(5).unwrap();
+    let mut held = plugin.reserve(3).unwrap();
+    assert_eq!(held.resize(6), Err(Full));
+    assert_eq!((held.amount(), plugin.used(), host.used()), (3, 3, 8));
+    held.resize(5).unwrap();
+    held.resize(1).unwrap();
+    assert_eq!((plugin.used(), host.used()), (1, 6));
 }

@@ -48,8 +48,13 @@ impl LuauFactory {
     /// Creates a concrete [`LuauVm`] for callers that also use debug-only inspection hooks.
     pub fn create_luau(&self, config: VmConfig) -> Result<LuauVm, VmFault> {
         let refuse = |stop: Stop| VmFault::new(stop.code(), Phase::Setup, &stop.message());
-        let sandbox = Sandbox::new(config.heap.amount(), config.turn_ms, config.clock)
-            .map_err(|error| refuse(Stop::Script(error)))?;
+        let sandbox = Sandbox::new(
+            config.heap.amount(),
+            config.turn_ms,
+            config.turn_elapsed_ms,
+            config.clock,
+        )
+        .map_err(|error| refuse(Stop::Script(error)))?;
         #[cfg(feature = "codegen")]
         if self.native {
             sandbox.enable_codegen();

@@ -6,7 +6,8 @@ use std::sync::Arc;
 use perigee_types::env::Metrics;
 use perigee_types::geometry::Edges;
 use perigee_types::schema::{
-    ComponentTable, Effect, Kind, Measure, PropSet, RoleSource, TextRecipe, TextRole,
+    ComponentTable, ContainerFrame, Effect, Kind, Measure, PropSet, RoleSource, TextRecipe,
+    TextRole,
 };
 use perigee_types::text::{
     Finite, MetricSpan, MetricsKey, TextContent, TextDirection, TextPort, TextStyle,
@@ -431,6 +432,7 @@ impl Layout {
             (node.taffy, props.flow(), node.parent, node.props.clone());
         let (leaf, frame) = match &spec.measure {
             Measure::Container | Measure::Scroll { .. } => (None, Edges::default()),
+            Measure::FramedContainer(frame) => (None, controls.container_frame(&props, frame)?),
             Measure::Fixed(metric) => {
                 let size = controls.find(metric)?.min;
                 let (width, height) = (size.0 as f32, size.1 as f32);
@@ -919,6 +921,43 @@ impl Controls<'_> {
             },
             min: (px(control.min_width)?, px(control.min_height)?),
         })
+    }
+
+    fn container_frame(&self, props: &Props<'_>, frame: &ContainerFrame) -> Result<Edges<i32>> {
+        let active = match frame.when {
+            None => true,
+            Some(id) => match props.get(id) {
+                Some(PropValue::Bool(flag)) => *flag,
+                Some(PropValue::Str(text)) => !text.trim().is_empty(),
+                _ => false,
+            },
+        };
+        if !active {
+            return Ok(Edges::default());
+        }
+        let metric = match frame.by {
+            None => frame.metric.as_ref().to_owned(),
+            Some(id) => match props.spec.prop(id) {
+                Some(prop) => match &prop.kind {
+                    Kind::Choice(names) => {
+                        let choice = names
+                            .get(usize::from(props.choice(id)))
+                            .map_or("", |it| it.as_ref());
+                        format!("{}.{}", frame.metric, choice)
+                    }
+                    Kind::Bool => {
+                        if props.flag(id) {
+                            format!("{}.{}", frame.metric, prop.name)
+                        } else {
+                            frame.metric.as_ref().to_owned()
+                        }
+                    }
+                    _ => frame.metric.as_ref().to_owned(),
+                },
+                None => frame.metric.as_ref().to_owned(),
+            },
+        };
+        Ok(self.find(&metric)?.inset)
     }
 
     fn text(&self, props: &Props<'_>, recipe: &TextRecipe) -> Result<(Text, Edges<i32>)> {

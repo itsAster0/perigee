@@ -7,6 +7,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use perigee_types::Clock;
+use rustix::time::{ClockId, clock_gettime};
 
 use crate::engine::{Core, EngineHandle, Ports, Shared};
 
@@ -180,6 +181,11 @@ impl Clock for SystemClock {
         self.since_start().as_millis() as u64
     }
 
+    fn thread_cpu_ms(&self) -> u64 {
+        let used = clock_gettime(ClockId::ThreadCPUTime);
+        used.tv_sec as u64 * 1_000 + used.tv_nsec as u64 / 1_000_000
+    }
+
     fn wall_ms(&self) -> i64 {
         Self::since_epoch().as_millis() as i64
     }
@@ -188,6 +194,22 @@ impl Clock for SystemClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_time_stands_still_while_the_thread_waits() {
+        let clock = SystemClock::new();
+        let (cpu, now) = (clock.thread_cpu_ms(), clock.monotonic_ms());
+        while clock.monotonic_ms() - now < 60 {
+            thread::park_timeout(Duration::from_millis(60));
+        }
+        assert!(clock.thread_cpu_ms() - cpu < 30, "sleeping isn't work");
+        let cpu = clock.thread_cpu_ms();
+        let mut turns = 0_u64;
+        while clock.thread_cpu_ms() - cpu < 20 {
+            turns = std::hint::black_box(turns + 1);
+        }
+        assert!(turns > 0);
+    }
 
     #[test]
     fn a_message_between_the_look_and_the_sleep_wakes() {

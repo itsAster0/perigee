@@ -2,6 +2,9 @@
 -- UTF-16 editor offset/sequencing helpers and keyed virtualized list state with
 -- Fenwick-tree prefix sums, height caching, anchor preservation, and cell recycling.
 
+local builtins = require("@perigee/builtins")
+local component = require("@perigee/component")
+local flow = require("@perigee/flow")
 local owner = require("@perigee/owner")
 local signals = require("@perigee/signals")
 
@@ -427,7 +430,15 @@ export type VirtualListConfig<T> = {
 	read max_cache_entries: number?,
 }
 
+type ListView<T> = {
+	read style: component.Value<builtins.ListStyle>?,
+	read axis: ("vertical" | "horizontal")?,
+	read overscan: number?,
+	read render: (item: () -> T) -> component.Node,
+}
+
 export type VirtualList<T> = {
+	read render: (view: ListView<T>) -> component.Node,
 	read set_items: (items: { T }) -> (),
 	read update_viewport: (update: ViewportUpdate) -> (),
 	read set_measured_height: (
@@ -613,6 +624,10 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 	local current_velocity = 0
 	local current_prep_ms = default_prep_ms
 	local current_margin_px = default_margin_px
+	local overscan_rows: number? = nil
+	local scroll_revision = 0
+	local revision_get, revision_set = signals.signal(0)
+	local last_published_top = 0
 	local last_direction = 0
 	local prev_vis_start = 0
 	local prev_vis_end = 0
@@ -661,6 +676,9 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 	end
 
 	local function lookup_height(key: RowKey, rev: number, item: T): number
+		if cache_count == 0 then
+			return estimate_for(item)
+		end
 		local cached = height_cache[cache_key(key, width_px, rev, current_metrics_gen)]
 		if cached ~= nil then
 			return cached
@@ -756,9 +774,16 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 		publish_anchor()
 	end
 
-	local function reconcile_window(detect_cancel: boolean)
+	local function reconcile_window(detect_cancel: boolean, from_native: boolean?)
 		local total_h = if row_count > 0 then bit_prefix_sum(bit_tree, row_count) else 0
 		total_height_set(total_h)
+		-- Only script-initiated movement may reposition native scrolling. A window
+		-- returned during a fling must never pull it back to an earlier sample.
+		if not from_native and last_published_top ~= current_viewport_top then
+			scroll_revision += 1
+			revision_set(scroll_revision)
+		end
+		last_published_top = current_viewport_top
 		viewport_top_set(current_viewport_top)
 
 		if row_count == 0 then
@@ -807,17 +832,18 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 		prev_vis_end = vis_end
 
 		local travel_px = math.abs(current_velocity) * (current_prep_ms / 1000)
+		local margin = if overscan_rows ~= nil then 0 else current_margin_px
 		local pref_top: number
 		local pref_bottom: number
 		if dir > 0 then
-			pref_top = math.max(0, v_top - current_margin_px)
-			pref_bottom = v_bottom + travel_px + current_margin_px
+			pref_top = math.max(0, v_top - margin)
+			pref_bottom = v_bottom + travel_px + margin
 		elseif dir < 0 then
-			pref_top = math.max(0, v_top - travel_px - current_margin_px)
-			pref_bottom = v_bottom + current_margin_px
+			pref_top = math.max(0, v_top - travel_px - margin)
+			pref_bottom = v_bottom + margin
 		else
-			pref_top = math.max(0, v_top - current_margin_px)
-			pref_bottom = v_bottom + current_margin_px
+			pref_top = math.max(0, v_top - margin)
+			pref_bottom = v_bottom + margin
 		end
 
 		local pref_start = bit_lower_bound(bit_tree, row_count, pref_top)
@@ -826,13 +852,21 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 			pref_end -= 1
 		end
 
+		if overscan_rows ~= nil then
+			pref_start = math.max(1, pref_start - overscan_rows)
+			pref_end = math.min(row_count, pref_end + overscan_rows)
+		end
+
 		-- Select rows in priority order: pinned focused row -> visible -> leading prefetch -> trailing margin.
 		local selected_set: { [number]: true } = {}
 		local selected_indices: { number } = {}
 		local used_bytes = 0
 
 		local function try_add(idx: number, force_pin: boolean): boolean
-			if idx < 1 or idx > row_count or selected_set[idx] then
+			if selected_set[idx] then
+				return true
+			end
+			if idx < 1 or idx > row_count then
 				return false
 			end
 			local cost = bytes_for(row_items[idx])
@@ -919,6 +953,15 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 
 			local key = row_keys[idx]
 			local cell = acquire_cell(key, row_items[idx])
+			local previous = mounted_map[key]
+			local pinned = focused_key ~= nil and key == focused_key
+			-- Keep For's live row getter and handlers stable across scroll samples.
+			if previous and previous.binding_gen == cell.binding_gen and previous.index == idx
+				and previous.top_px == top_px and previous.height_px == h and previous.pinned == pinned then
+				next_mounted[at] = previous
+				next_map[key] = previous
+				continue
+			end
 			local slot: CellSlot<T> = table.freeze({
 				cell_id = cell.cell_id,
 				key = key,
@@ -926,7 +969,7 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 				binding_gen = cell.binding_gen,
 				top_px = top_px,
 				height_px = h,
-				pinned = focused_key ~= nil and key == focused_key,
+				pinned = pinned,
 				item = cell.item_get :: () -> T,
 				local_state = cell.local_state,
 			})
@@ -940,7 +983,7 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 
 	local function rebuild_heights_preserving_anchor()
 		for idx = 1, row_count do
-			row_heights[idx] = lookup_height(row_keys[idx], row_revs[idx], row_items[idx])
+			row_heights[idx] = lookup_height(row_keys[idx], row_revs[idx] or 0, row_items[idx])
 		end
 		bit_tree = bit_build(row_heights, row_count)
 		if anchor_key ~= nil then
@@ -964,9 +1007,9 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 		end
 		local count = #items
 		-- Validate keys atomically BEFORE mutating any state.
-		local next_keys: { RowKey } = {}
-		local next_revs: { number } = {}
-		local next_items: { T } = {}
+		local next_keys = table.create(count) :: { RowKey }
+		local next_revs: { number } = if content_rev_fn then table.create(count, 0) else {}
+		local next_items = table.create(count) :: { T }
 		local next_index: { [RowKey]: number } = {}
 		local rev_fn = content_rev_fn
 		for idx = 1, count do
@@ -991,7 +1034,9 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 			next_index[key] = idx
 			next_keys[idx] = key
 			next_items[idx] = item
-			next_revs[idx] = if rev_fn then rev_fn(item) else 0
+			if rev_fn then
+				next_revs[idx] = rev_fn(item)
+			end
 		end
 
 		row_count = count
@@ -1004,7 +1049,7 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 		rebuild_heights_preserving_anchor()
 	end
 
-	local function update_viewport(update: ViewportUpdate)
+	local function apply_viewport(update: ViewportUpdate, from_native: boolean)
 		if type(update) ~= "table" then
 			owner.raise("invalid_argument", "update_viewport expects a table")
 		end
@@ -1036,14 +1081,26 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 			current_margin_px = math.max(0, update.margin_px)
 		end
 
-		if width_changed and row_count > 0 then
+		if width_changed and row_count > 0 and cache_count > 0 then
+			-- A native resize reports an offset in the old width's geometry.
+			-- Resolve its anchor before invalidating the measured heights.
+			if from_native then
+				sync_anchor_from_viewport()
+				last_published_top = current_viewport_top
+				rebuild_heights_preserving_anchor()
+				return
+			end
 			for idx = 1, row_count do
-				row_heights[idx] = lookup_height(row_keys[idx], row_revs[idx], row_items[idx])
+				row_heights[idx] = lookup_height(row_keys[idx], row_revs[idx] or 0, row_items[idx])
 			end
 			bit_tree = bit_build(row_heights, row_count)
 		end
 		sync_anchor_from_viewport()
-		reconcile_window(true)
+		reconcile_window(true, from_native)
+	end
+
+	local function update_viewport(update: ViewportUpdate)
+		apply_viewport(update, false)
 	end
 
 	local function set_measured_height(
@@ -1063,7 +1120,7 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 		local w = if given_width_px ~= nil then given_width_px else width_px
 		local rev = if given_content_rev ~= nil
 			then given_content_rev
-			else (if idx ~= nil then row_revs[idx] else 0)
+			else (if idx ~= nil then row_revs[idx] or 0 else 0)
 		local mg = if given_metrics_gen ~= nil then given_metrics_gen else current_metrics_gen
 
 		local ck = cache_key(key, w, rev, mg)
@@ -1076,7 +1133,7 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 		end
 		height_cache[ck] = height_px
 
-		if idx == nil or w ~= width_px or rev ~= row_revs[idx] or mg ~= current_metrics_gen then
+		if idx == nil or w ~= width_px or rev ~= (row_revs[idx] or 0) or mg ~= current_metrics_gen then
 			return false
 		end
 
@@ -1157,7 +1214,68 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 		return true
 	end
 
+	-- List coordinates use the same logical units as styles. Convert physical
+	-- samples here once, so row offsets, estimates and corrections share a scale.
+	local function render(view: ListView<T>): component.Node
+		local horizontal = view.axis == "horizontal"
+		local origin = signals.computed(function(): number
+			local first = mounted_get()[1]
+			return if first then first.top_px else 0
+		end)
+		return builtins.List({
+			style = view.style,
+			axis = view.axis,
+			overscan = view.overscan,
+			content_extent = total_height_get,
+			window_offset = origin,
+			viewport_top = viewport_top_get,
+			scroll_revision = revision_get,
+			anchor_key = function(): string
+				return tostring(anchor_get().key or "")
+			end,
+			on_viewport = function(sample)
+				if sample.scroll_revision ~= nil and sample.scroll_revision ~= scroll_revision then
+					return
+				end
+				local scale = sample.density or 1
+				local cross = sample.cross_px
+				overscan_rows = sample.overscan or view.overscan or 4
+				apply_viewport({
+					viewport_top = sample.top_px / scale,
+					viewport_height = sample.height_px / scale,
+					velocity_px_per_s = sample.velocity / scale,
+					width_px = if cross and cross > 0 then cross / scale else nil,
+				}, true)
+			end,
+			flow.For({
+				each = mounted_get,
+				key = function(slot: CellSlot<T>): RowKey
+					return slot.key
+				end,
+				render = function(slot: () -> CellSlot<T>): component.Node
+					return builtins.View({
+						style = function(): builtins.ViewStyle
+							local row = slot()
+							local offset = row.top_px - origin()
+							-- A pinned editor can be far outside the contiguous window.
+							if horizontal then
+								return { position = "absolute", inset_start = offset, inset_top = 0,
+									width = row.height_px, height = "100%" }
+							end
+							return { position = "absolute", inset_top = offset, inset_start = 0,
+								height = row.height_px, width = "100%" }
+						end,
+						view.render(function(): T
+							return slot().item()
+						end),
+					})
+				end,
+			}),
+		})
+	end
+
 	return table.freeze({
+		render = render,
 		set_items = set_items,
 		update_viewport = update_viewport,
 		set_measured_height = set_measured_height,

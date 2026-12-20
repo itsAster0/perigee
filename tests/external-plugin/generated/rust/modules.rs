@@ -9,6 +9,265 @@ use perigee_types::{
     Value, Version,
 };
 
+use perigee_sdk::{
+    CancelFlag, DeliveryClosed, ExitGuard, Responder, StreamControl, StreamSendError, StreamSender,
+    StreamUpdate,
+};
+use std::collections::BTreeMap;
+use std::marker::PhantomData;
+
+pub trait ModuleValue: Sized {
+    fn from_module_value(value: Value) -> Result<Self, ModuleFault>;
+    fn into_module_value(self) -> Result<Value, ModuleFault>;
+}
+
+fn invalid() -> ModuleFault {
+    ModuleFault::invalid_argument("value does not match the module schema")
+}
+
+fn invalid_result() -> ModuleFault {
+    ModuleFault::internal("result does not match the module schema")
+}
+
+macro_rules! scalar {
+    ($ty:ty, $variant:ident) => {
+        impl ModuleValue for $ty {
+            fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+                match value {
+                    Value::$variant(value) => Ok(value),
+                    _ => Err(invalid()),
+                }
+            }
+            fn into_module_value(self) -> Result<Value, ModuleFault> {
+                Ok(Value::$variant(self))
+            }
+        }
+    };
+}
+scalar!(String, Str);
+scalar!(bool, Bool);
+
+impl ModuleValue for () {
+    fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+        match value {
+            Value::Null => Ok(()),
+            _ => Err(invalid()),
+        }
+    }
+    fn into_module_value(self) -> Result<Value, ModuleFault> {
+        Ok(Value::Null)
+    }
+}
+
+impl ModuleValue for Value {
+    fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+        perigee_types::ValueLimits::WIRE
+            .check(&value)
+            .map_err(|_| invalid())?;
+        Ok(value)
+    }
+    fn into_module_value(self) -> Result<Value, ModuleFault> {
+        Self::from_module_value(self).map_err(|_| invalid_result())
+    }
+}
+
+impl ModuleValue for f64 {
+    fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+        match value {
+            Value::Number(n) if n.is_finite() => Ok(n),
+            _ => Err(invalid()),
+        }
+    }
+    fn into_module_value(self) -> Result<Value, ModuleFault> {
+        self.is_finite()
+            .then_some(Value::Number(self))
+            .ok_or_else(invalid_result)
+    }
+}
+
+// Luau numbers represent all integers exactly only within this range.
+const MAX_INT: i64 = (1 << 53) - 1;
+impl ModuleValue for i64 {
+    fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+        let n = f64::from_module_value(value)?;
+        if n.fract() == 0.0 && n.abs() <= MAX_INT as f64 {
+            Ok(n as i64)
+        } else {
+            Err(invalid())
+        }
+    }
+    fn into_module_value(self) -> Result<Value, ModuleFault> {
+        if (-MAX_INT..=MAX_INT).contains(&self) {
+            Ok(Value::Number(self as f64))
+        } else {
+            Err(invalid_result())
+        }
+    }
+}
+
+impl<T: ModuleValue> ModuleValue for Option<T> {
+    fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+        match value {
+            Value::Null => Ok(None),
+            value => T::from_module_value(value).map(Some),
+        }
+    }
+    fn into_module_value(self) -> Result<Value, ModuleFault> {
+        self.map_or(Ok(Value::Null), T::into_module_value)
+    }
+}
+
+impl<T: ModuleValue> ModuleValue for Vec<T> {
+    fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+        match value {
+            Value::List(items) => items.into_iter().map(T::from_module_value).collect(),
+            // Luau's empty table has no array part.
+            Value::Record(map) if map.is_empty() => Ok(Vec::new()),
+            _ => Err(invalid()),
+        }
+    }
+    fn into_module_value(self) -> Result<Value, ModuleFault> {
+        self.into_iter()
+            .map(T::into_module_value)
+            .collect::<Result<_, _>>()
+            .map(Value::List)
+    }
+}
+
+impl<T: ModuleValue> ModuleValue for BTreeMap<String, T> {
+    fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+        let Value::Record(fields) = value else {
+            return Err(invalid());
+        };
+        fields
+            .into_iter()
+            .map(|(k, v)| Ok((k, T::from_module_value(v)?)))
+            .collect()
+    }
+    fn into_module_value(self) -> Result<Value, ModuleFault> {
+        self.into_iter()
+            .map(|(k, v)| Ok((k, v.into_module_value()?)))
+            .collect::<Result<_, _>>()
+            .map(Value::Record)
+    }
+}
+
+pub struct Pending<T>(PendingWork, PhantomData<fn() -> T>);
+pub struct TypedResponder<T>(Responder, PhantomData<fn() -> T>);
+
+impl<T: ModuleValue> Pending<T> {
+    pub fn worker(job: impl FnOnce(CancelFlag) -> Result<T, ModuleFault> + Send + 'static) -> Self {
+        Self(
+            PendingWork::worker(move |cancel| job(cancel)?.into_module_value()),
+            PhantomData,
+        )
+    }
+    pub fn deferred(
+        submit: impl FnOnce(TypedResponder<T>, ExitGuard, CancelFlag) -> Result<(), ModuleFault>
+        + Send
+        + 'static,
+    ) -> Self {
+        Self(
+            PendingWork::deferred(move |reply, guard, cancel| {
+                submit(TypedResponder(reply, PhantomData), guard, cancel)
+            }),
+            PhantomData,
+        )
+    }
+}
+
+impl<T: ModuleValue> TypedResponder<T> {
+    pub fn deliver_ok(self, value: T) -> Result<(), DeliveryClosed> {
+        self.0.deliver(value.into_module_value())
+    }
+    pub fn deliver_err(self, fault: ModuleFault) -> Result<(), DeliveryClosed> {
+        self.0.deliver_err(fault)
+    }
+}
+
+pub struct Stream<T>(Subscription, PhantomData<fn() -> T>);
+#[derive(Clone)]
+pub struct Sender<T>(StreamSender, PhantomData<fn() -> T>);
+
+impl<T: ModuleValue> Stream<T> {
+    pub fn state(
+        initial: Option<(u64, T)>,
+        connect: impl FnOnce(Sender<T>, CancelFlag) -> Box<dyn StreamControl> + Send + 'static,
+    ) -> Result<Self, ModuleFault> {
+        let initial = initial
+            .map(|(version, value)| Ok((version, value.into_module_value()?)))
+            .transpose()?;
+        Ok(Self(
+            Subscription::state(initial, move |sender, cancel| {
+                connect(Sender(sender, PhantomData), cancel)
+            }),
+            PhantomData,
+        ))
+    }
+    pub fn ordered(
+        connect: impl FnOnce(Sender<T>, CancelFlag) -> Box<dyn StreamControl> + Send + 'static,
+    ) -> Self {
+        Self(
+            Subscription::ordered(move |sender, cancel| {
+                connect(Sender(sender, PhantomData), cancel)
+            }),
+            PhantomData,
+        )
+    }
+}
+
+pub enum Update<T> {
+    Snapshot { version: u64, value: T },
+    Patch { base: u64, version: u64, value: T },
+    Item(T),
+    Items(Vec<T>),
+    RefreshError(ModuleFault),
+    Closed(Option<ModuleFault>),
+}
+
+impl<T: ModuleValue> Sender<T> {
+    pub fn is_closed(&self) -> bool {
+        self.0.is_closed()
+    }
+    pub fn snapshot_requested(&self) -> bool {
+        self.0.snapshot_requested()
+    }
+    pub fn take_snapshot_request(&self) -> bool {
+        self.0.take_snapshot_request()
+    }
+
+    pub fn try_send(&self, update: Update<T>) -> Result<(), StreamSendError> {
+        let encoded = match update {
+            Update::Snapshot { version, value } => value
+                .into_module_value()
+                .map(|value| StreamUpdate::Snapshot { version, value }),
+            Update::Patch {
+                base,
+                version,
+                value,
+            } => value.into_module_value().map(|value| StreamUpdate::Patch {
+                base,
+                version,
+                value,
+            }),
+            Update::Item(value) => value.into_module_value().map(StreamUpdate::Item),
+            Update::Items(items) => items
+                .into_iter()
+                .map(T::into_module_value)
+                .collect::<Result<_, _>>()
+                .map(StreamUpdate::Items),
+            Update::RefreshError(fault) => Ok(StreamUpdate::RefreshError(fault)),
+            Update::Closed(fault) => Ok(StreamUpdate::Closed(fault)),
+        };
+        match encoded {
+            Ok(update) => self.0.try_send(update),
+            Err(fault) => {
+                self.0.try_send(StreamUpdate::Closed(Some(fault)))?;
+                Err(StreamSendError::Closed)
+            }
+        }
+    }
+}
 /// Every module descriptor of this plugin.
 pub fn modules() -> Vec<ModuleSpec> {
     vec![spec_work()]
@@ -29,6 +288,130 @@ pub mod work {
     pub const OP_SUBMIT: OpId = OpId(3);
     pub const OP_STATUS: OpId = OpId(4);
     pub const OP_EVENTS: OpId = OpId(5);
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct EchoArgs {
+        pub text: String,
+    }
+    impl ModuleValue for EchoArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                text: ModuleValue::from_module_value(fields.remove("text").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("text".to_owned(), self.text.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type EchoResult = String;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ComputeArgs {
+        pub input: String,
+    }
+    impl ModuleValue for ComputeArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                input: ModuleValue::from_module_value(fields.remove("input").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("input".to_owned(), self.input.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type ComputeResult = String;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct SubmitArgs {
+        pub op_id: String,
+        pub payload: String,
+    }
+    impl ModuleValue for SubmitArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                op_id: ModuleValue::from_module_value(fields.remove("op_id").ok_or_else(invalid)?)?,
+                payload: ModuleValue::from_module_value(fields.remove("payload").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("op_id".to_owned(), self.op_id.into_module_value()?);
+            fields.insert("payload".to_owned(), self.payload.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct SubmitResult {
+        pub op_id: String,
+        pub status: String,
+    }
+    impl ModuleValue for SubmitResult {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                op_id: ModuleValue::from_module_value(fields.remove("op_id").ok_or_else(invalid)?)?,
+                status: ModuleValue::from_module_value(fields.remove("status").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("op_id".to_owned(), self.op_id.into_module_value()?);
+            fields.insert("status".to_owned(), self.status.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct StatusArgs {
+        pub topic: String,
+    }
+    impl ModuleValue for StatusArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                topic: ModuleValue::from_module_value(fields.remove("topic").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("topic".to_owned(), self.topic.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type StatusResult = String;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct EventsArgs {
+        pub topic: String,
+    }
+    impl ModuleValue for EventsArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                topic: ModuleValue::from_module_value(fields.remove("topic").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("topic".to_owned(), self.topic.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type EventsResult = String;
 
     pub fn spec() -> ModuleSpec {
         ModuleSpec {
@@ -57,15 +440,15 @@ pub mod work {
 /// Synthetic external work module exercising sync, worker, deferred, state and ordered delivery.
 pub trait WorkModule {
     /// Echoes a bounded string synchronously.
-    fn echo(&mut self, cx: &mut Call<'_>, args: Value) -> Result<Value, ModuleFault>;
+    fn echo(&mut self, cx: &mut Call<'_>, args: work::EchoArgs) -> Result<work::EchoResult, ModuleFault>;
     /// Runs bounded work on the shared worker pool.
-    fn compute(&mut self, cx: &mut Call<'_>, args: Value) -> Result<PendingWork, ModuleFault>;
+    fn compute(&mut self, cx: &mut Call<'_>, args: work::ComputeArgs) -> Result<Pending<work::ComputeResult>, ModuleFault>;
     /// Submits a deferred operation to the injected external service.
-    fn submit(&mut self, cx: &mut Call<'_>, args: Value) -> Result<PendingWork, ModuleFault>;
+    fn submit(&mut self, cx: &mut Call<'_>, args: work::SubmitArgs) -> Result<Pending<work::SubmitResult>, ModuleFault>;
     /// Subscribes to the latest state for a topic.
-    fn status(&mut self, cx: &mut Call<'_>, args: Value) -> Result<Subscription, ModuleFault>;
+    fn status(&mut self, cx: &mut Call<'_>, args: work::StatusArgs) -> Result<Stream<work::StatusResult>, ModuleFault>;
     /// Subscribes to ordered events for a topic.
-    fn events(&mut self, cx: &mut Call<'_>, args: Value) -> Result<Subscription, ModuleFault>;
+    fn events(&mut self, cx: &mut Call<'_>, args: work::EventsArgs) -> Result<Stream<work::EventsResult>, ModuleFault>;
 
     fn on_session_change(&mut self, _session: SessionGen) {}
 }
@@ -75,11 +458,11 @@ pub struct WorkAdapter<T>(pub T);
 impl<T: WorkModule> Module for WorkAdapter<T> {
     fn call(&mut self, cx: &mut Call<'_>, op: OpId, args: Value) -> Result<Reply, ModuleFault> {
         let (expected, reply) = match op {
-            work::OP_ECHO => (OpMode::Sync, Reply::Ready(self.0.echo(cx, args)?)),
-            work::OP_COMPUTE => (OpMode::Async, Reply::Pending(self.0.compute(cx, args)?)),
-            work::OP_SUBMIT => (OpMode::Async, Reply::Pending(self.0.submit(cx, args)?)),
-            work::OP_STATUS => (OpMode::Stream(StreamMode::State), Reply::Stream(self.0.status(cx, args)?)),
-            work::OP_EVENTS => (OpMode::Stream(StreamMode::Ordered), Reply::Stream(self.0.events(cx, args)?)),
+            work::OP_ECHO => (OpMode::Sync, Reply::Ready(self.0.echo(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            work::OP_COMPUTE => (OpMode::Async, Reply::Pending(self.0.compute(cx, ModuleValue::from_module_value(args)?)?.0)),
+            work::OP_SUBMIT => (OpMode::Async, Reply::Pending(self.0.submit(cx, ModuleValue::from_module_value(args)?)?.0)),
+            work::OP_STATUS => (OpMode::Stream(StreamMode::State), Reply::Stream(self.0.status(cx, ModuleValue::from_module_value(args)?)?.0)),
+            work::OP_EVENTS => (OpMode::Stream(StreamMode::Ordered), Reply::Stream(self.0.events(cx, ModuleValue::from_module_value(args)?)?.0)),
             _ => return Err(ModuleFault::invalid_argument("unknown op")),
         };
         if !reply.matches_mode(expected) {

@@ -68,6 +68,7 @@ const AGREED: &[&str] = &[
     "blake3",
     "insta",
     "proptest",
+    "rustix",
     "serde",
     "serde_json",
     "thiserror",

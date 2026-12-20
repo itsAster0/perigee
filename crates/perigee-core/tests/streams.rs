@@ -1068,3 +1068,95 @@ fn stream_replacement_within_same_mount_isolates_old_stream_events() {
     assert_eq!(engine.handle.stream_stats().active_streams, 0);
     assert_eq!(engine.handle.stream_stats().buffered_bytes.used, 0);
 }
+
+#[test]
+fn subscriptions_and_buffered_updates_share_the_owning_plugins_budget() {
+    use perigee_sdk::limits::PluginLimits;
+
+    let offer = Offer::default();
+    offer.set(bundle_with("app", &["@test/state", "@test/events"]));
+    let module_limits = ModuleLimits {
+        max_result_bytes: 256,
+        ..ModuleLimits::default()
+    };
+    let state = Arc::new(StreamModuleFactory::state(
+        "@test/state",
+        None,
+        module_limits,
+        vec![],
+    ));
+    let events = Arc::new(StreamModuleFactory::ordered(
+        "@test/events",
+        module_limits,
+        vec![],
+    ));
+    let plugin = StreamPlugin {
+        id: "@test/bounded",
+        factories: vec![state.clone(), events.clone()],
+        observers: vec![],
+    };
+    let mut limits = Limits::default();
+    limits.plugins.insert(
+        plugin.id.into(),
+        PluginLimits {
+            subscriptions: 1,
+            pending_bytes: 512,
+            ..PluginLimits::default()
+        },
+    );
+    let harness = Harness::default();
+    let mut engine = build_stream_engine(
+        limits,
+        plugin,
+        harness.clone(),
+        Arc::new(ManualClock::new()),
+        offer,
+    );
+    let mount = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle: engine.handle.load_bundle(&BTreeMap::new()).expect("bundle"),
+            env: env(),
+            input: None,
+        })
+        .expect("mount");
+    engine.settle();
+    for module in ["@test/state", "@test/events"] {
+        harness.push(StreamCmd::Call {
+            owner: OwnerId(0),
+            module,
+            op: OpId(1),
+        });
+    }
+    engine.handle.update_input(mount, Value::Null).unwrap();
+    engine.settle();
+    let outcomes = harness.take_outcomes();
+    assert!(outcomes[0].is_ok());
+    assert_eq!(outcomes[1].as_ref().unwrap_err().code, FaultCode::Limit);
+    assert!(events.streams.lock().unwrap().is_empty());
+    let sender = state.streams.lock().unwrap()[0].sender.clone();
+    let send = |capacity| {
+        sender.try_send(StreamUpdate::Snapshot {
+            version: 1,
+            value: Value::Str(String::with_capacity(capacity)),
+        })
+    };
+    send(400).unwrap();
+    assert_eq!(send(600), Err(StreamSendError::Full));
+    let current = engine.handle.plugin_usage("@test/bounded").unwrap();
+    assert_eq!(current.subscriptions.used, 1);
+    assert_eq!(current.subscriptions.refused, 1);
+    assert_eq!(current.pending_bytes.used, size_of::<Value>() + 400);
+    assert_eq!(current.pending_bytes.refused, 1);
+    send(10).unwrap();
+    assert_eq!(
+        engine.handle.usage().plugins.pending_bytes.used,
+        size_of::<Value>() + 10
+    );
+    engine.handle.dispose(mount).unwrap();
+    engine.settle();
+    let after = engine.handle.usage().plugins;
+    assert_eq!((after.subscriptions.used, after.pending_bytes.used), (0, 0));
+}

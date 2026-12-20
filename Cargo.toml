@@ -30,6 +30,8 @@ boltffi = { version = "=0.32.1", default-features = false }
 insta = { version = "1", default-features = false }
 mlua = { version = "=0.11.6", features = ["luau"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
+# Only for the thread's CPU time, which the standard library can't read.
+rustix = { version = "1", default-features = false, features = ["time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 taffy = { version = "0.17", default-features = false, features = ["std", "taffy_tree", "flexbox"] }

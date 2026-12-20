@@ -82,21 +82,36 @@ local function detach_task(task: TaskRecord)
 	end
 end
 
+local function close_task(task: TaskRecord)
+	task.done = true
+	task.cancelled = true
+	task.active_token = nil
+	task.active_pending = nil
+	detach_task(task)
+	if coroutine.status(task.thread) == "suspended" then
+		coroutine.close(task.thread)
+	end
+end
+
 local function cancel_pending(rec: PendingRecord)
 	if rec.state == "cancelled" or rec.state == "consumed" then
 		return
 	end
 	local state = rec.state
+	local waiter = rec.waiter
 	rec.state = "cancelled"
 	rec.waiter = nil
 	rec.token = nil
 	rec.result = nil
 	detach_pending(rec)
+	if waiter and waiter.active_pending == rec then
+		close_task(waiter)
+	end
 	if state == "pending" or state == "awaited" then
 		if pending_by_id[rec.task_id] == rec then
 			pending_by_id[rec.task_id] = nil
+			host.cancel_task(rec.task_id)
 		end
-		host.cancel_task(rec.task_id)
 	end
 end
 
@@ -122,17 +137,10 @@ local function cancel_task(task: TaskRecord)
 	if task.done then
 		return
 	end
-	task.done = true
-	task.cancelled = true
-	task.active_token = nil
 	local active_pending = task.active_pending
-	task.active_pending = nil
-	detach_task(task)
+	close_task(task)
 	if active_pending then
 		cancel_pending(active_pending)
-	end
-	if coroutine.status(task.thread) == "suspended" then
-		coroutine.close(task.thread)
 	end
 end
 
@@ -355,11 +363,7 @@ local function on_task_resolved(task_id: number, owner_id: number, ok: boolean, 
 	end
 	pending_by_id[task_id] = nil
 	if rec.owner_id ~= owner_id or rec.scope.closed then
-		rec.state = "cancelled"
-		rec.waiter = nil
-		rec.token = nil
-		rec.result = nil
-		detach_pending(rec)
+		cancel_pending(rec)
 		return
 	end
 	if rec.state == "pending" then

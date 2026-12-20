@@ -452,3 +452,67 @@ fn cli_perigee_dev_once_validates_and_reports_rejection() {
     let error = perigee(&["dev", pack_str, "--once"]).expect_err("dev --once rejects type error");
     assert!(error.contains("rejected [syntax]"), "{error}");
 }
+
+#[test]
+fn websocket_handshake_rejects_unwanted_origin_headers() {
+    let (_app, pack) = setup_app("dev-origin-check");
+    let server = DevServer::bind(DevSession::new(&pack), loopback()).expect("bind dev server");
+    let addr = server.local_addr();
+
+    let rejected_headers = [
+        ("remote https", "Origin: https://evil.example\r\n"),
+        ("remote http", "Origin: http://evil.example:8089\r\n"),
+        ("null origin", "Origin: null\r\n"),
+        ("file origin", "Origin: file://\r\n"),
+        (
+            "lookalike localhost",
+            "Origin: http://localhost.evil.example\r\n",
+        ),
+        (
+            "lookalike loopback",
+            "Origin: http://127.0.0.1.evil.example\r\n",
+        ),
+        ("local web origin", "Origin: http://localhost:3000\r\n"),
+        ("mixed case header", "oRiGiN: https://evil.example\r\n"),
+        (
+            "duplicate origin",
+            "Origin: https://evil.example\r\nOrigin: \r\n",
+        ),
+    ];
+
+    for (label, origin_header) in rejected_headers {
+        let mut raw = TcpStream::connect(addr).expect("raw connect");
+        raw.set_read_timeout(Some(std::time::Duration::from_secs(2)))
+            .expect("set timeout");
+        let request = format!(
+            "GET / HTTP/1.1\r\n\
+             Host: {addr}\r\n\
+             Upgrade: websocket\r\n\
+             Connection: Upgrade\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+             Sec-WebSocket-Version: 13\r\n\
+             {origin_header}\r\n"
+        );
+        raw.write_all(request.as_bytes()).expect("write request");
+        raw.flush().expect("flush");
+        let mut buf = [0u8; 256];
+        let n = raw.read(&mut buf).expect("read response");
+        let response = String::from_utf8_lossy(&buf[..n]);
+        assert!(
+            response.starts_with("HTTP/1.1 403 Forbidden"),
+            "{label}: expected 403 Forbidden, got `{response}`"
+        );
+    }
+
+    // Native clients without an Origin header still connect and receive reloads normally.
+    let mut client = WsClient::connect(addr).expect("native ws connect");
+    let ReloadOutcome::Reload(build) = server.reload() else {
+        panic!("expected valid reload");
+    };
+    let msg = client.recv_json().expect("reload broadcast");
+    assert_eq!(msg["kind"], "reload");
+    assert_eq!(msg["hash"], build.hash);
+
+    let _ = client.close();
+    server.shutdown();
+}

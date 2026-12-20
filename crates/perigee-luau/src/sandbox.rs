@@ -109,15 +109,25 @@ pub struct Sandbox {
     lua: Lua,
     globals: Table,
     watch: Rc<Watch>,
-    turn_ms: u64,
 }
 
 struct Watch {
     /// Set to 1 by the guard when a script catches a refused allocation.
     denied: Buffer,
     breach: Cell<Option<Breach>>,
-    deadline: Cell<Option<u64>>,
+    turn: Cell<Option<Turn>>,
+    turn_ms: u64,
+    turn_elapsed_ms: u64,
     clock: Arc<dyn Clock>,
+}
+
+/// One call into the script, in monotonic time except for `cpu_start`.
+#[derive(Clone, Copy)]
+struct Turn {
+    cpu_start: u64,
+    /// The CPU budget can't be spent before this.
+    check_at: u64,
+    end: u64,
 }
 
 impl Watch {
@@ -133,12 +143,40 @@ impl Watch {
         self.breach.get()
     }
 
+    fn start_turn(&self) {
+        let now = self.clock.monotonic_ms();
+        let end = now.saturating_add(self.turn_elapsed_ms);
+        self.turn.set(Some(Turn {
+            cpu_start: self.clock.thread_cpu_ms(),
+            check_at: now.saturating_add(self.turn_ms).min(end),
+            end,
+        }));
+    }
+
+    /// A thread can't use more CPU time than has passed. So the CPU clock, which is slow to read,
+    /// waits until the rest of the budget could have been spent.
+    fn is_out_of_time(&self) -> bool {
+        let Some(turn) = self.turn.get() else {
+            return false;
+        };
+        let now = self.clock.monotonic_ms();
+        if now < turn.check_at {
+            return false;
+        }
+        if now >= turn.end {
+            return true;
+        }
+        let used = self.clock.thread_cpu_ms().saturating_sub(turn.cpu_start);
+        let left = self.turn_ms.saturating_sub(used);
+        let check_at = now.saturating_add(left).min(turn.end);
+        self.turn.set(Some(Turn { check_at, ..turn }));
+        left == 0
+    }
+
     /// Runs at loops, calls and allocations. After a breach it fails every time, so a script
     /// that catches the error only meets it again.
     fn interrupt(&self) -> mlua::Result<VmState> {
-        if self.breach().is_none()
-            && (self.deadline.get()).is_some_and(|end| self.clock.monotonic_ms() >= end)
-        {
+        if self.breach().is_none() && self.is_out_of_time() {
             self.fail(Breach::Time);
         }
         self.check().map(|()| VmState::Continue)
@@ -188,7 +226,12 @@ fn is_heap(error: &Error) -> bool {
 }
 
 impl Sandbox {
-    pub fn new(heap_bytes: usize, turn_ms: u64, clock: Arc<dyn Clock>) -> mlua::Result<Self> {
+    pub fn new(
+        heap_bytes: usize,
+        turn_ms: u64,
+        turn_elapsed_ms: u64,
+        clock: Arc<dyn Clock>,
+    ) -> mlua::Result<Self> {
         let lua = Lua::new();
         #[cfg(feature = "codegen")]
         lua.enable_jit(false);
@@ -216,7 +259,9 @@ impl Sandbox {
         let watch = Rc::new(Watch {
             denied,
             breach: Cell::new(None),
-            deadline: Cell::new(None),
+            turn: Cell::new(None),
+            turn_ms,
+            turn_elapsed_ms,
             clock,
         });
         let seen = watch.clone();
@@ -226,7 +271,6 @@ impl Sandbox {
             lua,
             globals,
             watch,
-            turn_ms,
         })
     }
 
@@ -279,10 +323,9 @@ impl Sandbox {
         if let Some(breach) = self.watch.breach() {
             return Err(Stop::Breach(breach));
         }
-        let end = self.watch.clock.monotonic_ms().saturating_add(self.turn_ms);
-        self.watch.deadline.set(Some(end));
+        self.watch.start_turn();
         let result = self.watch.inspect(work(&self.lua));
-        self.watch.deadline.set(None);
+        self.watch.turn.set(None);
         match self.watch.breach() {
             Some(breach) => Err(Stop::Breach(breach)),
             None => result.map_err(Stop::Script),
@@ -332,7 +375,11 @@ mod tests {
         }
 
         fn with_clock(clock: ManualClock) -> Self {
-            let sandbox = Sandbox::new(HEAP, 1_000, Arc::new(clock)).expect("a sandbox");
+            Self::with_limits(1_000, 1_000, Arc::new(clock))
+        }
+
+        fn with_limits(turn_ms: u64, turn_elapsed_ms: u64, clock: Arc<ManualClock>) -> Self {
+            let sandbox = Sandbox::new(HEAP, turn_ms, turn_elapsed_ms, clock).expect("a sandbox");
             let accepted: Rc<RefCell<Vec<String>>> = Rc::default();
             let seen = accepted.clone();
             let command = sandbox.function(move |_, text: String| {
@@ -415,6 +462,90 @@ mod tests {
         ] {
             Probe::new().expect(Breach::Time, source);
         }
+    }
+
+    /// Runs `source` in a loop whose every step uses `cpu` ms and then waits for `idle` ms.
+    fn steps(limits: (u64, u64), steps: u32, cpu: u64, idle: u64) -> (Result<Value, Stop>, u64) {
+        let clock = Arc::new(ManualClock::new());
+        let probe = Probe::with_limits(limits.0, limits.1, clock.clone());
+        let time = clock.clone();
+        let step = probe.sandbox.function(move |_, ()| {
+            time.work(cpu);
+            time.advance(idle);
+            Ok(())
+        });
+        let step = step.expect("a function");
+        let before = clock.monotonic_ms();
+        let result = probe.sandbox.enter(|lua| {
+            let env = probe.sandbox.environment(&[("step", &step)])?;
+            let source = format!("for i = 1, {steps} do step() end return 42");
+            evaluate(lua, "test.luau", &source, env, None)
+        });
+        (result, clock.monotonic_ms() - before)
+    }
+
+    fn timed_out(result: &Result<Value, Stop>) -> bool {
+        matches!(result, Err(Stop::Breach(Breach::Time)))
+    }
+
+    #[test]
+    fn waiting_for_the_cpu_does_not_spend_the_budget() {
+        let (result, elapsed) = steps((250, 2_000), 10, 8, 52);
+        assert!(result.is_ok(), "80 ms of work in 600 ms: {result:?}");
+        assert_eq!(elapsed, 600);
+    }
+
+    #[test]
+    fn cpu_time_stops_a_busy_script() {
+        let (result, elapsed) = steps((250, 2_000), 1_000, 1, 0);
+        assert!(timed_out(&result), "{result:?}");
+        assert!((250..=252).contains(&elapsed), "{elapsed}");
+        // Half of the time it waits, so the later checks have to find the moment.
+        let (result, elapsed) = steps((250, 2_000), 1_000, 1, 1);
+        assert!(timed_out(&result), "{result:?}");
+        assert!((500..=504).contains(&elapsed), "{elapsed}");
+    }
+
+    #[test]
+    fn elapsed_time_stops_a_script_that_hardly_runs() {
+        let (result, elapsed) = steps((250, 2_000), 1_000, 1, 99);
+        assert!(timed_out(&result), "{result:?}");
+        assert!((2_000..=2_100).contains(&elapsed), "{elapsed}");
+    }
+
+    #[test]
+    fn a_host_can_choose_both_limits() {
+        assert!(steps((400, 2_000), 300, 1, 0).0.is_ok());
+        assert!(timed_out(&steps((100, 2_000), 300, 1, 0).0));
+        assert!(steps((250, 4_000), 30, 1, 99).0.is_ok());
+        assert!(timed_out(&steps((250, 1_000), 30, 1, 99).0));
+    }
+
+    #[test]
+    fn checks_rarely_read_the_cpu_clock() {
+        let clock = Arc::new(ManualClock::new());
+        let probe = Probe::with_limits(250, 2_000, clock.clone());
+        probe
+            .run("for i = 1, 10000 do end return 42")
+            .expect("a fast turn");
+        assert_eq!(clock.cpu_looks(), 1, "only where the turn starts");
+
+        // Past the first 250 ms it looks again only when the rest could have been spent.
+        let wait = {
+            let clock = clock.clone();
+            probe.sandbox.function(move |_, ()| {
+                clock.advance(300);
+                Ok(())
+            })
+        };
+        let wait = wait.expect("a function");
+        let result = probe.sandbox.enter(|lua| {
+            let env = probe.sandbox.environment(&[("wait", &wait)])?;
+            let source = "wait() for i = 1, 10000 do end return 42";
+            evaluate(lua, "test.luau", source, env, None)
+        });
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(clock.cpu_looks(), 3);
     }
 
     #[test]

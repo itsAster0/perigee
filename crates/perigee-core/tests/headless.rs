@@ -110,6 +110,8 @@ impl Plugin for HeadlessTestPlugin {
 
 #[derive(Clone, Default)]
 struct HeadlessLog {
+    advance_on_data: Option<Arc<ManualClock>>,
+    late_calls: Arc<Mutex<Vec<Result<(), FaultCode>>>>,
     received_data: Arc<Mutex<Vec<Value>>>,
     ui_errors: Arc<Mutex<Vec<HostError>>>,
     task_results: Arc<Mutex<Vec<Result<Value, Fault>>>>,
@@ -147,6 +149,13 @@ impl Script for HeadlessDriver {
                 errs.push(host.remove(NodeId(1)).expect_err("remove unavailable"));
                 Ok(())
             }
+            ScriptInput::Data(Value::Str(cmd)) if cmd == "queue-task" => {
+                host.request_turn();
+                Ok(())
+            }
+            ScriptInput::Again => {
+                self.dispatch(&ScriptInput::Data(Value::Str("run-task".into())), host)
+            }
             ScriptInput::Data(Value::Str(cmd)) if cmd == "run-task" => {
                 host.call_module(
                     OwnerId(0),
@@ -164,6 +173,15 @@ impl Script for HeadlessDriver {
                 "headless crash",
             )),
             ScriptInput::Data(value) => {
+                if let Some(clock) = &self.log.advance_on_data {
+                    clock.advance(10);
+                    let call = host.call_module(OwnerId(0), "@test/bg", OpId(1), Value::Null, None);
+                    self.log
+                        .late_calls
+                        .lock()
+                        .expect("calls")
+                        .push(call.map(|_| ()).map_err(|e| e.code));
+                }
                 self.log
                     .received_data
                     .lock()
@@ -500,6 +518,100 @@ fn host_events_delivery_expiry_missing_consumer_queue_limits_cancellation_and_re
     );
     assert_eq!(engine.handle.usage().headless_contexts.used, 0);
     assert_eq!(engine.handle.usage().heap_bytes.used, 0);
+}
+
+#[test]
+fn deadline_blocks_queued_completions_and_host_events_before_the_context_turn() {
+    for queue_task in [false, true] {
+        let clock = Arc::new(ManualClock::new());
+        let offer = Offer::default();
+        offer.set(bundle_bg("app"));
+        let log = HeadlessLog::default();
+        let obs = Arc::new(SdkLog::default());
+        let (mut engine, _) = build_engine(
+            Limits::default(),
+            None,
+            log.clone(),
+            obs.clone(),
+            clock.clone(),
+            offer,
+        );
+        let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+        let mut request = HeadlessRequest::new(bundle, env())
+            .deadline_ms(10)
+            .channel("sync");
+        if queue_task {
+            request = request.input(Value::Str("queue-task".into()));
+        }
+        let id = engine.handle.start_headless(request).expect("start");
+        engine.turn();
+        if queue_task {
+            assert!(engine.handle.worker_stats().pending_bytes.used > 0);
+        }
+        engine
+            .handle
+            .send_host_event(HostEvent::new("sync", Value::Null))
+            .expect("send");
+        clock.advance(10);
+        assert_eq!(engine.settle(), Next::Idle);
+        assert!(log.task_results.lock().expect("tasks").is_empty());
+        assert!(log.received_data.lock().expect("data").is_empty());
+        assert_eq!(engine.handle.host_event_stats().delivered, 0);
+        assert_eq!(engine.handle.worker_stats().pending_bytes.used, 0);
+        assert_eq!(engine.handle.usage().headless_contexts.used, 0);
+        assert!(
+            obs.lifecycle
+                .lock()
+                .expect("events")
+                .iter()
+                .any(|event| matches!(
+                    event, LifecycleEvent::HeadlessFailed { context, fault }
+                    if *context == id.context && fault.code == FaultCode::Deadline
+                ))
+        );
+    }
+}
+
+#[test]
+fn deadline_rechecked_between_host_event_callbacks_in_one_drain() {
+    let clock = Arc::new(ManualClock::new());
+    let offer = Offer::default();
+    offer.set(bundle_bg("app"));
+    let log = HeadlessLog {
+        advance_on_data: Some(clock.clone()),
+        ..HeadlessLog::default()
+    };
+    let (mut engine, _) = build_engine(
+        Limits::default(),
+        None,
+        log.clone(),
+        Arc::default(),
+        clock,
+        offer,
+    );
+    let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+    engine
+        .handle
+        .start_headless(
+            HeadlessRequest::new(bundle, env())
+                .deadline_ms(10)
+                .channel("sync"),
+        )
+        .expect("start");
+    for _ in 0..2 {
+        engine
+            .handle
+            .send_host_event(HostEvent::new("sync", Value::Null))
+            .expect("send");
+    }
+    assert_eq!(engine.settle(), Next::Idle);
+    assert_eq!(log.received_data.lock().expect("data").len(), 1);
+    assert_eq!(engine.handle.host_event_stats().delivered, 1);
+    assert_eq!(
+        *log.late_calls.lock().expect("calls"),
+        [Err(FaultCode::Deadline)]
+    );
+    assert_eq!(engine.handle.usage().headless_contexts.used, 0);
 }
 
 #[test]

@@ -38,7 +38,7 @@ use perigee_types::{
     VersionRange,
 };
 
-const TODO_LUAU: &str = include_str!("../../extension-host/lua/todo.luau");
+const TODO_LUAU: &str = include_str!("../../extension-host/todo/todo.luau");
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)

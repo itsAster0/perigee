@@ -1,11 +1,11 @@
 //! Bounded worker thread pool, deferred external work, resource accounting and per-context task
 //! lifecycle management.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::thread::{self, JoinHandle};
+use std::thread;
 
 use perigee_sdk::limits::{Limits, Pool, Reservation};
 use perigee_sdk::{CancelFlag, DeliveryClosed, ExitGuard, PendingWork, Responder, WorkerJob};
@@ -16,8 +16,9 @@ use perigee_types::{
 };
 use perigee_vm::HostError;
 
-use crate::engine::Account;
+use crate::engine::{Account, PluginBudgets};
 use crate::observer::Observers;
+use crate::queue::weight;
 use crate::tick::Wakeup;
 
 /// Snapshot of worker pool and deferred execution accounting.
@@ -162,6 +163,26 @@ impl DeliverySlot {
         }
     }
 
+    fn prepare_delivery(
+        &self,
+        result: Result<Value, ModuleFault>,
+        room: &mut Option<Reservation>,
+    ) -> Result<Value, ModuleFault> {
+        match self.validate_result(result) {
+            Ok(value) => {
+                // The work is done and may have had effects, so it can't be refused any more.
+                if let Some(reservation) = room.as_mut() {
+                    reservation.charge(weight(&value));
+                }
+                Ok(value)
+            }
+            Err(fault) => {
+                *room = None;
+                Err(fault)
+            }
+        }
+    }
+
     fn deliver(&self, result: Result<Value, ModuleFault>) -> Result<(), DeliveryClosed> {
         let mut state = lock(&self.state);
         match &mut *state {
@@ -173,28 +194,23 @@ impl DeliverySlot {
                 if inline.is_some() {
                     return Err(DeliveryClosed);
                 }
-                let validated = self.validate_result(result);
-                if validated.is_err() {
-                    result_room.take();
-                }
+                let validated = self.prepare_delivery(result, result_room);
                 *inline = Some(validated);
                 Ok(())
             }
             SlotState::Armed { result_room } => {
                 let mut room = result_room.take();
                 *state = SlotState::Closed;
-                drop(state);
 
-                let validated = self.validate_result(result);
-                if validated.is_err() {
-                    room = None;
-                }
+                // Publish before retirement can finish and shutdown clears the queue.
+                let validated = self.prepare_delivery(result, &mut room);
                 lock(&self.completions).push_back(TaskCompletion {
                     key: self.key,
                     session_scoped: self.session_scoped,
                     result: validated,
                     _result_room: room,
                 });
+                drop(state);
                 self.wakeup.notify();
                 Ok(())
             }
@@ -218,7 +234,6 @@ impl DeliverySlot {
             SlotState::Armed { result_room } => {
                 result_room.take();
                 *state = SlotState::Closed;
-                drop(state);
 
                 lock(&self.completions).push_back(TaskCompletion {
                     key: self.key,
@@ -226,6 +241,7 @@ impl DeliverySlot {
                     result: Err(ModuleFault::unavailable("deferred operation abandoned")),
                     _result_room: None,
                 });
+                drop(state);
                 self.wakeup.notify();
             }
             SlotState::Closed => {}
@@ -307,16 +323,12 @@ struct WorkerQueue {
     live_threads: usize,
     next_thread_id: usize,
     shutdown: bool,
-    handles: Vec<JoinHandle<()>>,
 }
 
 /// Shared bounded worker pool and deferred execution coordinator for one engine.
 pub(crate) struct WorkerPool {
     worker_slots: Pool,
-    pending_bytes: Pool,
-    per_plugin_limit: usize,
-    plugin_pools: Mutex<BTreeMap<String, Pool>>,
-    retired_plugins: Arc<Mutex<BTreeSet<String>>>,
+    budgets: Arc<PluginBudgets>,
     active_jobs: Arc<AtomicUsize>,
     active_deferred: Arc<AtomicUsize>,
     active_threads: Arc<AtomicUsize>,
@@ -331,22 +343,14 @@ pub(crate) struct WorkerPool {
 impl WorkerPool {
     pub fn new(
         limits: &Limits,
+        budgets: Arc<PluginBudgets>,
         wakeup: Arc<Wakeup>,
         observers: Arc<Observers>,
         clock: Arc<dyn Clock>,
     ) -> Self {
-        let per_slot_budget =
-            ModuleLimits::DEFAULT_ARG_BYTES.saturating_add(ModuleLimits::DEFAULT_RESULT_BYTES);
-        let pending_limit = limits
-            .workers
-            .saturating_mul(per_slot_budget)
-            .max(limits.engine_bytes);
         Self {
             worker_slots: Pool::new(limits.workers),
-            pending_bytes: Pool::new(pending_limit),
-            per_plugin_limit: limits.workers_per_plugin,
-            plugin_pools: Mutex::default(),
-            retired_plugins: Arc::default(),
+            budgets,
             active_jobs: Arc::new(AtomicUsize::new(0)),
             active_deferred: Arc::new(AtomicUsize::new(0)),
             active_threads: Arc::new(AtomicUsize::new(0)),
@@ -359,32 +363,24 @@ impl WorkerPool {
         }
     }
 
-    fn plugin_pool(&self, plugin: &str) -> Pool {
-        let mut pools = lock(&self.plugin_pools);
-        pools
-            .entry(plugin.to_owned())
-            .or_insert_with(|| Pool::new(self.per_plugin_limit))
-            .clone()
-    }
-
-    pub fn plugin_used(&self, plugin: &str) -> usize {
-        lock(&self.plugin_pools).get(plugin).map_or(0, Pool::used)
-    }
-
     pub fn submit(&self, request: SubmitRequest) -> Result<Arc<DeliverySlot>, HostError> {
-        if lock(&self.retired_plugins).contains(&request.plugin) {
+        if self.budgets.is_retired(&request.plugin) {
             return Err(HostError::new(
                 FaultCode::Unavailable,
                 "module worker retired after panic",
             ));
         }
+        let accounts = self
+            .budgets
+            .plugin(&request.plugin)
+            .ok_or_else(|| HostError::new(FaultCode::Internal, "unknown plugin budget"))?;
 
         let is_worker = matches!(request.work, PendingWork::Worker(_));
 
         // Reserve all capacity atomically before launching any work. On any failure, drop all
         // previously acquired reservations immediately.
-        let plugin_slot = self
-            .plugin_pool(&request.plugin)
+        let plugin_slot = accounts
+            .slots
             .reserve(1)
             .map_err(|_| HostError::new(FaultCode::Limit, "plugin worker capacity exhausted"))?;
         let worker_slot = if is_worker {
@@ -396,11 +392,11 @@ impl WorkerPool {
         } else {
             None
         };
-        let arg_room = self
+        let arg_room = accounts
             .pending_bytes
             .reserve(request.arg_bytes)
             .map_err(|_| HostError::new(FaultCode::Limit, "worker pending byte budget full"))?;
-        let result_room = self
+        let result_room = accounts
             .pending_bytes
             .reserve(request.limits.max_result_bytes)
             .map_err(|_| HostError::new(FaultCode::Limit, "worker result byte budget full"))?;
@@ -502,7 +498,7 @@ impl WorkerPool {
             let queue = self.queue.clone();
             let active_threads = self.active_threads.clone();
             let panicked_workers = self.panicked_workers.clone();
-            let retired_plugins = self.retired_plugins.clone();
+            let budgets = self.budgets.clone();
             let observers = self.observers.clone();
             let clock = self.clock.clone();
 
@@ -513,16 +509,15 @@ impl WorkerPool {
                         queue,
                         active_threads,
                         panicked_workers,
-                        retired_plugins,
+                        budgets,
                         observers,
                         clock,
                     );
                 });
             match spawn {
-                Ok(handle) => {
+                Ok(_) => {
                     q.live_threads += 1;
                     self.active_threads.fetch_add(1, Ordering::AcqRel);
-                    q.handles.push(handle);
                 }
                 Err(_) if q.live_threads == 0 => {
                     // Roll back the queued job (drops ExitGuard & reservations).
@@ -565,31 +560,27 @@ impl WorkerPool {
     pub fn stats(&self) -> WorkerStats {
         WorkerStats {
             worker_slots: (&self.worker_slots).into(),
-            pending_bytes: (&self.pending_bytes).into(),
+            pending_bytes: self.budgets.pending_bytes().into(),
             active_jobs: self.active_jobs.load(Ordering::Acquire),
             active_deferred: self.active_deferred.load(Ordering::Acquire),
             active_threads: self.active_threads.load(Ordering::Acquire),
             panicked_workers: self.panicked_workers.load(Ordering::Acquire),
-            retired_plugins: lock(&self.retired_plugins).len(),
+            retired_plugins: self.budgets.retired_count(),
         }
     }
 
-    /// Signals all worker threads to stop and joins them cleanly.
+    /// Wake idle threads and discard queued work. Running jobs own their exit guards and
+    /// may outlive the engine if they ignore cancellation. Never join them on the engine.
     pub fn shutdown(&self) {
-        let handles = {
+        let jobs = {
             let mut q = lock(&self.queue.0);
             q.shutdown = true;
-            // Cancel and drop any jobs that have not started running yet.
-            for pending in q.jobs.drain(..) {
-                pending.slot.retire();
-                pending.cancel.cancel();
-                drop(pending.exit_guard);
-            }
             self.queue.1.notify_all();
-            std::mem::take(&mut q.handles)
+            std::mem::take(&mut q.jobs)
         };
-        for handle in handles {
-            let _ = handle.join();
+        for pending in jobs {
+            pending.slot.retire();
+            pending.cancel.cancel();
         }
         lock(&self.completions).clear();
     }
@@ -605,7 +596,7 @@ fn worker_thread_loop(
     queue: Arc<(Mutex<WorkerQueue>, Condvar)>,
     active_threads: Arc<AtomicUsize>,
     panicked_workers: Arc<AtomicUsize>,
-    retired_plugins: Arc<Mutex<BTreeSet<String>>>,
+    budgets: Arc<PluginBudgets>,
     observers: Arc<Observers>,
     clock: Arc<dyn Clock>,
 ) {
@@ -643,7 +634,7 @@ fn worker_thread_loop(
             Err(_) => {
                 // Never inspect or forward panic payload strings (may hold private data).
                 panicked_workers.fetch_add(1, Ordering::AcqRel);
-                lock(&retired_plugins).insert(plugin);
+                budgets.retire(plugin);
                 let fault_msg = safe_panic_message(Phase::Task);
                 let (fault, _) = Fault::new_redacted(FaultCode::Internal, Phase::Task, fault_msg);
                 observers.emit_fault(fault, clock.monotonic_ms());
@@ -773,29 +764,16 @@ impl TaskTable {
     /// callers so they observe session cancellation while late replies from the old session are
     /// rejected.
     pub fn on_session_change(&mut self, new_session: SessionGen, pool: &WorkerPool) {
-        let doomed: Vec<TaskId> = self
-            .tasks
-            .iter()
-            .filter(|(_, task)| task.session_scoped && task.key.session != new_session)
-            .map(|(id, _)| *id)
-            .collect();
-        for id in doomed {
-            if let Some(task) = self.tasks.get_mut(&id) {
-                let won = task.slot.retire();
-                task.cancel.cancel();
-                if won {
-                    task.key.session = new_session;
-                    pool.enqueue_synthetic(
-                        task.key,
-                        true,
-                        ModuleFault::cancelled("session changed"),
-                    );
-                } else {
-                    // A reply from the old session was already queued; drop the entry so that
-                    // stale reply will be rejected on drain.
-                    self.tasks.remove(&id);
-                }
+        for task in self.tasks.values_mut() {
+            if !task.session_scoped || task.key.session == new_session {
+                continue;
             }
+            // Even a queued result has not reached the caller yet. Re-key the live entry
+            // so only this cancellation can match when the old reply is drained.
+            task.key.session = new_session;
+            task.slot.retire();
+            task.cancel.cancel();
+            pool.enqueue_synthetic(task.key, true, ModuleFault::cancelled("session changed"));
         }
     }
 

@@ -22,8 +22,8 @@ use perigee_test::{FakeFactory, ManualClock, Script};
 use perigee_types::error::{FaultCode, Phase};
 use perigee_types::schema::Platform;
 use perigee_types::{
-    Fault, ModuleFault, ModuleLimits, ModuleOpSpec, ModuleSpec, OpId, OpMode, OwnerId, SessionGen,
-    SurfaceId, TaskId, Value, Version, VersionRange,
+    Clock, Fault, ModuleFault, ModuleLimits, ModuleOpSpec, ModuleSpec, OpId, OpMode, OwnerId,
+    SessionGen, SurfaceId, TaskId, Value, Version, VersionRange,
 };
 use perigee_vm::{Host, HostError, ModuleCallOutcome, ScriptInput, VmConfig, VmFault};
 
@@ -649,16 +649,21 @@ fn latch_held_saturation_two_per_plugin_four_across_pool_while_ui_progresses() {
     let mod_a = Arc::new(LatchWorkerFactory::new("@test/a", vec![]));
     let mod_b = Arc::new(LatchWorkerFactory::new("@test/b", vec![]));
     let mod_c = Arc::new(LatchWorkerFactory::new("@test/c", vec![]));
-    let plugin: Arc<dyn Plugin> = Arc::new(ModulePlugin {
-        id: "@test/workers".to_owned(),
-        factories: vec![mod_a.clone(), mod_b.clone(), mod_c.clone()],
-    });
+    let plugins = [mod_a.clone(), mod_b.clone(), mod_c.clone()]
+        .into_iter()
+        .map(|factory| {
+            Arc::new(ModulePlugin {
+                id: factory.spec.name.to_string(),
+                factories: vec![factory],
+            }) as Arc<dyn Plugin>
+        })
+        .collect();
 
     let log = ScriptLog::default();
     let cmds = CmdQueue::default();
     let mut engine = build_driver_engine(
         Limits::default(),
-        vec![plugin],
+        plugins,
         log.clone(),
         cmds.clone(),
         clock,
@@ -763,12 +768,106 @@ fn latch_held_saturation_two_per_plugin_four_across_pool_while_ui_progresses() {
     engine.handle.dispose(m1).expect("dispose m1");
     engine.handle.stop();
     engine.settle();
-    let after = engine.handle.worker_stats();
+    let after = after_worker_exit(&engine.handle);
     assert_eq!(after.active_jobs, 0);
     assert_eq!(after.worker_slots.used, 0);
     assert_eq!(after.pending_bytes.used, 0);
     assert_eq!(engine.handle.plugin_worker_used("@test/a"), 0);
     assert_eq!(engine.handle.plugin_worker_used("@test/b"), 0);
+}
+
+// Stop no longer joins workers. Bound the test wait independently of the manual engine clock.
+fn after_worker_exit(handle: &EngineHandle) -> WorkerStats {
+    let clock = SystemClock::new();
+    while handle.worker_stats().active_threads > 0 {
+        assert!(clock.monotonic_ms() < 5_000, "workers did not exit");
+        std::thread::yield_now();
+    }
+    handle.worker_stats()
+}
+
+#[test]
+fn stop_returns_while_a_blocked_worker_keeps_its_execution_charges() {
+    let slow = Arc::new(LatchWorkerFactory::new("@test/slow", vec![]));
+    let (mut engine, log) = start_one_call("@test/slow", slow.clone(), OpId(1));
+    slow.started.wait_at_least(1);
+
+    // Release the latch even on regression, so a blocking shutdown fails instead of hanging.
+    let (stopped, wait) = std::sync::mpsc::channel();
+    let gate = slow.gate.clone();
+    let fallback = std::thread::spawn(move || {
+        let result = wait.recv_timeout(std::time::Duration::from_secs(5));
+        gate.release();
+        result
+    });
+    engine.handle.stop();
+    assert_eq!(engine.turn(), Next::Stopped);
+    let during = engine.handle.worker_stats();
+    let plugin_used = engine.handle.plugin_worker_used("@test/slow");
+    let _ = stopped.send(());
+    fallback
+        .join()
+        .expect("release latch")
+        .expect("stop blocked");
+    assert_eq!(during.active_jobs, 1);
+    assert_eq!(during.worker_slots.used, 1);
+    assert!(during.pending_bytes.used > 0);
+    assert_eq!(plugin_used, 1);
+
+    let after = after_worker_exit(&engine.handle);
+    assert_eq!(after.active_jobs, 0);
+    assert_eq!(after.worker_slots.used, 0);
+    assert_eq!(after.pending_bytes.used, 0);
+    assert_eq!(engine.handle.plugin_worker_used("@test/slow"), 0);
+    assert_eq!(slow.cancelled_seen.load(Ordering::Acquire), 1);
+    assert!(log.take_outcomes().is_empty());
+}
+
+fn start_one_call(name: &str, factory: Arc<dyn ModuleFactory>, op: OpId) -> (Manual, ScriptLog) {
+    let offer = Offer::default();
+    offer.set(bundle_with_modules("app", &[name]));
+    let log = ScriptLog::default();
+    let cmds = CmdQueue::default();
+    let mut engine = build_driver_engine(
+        Limits::default(),
+        vec![Arc::new(ModulePlugin {
+            id: name.into(),
+            factories: vec![factory],
+        })],
+        log.clone(),
+        cmds.clone(),
+        Arc::new(ManualClock::new()),
+        offer,
+    );
+    let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+    let mount = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle,
+            env: env(),
+            input: None,
+        })
+        .expect("mount");
+    engine.settle();
+    cmds.push(Cmd::Call {
+        owner: OwnerId(0),
+        module: name.into(),
+        op,
+        args: Value::Str("payload".into()),
+        timeout_ms: None,
+    });
+    engine
+        .handle
+        .update_input(mount, Value::Null)
+        .expect("call");
+    engine.turn();
+    assert!(matches!(
+        log.take_sync().as_slice(),
+        [Ok(ModuleCallOutcome::Pending(_))]
+    ));
+    (engine, log)
 }
 
 #[test]
@@ -831,7 +930,7 @@ fn caller_timeout_keeps_slot_charged_until_exit_and_drops_late_reply() {
     let during = engine.handle.worker_stats();
     assert_eq!(during.active_jobs, 1);
     assert_eq!(during.worker_slots.used, 1);
-    assert_eq!(engine.handle.plugin_worker_used("@test/slow"), 1);
+    assert_eq!(engine.handle.plugin_worker_used("@test/slow-plugin"), 1);
 
     // Release latch: job sees cancellation, produces a late result and exits.
     slow.gate.release();
@@ -851,7 +950,7 @@ fn caller_timeout_keeps_slot_charged_until_exit_and_drops_late_reply() {
     assert_eq!(after.active_jobs, 0);
     assert_eq!(after.worker_slots.used, 0);
     assert_eq!(after.pending_bytes.used, 0);
-    assert_eq!(engine.handle.plugin_worker_used("@test/slow"), 0);
+    assert_eq!(engine.handle.plugin_worker_used("@test/slow-plugin"), 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -938,7 +1037,10 @@ impl ModuleFactory for FastWorkerFactory {
 fn worker_panic_retirement_contains_failure_and_surviving_plugin_continues() {
     let clock = Arc::new(ManualClock::new());
     let offer = Offer::default();
-    offer.set(bundle_with_modules("app", &["@test/boom", "@test/healthy"]));
+    offer.set(bundle_with_modules(
+        "app",
+        &["@test/boom", "@test/sibling", "@test/healthy"],
+    ));
 
     let sdk_obs = Arc::new(RecordingSdkObserver::default());
     let plugins: Vec<Arc<dyn Plugin>> = vec![
@@ -947,8 +1049,12 @@ fn worker_panic_retirement_contains_failure_and_surviving_plugin_continues() {
             id: "@test/panic-suite".to_owned(),
             factories: vec![
                 Arc::new(PanickingFactory::new("@test/boom")),
-                Arc::new(FastWorkerFactory::new("@test/healthy")),
+                Arc::new(FastWorkerFactory::new("@test/sibling")),
             ],
+        }),
+        Arc::new(ModulePlugin {
+            id: "@test/survivor".to_owned(),
+            factories: vec![Arc::new(FastWorkerFactory::new("@test/healthy"))],
         }),
     ];
 
@@ -1006,7 +1112,7 @@ fn worker_panic_retirement_contains_failure_and_surviving_plugin_continues() {
 
     cmds.push(Cmd::Call {
         owner: OwnerId(0),
-        module: "@test/boom".to_owned(),
+        module: "@test/sibling".to_owned(),
         op: OpId(1),
         args: Value::Null,
         timeout_ms: Some(1_000),
@@ -1044,7 +1150,7 @@ fn worker_panic_retirement_contains_failure_and_surviving_plugin_continues() {
 
     engine.handle.stop();
     engine.settle();
-    assert_eq!(engine.handle.worker_stats().active_threads, 0);
+    assert_eq!(after_worker_exit(&engine.handle).active_jobs, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1214,7 +1320,7 @@ fn deferred_client_refuse_inline_drop_responder_timeout_race_and_stop_mid_call()
     assert_eq!(stats.active_deferred, 0);
     assert_eq!(stats.pending_bytes.used, 0);
     assert_eq!(stats.active_threads, 0);
-    assert_eq!(engine.handle.plugin_worker_used("@test/deferred"), 0);
+    assert_eq!(engine.handle.plugin_worker_used("@test/def-plugin"), 0);
 
     // 2. Inline completion: returns Pending synchronously, NEVER re-enters VM, delivered next turn!
     cmds.push(Cmd::Call {
@@ -1258,11 +1364,11 @@ fn deferred_client_refuse_inline_drop_responder_timeout_race_and_stop_mid_call()
         FaultCode::Unavailable
     );
     assert_eq!(engine.handle.worker_stats().active_deferred, 1);
-    assert_eq!(engine.handle.plugin_worker_used("@test/deferred"), 1);
+    assert_eq!(engine.handle.plugin_worker_used("@test/def-plugin"), 1);
     // Drop ExitGuard -> slot released!
     deferred.captured.lock().expect("cap").clear();
     assert_eq!(engine.handle.worker_stats().active_deferred, 0);
-    assert_eq!(engine.handle.plugin_worker_used("@test/deferred"), 0);
+    assert_eq!(engine.handle.plugin_worker_used("@test/def-plugin"), 0);
 
     // 4a. Race timeout vs late success (timeout wins).
     cmds.push(Cmd::Call {
@@ -1286,7 +1392,7 @@ fn deferred_client_refuse_inline_drop_responder_timeout_race_and_stop_mid_call()
         FaultCode::Deadline
     );
     // Still holds plugin slot until ExitGuard drops.
-    assert_eq!(engine.handle.plugin_worker_used("@test/deferred"), 1);
+    assert_eq!(engine.handle.plugin_worker_used("@test/def-plugin"), 1);
     {
         let mut cap = deferred.captured.lock().expect("cap");
         let item = cap.pop().expect("captured");
@@ -1301,7 +1407,7 @@ fn deferred_client_refuse_inline_drop_responder_timeout_race_and_stop_mid_call()
     }
     engine.settle();
     assert!(log.take_outcomes().is_empty());
-    assert_eq!(engine.handle.plugin_worker_used("@test/deferred"), 0);
+    assert_eq!(engine.handle.plugin_worker_used("@test/def-plugin"), 0);
     assert_eq!(engine.handle.worker_stats().pending_bytes.used, 0);
 
     // 4b. Race timeout vs success (success delivered just before engine turn sees timeout).
@@ -1376,6 +1482,26 @@ fn deferred_client_refuse_inline_drop_responder_timeout_race_and_stop_mid_call()
 // ---------------------------------------------------------------------------
 
 #[test]
+fn session_change_replaces_a_queued_result_with_one_cancellation() {
+    let chat = Arc::new(DeferredFactory::new("@test/chat", vec!["session".into()]));
+    let (mut engine, log) = start_one_call("@test/chat", chat, OpId(2));
+    assert!(log.take_outcomes().is_empty());
+    assert!(engine.handle.worker_stats().pending_bytes.used > 0);
+    engine
+        .handle
+        .replace_session(SessionGen(1))
+        .expect("session");
+    assert_eq!(engine.settle(), Next::Idle);
+    let outcomes = log.take_outcomes();
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!(
+        outcomes[0].2.as_ref().unwrap_err().code,
+        FaultCode::Cancelled
+    );
+    assert_eq!(engine.handle.worker_stats().pending_bytes.used, 0);
+}
+
+#[test]
 fn shared_session_across_two_mounts_preserves_independent_search_worker() {
     let clock = Arc::new(ManualClock::new());
     let offer = Offer::default();
@@ -1392,7 +1518,11 @@ fn shared_session_across_two_mounts_preserves_independent_search_worker() {
         Arc::new(SdkObserverPlugin(sdk_obs.clone())),
         Arc::new(ModulePlugin {
             id: "@test/session-suite".to_owned(),
-            factories: vec![chat.clone(), search.clone()],
+            factories: vec![chat.clone()],
+        }),
+        Arc::new(ModulePlugin {
+            id: "@test/search-plugin".to_owned(),
+            factories: vec![search.clone()],
         }),
     ];
 
@@ -1534,7 +1664,7 @@ fn shared_session_across_two_mounts_preserves_independent_search_worker() {
     engine.handle.dispose(m1).expect("dispose m1");
     engine.handle.stop();
     engine.settle();
-    let stats = engine.handle.worker_stats();
+    let stats = after_worker_exit(&engine.handle);
     assert_eq!(stats.active_jobs, 0);
     assert_eq!(stats.active_deferred, 0);
     assert_eq!(stats.pending_bytes.used, 0);
@@ -1662,4 +1792,121 @@ fn owner_release_and_explicit_cancel_retire_tasks_cleanly() {
     let stats = engine.handle.worker_stats();
     assert_eq!(stats.active_deferred, 0);
     assert_eq!(stats.pending_bytes.used, 0);
+}
+
+#[test]
+fn sibling_modules_share_slots_and_charge_retained_result_capacity_until_delivery() {
+    use perigee_sdk::limits::PluginLimits;
+
+    let offer = Offer::default();
+    offer.set(bundle_with_modules("app", &["@test/x", "@test/y"]));
+    let mut x = DeferredFactory::new("@test/x", vec![]);
+    x.spec.limits.max_result_bytes = 32;
+    let x = Arc::new(x);
+    let mut y = DeferredFactory::new("@test/y", vec![]);
+    y.spec.limits.max_result_bytes = 32;
+    let plugin = ModulePlugin {
+        id: "@test/shared".into(),
+        factories: vec![x.clone(), Arc::new(y)],
+    };
+    let mut limits = Limits::default();
+    limits.plugins.insert(
+        plugin.id.clone(),
+        PluginLimits {
+            slots: 1,
+            pending_bytes: 1024,
+            ..PluginLimits::default()
+        },
+    );
+    let log = ScriptLog::default();
+    let cmds = CmdQueue::default();
+    let mut engine = build_driver_engine(
+        limits,
+        vec![Arc::new(plugin)],
+        log.clone(),
+        cmds.clone(),
+        Arc::new(ManualClock::new()),
+        offer,
+    );
+    let mount = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle: engine.handle.load_bundle(&BTreeMap::new()).expect("bundle"),
+            env: env(),
+            input: None,
+        })
+        .expect("mount");
+    engine.settle();
+    for capacity in [12, 1024] {
+        for module in ["@test/x", "@test/y"] {
+            cmds.push(Cmd::Call {
+                owner: OwnerId(0),
+                module: module.into(),
+                op: OpId(4),
+                args: Value::Null,
+                timeout_ms: None,
+            });
+        }
+        engine.handle.update_input(mount, Value::Null).expect("run");
+        engine.settle();
+        let calls = log.take_sync();
+        assert!(matches!(calls[0], Ok(ModuleCallOutcome::Pending(_))));
+        assert_eq!(calls[1].as_ref().unwrap_err().code, FaultCode::Limit);
+        let usage = engine.handle.plugin_usage("@test/shared").unwrap();
+        assert_eq!((usage.slots.used, usage.slots.limit), (1, 1));
+        assert!(usage.slots.refused > 0);
+        assert_eq!(engine.handle.usage().plugins.slots.used, 1);
+        assert!(engine.handle.plugin_usage("@test/x").is_none());
+
+        let captured = x.captured.lock().unwrap().pop().unwrap();
+        let mut items = Vec::with_capacity(capacity);
+        items.push(Value::Str(String::with_capacity(100)));
+        let retained = size_of::<Value>() * (1 + items.capacity()) + 100;
+        captured
+            .responder
+            .unwrap()
+            .deliver_ok(Value::List(items))
+            .unwrap();
+        drop(captured.exit_guard);
+        let queued = engine.handle.plugin_usage("@test/shared").unwrap();
+        assert_eq!(queued.slots.used, 0);
+        if capacity == 12 {
+            assert_eq!(queued.pending_bytes.used, retained);
+        } else {
+            // Finished work is delivered and charged in full. New work waits for the room.
+            assert!(retained > queued.pending_bytes.limit);
+            assert_eq!(queued.pending_bytes.used, retained);
+        }
+        engine.settle();
+        let (_, _, outcome) = log.take_outcomes().pop().unwrap();
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(engine.handle.usage().plugins.pending_bytes.used, 0);
+    }
+}
+
+#[test]
+fn a_module_whose_results_can_never_fit_its_plugin_is_refused_at_build() {
+    let build = |max_result_bytes: usize| {
+        let mut factory = DeferredFactory::new("@test/big", vec![]);
+        factory.spec.limits.max_result_bytes = max_result_bytes;
+        World::new(Limits::default())
+            .builder(Some(controls()))
+            .plugin(ModulePlugin {
+                id: "@test/big-plugin".into(),
+                factories: vec![Arc::new(factory)],
+            })
+            .build()
+            .map(|_| ())
+    };
+    let allowed = Limits::default()
+        .plugin_limits("@test/big-plugin")
+        .pending_bytes;
+    assert!(build(allowed).is_ok());
+    let error = build(allowed + 1).unwrap_err().to_string();
+    assert!(
+        error.contains("@test/big") && error.contains("pending_bytes"),
+        "{error}"
+    );
 }

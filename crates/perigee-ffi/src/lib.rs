@@ -24,11 +24,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle, ThreadId};
 
 use perigee_core::{
-    BuildError, EngineBuilder, EngineHandle, MountKind, MountRequest, Refused, SystemClock,
+    BuildError, EngineBuilder, EngineHandle, InspectError, MountKind, MountRequest, Refused,
+    ReloadError, SystemClock,
 };
+use perigee_types::pack::{Candidate, MAX_BUNDLE_BYTES};
 use perigee_types::schema::Platform;
 use perigee_types::wire::MAX_MESSAGE;
 use perigee_types::{Env, SurfaceId, Value};
+
+/// A constant, so that release builds drop the reload and inspection code itself.
+const DEV_TOOLS: bool = cfg!(feature = "dev-tools");
 
 #[cfg(not(panic = "unwind"))]
 compile_error!("a panic must become an error here, so build with panic = \"unwind\"");
@@ -149,6 +154,27 @@ impl PerigeeEngine {
         guard(|| Ok(self.handle.receive(&message)?))
     }
 
+    /// Validate the providers and preserve accepted events for the next attachment.
+    pub fn prepare_design(
+        &self,
+        mount: PerigeeMount,
+        design: Option<String>,
+        overrides: Vec<PerigeeEntry>,
+    ) -> Result<(), PerigeeError> {
+        guard(|| {
+            let providers = convert::entries(overrides)
+                .into_iter()
+                .map(|(key, value)| (key.into(), value.into()))
+                .collect();
+            self.handle
+                .prepare_design(mount.into(), design.as_deref(), &providers)
+                .map_err(|error| match error {
+                    perigee_core::SelectDesignError::Refused(reason) => reason.into(),
+                    other => PerigeeError::new(PerigeeErrorCode::Invalid, &other),
+                })
+        })
+    }
+
     /// One encoded `Value`. It replaces the last one that the scripts haven't seen.
     pub fn update_input(&self, mount: PerigeeMount, value: Vec<u8>) -> Result<(), PerigeeError> {
         guard(|| {
@@ -166,6 +192,32 @@ impl PerigeeEngine {
 
     pub fn usage(&self) -> Result<PerigeeUsage, PerigeeError> {
         guard(|| Ok(self.handle.usage().into()))
+    }
+
+    /// Debug-only hot reload of an encoded `Candidate` bundle. Returns the accepted bundle hash.
+    pub fn reload_candidate(&self, candidate: Vec<u8>) -> Result<String, PerigeeError> {
+        guard(|| {
+            if !DEV_TOOLS {
+                return Err(ReloadError::Unavailable("built without dev-tools").into());
+            }
+            if candidate.len() > MAX_BUNDLE_BYTES {
+                return Err(Refused::Full.into());
+            }
+            let candidate = Candidate::decode(&candidate).map_err(Refused::Wire)?;
+            let hash = self.handle.reload_candidate(candidate)?;
+            Ok(hash.to_string())
+        })
+    }
+
+    /// Debug-only structural inspection of a live surface encoded as safe JSON.
+    pub fn inspect(&self, surface: u32) -> Result<String, PerigeeError> {
+        guard(|| {
+            if !DEV_TOOLS {
+                return Err(InspectError::Unavailable.into());
+            }
+            let inspection = self.handle.inspect(SurfaceId(surface))?;
+            Ok(convert::inspection_json(&inspection))
+        })
     }
 
     /// Disposes every mount and ends the thread soon.

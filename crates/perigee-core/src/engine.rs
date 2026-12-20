@@ -1,6 +1,6 @@
 //! Puts an engine together, and lets other threads talk to it.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -18,8 +18,8 @@ use perigee_types::text::TextPort;
 use perigee_types::wire::{MAX_MESSAGE, ToEngine, WireError};
 use perigee_types::{
     BindingGen, Clock, ComponentId, ContextGen, Env, EnvRev, EventSet, Fault, HostEvent,
-    MeasureRev, MountGen, NativeRequirement, NodeId, PropId, PxRect, Rev, SessionGen, SurfaceId,
-    Value,
+    MeasureRev, MountGen, NativeRequirement, NodeId, OpMode, PropId, PxRect, Rev, SessionGen,
+    SurfaceId, Value,
 };
 use perigee_vm::{VmFactory, VmFault};
 
@@ -35,6 +35,71 @@ use crate::surface::{Arrival, BatchSink, End, Surface};
 use crate::tick::{Engine, Next, Wakeup};
 use crate::workers::{WorkerPool, WorkerStats};
 
+/// A constant, so that release builds drop the reload and inspection code itself.
+const DEV_TOOLS: bool = cfg!(feature = "dev-tools");
+
+/// Shared execution, payload byte and subscription accounts for one plugin or the host.
+#[derive(Clone, Debug)]
+pub(crate) struct PluginAccounts {
+    pub slots: Pool,
+    pub pending_bytes: Pool,
+    pub subscriptions: Pool,
+}
+
+impl PluginAccounts {
+    pub fn usage(&self) -> PluginUsage {
+        PluginUsage {
+            slots: (&self.slots).into(),
+            pending_bytes: (&self.pending_bytes).into(),
+            subscriptions: (&self.subscriptions).into(),
+        }
+    }
+}
+
+/// Engine view of host-wide and per-plugin budgets plus panic retirement state.
+#[derive(Debug)]
+pub(crate) struct PluginBudgets {
+    host: PluginAccounts,
+    plugins: BTreeMap<String, PluginAccounts>,
+    retired: Mutex<BTreeSet<String>>,
+}
+
+impl PluginBudgets {
+    pub fn host_usage(&self) -> PluginUsage {
+        self.host.usage()
+    }
+
+    pub fn plugin_usage(&self, plugin: &str) -> Option<PluginUsage> {
+        self.plugins.get(plugin).map(PluginAccounts::usage)
+    }
+
+    pub fn plugin(&self, plugin: &str) -> Option<&PluginAccounts> {
+        self.plugins.get(plugin)
+    }
+
+    pub fn plugin_slots_used(&self, plugin: &str) -> usize {
+        self.plugins
+            .get(plugin)
+            .map_or(0, |accounts| accounts.slots.used())
+    }
+
+    pub fn pending_bytes(&self) -> &Pool {
+        &self.host.pending_bytes
+    }
+
+    pub fn retire(&self, plugin: String) {
+        lock(&self.retired).insert(plugin);
+    }
+
+    pub fn is_retired(&self, plugin: &str) -> bool {
+        lock(&self.retired).contains(plugin)
+    }
+
+    pub fn retired_count(&self) -> usize {
+        lock(&self.retired).len()
+    }
+}
+
 /// What all engines of one app share. More engines never mean more memory.
 #[derive(Clone, Debug)]
 pub struct Admission {
@@ -42,16 +107,55 @@ pub struct Admission {
     heap: Pool,
     ui: Pool,
     headless: Pool,
+    plugin_host: PluginAccounts,
+    plugins: Arc<Mutex<BTreeMap<String, PluginAccounts>>>,
 }
 
 impl Admission {
     pub fn new(limits: Limits) -> Result<Self, InvalidLimit> {
         limits.validate()?;
+        let plugin_host = PluginAccounts {
+            slots: Pool::new(limits.workers),
+            pending_bytes: Pool::new(limits.pending_bytes),
+            subscriptions: Pool::new(limits.subscriptions),
+        };
         Ok(Self {
             heap: Pool::new(limits.host_heap_bytes),
             ui: Pool::new(limits.ui_contexts),
             headless: Pool::new(limits.headless_contexts),
+            plugin_host,
+            plugins: Arc::default(),
             limits: Arc::new(limits),
+        })
+    }
+
+    fn plugin_budgets(&self, registry: &Registry) -> Arc<PluginBudgets> {
+        let mut shared = lock(&self.plugins);
+        let mut plugins = BTreeMap::new();
+        for plugin in registry.plugins() {
+            let accounts = shared
+                .entry(plugin.clone())
+                .or_insert_with(|| {
+                    let configured = self.limits.plugin_limits(plugin);
+                    PluginAccounts {
+                        slots: self.plugin_host.slots.split(configured.slots),
+                        pending_bytes: self
+                            .plugin_host
+                            .pending_bytes
+                            .split(configured.pending_bytes),
+                        subscriptions: self
+                            .plugin_host
+                            .subscriptions
+                            .split(configured.subscriptions),
+                    }
+                })
+                .clone();
+            plugins.insert(plugin.clone(), accounts);
+        }
+        Arc::new(PluginBudgets {
+            host: self.plugin_host.clone(),
+            plugins,
+            retired: Mutex::default(),
         })
     }
 
@@ -91,6 +195,12 @@ pub enum BuildError {
     Registry(RegistryError),
     /// Nobody said what to use for this.
     Missing(&'static str),
+    /// The plugin's byte budget could never admit one call.
+    ResultTooLarge {
+        module: String,
+        max_result_bytes: usize,
+        pending_bytes: usize,
+    },
 }
 
 impl fmt::Display for BuildError {
@@ -98,11 +208,42 @@ impl fmt::Display for BuildError {
         match self {
             Self::Registry(error) => error.fmt(f),
             Self::Missing(what) => write!(f, "the engine needs a {what}"),
+            Self::ResultTooLarge {
+                module,
+                max_result_bytes,
+                pending_bytes,
+            } => write!(
+                f,
+                "module `{module}` allows results of {max_result_bytes} bytes, more than its \
+                 plugin's pending_bytes ({pending_bytes})"
+            ),
         }
     }
 }
 
 impl std::error::Error for BuildError {}
+
+/// Every asynchronous call reserves its largest result before it starts.
+fn check_result_room(registry: &Registry, limits: &Limits) -> Result<(), BuildError> {
+    for (name, factory) in registry.modules() {
+        let spec = factory.spec();
+        if !spec.ops.iter().any(|op| op.mode == OpMode::Async) {
+            continue;
+        }
+        let Some(plugin) = registry.module_owner(name) else {
+            continue;
+        };
+        let pending_bytes = limits.plugin_limits(plugin).pending_bytes;
+        if spec.limits.max_result_bytes > pending_bytes {
+            return Err(BuildError::ResultTooLarge {
+                module: name.to_string(),
+                max_result_bytes: spec.limits.max_result_bytes,
+                pending_bytes,
+            });
+        }
+    }
+    Ok(())
+}
 
 impl EngineBuilder {
     pub fn new(mut config: EngineConfig) -> Self {
@@ -183,18 +324,21 @@ impl EngineBuilder {
         let observer = self.observer.ok_or(BuildError::Missing("observer"))?;
         let clock = self.clock.ok_or(BuildError::Missing("clock"))?;
         let limits = self.config.admission.limits.clone();
+        check_result_room(&registry, &limits)?;
         let installed = Arc::new(registry.installed(factory.std_version()));
         let wakeup = Arc::new(Wakeup::default());
         let queued = Pool::new(limits.engine_bytes);
         let wire = Pool::new(limits.wire_bytes);
         let observers = Arc::new(Observers::new(registry.observers().to_vec()));
+        let plugin_budgets = self.config.admission.plugin_budgets(&registry);
         let workers = Arc::new(WorkerPool::new(
             &limits,
+            plugin_budgets.clone(),
             wakeup.clone(),
             observers.clone(),
             clock.clone(),
         ));
-        let streams = Arc::new(StreamHub::new(&limits, wakeup.clone()));
+        let streams = Arc::new(StreamHub::new(plugin_budgets.clone(), wakeup.clone()));
         let host_events = Arc::new(HostEventQueue::new(&limits, &queued, wakeup.clone()));
 
         let shared = Arc::new(Shared {
@@ -218,6 +362,7 @@ impl EngineBuilder {
             context_gen: AtomicU64::new(0),
             session: AtomicU64::new(0),
             pending_session: Mutex::default(),
+            plugin_budgets,
             workers: workers.clone(),
             streams: streams.clone(),
             host_events,
@@ -327,6 +472,7 @@ pub(crate) struct Shared {
     context_gen: AtomicU64,
     session: AtomicU64,
     pending_session: Mutex<Option<SessionGen>>,
+    plugin_budgets: Arc<PluginBudgets>,
     workers: Arc<WorkerPool>,
     streams: Arc<StreamHub>,
     host_events: Arc<HostEventQueue>,
@@ -532,6 +678,14 @@ impl From<&Pool> for Account {
     }
 }
 
+/// Execution slots, pending payload bytes and active subscriptions for plugins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PluginUsage {
+    pub slots: Account,
+    pub pending_bytes: Account,
+    pub subscriptions: Account,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Usage {
     /// Heap ceilings, shared by all engines of the app.
@@ -542,6 +696,8 @@ pub struct Usage {
     pub queued_bytes: Account,
     /// This engine's unacknowledged batches.
     pub wire_bytes: Account,
+    /// Shared plugin execution, pending byte and subscription budgets.
+    pub plugins: PluginUsage,
 }
 
 /// Talks to one engine from any thread. No call waits for the engine.
@@ -757,7 +913,11 @@ impl EngineHandle {
     }
 
     pub fn plugin_worker_used(&self, plugin: &str) -> usize {
-        self.shared.workers.plugin_used(plugin)
+        self.shared.plugin_budgets.plugin_slots_used(plugin)
+    }
+
+    pub fn plugin_usage(&self, plugin: &str) -> Option<PluginUsage> {
+        self.shared.plugin_budgets.plugin_usage(plugin)
     }
 
     pub fn stream_stats(&self) -> StreamStats {
@@ -835,10 +995,29 @@ impl EngineHandle {
         let Some(mail) = mail else {
             return Err(SelectDesignError::Refused(Refused::NoMount));
         };
-        mail.stage_design(Arc::new(selection.clone()))
+        mail.stage_design(Arc::new(selection.clone()), false)
             .map_err(SelectDesignError::Refused)?;
         self.shared.wakeup.notify();
         Ok(selection)
+    }
+
+    /// Seal the accepted event prefix and install the providers with the next attachment.
+    pub fn prepare_design(
+        &self,
+        mount: MountId,
+        design: Option<&str>,
+        overrides: &BTreeMap<Name, Name>,
+    ) -> Result<(), SelectDesignError> {
+        let mail = self.mailbox(mount).map_err(SelectDesignError::Refused)?;
+        let selection = self
+            .shared
+            .registry
+            .select_design(design, overrides)
+            .map_err(SelectDesignError::Registry)?;
+        mail.stage_design(Arc::new(selection), true)
+            .map_err(SelectDesignError::Refused)?;
+        self.shared.wakeup.notify();
+        Ok(())
     }
 
     /// Debug-only hot reload of a candidate bundle. Verifies the candidate pack and guards memory
@@ -849,7 +1028,7 @@ impl EngineHandle {
         if shared.stopped.load(Ordering::Acquire) {
             return Err(ReloadError::Stopped);
         }
-        if !shared.debug {
+        if !DEV_TOOLS || !shared.debug {
             return Err(ReloadError::Unavailable(
                 "hot reload is only available in debug mode",
             ));
@@ -916,7 +1095,7 @@ impl EngineHandle {
     /// Debug-only structural inspection of a live surface. Returns `Unavailable` in release mode
     /// and never exposes private prop values or panic payloads.
     pub fn inspect(&self, surface: SurfaceId) -> Result<Inspection, InspectError> {
-        if !self.shared.debug {
+        if !DEV_TOOLS || !self.shared.debug {
             return Err(InspectError::Unavailable);
         }
         if self.shared.stopped.load(Ordering::Acquire) {
@@ -969,6 +1148,7 @@ impl EngineHandle {
             headless_contexts: (&shared.admission.headless).into(),
             queued_bytes: (&shared.queued).into(),
             wire_bytes: (&shared.wire).into(),
+            plugins: shared.plugin_budgets.host_usage(),
         }
     }
 }
@@ -1096,7 +1276,7 @@ impl Core {
     }
 
     fn publish_inspection(&self, surface: &Surface) {
-        if !self.ports.debug {
+        if !DEV_TOOLS || !self.ports.debug {
             return;
         }
         let inspection = surface.inspect(&self.ports);
@@ -1104,7 +1284,7 @@ impl Core {
     }
 
     fn clear_inspection(&self, surface_id: SurfaceId) {
-        if !self.ports.debug {
+        if !DEV_TOOLS || !self.ports.debug {
             return;
         }
         if !self
@@ -1117,6 +1297,9 @@ impl Core {
     }
 
     fn apply_pending_reload(&mut self) {
+        if !DEV_TOOLS {
+            return;
+        }
         let Some(pending) = lock(&self.shared.pending_reload).take() else {
             return;
         };
@@ -1233,11 +1416,11 @@ impl Core {
                     Ok(()) => self.surfaces.insert(pos, surface),
                     Err(end) => self.retire(surface, end),
                 }
-            } else if let Some(pos) = self.headless.iter().position(|ctx| {
-                ctx.context_gen() == key.context
-                    && !ctx.mail.is_disposed()
-                    && !ctx.mail.is_cancelled()
-            }) {
+            } else if let Some(pos) = self
+                .headless
+                .iter()
+                .position(|ctx| ctx.context_gen() == key.context && ctx.can_dispatch(&self.ports))
+            {
                 let mut ctx = self.headless.remove(pos).expect("present");
                 match ctx.deliver_completion(completion, self.current_session, &self.ports) {
                     Ok(()) => self.headless.insert(pos, ctx),
@@ -1251,9 +1434,8 @@ impl Core {
     }
 
     fn drain_host_events(&mut self) {
-        let now = self.ports.clock.monotonic_ms();
         for queued in self.shared.host_events.drain() {
-            if queued.event.is_expired(now) {
+            if queued.event.is_expired(self.ports.clock.monotonic_ms()) {
                 self.shared.host_events.record_expired();
                 continue;
             }
@@ -1263,8 +1445,7 @@ impl Core {
             let mut saw_stale = false;
             let mut idx = 0;
             while idx < self.headless.len() {
-                if self.headless[idx].mail.is_disposed()
-                    || self.headless[idx].mail.is_cancelled()
+                if !self.headless[idx].can_dispatch(&self.ports)
                     || !self.headless[idx].is_subscribed(&channel)
                 {
                     idx += 1;
@@ -1434,18 +1615,6 @@ impl Core {
                     FaultCode::Cancelled,
                     Phase::Task,
                     "headless context cancelled",
-                );
-                self.ports.observers.emit_fault(fault, now);
-                self.ports
-                    .observers
-                    .emit_lifecycle(LifecycleEvent::HeadlessFailed { context, fault });
-            }
-            HeadlessEnd::Deadline => {
-                drop(ctx);
-                let (fault, _) = Fault::new_redacted(
-                    FaultCode::Deadline,
-                    Phase::Task,
-                    "headless context deadline exceeded",
                 );
                 self.ports.observers.emit_fault(fault, now);
                 self.ports

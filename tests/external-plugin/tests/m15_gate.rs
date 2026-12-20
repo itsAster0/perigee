@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use example_chip::modules::Update as StreamUpdate;
 use example_chip::{
     ANDROID_EVENTS_MODULE, AndroidOnlyPlugin, Chips, CounterGate, FakeService, SubmitBehavior,
     WorkLatch, WorkPlugin, components as chip_components,
@@ -24,7 +25,7 @@ use perigee_pack::{BundleSnapshot, PackError, PackSource, bundle};
 use perigee_sdk::{
     BundleProvider, BundleRequest, Call, ContextScope, DeliveryClosed, LifecycleEvent, Module,
     ModuleFactory, Observer as SdkObserver, PendingWork, Plugin, PluginError, ProviderError,
-    Registrar, RegistryBuilder, RegistryError, Reply, SDK_VERSION, StreamSendError, StreamUpdate,
+    Registrar, RegistryBuilder, RegistryError, Reply, SDK_VERSION, StreamSendError,
 };
 use perigee_test::{FakeMeasurer, ManualClock, Mirror};
 use perigee_types::env::{ControlMetrics, Metrics};
@@ -1519,7 +1520,7 @@ end
         .sender
         .try_send(StreamUpdate::Snapshot {
             version: 2,
-            value: Value::Str("live-1".to_owned()),
+            value: "live-1".to_owned(),
         })
         .expect("send");
     engine
@@ -1553,7 +1554,7 @@ end
         .sender
         .try_send(StreamUpdate::Snapshot {
             version: 3,
-            value: Value::Str("live-2".to_owned()),
+            value: "live-2".to_owned(),
         })
         .expect("send");
     engine
@@ -1689,7 +1690,7 @@ end
         feed.sender
             .try_send(StreamUpdate::Snapshot {
                 version: v,
-                value: Value::Str(format!("snap-{v}")),
+                value: format!("snap-{v}"),
             })
             .expect("state snapshot coalesces without full error");
     }
@@ -1702,7 +1703,7 @@ end
         .try_send(StreamUpdate::Patch {
             base: 10_000,
             version: 10_003,
-            value: Value::Str("stale-patch".to_owned()),
+            value: "stale-patch".to_owned(),
         })
         .expect("send gap patch");
     engine.settle();
@@ -1713,7 +1714,7 @@ end
     feed.sender
         .try_send(StreamUpdate::Snapshot {
             version: 10_004,
-            value: Value::Str("resynced".to_owned()),
+            value: "resynced".to_owned(),
         })
         .expect("resync");
     engine.settle();
@@ -1724,7 +1725,7 @@ end
     for _ in 0..100 {
         ordered_ok
             .sender
-            .try_send(StreamUpdate::Item(Value::Str("ping".to_owned())))
+            .try_send(StreamUpdate::Item("ping".to_owned()))
             .expect("capacity 128 accepts 100 items");
     }
     engine.settle();
@@ -1735,13 +1736,13 @@ end
     for _ in 0..128 {
         ordered_ok
             .sender
-            .try_send(StreamUpdate::Item(Value::Str("fill".to_owned())))
+            .try_send(StreamUpdate::Item("fill".to_owned()))
             .expect("fits");
     }
     assert_eq!(
         ordered_ok
             .sender
-            .try_send(StreamUpdate::Item(Value::Str("overflow".to_owned()))),
+            .try_send(StreamUpdate::Item("overflow".to_owned())),
         Err(StreamSendError::Full)
     );
     assert!(ordered_ok.sender.is_closed());
@@ -1752,7 +1753,7 @@ end
     // 5. Throw in ordered consumer -> visible Catch termination, producer cancelled once, no replay!
     ordered_throw
         .sender
-        .try_send(StreamUpdate::Item(Value::Str("boom".to_owned())))
+        .try_send(StreamUpdate::Item("boom".to_owned()))
         .expect("send boom");
     engine.settle();
     client.publish();
@@ -1762,7 +1763,7 @@ end
     assert_eq!(
         ordered_throw
             .sender
-            .try_send(StreamUpdate::Item(Value::Str("after".to_owned()))),
+            .try_send(StreamUpdate::Item("after".to_owned())),
         Err(StreamSendError::Closed)
     );
 
@@ -1913,7 +1914,7 @@ end
     assert_eq!(
         stream_a.sender.try_send(StreamUpdate::Snapshot {
             version: 9,
-            value: Value::Str("late-A".to_owned()),
+            value: "late-A".to_owned(),
         }),
         Err(StreamSendError::Closed)
     );

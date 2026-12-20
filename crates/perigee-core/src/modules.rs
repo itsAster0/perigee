@@ -117,7 +117,7 @@ impl OwnerTree {
 /// Validated outcome of [`ModuleHost::call`], ready for the engine to return, submit or connect.
 pub(crate) struct PreparedCall {
     pub reply: Reply,
-    pub module: String,
+    pub plugin: String,
     pub limits: ModuleLimits,
     pub arg_bytes: usize,
     pub timeout_ms: u64,
@@ -185,6 +185,11 @@ impl ModuleHost {
             .module(module_name)
             .ok_or_else(|| HostError::new(FaultCode::Unavailable, "module is unavailable"))?
             .clone();
+        let plugin = self
+            .registry
+            .module_owner(module_name)
+            .ok_or_else(|| HostError::new(FaultCode::Unavailable, "module is unavailable"))?
+            .to_owned();
         let spec = factory.spec();
         let op_spec = spec.op(op_id).ok_or_else(|| {
             HostError::new(FaultCode::InvalidArgument, "unknown module operation")
@@ -267,7 +272,7 @@ impl ModuleHost {
 
         Ok(PreparedCall {
             reply,
-            module: module_name.to_owned(),
+            plugin,
             limits,
             arg_bytes,
             timeout_ms: effective_timeout,

@@ -1,0 +1,324 @@
+//! Layout tests for native navigation chrome bars (`@perigee/screen` and `@perigee/tabs`).
+
+#![forbid(unsafe_code)]
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use common::{SURFACE, Stage, controls, env, n, node};
+use perigee_builtins::components::{screen, tabs, view};
+use perigee_layout::LayoutFault;
+use perigee_types::env::{ControlMetrics, Metrics};
+use perigee_types::geometry::Edges;
+use perigee_types::shared::id;
+use perigee_types::{Env, Value};
+
+fn nav_env(width: i32, height: i32, density: f32) -> Env {
+    let base = controls(1);
+    let mut map: BTreeMap<String, ControlMetrics> = base.controls.clone();
+    map.insert(
+        "screen.bar".to_owned(),
+        ControlMetrics {
+            inset: Edges {
+                start: 0.0,
+                top: 64.0,
+                end: 0.0,
+                bottom: 0.0,
+            },
+            min_width: 0.0,
+            min_height: 64.0,
+        },
+    );
+    map.insert(
+        "screen.bar.large_title".to_owned(),
+        ControlMetrics {
+            inset: Edges {
+                start: 0.0,
+                top: 152.0,
+                end: 0.0,
+                bottom: 0.0,
+            },
+            min_width: 0.0,
+            min_height: 152.0,
+        },
+    );
+    map.insert(
+        "tabs.bar".to_owned(),
+        ControlMetrics {
+            inset: Edges {
+                start: 0.0,
+                top: 0.0,
+                end: 0.0,
+                bottom: 80.0,
+            },
+            min_width: 0.0,
+            min_height: 80.0,
+        },
+    );
+    Env {
+        viewport_px: (width, height),
+        density,
+        metrics: Arc::new(Metrics {
+            generation: 1,
+            controls: map,
+        }),
+        ..Env::default()
+    }
+}
+
+#[test]
+fn screen_reserves_top_bar_and_large_title_insets_in_rust_layout() {
+    let mut stage = Stage::new(nav_env(360, 640, 1.0));
+    let (scr, body) = stage.build(|txn| {
+        let s = node(txn, SURFACE, screen::NAME, &[]);
+        let b = node(txn, s, view::NAME, &[(id::GROW, n(1.0))]);
+        (s, b)
+    });
+
+    // Empty title reserves no top bar chrome.
+    assert_eq!(stage.rect(scr), (0, 0, 360, 640));
+    assert_eq!(stage.rect(body), (0, 0, 360, 640));
+
+    // Setting a title reserves the 64dp standard top bar inset.
+    stage.build(|txn| {
+        txn.set(scr, screen::TITLE, &"Details".into()).unwrap();
+    });
+    assert_eq!(stage.rect(scr), (0, 0, 360, 640));
+    assert_eq!(stage.rect(body), (0, 64, 360, 576));
+
+    // Enabling large_title switches to the 152dp large top bar inset.
+    stage.build(|txn| {
+        txn.set(scr, screen::LARGE_TITLE, &Value::Bool(true))
+            .unwrap();
+    });
+    assert_eq!(stage.rect(body), (0, 152, 360, 488));
+
+    // User padding_top stacks cleanly on top of the native bar inset.
+    stage.build(|txn| {
+        txn.set(scr, id::PADDING_TOP, &n(12.0)).unwrap();
+    });
+    assert_eq!(stage.rect(body), (0, 164, 360, 476));
+
+    // Clearing the title removes the bar inset while preserving user padding_top.
+    stage.build(|txn| {
+        txn.set(scr, screen::TITLE, &"   ".into()).unwrap();
+    });
+    assert_eq!(stage.rect(body), (0, 12, 360, 628));
+}
+
+#[test]
+fn tabs_and_nested_screen_reserve_non_overlapping_chrome_at_scaled_density() {
+    // 2.5x density: 360dp = 900px, 640dp = 1600px, top bar 64dp = 160px, tab bar 80dp = 200px.
+    let mut stage = Stage::new(nav_env(900, 1600, 2.5));
+    let (tab_node, scr_node, content) = stage.build(|txn| {
+        let t = node(
+            txn,
+            SURFACE,
+            tabs::NAME,
+            &[(tabs::LABELS, "Cards|Settings".into())],
+        );
+        let s = node(
+            txn,
+            t,
+            screen::NAME,
+            &[(id::GROW, n(1.0)), (screen::TITLE, "Cards".into())],
+        );
+        let c = node(txn, s, view::NAME, &[(id::GROW, n(1.0))]);
+        (t, s, c)
+    });
+
+    // Tabs occupies full viewport, reserves 200px at bottom for NavigationBar.
+    assert_eq!(stage.rect(tab_node), (0, 0, 900, 1600));
+    // Screen fits cleanly above the tab bar (1600 - 200 = 1400px).
+    assert_eq!(stage.rect(scr_node), (0, 0, 900, 1400));
+    // Screen's content starts below the 160px TopAppBar and ends above the tab bar (1400 - 160 = 1240px).
+    assert_eq!(stage.rect(content), (0, 160, 900, 1240));
+
+    // Clearing tab labels removes the bottom bar inset and expands Screen + content.
+    stage.build(|txn| {
+        txn.set(tab_node, tabs::LABELS, &"".into()).unwrap();
+    });
+    assert_eq!(stage.rect(scr_node), (0, 0, 900, 1600));
+    assert_eq!(stage.rect(content), (0, 160, 900, 1440));
+}
+
+#[test]
+fn screen_reports_missing_metric_when_title_bar_active_without_metric() {
+    let mut stage = Stage::new(env(360, 640, 1.0));
+    let err = stage
+        .edit(|txn| {
+            node(
+                txn,
+                SURFACE,
+                screen::NAME,
+                &[(screen::TITLE, "Details".into())],
+            );
+        })
+        .expect_err("missing screen.bar metric must fault");
+    assert!(
+        matches!(err, LayoutFault::MissingMetric { ref metric, .. } if metric == "screen.bar"),
+        "expected MissingMetric(screen.bar), got {err:?}"
+    );
+}
+
+#[test]
+fn auto_sized_screen_and_tabs_include_bar_heights() {
+    let mut stage = Stage::new(nav_env(360, 640, 1.0));
+    let (scr, tab_box) = stage.build(|txn| {
+        let root = node(txn, SURFACE, view::NAME, &[]);
+        let s = node(txn, root, screen::NAME, &[(screen::TITLE, "Header".into())]);
+        node(txn, s, view::NAME, &[(id::HEIGHT, n(100.0))]);
+
+        let t = node(txn, root, tabs::NAME, &[(tabs::LABELS, "One|Two".into())]);
+        node(txn, t, view::NAME, &[(id::HEIGHT, n(120.0))]);
+        (s, t)
+    });
+
+    // 64dp top bar + 100dp child = 164dp.
+    assert_eq!(stage.rect(scr), (0, 0, 360, 164));
+    // 120dp child + 80dp bottom bar = 200dp, positioned directly below Screen.
+    assert_eq!(stage.rect(tab_box), (0, 164, 360, 200));
+}
+
+#[test]
+fn custom_framed_container_supports_choice_variants_and_unconditional_chrome() {
+    use perigee_layout::{CacheLimits, Layout};
+    use perigee_test::FakeMeasurer;
+    use perigee_types::schema::{
+        A11yRole, A11ySpec, ChildRule, ComponentSpec, ComponentTable, ContainerFrame, Kind,
+        Measure, PropSpec, Version,
+    };
+    use perigee_types::shared::Group;
+    use perigee_types::{OwnerId, PropId, PxRect};
+    use perigee_ui::{Tree, UiLimits};
+
+    let mut panel = ComponentSpec {
+        name: "@acme/panel".into(),
+        version: Version::new(1, 0),
+        fingerprint: 1,
+        groups: vec![Group::Container, Group::Item],
+        props: vec![
+            PropSpec::new(
+                1,
+                "density",
+                Kind::Choice(vec!["compact".into(), "tall".into()]),
+            )
+            .default(perigee_types::PropValue::Choice(0)),
+        ],
+        events: vec![],
+        children: ChildRule::Many,
+        measure: Measure::FramedContainer(ContainerFrame {
+            metric: "panel.header".into(),
+            when: None,
+            by: Some(PropId(1)),
+        }),
+        a11y: A11ySpec {
+            role: A11yRole::None,
+            name_from: None,
+        },
+        platforms: vec![],
+        behaviors: vec![],
+        variants: None,
+    };
+    let mut specs = perigee_builtins::components::components();
+    specs.push(panel.clone());
+    let table = Arc::new(ComponentTable::new(specs).expect("unique"));
+    let panel_kind = table.find("@acme/panel").unwrap().0;
+    let view_kind = table.find(view::NAME).unwrap().0;
+
+    let mut tree = Tree::new(
+        table.clone(),
+        UiLimits {
+            nodes: 100,
+            depth: 16,
+        },
+    );
+    let mut layout = Layout::new(
+        table,
+        CacheLimits {
+            entries: 64,
+            bytes: 1 << 16,
+        },
+    );
+    let mut metrics_map = BTreeMap::new();
+    metrics_map.insert(
+        "panel.header.compact".to_owned(),
+        ControlMetrics {
+            inset: Edges {
+                start: 0.0,
+                top: 40.0,
+                end: 0.0,
+                bottom: 0.0,
+            },
+            min_width: 0.0,
+            min_height: 40.0,
+        },
+    );
+    metrics_map.insert(
+        "panel.header.tall".to_owned(),
+        ControlMetrics {
+            inset: Edges {
+                start: 0.0,
+                top: 96.0,
+                end: 0.0,
+                bottom: 0.0,
+            },
+            min_width: 0.0,
+            min_height: 96.0,
+        },
+    );
+    let env = Env {
+        viewport_px: (300, 500),
+        density: 1.0,
+        metrics: Arc::new(Metrics {
+            generation: 1,
+            controls: metrics_map,
+        }),
+        ..Env::default()
+    };
+    let port = FakeMeasurer::default();
+
+    let mut txn = tree.begin();
+    let p = txn.create(OwnerId(0), panel_kind).unwrap();
+    let child = txn.create(OwnerId(0), view_kind).unwrap();
+    txn.set(child, id::GROW, &n(1.0)).unwrap();
+    txn.insert(SURFACE, p, None).unwrap();
+    txn.insert(p, child, None).unwrap();
+    let changes = txn.commit();
+    layout.apply(&changes, &env, &port).unwrap();
+    let mut snap = tree.snapshot();
+    layout.fill(&mut snap);
+    let child_rect = snap.iter().find(|r| r.id == child).unwrap().rect;
+    assert_eq!(
+        child_rect,
+        PxRect {
+            x: 0,
+            y: 40,
+            w: 300,
+            h: 460
+        }
+    );
+
+    // Switch choice variant to "tall".
+    let mut txn = tree.begin();
+    txn.set(p, PropId(1), &"tall".into()).unwrap();
+    let changes = txn.commit();
+    layout.apply(&changes, &env, &port).unwrap();
+    let mut snap = tree.snapshot();
+    layout.fill(&mut snap);
+    let child_rect = snap.iter().find(|r| r.id == child).unwrap().rect;
+    assert_eq!(
+        child_rect,
+        PxRect {
+            x: 0,
+            y: 96,
+            w: 300,
+            h: 404
+        }
+    );
+
+    // Silence unused mut warning on `panel` if needed.
+    panel.fingerprint = 1;
+}

@@ -6,6 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Hot reload and inspection. Without it the exports stay, so bindings match, but only refuse.
+dev-tools = ["perigee-core/dev-tools"]
+
 [dependencies]
 boltffi.workspace = true
 perigee-core.workspace = true
@@ -13,6 +17,7 @@ perigee-types.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+perigee-ffi = { path = ".", features = ["dev-tools"] }
 perigee-builtins.workspace = true
 perigee-pack.workspace = true
 perigee-sdk.workspace = true

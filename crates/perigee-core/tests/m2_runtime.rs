@@ -571,3 +571,184 @@ fn inspect_exposes_safe_structure_without_private_values_and_is_disabled_in_rele
         Err(ReloadError::Unavailable(_))
     ));
 }
+
+#[test]
+fn immediate_design_reattach_preserves_more_than_one_turn_of_events() {
+    let mut rig = rig_with(Limits::default(), multi_design_renderer(), true);
+    let mut client = rig.show(1);
+    for _ in 0..19 {
+        client.press();
+    }
+    rig.engine
+        .handle
+        .select_design(SurfaceId(1), Some("@test/alt"), &BTreeMap::new())
+        .unwrap();
+    client.control(ControlKind::Detach).unwrap();
+    client.attach(env());
+    rig.settle();
+    assert_eq!(client.publish(), 1);
+    assert_eq!(client.label(), "19");
+    assert_eq!(
+        rig.engine
+            .handle
+            .inspect(SurfaceId(1))
+            .unwrap()
+            .design
+            .as_deref(),
+        Some("@test/alt")
+    );
+}
+
+#[test]
+fn every_kind_of_context_gets_the_hosts_turn_limits() {
+    let world = World::new(Limits {
+        turn_ms: 400,
+        turn_elapsed_ms: 3_000,
+        ..Limits::default()
+    });
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let noted = seen.clone();
+    let factory = FakeFactory::new(move |config: &VmConfig| {
+        let limits = (config.turn_ms, config.turn_elapsed_ms);
+        noted.lock().unwrap().push(limits);
+        Ok(Box::new(ReleaseScreen {
+            components: config.components.clone(),
+        }) as Box<dyn Script>)
+    });
+    let engine = world
+        .builder(Some(multi_design_renderer()))
+        .vm_factory(factory)
+        .build();
+    let mut engine = engine.expect("engine").manual();
+    let handle = engine.handle.clone();
+    let bundle = handle.load_bundle(&BTreeMap::new()).expect("bundle");
+    handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle: bundle.clone(),
+            env: env(),
+            input: None,
+        })
+        .expect("a surface");
+    engine.settle();
+    handle.reload_candidate(pack("cards-v2")).expect("a reload");
+    engine.settle();
+    handle
+        .start_headless(HeadlessRequest::new(bundle, env()))
+        .expect("a headless context");
+    engine.settle();
+    assert_eq!(*seen.lock().unwrap(), [(400, 3_000); 3]);
+}
+
+#[test]
+fn an_ordinary_detach_keeps_accepted_events() {
+    let mut rig = Rig::new();
+    let mut client = rig.show(1);
+    for _ in 0..19 {
+        client.press();
+    }
+    client.control(ControlKind::Detach).unwrap();
+    client.attach(env());
+    rig.settle();
+    assert_eq!(client.publish(), 1);
+    assert_eq!(client.label(), "19");
+
+    // Nothing accepted is lost when no renderer comes back for a while.
+    client.press();
+    client.control(ControlKind::Detach).unwrap();
+    rig.settle();
+    client.attach(env());
+    rig.settle();
+    assert_eq!(client.publish(), 1);
+    assert_eq!(client.label(), "20");
+}
+
+#[test]
+fn prepared_design_waits_for_attach_and_restores_the_previous_selection() {
+    let mut rig = rig_with(Limits::default(), multi_design_renderer(), true);
+    let mut client = rig.show(1);
+    let handle = rig.engine.handle.clone();
+    let design = || handle.inspect(SurfaceId(1)).unwrap().design.unwrap();
+    handle
+        .prepare_design(client.mount, Some("@test/alt"), &BTreeMap::new())
+        .unwrap();
+    rig.settle();
+    assert_eq!(design(), "@test/design");
+    assert_eq!(client.publish(), 0);
+    let mut client = Client::new(&rig, client.mount);
+    client.target.attachment = AttachmentId(2);
+    client.control(ControlKind::Attach).unwrap();
+    rig.settle();
+    assert_eq!(design(), "@test/design");
+    assert_eq!(client.publish(), 0);
+    client.set_env(env());
+    rig.settle();
+    assert_eq!(client.publish(), 1);
+    assert_eq!(design(), "@test/alt");
+    for _ in 0..19 {
+        client.press();
+    }
+    handle
+        .prepare_design(client.mount, Some("@test/design"), &BTreeMap::new())
+        .unwrap();
+    client.control(ControlKind::Detach).unwrap();
+    client.attach(env());
+    rig.settle();
+    assert_eq!(client.publish(), 1);
+    assert_eq!(client.label(), "19");
+    assert_eq!(design(), "@test/design");
+}
+
+#[test]
+fn reload_candidate_drops_stale_pre_reload_events_when_node_ids_are_reused() {
+    let mut rig = Rig::new();
+    let mut client = rig.show(1);
+    let pre_reload_rev = client.rev;
+    let pre_reload_button = client.find(components::button::NAME);
+
+    // Build two pre-reload presses against the same node ID and binding generation
+    // that the reloaded tree will reuse from scratch.
+    let queued_pre_reload = client.event(components::button::NAME);
+    let late_pre_reload = client.event(components::button::NAME);
+    assert_eq!(queued_pre_reload.observed_rev, pre_reload_rev);
+    assert_eq!(late_pre_reload.observed_rev, pre_reload_rev);
+    assert_eq!(queued_pre_reload.node, pre_reload_button.id);
+    assert_eq!(queued_pre_reload.binding_gen, pre_reload_button.binding_gen);
+
+    // Queue one pre-reload press before hot reload swaps the surface.
+    client.send(queued_pre_reload).expect("queued press");
+    rig.engine
+        .handle
+        .reload_candidate(pack("cards-v2"))
+        .expect("reload v2 accepted");
+    rig.settle();
+
+    // Even after the post-reload snapshot is sent, a late pre-reload press from the
+    // old frame must also be dropped despite matching the reused NodeId & BindingGen.
+    client.send(late_pre_reload).expect("late press");
+    rig.settle();
+
+    let journal = rig.world.journal.take();
+    assert!(
+        !journal.iter().any(|entry| entry == "press"),
+        "stale pre-reload presses must not trigger reloaded handlers: {journal:?}"
+    );
+
+    // Once the renderer publishes the post-reload snapshot, fresh presses work.
+    assert_eq!(client.publish(), 1);
+    assert!(client.rev > pre_reload_rev);
+    let post_reload_button = client.find(components::button::NAME);
+    assert_eq!(post_reload_button.id, pre_reload_button.id);
+    assert_eq!(
+        post_reload_button.binding_gen,
+        pre_reload_button.binding_gen
+    );
+    assert_eq!(client.label(), "0");
+
+    client.press();
+    rig.settle();
+    assert_eq!(client.publish(), 1);
+    assert_eq!(client.label(), "1");
+    assert_eq!(rig.world.journal.count("press"), 1);
+}

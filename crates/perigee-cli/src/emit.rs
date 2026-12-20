@@ -10,7 +10,7 @@ use perigee_types::value::{Color, Length, PropValue, Span};
 use perigee_types::{OpMode, PropId, StreamMode, shared::Shorthand};
 use serde_json::json;
 
-use crate::descriptor::{Component, Module, ModuleField, ModuleOp, ModuleType};
+use crate::descriptor::{Component, Module, ModuleField, ModuleOp, ModuleType, pascal};
 use crate::outputs::MARK;
 use crate::plugin::Plugin;
 
@@ -264,6 +264,12 @@ fn rust_span(span: &Span) -> String {
 fn rust_measure(measure: &Measure) -> String {
     match measure {
         Measure::Container => "Measure::Container".to_owned(),
+        Measure::FramedContainer(frame) => format!(
+            "Measure::FramedContainer(ContainerFrame {{ metric: {:?}.into(), when: {}, by: {} }})",
+            frame.metric,
+            rust_id(frame.when),
+            rust_id(frame.by),
+        ),
         Measure::Fixed(metric) => format!("Measure::Fixed({metric:?}.into())"),
         Measure::Scroll { axis } => format!("Measure::Scroll {{ axis: PropId({}) }}", axis.0),
         Measure::Island(estimate) => format!("Measure::Island({estimate:?})"),
@@ -856,25 +862,13 @@ pub fn pretty(value: &serde_json::Value) -> String {
 
 // Modules (Rust & Luau)
 
-fn pascal(name: &str) -> String {
-    let mut out = String::new();
-    for part in name.split(['_', '-']) {
-        let mut chars = part.chars();
-        if let Some(first) = chars.next() {
-            out.push(first.to_ascii_uppercase());
-            out.extend(chars);
-        }
-    }
-    out
-}
-
 fn rust_ident(name: &str) -> String {
     const KEYWORDS: &[&str] = &[
-        "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "do",
-        "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "if", "impl", "in", "let",
-        "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref", "return",
-        "static", "struct", "trait", "true", "try", "type", "typeof", "unsafe", "unsized", "use",
-        "virtual", "where", "while", "yield",
+        "gen", "abstract", "as", "async", "await", "become", "box", "break", "const", "continue",
+        "do", "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "if", "impl", "in",
+        "let", "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref",
+        "return", "static", "struct", "trait", "true", "try", "type", "typeof", "unsafe",
+        "unsized", "use", "virtual", "where", "while", "yield",
     ];
     if KEYWORDS.contains(&name) {
         format!("r#{name}")
@@ -884,7 +878,153 @@ fn rust_ident(name: &str) -> String {
 }
 
 fn rust_module_ident(module: &Module) -> String {
-    module.short_name().replace('-', "_")
+    rust_ident(&module.short_name().replace('-', "_"))
+}
+
+fn rust_schema(out: &mut String, name: &str, kind: &ModuleType) -> String {
+    match kind {
+        ModuleType::Null => "()".into(),
+        ModuleType::Bool => "bool".into(),
+        ModuleType::Int => "i64".into(),
+        ModuleType::Number => "f64".into(),
+        ModuleType::String => "String".into(),
+        ModuleType::Any => "Value".into(),
+        ModuleType::Optional(inner) => format!("Option<{}>", rust_schema(out, name, inner)),
+        ModuleType::List(inner) => format!("Vec<{}>", rust_schema(out, name, inner)),
+        ModuleType::Map(inner) => format!("BTreeMap<String, {}>", rust_schema(out, name, inner)),
+        ModuleType::Choice(items) => {
+            line!(
+                out,
+                "    #[derive(Clone, Debug, PartialEq)]\n    pub enum {name} {{"
+            );
+            for item in items {
+                line!(out, "        {},", pascal(item));
+            }
+            line!(out, "    }}\n    impl ModuleValue for {name} {{");
+            line!(
+                out,
+                "        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {{"
+            );
+            line!(
+                out,
+                "            match String::from_module_value(value)?.as_str() {{"
+            );
+            for item in items {
+                line!(
+                    out,
+                    "                {item:?} => Ok(Self::{}),",
+                    pascal(item)
+                );
+            }
+            line!(
+                out,
+                "                _ => Err(invalid()),\n            }}\n        }}"
+            );
+            line!(
+                out,
+                "        fn into_module_value(self) -> Result<Value, ModuleFault> {{"
+            );
+            line!(out, "            Ok(Value::Str(match self {{");
+            for item in items {
+                line!(out, "                Self::{} => {item:?},", pascal(item));
+            }
+            line!(out, "            }}.to_owned()))\n        }}\n    }}");
+            name.into()
+        }
+        ModuleType::Record(fields) => {
+            rust_record(out, name, fields);
+            name.into()
+        }
+    }
+}
+
+fn rust_record(out: &mut String, name: &str, fields: &[ModuleField]) {
+    let mut members = String::new();
+    for field in fields {
+        let child = format!("{name}{}", pascal(&field.name));
+        let ty = rust_schema(out, &child, &field.kind);
+        let ty = if field.required {
+            ty
+        } else {
+            format!("Option<{ty}>")
+        };
+        line!(members, "        pub {}: {ty},", rust_ident(&field.name));
+    }
+    line!(
+        out,
+        "    #[derive(Clone, Debug, PartialEq)]\n    pub struct {name} {{\n{members}    }}"
+    );
+    line!(out, "    impl ModuleValue for {name} {{");
+    line!(
+        out,
+        "        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {{"
+    );
+    let mutable = if fields.is_empty() { "" } else { "mut " };
+    line!(
+        out,
+        "            let Value::Record({mutable}fields) = value else {{ return Err(invalid()) }};"
+    );
+    line!(out, "            let result = Self {{");
+    for field in fields {
+        let key = &field.name;
+        let fallback = if field.required {
+            "ok_or_else(invalid)?"
+        } else {
+            "unwrap_or(Value::Null)"
+        };
+        line!(
+            out,
+            "                {}: ModuleValue::from_module_value(fields.remove({key:?}).{fallback})?,",
+            rust_ident(key)
+        );
+    }
+    line!(out, "            }};");
+    line!(
+        out,
+        "            if !fields.is_empty() {{ return Err(invalid()) }}"
+    );
+    line!(out, "            Ok(result)\n        }}");
+    line!(
+        out,
+        "        fn into_module_value(self) -> Result<Value, ModuleFault> {{"
+    );
+    line!(out, "            let {mutable}fields = BTreeMap::new();");
+    for field in fields {
+        let key = &field.name;
+        let ident = rust_ident(key);
+        if field.required {
+            line!(
+                out,
+                "            fields.insert({key:?}.to_owned(), self.{ident}.into_module_value()?);"
+            );
+        } else {
+            line!(
+                out,
+                "            if let Some(value) = self.{ident} {{ fields.insert({key:?}.to_owned(), value.into_module_value()?); }}"
+            );
+        }
+    }
+    line!(
+        out,
+        "            Ok(Value::Record(fields))\n        }}\n    }}"
+    );
+}
+
+fn rust_operation_types(out: &mut String, op: &ModuleOp) {
+    let name = pascal(&op.spec.name);
+    if op.args.is_empty() {
+        line!(out, "    pub type {name}Args = ();");
+    } else {
+        rust_record(out, &format!("{name}Args"), &op.args);
+    }
+    let result = format!("{name}Result");
+    let kind = op.result.as_ref().unwrap_or(&ModuleType::Null);
+    if matches!(kind, ModuleType::Choice(_) | ModuleType::Record(_)) {
+        rust_schema(out, &result, kind);
+    } else {
+        let ty = rust_schema(out, &format!("{result}Item"), kind);
+        line!(out, "    pub type {result} = {ty};");
+    }
 }
 
 pub fn rust_modules(plugin: &Plugin) -> String {
@@ -896,12 +1036,13 @@ pub fn rust_modules(plugin: &Plugin) -> String {
     out += "    ModuleFault, ModuleLimits, ModuleOpSpec, ModuleSpec, OpId, OpMode, SessionGen, StreamMode,\n";
     out += "    Value, Version,\n";
     out += "};\n\n";
+    out += include_str!("module_adapter.rs.in");
     out += "/// Every module descriptor of this plugin.\n";
     out += "pub fn modules() -> Vec<ModuleSpec> {\n    vec![";
     let calls: Vec<_> = plugin
         .modules
         .iter()
-        .map(|module| format!("spec_{}()", rust_module_ident(module)))
+        .map(|module| format!("spec_{}()", module.short_name().replace('-', "_")))
         .collect();
     out += &calls.join(", ");
     out += "]\n}\n";
@@ -914,11 +1055,12 @@ pub fn rust_modules(plugin: &Plugin) -> String {
 fn rust_module(out: &mut String, module: &Module) {
     let spec = &module.spec;
     let mod_ident = rust_module_ident(module);
+    let spec_ident = module.short_name().replace('-', "_");
     let type_name = pascal(module.short_name());
     let script = format!("../luau/{}.luau", module.short_name());
 
     out.push('\n');
-    line!(out, "pub fn spec_{mod_ident}() -> ModuleSpec {{");
+    line!(out, "pub fn spec_{spec_ident}() -> ModuleSpec {{");
     line!(out, "    {mod_ident}::spec()");
     line!(out, "}}");
 
@@ -938,6 +1080,9 @@ fn rust_module(out: &mut String, module: &Module) {
             "    pub const OP_{upper}: OpId = OpId({});",
             op.spec.id.0
         );
+    }
+    for op in &module.ops {
+        rust_operation_types(out, op);
     }
     line!(out, "\n    pub fn spec() -> ModuleSpec {{");
     line!(out, "        ModuleSpec {{");
@@ -1028,14 +1173,16 @@ fn rust_module(out: &mut String, module: &Module) {
             }
         }
         let method = rust_ident(&op.spec.name);
+        let name = pascal(&op.spec.name);
+        let result = format!("{mod_ident}::{name}Result");
         let ret = match op.spec.mode {
-            OpMode::Sync => "Result<Value, ModuleFault>",
-            OpMode::Async => "Result<PendingWork, ModuleFault>",
-            OpMode::Stream(_) => "Result<Subscription, ModuleFault>",
+            OpMode::Sync => result,
+            OpMode::Async => format!("Pending<{result}>"),
+            OpMode::Stream(_) => format!("Stream<{result}>"),
         };
         line!(
             out,
-            "    fn {method}(&mut self, cx: &mut Call<'_>, args: Value) -> {ret};"
+            "    fn {method}(&mut self, cx: &mut Call<'_>, args: {mod_ident}::{name}Args) -> Result<{ret}, ModuleFault>;"
         );
     }
     line!(
@@ -1073,19 +1220,27 @@ fn rust_module(out: &mut String, module: &Module) {
             let (expected, wrapped) = match op.spec.mode {
                 OpMode::Sync => (
                     "OpMode::Sync",
-                    format!("Reply::Ready(self.0.{method}(cx, args)?)"),
+                    format!(
+                        "Reply::Ready(self.0.{method}(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)"
+                    ),
                 ),
                 OpMode::Async => (
                     "OpMode::Async",
-                    format!("Reply::Pending(self.0.{method}(cx, args)?)"),
+                    format!(
+                        "Reply::Pending(self.0.{method}(cx, ModuleValue::from_module_value(args)?)?.0)"
+                    ),
                 ),
                 OpMode::Stream(StreamMode::State) => (
                     "OpMode::Stream(StreamMode::State)",
-                    format!("Reply::Stream(self.0.{method}(cx, args)?)"),
+                    format!(
+                        "Reply::Stream(self.0.{method}(cx, ModuleValue::from_module_value(args)?)?.0)"
+                    ),
                 ),
                 OpMode::Stream(StreamMode::Ordered) => (
                     "OpMode::Stream(StreamMode::Ordered)",
-                    format!("Reply::Stream(self.0.{method}(cx, args)?)"),
+                    format!(
+                        "Reply::Stream(self.0.{method}(cx, ModuleValue::from_module_value(args)?)?.0)"
+                    ),
                 ),
             };
             line!(

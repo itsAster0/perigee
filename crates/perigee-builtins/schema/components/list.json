@@ -11,8 +11,12 @@
   "props": [
     { "id": 1, "name": "estimated_row_height", "type": { "number": { "min": 1, "max": 10000 } }, "default": 64, "effect": "paint" },
     { "id": 2, "name": "anchor_key", "type": "string", "effect": "paint", "doc": "Stable key to keep anchored across updates." },
-    { "id": 3, "name": "overscan", "type": { "int": { "min": 0, "max": 100 } }, "default": 4, "effect": "paint" },
-    { "id": 4, "name": "axis", "type": { "choice": ["vertical", "horizontal"] }, "default": "vertical" }
+    { "id": 3, "name": "overscan", "type": { "int": { "min": 0, "max": 100 } }, "default": 4, "effect": "paint", "doc": "Extra rows on each side, subject to the window budget." },
+    { "id": 4, "name": "axis", "type": { "choice": ["vertical", "horizontal"] }, "default": "vertical" },
+    { "id": 5, "name": "content_extent", "type": { "number": { "min": 0 } }, "effect": "paint", "doc": "Full logical scroll length including unmounted rows." },
+    { "id": 6, "name": "window_offset", "type": { "number": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Logical origin of the mounted child rectangles." },
+    { "id": 7, "name": "viewport_top", "type": { "number": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Logical offset to restore on mount or a new scroll revision." },
+    { "id": 8, "name": "scroll_revision", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Advance for jumps and anchor corrections. Native scroll feedback keeps the revision." }
   ],
   "events": [
     {
@@ -21,7 +25,11 @@
       "payload": [
         { "id": 1, "name": "top_px", "type": "int", "required": true },
         { "id": 2, "name": "height_px", "type": { "int": { "min": 0 } }, "required": true },
-        { "id": 3, "name": "velocity", "type": "number", "required": true }
+        { "id": 3, "name": "velocity", "type": "number", "required": true },
+        { "id": 4, "name": "density", "type": { "number": { "min": 0.001 } } },
+        { "id": 5, "name": "overscan", "type": { "int": { "min": 0, "max": 100 } } },
+        { "id": 6, "name": "scroll_revision", "type": { "int": { "min": 0 } } },
+        { "id": 7, "name": "cross_px", "type": { "int": { "min": 0 } } }
       ]
     }
   ]

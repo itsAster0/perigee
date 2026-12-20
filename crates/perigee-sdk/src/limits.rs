@@ -1,11 +1,30 @@
 //! How much an app lets its scripts use, and the accounts that enforce it.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const KIB: usize = 1024;
 const MIB: usize = 1024 * KIB;
+
+/// Per-plugin ceilings inside the host's shared plugin budgets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PluginLimits {
+    pub slots: usize,
+    pub pending_bytes: usize,
+    pub subscriptions: usize,
+}
+
+impl Default for PluginLimits {
+    fn default() -> Self {
+        Self {
+            slots: 2,
+            pending_bytes: MIB,
+            subscriptions: 16,
+        }
+    }
+}
 
 /// The host sets these once. Every value is a maximum.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,11 +52,20 @@ pub struct Limits {
     pub text_cache_bytes: usize,
     pub workers: usize,
     pub workers_per_plugin: usize,
+    /// Shared payload byte budget across all plugin tasks and stream buffers.
+    pub pending_bytes: usize,
+    /// Shared active subscription ceiling across all plugins.
+    pub subscriptions: usize,
+    /// Per-plugin overrides keyed by qualified plugin ID.
+    pub plugins: BTreeMap<String, PluginLimits>,
     /// One tree. Checked before a node is made.
     pub nodes: usize,
     pub depth: usize,
-    /// Script time in one turn.
+    /// CPU time that a script may use in one turn. Waiting for the CPU doesn't count.
     pub turn_ms: u64,
+    /// How long one turn may last in all, for a script that is blocked or gets no CPU time. At
+    /// least `turn_ms`.
+    pub turn_elapsed_ms: u64,
 }
 
 impl Default for Limits {
@@ -59,9 +87,13 @@ impl Default for Limits {
             text_cache_bytes: 2 * MIB,
             workers: 4,
             workers_per_plugin: 2,
+            pending_bytes: 2 * MIB,
+            subscriptions: 64,
+            plugins: BTreeMap::new(),
             nodes: 20_000,
             depth: 100,
             turn_ms: 250,
+            turn_elapsed_ms: 2_000,
         }
     }
 }
@@ -82,7 +114,40 @@ impl fmt::Display for InvalidLimit {
 impl std::error::Error for InvalidLimit {}
 
 impl Limits {
+    /// A stuck script holds up every screen of its engine, so no host can wait longer than this.
+    pub const MAX_TURN_MS: u64 = 5_000;
+    pub const MAX_TURN_ELAPSED_MS: u64 = 30_000;
+
+    /// Returns the configured limits for `plugin`, or the host-clamped defaults.
+    pub fn plugin_limits(&self, plugin: &str) -> PluginLimits {
+        if let Some(&configured) = self.plugins.get(plugin) {
+            return configured;
+        }
+        let defaults = PluginLimits::default();
+        PluginLimits {
+            slots: self.workers_per_plugin,
+            pending_bytes: defaults.pending_bytes.min(self.pending_bytes),
+            subscriptions: defaults.subscriptions.min(self.subscriptions),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), InvalidLimit> {
+        let check_bound = |name: &'static str, value: usize| -> Result<(), InvalidLimit> {
+            if value == 0 {
+                return Err(InvalidLimit {
+                    name,
+                    why: "is zero",
+                });
+            }
+            // Sums and products of limits below this can't overflow.
+            if value > isize::MAX as usize / KIB {
+                return Err(InvalidLimit {
+                    name,
+                    why: "is too large",
+                });
+            }
+            Ok(())
+        };
         let sizes = [
             ("host_heap_bytes", self.host_heap_bytes),
             ("ui_contexts", self.ui_contexts),
@@ -102,27 +167,35 @@ impl Limits {
             ("text_cache_bytes", self.text_cache_bytes),
             ("workers", self.workers),
             ("workers_per_plugin", self.workers_per_plugin),
+            ("pending_bytes", self.pending_bytes),
+            ("subscriptions", self.subscriptions),
             ("nodes", self.nodes),
             ("depth", self.depth),
-            (
-                "turn_ms",
-                usize::try_from(self.turn_ms).unwrap_or(usize::MAX),
-            ),
         ];
         for (name, value) in sizes {
-            if value == 0 {
-                return Err(InvalidLimit {
-                    name,
-                    why: "is zero",
-                });
-            }
-            // Sums and products of limits below this can't overflow.
-            if value > isize::MAX as usize / KIB {
-                return Err(InvalidLimit {
-                    name,
-                    why: "is too large",
-                });
-            }
+            check_bound(name, value)?;
+        }
+        let turns = [
+            ("turn_ms", self.turn_ms, Self::MAX_TURN_MS),
+            (
+                "turn_elapsed_ms",
+                self.turn_elapsed_ms,
+                Self::MAX_TURN_ELAPSED_MS,
+            ),
+        ];
+        for (name, value, most) in turns {
+            let why = match value {
+                0 => "is zero",
+                _ if value > most => "is too large",
+                _ => continue,
+            };
+            return Err(InvalidLimit { name, why });
+        }
+        if self.turn_elapsed_ms < self.turn_ms {
+            return Err(InvalidLimit {
+                name: "turn_elapsed_ms",
+                why: "is shorter than turn_ms",
+            });
         }
         let inside = [
             ("ui_heap_bytes", self.ui_heap_bytes, self.host_heap_bytes),
@@ -134,13 +207,43 @@ impl Limits {
             ("surface_bytes", self.surface_bytes, self.engine_bytes),
             ("workers_per_plugin", self.workers_per_plugin, self.workers),
         ];
-        match inside.iter().find(|(_, part, whole)| part > whole) {
-            Some((name, ..)) => Err(InvalidLimit {
+        if let Some((name, ..)) = inside.iter().find(|(_, part, whole)| part > whole) {
+            return Err(InvalidLimit {
                 name,
                 why: "is larger than what contains it",
-            }),
-            None => Ok(()),
+            });
         }
+        for (plugin, limits) in &self.plugins {
+            if plugin.is_empty() {
+                return Err(InvalidLimit {
+                    name: "plugins",
+                    why: "has an empty plugin ID",
+                });
+            }
+            check_bound("plugins.slots", limits.slots)?;
+            check_bound("plugins.pending_bytes", limits.pending_bytes)?;
+            check_bound("plugins.subscriptions", limits.subscriptions)?;
+            let plugin_inside = [
+                ("plugins.slots", limits.slots, self.workers),
+                (
+                    "plugins.pending_bytes",
+                    limits.pending_bytes,
+                    self.pending_bytes,
+                ),
+                (
+                    "plugins.subscriptions",
+                    limits.subscriptions,
+                    self.subscriptions,
+                ),
+            ];
+            if let Some((name, ..)) = plugin_inside.iter().find(|(_, part, whole)| part > whole) {
+                return Err(InvalidLimit {
+                    name,
+                    why: "is larger than what contains it",
+                });
+            }
+        }
+        Ok(())
     }
 }
 
@@ -227,6 +330,14 @@ impl Pool {
         Ok(())
     }
 
+    fn add(&self, amount: usize) {
+        let before = self.0.used.fetch_add(amount, Ordering::AcqRel);
+        self.0.peak.fetch_max(before + amount, Ordering::Relaxed);
+        if let Some(parent) = &self.0.parent {
+            parent.add(amount);
+        }
+    }
+
     fn give_back(&self, amount: usize) {
         self.0.used.fetch_sub(amount, Ordering::AcqRel);
         if let Some(parent) = &self.0.parent {
@@ -254,6 +365,28 @@ impl Pool {
 impl Reservation {
     pub fn amount(&self) -> usize {
         self.amount
+    }
+
+    /// Resizes this reservation in place. If growing fails, the previous reservation stays intact.
+    pub fn resize(&mut self, amount: usize) -> Result<(), Full> {
+        if amount > self.amount {
+            self.pool.take(amount - self.amount)?;
+        } else if amount < self.amount {
+            self.pool.give_back(self.amount - amount);
+        }
+        self.amount = amount;
+        Ok(())
+    }
+
+    /// Charges memory that already exists, even past the ceiling. New reservations then fail until
+    /// enough is released. Use `resize` when refusing is still possible.
+    pub fn charge(&mut self, amount: usize) {
+        if amount > self.amount {
+            self.pool.add(amount - self.amount);
+        } else {
+            self.pool.give_back(self.amount - amount);
+        }
+        self.amount = amount;
     }
 }
 

@@ -27,6 +27,10 @@ impl Clock for FixedClock {
         self.monotonic
     }
 
+    fn thread_cpu_ms(&self) -> u64 {
+        0
+    }
+
     fn wall_ms(&self) -> i64 {
         self.wall
     }

@@ -6,6 +6,10 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Hot reload and inspection. Only debug bridges and tests turn it on.
+dev-tools = []
+
 [dependencies]
 perigee-layout.workspace = true
 perigee-pack.workspace = true
@@ -13,8 +17,10 @@ perigee-sdk.workspace = true
 perigee-types.workspace = true
 perigee-ui.workspace = true
 perigee-vm.workspace = true
+rustix.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+perigee-core = { path = ".", features = ["dev-tools"] }
 perigee-builtins.workspace = true
 perigee-test.workspace = true

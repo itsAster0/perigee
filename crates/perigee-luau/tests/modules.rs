@@ -170,6 +170,7 @@ impl Harness {
             .create(VmConfig {
                 heap,
                 turn_ms: 1_000,
+                turn_elapsed_ms: 1_000,
                 clock: Arc::new(ManualClock::new()),
                 components: components.clone(),
                 scripts: Arc::new(scripts),
@@ -1232,6 +1233,52 @@ fn pre_resolved_pending_handle_delivers_without_yielding() {
         .resolve_task(TaskId(601), owner, Ok(Value::Str("ONE".into())))
         .expect("resolve p1");
     assert_eq!(harness.texts(), ["ONE+TWO"]);
+}
+
+#[test]
+fn cancelling_an_awaited_pending_handle_finishes_its_waiter_once() {
+    let mut harness = Harness::new(
+        &[("@acme/echo", ECHO_MODULE)],
+        &["@acme/echo"],
+        Box::new(|_, _, _, _, _| Ok(ModuleCallOutcome::Pending(TaskId(650)))),
+    );
+    harness
+        .mount(
+            &[(
+                "main.luau",
+                r#"--!strict
+                local ui = require("@perigee/std")
+                local echo = require("@acme/echo")
+                return function()
+                    local status, set_status = ui.signal("waiting")
+                    local pending = echo.fetch("query")
+                    local waiter = ui.spawn(function()
+                        set_status(ui.await(pending))
+                    end)
+                    return ui.View({
+                        ui.Text({ text = status }),
+                        ui.Button({
+                            label = "Cancel",
+                            on_press = function()
+                                pending.cancel()
+                                pending.cancel()
+                                set_status(if waiter.done() then "done" else "suspended")
+                            end,
+                        }),
+                    })
+                end"#,
+            )],
+            &["@acme/echo"],
+        )
+        .expect("mount");
+    let owner = harness.state.calls[0].owner;
+    harness.press("Cancel");
+    assert_eq!(harness.state.cancelled_tasks, [TaskId(650)]);
+    assert_eq!(harness.texts()[0], "done");
+    harness
+        .resolve_task(TaskId(650), owner, Ok(Value::Str("late".into())))
+        .expect("late completion");
+    assert_eq!(harness.texts()[0], "done");
 }
 
 #[test]

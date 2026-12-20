@@ -280,8 +280,13 @@ pub(crate) struct HeadlessArrival {
 pub(crate) enum HeadlessEnd {
     Completed,
     Cancelled,
-    Deadline,
     Failed(VmFault),
+}
+
+const DEADLINE_MESSAGE: &str = "headless context deadline exceeded";
+
+fn expired(deadline_ms: Option<u64>, clock: &dyn Clock) -> bool {
+    deadline_ms.is_some_and(|deadline| clock.monotonic_ms() >= deadline)
 }
 
 /// One live headless execution context on the engine thread.
@@ -310,6 +315,7 @@ impl HeadlessContext {
         let vm = ports.factory.create(VmConfig {
             heap: arrival.heap,
             turn_ms: limits.turn_ms,
+            turn_elapsed_ms: limits.turn_elapsed_ms,
             clock: ports.clock.clone(),
             components: components.clone(),
             scripts: ports.registry.scripts().clone(),
@@ -347,13 +353,13 @@ impl HeadlessContext {
         };
 
         let env = ScriptInput::Env(Arc::new(arrival.env));
-        ctx.enter(ports, |vm, host| {
-            vm.dispatch(&env, host)?;
-            if let Some((value, _room)) = arrival.input {
-                vm.dispatch(&ScriptInput::Data(value), host)?;
-            }
-            vm.mount(&program, host)
-        })?;
+        ctx.enter(ports, |vm, host| vm.dispatch(&env, host))?;
+        if let Some((value, _room)) = arrival.input {
+            ctx.enter(ports, |vm, host| {
+                vm.dispatch(&ScriptInput::Data(value), host)
+            })?;
+        }
+        ctx.enter(ports, |vm, host| vm.mount(&program, host))?;
         ports
             .observers
             .emit_lifecycle(LifecycleEvent::HeadlessStarted {
@@ -368,6 +374,23 @@ impl HeadlessContext {
 
     pub fn is_subscribed(&self, channel: &str) -> bool {
         self.mail.is_subscribed(channel)
+    }
+
+    pub fn can_dispatch(&self, ports: &Ports) -> bool {
+        !self.mail.is_cancelled()
+            && !self.mail.is_disposed()
+            && !expired(self.deadline_ms, &*ports.clock)
+    }
+
+    fn check_deadline(&self, ports: &Ports) -> Result<(), VmFault> {
+        if expired(self.deadline_ms, &*ports.clock) {
+            return Err(VmFault::new(
+                FaultCode::Deadline,
+                Phase::Task,
+                DEADLINE_MESSAGE,
+            ));
+        }
+        Ok(())
     }
 
     pub fn next_deadline(&self) -> Option<u64> {
@@ -452,10 +475,8 @@ impl HeadlessContext {
         if self.mail.is_disposed() {
             return Err(HeadlessEnd::Completed);
         }
+        self.check_deadline(ports).map_err(HeadlessEnd::Failed)?;
         let now = ports.clock.monotonic_ms();
-        if self.deadline_ms.is_some_and(|deadline| now >= deadline) {
-            return Err(HeadlessEnd::Deadline);
-        }
 
         // Expire any tasks whose deadlines have passed.
         for (key, mf) in self.tasks.expire_due(now) {
@@ -512,6 +533,7 @@ impl HeadlessContext {
         ports: &Ports,
         run: impl FnOnce(&mut dyn ScriptVm, &mut dyn Host) -> Result<(), VmFault>,
     ) -> Result<(), VmFault> {
+        self.check_deadline(ports)?;
         let mut again = false;
         let mut host = HeadlessHost {
             owners: &mut self.owners,
@@ -522,9 +544,11 @@ impl HeadlessContext {
             stream_hub: &ports.streams,
             observers: &ports.observers,
             clock: &*ports.clock,
+            deadline_ms: self.deadline_ms,
             again: &mut again,
         };
         let result = run(&mut *self.vm, &mut host);
+        self.check_deadline(ports)?;
         if result.is_ok() {
             self.again |= again;
         }
@@ -544,6 +568,7 @@ impl HeadlessContext {
             stream_hub: &ports.streams,
             observers: &ports.observers,
             clock: &*ports.clock,
+            deadline_ms: self.deadline_ms,
             again: &mut again,
         };
         self.vm.dispose(&mut host);
@@ -561,6 +586,7 @@ struct HeadlessHost<'a> {
     stream_hub: &'a StreamHub,
     observers: &'a Observers,
     clock: &'a dyn Clock,
+    deadline_ms: Option<u64>,
     again: &'a mut bool,
 }
 
@@ -636,6 +662,9 @@ impl Host for HeadlessHost<'_> {
         args: Value,
         timeout_ms: Option<u64>,
     ) -> Result<ModuleCallOutcome, HostError> {
+        if expired(self.deadline_ms, self.clock) {
+            return Err(HostError::new(FaultCode::Deadline, DEADLINE_MESSAGE));
+        }
         if !self.owners.is_alive(owner) {
             return Err(HostError::new(
                 FaultCode::StaleHandle,
@@ -661,7 +690,7 @@ impl Host for HeadlessHost<'_> {
                 };
                 let slot = self.workers.submit(SubmitRequest {
                     key,
-                    plugin: prepared.module,
+                    plugin: prepared.plugin,
                     arg_bytes: prepared.arg_bytes,
                     limits: prepared.limits,
                     session_scoped: prepared.session_scoped,
@@ -678,6 +707,7 @@ impl Host for HeadlessHost<'_> {
             }
             Reply::Stream(subscription) => {
                 let opened = self.streams.open(
+                    &prepared.plugin,
                     owner,
                     scope.session,
                     prepared.session_scoped,
