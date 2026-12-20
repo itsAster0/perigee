@@ -49,7 +49,7 @@ pub fn scopes() -> Vec<Scope> {
     ]
 }
 
-fn lower(name: impl std::fmt::Debug) -> String {
+pub fn lower(name: impl std::fmt::Debug) -> String {
     format!("{name:?}").to_lowercase()
 }
 

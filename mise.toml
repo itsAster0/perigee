@@ -62,6 +62,11 @@ export CXXSTDLIB_aarch64_linux_android=c++_static
 boltffi pack android --release --deny-skipped
 """
 
+[tasks.check-android]
+description = "Compile and test the Kotlin modules. Needs the Android SDK and NDK"
+depends = ["bindings"]
+run = "kotlin test"
+
 [tasks.reference-build]
 description = "Build the signed release APK of the plain Compose reference"
 run = "uv run --no-project samples/bench/bench.py build reference"

@@ -1,0 +1,304 @@
+package dev.perigee.compose
+
+import androidx.compose.ui.graphics.Color
+import dev.perigee.api.Binding
+import dev.perigee.api.ControlKind
+import dev.perigee.api.EventPayload
+import dev.perigee.api.NodeRecord
+import dev.perigee.api.Op
+import dev.perigee.api.PropValue
+import dev.perigee.api.PxRect
+import dev.perigee.api.Target
+import dev.perigee.api.ToEngine
+import dev.perigee.api.ToRenderer
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+
+private const val TEXT = 3
+private const val VIEW = 4
+private const val PAD = 5
+private val RECT = PxRect(0, 0, 10, 10)
+private val TAP = EventPayload.of(1)
+
+private fun target(attachment: Long = 1) = Target(1, 1, attachment)
+
+private fun record(id: Long, kind: Int, parent: Long? = 1, generation: Int = 0, text: String? = null) = NodeRecord(
+    id, kind, parent, text?.let { mapOf(1 to PropValue.Str(it)) } ?: emptyMap(),
+    if (generation == 0) Binding.None else Binding(generation, 1), RECT, null,
+)
+
+/** A view with a text and a pad in it. */
+private fun snapshot(revision: Long = 1, attachment: Long = 1, environment: Long = 1) = ToRenderer.Snapshot(
+    target(attachment), revision, environment,
+    listOf(record(1, VIEW, parent = null), record(2, TEXT, text = "one"), record(3, PAD, generation = 1)),
+)
+
+private fun batch(vararg ops: Op, base: Long = 1, revision: Long = base + 1, environment: Long = 1) =
+    ToRenderer.Batch(target(), base, revision, environment, ops.toList())
+
+private fun say(text: String, node: Long = 2) = Op.Set(node, mapOf(1 to PropValue.Str(text)))
+
+class NodeStoreTest {
+    /** Skips the bytes. `VectorsTest` covers them. */
+    private fun Rig.receive(message: ToRenderer) = renderer.receiveForTest(message)
+    private fun Rig.ready() = start().also { it.receive(snapshot()); it.engine.sent.clear() }
+    private fun Rig.text(id: Long = 2) =
+        (node(id).look.props as dev.perigee.builtins.generated.TextProps).text.plain
+
+    private fun resync(seen: Long) = ToEngine.Control(target(), ControlKind.Resync, seen)
+
+    @Test
+    fun incompatible_message_changes_nothing_and_is_not_repaired() {
+        val bad = listOf(
+            Op.Set(2, mapOf(77 to PropValue.Bool(true))),
+            Op.Set(2, mapOf(1 to PropValue.Bool(true))),
+            Op.Set(2, mapOf(0x7fff0 to PropValue.Bool(true))),
+            Op.Set(3, mapOf(99 to PropValue.Bool(true))),
+            Op.Create(9, 40),
+        )
+        for (op in bad) {
+            val rig = Rig().ready()
+            rig.receive(batch(say("two"), op))
+            assertEquals(listOf<ToEngine>(ToEngine.Control(target(), ControlKind.Detach, 0)), rig.replies, "$op")
+            assertEquals("incompatible", rig.problems.single().code)
+        }
+    }
+
+    @Test
+    fun message_of_another_version_is_reported() {
+        val rig = Rig().start()
+        rig.deliver(byteArrayOf(99, 0, 2))
+        assertEquals(emptyList(), rig.problems)
+        rig.main()
+        assertEquals("protocol", rig.problems.single().code)
+    }
+
+    @Test
+    fun gap_changes_nothing_and_asks_once() {
+        val gaps = listOf(
+            batch(say("two"), say("x", node = 9)),
+            batch(say("two"), base = 4),
+            batch(say("two"), Op.Create(2, TEXT)),
+            batch(say("two"), Op.Create(9, TEXT)),
+            batch(say("two"), Op.Create(9, TEXT), Op.Insert(9, 1, 5)),
+            batch(say("two"), Op.Move(1, 1, 0)),
+            batch(say("two"), Op.Remove(2), Op.Remove(2)),
+            batch(say("two"), Op.Bind(3, Binding(1, 1))),
+        )
+        for (message in gaps) {
+            val rig = Rig().ready()
+            rig.receive(message)
+            rig.receive(batch(say("three"), base = message.revision))
+            assertEquals(listOf<ToEngine>(resync(message.revision)), rig.replies, "$message")
+            assertEquals("one", rig.text())
+            assertEquals(1, rig.store.revision)
+            rig.receive(snapshot(revision = 9))
+            assertEquals(ToEngine.Ack(target(), 9), rig.replies.last())
+            assertEquals(emptyList(), rig.problems)
+        }
+    }
+
+    @Test
+    fun bad_repair_snapshot_gives_up() {
+        val rig = Rig().ready()
+        rig.receive(batch(say("x", node = 9)))
+        rig.receive(ToRenderer.Snapshot(target(), 3, 1, listOf(record(1, VIEW, parent = 8))))
+        assertEquals("incompatible", rig.problems.single().code)
+        assertEquals(1, rig.engine.listeners.size)
+    }
+
+    @Test
+    fun ack_sent_after_commit_only() {
+        val rig = Rig().start()
+        val seen = ArrayList<Long>()
+        rig.engine.onSend = { if (it is ToEngine.Ack) seen += rig.store.revision }
+        rig.receive(snapshot())
+        rig.receive(batch(say("two")))
+        assertEquals(listOf(1L, 2L), seen)
+        assertEquals(0, rig.renderer.presented, "nothing has been drawn")
+    }
+
+    @Test
+    fun duplicate_is_acked_again_but_not_applied() {
+        val rig = Rig().ready()
+        rig.receive(batch(say("two")))
+        rig.receive(batch(say("another")))
+        assertEquals("two", rig.text())
+        assertEquals(List<ToEngine>(2) { ToEngine.Ack(target(), 2) }, rig.replies)
+    }
+
+    @Test
+    fun late_batch_from_old_attachment_is_dropped() {
+        val rig = Rig().ready()
+        rig.deliver(byteArrayOf(99, 0, 2))
+        rig.renderer.stop()
+        rig.renderer.start()
+        rig.main()
+        rig.receive(batch(say("two")))
+        assertEquals(emptyList(), rig.problems)
+        assertEquals(0, rig.store.revision)
+    }
+
+    @Test
+    fun listener_cannot_reenter_partial_commit() {
+        val rig = Rig()
+        rig.pad.onConnect = { pad ->
+            assertEquals(1, rig.store.revision)
+            pad.emitter.emit(TAP)
+            assertEquals(emptyList(), rig.replies)
+        }
+        rig.start().receive(snapshot())
+        assertEquals(
+            listOf(ToEngine.Ack(target(), 1), ToEngine.Event(target(), 3, 1, 1, 1, 1, emptyMap())), rig.replies,
+        )
+    }
+
+    @Test
+    fun failing_listener_gets_one_fresh_renderer() {
+        val rig = Rig()
+        var emitter: Emitter? = null
+        rig.pad.onConnect = { pad ->
+            emitter = emitter ?: pad.emitter
+            error("broken")
+        }
+        rig.start().receive(snapshot())
+        assertEquals(listOf<ToEngine>(ToEngine.Control(target(), ControlKind.Detach, 0)), rig.replies)
+        assertEquals(2, rig.engine.listeners.size)
+        emitter!!.emit(TAP)
+        assertEquals(1, rig.replies.size, "input of the old one is off")
+        rig.receive(snapshot(attachment = 2, environment = 2))
+        assertEquals("renderer", rig.problems.single().code)
+        assertEquals(2, rig.engine.listeners.size)
+        assertEquals(List(2) { "disconnect 3" }, rig.pad.journal, "each half-made one is cleaned up")
+    }
+
+    @Test
+    fun fresh_renderer_recovers() {
+        val rig = Rig()
+        var broken = true
+        rig.pad.onConnect = { if (broken) { broken = false; error("once") } }
+        rig.start().receive(snapshot())
+        rig.receive(snapshot(attachment = 2, environment = 2))
+        assertEquals(emptyList(), rig.problems)
+        assertEquals(listOf("disconnect 3", "connect 3"), rig.pad.journal)
+        assertEquals(ToEngine.Ack(target(2), 1), rig.replies.last())
+    }
+
+    @Test
+    fun reused_binding_resets_listeners() {
+        val rig = Rig().ready()
+        rig.receive(batch(Op.Bind(3, Binding(2, 1))))
+        rig.receive(batch(Op.Set(3, mapOf(1 to PropValue.Number(2.0))), base = 2))
+        assertEquals(listOf("connect 3", "reset 3"), rig.pad.journal)
+        rig.receive(batch(Op.Remove(3), base = 3))
+        assertEquals("disconnect 3", rig.pad.journal.last())
+    }
+
+    @Test
+    fun late_press_cannot_reach_new_binding() {
+        val rig = Rig().ready()
+        val old = rig.node(3).look.emitter
+        rig.receive(batch(Op.Bind(3, Binding(2, 1))))
+        rig.engine.sent.clear()
+        old.emit(TAP)
+        rig.node(3).look.emitter.emit(TAP)
+        assertEquals(listOf(1, 2), rig.replies.map { (it as ToEngine.Event).bindingGeneration })
+        assertEquals(listOf(1L, 2L), rig.replies.map { (it as ToEngine.Event).sequence })
+    }
+
+    @Test
+    fun unbound_event_is_not_sent() {
+        val rig = Rig().ready()
+        rig.receive(batch(Op.Bind(3, Binding(2, 0))))
+        rig.engine.sent.clear()
+        rig.node(3).look.emitter.emit(TAP)
+        assertEquals(emptyList(), rig.replies)
+    }
+
+    @Test
+    fun snapshot_keeps_nodes_and_bindings() {
+        val rig = Rig().ready()
+        val (text, pad) = rig.node(2) to rig.node(3)
+        val emitter = pad.look.emitter
+        rig.receive(snapshot(revision = 5))
+        assertSame(text, rig.node(2))
+        assertSame(pad, rig.node(3))
+        assertSame(emitter, rig.node(3).look.emitter)
+        assertEquals(listOf("connect 3"), rig.pad.journal)
+        val fewer = ToRenderer.Snapshot(target(), 6, 1, listOf(record(1, VIEW, null), record(3, TEXT, text = "x")))
+        rig.receive(fewer)
+        assertNull(rig.store[2])
+        assertNotEquals(pad, rig.node(3))
+        assertEquals(listOf("connect 3", "disconnect 3"), rig.pad.journal)
+    }
+
+    @Test
+    fun moving_a_node_changes_no_look() {
+        val rig = Rig().ready()
+        val looks = listOf(1L, 2L, 3L).map { rig.node(it).look }
+        rig.receive(batch(Op.Place(2, PxRect(5, 5, 10, 10), null)))
+        looks.zip(listOf(1L, 2L, 3L)).forEach { (look, id) -> assertSame(look, rig.node(id).look) }
+        assertEquals(5, rig.node(2).place.rect.x)
+        rig.receive(batch(Op.Move(3, 1, 0), base = 2))
+        assertEquals(listOf(3L, 2L), rig.node(1).look.children.map { it.id })
+        assertSame(looks[1], rig.node(2).look)
+    }
+
+    @Test
+    fun number_can_be_used_again_in_one_batch() {
+        val rig = Rig().ready()
+        rig.receive(batch(Op.Remove(3), Op.Create(3, TEXT), say("new", node = 3), Op.Insert(3, 1, 0)))
+        assertEquals("new", rig.text(3))
+        assertEquals(listOf("connect 3", "disconnect 3"), rig.pad.journal)
+    }
+
+    @Test
+    fun colours_and_text_change_with_the_matching_batch() {
+        val rig = Rig().ready()
+        val night = palette.copy(surface = Color.Black, surfaceInk = Color.White, dark = true)
+        rig.renderer.offer(surroundings(theme = 1, palette = night))
+        assertEquals(palette, rig.store.palette)
+        rig.receive(batch(say("two"), environment = 2))
+        assertEquals(night, rig.store.palette)
+        assertNotNull(rig.store.text)
+    }
+
+    @Test
+    fun missing_surroundings_bring_a_repair() {
+        val rig = Rig().ready()
+        rig.receive(batch(say("two"), environment = 7))
+        assertEquals(listOf<ToEngine>(resync(2)), rig.replies)
+        assertEquals("one", rig.text())
+        rig.receive(snapshot(revision = 3))
+        assertEquals(ToEngine.Ack(target(), 3), rig.replies.last())
+    }
+
+    @Test
+    fun health_needs_something_drawn() {
+        val rig = Rig().ready()
+        rig.renderer.confirmHealthy()
+        assertEquals(emptyList(), rig.replies)
+        rig.renderer.drawn(rig.store.revision)
+        rig.renderer.confirmHealthy()
+        assertEquals(listOf<ToEngine>(ToEngine.Control(target(), ControlKind.ConfirmHealthy, 1)), rig.replies)
+    }
+
+    @Test
+    fun registry_refuses_what_it_cannot_tell_apart_or_draw() {
+        assertFailsWith<IllegalArgumentException> {
+            PlatformRegistry(listOf(TestPlugin(PadBinding(), PadBinding())))
+        }
+        val registry = PlatformRegistry(listOf(TestPlugin(PadBinding())))
+        assertFailsWith<IllegalArgumentException> {
+            registry.select(listOf(dev.perigee.api.ComponentChoice("@test/pad", "@test/other")))
+        }
+        assertFailsWith<IllegalArgumentException> {
+            registry.select(listOf(dev.perigee.api.ComponentChoice("@test/pad", null)))
+        }
+    }
+}

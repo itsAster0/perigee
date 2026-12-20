@@ -231,6 +231,14 @@ pub struct PerigeeControl {
     pub variants: Vec<String>,
 }
 
+/// A component and the control that this engine chose for it.
+#[data]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PerigeeComponent {
+    pub name: String,
+    pub control: Option<String>,
+}
+
 /// What the native side can draw, and what the app chose from it.
 #[data]
 #[derive(Clone, Debug, PartialEq, Eq)]

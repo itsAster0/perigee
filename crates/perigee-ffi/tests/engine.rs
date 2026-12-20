@@ -304,6 +304,17 @@ fn the_engine_thread_cant_wait_for_itself() {
 }
 
 #[test]
+fn components_come_in_the_order_of_their_numbers() {
+    let app = App::new(|_| {});
+    let all = app.engine.components().expect("running");
+    let names: Vec<_> = all.iter().map(|it| it.name.as_str()).collect();
+    assert!(names.is_sorted());
+    assert_eq!(names.len(), 5);
+    let controls: Vec<_> = all.iter().map(|it| it.control.clone()).collect();
+    assert_eq!(controls[0].as_deref(), Some("@perigee/button.test"));
+}
+
+#[test]
 fn the_bundle_hash_is_stable() {
     let app = App::new(|_| {});
     let again = app.engine.load_bundle(vec![]).expect("good");

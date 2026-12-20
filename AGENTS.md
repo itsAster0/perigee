@@ -87,6 +87,8 @@ If docs disagree, the design spec wins, then ARCHITECTURE.md, then the plan. The
 `mise install` sets up the tools. `mise run check` runs formatting, lint, tests, architecture and
 dependency checks, generated code and strict Luau. Run it before saying a task is done.
 
+- `mise run check-android` compiles and tests the Kotlin modules. Run it after changing `android/`,
+  the protocol, its vectors or a descriptor.
 - `mise run generate` after changing a descriptor or `lua/std`.
 - `mise run check-completions` after changing the generator or the Luau tools.
 

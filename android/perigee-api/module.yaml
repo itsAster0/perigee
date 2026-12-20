@@ -1,0 +1,10 @@
+# Perigee's protocol and interfaces. It knows neither Compose nor any binding generator.
+product: jvm/lib
+
+settings:
+  kotlin:
+    allWarningsAsErrors: true
+  jvm:
+    jdk:
+      version: 26
+    release: 17

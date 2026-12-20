@@ -364,6 +364,20 @@ fn vectors_roundtrip() {
     unchanged("messages.json", all);
 }
 
+/// Every component has these props, so a renderer knows them without a descriptor.
+#[test]
+fn shared_fields_are_listed() {
+    let fields = perigee_types::shared::fields().iter().map(|field| {
+        json!({
+            "id": field.prop.id.0,
+            "name": field.prop.name,
+            "group": lower(field.group),
+            "kind": field.prop.kind.describe(),
+        })
+    });
+    unchanged("shared.json", fields.collect());
+}
+
 fn malformed() -> Vec<Json> {
     let whole = to_renderer()[0].1.encode();
     let change = |at: usize, byte: u8| {
@@ -483,13 +497,17 @@ impl Session {
 
     /// The messages arrive, but one before them is missing.
     fn arrive_after_gap(&mut self) {
+        let mut seen = self.client.rev;
         for message in self.client.take() {
             self.steps.push(json!({ "engine": hex(&message.encode()) }));
+            if let ToRenderer::Batch(batch) = message {
+                seen = batch.rev;
+            }
         }
         let control = Control {
             target: self.client.target,
             kind: ControlKind::Resync,
-            seen: self.client.rev,
+            seen,
         };
         self.send("resync", ToEngine::Control(control));
     }

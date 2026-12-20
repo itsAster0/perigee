@@ -5,6 +5,7 @@ Bytes and behaviour that every renderer and transport has to share. They name no
 - `messages.json` lists encoded messages. `type` says which decoder to use. A good one has a `value`,
   and encoding that value gives the same bytes. A bad one has an `error` and must change nothing.
 - `sessions.json` lists conversations between an engine and one renderer, in order.
+- `shared.json` lists the properties that every component accepts.
 
 Steps of a session:
 

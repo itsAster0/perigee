@@ -1,0 +1,119 @@
+package dev.perigee.api
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+/** The same bytes mean the same thing here as in Rust. */
+class ProtocolTest {
+    private val all = Json.vectors("messages.json")
+
+    private fun good(type: String) = all.filter { it["type"] == type && "value" in it }
+
+    @Test
+    fun `messages to the renderer decode to the same values`() {
+        val vectors = good("to_renderer")
+        assertEquals(4, vectors.size)
+        for (vector in vectors) {
+            val message = Protocol.decode(bytes(vector["bytes"] as String))
+            assertEquals(vector["value"], describe(message), vector["name"] as String)
+        }
+    }
+
+    @Test
+    fun `damaged messages are refused for the same reason`() {
+        val bad = all.filter { "error" in it }
+        assertTrue(bad.size >= 9)
+        for (vector in bad) {
+            val error = assertFailsWith<ProtocolException>(vector["name"] as String) {
+                Protocol.decode(bytes(vector["bytes"] as String))
+            }
+            val name = error.reason.name.replace(Regex("(?<!^)([A-Z])"), "_$1").lowercase()
+            assertEquals(vector["error"], name, vector["name"] as String)
+        }
+    }
+
+    @Test
+    fun `messages to the engine have the same bytes`() {
+        val target = Target(7, 3, 0x0102030405060708)
+        val everyProp = run {
+            val batch = good("to_renderer").first()["bytes"] as String
+            val ops = (Protocol.decode(bytes(batch)) as ToRenderer.Batch).ops
+            (ops.first { it is Op.Set } as Op.Set).props
+        }
+        val messages = mapOf(
+            "an event with a payload" to ToEngine.Event(target, 2, 4, 42, 1, 8, everyProp),
+            "an ack" to ToEngine.Ack(target, 42),
+            "attach" to ToEngine.Control(target, ControlKind.Attach, 41),
+            "detach" to ToEngine.Control(target, ControlKind.Detach, 41),
+            "resync" to ToEngine.Control(target, ControlKind.Resync, 41),
+            "healthy" to ToEngine.Control(target, ControlKind.ConfirmHealthy, 41),
+            "an environment" to ToEngine.Surroundings(target, 6, environment),
+        )
+        val vectors = good("to_engine")
+        assertEquals(messages.keys, vectors.map { it["name"] }.toSet())
+        for (vector in vectors) {
+            assertEquals(vector["bytes"], hex(Protocol.encode(messages.getValue(vector["name"] as String))), "${vector["name"]}")
+        }
+        assertEquals(good("env").single()["bytes"], hex(Protocol.encode(environment)))
+    }
+
+    @Test
+    fun `text questions and answers match`() {
+        val vectors = good("text_request")
+        assertEquals(3, vectors.size)
+        for (vector in vectors) {
+            val request = Protocol.decodeTextRequest(bytes(vector["bytes"] as String))
+            assertEquals(vector["value"], describe(request), vector["name"] as String)
+        }
+        val metrics = TextMetrics(310, 88, floatArrayOf(30.25f, 74.25f), intArrayOf(3, 6), 2, true)
+        assertEquals(good("text_metrics").single()["bytes"], hex(Protocol.encode(metrics)))
+    }
+
+    @Test
+    fun `host data matches`() {
+        val vector = good("value").single()
+        assertEquals(vector["bytes"], hex(Protocol.encodeData(vector["value"])))
+        // An emoji sorts after every other character in UTF-8, but not in UTF-16.
+        val sorted = hex(Protocol.encodeData(mapOf("\uD83D\uDC4B" to null, "\uFB01" to null)))
+        assertTrue(sorted.indexOf("efac81") < sorted.indexOf("f09f918b"))
+        assertFailsWith<IllegalArgumentException> { Protocol.encodeData(Any()) }
+        assertFailsWith<IllegalArgumentException> { Protocol.encodeData(Double.NaN) }
+    }
+
+    @Test
+    fun `every shared field has a value here`() {
+        val fields = Json.vectors("shared.json")
+        val samples = mapOf(
+            "one of its choices" to PropValue.Choice(1),
+            "boolean" to PropValue.Bool(true),
+            "length" to PropValue.Length(LengthValue.Fixed(1.0)),
+            "number" to PropValue.Number(0.5),
+            "string" to PropValue.Str("x"),
+        )
+        for (field in fields) {
+            val id = (field["id"] as Double).toInt()
+            val kind = field["kind"] as String
+            val value = samples[kind] ?: when (field["group"]) {
+                "theme" -> PropValue.Scopes(listOf(emptyMap()))
+                else -> PropValue.Color(ColorValue.Role(ColorRole.Accent, ColorPart.Ink))
+            }
+            val changed = SharedProps().set(id, value)
+            val drawn = field["group"] !in listOf("container", "item")
+            assertEquals(drawn, changed != SharedProps(), "${field["name"]}")
+            assertEquals(SharedProps(), changed.reset(id), "${field["name"]}")
+        }
+        val known = fields.map { (it["id"] as Double).toInt() }.toSet()
+        for (id in (SharedProps.FIRST..0xffff) - known) {
+            assertFailsWith<UnknownPropException> { SharedProps().reset(id) }
+        }
+    }
+
+    private val environment = Environment(
+        width = 1080, height = 2400, insets = Edges(1, 63, 2, 126), density = 2.625f, fontScale = 1.3f,
+        locale = "te-IN", rtl = true, contrast = Contrast.High, reducedMotion = true, reducedTransparency = false,
+        differentiateWithoutColor = true, fontRevision = 2, themeRevision = 3,
+        metrics = Metrics(4, mapOf("button.filled" to ControlMetrics(Edges(24f, 8f, 24f, 8f), 58f, 40f))),
+    )
+}

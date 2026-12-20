@@ -1,0 +1,15 @@
+# Carries messages with BoltFFI. `mise run android-dev` writes the bindings under `src/generated`.
+product:
+  type: kmp/lib
+  platforms: [android]
+
+settings:
+  android:
+    namespace: dev.perigee.boltffi
+    minSdk: 28
+  jvm:
+    jdk:
+      version: 26
+
+dependencies:
+  - //android/perigee-api: exported

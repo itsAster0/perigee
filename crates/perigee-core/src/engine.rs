@@ -328,6 +328,14 @@ impl EngineHandle {
         &self.shared.installed
     }
 
+    /// Every component in the order of its `ComponentId`, with the control that draws it.
+    pub fn components(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.shared.registry.components().iter().map(|(_, spec)| {
+            let control = self.shared.registry.control(&spec.name);
+            (&*spec.name, control.map(|control| &*control.id))
+        })
+    }
+
     /// What `load_bundle` last accepted.
     pub fn bundle(&self) -> Option<Arc<BundleSnapshot>> {
         lock(&self.shared.bundles).current().cloned()
