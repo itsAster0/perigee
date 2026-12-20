@@ -337,6 +337,108 @@
       "accepted": [
         {
           "behaviors": [
+            "accessible_name",
+            "progress"
+          ],
+          "component": "@perigee/progress",
+          "design": "@fixture/design",
+          "fingerprint": "0b9f19c8ced4d16c",
+          "id": "@perigee/progress-fixture",
+          "variants": [
+            "linear",
+            "circular"
+          ]
+        }
+      ],
+      "component": "@perigee/progress",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "progress"
+            ],
+            "component": "@perigee/progress",
+            "design": "@fixture/design",
+            "fingerprint": "0b9f19c8ced4d16d",
+            "id": "@perigee/progress-fixture",
+            "variants": [
+              "linear",
+              "circular"
+            ]
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "progress"
+            ],
+            "component": "@perigee/progress",
+            "design": "@fixture/design",
+            "fingerprint": "0b9f19c8ced4d16c",
+            "id": "@perigee/progress-fixture",
+            "variants": [
+              "linear",
+              "circular"
+            ]
+          },
+          "why": "behavior accessible_name"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name"
+            ],
+            "component": "@perigee/progress",
+            "design": "@fixture/design",
+            "fingerprint": "0b9f19c8ced4d16c",
+            "id": "@perigee/progress-fixture",
+            "variants": [
+              "linear",
+              "circular"
+            ]
+          },
+          "why": "behavior progress"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "progress"
+            ],
+            "component": "@perigee/progress",
+            "design": "@fixture/design",
+            "fingerprint": "0b9f19c8ced4d16c",
+            "id": "@perigee/progress-fixture",
+            "variants": [
+              "circular"
+            ]
+          },
+          "why": "variant linear"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "progress"
+            ],
+            "component": "@perigee/progress",
+            "design": "@fixture/design",
+            "fingerprint": "0b9f19c8ced4d16c",
+            "id": "@perigee/progress-fixture",
+            "variants": [
+              "linear"
+            ]
+          },
+          "why": "variant circular"
+        }
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "behaviors": [
             "navigation",
             "top_bar"
           ],
@@ -429,6 +531,124 @@
             "variants": []
           },
           "why": "behavior scroll"
+        }
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "behaviors": [
+            "accessible_name",
+            "disabled",
+            "focus",
+            "keyboard",
+            "selection"
+          ],
+          "component": "@perigee/segmented",
+          "design": "@fixture/design",
+          "fingerprint": "5593f1450100f642",
+          "id": "@perigee/segmented-fixture",
+          "variants": []
+        }
+      ],
+      "component": "@perigee/segmented",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard",
+              "selection"
+            ],
+            "component": "@perigee/segmented",
+            "design": "@fixture/design",
+            "fingerprint": "5593f1450100f643",
+            "id": "@perigee/segmented-fixture",
+            "variants": []
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "disabled",
+              "focus",
+              "keyboard",
+              "selection"
+            ],
+            "component": "@perigee/segmented",
+            "design": "@fixture/design",
+            "fingerprint": "5593f1450100f642",
+            "id": "@perigee/segmented-fixture",
+            "variants": []
+          },
+          "why": "behavior accessible_name"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "focus",
+              "keyboard",
+              "selection"
+            ],
+            "component": "@perigee/segmented",
+            "design": "@fixture/design",
+            "fingerprint": "5593f1450100f642",
+            "id": "@perigee/segmented-fixture",
+            "variants": []
+          },
+          "why": "behavior disabled"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "keyboard",
+              "selection"
+            ],
+            "component": "@perigee/segmented",
+            "design": "@fixture/design",
+            "fingerprint": "5593f1450100f642",
+            "id": "@perigee/segmented-fixture",
+            "variants": []
+          },
+          "why": "behavior focus"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "selection"
+            ],
+            "component": "@perigee/segmented",
+            "design": "@fixture/design",
+            "fingerprint": "5593f1450100f642",
+            "id": "@perigee/segmented-fixture",
+            "variants": []
+          },
+          "why": "behavior keyboard"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard"
+            ],
+            "component": "@perigee/segmented",
+            "design": "@fixture/design",
+            "fingerprint": "5593f1450100f642",
+            "id": "@perigee/segmented-fixture",
+            "variants": []
+          },
+          "why": "behavior selection"
         }
       ]
     },

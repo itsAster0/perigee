@@ -94,6 +94,8 @@ class BuiltinsPlatformPlugin : PerigeePlugin {
         registrar.component(ScreenBinding)
         registrar.component(TabsBinding)
         registrar.component(SheetBinding)
+        registrar.component(SegmentedBinding)
+        registrar.component(ProgressBinding)
     }
 
     companion object {

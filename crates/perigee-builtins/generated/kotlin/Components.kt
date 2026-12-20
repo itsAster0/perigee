@@ -132,6 +132,39 @@ public object ListCodec : ComponentCodec<ListProps> {
     public fun onViewport(topPx: Int, heightPx: Int, velocity: Double, density: Double? = null, overscan: Int? = null, scrollRevision: Int? = null, crossPx: Int? = null): EventPayload = EventPayload.of(ON_VIEWPORT, 1 to topPx, 2 to heightPx, 3 to velocity, 4 to density, 5 to overscan, 6 to scrollRevision, 7 to crossPx)
 }
 
+public enum class ProgressVariant { Linear, Circular }
+
+/** A native determinate or indeterminate linear or circular progress indicator. */
+public data class ProgressProps(
+    val value: Double? = null,
+    val variant: ProgressVariant = ProgressVariant.Linear,
+    val color: ColorValue? = null,
+    val label: String? = null,
+)
+
+public object ProgressCodec : ComponentCodec<ProgressProps> {
+    override val name: String = "@perigee/progress"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 837416405968408940L
+    override val initial: ProgressProps = ProgressProps()
+
+    override fun set(props: ProgressProps, id: Int, value: PropValue): ProgressProps = when (id) {
+        1 -> props.copy(value = value.number())
+        2 -> props.copy(variant = value.choice(ProgressVariant.entries))
+        3 -> props.copy(color = value.color())
+        4 -> props.copy(label = value.string())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: ProgressProps, id: Int): ProgressProps = when (id) {
+        1 -> props.copy(value = initial.value)
+        2 -> props.copy(variant = initial.variant)
+        3 -> props.copy(color = initial.color)
+        4 -> props.copy(label = initial.label)
+        else -> throw UnknownPropException(name, id)
+    }
+}
+
 /** A navigation screen with native top bar chrome. */
 public data class ScreenProps(
     val title: String = "",
@@ -188,6 +221,40 @@ public object ScrollCodec : ComponentCodec<ScrollProps> {
         1 -> props.copy(axis = initial.axis)
         else -> throw UnknownPropException(name, id)
     }
+}
+
+/** A native segmented or connected single-choice control. */
+public data class SegmentedProps(
+    val options: String = "",
+    val selected: String = "",
+    val disabled: Boolean = false,
+    val label: String? = null,
+)
+
+public object SegmentedCodec : ComponentCodec<SegmentedProps> {
+    override val name: String = "@perigee/segmented"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 6166537593472218690L
+    override val initial: SegmentedProps = SegmentedProps()
+    public const val ON_CHANGE: Int = 1
+
+    override fun set(props: SegmentedProps, id: Int, value: PropValue): SegmentedProps = when (id) {
+        1 -> props.copy(options = value.string())
+        2 -> props.copy(selected = value.string())
+        3 -> props.copy(disabled = value.bool())
+        4 -> props.copy(label = value.string())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: SegmentedProps, id: Int): SegmentedProps = when (id) {
+        1 -> props.copy(options = initial.options)
+        2 -> props.copy(selected = initial.selected)
+        3 -> props.copy(disabled = initial.disabled)
+        4 -> props.copy(label = initial.label)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onChange(value: String, index: Int): EventPayload = EventPayload.of(ON_CHANGE, 1 to value, 2 to index)
 }
 
 public enum class SheetDetent { Medium, Large, Fit }

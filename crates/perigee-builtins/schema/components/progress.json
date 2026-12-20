@@ -1,0 +1,18 @@
+{
+  "component": "@perigee/progress",
+  "luau": "Progress",
+  "version": "1.0",
+  "doc": "A native determinate or indeterminate linear or circular progress indicator.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": { "fixed": { "metric": "progress" } },
+  "a11y": { "role": "none", "name_from": "label" },
+  "behaviors": ["accessible_name", "progress"],
+  "variants": { "prop": "variant" },
+  "props": [
+    { "id": 1, "name": "value", "type": "number", "effect": "paint", "doc": "Progress fraction in 0..1. Omit for indeterminate loading." },
+    { "id": 2, "name": "variant", "type": { "choice": ["linear", "circular"] }, "default": "linear", "effect": "paint" },
+    { "id": 3, "name": "color", "type": "color", "effect": "paint" },
+    { "id": 4, "name": "label", "type": "string", "effect": "paint", "doc": "Accessible description of the progress state." }
+  ]
+}

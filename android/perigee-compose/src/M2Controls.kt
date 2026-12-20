@@ -9,12 +9,22 @@ import android.os.Looper
 import java.io.File
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -34,7 +44,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
@@ -53,19 +65,23 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.collectionInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
+import androidx.compose.ui.unit.dp
 import dev.perigee.api.ColorPart
 import dev.perigee.api.ColorRole
 import dev.perigee.api.ControlMetrics
@@ -77,6 +93,11 @@ import dev.perigee.builtins.generated.ImageProps
 import dev.perigee.builtins.generated.ListAxis
 import dev.perigee.builtins.generated.ListCodec
 import dev.perigee.builtins.generated.ListProps
+import dev.perigee.builtins.generated.ProgressCodec
+import dev.perigee.builtins.generated.ProgressProps
+import dev.perigee.builtins.generated.ProgressVariant
+import dev.perigee.builtins.generated.SegmentedCodec
+import dev.perigee.builtins.generated.SegmentedProps
 import dev.perigee.builtins.generated.SliderCodec
 import dev.perigee.builtins.generated.SliderProps
 import dev.perigee.builtins.generated.SwitchCodec
@@ -97,6 +118,8 @@ import kotlinx.coroutines.flow.first
 private val SWITCH_METRICS = ControlMetrics(Edges(0f, 0f, 0f, 0f), 52f, 32f)
 private val SLIDER_METRICS = ControlMetrics(Edges(0f, 0f, 0f, 0f), 120f, 48f)
 private val IMAGE_METRICS = ControlMetrics(Edges(0f, 0f, 0f, 0f), 48f, 48f)
+private val SEGMENTED_METRICS = ControlMetrics(Edges(0f, 0f, 0f, 0f), 140f, 48f)
+private val PROGRESS_METRICS = ControlMetrics(Edges(0f, 0f, 0f, 0f), 40f, 40f)
 
 internal object SwitchBinding : ComponentBinding<SwitchProps> {
     override val codec = SwitchCodec
@@ -839,6 +862,138 @@ internal object ListBinding : ComponentBinding<ListProps> {
                         overscan, revision, cross,
                     ),
                 )
+            }
+        }
+    }
+}
+
+internal fun parseSegmentedOptions(options: String): List<String> {
+    if (options.isBlank()) return emptyList()
+    val delimiter = if ('|' in options) '|' else ','
+    return options.split(delimiter).map(String::trim).filter(String::isNotEmpty)
+}
+
+internal fun clampProgressValue(value: Double): Float =
+    if (value.isFinite()) value.toFloat().coerceIn(0f, 1f) else 0f
+
+internal object SegmentedBinding : ComponentBinding<SegmentedProps> {
+    override val codec = SegmentedCodec
+    override val id = "@perigee/material-segmented"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("accessible_name", "disabled", "focus", "keyboard", "selection")
+    override val metrics = mapOf("segmented" to SEGMENTED_METRICS)
+
+    @Composable
+    override fun Render(node: NodeScope<SegmentedProps>, modifier: Modifier) {
+        val props = node.props
+        val emitter = node.emitter
+        val theme = LocalTheme.current
+        val options = remember(props.options) { parseSegmentedOptions(props.options) }
+        val surface = theme.resolve(ColorRole.Surface, ColorPart.Fill)
+        val surfaceInk = theme.resolve(ColorRole.Surface, ColorPart.Ink)
+        val shape = RoundedCornerShape(percent = 50)
+        val semanticsModifier = modifier.semantics {
+            props.label?.let { contentDescription = it }
+        }
+        Row(
+            modifier = semanticsModifier
+                .clip(shape)
+                .background(surface)
+                .border(1.dp, theme.palette.outline.copy(alpha = if (props.disabled) 0.3f else 0.7f), shape)
+                .padding(2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            options.forEachIndexed { index, option ->
+                val isSelected = option == props.selected
+                val itemShape = RoundedCornerShape(percent = 50)
+                val bg = if (isSelected) theme.palette.tonal else surface.copy(alpha = 0f)
+                val fg = (if (isSelected) theme.palette.tonalInk else surfaceInk)
+                    .copy(alpha = if (props.disabled) 0.38f else 1f)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(itemShape)
+                        .background(bg)
+                        .semantics {
+                            role = Role.RadioButton
+                            selected = isSelected
+                        }
+                        .clickable(enabled = !props.disabled) {
+                            emitter.emit(SegmentedCodec.onChange(option, index))
+                        }
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = option,
+                        color = fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                }
+            }
+        }
+    }
+}
+
+internal object ProgressBinding : ComponentBinding<ProgressProps> {
+    override val codec = ProgressCodec
+    override val id = "@perigee/material-progress"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("accessible_name", "progress")
+    override val variants = ProgressVariant.entries.map { it.name.lowercase() }
+    override val metrics = mapOf("progress" to PROGRESS_METRICS)
+
+    @Composable
+    override fun Render(node: NodeScope<ProgressProps>, modifier: Modifier) {
+        val props = node.props
+        val theme = LocalTheme.current
+        val customColor = props.color?.let(theme::resolve)
+        val activeColor = customColor ?: theme.resolve(ColorRole.Accent, ColorPart.Fill)
+        val trackColor = customColor?.copy(alpha = 0.22f) ?: theme.palette.tonal
+        val semanticsModifier = modifier.semantics {
+            val label = props.label ?: props.value?.let { "${(clampProgressValue(it) * 100f).roundToInt()}%" } ?: "Loading"
+            contentDescription = label
+        }
+        Box(modifier = semanticsModifier, contentAlignment = Alignment.Center) {
+            when (props.variant) {
+                ProgressVariant.Linear -> {
+                    val value = props.value
+                    if (value != null) {
+                        val fraction = clampProgressValue(value)
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = activeColor,
+                            trackColor = trackColor,
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = activeColor,
+                            trackColor = trackColor,
+                        )
+                    }
+                }
+                ProgressVariant.Circular -> {
+                    val value = props.value
+                    if (value != null) {
+                        val fraction = clampProgressValue(value)
+                        CircularProgressIndicator(
+                            progress = { fraction },
+                            color = activeColor,
+                            trackColor = trackColor,
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            color = activeColor,
+                            trackColor = trackColor,
+                        )
+                    }
+                }
             }
         }
     }

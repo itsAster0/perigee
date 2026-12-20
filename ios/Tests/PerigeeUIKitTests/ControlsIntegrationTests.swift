@@ -1305,5 +1305,87 @@ final class ControlsIntegrationTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(tabs.tabBar.frame.height, expectedMinHeight)
         XCTAssertEqual(tabs.tabBar.frame.maxY, tabs.bounds.height, accuracy: 0.5)
     }
+
+    @MainActor
+    func testSegmentedAndProgressControlsRenderAndEmit() throws {
+        let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()], design: BuiltinsUIKitPlugin.design)
+        let components = [
+            ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view"),
+            ComponentChoice(name: "@perigee/segmented", control: "@perigee/uikit-segmented"),
+            ComponentChoice(name: "@perigee/progress", control: "@perigee/uikit-progress"),
+        ]
+        let engine = FakeEngine(components: components)
+        let textPort = TextKit2Port()
+        let replay = try SurfaceReplay(engine: engine, registry: registry)
+        replay.attach(
+            environment: makeEnvironment(density: 2.0, themeRevision: 1),
+            palette: .defaultLight,
+            textPort: textPort
+        )
+        let target = Target(surface: 1, mountGeneration: 1, attachment: 1)
+
+        replay.deliver(.snapshot(Snapshot(
+            target: target,
+            revision: 1,
+            environment: 1,
+            nodes: [
+                NodeRecord(
+                    id: 1, kind: 1, parent: nil,
+                    props: [:], binding: .none,
+                    rect: PxRect(left: 0, top: 0, width: 640, height: 400),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 2, kind: 2, parent: 1,
+                    props: [1: .string("Day|Week|Month"), 2: .string("Week"), 4: .string("Range")],
+                    binding: Binding(generation: 1, events: eventMask(SegmentedEvents.onChange)),
+                    rect: PxRect(left: 20, top: 20, width: 480, height: 88),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 3, kind: 3, parent: 1,
+                    props: [1: .number(0.65), 2: .choice(ProgressVariant.linear.rawValue), 4: .string("Syncing")],
+                    binding: .none,
+                    rect: PxRect(left: 20, top: 140, width: 480, height: 24),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 4, kind: 3, parent: 1,
+                    props: [2: .choice(ProgressVariant.circular.rawValue)],
+                    binding: .none,
+                    rect: PxRect(left: 20, top: 200, width: 80, height: 80),
+                    content: nil
+                ),
+            ]
+        )))
+
+        let seg = try XCTUnwrap(replay.node(2)?.view as? PerigeeSegmentedView)
+        XCTAssertEqual(seg.segmentedControl.numberOfSegments, 3)
+        XCTAssertEqual(seg.segmentedControl.selectedSegmentIndex, 1)
+        XCTAssertEqual(seg.segmentedControl.accessibilityLabel, "Range")
+
+        // Simulate user selecting segment 2 ("Month").
+        seg.segmentedControl.selectedSegmentIndex = 2
+        seg.segmentedControl.sendActions(for: .valueChanged)
+        let segEvents: [Event] = engine.sent.compactMap { msg in
+            if case let .event(e) = msg, e.node == 2, e.event == SegmentedEvents.onChange {
+                return e
+            }
+            return nil
+        }
+        XCTAssertEqual(segEvents.count, 1)
+        XCTAssertEqual(segEvents.first?.payload[1], .string("Month"))
+        XCTAssertEqual(segEvents.first?.payload[2], .whole(2))
+
+        let linearProgress = try XCTUnwrap(replay.node(3)?.view as? PerigeeProgressView)
+        XCTAssertFalse(linearProgress.linearProgressView.isHidden)
+        XCTAssertEqual(linearProgress.linearProgressView.progress, 0.65, accuracy: 0.01)
+        XCTAssertEqual(linearProgress.accessibilityLabel, "Syncing")
+
+        let circularProgress = try XCTUnwrap(replay.node(4)?.view as? PerigeeProgressView)
+        XCTAssertTrue(circularProgress.linearProgressView.isHidden)
+        XCTAssertFalse(circularProgress.activityIndicator.isHidden)
+        XCTAssertEqual(circularProgress.accessibilityLabel, "Loading")
+    }
 }
 #endif

@@ -64,6 +64,8 @@ internal val DEFAULT_CONTROL_METRICS: Map<String, ControlMetrics> = mapOf(
     "screen.bar" to ControlMetrics(Edges(0f, 64f, 0f, 0f), 0f, 64f),
     "screen.bar.large_title" to ControlMetrics(Edges(0f, 152f, 0f, 0f), 0f, 152f),
     "tabs.bar" to ControlMetrics(Edges(0f, 0f, 0f, 80f), 0f, 80f),
+    "segmented" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 140f, 48f),
+    "progress" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 40f, 40f),
 )
 
 /** Follows everything in the host that a surface depends on. */

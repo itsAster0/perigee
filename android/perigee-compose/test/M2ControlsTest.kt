@@ -111,12 +111,12 @@ class M2ControlsTest {
 
     @Suppress("UNCHECKED_CAST")
     @Test
-    fun all_13_builtins_match_providers_fixture_and_reject_text_label_for_text_input() {
+    fun all_15_builtins_match_providers_fixture_and_reject_text_label_for_text_input() {
         var root = File("").absoluteFile
         while (!File(root, "crates").exists()) root = root.parentFile!!
         val file = File(root, "crates/perigee-builtins/generated/fixtures/providers.json")
         val cases = (Json(file.readText()).value() as Map<String, List<Map<String, Any?>>>).getValue("cases")
-        assertEquals(13, cases.size, "4 M1 + 9 M2 built-ins")
+        assertEquals(15, cases.size, "4 M1 + 9 M2 + 2 expressive built-ins")
 
         val registry = PlatformRegistry(
             listOf(
@@ -127,17 +127,19 @@ class M2ControlsTest {
             design = BuiltinsPlatformPlugin.DESIGN,
         )
         val choices = allBuiltinChoices(registry)
-        assertEquals(13, choices.size)
+        assertEquals(15, choices.size)
         val selected = registry.select(choices)
         val byName = selected.associateBy { it.codec.name }
 
-        // Fixed control metrics declared by Switch, Slider and Image match Surroundings defaults.
-        for (metric in listOf("switch", "slider", "image")) {
+        // Fixed control metrics declared by Switch, Slider, Image, Segmented and Progress match Surroundings defaults.
+        for (metric in listOf("switch", "slider", "image", "segmented", "progress")) {
             assertTrue(metric in DEFAULT_CONTROL_METRICS, "default metric $metric")
         }
         assertTrue("switch" in byName.getValue("@perigee/switch").metrics)
         assertTrue("slider" in byName.getValue("@perigee/slider").metrics)
         assertTrue("image" in byName.getValue("@perigee/image").metrics)
+        assertTrue("segmented" in byName.getValue("@perigee/segmented").metrics)
+        assertTrue("progress" in byName.getValue("@perigee/progress").metrics)
 
         // Offering @perigee/compose-text (a display label) for @perigee/text-input MUST be rejected.
         val wrongComp = assertFailsWith<IllegalArgumentException> {

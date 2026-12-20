@@ -36,7 +36,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Pure Android View built-in controls for all 13 standard Perigee components (zero Compose, zero Material).
+ * Pure Android View built-in controls for all 15 standard Perigee components (zero Compose, zero Material).
  * Uses the exact same public [PerigeeViewPlugin] / [ViewComponentBinding] API as external plugins.
  */
 class ViewBuiltinsPlugin : PerigeeViewPlugin {
@@ -56,6 +56,8 @@ class ViewBuiltinsPlugin : PerigeeViewPlugin {
         registrar.component(ViewScreenBinding)
         registrar.component(ViewTabsBinding)
         registrar.component(ViewSheetBinding)
+        registrar.component(ViewSegmentedBinding)
+        registrar.component(ViewProgressBinding)
     }
 
     companion object {
@@ -73,6 +75,8 @@ class ViewBuiltinsPlugin : PerigeeViewPlugin {
         const val SCREEN: String = "@perigee/view-screen"
         const val TABS: String = "@perigee/view-tabs"
         const val SHEET: String = "@perigee/view-sheet"
+        const val SEGMENTED: String = "@perigee/view-segmented"
+        const val PROGRESS: String = "@perigee/view-progress"
     }
 }
 

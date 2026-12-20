@@ -1,0 +1,27 @@
+{
+  "component": "@perigee/segmented",
+  "luau": "Segmented",
+  "version": "1.0",
+  "doc": "A native segmented or connected single-choice control.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": { "fixed": { "metric": "segmented" } },
+  "a11y": { "role": "button", "name_from": "label" },
+  "behaviors": ["accessible_name", "disabled", "focus", "keyboard", "selection"],
+  "props": [
+    { "id": 1, "name": "options", "type": "string", "required": true, "doc": "Pipe-delimited (`|`) or comma-delimited option labels." },
+    { "id": 2, "name": "selected", "type": "string", "default": "", "effect": "paint", "doc": "Currently selected option label." },
+    { "id": 3, "name": "disabled", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 4, "name": "label", "type": "string", "effect": "paint", "doc": "Accessible name for the segmented control." }
+  ],
+  "events": [
+    {
+      "id": 1,
+      "name": "on_change",
+      "payload": [
+        { "id": 1, "name": "value", "type": "string", "required": true },
+        { "id": 2, "name": "index", "type": { "int": { "min": 0 } }, "required": true }
+      ]
+    }
+  ]
+}

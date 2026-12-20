@@ -12,7 +12,7 @@ pub const SCRIPT: &str = include_str!("../luau/builtins.luau");
 
 /// Every component of this plugin.
 pub fn components() -> Vec<ComponentSpec> {
-    vec![button::spec(), image::spec(), list::spec(), screen::spec(), scroll::spec(), sheet::spec(), slider::spec(), stack::spec(), switch::spec(), tabs::spec(), text::spec(), text_input::spec(), view::spec()]
+    vec![button::spec(), image::spec(), list::spec(), progress::spec(), screen::spec(), scroll::spec(), segmented::spec(), sheet::spec(), slider::spec(), stack::spec(), switch::spec(), tabs::spec(), text::spec(), text_input::spec(), view::spec()]
 }
 
 /// The platform's own button.
@@ -132,6 +132,41 @@ pub mod list {
     }
 }
 
+/// A native determinate or indeterminate linear or circular progress indicator.
+pub mod progress {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/progress";
+    pub const VALUE: PropId = PropId(1);
+    pub const VARIANT: PropId = PropId(2);
+    pub const COLOR: PropId = PropId(3);
+    pub const LABEL: PropId = PropId(4);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x0b9f19c8ced4d16c,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "value", Kind::Number { min: f64::MIN, max: f64::MAX }).paint(),
+                PropSpec::new(2, "variant", Kind::Choice(vec!["linear".into(), "circular".into()])).paint().default(PropValue::Choice(0)),
+                PropSpec::new(3, "color", Kind::Color).paint(),
+                PropSpec::new(4, "label", Kind::Str).paint(),
+            ],
+            events: vec![
+            ],
+            children: ChildRule::None,
+            measure: Measure::Fixed("progress".into()),
+            a11y: A11ySpec { role: A11yRole::None, name_from: Some(PropId(4)) },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into(), "progress".into()],
+            variants: Some(Variants { prop: PropId(2), fallbacks: vec![] }),
+            grants: vec![],
+        }
+    }
+}
+
 /// A navigation screen with native top bar chrome.
 pub mod screen {
     use super::*;
@@ -192,6 +227,43 @@ pub mod scroll {
             a11y: A11ySpec { role: A11yRole::None, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["scroll".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
+/// A native segmented or connected single-choice control.
+pub mod segmented {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/segmented";
+    pub const OPTIONS: PropId = PropId(1);
+    pub const SELECTED: PropId = PropId(2);
+    pub const DISABLED: PropId = PropId(3);
+    pub const LABEL: PropId = PropId(4);
+    pub const ON_CHANGE: EventId = EventId(1);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x5593f1450100f642,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "options", Kind::Str).required(),
+                PropSpec::new(2, "selected", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(3, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(4, "label", Kind::Str).paint(),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_change".into(), payload: vec![PropSpec::new(1, "value", Kind::Str).required(), PropSpec::new(2, "index", Kind::Int { min: 0, max: i32::MAX }).required()], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Fixed("segmented".into()),
+            a11y: A11ySpec { role: A11yRole::Button, name_from: Some(PropId(4)) },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into(), "disabled".into(), "focus".into(), "keyboard".into(), "selection".into()],
             variants: None,
             grants: vec![],
         }

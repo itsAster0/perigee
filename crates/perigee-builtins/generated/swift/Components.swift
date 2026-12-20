@@ -240,6 +240,68 @@ public struct ListCodec: ComponentCodec {
     }
 }
 
+public enum ProgressVariant: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case linear = 0
+    case circular = 1
+}
+
+/// A native determinate or indeterminate linear or circular progress indicator.
+public struct ProgressProps: Equatable, Hashable, Sendable {
+    /// Progress fraction in 0..1. Omit for indeterminate loading.
+    public var value: Double?
+    public var variant: ProgressVariant
+    public var color: ColorValue?
+    /// Accessible description of the progress state.
+    public var label: String?
+
+    public init(
+        value: Double? = nil,
+        variant: ProgressVariant = ProgressVariant.linear,
+        color: ColorValue? = nil,
+        label: String? = nil
+    ) {
+        self.value = value
+        self.variant = variant
+        self.color = color
+        self.label = label
+    }
+}
+
+public struct ProgressCodec: ComponentCodec {
+    public static let shared = ProgressCodec()
+
+    public let name: String = "@perigee/progress"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 837416405968408940
+    public let initial: ProgressProps = ProgressProps()
+
+    public init() {}
+
+    public func set(_ props: ProgressProps, id: UInt16, value: PropValue) throws -> ProgressProps {
+        var copy = props
+        switch id {
+        case 1: copy.value = try value.numberValue()
+        case 2: copy.variant = try value.choiceValue(ProgressVariant.allCases)
+        case 3: copy.color = try value.colorValue()
+        case 4: copy.label = try value.stringValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: ProgressProps, id: UInt16) throws -> ProgressProps {
+        var copy = props
+        switch id {
+        case 1: copy.value = initial.value
+        case 2: copy.variant = initial.variant
+        case 3: copy.color = initial.color
+        case 4: copy.label = initial.label
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+}
+
 public enum ScreenEvents {
     public static let onBackBlocked: UInt8 = 1
 }
@@ -345,6 +407,75 @@ public struct ScrollCodec: ComponentCodec {
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
+    }
+}
+
+public enum SegmentedEvents {
+    public static let onChange: UInt8 = 1
+}
+
+/// A native segmented or connected single-choice control.
+public struct SegmentedProps: Equatable, Hashable, Sendable {
+    /// Pipe-delimited (`|`) or comma-delimited option labels.
+    public var options: String
+    /// Currently selected option label.
+    public var selected: String
+    public var disabled: Bool
+    /// Accessible name for the segmented control.
+    public var label: String?
+
+    public init(
+        options: String = "",
+        selected: String = "",
+        disabled: Bool = false,
+        label: String? = nil
+    ) {
+        self.options = options
+        self.selected = selected
+        self.disabled = disabled
+        self.label = label
+    }
+}
+
+public struct SegmentedCodec: ComponentCodec {
+    public static let shared = SegmentedCodec()
+
+    public let name: String = "@perigee/segmented"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 6166537593472218690
+    public let initial: SegmentedProps = SegmentedProps()
+
+    public init() {}
+
+    public func set(_ props: SegmentedProps, id: UInt16, value: PropValue) throws -> SegmentedProps {
+        var copy = props
+        switch id {
+        case 1: copy.options = try value.stringValue()
+        case 2: copy.selected = try value.stringValue()
+        case 3: copy.disabled = try value.boolValue()
+        case 4: copy.label = try value.stringValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: SegmentedProps, id: UInt16) throws -> SegmentedProps {
+        var copy = props
+        switch id {
+        case 1: copy.options = initial.options
+        case 2: copy.selected = initial.selected
+        case 3: copy.disabled = initial.disabled
+        case 4: copy.label = initial.label
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onChange(value: String, index: Int32) -> EventPayload {
+        EventPayload.unchecked(event: SegmentedEvents.onChange, fields: [
+            1: .string(value),
+            2: .whole(index),
+        ])
     }
 }
 
@@ -941,8 +1072,10 @@ public enum BuiltinsComponents {
         ButtonCodec.shared,
         ImageCodec.shared,
         ListCodec.shared,
+        ProgressCodec.shared,
         ScreenCodec.shared,
         ScrollCodec.shared,
+        SegmentedCodec.shared,
         SheetCodec.shared,
         SliderCodec.shared,
         StackCodec.shared,

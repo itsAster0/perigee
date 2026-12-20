@@ -5,7 +5,7 @@ import ImageIO
 import PerigeeAPI
 import UIKit
 
-/// Built-in UIKit plugin providing all 13 standard controls with VoiceOver accessibility,
+/// Built-in UIKit plugin providing all 15 standard controls with VoiceOver accessibility,
 /// TextKit 2 layout reuse, direct Taffy framing, and Liquid Glass chrome on iOS 26+.
 public final class BuiltinsUIKitPlugin: UIKitPerigeePlugin {
     public static let design: String = "@perigee/uikit"
@@ -28,6 +28,8 @@ public final class BuiltinsUIKitPlugin: UIKitPerigeePlugin {
         registrar.component(ScreenUIKitBinding())
         registrar.component(TabsUIKitBinding())
         registrar.component(SheetUIKitBinding())
+        registrar.component(SegmentedUIKitBinding())
+        registrar.component(ProgressUIKitBinding())
     }
 }
 
@@ -1576,6 +1578,351 @@ public final class ListUIKitBinding: UIKitComponentBinding {
         if let list = scope.node.view as? PerigeeListView {
             list.resetListState()
         }
+    }
+}
+
+// MARK: - 14. Segmented (UISegmentedControl)
+
+func parseUIKitSegmentedOptions(_ raw: String) -> [String] {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return [] }
+    let separator: Character = trimmed.contains("|") ? "|" : ","
+    return trimmed
+        .split(separator: separator, omittingEmptySubsequences: false)
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }
+}
+
+public final class PerigeeSegmentedView: UIView {
+    public let segmentedControl = UISegmentedControl()
+    private var options: [String] = []
+    private var changeHandler: ((String, Int32) -> Void)?
+    private var isSyncing: Bool = false
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        segmentedControl.addAction(
+            UIAction { [weak self] _ in
+                self?.handleValueChanged()
+            },
+            for: .valueChanged
+        )
+        addSubview(segmentedControl)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        let height = min(bounds.height, max(32, bounds.height))
+        let y = (bounds.height - height) / 2
+        segmentedControl.frame = CGRect(x: 0, y: y, width: bounds.width, height: height)
+    }
+
+    func configure(
+        props: SegmentedProps,
+        theme: UIKitTheme,
+        emitter: UIKitEmitter,
+        shared: SharedProps,
+        node: UIKitNode
+    ) {
+        let nextOptions = parseUIKitSegmentedOptions(props.options)
+        isSyncing = true
+        defer { isSyncing = false }
+
+        if nextOptions != options {
+            options = nextOptions
+            segmentedControl.removeAllSegments()
+            for (index, option) in nextOptions.enumerated() {
+                segmentedControl.insertSegment(withTitle: option, at: index, animated: false)
+            }
+        }
+
+        let targetIndex = nextOptions.firstIndex(of: props.selected) ?? UISegmentedControl.noSegment
+        if segmentedControl.selectedSegmentIndex != targetIndex {
+            segmentedControl.selectedSegmentIndex = targetIndex
+        }
+
+        segmentedControl.isEnabled = !props.disabled
+        isUserInteractionEnabled = !props.disabled
+        alpha = props.disabled ? 0.5 : CGFloat(max(0, min(1, shared.opacity)))
+        changeHandler = { value, index in
+            emitter.emit(SegmentedCodec.onChange(value: value, index: index))
+        }
+
+        applyTheme(theme)
+
+        var traits: UIAccessibilityTraits = []
+        if props.disabled { traits.insert(.notEnabled) }
+        SharedViewStyle.applyAccessibility(
+            to: segmentedControl,
+            shared: shared,
+            node: node,
+            defaultLabel: props.label,
+            defaultTraits: traits
+        )
+    }
+
+    func updateAppearanceOnly(theme: UIKitTheme) {
+        applyTheme(theme)
+        setNeedsDisplay()
+    }
+
+    private func applyTheme(_ theme: UIKitTheme) {
+        let accent = theme.resolve(.accent, .fill)
+        let surfaceInk = theme.resolve(.surface, .ink)
+        segmentedControl.selectedSegmentTintColor = theme.palette.tonal
+        segmentedControl.setTitleTextAttributes(
+            [.foregroundColor: surfaceInk],
+            for: .normal
+        )
+        segmentedControl.setTitleTextAttributes(
+            [.foregroundColor: theme.palette.tonalInk],
+            for: .selected
+        )
+        segmentedControl.tintColor = accent
+    }
+
+    func handleValueChanged() {
+        guard !isSyncing else { return }
+        let idx = segmentedControl.selectedSegmentIndex
+        guard idx >= 0 && idx < options.count else { return }
+        changeHandler?(options[idx], Int32(idx))
+    }
+}
+
+public final class SegmentedUIKitBinding: UIKitComponentBinding {
+    public let codec = SegmentedCodec.shared
+    public let id: String
+    public let design: String
+    public let behaviors = ["accessible_name", "disabled", "focus", "keyboard", "selection"]
+    public let metrics: [String: ControlMetrics] = [
+        "segmented": ControlMetrics(inset: Edges(start: 0, top: 0, end: 0, bottom: 0), minWidth: 140, minHeight: 44),
+    ]
+
+    public init(id: String = "@perigee/uikit-segmented", design: String = BuiltinsUIKitPlugin.design) {
+        self.id = id
+        self.design = design
+    }
+
+    public func makeView(scope: UIKitNodeScope<SegmentedProps>) -> UIView {
+        PerigeeSegmentedView()
+    }
+
+    public func updateView(_ view: UIView, scope: UIKitNodeScope<SegmentedProps>) {
+        guard let seg = view as? PerigeeSegmentedView else { return }
+        seg.configure(props: scope.props, theme: scope.theme, emitter: scope.emitter, shared: scope.shared, node: scope.node)
+    }
+
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<SegmentedProps>) {
+        guard let seg = view as? PerigeeSegmentedView else { return }
+        seg.updateAppearanceOnly(theme: scope.theme)
+    }
+}
+
+// MARK: - 15. Progress (UIProgressView / UIActivityIndicatorView / CAShapeLayer)
+
+public final class PerigeeProgressView: UIView {
+    public let linearProgressView = UIProgressView(progressViewStyle: .default)
+    public let activityIndicator = UIActivityIndicatorView(style: .medium)
+    private let indeterminateTrack = UIView()
+    private let indeterminateBar = UIView()
+    private let circularTrackLayer = CAShapeLayer()
+    private let circularProgressLayer = CAShapeLayer()
+    private var currentProps: ProgressProps = ProgressCodec.shared.initial
+    private var currentTheme: UIKitTheme = UIKitTheme(palette: .defaultLight)
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        addSubview(linearProgressView)
+        indeterminateTrack.clipsToBounds = true
+        indeterminateTrack.addSubview(indeterminateBar)
+        addSubview(indeterminateTrack)
+        activityIndicator.hidesWhenStopped = true
+        addSubview(activityIndicator)
+
+        circularTrackLayer.fillColor = UIColor.clear.cgColor
+        circularTrackLayer.lineCap = .round
+        circularProgressLayer.fillColor = UIColor.clear.cgColor
+        circularProgressLayer.lineCap = .round
+        layer.addSublayer(circularTrackLayer)
+        layer.addSublayer(circularProgressLayer)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width
+        let h = bounds.height
+        let barH: CGFloat = min(max(4, min(h, 6)), h)
+        let barY = (h - barH) / 2
+        linearProgressView.frame = CGRect(x: 0, y: barY, width: w, height: barH)
+        indeterminateTrack.frame = CGRect(x: 0, y: barY, width: w, height: barH)
+        indeterminateTrack.layer.cornerRadius = barH / 2
+        indeterminateBar.frame = CGRect(x: 0, y: 0, width: max(12, w * 0.35), height: barH)
+        indeterminateBar.layer.cornerRadius = barH / 2
+        activityIndicator.center = CGPoint(x: w / 2, y: h / 2)
+
+        let minDim = min(w, h)
+        let lineWidth = min(4, max(1.5, minDim / 8))
+        let radius = max(1, (minDim - lineWidth) / 2)
+        let center = CGPoint(x: w / 2, y: h / 2)
+        let circlePath = UIBezierPath(
+            arcCenter: center,
+            radius: radius,
+            startAngle: -.pi / 2,
+            endAngle: 1.5 * .pi,
+            clockwise: true
+        )
+        circularTrackLayer.lineWidth = lineWidth
+        circularTrackLayer.path = circlePath.cgPath
+        circularProgressLayer.lineWidth = lineWidth
+        circularProgressLayer.path = circlePath.cgPath
+        syncAnimations()
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        syncAnimations()
+    }
+
+    func configure(
+        props: ProgressProps,
+        theme: UIKitTheme,
+        shared: SharedProps,
+        node: UIKitNode
+    ) {
+        currentProps = props
+        currentTheme = theme
+        alpha = CGFloat(max(0, min(1, shared.opacity)))
+
+        let isLinear = props.variant == .linear
+        let isDeterminate = props.value != nil
+        let clamped = props.value.map { v -> Float in
+            v.isFinite ? Float(max(0, min(1, v))) : 0
+        } ?? 0
+
+        linearProgressView.isHidden = !(isLinear && isDeterminate)
+        indeterminateTrack.isHidden = !(isLinear && !isDeterminate)
+        activityIndicator.isHidden = !(!isLinear && !isDeterminate)
+        circularTrackLayer.isHidden = !(!isLinear && isDeterminate)
+        circularProgressLayer.isHidden = !(!isLinear && isDeterminate)
+
+        if isLinear && isDeterminate {
+            linearProgressView.progress = clamped
+        } else if !isLinear && isDeterminate {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            circularProgressLayer.strokeEnd = CGFloat(clamped)
+            CATransaction.commit()
+        }
+
+        applyTheme(theme)
+        syncAnimations()
+
+        let defaultLabel = props.value.map { v -> String in
+            let pct = Int(round((v.isFinite ? max(0, min(1, v)) : 0) * 100))
+            return "\(pct)%"
+        } ?? "Loading"
+        SharedViewStyle.applyAccessibility(
+            to: self,
+            shared: shared,
+            node: node,
+            defaultLabel: props.label ?? defaultLabel,
+            defaultTraits: [.updatesFrequently]
+        )
+        isAccessibilityElement = true
+    }
+
+    func updateAppearanceOnly(theme: UIKitTheme) {
+        currentTheme = theme
+        applyTheme(theme)
+        setNeedsDisplay()
+    }
+
+    private func applyTheme(_ theme: UIKitTheme) {
+        let active: UIColor
+        let track: UIColor
+        if let custom = currentProps.color {
+            active = theme.resolve(custom)
+            track = active.withAlphaComponent(0.22)
+        } else {
+            active = theme.resolve(.accent, .fill)
+            track = theme.palette.tonal
+        }
+        linearProgressView.progressTintColor = active
+        linearProgressView.trackTintColor = track
+        indeterminateTrack.backgroundColor = track
+        indeterminateBar.backgroundColor = active
+        activityIndicator.color = active
+        circularTrackLayer.strokeColor = track.cgColor
+        circularProgressLayer.strokeColor = active.cgColor
+    }
+
+    private func syncAnimations() {
+        let attached = window != nil
+        let isIndeterminate = currentProps.value == nil
+        if attached && isIndeterminate && currentProps.variant == .circular {
+            if !activityIndicator.isAnimating {
+                activityIndicator.startAnimating()
+            }
+        } else if activityIndicator.isAnimating {
+            activityIndicator.stopAnimating()
+        }
+
+        if attached && isIndeterminate && currentProps.variant == .linear && bounds.width > 0 {
+            if indeterminateBar.layer.animation(forKey: "perigee.indeterminate") == nil {
+                let anim = CABasicAnimation(keyPath: "position.x")
+                let barW = indeterminateBar.bounds.width
+                anim.fromValue = -barW / 2
+                anim.toValue = bounds.width + barW / 2
+                anim.duration = 1.25
+                anim.repeatCount = .infinity
+                indeterminateBar.layer.add(anim, forKey: "perigee.indeterminate")
+            }
+        } else {
+            indeterminateBar.layer.removeAnimation(forKey: "perigee.indeterminate")
+        }
+    }
+}
+
+public final class ProgressUIKitBinding: UIKitComponentBinding {
+    public let codec = ProgressCodec.shared
+    public let id: String
+    public let design: String
+    public let behaviors = ["accessible_name", "progress"]
+    public let variants = ProgressVariant.allCases.map { variant in
+        switch variant {
+        case .linear: return "linear"
+        case .circular: return "circular"
+        }
+    }
+    public let metrics: [String: ControlMetrics] = [
+        "progress": ControlMetrics(inset: Edges(start: 0, top: 0, end: 0, bottom: 0), minWidth: 40, minHeight: 40),
+    ]
+
+    public init(id: String = "@perigee/uikit-progress", design: String = BuiltinsUIKitPlugin.design) {
+        self.id = id
+        self.design = design
+    }
+
+    public func makeView(scope: UIKitNodeScope<ProgressProps>) -> UIView {
+        PerigeeProgressView()
+    }
+
+    public func updateView(_ view: UIView, scope: UIKitNodeScope<ProgressProps>) {
+        guard let progress = view as? PerigeeProgressView else { return }
+        progress.configure(props: scope.props, theme: scope.theme, shared: scope.shared, node: scope.node)
+    }
+
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<ProgressProps>) {
+        guard let progress = view as? PerigeeProgressView else { return }
+        progress.updateAppearanceOnly(theme: scope.theme)
     }
 }
 #endif
