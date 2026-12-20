@@ -1,11 +1,10 @@
 //! One Luau state with a heap ceiling, a time budget and no way for scripts to hide a breach.
 
 use std::cell::Cell;
-use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use mlua::{
     ChunkMode, Compiler, Error, FromLuaMulti, Function, IntoLuaMulti, Lua, Table, Value, VmState,
@@ -124,10 +123,10 @@ pub struct Sandbox {
     watch: Rc<Watch>,
 }
 
-/// Maximum number of pack/plugin source modules held in the process-wide bytecode cache.
+/// Maximum number of pack/plugin source modules held in the VM bytecode cache.
 const SOURCE_CACHE_CAP: usize = 128;
 
-/// Avoid pinning abnormally large one-off scripts in the process-wide cache.
+/// Maximum combined source and compiled payload per VM, within its existing heap limit.
 const SOURCE_CACHE_MAX_BYTES: usize = 1 << 20;
 
 struct Watch {
@@ -247,6 +246,13 @@ impl Sandbox {
         clock: Arc<dyn Clock>,
     ) -> mlua::Result<Self> {
         let lua = Lua::new();
+        // Cargo ignores dependency-level patches in an external workspace.
+        let version: String = lua.globals().raw_get("_VERSION")?;
+        if !version.ends_with("+perigee-vm1") {
+            return Err(Error::runtime(
+                "Perigee requires the patched luau0-src VM. Configure [patch.crates-io] in the workspace root.",
+            ));
+        }
         #[cfg(feature = "codegen")]
         lua.enable_jit(false);
         lua.set_compiler(compiler());
@@ -276,6 +282,13 @@ impl Sandbox {
         let seen = watch.clone();
         lua.set_interrupt(move |_| seen.interrupt());
         lua.set_memory_limit(heap_bytes)?;
+        lua.set_app_data(SourceCache {
+            entries: lua.create_table()?,
+            remaining: SOURCE_CACHE_MAX_BYTES.min(heap_bytes / 8),
+            count: 0,
+            #[cfg(test)]
+            hits: 0,
+        });
         Ok(Self {
             lua,
             globals,
@@ -383,8 +396,8 @@ pub fn evaluate(
             incomplete_input: false,
         });
     }
-    if let Some(bytecode) = cached_bytecode(source) {
-        return evaluate_bytecode(lua, name, &bytecode, env, argument);
+    if let Some(bytecode) = cached_bytecode(lua, source)? {
+        return evaluate_bytecode(lua, name, &bytecode.as_bytes(), env, argument);
     }
     let chunk = lua.load(source).set_mode(ChunkMode::Text);
     let chunk = chunk.set_name(format!("={name}")).set_environment(env);
@@ -396,71 +409,51 @@ fn looks_like_binary(source: &str) -> bool {
     source.as_bytes().first().is_some_and(|&byte| byte < b'\t')
 }
 
+// Luau owns both keys and bytecode strings, so its allocator charges all retained
+// payload and table storage against the VM heap. Never expose this table to scripts.
 struct SourceCache {
-    entries: HashMap<Arc<str>, Arc<[u8]>>,
-    order: VecDeque<Arc<str>>,
+    entries: Table,
+    remaining: usize,
+    count: usize,
     #[cfg(test)]
     hits: u64,
 }
 
-impl SourceCache {
-    fn new() -> Self {
-        Self {
-            entries: HashMap::with_capacity(SOURCE_CACHE_CAP),
-            order: VecDeque::with_capacity(SOURCE_CACHE_CAP),
-            #[cfg(test)]
-            hits: 0,
-        }
+fn cached_bytecode(lua: &Lua, source: &str) -> mlua::Result<Option<mlua::String>> {
+    let Some(mut cache) = lua.app_data_mut::<SourceCache>() else {
+        return Ok(None);
+    };
+    if source.len() > SOURCE_CACHE_MAX_BYTES {
+        return Ok(None);
     }
-}
-
-fn source_cache() -> &'static Mutex<SourceCache> {
-    static CACHE: OnceLock<Mutex<SourceCache>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(SourceCache::new()))
-}
-
-fn cached_bytecode(source: &str) -> Option<Arc<[u8]>> {
-    if looks_like_binary(source) {
-        return None;
-    }
-    {
+    if let Some(bytes) = cache.entries.raw_get::<Option<mlua::String>>(source)? {
         #[cfg(test)]
-        let mut cache = source_cache().lock().unwrap_or_else(|e| e.into_inner());
-        #[cfg(not(test))]
-        let cache = source_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(bytecode) = cache.entries.get(source).cloned() {
-            #[cfg(test)]
-            {
-                cache.hits += 1;
-            }
-            return Some(bytecode);
+        {
+            cache.hits += 1;
         }
+        return Ok(Some(bytes));
     }
-    let compiled: Arc<[u8]> = compile_trusted(source).ok()?.into();
-    if source.len() <= SOURCE_CACHE_MAX_BYTES {
-        let mut cache = source_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if !cache.entries.contains_key(source) {
-            while cache.entries.len() >= SOURCE_CACHE_CAP {
-                if let Some(oldest) = cache.order.pop_front() {
-                    cache.entries.remove(&oldest);
-                } else {
-                    break;
-                }
-            }
-            let key: Arc<str> = Arc::from(source);
-            cache.order.push_back(key.clone());
-            cache.entries.insert(key, compiled.clone());
-        }
+    if cache.count >= SOURCE_CACHE_CAP || source.len() >= cache.remaining {
+        return Ok(None);
     }
-    Some(compiled)
+    // Fall back to the named text loader for syntax errors and uncached chunks.
+    let Ok(compiled) = compile_trusted(source) else {
+        return Ok(None);
+    };
+    let size = source.len().saturating_add(compiled.len());
+    if size > cache.remaining {
+        return Ok(None);
+    }
+    let bytes = lua.create_string(compiled)?;
+    cache.entries.raw_set(source, bytes.clone())?;
+    cache.count += 1;
+    cache.remaining -= size;
+    Ok(Some(bytes))
 }
 
 /// Keeps line numbers and function names for error messages.
 fn compiler() -> Compiler {
-    let optimization = if cfg!(debug_assertions) { 1 } else { 2 };
-    Compiler::new()
-        .set_optimization_level(optimization)
-        .set_debug_level(1)
+    Compiler::new().set_optimization_level(1).set_debug_level(1)
 }
 
 #[cfg(test)]
@@ -557,6 +550,12 @@ mod tests {
             "pcall(string.gsub, 'abc', '.', function() return table.create(4000000, 1) end) return 42",
         ] {
             patient().expect(Breach::Heap, source);
+            #[cfg(feature = "codegen")]
+            {
+                let native = patient();
+                native.sandbox.enable_codegen();
+                native.expect(Breach::Heap, source);
+            }
         }
     }
 
@@ -771,11 +770,14 @@ mod tests {
                 panic!("expected script error for binary payload, got {result:?}");
             };
             assert!(err.to_string().contains("binary chunk"), "{err}");
-            let cached = source_cache()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
+            let cached = probe
+                .sandbox
+                .lua
+                .app_data_ref::<SourceCache>()
+                .unwrap()
                 .entries
-                .contains_key(payload);
+                .contains_key(payload)
+                .unwrap();
             assert!(!cached, "rejected binary payload must never be cached");
         }
     }
@@ -784,7 +786,6 @@ mod tests {
     fn repeated_loads_reuse_cached_bytecode_and_preserve_line_numbers() {
         let source = "-- unique cached_bytecode_line_check_1\nlocal a = nil\nreturn a.missing";
         let first = patient();
-        let second = patient();
 
         let err1 = first
             .sandbox
@@ -793,20 +794,24 @@ mod tests {
                 evaluate(lua, "alpha.luau", source, env, None)
             })
             .expect_err("line 3 errors");
-        let hits_before = source_cache()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        let hits_before = first
+            .sandbox
+            .lua
+            .app_data_ref::<SourceCache>()
+            .unwrap()
             .hits;
-        let err2 = second
+        let err2 = first
             .sandbox
             .enter(|lua| {
-                let env = second.sandbox.environment(&[])?;
+                let env = first.sandbox.environment(&[])?;
                 evaluate(lua, "beta.luau", source, env, None)
             })
             .expect_err("line 3 errors on cached load");
-        let hits_after = source_cache()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        let hits_after = first
+            .sandbox
+            .lua
+            .app_data_ref::<SourceCache>()
+            .unwrap()
             .hits;
 
         assert!(
@@ -869,6 +874,132 @@ mod tests {
         assert!(
             reads < 500,
             "expected far fewer monotonic_ms calls than 10,000 iterations, got {reads}"
+        );
+    }
+
+    #[test]
+    fn compiler_uses_optimization_level_one() {
+        let source = "local function add(a, b) return a + b end return add(1, 2)";
+        let expected_o1 = Compiler::new()
+            .set_optimization_level(1)
+            .set_debug_level(1)
+            .compile(source)
+            .expect("o1 compiles");
+        let o2 = Compiler::new()
+            .set_optimization_level(2)
+            .set_debug_level(1)
+            .compile(source)
+            .expect("o2 compiles");
+        assert_ne!(
+            expected_o1, o2,
+            "fixture must distinguish Luau O1 from O2 bytecode"
+        );
+        let actual = compiler().compile(source).expect("sandbox compiler");
+        assert_eq!(
+            actual, expected_o1,
+            "sandbox compiler must stay on opt level 1"
+        );
+    }
+
+    #[test]
+    fn patched_vm_version_marker_is_present() {
+        let lua = Lua::new();
+        let version: Option<String> = lua.globals().raw_get("_VERSION").expect("_VERSION lookup");
+        assert!(
+            version
+                .as_deref()
+                .is_some_and(|v| v.contains("+perigee-vm1")),
+            "expected Perigee patched VM version marker in _VERSION, got {version:?}"
+        );
+    }
+
+    #[test]
+    fn bytecode_cache_is_scoped_per_context_bounded_and_accounted() {
+        let source = "-- unique context_isolation_check\nreturn 1 + 2";
+        let first = patient();
+        let second = patient();
+
+        let heap_before = first.sandbox.heap_bytes();
+        first.run(source).expect("first context loads source");
+        let heap_after = first.sandbox.heap_bytes();
+        assert!(
+            heap_after > heap_before,
+            "retained bytecode must be accounted in sandbox heap_bytes"
+        );
+
+        second.run(source).expect("second context loads source");
+        assert_eq!(
+            second
+                .sandbox
+                .lua
+                .app_data_ref::<SourceCache>()
+                .unwrap()
+                .hits,
+            0
+        );
+        for n in 0..=SOURCE_CACHE_CAP {
+            first.run(&format!("return {n}")).unwrap();
+        }
+        let cache = first.sandbox.lua.app_data_ref::<SourceCache>().unwrap();
+        assert_eq!(cache.count, SOURCE_CACHE_CAP);
+        assert!(cache.remaining < SOURCE_CACHE_MAX_BYTES);
+        assert_eq!(
+            second
+                .sandbox
+                .lua
+                .app_data_ref::<SourceCache>()
+                .unwrap()
+                .count,
+            1
+        );
+    }
+
+    #[cfg(feature = "codegen")]
+    #[test]
+    fn native_codegen_throttles_monotonic_clock_reads() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        struct CountingClock {
+            monotonic_reads: AtomicU64,
+        }
+
+        impl Clock for CountingClock {
+            fn monotonic_ms(&self) -> u64 {
+                self.monotonic_reads.fetch_add(1, Ordering::Relaxed);
+                0
+            }
+
+            fn thread_cpu_ms(&self) -> u64 {
+                0
+            }
+
+            fn wall_ms(&self) -> i64 {
+                0
+            }
+        }
+
+        let clock = Arc::new(CountingClock {
+            monotonic_reads: AtomicU64::new(0),
+        });
+        let sandbox = Sandbox::new(HEAP, 1_000, 1_000, clock.clone()).expect("sandbox");
+        sandbox.enable_codegen();
+        let value = sandbox
+            .enter(|lua| {
+                let env = sandbox.environment(&[])?;
+                evaluate(
+                    lua,
+                    "loop_codegen.luau",
+                    "local s = 0 for i = 1, 10000 do s += i end return s",
+                    env,
+                    None,
+                )
+            })
+            .expect("codegen loop completes");
+        assert!(matches!(value, Value::Number(_) | Value::Integer(_)));
+        let reads = clock.monotonic_reads.load(Ordering::Relaxed);
+        assert!(
+            reads < 500,
+            "expected codegen loop to throttle monotonic_ms reads (< 500), got {reads}"
         );
     }
 }

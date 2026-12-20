@@ -1,3 +1,195 @@
+--- a/CodeGen/src/CodeGenA64.cpp
++++ b/CodeGen/src/CodeGenA64.cpp
+@@ -63,19 +63,34 @@
+     // Stash return address in rBase; we need to reload rBase anyway
+     build.mov(rBase, x1);
+ 
+-    // Load interrupt handler; it may be nullptr in case the update raced with the check before we got here
++    static_assert(offsetof(global_State, oom_breached) < 4096);
++    static_assert(offsetof(global_State, interrupt_ticks) < 4096 && (offsetof(global_State, interrupt_ticks) % 4) == 0);
++
++    Label fire;
+     build.ldr(x2, mem(rState, offsetof(lua_State, global)));
+-    build.ldr(x2, mem(x2, offsetof(global_State, cb.interrupt)));
+-    build.cbz(x2, skip);
++    // placeA accepts only 10 scaled bits for byte loads.
++    build.add(x3, x2, uint16_t(offsetof(global_State, oom_breached)));
++    build.ldrb(w3, mem(x3));
++    build.cbnz(w3, fire);
+ 
+-    // Update savedpc; required in case interrupt errors
++    build.ldr(w3, mem(x2, offsetof(global_State, interrupt_ticks)));
++    build.cbz(w3, fire);
++    build.sub(w3, w3, uint16_t(1));
++    build.str(w3, mem(x2, offsetof(global_State, interrupt_ticks)));
++    build.b(skip);
++
++    build.setLabel(fire);
++    build.mov(w3, 63);
++    build.str(w3, mem(x2, offsetof(global_State, interrupt_ticks)));
++
++    // Update savedpc; required in case interrupt or luaD_throw errors
+     build.add(x0, rCode, x0);
+     build.ldr(x1, mem(rState, offsetof(lua_State, ci)));
+     build.str(x0, mem(x1, offsetof(CallInfo, savedpc)));
+ 
+-    // Call interrupt
++    // Call C++ interrupt helper (re-throws LUA_ERRMEM on sticky OOM, otherwise invokes cb.interrupt)
+     build.mov(x0, rState);
+-    build.mov(w1, -1);
++    build.ldr(x2, mem(rNativeContext, offsetof(NativeContext, interruptHandler)));
+     build.blr(x2);
+ 
+     // Check if we need to exit
+--- a/CodeGen/src/CodeGenUtils.cpp
++++ b/CodeGen/src/CodeGenUtils.cpp
+@@ -44,15 +44,26 @@
+ 
+ #define VM_INTERRUPT() \
+     { \
+-        void (*interrupt)(lua_State*, int) = L->global->cb.interrupt; \
++        global_State* g = L->global; \
++        if (LUAU_UNLIKELY(g->oom_breached)) \
++        { \
++            VM_PROTECT_PC(); \
++            luaD_throw(L, LUA_ERRMEM); \
++        } \
++        void (*interrupt)(lua_State*, int) = g->cb.interrupt; \
+         if (LUAU_UNLIKELY(!!interrupt)) \
+         { /* the interrupt hook is called right before we advance pc */ \
+-            VM_PROTECT(L->ci->savedpc++; interrupt(L, -1)); \
+-            if (L->status != 0) \
++            if (LUAU_UNLIKELY(g->interrupt_ticks == 0)) \
+             { \
+-                L->ci->savedpc--; \
+-                return NULL; \
++                g->interrupt_ticks = 64; \
++                VM_PROTECT(L->ci->savedpc++; interrupt(L, -1)); \
++                if (L->status != 0) \
++                { \
++                    L->ci->savedpc--; \
++                    return NULL; \
++                } \
+             } \
++            g->interrupt_ticks--; \
+         } \
+     }
+ 
+@@ -199,6 +210,10 @@
+ 
+ void callEpilogC(lua_State* L, int nresults, int n)
+ {
++    L->global->interrupt_ticks = 0;
++    if (LUAU_UNLIKELY(L->global->oom_breached))
++        luaD_throw(L, LUA_ERRMEM);
++
+     // ci is our callinfo, cip is our parent
+     CallInfo* ci = L->ci;
+     CallInfo* cip = ci - 1;
+@@ -220,6 +235,15 @@
+     L->top = (nresults == LUA_MULTRET) ? res : cip->top;
+ }
+ 
++void interruptHandler(lua_State* L)
++{
++    global_State* g = L->global;
++    if (LUAU_UNLIKELY(g->oom_breached))
++        luaD_throw(L, LUA_ERRMEM);
++    if (void (*interrupt)(lua_State*, int) = g->cb.interrupt)
++        interrupt(L, -1);
++}
++
+ Udata* newUserdata(lua_State* L, size_t s, int tag)
+ {
+     Udata* u = luaU_newudata(L, s, tag);
+@@ -300,6 +324,9 @@
+     {
+         lua_CFunction func = ccl->c.f;
+         int n = func(L);
++        L->global->interrupt_ticks = 0;
++        if (LUAU_UNLIKELY(L->global->oom_breached))
++            luaD_throw(L, LUA_ERRMEM);
+ 
+         // yield
+         if (n < 0)
+--- a/CodeGen/src/CodeGenUtils.h
++++ b/CodeGen/src/CodeGenUtils.h
+@@ -17,6 +17,7 @@
+ 
+ Closure* callProlog(lua_State* L, TValue* ra, StkId argtop, int nresults);
+ void callEpilogC(lua_State* L, int nresults, int n);
++void interruptHandler(lua_State* L);
+ 
+ Udata* newUserdata(lua_State* L, size_t s, int tag);
+ void getImport(lua_State* L, StkId res, unsigned id, unsigned pc);
+--- a/CodeGen/src/EmitCommonX64.cpp
++++ b/CodeGen/src/EmitCommonX64.cpp
+@@ -428,26 +428,34 @@
+     // note: rbx is non-volatile so it will be saved across interrupt call automatically
+ 
+     RegisterX64 rArg1 = (build.abi == ABIX64::Windows) ? rcx : rdi;
+-    RegisterX64 rArg2 = (build.abi == ABIX64::Windows) ? rdx : rsi;
+ 
+     Label skip;
++    Label fire;
++
++    // Check sticky OOM first; otherwise stride interrupt ticks before calling into C++/Rust
++    build.mov(rdx, qword[rState + offsetof(lua_State, global)]);
++    build.cmp(byte[rdx + offsetof(global_State, oom_breached)], 0);
++    build.jcc(ConditionX64::NotEqual, fire);
++
++    build.mov(ecx, dword[rdx + offsetof(global_State, interrupt_ticks)]);
++    build.test(ecx, ecx);
++    build.jcc(ConditionX64::Zero, fire);
++    build.dec(ecx);
++    build.mov(dword[rdx + offsetof(global_State, interrupt_ticks)], ecx);
++    build.jmp(skip);
++
++    build.setLabel(fire);
++    build.mov(dword[rdx + offsetof(global_State, interrupt_ticks)], 63);
+ 
+-    // Update L->ci->savedpc; required in case interrupt errors
++    // Update L->ci->savedpc; required in case interrupt or luaD_throw errors
+     build.mov(rcx, sCode);
+     build.lea(rcx, addr[rcx + rax * sizeof(Instruction)]);
+     build.mov(rax, qword[rState + offsetof(lua_State, ci)]);
+     build.mov(qword[rax + offsetof(CallInfo, savedpc)], rcx);
+ 
+-    // Load interrupt handler; it may be nullptr in case the update raced with the check before we got here
+-    build.mov(rax, qword[rState + offsetof(lua_State, global)]);
+-    build.mov(rax, qword[rax + offsetof(global_State, cb.interrupt)]);
+-    build.test(rax, rax);
+-    build.jcc(ConditionX64::Zero, skip);
+-
+-    // Call interrupt
++    // Call C++ interrupt helper (re-throws LUA_ERRMEM on sticky OOM, otherwise invokes cb.interrupt)
+     build.mov(rArg1, rState);
+-    build.mov(dwordReg(rArg2), -1);
+-    build.call(rax);
++    build.call(qword[rNativeContext + offsetof(NativeContext, interruptHandler)]);
+ 
+     // Check if we need to exit
+     build.mov(al, byte[rState + offsetof(lua_State, status)]);
+--- a/CodeGen/src/NativeState.cpp
++++ b/CodeGen/src/NativeState.cpp
+@@ -89,6 +89,7 @@
+     context.forgPrepXnextFallback = forgPrepXnextFallback;
+     context.callProlog = callProlog;
+     context.callEpilogC = callEpilogC;
++    context.interruptHandler = interruptHandler;
+     context.newUserdata = newUserdata;
+     context.getImport = getImport;
+ 
+--- a/CodeGen/src/NativeState.h
++++ b/CodeGen/src/NativeState.h
+@@ -94,6 +94,7 @@
+     void (*forgPrepXnextFallback)(lua_State* L, TValue* ra, int pc) = nullptr;
+     Closure* (*callProlog)(lua_State* L, TValue* ra, StkId argtop, int nresults) = nullptr;
+     void (*callEpilogC)(lua_State* L, int nresults, int n) = nullptr;
++    void (*interruptHandler)(lua_State* L) = nullptr;
+     Udata* (*newUserdata)(lua_State* L, size_t s, int tag) = nullptr;
+     void (*getImport)(lua_State* L, StkId res, unsigned id, unsigned pc) = nullptr;
+ 
 --- a/VM/src/lbaselib.cpp
 +++ b/VM/src/lbaselib.cpp
 @@ -306,6 +306,9 @@
@@ -164,17 +356,17 @@
          // memory allocation error: free partial state
 --- a/VM/src/lstate.h
 +++ b/VM/src/lstate.h
-@@ -222,6 +222,10 @@
- #ifdef LUAI_GCMETRICS
-     GCMetrics gcmetrics;
- #endif
-+
-+    // Perigee VM fast-path state (see vendor/luau0-src/README.md)
-+    uint32_t interrupt_ticks; // countdown before invoking cb.interrupt inside VM_INTERRUPT
-+    uint8_t oom_breached;     // sticky flag set whenever LUA_ERRMEM is thrown
- } global_State;
- // clang-format on
+@@ -204,6 +204,10 @@
+     uint64_t rngstate; // PCG random number generator state
+     uint64_t ptrenckey[4]; // pointer encoding key for display
  
++    // Perigee VM fast-path state (kept near cb for cache locality and A64 immediate offsets)
++    uint32_t interrupt_ticks; // countdown before invoking cb.interrupt inside VM_INTERRUPT / codegen
++    uint8_t oom_breached;     // sticky flag set whenever LUA_ERRMEM is thrown
++
+     lua_Callbacks cb;
+ 
+     lua_ExecutionCallbacks ecb;
 --- a/VM/src/lvmexecute.cpp
 +++ b/VM/src/lvmexecute.cpp
 @@ -68,15 +68,26 @@
@@ -209,15 +401,17 @@
          } \
      }
  
-@@ -965,6 +976,7 @@
+@@ -965,6 +976,9 @@
                  {
                      lua_CFunction func = ccl->c.f;
                      int n = func(L);
 +                    L->global->interrupt_ticks = 0;
++                    if (LUAU_UNLIKELY(L->global->oom_breached))
++                        luaD_throw(L, LUA_ERRMEM);
  
                      // yield
                      if (n < 0)
-@@ -3045,6 +3057,9 @@
+@@ -3045,6 +3059,9 @@
  
  void luau_execute(lua_State* L)
  {
@@ -227,11 +421,13 @@
      if (L->singlestep)
          luau_execute<true>(L);
      else
-@@ -3099,6 +3114,7 @@
+@@ -3099,6 +3116,9 @@
      {
          lua_CFunction func = ccl->c.f;
          int n = func(L);
 +        L->global->interrupt_ticks = 0;
++        if (LUAU_UNLIKELY(L->global->oom_breached))
++            luaD_throw(L, LUA_ERRMEM);
  
          // yield
          if (n < 0)

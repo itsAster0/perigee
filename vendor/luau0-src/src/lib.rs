@@ -8,10 +8,10 @@ use std::process::Command;
 const UPSTREAM_VERSION: &str = "0.18.3+luau709";
 const UPSTREAM_CRATE_FILE: &str = "luau0-src-0.18.3+luau709.crate";
 const UPSTREAM_PREFIX: &str = "luau0-src-0.18.3+luau709";
-const UPSTREAM_URL: &str =
-    "https://static.crates.io/crates/luau0-src/luau0-src-0.18.3%2Bluau709.crate";
 const UPSTREAM_SHA256: &str =
     "e73f7d752fe2ef0a41f132b83d0be154c6ae0ed84967b4df80a16901866be075";
+/// Appended to `LUAU_VERSION` so `perigee-luau` can fail closed if an unpatched VM is linked.
+const PERIGEE_VM_TAG: &str = "+perigee-vm1";
 
 /// Represents the configuration for building Luau artifacts.
 pub struct Build {
@@ -113,7 +113,7 @@ impl Build {
         self
     }
 
-    /// Fetches (or reuses cached) pinned upstream Luau sources, verifies SHA-256,
+    /// Resolves the pinned upstream Luau archive offline, verifies SHA-256,
     /// unpacks into `OUT_DIR`, applies `patches/*.patch`, and compiles all Luau libs.
     pub fn build(&mut self) -> Artifacts {
         let target = &self.target.as_ref().expect("TARGET is not set")[..];
@@ -340,7 +340,7 @@ impl Artifacts {
     pub fn version(&self) -> Option<String> {
         let pkg_version = env!("CARGO_PKG_VERSION");
         let (_, luau_version) = pkg_version.split_once("+luau")?;
-        Some(format!("0.{luau_version}"))
+        Some(format!("0.{luau_version}{PERIGEE_VM_TAG}"))
     }
 }
 
@@ -414,76 +414,68 @@ fn prepare_patched_sources(
         );
     }
 
-    let mut watch_paths = vec![patches_dir.to_path_buf()];
+    let mut watch_paths = vec![crate_archive, patches_dir.to_path_buf()];
     watch_paths.extend(patches);
     (luau_dir, watch_paths)
 }
 
 fn resolve_upstream_crate(manifest_dir: &Path) -> PathBuf {
-    if let Ok(explicit) = env::var("PERIGEE_LUAU_CRATE") {
-        let path = PathBuf::from(explicit);
-        assert!(
-            path.is_file(),
+    let explicit = env::var_os("PERIGEE_LUAU_CRATE").map(PathBuf::from);
+    let cargo_home = env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")));
+    resolve_upstream_crate_from(manifest_dir, explicit.as_deref(), cargo_home.as_deref())
+        .unwrap_or_else(|err| panic!("{err}"))
+}
+
+fn resolve_upstream_crate_from(
+    manifest_dir: &Path,
+    explicit: Option<&Path>,
+    cargo_home: Option<&Path>,
+) -> Result<PathBuf, String> {
+    if let Some(path) = explicit {
+        if path.is_file() {
+            return Ok(path.to_path_buf());
+        }
+        return Err(format!(
             "PERIGEE_LUAU_CRATE does not exist: {}",
             path.display()
-        );
-        return path;
+        ));
     }
 
-    // Repo-local cache inside `target/luau-cache/` (gitignored).
+    // Pinned upstream archive bundled inside `vendor/luau0-src/upstream/` for fresh offline builds.
+    let bundled = manifest_dir.join("upstream").join(UPSTREAM_CRATE_FILE);
+    if bundled.is_file() {
+        return Ok(bundled);
+    }
+
+    // Repo-local cache inside `target/luau-cache/` (if populated externally).
     let repo_root = manifest_dir
         .parent()
         .and_then(Path::parent)
         .unwrap_or(manifest_dir);
-    let cache_dir = repo_root.join("target").join("luau-cache");
-    let cached = cache_dir.join(UPSTREAM_CRATE_FILE);
+    let cached = repo_root
+        .join("target")
+        .join("luau-cache")
+        .join(UPSTREAM_CRATE_FILE);
     if cached.is_file() {
-        return cached;
+        return Ok(cached);
     }
 
-    // Reuse Cargo's own registry cache if already fetched (works 100% offline).
-    if let Some(from_cargo) = find_in_cargo_cache() {
-        return from_cargo;
+    // Reuse Cargo's own registry cache if already fetched.
+    if let Some(from_cargo) = cargo_home.and_then(find_in_cargo_cache) {
+        return Ok(from_cargo);
     }
 
-    // Otherwise download the pinned archive from crates.io into `target/luau-cache/`.
-    fs::create_dir_all(&cache_dir).expect("create target/luau-cache directory");
-    let tmp = cache_dir.join(format!("{UPSTREAM_CRATE_FILE}.{}.tmp", std::process::id()));
-    let status = Command::new("curl")
-        .args([
-            "-fsSL",
-            "--retry",
-            "3",
-            "--retry-delay",
-            "1",
-            "-o",
-        ])
-        .arg(&tmp)
-        .arg(UPSTREAM_URL)
-        .status()
-        .expect("run curl to fetch pinned luau0-src crate");
-    if !status.success() {
-        let _ = fs::remove_file(&tmp);
-        panic!(
-            "failed to download pinned luau0-src {UPSTREAM_VERSION} from {UPSTREAM_URL}. \
-             Set PERIGEE_LUAU_CRATE to a local copy of {UPSTREAM_CRATE_FILE} for offline builds."
-        );
-    }
-    verify_sha256(&tmp, UPSTREAM_SHA256);
-    if let Err(err) = fs::rename(&tmp, &cached) {
-        // Another parallel build may have won the race; clean up tmp if cached now exists.
-        let _ = fs::remove_file(&tmp);
-        if !cached.is_file() {
-            panic!("failed to move downloaded luau0-src into cache: {err}");
-        }
-    }
-    cached
+    Err(format!(
+        "pinned upstream {UPSTREAM_CRATE_FILE} ({UPSTREAM_VERSION}, sha256 {UPSTREAM_SHA256}) was not found \
+         at {} or in Cargo's local registry cache. Build scripts do not perform network fetches; \
+         restore the bundled archive or set PERIGEE_LUAU_CRATE to a local copy of {UPSTREAM_CRATE_FILE}.",
+        bundled.display()
+    ))
 }
 
-fn find_in_cargo_cache() -> Option<PathBuf> {
-    let cargo_home = env::var_os("CARGO_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".cargo")))?;
+fn find_in_cargo_cache(cargo_home: &Path) -> Option<PathBuf> {
     let registry_cache = cargo_home.join("registry").join("cache");
     let entries = fs::read_dir(registry_cache).ok()?;
     for entry in entries.flatten() {
@@ -537,5 +529,62 @@ impl AddFilesByExt for cc::Build {
         }
 
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_includes_perigee_vm_marker() {
+        let artifacts = Artifacts {
+            lib_dir: PathBuf::new(),
+            libs: Vec::new(),
+            cpp_stdlib: None,
+            watch_paths: Vec::new(),
+        };
+        let version = artifacts.version().expect("version string");
+        assert!(
+            version.ends_with(PERIGEE_VM_TAG),
+            "expected {PERIGEE_VM_TAG} marker in version, got {version}"
+        );
+    }
+
+    #[test]
+    fn build_source_has_no_implicit_network_fetch() {
+        let source = include_str!("lib.rs");
+        let (prod, _) = source.split_once("#[cfg(test)]").unwrap_or((source, ""));
+        assert!(
+            !prod.contains("curl"),
+            "vendor/luau0-src build must not invoke curl for implicit network fetch"
+        );
+        assert!(
+            !prod.contains("http://") && !prod.contains("https://"),
+            "vendor/luau0-src build must not embed implicit network download URLs"
+        );
+    }
+
+    #[test]
+    fn bundled_pinned_archive_resolves_offline_and_matches_sha256() {
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let resolved = resolve_upstream_crate_from(manifest_dir, None, None)
+            .expect("bundled pinned archive must resolve without env or cargo cache");
+        assert_eq!(
+            resolved,
+            manifest_dir.join("upstream").join(UPSTREAM_CRATE_FILE)
+        );
+        verify_sha256(&resolved, UPSTREAM_SHA256);
+    }
+
+    #[test]
+    fn missing_archive_fails_offline_without_network_fetch() {
+        let empty = env::temp_dir().join(format!("perigee-luau0-missing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&empty);
+        fs::create_dir_all(&empty).expect("create temp dir");
+        let err = resolve_upstream_crate_from(&empty, None, None)
+            .expect_err("missing archive must fail closed without network fetch");
+        let _ = fs::remove_dir_all(&empty);
+        assert!(err.contains("do not perform network fetches"), "{err}");
     }
 }

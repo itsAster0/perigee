@@ -16,3 +16,5 @@
 /ios/.swiftpm/
 /ios/Sources/PerigeeBoltFFI/generated/
 /ios/Frameworks/
+
+/vendor/luau0-src/target/
