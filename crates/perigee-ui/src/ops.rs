@@ -1,0 +1,230 @@
+//! Compares the tree with how it was before the transaction.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use perigee_types::NodeId;
+use perigee_types::schema::{Effect, PropSet};
+use perigee_types::wire::{Changes, DirtySet, Op};
+
+use crate::transaction::Txn;
+use crate::tree::{Node, SURFACE};
+
+/// Child lists as the renderer has them, while operations are added.
+type Seen = HashMap<NodeId, Vec<NodeId>>;
+
+impl Txn<'_> {
+    /// Nodes that aren't attached to the surface stay out of it until they are. From then on
+    /// they stay attached until they are removed.
+    pub(crate) fn changes(&mut self) -> Changes {
+        let mut ops = Vec::new();
+        let mut geometry = BTreeSet::new();
+
+        let mut parents = Vec::new();
+        let mut seen = Seen::new();
+        for (id, before) in &self.before {
+            let Some(before) = before.as_ref().filter(|before| before.published) else {
+                continue;
+            };
+            seen.insert(*id, before.children.to_vec());
+            if let Some(now) = self.tree.nodes.get(id) {
+                self.update(*id, before, now, &mut ops, &mut geometry);
+                if before.children != now.children {
+                    parents.push(*id);
+                }
+            }
+        }
+        self.publish(&mut parents, &mut ops, &mut geometry);
+
+        // From the top, so that a node never goes into one that is still inside it.
+        parents.sort_by_cached_key(|id| (self.depth(*id), *id));
+        for parent in parents {
+            self.arrange(parent, &mut seen, &mut ops);
+            geometry.insert(parent);
+        }
+        for (id, before) in &self.before {
+            let gone = |id: &NodeId| !self.tree.nodes.contains_key(id);
+            if let Some(Node {
+                published: true,
+                parent: Some(parent),
+                ..
+            }) = before
+                && gone(id)
+                && !gone(parent)
+            {
+                ops.push(Op::Remove { id: *id });
+            }
+        }
+        geometry.remove(&SURFACE);
+        Changes {
+            ops,
+            dirty: DirtySet { geometry },
+        }
+    }
+
+    fn update(
+        &self,
+        id: NodeId,
+        before: &Node,
+        now: &Node,
+        ops: &mut Vec<Op>,
+        geometry: &mut BTreeSet<NodeId>,
+    ) {
+        let mut props = PropSet::new();
+        let mut moves = false;
+        let spec = self.tree.components.get(now.kind);
+        let mut note = |prop| {
+            let prop = spec.and_then(|spec| spec.prop(prop));
+            moves |= prop.is_none_or(|prop| prop.effect == Effect::Geometry);
+        };
+        for (prop, value) in &*now.props {
+            if before.props.get(prop) != Some(value) {
+                note(*prop);
+                props.insert(*prop, value.clone());
+            }
+        }
+        if !props.is_empty() {
+            ops.push(Op::Set { id, props });
+        }
+        for prop in before.props.keys() {
+            if !now.props.contains_key(prop) {
+                note(*prop);
+                ops.push(Op::Reset { id, prop: *prop });
+            }
+        }
+        if before.binding_gen != now.binding_gen {
+            ops.push(bind(id, now));
+        }
+        if moves {
+            geometry.insert(id);
+        }
+    }
+
+    /// Creates every node that came into view. Their children are arranged like all others.
+    fn publish(
+        &mut self,
+        parents: &mut Vec<NodeId>,
+        ops: &mut Vec<Op>,
+        geometry: &mut BTreeSet<NodeId>,
+    ) {
+        let nodes = &mut self.tree.nodes;
+        let mut next: Vec<NodeId> = (parents.iter())
+            .flat_map(|id| nodes[id].children.iter().copied())
+            .collect();
+        next.reverse();
+        while let Some(id) = next.pop() {
+            let node = nodes.get_mut(&id).expect("children exist");
+            if node.published {
+                continue;
+            }
+            node.published = true;
+            let kind = node.kind;
+            ops.push(Op::Create { id, kind });
+            if !node.props.is_empty() {
+                let props = (*node.props).clone();
+                ops.push(Op::Set { id, props });
+            }
+            if node.binding_gen.0 > 0 {
+                ops.push(bind(id, node));
+            }
+            geometry.insert(id);
+            if !node.children.is_empty() {
+                parents.push(id);
+                next.extend(node.children.iter().rev());
+            }
+        }
+    }
+
+    fn depth(&self, mut id: NodeId) -> usize {
+        let mut depth = 0;
+        while let Some(parent) = self.tree.nodes[&id].parent {
+            id = parent;
+            depth += 1;
+        }
+        depth
+    }
+
+    /// Moves as few children as possible. Those that are gone stay in between until the end.
+    fn arrange(&self, parent: NodeId, seen: &mut Seen, ops: &mut Vec<Op>) {
+        let goal = &self.tree.nodes[&parent].children;
+        let mut now = seen.remove(&parent).unwrap_or_default();
+        let places: HashMap<NodeId, usize> =
+            (now.iter().enumerate()).map(|(at, id)| (*id, at)).collect();
+        let stay = longest_run(goal, &places);
+        // Where the next child belongs.
+        let mut at = 0;
+        for &id in goal.iter() {
+            if stay.contains(&id) {
+                while now[at] != id {
+                    at += 1;
+                }
+            } else {
+                let moved = if places.contains_key(&id) {
+                    let old = now.iter().position(|child| *child == id);
+                    let old = old.expect("it was listed above");
+                    now.remove(old);
+                    at -= usize::from(old < at);
+                    true
+                } else {
+                    self.leave(id, parent, seen)
+                };
+                now.insert(at, id);
+                let index = at as u32;
+                ops.push(if moved {
+                    Op::Move { parent, id, index }
+                } else {
+                    Op::Insert { parent, id, index }
+                });
+            }
+            at += 1;
+        }
+        seen.insert(parent, now);
+    }
+
+    /// Takes a node out of its former parent, if the renderer has it.
+    fn leave(&self, id: NodeId, to: NodeId, seen: &mut Seen) -> bool {
+        let Some(Some(before)) = self.before.get(&id) else {
+            return false;
+        };
+        let Some(old) = before.parent.filter(|old| before.published && *old != to) else {
+            return false;
+        };
+        if let Some(children) = seen.get_mut(&old) {
+            children.retain(|child| *child != id);
+        }
+        true
+    }
+}
+
+fn bind(id: NodeId, node: &Node) -> Op {
+    Op::Bind {
+        id,
+        binding_gen: node.binding_gen,
+        events: node.events,
+    }
+}
+
+/// The most children that can stay because they are already in the right order.
+fn longest_run(goal: &[NodeId], places: &HashMap<NodeId, usize>) -> HashSet<NodeId> {
+    let old: Vec<(NodeId, usize)> = (goal.iter())
+        .filter_map(|id| Some((*id, *places.get(id)?)))
+        .collect();
+    // For each length, the run that ends earliest. Each entry links back to the one before it.
+    let mut ends: Vec<usize> = Vec::new();
+    let mut back: Vec<Option<usize>> = Vec::with_capacity(old.len());
+    for (index, (_, place)) in old.iter().enumerate() {
+        let length = ends.partition_point(|end| old[*end].1 < *place);
+        back.push(length.checked_sub(1).map(|shorter| ends[shorter]));
+        if length == ends.len() {
+            ends.push(index);
+        } else {
+            ends[length] = index;
+        }
+    }
+    let mut run = HashSet::with_capacity(ends.len());
+    let mut next = ends.last().copied();
+    while let Some(index) = next {
+        run.insert(old[index].0);
+        next = back[index];
+    }
+    run
+}
