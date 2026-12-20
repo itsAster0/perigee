@@ -174,8 +174,32 @@ fn rust_prop(prop: &PropSpec) -> String {
         Kind::Text => "Kind::Text".to_owned(),
         Kind::Color => "Kind::Color".to_owned(),
         Kind::Scopes => "Kind::Scopes".to_owned(),
-        Kind::Int { min, max } => format!("Kind::Int {{ min: {min}, max: {max} }}"),
-        Kind::Number { min, max } => format!("Kind::Number {{ min: {min:?}, max: {max:?} }}"),
+        Kind::Int { min, max } => {
+            let min = if *min == i32::MIN {
+                "i32::MIN".to_owned()
+            } else {
+                min.to_string()
+            };
+            let max = if *max == i32::MAX {
+                "i32::MAX".to_owned()
+            } else {
+                max.to_string()
+            };
+            format!("Kind::Int {{ min: {min}, max: {max} }}")
+        }
+        Kind::Number { min, max } => {
+            let min = if *min == f64::MIN {
+                "f64::MIN".to_owned()
+            } else {
+                format!("{min:?}")
+            };
+            let max = if *max == f64::MAX {
+                "f64::MAX".to_owned()
+            } else {
+                format!("{max:?}")
+            };
+            format!("Kind::Number {{ min: {min}, max: {max} }}")
+        }
         Kind::Length {
             auto,
             percent,
@@ -315,10 +339,24 @@ fn shorthands(groups: &[Group]) -> impl Iterator<Item = &'static Shorthand> {
         .filter(|short| groups.contains(&short.group))
 }
 
+fn has_top_level_union(kind: &str) -> bool {
+    let mut depth = 0usize;
+    let bytes = kind.as_bytes();
+    for i in 0..bytes.len() {
+        match bytes[i] {
+            b'(' | b'{' | b'<' => depth += 1,
+            b')' | b'}' | b'>' => depth = depth.saturating_sub(1),
+            b' ' if depth == 0 && kind[i..].starts_with(" | ") => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn luau_field(out: &mut String, name: &str, kind: &str, optional: bool) {
     let mark = if optional { "?" } else { "" };
     // `A | B?` would make only B optional.
-    let kind = if optional && kind.contains(" | ") && !kind.ends_with('>') {
+    let kind = if optional && has_top_level_union(kind) {
         format!("({kind})")
     } else {
         kind.to_owned()
@@ -743,7 +781,7 @@ fn kotlin_event(out: &mut String, component: &str, event: &EventSpec) {
     for field in &event.payload {
         let (kind, _) = kotlin_type(&prefix, field);
         let member = kotlin_name(&field.name);
-        let mark = if field.required { "" } else { "?" };
+        let mark = if field.required { "" } else { "? = null" };
         parameters.push(format!("{member}: {kind}{mark}"));
         values.push(format!("{} to {member}", field.id.0));
     }

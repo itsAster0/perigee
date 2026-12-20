@@ -796,3 +796,266 @@ fn multi_provider_scaling_generates_deterministically() {
         }
     }
 }
+
+#[test]
+fn m2_event_payloads_and_fields_generate_rust_luau_and_kotlin() {
+    let root = folder("m2-event-payloads");
+    plugin(&root, "@acme/controls");
+
+    let switch = json!({
+        "component": "@acme/switch",
+        "luau": "Switch",
+        "version": "1.0",
+        "children": "none",
+        "measure": { "fixed": { "metric": "switch" } },
+        "a11y": { "role": "switch" },
+        "props": [
+            { "id": 1, "name": "checked", "type": "bool", "default": false }
+        ],
+        "events": [
+            {
+                "id": 1,
+                "name": "on_change",
+                "fields": [
+                    { "id": 1, "name": "checked", "type": "bool", "required": true }
+                ]
+            }
+        ]
+    });
+    let slider = json!({
+        "component": "@acme/slider",
+        "luau": "Slider",
+        "version": "1.0",
+        "children": "none",
+        "measure": { "fixed": "slider" },
+        "a11y": { "role": "slider" },
+        "props": [
+            { "id": 1, "name": "value", "type": "number", "default": 0.0 }
+        ],
+        "events": [
+            {
+                "id": 1,
+                "name": "on_change",
+                "fields": [
+                    { "id": 1, "name": "value", "type": "number", "required": true }
+                ]
+            }
+        ]
+    });
+    let text_input = json!({
+        "component": "@acme/text-input",
+        "luau": "TextInput",
+        "version": "1.0",
+        "children": "none",
+        "measure": { "island": { "width": 200, "height": 48 } },
+        "a11y": { "role": "text_field" },
+        "props": [
+            { "id": 1, "name": "value", "type": "string", "default": "" }
+        ],
+        "events": [
+            {
+                "id": 1,
+                "name": "on_edit",
+                "fields": [
+                    { "id": 1, "name": "text", "type": "string", "required": true },
+                    { "id": 2, "name": "seq", "type": "int", "required": true },
+                    { "id": 3, "name": "selection_start", "type": "int" },
+                    { "id": 4, "name": "selection_end", "type": "int" }
+                ]
+            }
+        ]
+    });
+    let stack = json!({
+        "component": "@acme/stack",
+        "luau": "Stack",
+        "version": "1.0",
+        "children": "many",
+        "measure": "container",
+        "a11y": { "role": "none" },
+        "events": [
+            {
+                "id": 1,
+                "name": "on_transition",
+                "payload": [
+                    { "id": 1, "name": "token", "type": "int", "required": true },
+                    {
+                        "id": 2,
+                        "name": "phase",
+                        "type": { "choice": ["began", "committed", "cancelled"] },
+                        "required": true
+                    }
+                ]
+            }
+        ]
+    });
+
+    write(
+        &root.join("schema/components/switch.json"),
+        &switch.to_string(),
+    );
+    write(
+        &root.join("schema/components/slider.json"),
+        &slider.to_string(),
+    );
+    write(
+        &root.join("schema/components/text_input.json"),
+        &text_input.to_string(),
+    );
+    write(
+        &root.join("schema/components/stack.json"),
+        &stack.to_string(),
+    );
+
+    generate("--plugin", &root).expect("generate M2 controls");
+    checked(&root).expect("no drift");
+
+    let generated = files(&root.join("generated"));
+    let rust = &generated["rust/components.rs"];
+    for needed in [
+        "Measure::Fixed(\"switch\".into())",
+        "Measure::Fixed(\"slider\".into())",
+        "Measure::Island(Some((200.0, 48.0)))",
+        "PropSpec::new(1, \"checked\", Kind::Bool).required()",
+        "PropSpec::new(1, \"value\", Kind::Number { min: f64::MIN, max: f64::MAX }).required()",
+        "PropSpec::new(1, \"text\", Kind::Str).required()",
+        "PropSpec::new(2, \"seq\", Kind::Int { min: i32::MIN, max: i32::MAX }).required()",
+        "PropSpec::new(3, \"selection_start\", Kind::Int { min: i32::MIN, max: i32::MAX })",
+        "PropSpec::new(2, \"phase\", Kind::Choice(vec![\"began\".into(), \"committed\".into(), \"cancelled\".into()])).required()",
+    ] {
+        assert!(rust.contains(needed), "missing `{needed}` in:\n{rust}");
+    }
+
+    let luau = &generated["luau/controls.luau"];
+    for needed in [
+        "read on_change: (({ read checked: (boolean) }) -> ())?,",
+        "read on_change: (({ read value: (number) }) -> ())?,",
+        "read on_edit: (({ read text: (string), read seq: (number), read selection_start: (number)?, read selection_end: (number)? }) -> ())?,",
+        "read on_transition: (({ read token: (number), read phase: (\"began\" | \"committed\" | \"cancelled\") }) -> ())?,",
+    ] {
+        assert!(luau.contains(needed), "missing `{needed}` in:\n{luau}");
+    }
+
+    let kotlin = &generated["kotlin/Components.kt"];
+    for needed in [
+        "public fun onChange(checked: Boolean): EventPayload = EventPayload.of(ON_CHANGE, 1 to checked)",
+        "public fun onChange(value: Double): EventPayload = EventPayload.of(ON_CHANGE, 1 to value)",
+        "public fun onEdit(text: String, seq: Int, selectionStart: Int? = null, selectionEnd: Int? = null): EventPayload = EventPayload.of(ON_EDIT, 1 to text, 2 to seq, 3 to selectionStart, 4 to selectionEnd)",
+        "public enum class StackOnTransitionPhase { Began, Committed, Cancelled }",
+        "public fun onTransition(token: Int, phase: StackOnTransitionPhase): EventPayload = EventPayload.of(ON_TRANSITION, 1 to token, 2 to phase)",
+    ] {
+        assert!(kotlin.contains(needed), "missing `{needed}` in:\n{kotlin}");
+    }
+}
+
+#[test]
+fn m2_island_and_fixed_measure_variants_validate_and_generate() {
+    let root = folder("m2-measures");
+    plugin(&root, "@acme/measures");
+
+    let bare_island = json!({
+        "component": "@acme/bare-island",
+        "luau": "BareIsland",
+        "version": "1.0",
+        "children": "none",
+        "measure": "island",
+        "a11y": { "role": "none" }
+    });
+    let direct_island = json!({
+        "component": "@acme/direct-island",
+        "luau": "DirectIsland",
+        "version": "1.0",
+        "children": "none",
+        "measure": { "island": { "width": 160, "height": 44 } },
+        "a11y": { "role": "none" }
+    });
+    let nested_island = json!({
+        "component": "@acme/nested-island",
+        "luau": "NestedIsland",
+        "version": "1.0",
+        "children": "none",
+        "measure": { "island": { "estimate": { "width": 120.5, "height": 36.0 } } },
+        "a11y": { "role": "none" }
+    });
+    let fixed_obj = json!({
+        "component": "@acme/fixed-obj",
+        "luau": "FixedObj",
+        "version": "1.0",
+        "children": "none",
+        "measure": { "fixed": { "metric": "toggle" } },
+        "a11y": { "role": "switch" }
+    });
+
+    write(
+        &root.join("schema/components/bare_island.json"),
+        &bare_island.to_string(),
+    );
+    write(
+        &root.join("schema/components/direct_island.json"),
+        &direct_island.to_string(),
+    );
+    write(
+        &root.join("schema/components/nested_island.json"),
+        &nested_island.to_string(),
+    );
+    write(
+        &root.join("schema/components/fixed_obj.json"),
+        &fixed_obj.to_string(),
+    );
+
+    generate("--plugin", &root).expect("generate measure variants");
+    let rust = &files(&root.join("generated"))["rust/components.rs"];
+    assert!(rust.contains("measure: Measure::Island(None),"), "{rust}");
+    assert!(
+        rust.contains("measure: Measure::Island(Some((160.0, 44.0))),"),
+        "{rust}"
+    );
+    assert!(
+        rust.contains("measure: Measure::Island(Some((120.5, 36.0))),"),
+        "{rust}"
+    );
+    assert!(
+        rust.contains("measure: Measure::Fixed(\"toggle\".into()),"),
+        "{rust}"
+    );
+
+    // Invalid measure forms are rejected cleanly.
+    let invalid_cases = [
+        (
+            json!({ "island": { "width": -1, "height": 10 } }),
+            "an estimate can't be negative",
+        ),
+        (
+            json!({ "island": { "width": 10 } }),
+            "needs both `width` and `height`",
+        ),
+        (
+            json!({ "island": { "width": 10, "height": 20, "estimate": { "width": 10, "height": 20 } } }),
+            "cannot set both `estimate` and `width`/`height`",
+        ),
+        (
+            json!({ "fixed": { "metric": "   " } }),
+            "fixed metric name cannot be empty",
+        ),
+    ];
+    for (idx, (measure, expected)) in invalid_cases.into_iter().enumerate() {
+        let bad = folder(&format!("m2-measures-bad-{idx}"));
+        plugin(&bad, "@acme/bad");
+        let descriptor = json!({
+            "component": "@acme/item",
+            "luau": "Item",
+            "version": "1.0",
+            "children": "none",
+            "measure": measure,
+            "a11y": { "role": "none" }
+        });
+        write(
+            &bad.join("schema/components/item.json"),
+            &descriptor.to_string(),
+        );
+        let error = generate("--plugin", &bad).expect_err(expected);
+        assert!(
+            error.contains(expected),
+            "expected `{expected}` in: {error}"
+        );
+    }
+}

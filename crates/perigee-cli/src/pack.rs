@@ -8,7 +8,8 @@ use perigee_luau::STD_VERSION;
 use perigee_pack::PackSource;
 use perigee_sdk::SDK_VERSION;
 use perigee_types::VersionRange;
-use perigee_types::pack::{ENGINE_API, PackKind, PackManifest};
+use perigee_types::pack::{Candidate, ENGINE_API, Installed, PackKind, PackManifest};
+use perigee_types::schema::Platform;
 
 use crate::Result;
 use crate::app::App;
@@ -17,7 +18,7 @@ use crate::check::check;
 pub fn build(path: &Path, out: &Path) -> Result<()> {
     // What ships is what was analyzed.
     check(path)?;
-    let bytes = bundle(&App::around(path)?, path)?;
+    let bytes = bundle_candidate(&App::around(path)?, path)?.encode();
     let failed = |error: std::io::Error| format!("{}: {error}", out.display());
     if let Some(folder) = out.parent() {
         fs::create_dir_all(folder).map_err(failed)?;
@@ -25,8 +26,30 @@ pub fn build(path: &Path, out: &Path) -> Result<()> {
     fs::write(out, bytes).map_err(failed)
 }
 
+/// Capabilities declared by the app's plugins and this engine build.
+pub(crate) fn installed(app: &App) -> Installed {
+    let mut components = BTreeMap::new();
+    let mut modules = BTreeMap::new();
+    for plugin in app.plugins.values() {
+        for component in &plugin.components {
+            components.insert(component.spec.name.to_string(), component.spec.version);
+        }
+        for module in &plugin.modules {
+            modules.insert(module.spec.name.to_string(), module.spec.version);
+        }
+    }
+    Installed {
+        api: ENGINE_API,
+        sdk: SDK_VERSION,
+        std: STD_VERSION,
+        platform: Platform::Android,
+        components,
+        modules,
+    }
+}
+
 /// Holds only the files that the entry reaches. The same sources give the same bytes.
-fn bundle(app: &App, path: &Path) -> Result<Vec<u8>> {
+pub(crate) fn bundle_candidate(app: &App, path: &Path) -> Result<Candidate> {
     let pack = app.pack(path)?;
     let id = &pack.json.id;
     let version = (pack.json.version.as_deref())
@@ -94,5 +117,8 @@ fn bundle(app: &App, path: &Path) -> Result<Vec<u8>> {
     let files = (pack.sources.iter())
         .map(|(path, source)| (path.clone(), source.clone().into_bytes()))
         .collect();
-    Ok(perigee_pack::bundle(id, vec![PackSource { manifest, files }]).encode())
+    Ok(perigee_pack::bundle(
+        id,
+        vec![PackSource { manifest, files }],
+    ))
 }

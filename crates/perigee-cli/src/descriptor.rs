@@ -219,14 +219,71 @@ impl fmt::Display for RequirementJson {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum MeasureJson {
     Container,
     Scroll(ScrollJson),
     Text(Box<TextJson>),
-    Fixed(String),
-    Island(IslandJson),
+    Fixed(FixedJson),
+    Island(Option<EstimateJson>),
+}
+
+impl<'de> Deserialize<'de> for MeasureJson {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::Error;
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match value {
+            serde_json::Value::String(tag) => match tag.as_str() {
+                "container" => Ok(Self::Container),
+                "island" => Ok(Self::Island(None)),
+                other => Err(D::Error::custom(format!("unknown measure `{other}`"))),
+            },
+            serde_json::Value::Object(_) => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "snake_case", deny_unknown_fields)]
+                enum Tagged {
+                    Scroll(ScrollJson),
+                    Text(Box<TextJson>),
+                    Fixed(FixedJson),
+                    Island(IslandJson),
+                }
+                match serde_json::from_value::<Tagged>(value).map_err(D::Error::custom)? {
+                    Tagged::Scroll(scroll) => Ok(Self::Scroll(scroll)),
+                    Tagged::Text(text) => Ok(Self::Text(text)),
+                    Tagged::Fixed(fixed) => Ok(Self::Fixed(fixed)),
+                    Tagged::Island(island) => {
+                        let estimate = island.into_estimate().map_err(D::Error::custom)?;
+                        Ok(Self::Island(estimate))
+                    }
+                }
+            }
+            _ => Err(D::Error::custom("measure must be a string or an object")),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum FixedJson {
+    Name(String),
+    Object(FixedObjectJson),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FixedObjectJson {
+    metric: String,
+}
+
+impl FixedJson {
+    fn metric(&self) -> &str {
+        match self {
+            Self::Name(name) => name,
+            Self::Object(obj) => &obj.metric,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -239,6 +296,24 @@ struct ScrollJson {
 #[serde(deny_unknown_fields)]
 struct IslandJson {
     estimate: Option<EstimateJson>,
+    width: Option<f32>,
+    height: Option<f32>,
+}
+
+impl IslandJson {
+    fn into_estimate(self) -> std::result::Result<Option<EstimateJson>, &'static str> {
+        match (self.estimate, self.width, self.height) {
+            (Some(estimate), None, None) => Ok(Some(estimate)),
+            (None, Some(width), Some(height)) => Ok(Some(EstimateJson { width, height })),
+            (None, None, None) => Ok(None),
+            (Some(_), Some(_), _) | (Some(_), _, Some(_)) => {
+                Err("island cannot set both `estimate` and `width`/`height`")
+            }
+            (None, Some(_), None) | (None, None, Some(_)) => {
+                Err("island estimate needs both `width` and `height`")
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -317,8 +392,6 @@ enum EffectJson {
     Paint,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
 enum KindJson {
     Bool,
     String,
@@ -334,13 +407,81 @@ enum KindJson {
         max: f64,
     },
     Length {
-        #[serde(default)]
         auto: bool,
-        #[serde(default)]
         percent: bool,
-        #[serde(default)]
         signed: bool,
     },
+}
+
+impl<'de> Deserialize<'de> for KindJson {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::Error;
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match value {
+            serde_json::Value::String(name) => match name.as_str() {
+                "bool" => Ok(Self::Bool),
+                "string" => Ok(Self::String),
+                "text" => Ok(Self::Text),
+                "color" => Ok(Self::Color),
+                "int" => Ok(Self::Int {
+                    min: i32::MIN,
+                    max: i32::MAX,
+                }),
+                "number" => Ok(Self::Number {
+                    min: f64::MIN,
+                    max: f64::MAX,
+                }),
+                other => Err(D::Error::custom(format!("unknown type `{other}`"))),
+            },
+            serde_json::Value::Object(_) => {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "snake_case", deny_unknown_fields)]
+                enum Tagged {
+                    Choice(Vec<String>),
+                    Int {
+                        min: Option<i32>,
+                        max: Option<i32>,
+                    },
+                    Number {
+                        min: Option<f64>,
+                        max: Option<f64>,
+                    },
+                    Length {
+                        #[serde(default)]
+                        auto: bool,
+                        #[serde(default)]
+                        percent: bool,
+                        #[serde(default)]
+                        signed: bool,
+                    },
+                }
+                match serde_json::from_value::<Tagged>(value).map_err(D::Error::custom)? {
+                    Tagged::Choice(names) => Ok(Self::Choice(names)),
+                    Tagged::Int { min, max } => Ok(Self::Int {
+                        min: min.unwrap_or(i32::MIN),
+                        max: max.unwrap_or(i32::MAX),
+                    }),
+                    Tagged::Number { min, max } => Ok(Self::Number {
+                        min: min.unwrap_or(f64::MIN),
+                        max: max.unwrap_or(f64::MAX),
+                    }),
+                    Tagged::Length {
+                        auto,
+                        percent,
+                        signed,
+                    } => Ok(Self::Length {
+                        auto,
+                        percent,
+                        signed,
+                    }),
+                }
+            }
+            _ => Err(D::Error::custom("type must be a string or an object")),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -348,7 +489,7 @@ enum KindJson {
 struct EventJson {
     id: u8,
     name: String,
-    #[serde(default)]
+    #[serde(default, alias = "fields")]
     payload: Vec<PropJson>,
     #[serde(default)]
     positional: bool,
@@ -658,7 +799,13 @@ impl Find<'_> {
     fn measure(&self, json: &MeasureJson) -> Result<Measure> {
         Ok(match json {
             MeasureJson::Container => Measure::Container,
-            MeasureJson::Fixed(metric) => Measure::Fixed(metric.clone().into()),
+            MeasureJson::Fixed(fixed) => {
+                let metric = fixed.metric();
+                if metric.trim().is_empty() {
+                    return Err("a fixed metric name cannot be empty".to_owned());
+                }
+                Measure::Fixed(metric.to_owned().into())
+            }
             MeasureJson::Scroll(scroll) => {
                 let axis = self.prop(&scroll.axis, "choice", is_choice)?;
                 let Kind::Choice(names) = &axis.kind else {
@@ -672,8 +819,8 @@ impl Find<'_> {
                 }
                 Measure::Scroll { axis: axis.id }
             }
-            MeasureJson::Island(island) => {
-                let size = island.estimate.map(|size| (size.width, size.height));
+            MeasureJson::Island(estimate) => {
+                let size = estimate.map(|size| (size.width, size.height));
                 let fits = |size: f32| size.is_finite() && size >= 0.0;
                 if size.is_some_and(|(width, height)| !fits(width) || !fits(height)) {
                     return Err("an estimate can't be negative".to_owned());

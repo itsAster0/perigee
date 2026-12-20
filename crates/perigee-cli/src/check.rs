@@ -35,7 +35,7 @@ pub fn check(path: &Path) -> Result<()> {
     }
 }
 
-fn sources(path: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
+pub(crate) fn sources(path: &Path, found: &mut Vec<PathBuf>) -> Result<()> {
     let describe = |error: std::io::Error| format!("{}: {error}", path.display());
     if path.is_dir() {
         let mut entries: Vec<_> = fs::read_dir(path)
