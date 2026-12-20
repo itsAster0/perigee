@@ -29,6 +29,9 @@ pub fn rust(plugin: &Plugin) -> String {
     out += "use perigee_types::schema::*;\nuse perigee_types::shared::Group;\n";
     out += "use perigee_types::value::{Length, PropValue};\n";
     out += "use perigee_types::{EventId, PropId};\n\n";
+    out += "/// The Luau module with their types and constructors.\n";
+    let script = format!("../luau/{}.luau", plugin.short_name());
+    line!(out, "pub const SCRIPT: &str = include_str!({script:?});\n");
     out += "/// Every component of this plugin.\n";
     out += "pub fn components() -> Vec<ComponentSpec> {\n    vec![";
     let names: Vec<_> = plugin.components.iter().map(module).collect();

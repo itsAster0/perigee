@@ -7,6 +7,9 @@ use perigee_types::shared::Group;
 use perigee_types::value::{Length, PropValue};
 use perigee_types::{EventId, PropId};
 
+/// The Luau module with their types and constructors.
+pub const SCRIPT: &str = include_str!("../luau/builtins.luau");
+
 /// Every component of this plugin.
 pub fn components() -> Vec<ComponentSpec> {
     vec![button::spec(), scroll::spec(), text::spec(), view::spec()]

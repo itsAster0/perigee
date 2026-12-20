@@ -7,7 +7,9 @@
 use std::fmt;
 use std::sync::Arc;
 
-use perigee_types::error::{Diagnostic, FaultCode};
+use perigee_sdk::Scripts;
+use perigee_sdk::limits::Reservation;
+use perigee_types::error::{Diagnostic, FaultCode, Phase};
 use perigee_types::pack::Program;
 use perigee_types::schema::ComponentTable;
 use perigee_types::{
@@ -22,14 +24,15 @@ pub trait VmFactory: Send + Sync {
     fn create(&self, config: VmConfig) -> Result<Box<dyn ScriptVm>, VmFault>;
 }
 
-#[derive(Clone)]
 pub struct VmConfig {
-    /// A hard ceiling, in force before any pack code runs.
-    pub heap_bytes: usize,
+    /// A hard ceiling, in force before any pack code runs. The context gives it back after its
+    /// memory is gone, also when creation fails.
+    pub heap: Reservation,
     /// Script time for one call.
     pub turn_ms: u64,
     pub clock: Arc<dyn Clock>,
     pub components: Arc<ComponentTable>,
+    pub scripts: Arc<Scripts>,
     /// Extra checks that help an author and cost time.
     pub debug: bool,
 }
@@ -120,6 +123,13 @@ impl std::error::Error for HostError {}
 pub struct VmFault {
     pub fault: Fault,
     pub diagnostic: Diagnostic,
+}
+
+impl VmFault {
+    pub fn new(code: FaultCode, phase: Phase, message: &str) -> Self {
+        let (fault, diagnostic) = Fault::new(code, phase, message);
+        Self { fault, diagnostic }
+    }
 }
 
 impl fmt::Display for VmFault {
