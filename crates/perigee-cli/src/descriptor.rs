@@ -202,6 +202,8 @@ struct EventJson {
     #[serde(default)]
     payload: Vec<PropJson>,
     #[serde(default)]
+    positional: bool,
+    #[serde(default)]
     doc: String,
 }
 
@@ -233,6 +235,7 @@ pub fn parse(text: &str, scope: &str, platforms: &[Platform]) -> Result<Componen
             id: EventId(event.id),
             name: event.name.clone().into(),
             payload: self::props(&event.payload, &mut BTreeSet::new(), &mut BTreeMap::new())?,
+            positional: event.positional,
         });
     }
     let find = Find(&props);

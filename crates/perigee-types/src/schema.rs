@@ -100,6 +100,8 @@ pub struct EventSpec {
     pub id: EventId,
     pub name: Name,
     pub payload: Vec<PropSpec>,
+    /// It only makes sense for the layout it happened on, like a point that was touched.
+    pub positional: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

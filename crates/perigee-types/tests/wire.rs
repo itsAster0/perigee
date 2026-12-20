@@ -36,6 +36,7 @@ fn rating() -> ComponentSpec {
             "stars",
             Kind::Int { min: 0, max: 5 },
         )],
+        positional: false,
     };
     rated.payload[0].required = true;
     ComponentSpec {
@@ -249,6 +250,7 @@ fn to_engine() -> Vec<ToEngine> {
         messages.push(ToEngine::Control(Control {
             target: TARGET,
             kind,
+            seen: Rev(7),
         }));
     }
     messages

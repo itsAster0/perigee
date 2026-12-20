@@ -34,6 +34,7 @@ fn spec(name: &'static str) -> ComponentSpec {
             id: EventId(1),
             name: "on_press".into(),
             payload: vec![],
+            positional: false,
         }],
         children: ChildRule::Many,
         measure: Measure::Container,

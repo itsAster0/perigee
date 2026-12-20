@@ -23,6 +23,12 @@ pub struct Limits {
     pub engine_bytes: usize,
     /// Encoded batches that the renderers haven't taken yet.
     pub wire_bytes: usize,
+    /// Batches that one renderer may have waiting. Later changes are merged instead.
+    pub batches_in_flight: usize,
+    /// How long a renderer may take over a snapshot that repairs it.
+    pub repair_ms: u64,
+    /// Repairs of one mount within a minute, before the host takes over.
+    pub repairs_per_minute: usize,
     pub text_cache_entries: usize,
     pub text_cache_bytes: usize,
     pub workers: usize,
@@ -46,6 +52,9 @@ impl Default for Limits {
             surface_bytes: 256 * KIB,
             engine_bytes: MIB,
             wire_bytes: 2 * MIB,
+            batches_in_flight: 2,
+            repair_ms: 5_000,
+            repairs_per_minute: 3,
             text_cache_entries: 1024,
             text_cache_bytes: 2 * MIB,
             workers: 4,
@@ -83,6 +92,12 @@ impl Limits {
             ("surface_bytes", self.surface_bytes),
             ("engine_bytes", self.engine_bytes),
             ("wire_bytes", self.wire_bytes),
+            ("batches_in_flight", self.batches_in_flight),
+            (
+                "repair_ms",
+                usize::try_from(self.repair_ms).unwrap_or(usize::MAX),
+            ),
+            ("repairs_per_minute", self.repairs_per_minute),
             ("text_cache_entries", self.text_cache_entries),
             ("text_cache_bytes", self.text_cache_bytes),
             ("workers", self.workers),

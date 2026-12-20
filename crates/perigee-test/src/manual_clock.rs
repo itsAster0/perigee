@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use perigee_types::Clock;
 
@@ -7,6 +7,7 @@ use perigee_types::Clock;
 pub struct ManualClock {
     now: AtomicU64,
     step: u64,
+    wall: AtomicI64,
 }
 
 impl ManualClock {
@@ -17,13 +18,18 @@ impl ManualClock {
     /// Also moves by `step` each time somebody looks, so that work appears to take time.
     pub fn ticking(step: u64) -> Self {
         Self {
-            now: AtomicU64::new(0),
             step,
+            ..Self::default()
         }
     }
 
     pub fn advance(&self, ms: u64) {
         self.now.fetch_add(ms, Ordering::Relaxed);
+    }
+
+    /// As when the user sets the device's clock.
+    pub fn move_wall(&self, ms: i64) {
+        self.wall.fetch_add(ms, Ordering::Relaxed);
     }
 }
 
@@ -34,6 +40,7 @@ impl Clock for ManualClock {
 
     /// Starts on 1 January 2026.
     fn wall_ms(&self) -> i64 {
-        1_767_225_600_000 + self.now.load(Ordering::Relaxed).cast_signed()
+        let now = self.now.load(Ordering::Relaxed).cast_signed();
+        1_767_225_600_000 + now + self.wall.load(Ordering::Relaxed)
     }
 }
