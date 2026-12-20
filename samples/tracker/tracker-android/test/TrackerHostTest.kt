@@ -76,16 +76,16 @@ class TrackerHostTest {
         assertEquals(0, engine.updatedInputs.size)
         assertEquals(controller.mountInput(), engine.initialInput)
 
-        // Switching accounts retires session 1, advances session to 2, and remounts with student-b.
+        // Switching accounts retires session 0, advances session to 1, and remounts with student-b.
         val remountedInputs = ArrayList<Map<String, Any>>()
         val accountOutcome = controller.handleCommand(
             "account:student-b",
             onRemount = { remountedInputs += it },
         )
-        assertEquals("account:student-b:session=2", accountOutcome)
-        assertEquals(listOf(1L), engine.retiredSessions)
+        assertEquals("account:student-b:session=1", accountOutcome)
+        assertEquals(listOf(0L), engine.retiredSessions)
         assertEquals("student-b", controller.currentAccount)
-        assertEquals(2L, controller.currentSession)
+        assertEquals(1L, controller.currentSession)
         assertEquals(1, remountedInputs.size)
         assertEquals("student-b", remountedInputs[0]["account"])
 
@@ -182,7 +182,7 @@ class TrackerHostTest {
 
         assertEquals(DEFAULT_TRACKER_ACCOUNT, controller.currentAccount)
         assertEquals(DEFAULT_TRACKER_GRANTS, controller.currentGrants)
-        assertEquals(1L, controller.currentSession)
+        assertEquals(0L, controller.currentSession)
         assertTrue(engine.retiredSessions.isEmpty())
         assertTrue(engine.revokedGrants.isEmpty())
         assertTrue(engine.memoryPressures.isEmpty())
@@ -494,7 +494,7 @@ class TrackerHostTest {
         )
         firstHarness.session.startIfNeeded()
         firstHarness.runPendingAsync()
-        assertEquals("account:student-b:session=2", firstHarness.session.handleCommand("account:student-b"))
+        assertEquals("account:student-b:session=1", firstHarness.session.handleCommand("account:student-b"))
         assertEquals("revoked:tracker.write", firstHarness.session.handleCommand("revoke:tracker.write"))
 
         val saved = firstHarness.session.snapshotSavedState()
@@ -529,7 +529,7 @@ class TrackerHostTest {
         assertEquals("student-b", controller.currentAccount)
         assertEquals(listOf("tracker.read"), controller.currentGrants)
         assertEquals(2, controller.grantRevision)
-        assertEquals(1L, controller.currentSession, "Fresh process starts with a fresh engine session")
+        assertEquals(0L, controller.currentSession, "Fresh process starts with a fresh engine session")
 
         val mountId = controller.grantingEngine.mount(1, testEnv(), controller.mountInput())
         assertEquals(MountId(1, 1), mountId)
@@ -573,21 +573,21 @@ class TrackerHostTest {
 
 private fun usableOverviewProps(): List<Any> = listOf(
     TabsProps(selected = "Courses", labels = "Courses|Account"),
-    ScreenProps(routeId = "overview"),
+    ScreenProps(routeId = "overview:1"),
     TextProps(text = RichText("Course Attendance")),
     ButtonProps(label = "Refresh"),
 )
 
 private fun usableRevokedOverviewProps(): List<Any> = listOf(
     TabsProps(selected = "Courses", labels = "Courses|Account"),
-    ScreenProps(routeId = "overview"),
+    ScreenProps(routeId = "overview:1"),
     TextProps(text = RichText("Course Attendance")),
     TextProps(text = RichText("[Revoked] Attendance access unavailable")),
 )
 
 private fun usableDetailProps(noteLine: String): List<Any> = listOf(
     TabsProps(selected = "Courses", labels = "Courses|Account"),
-    ScreenProps(routeId = "detail"),
+    ScreenProps(routeId = "detail:2"),
     ButtonProps(label = "Back"),
     TextProps(text = RichText(noteLine)),
 )

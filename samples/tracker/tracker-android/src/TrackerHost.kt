@@ -140,7 +140,7 @@ fun isTrackerUsable(shows: ((Any) -> Boolean) -> Boolean): Boolean {
         props is TabsProps && props.labels.contains("Courses") && props.labels.contains("Account")
     }
     val hasScreen = shows { props ->
-        props is ScreenProps && props.routeId in TRACKER_USABLE_ROUTES
+        props is ScreenProps && props.routeId?.substringBefore(':') in TRACKER_USABLE_ROUTES
     }
     val hasContent = shows { props ->
         when (props) {
@@ -262,7 +262,7 @@ class TrackerHostController(
     var currentGrants: List<String> = initialGrants.distinct()
         private set
 
-    var currentSession: Long = 1L
+    var currentSession: Long = 0L
         private set
 
     var grantRevision: Int = initialGrantRevision.coerceAtLeast(0)
