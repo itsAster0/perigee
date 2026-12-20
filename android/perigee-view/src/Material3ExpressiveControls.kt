@@ -2,6 +2,7 @@ package dev.perigee.view
 
 import android.animation.ValueAnimator
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -9,19 +10,26 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.text.TextPaint
 import android.text.TextUtils
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowInsets
-import android.view.animation.OvershootInterpolator
-import dev.perigee.api.ColorPart
-import dev.perigee.api.ColorRole
+import android.view.animation.LinearInterpolator
 import dev.perigee.api.ControlMetrics
 import dev.perigee.api.Edges
 import dev.perigee.api.TextRecipe
 import dev.perigee.api.TypeRole
+import dev.perigee.builtins.generated.FabCodec
+import dev.perigee.builtins.generated.FabProps
+import dev.perigee.builtins.generated.FabSize
+import dev.perigee.builtins.generated.FloatingToolbarCodec
+import dev.perigee.builtins.generated.FloatingToolbarProps
+import dev.perigee.builtins.generated.LoadingIndicatorCodec
+import dev.perigee.builtins.generated.LoadingIndicatorProps
 import dev.perigee.builtins.generated.ProgressCodec
 import dev.perigee.builtins.generated.ProgressProps
 import dev.perigee.builtins.generated.ProgressVariant
@@ -31,11 +39,15 @@ import dev.perigee.builtins.generated.SegmentedCodec
 import dev.perigee.builtins.generated.SegmentedProps
 import dev.perigee.builtins.generated.SheetCodec
 import dev.perigee.builtins.generated.SheetProps
+import dev.perigee.builtins.generated.SplitButtonCodec
+import dev.perigee.builtins.generated.SplitButtonProps
+import dev.perigee.builtins.generated.SplitButtonVariant
 import dev.perigee.builtins.generated.TabsCodec
 import dev.perigee.builtins.generated.TabsProps
 import dev.perigee.builtins.generated.TextInputCodec
 import dev.perigee.builtins.generated.TextInputProps
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -50,20 +62,14 @@ internal fun blendArgb(base: Int, overlay: Int, amount: Float): Int {
     return Color.argb(a, r, g, b)
 }
 
-internal fun tonalSurfaceContainer(theme: ViewTheme, level: Float = 0.06f): Int {
-    val surface = theme.resolve(ColorRole.Surface, ColorPart.Fill)
-    val accent = theme.resolve(ColorRole.Accent, ColorPart.Fill)
-    val factor = if (theme.palette.dark) level * 1.5f else level
-    return blendArgb(surface, accent, factor)
-}
-
 internal fun computeExpressiveButtonCornerRadiusPx(
     visualHeightPx: Float,
     density: Float,
     pressProgress: Float,
 ): Float {
     val pill = (visualHeightPx / 2f).coerceAtLeast(0f)
-    val pressed = (Material3ViewPlugin.CORNER_MEDIUM_DP * density).coerceAtMost(pill)
+    // Official ButtonSmallTokens: full pill at rest -> Small (8dp) when pressed.
+    val pressed = (Material3ShapeScale.SMALL_DP * density).coerceAtMost(pill)
     val t = pressProgress.coerceIn(0f, 1f)
     return pill + (pressed - pill) * t
 }
@@ -85,11 +91,54 @@ internal fun computeConnectedSegmentRadii(
     return floatArrayOf(left, left, right, right, right, right, left, left)
 }
 
-// --- Material 3 Expressive Tabs (`@perigee/tabs`) ---
+internal data class FloatingPillBounds(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+) {
+    val width: Float get() = (right - left).coerceAtLeast(0f)
+    val height: Float get() = (bottom - top).coerceAtLeast(0f)
+    val centerY: Float get() = (top + bottom) * 0.5f
+}
+
+internal fun computeFloatingPillBounds(
+    viewWidthPx: Float,
+    viewHeightPx: Float,
+    tabCount: Int,
+    density: Float,
+    bottomSafeAreaPx: Float,
+): FloatingPillBounds {
+    val pillH = 62f * density
+    val marginH = 14f * density
+    val floatBottom = 10f * density + bottomSafeAreaPx
+    val maxAvailW = (viewWidthPx - marginH * 2f).coerceAtLeast(0f)
+    val desiredW = (tabCount.coerceAtLeast(1) * 108f * density).coerceIn(200f * density, maxAvailW.coerceAtLeast(200f * density))
+    val pillW = desiredW.coerceAtMost(maxAvailW)
+    val left = (viewWidthPx - pillW) / 2f
+    val bottom = (viewHeightPx - floatBottom).coerceAtLeast(pillH)
+    val top = (bottom - pillH).coerceAtLeast(0f)
+    return FloatingPillBounds(left, top, left + pillW, bottom)
+}
+
+// --- Material 3 Expressive Floating Pill Navigation Bar (`@perigee/tabs`) ---
+
+internal const val M3_FLOATING_TAB_BAR_RESERVE_DP: Float = 84f
+
+internal val M3_TABS_BAR_METRICS = ControlMetrics(
+    inset = Edges(0f, 0f, 0f, M3_FLOATING_TAB_BAR_RESERVE_DP),
+    minWidth = 0f,
+    minHeight = M3_FLOATING_TAB_BAR_RESERVE_DP,
+)
 
 /**
- * Material 3 Expressive navigation bar with animated sliding active indicator capsule,
- * tonal surface container elevation, touch highlight, and safe-area bottom inset handling.
+ * Material 3 Expressive Floating Pill Navigation Bar:
+ * - Centered `62dp` full-pill floating capsule (`14dp` horizontal margin, floating `10dp` above
+ *   system navigation safe area) with `surfaceContainerHigh` tonal fill, `1dp` `outlineVariant`
+ *   hairline rim, and soft elevation shadow.
+ * - Full-pill sliding active indicator (`5dp` inset) driven by `MotionScheme.Expressive.FastSpatial`
+ *   spring physics with subtle transition stretch and horizontal drag scrubbing across tabs.
+ * - Clips child content strictly above the floating pill bar.
  */
 class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
     private var props: TabsProps = TabsCodec.initial
@@ -97,14 +146,21 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
     private var onSelectCallback: ((String) -> Unit)? = null
 
     private var animatedTabIndex: Float = -1f
+    private var transitionStretch: Float = 0f
     private var tabSlideAnimator: ValueAnimator? = null
     private var pressedTabIndex: Int = -1
+    private var scrubbing: Boolean = false
+    private var touchDownX: Float = 0f
+    private val touchSlop: Int = runCatching { ViewConfiguration.get(context).scaledTouchSlop }.getOrDefault(12)
 
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val indicatorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val pressPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val pillRect = RectF()
+    private val shadowRect = RectF()
     private val indicatorRect = RectF()
 
     init {
@@ -123,7 +179,9 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
         applySharedStyle(node.shared, node.theme, node.density)
         applyViewAccessibility(this, resolveAccessibilityMetadata(node.shared, density = node.density))
 
-        animateIndicator(prevIndex, nextIndex)
+        if (!scrubbing) {
+            animateIndicator(prevIndex, nextIndex)
+        }
         invalidate()
     }
 
@@ -132,14 +190,19 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
         tabSlideAnimator = null
         if (nextIndex < 0 || prevIndex < 0 || prevIndex == nextIndex || !isAttachedToWindow || !canRunViewAnimators()) {
             animatedTabIndex = nextIndex.toFloat()
+            transitionStretch = 0f
             return
         }
         val start = if (animatedTabIndex >= 0f) animatedTabIndex else prevIndex.toFloat()
-        tabSlideAnimator = ValueAnimator.ofFloat(start, nextIndex.toFloat()).apply {
-            duration = 260L
-            interpolator = OvershootInterpolator(0.75f)
+        val spring = Material3MotionScheme.ExpressiveFastSpatial
+        tabSlideAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = spring.settledDurationMs()
+            interpolator = spring.toInterpolator()
             addUpdateListener { animator ->
-                animatedTabIndex = animator.animatedValue as Float
+                val p = animator.animatedValue as Float
+                animatedTabIndex = start + (nextIndex.toFloat() - start) * p
+                val rawFrac = animator.animatedFraction
+                transitionStretch = sin(rawFrac * PI).toFloat().coerceAtLeast(0f)
                 invalidate()
             }
             start()
@@ -160,41 +223,88 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
             @Suppress("DEPRECATION")
             insets.systemWindowInsetBottom
         }
-        val maxReserve = (height - VIEW_TAB_BAR_HEIGHT_DP * hostDensity).coerceAtLeast(0f)
+        val maxReserve = (height - M3_FLOATING_TAB_BAR_RESERVE_DP * hostDensity).coerceAtLeast(0f)
         return rawBottom.toFloat().coerceIn(0f, maxReserve)
     }
 
-    private fun tabIndexAt(x: Float): Int {
-        if (tabs.isEmpty() || width <= 0) return -1
-        val cellWidth = width.toFloat() / tabs.size.toFloat()
-        val rawIndex = (x / cellWidth).toInt().coerceIn(0, tabs.lastIndex)
-        return if (rtlMirror) tabs.lastIndex - rawIndex else rawIndex
+    private fun floatingCapsule(): FloatingPillBounds =
+        computeFloatingPillBounds(width.toFloat(), height.toFloat(), tabs.size, hostDensity, bottomSafeAreaPx())
+
+    private fun tabIndexAt(x: Float, capsule: FloatingPillBounds): Int {
+        if (tabs.isEmpty() || capsule.width <= 0f) return -1
+        val inset = 5f * hostDensity
+        val innerLeft = capsule.left + inset
+        val innerW = (capsule.width - inset * 2f).coerceAtLeast(1f)
+        val cellW = innerW / tabs.size.toFloat()
+        val raw = ((x - innerLeft) / cellW).toInt().coerceIn(0, tabs.lastIndex)
+        return if (rtlMirror) tabs.lastIndex - raw else raw
+    }
+
+    private fun continuousTabPosition(x: Float, capsule: FloatingPillBounds): Float {
+        if (tabs.size <= 1 || capsule.width <= 0f) return 0f
+        val inset = 5f * hostDensity
+        val innerLeft = capsule.left + inset
+        val innerW = (capsule.width - inset * 2f).coerceAtLeast(1f)
+        val cellW = innerW / tabs.size.toFloat()
+        val raw = ((x - innerLeft) / cellW - 0.5f).coerceIn(0f, tabs.lastIndex.toFloat())
+        return if (rtlMirror) tabs.lastIndex.toFloat() - raw else raw
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (tabs.isEmpty() || width <= 0 || height <= 0) return super.onTouchEvent(event)
-        val totalBarPx = VIEW_TAB_BAR_HEIGHT_DP * hostDensity + bottomSafeAreaPx()
-        val barTop = height - totalBarPx
-        if (event.y >= barTop || pressedTabIndex >= 0) {
+        val capsule = floatingCapsule()
+        val inBar = event.y >= capsule.top - 6f * hostDensity && event.x >= capsule.left - 8f * hostDensity && event.x <= capsule.right + 8f * hostDensity
+        if (inBar || pressedTabIndex >= 0 || scrubbing) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    if (event.y >= barTop) {
-                        pressedTabIndex = tabIndexAt(event.x)
+                    if (inBar) {
+                        touchDownX = event.x
+                        pressedTabIndex = tabIndexAt(event.x, capsule)
+                        scrubbing = false
                         invalidate()
                         return true
                     }
                 }
-                MotionEvent.ACTION_UP -> {
-                    val idx = if (event.y >= barTop) tabIndexAt(event.x) else -1
-                    pressedTabIndex = -1
-                    invalidate()
-                    if (idx in tabs.indices) {
-                        onSelectCallback?.invoke(tabs[idx])
+                MotionEvent.ACTION_MOVE -> {
+                    if (pressedTabIndex >= 0 || scrubbing) {
+                        if (!scrubbing && abs(event.x - touchDownX) > touchSlop) {
+                            scrubbing = true
+                            tabSlideAnimator?.cancel()
+                            tabSlideAnimator = null
+                        }
+                        if (scrubbing) {
+                            animatedTabIndex = continuousTabPosition(event.x, capsule)
+                            transitionStretch = 0.65f
+                            pressedTabIndex = tabIndexAt(event.x, capsule)
+                            invalidate()
+                        }
+                        return true
                     }
+                }
+                MotionEvent.ACTION_UP -> {
+                    val idx = if (scrubbing || inBar) tabIndexAt(event.x, capsule) else -1
+                    val wasScrubbing = scrubbing
+                    scrubbing = false
+                    pressedTabIndex = -1
+                    transitionStretch = 0f
+                    if (idx in tabs.indices) {
+                        if (wasScrubbing) {
+                            animateIndicator(animatedTabIndex.roundToInt(), idx)
+                        }
+                        onSelectCallback?.invoke(tabs[idx])
+                    } else {
+                        val current = tabs.indexOf(props.selected)
+                        animateIndicator(animatedTabIndex.roundToInt(), current)
+                    }
+                    invalidate()
                     return true
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    scrubbing = false
                     pressedTabIndex = -1
+                    transitionStretch = 0f
+                    val current = tabs.indexOf(props.selected)
+                    animateIndicator(animatedTabIndex.roundToInt(), current)
                     invalidate()
                     return true
                 }
@@ -205,10 +315,18 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
 
     override fun dispatchDraw(canvas: Canvas) {
         val safeBottom = bottomSafeAreaPx()
-        val barPx = VIEW_TAB_BAR_HEIGHT_DP * hostDensity
-        val barTop = tabsContentClipBottomPx(height, barPx + safeBottom, tabs.isNotEmpty())
-        val save = if (tabs.isNotEmpty() && width > 0 && height > 0) {
-            canvas.save().also { canvas.clipRect(0f, 0f, width.toFloat(), barTop) }
+        val capsule = if (tabs.isNotEmpty() && width > 0 && height > 0) {
+            computeFloatingPillBounds(width.toFloat(), height.toFloat(), tabs.size, hostDensity, safeBottom)
+        } else {
+            null
+        }
+        val clipBottom = if (capsule != null) {
+            (capsule.top - 4f * hostDensity).coerceAtLeast(0f)
+        } else {
+            height.toFloat()
+        }
+        val save = if (capsule != null) {
+            canvas.save().also { canvas.clipRect(0f, 0f, width.toFloat(), clipBottom) }
         } else {
             -1
         }
@@ -217,61 +335,86 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
             canvas.restoreToCount(save)
         }
         val theme = themeScope
-        if (tabs.isEmpty() || theme == null || width <= 0 || height <= 0) return
+        if (capsule == null || theme == null || tabs.isEmpty()) return
 
-        val contentCenterY = barTop + barPx / 2f
+        val tokens = Material3ColorTokens.resolve(theme)
+        pillRect.set(capsule.left, capsule.top, capsule.right, capsule.bottom)
+        val pillR = capsule.height / 2f
 
-        // Elevated tonal container bar extending behind gesture navigation insets.
-        barPaint.color = tonalSurfaceContainer(theme, level = 0.06f)
-        canvas.drawRect(0f, barTop, width.toFloat(), height.toFloat(), barPaint)
+        // Soft layered elevation shadow beneath the floating capsule.
+        val shadowAlpha = if (theme.palette.dark) 0.34f else 0.12f
+        shadowPaint.color = argbWithAlpha(0xFF000000.toInt(), shadowAlpha)
+        shadowRect.set(
+            pillRect.left + 2f * hostDensity,
+            pillRect.top + 4f * hostDensity,
+            pillRect.right - 2f * hostDensity,
+            pillRect.bottom + 5f * hostDensity,
+        )
+        canvas.drawRoundRect(shadowRect, pillR, pillR, shadowPaint)
 
-        dividerPaint.color = argbWithAlpha(theme.palette.outline, 0.2f)
-        canvas.drawRect(0f, barTop, width.toFloat(), barTop + hostDensity, dividerPaint)
+        // Elevated tonal container floating capsule + subtle 1dp hairline rim.
+        barPaint.color = tokens.surfaceContainerHigh
+        canvas.drawRoundRect(pillRect, pillR, pillR, barPaint)
 
-        val tonal = theme.palette.tonal
-        val tonalInk = theme.palette.tonalInk
-        val surfaceInk = theme.resolve(ColorRole.Surface, ColorPart.Ink)
-        val cellW = width.toFloat() / tabs.size.toFloat()
+        computeBorderGeometry(pillRect.width(), pillRect.height(), 1f * hostDensity, pillR)?.let { g ->
+            rimPaint.color = tokens.outlineVariant
+            rimPaint.strokeWidth = g.strokeWidth
+            shadowRect.set(pillRect.left + g.left, pillRect.top + g.top, pillRect.left + g.right, pillRect.top + g.bottom)
+            canvas.drawRoundRect(shadowRect, g.cornerRadius, g.cornerRadius, rimPaint)
+        }
+
+        val inset = 5f * hostDensity
+        val innerLeft = pillRect.left + inset
+        val innerW = (pillRect.width() - inset * 2f).coerceAtLeast(1f)
+        val cellW = innerW / tabs.size.toFloat()
+        val indicatorH = (pillRect.height() - inset * 2f).coerceAtLeast(1f)
+        val indicatorR = indicatorH / 2f
+        val contentCenterY = pillRect.centerY()
         val selectedIndex = tabs.indexOf(props.selected)
 
-        // Sliding expressive active indicator capsule.
-        if (selectedIndex in tabs.indices) {
+        // Spring-animated full-pill active indicator with subtle horizontal stretch during motion.
+        if (selectedIndex in tabs.indices || scrubbing) {
             val logicalPos = if (animatedTabIndex >= 0f) {
                 animatedTabIndex.coerceIn(0f, (tabs.size - 1).toFloat())
             } else {
                 selectedIndex.toFloat()
             }
             val visualPos = if (rtlMirror) (tabs.size - 1).toFloat() - logicalPos else logicalPos
-            val cx = cellW * (visualPos + 0.5f)
-            val pillW = (cellW * 0.78f).coerceIn(56f * hostDensity, 92f * hostDensity)
-            val pillH = 36f * hostDensity
-            indicatorRect.set(cx - pillW / 2f, contentCenterY - pillH / 2f, cx + pillW / 2f, contentCenterY + pillH / 2f)
-            indicatorPaint.color = tonal
-            canvas.drawRoundRect(indicatorRect, pillH / 2f, pillH / 2f, indicatorPaint)
+            val extraStretch = cellW * 0.12f * transitionStretch
+            val cx = innerLeft + cellW * (visualPos + 0.5f)
+            val indHalfW = (cellW * 0.5f + extraStretch * 0.5f)
+            val left = (cx - indHalfW).coerceAtLeast(innerLeft)
+            val right = (cx + indHalfW).coerceAtMost(innerLeft + innerW)
+            indicatorRect.set(left, contentCenterY - indicatorH / 2f, right, contentCenterY + indicatorH / 2f)
+            indicatorPaint.color = tokens.secondaryContainer
+            canvas.drawRoundRect(indicatorRect, indicatorR, indicatorR, indicatorPaint)
         }
 
-        // Touch press state layer.
-        if (pressedTabIndex in tabs.indices) {
+        // Subtle press highlight on tapped tab.
+        if (pressedTabIndex in tabs.indices && !scrubbing) {
             val visualPressed = if (rtlMirror) tabs.lastIndex - pressedTabIndex else pressedTabIndex
-            val cx = cellW * (visualPressed + 0.5f)
-            val pillW = (cellW * 0.82f).coerceIn(56f * hostDensity, 96f * hostDensity)
-            val pillH = 40f * hostDensity
-            indicatorRect.set(cx - pillW / 2f, contentCenterY - pillH / 2f, cx + pillW / 2f, contentCenterY + pillH / 2f)
-            pressPaint.color = argbWithAlpha(surfaceInk, 0.1f)
-            canvas.drawRoundRect(indicatorRect, pillH / 2f, pillH / 2f, pressPaint)
+            val cx = innerLeft + cellW * (visualPressed + 0.5f)
+            indicatorRect.set(
+                (cx - cellW * 0.48f).coerceAtLeast(innerLeft),
+                contentCenterY - indicatorH / 2f,
+                (cx + cellW * 0.48f).coerceAtMost(innerLeft + innerW),
+                contentCenterY + indicatorH / 2f,
+            )
+            pressPaint.color = argbWithAlpha(tokens.onSurface, 0.08f)
+            canvas.drawRoundRect(indicatorRect, indicatorR, indicatorR, pressPaint)
         }
 
         labelPaint.textSize = 13f * hostDensity
         val fm = labelPaint.fontMetrics
         val baseline = contentCenterY - (fm.ascent + fm.descent) / 2f
-        val maxTextW = (cellW - 12f * hostDensity).coerceAtLeast(0f)
+        val maxTextW = (cellW - 10f * hostDensity).coerceAtLeast(0f)
 
         for (i in tabs.indices) {
             val tab = tabs[i]
             val selected = i == selectedIndex
             val visualIndex = if (rtlMirror) tabs.lastIndex - i else i
-            val cx = cellW * (visualIndex + 0.5f)
-            labelPaint.color = if (selected) tonalInk else argbWithAlpha(surfaceInk, 0.78f)
+            val cx = innerLeft + cellW * (visualIndex + 0.5f)
+            labelPaint.color = if (selected) tokens.onSecondaryContainer else tokens.onSurfaceVariant
             labelPaint.typeface = Typeface.create(Typeface.DEFAULT, if (selected) 700 else 500, false)
             val drawn = TextUtils.ellipsize(tab, labelPaint, maxTextW, TextUtils.TruncateAt.END).toString()
             canvas.drawText(drawn, cx, baseline, labelPaint)
@@ -284,7 +427,7 @@ internal object Material3TabsBinding : ViewComponentBinding<TabsProps> {
     override val id = Material3ViewPlugin.TABS
     override val design = Material3ViewPlugin.DESIGN
     override val behaviors = listOf("navigation", "tabs")
-    override val metrics = mapOf("tabs.bar" to VIEW_TABS_BAR_METRICS)
+    override val metrics = mapOf("tabs.bar" to M3_TABS_BAR_METRICS)
 
     override fun createView(context: Context): View = Material3TabsView(context)
 
@@ -325,16 +468,17 @@ class Material3ScreenView(context: Context) : PerigeeCanvasGroup(context) {
         val theme = themeScope
         if (barDp <= 0f || theme == null || width <= 0) return
 
+        val tokens = Material3ColorTokens.resolve(theme)
         val barPx = barDp * hostDensity
-        barBgPaint.color = tonalSurfaceContainer(theme, level = if (props.largeTitle) 0.03f else 0.05f)
+        barBgPaint.color = if (props.largeTitle) tokens.surface else tokens.surfaceContainer
         canvas.drawRect(0f, 0f, width.toFloat(), barPx, barBgPaint)
 
-        dividerPaint.color = argbWithAlpha(theme.palette.outline, 0.18f)
+        dividerPaint.color = argbWithAlpha(tokens.outlineVariant, 0.55f)
         canvas.drawRect(0f, barPx - hostDensity, width.toFloat(), barPx, dividerPaint)
 
-        titlePaint.color = theme.resolve(ColorRole.Surface, ColorPart.Ink)
+        titlePaint.color = tokens.onSurface
         titlePaint.textSize = (if (props.largeTitle) 32f else 22f) * hostDensity
-        titlePaint.typeface = Typeface.create(Typeface.DEFAULT, if (props.largeTitle) 700 else 600, false)
+        titlePaint.typeface = Typeface.create(Typeface.DEFAULT, if (props.largeTitle) 600 else 500, false)
         val padStart = 20f * hostDensity
         val maxW = (width - padStart * 2f).coerceAtLeast(0f)
         val drawn = TextUtils.ellipsize(props.title, titlePaint, maxW, TextUtils.TruncateAt.END).toString()
@@ -408,19 +552,16 @@ class Material3TextInputView(context: Context) : PerigeeTextInputView(context) {
     }
 
     override fun applyPaletteColors() {
+        val tokens = Material3ColorTokens.resolve(themeScope)
         val fade = if (props.disabled) 0.38f else 1f
-        val ink = themeScope.resolve(ColorRole.Surface, ColorPart.Ink)
-        val accent = themeScope.resolve(ColorRole.Accent, ColorPart.Fill)
-        val outline = themeScope.palette.outline
-        setTextColor(argbWithAlpha(ink, fade))
-        setHintTextColor(argbWithAlpha(ink, if (props.disabled) 0.3f else 0.62f))
+        setTextColor(argbWithAlpha(tokens.onSurface, fade))
+        setHintTextColor(argbWithAlpha(tokens.onSurfaceVariant, if (props.disabled) 0.45f else 0.85f))
 
-        val cornerPx = Material3ViewPlugin.CORNER_MEDIUM_DP * hostDensity
-        containerDrawable.cornerRadius = cornerPx
-        val fillColor = tonalSurfaceContainer(themeScope, level = if (fieldFocused) 0.06f else 0.03f)
+        containerDrawable.cornerRadius = Material3ShapeScale.MEDIUM_DP * hostDensity
+        val fillColor = if (fieldFocused) tokens.surfaceContainerLow else tokens.surfaceContainerLowest
         containerDrawable.setColor(argbWithAlpha(fillColor, if (props.disabled) 0.5f else 1f))
         val strokePx = ((if (fieldFocused && !props.disabled) 2f else 1f) * hostDensity).roundToInt().coerceAtLeast(1)
-        val strokeColor = if (fieldFocused && !props.disabled) accent else argbWithAlpha(outline, fade * 0.85f)
+        val strokeColor = if (fieldFocused && !props.disabled) tokens.primary else argbWithAlpha(tokens.outline, fade * 0.85f)
         containerDrawable.setStroke(strokePx, strokeColor)
     }
 }
@@ -446,7 +587,7 @@ internal object Material3TextInputBinding : ViewComponentBinding<TextInputProps>
 
 /**
  * Material 3 Expressive modal bottom sheet with `28dp` top corners, `32×4dp` drag handle,
- * elevated tonal surface container, and full predictive-back support from [PerigeeSheetView].
+ * `surfaceContainerLow` tonal container, and full predictive-back support from [PerigeeSheetView].
  */
 class Material3SheetView(context: Context) : PerigeeSheetView(context) {
     init {
@@ -460,20 +601,20 @@ class Material3SheetView(context: Context) : PerigeeSheetView(context) {
         val w = width.toFloat()
         val h = height.toFloat()
         val theme = themeScope ?: return
+        val tokens = Material3ColorTokens.resolve(theme)
         val top = sheetTopPx()
 
         canvas.drawRect(0f, 0f, w, h, scrimPaint)
 
-        val corner = Material3ViewPlugin.CORNER_EXTRA_LARGE_DP * hostDensity
-        sheetPaint.color = tonalSurfaceContainer(theme, level = 0.05f)
+        val corner = Material3ShapeScale.EXTRA_LARGE_DP * hostDensity
+        sheetPaint.color = tokens.surfaceContainerLow
         sheetRect.set(0f, top, w, h + corner)
         canvas.drawRoundRect(sheetRect, corner, corner, sheetPaint)
 
-        // M3 Expressive drag handle: 32×4dp centered with 16dp top margin.
         val handleW = 32f * hostDensity
         val handleH = 4f * hostDensity
         val handleTop = top + 16f * hostDensity
-        handlePaint.color = argbWithAlpha(theme.palette.outline, 0.55f)
+        handlePaint.color = argbWithAlpha(tokens.onSurfaceVariant, 0.4f)
         handleRect.set((w - handleW) / 2f, handleTop, (w + handleW) / 2f, handleTop + handleH)
         canvas.drawRoundRect(handleRect, handleH / 2f, handleH / 2f, handlePaint)
     }
@@ -500,16 +641,22 @@ internal object Material3SheetBinding : ViewComponentBinding<SheetProps> {
     }
 }
 
-// --- Material 3 Expressive Connected Segmented Button Group (`@perigee/segmented`) ---
+// --- Material 3 Expressive Connected ButtonGroup (`@perigee/segmented`) ---
 
 private val M3_SEGMENTED_METRICS = ControlMetrics(Edges(0f, 0f, 0f, 0f), 148f, 48f)
 
 /**
- * Material 3 Expressive connected button group: outer ends use full pill corners (`20dp`),
- * inner connected edges use `6dp` corners with a `2dp` gap, and the active segment morphs
- * into a full pill with an animated sliding selection indicator and leading checkmark.
+ * Material 3 Expressive Connected Button Group (`ConnectedButtonGroupSmallTokens` + `ButtonGroup.kt`):
+ * - `40dp` visual height, `2dp` gap, outer `CornerFull`, inner rest `8dp` (`Small`), inner pressed
+ *   `4dp` (`ExtraSmall`), selected `CornerFull`!
+ * - Exact 15% (`ExpandedRatio = 0.15f`) sibling press-expansion physics driven by
+ *   `Material3MotionScheme.ExpressiveFastSpatial` spring!
  */
 class Material3SegmentedView(context: Context) : PerigeeSegmentedView(context) {
+    private var pressedSegment: Int = -1
+    private var pressExpandProgress: Float = 0f
+    private var pressAnimator: ValueAnimator? = null
+
     private val segmentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val checkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -522,34 +669,106 @@ class Material3SegmentedView(context: Context) : PerigeeSegmentedView(context) {
     private val checkPath = Path()
     private val rectF = RectF()
 
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (props.disabled || options.isEmpty() || width <= 0) return super.onTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                pressedSegment = segmentIndexAt(event.x)
+                animatePressExpand(1f)
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                val target = segmentIndexAt(event.x)
+                pressedSegment = -1
+                animatePressExpand(0f)
+                if (target in options.indices) {
+                    selectIndex(target)
+                }
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                pressedSegment = -1
+                animatePressExpand(0f)
+                invalidate()
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    private fun animatePressExpand(target: Float) {
+        pressAnimator?.cancel()
+        pressAnimator = null
+        if (!isAttachedToWindow || !canRunViewAnimators()) {
+            pressExpandProgress = target
+            return
+        }
+        val spring = Material3MotionScheme.ExpressiveFastSpatial
+        pressAnimator = ValueAnimator.ofFloat(pressExpandProgress, target).apply {
+            duration = spring.settledDurationMs()
+            interpolator = spring.toInterpolator()
+            addUpdateListener { anim ->
+                pressExpandProgress = (anim.animatedValue as Float).coerceIn(0f, 1.3f)
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        pressAnimator?.cancel()
+        pressAnimator = null
+        super.onDetachedFromWindow()
+    }
+
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f || options.isEmpty()) return
 
+        val tokens = Material3ColorTokens.resolve(themeScope)
         val fade = if (props.disabled) 0.38f else 1f
         val visualH = (40f * hostDensity).coerceAtMost(h)
         val top = (h - visualH) / 2f
         val bottom = top + visualH
         val outerR = visualH / 2f
-        val innerR = 6f * hostDensity
+        val restInnerR = Material3ShapeScale.SMALL_DP * hostDensity
+        val pressedInnerR = Material3ShapeScale.EXTRA_SMALL_DP * hostDensity
         val gap = 2f * hostDensity
 
         val count = options.size
-        val totalGap = gap * (count - 1).coerceAtLeast(0)
-        val segW = ((w - totalGap) / count.toFloat()).coerceAtLeast(1f)
         val selectedIndex = resolvedSegmentedIndex(options, props.selected)
-
-        val inactiveBg = tonalSurfaceContainer(themeScope, level = 0.08f)
-        val activeBg = themeScope.resolve(ColorRole.Accent, ColorPart.Fill)
-        val activeInk = themeScope.resolve(ColorRole.Accent, ColorPart.Ink)
-        val surfaceInk = themeScope.resolve(ColorRole.Surface, ColorPart.Ink)
+        val visualPressed = if (pressedSegment in 0 until count) {
+            if (rtlMirror) count - 1 - pressedSegment else pressedSegment
+        } else {
+            -1
+        }
+        val widths = Material3ButtonGroupLayout.computeWidths(
+            count = count,
+            totalWidth = w,
+            gap = gap,
+            pressedIndex = visualPressed,
+            pressProgress = pressExpandProgress,
+        )
+        val lefts = FloatArray(count)
+        var cursor = 0f
+        for (v in 0 until count) {
+            lefts[v] = cursor
+            cursor += widths[v] + gap
+        }
 
         // Draw connected segment surfaces.
         for (i in 0 until count) {
             val visualIdx = if (rtlMirror) count - 1 - i else i
-            val left = visualIdx * (segW + gap)
-            val right = left + segW
+            val left = lefts[visualIdx]
+            val segW = widths[visualIdx]
+            val innerR = if (i == pressedSegment) {
+                restInnerR + (pressedInnerR - restInnerR) * pressExpandProgress.coerceIn(0f, 1f)
+            } else {
+                restInnerR
+            }
             val radii = computeConnectedSegmentRadii(
                 index = i,
                 count = count,
@@ -558,14 +777,14 @@ class Material3SegmentedView(context: Context) : PerigeeSegmentedView(context) {
                 innerRadiusPx = innerR,
                 rtl = rtlMirror,
             )
-            rectF.set(left, top, right, bottom)
+            rectF.set(left, top, left + segW, bottom)
             segmentPath.reset()
             segmentPath.addRoundRect(rectF, radii, Path.Direction.CW)
-            segmentPaint.color = argbWithAlpha(inactiveBg, fade)
+            segmentPaint.color = argbWithAlpha(tokens.surfaceContainerHigh, fade)
             canvas.drawPath(segmentPath, segmentPaint)
         }
 
-        // Animated sliding full-pill active selection capsule.
+        // Sliding full-pill active selection capsule.
         if (selectedIndex in 0 until count) {
             val logicalPos = if (animatedIndex >= 0f) {
                 animatedIndex.coerceIn(0f, (count - 1).toFloat())
@@ -573,14 +792,17 @@ class Material3SegmentedView(context: Context) : PerigeeSegmentedView(context) {
                 selectedIndex.toFloat()
             }
             val visualPos = if (rtlMirror) (count - 1).toFloat() - logicalPos else logicalPos
-            val left = visualPos * (segW + gap)
-            val right = left + segW
-            rectF.set(left, top, right, bottom)
-            pillPaint.color = argbWithAlpha(activeBg, fade)
+            val lo = visualPos.toInt().coerceIn(0, count - 1)
+            val hi = (lo + 1).coerceIn(0, count - 1)
+            val frac = visualPos - lo
+            val left = lefts[lo] + (lefts[hi] - lefts[lo]) * frac
+            val segW = widths[lo] + (widths[hi] - widths[lo]) * frac
+            rectF.set(left, top, left + segW, bottom)
+            pillPaint.color = argbWithAlpha(tokens.primary, fade)
             canvas.drawRoundRect(rectF, outerR, outerR, pillPaint)
         }
 
-        // Labels (with compact leading checkmark on the active segment when width permits).
+        // Labels + active checkmark.
         val env = textEnv
         val style = resolveTextStyle(TextRecipe(TypeRole.Label), env?.styles ?: Material3ViewPlugin.TEXT_STYLES)
         labelPaint.textSize = spToPx(style.fontSizeSp, hostDensity, env?.fontScale ?: 1f, env?.displayMetrics)
@@ -590,10 +812,11 @@ class Material3SegmentedView(context: Context) : PerigeeSegmentedView(context) {
         for (i in 0 until count) {
             val isSelected = i == selectedIndex
             val visualIdx = if (rtlMirror) count - 1 - i else i
-            val left = visualIdx * (segW + gap)
+            val left = lefts[visualIdx]
+            val segW = widths[visualIdx]
             val cx = left + segW / 2f
 
-            labelPaint.color = argbWithAlpha(if (isSelected) activeInk else surfaceInk, fade)
+            labelPaint.color = argbWithAlpha(if (isSelected) tokens.onPrimary else tokens.onSurface, fade)
             labelPaint.typeface = Typeface.create(Typeface.DEFAULT, if (isSelected) 700 else 500, false)
 
             val showCheck = isSelected && segW >= 68f * hostDensity
@@ -614,7 +837,7 @@ class Material3SegmentedView(context: Context) : PerigeeSegmentedView(context) {
                 checkPath.moveTo(iconCx - s * 0.85f, iconCy + s * 0.05f)
                 checkPath.lineTo(iconCx - s * 0.15f, iconCy + s * 0.75f)
                 checkPath.lineTo(iconCx + s * 0.9f, iconCy - s * 0.65f)
-                checkPaint.color = argbWithAlpha(activeInk, fade)
+                checkPaint.color = argbWithAlpha(tokens.onPrimary, fade)
                 checkPaint.strokeWidth = (1.8f * hostDensity).coerceAtLeast(1.4f)
                 canvas.drawPath(checkPath, checkPaint)
                 canvas.drawText(drawn, groupLeft + iconSize + iconGap + textW / 2f, baseline, labelPaint)
@@ -643,61 +866,164 @@ internal object Material3SegmentedBinding : ViewComponentBinding<SegmentedProps>
     }
 }
 
-// --- Material 3 Expressive Progress Indicator (`@perigee/progress`) ---
+// --- Material 3 Expressive Wavy + Standard Progress Indicator (`@perigee/progress`) ---
 
 /**
- * Material 3 Expressive linear and circular progress indicator with track-indicator gap,
- * stop indicator dot (linear determinate), and thick rounded-cap ring.
+ * Material 3 Expressive linear & circular progress indicator supporting both official
+ * `WavyProgressIndicator` animated sine-wave paths (`wavy = true`) and gapped rounded tracks
+ * (`wavy = false`), matching `LinearProgressIndicatorTokens` & `CircularProgressIndicatorTokens`.
  */
 class Material3ProgressView(context: Context) : PerigeeProgressView(context) {
+    private var wavePhase: Float = 0f
+    private var waveAnimator: ValueAnimator? = null
+
     private val m3FillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val m3StrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
     }
+    private val wavePath = Path()
     private val m3Rect = RectF()
 
-    override fun drawLinear(canvas: Canvas, w: Float, h: Float, activeColor: Int, trackColor: Int) {
-        val trackH = (6f * hostDensity).coerceAtMost(h).coerceAtLeast(2f)
-        val top = (h - trackH) / 2f
-        val bottom = top + trackH
-        val r = trackH / 2f
-        val gap = 4f * hostDensity
+    override fun bindProgress(node: ViewNodeScope<ProgressProps>) {
+        super.bindProgress(node)
+        syncWaveAnimation()
+    }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        syncWaveAnimation()
+    }
+
+    override fun onDetachedFromWindow() {
+        waveAnimator?.cancel()
+        waveAnimator = null
+        super.onDetachedFromWindow()
+    }
+
+    private fun syncWaveAnimation() {
+        val needsWave = props.wavy && isAttachedToWindow && canRunViewAnimators()
+        if (!needsWave) {
+            waveAnimator?.cancel()
+            waveAnimator = null
+            return
+        }
+        if (waveAnimator?.isRunning == true) return
+        waveAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1000L // Official M3 wave speed: 1 wavelength per second.
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.RESTART
+            interpolator = LinearInterpolator()
+            addUpdateListener { anim ->
+                wavePhase = anim.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    override fun drawLinear(canvas: Canvas, w: Float, h: Float, activeColor: Int, trackColor: Int) {
+        val strokeW = (Material3WavyPath.STROKE_WIDTH_DP * hostDensity).coerceAtMost(h).coerceAtLeast(2f)
+        val centerY = h / 2f
+        val r = strokeW / 2f
+        val gap = Material3WavyPath.GAP_DP * hostDensity
         val value = props.value
+
+        if (props.wavy) {
+            m3StrokePaint.strokeWidth = strokeW
+            if (value != null) {
+                val fraction = clampProgressFraction(value)
+                val activeW = w * fraction
+                val amp = (Material3WavyPath.LINEAR_AMPLITUDE_DP * hostDensity)
+                    .coerceAtMost(((h - strokeW) / 2f).coerceAtLeast(0f)) *
+                    Material3WavyPath.determinateAmplitudeFactor(fraction)
+                if (activeW > 0.5f) {
+                    val startX = if (rtlMirror) w - activeW else 0f
+                    val endX = if (rtlMirror) w else activeW
+                    Material3WavyPath.buildLinearWave(
+                        startX = startX + r,
+                        endX = (endX - r).coerceAtLeast(startX + r),
+                        centerY = centerY,
+                        wavelengthPx = Material3WavyPath.LINEAR_DETERMINATE_WAVELENGTH_DP * hostDensity,
+                        amplitudePx = amp,
+                        phaseFraction = wavePhase,
+                        outPath = wavePath,
+                    )
+                    m3StrokePaint.color = activeColor
+                    canvas.drawPath(wavePath, m3StrokePaint)
+                }
+                val trackStart = if (activeW > 0f) (activeW + gap).coerceAtMost(w) else 0f
+                if (w - trackStart > 0.5f) {
+                    m3FillPaint.color = trackColor
+                    if (rtlMirror) {
+                        m3Rect.set(0f, centerY - r, w - trackStart, centerY + r)
+                    } else {
+                        m3Rect.set(trackStart, centerY - r, w, centerY + r)
+                    }
+                    canvas.drawRoundRect(m3Rect, r, r, m3FillPaint)
+                }
+                if (fraction < 0.98f && w > strokeW * 2f) {
+                    val dotR = (Material3WavyPath.STOP_INDICATOR_DP * 0.5f * hostDensity).coerceAtMost(r)
+                    val dotCx = if (rtlMirror) r else w - r
+                    m3FillPaint.color = activeColor
+                    canvas.drawCircle(dotCx, centerY, dotR, m3FillPaint)
+                }
+            } else {
+                m3FillPaint.color = trackColor
+                m3Rect.set(0f, centerY - r, w, centerY + r)
+                canvas.drawRoundRect(m3Rect, r, r, m3FillPaint)
+
+                val pillW = w * (0.30f + 0.14f * sin(indeterminatePhase * PI).toFloat())
+                val travel = w + pillW
+                val head = indeterminatePhase * travel - pillW
+                val left = head.coerceIn(0f, w)
+                val right = (head + pillW).coerceIn(0f, w)
+                if (right - left > 1f) {
+                    val drawLeft = if (rtlMirror) w - right else left
+                    val drawRight = if (rtlMirror) w - left else right
+                    val amp = (Material3WavyPath.LINEAR_AMPLITUDE_DP * hostDensity)
+                        .coerceAtMost(((h - strokeW) / 2f).coerceAtLeast(0f))
+                    Material3WavyPath.buildLinearWave(
+                        startX = drawLeft + r,
+                        endX = (drawRight - r).coerceAtLeast(drawLeft + r),
+                        centerY = centerY,
+                        wavelengthPx = Material3WavyPath.LINEAR_INDETERMINATE_WAVELENGTH_DP * hostDensity,
+                        amplitudePx = amp,
+                        phaseFraction = wavePhase,
+                        outPath = wavePath,
+                    )
+                    m3StrokePaint.color = activeColor
+                    canvas.drawPath(wavePath, m3StrokePaint)
+                }
+            }
+            return
+        }
+
+        // Standard M3 Expressive gapped linear indicator.
+        val top = centerY - r
+        val bottom = centerY + r
         if (value != null) {
             val fraction = clampProgressFraction(value)
             val activeW = w * fraction
-            // Active bar.
             if (activeW > 0f) {
                 m3FillPaint.color = activeColor
-                if (rtlMirror) {
-                    m3Rect.set(w - activeW, top, w, bottom)
-                } else {
-                    m3Rect.set(0f, top, activeW, bottom)
-                }
+                if (rtlMirror) m3Rect.set(w - activeW, top, w, bottom) else m3Rect.set(0f, top, activeW, bottom)
                 canvas.drawRoundRect(m3Rect, r, r, m3FillPaint)
             }
-            // Inactive track after gap.
             val trackStart = if (activeW > 0f) (activeW + gap).coerceAtMost(w) else 0f
             if (w - trackStart > 0.5f) {
                 m3FillPaint.color = trackColor
-                if (rtlMirror) {
-                    m3Rect.set(0f, top, w - trackStart, bottom)
-                } else {
-                    m3Rect.set(trackStart, top, w, bottom)
-                }
+                if (rtlMirror) m3Rect.set(0f, top, w - trackStart, bottom) else m3Rect.set(trackStart, top, w, bottom)
                 canvas.drawRoundRect(m3Rect, r, r, m3FillPaint)
             }
-            // M3 Expressive stop indicator dot at end of track.
-            if (fraction < 0.98f && w > trackH * 2f) {
-                val dotR = (2f * hostDensity).coerceAtMost(r * 0.7f)
+            if (fraction < 0.98f && w > strokeW * 2f) {
+                val dotR = (Material3WavyPath.STOP_INDICATOR_DP * 0.5f * hostDensity).coerceAtMost(r)
                 val dotCx = if (rtlMirror) r else w - r
                 m3FillPaint.color = activeColor
-                canvas.drawCircle(dotCx, h / 2f, dotR, m3FillPaint)
+                canvas.drawCircle(dotCx, centerY, dotR, m3FillPaint)
             }
         } else {
-            // Indeterminate traveling pill with subtle secondary pulse.
             m3FillPaint.color = trackColor
             m3Rect.set(0f, top, w, bottom)
             canvas.drawRoundRect(m3Rect, r, r, m3FillPaint)
@@ -709,11 +1035,7 @@ class Material3ProgressView(context: Context) : PerigeeProgressView(context) {
             val left = head.coerceIn(0f, w)
             val right = (head + pillW).coerceIn(0f, w)
             if (right > left) {
-                if (rtlMirror) {
-                    m3Rect.set(w - right, top, w - left, bottom)
-                } else {
-                    m3Rect.set(left, top, right, bottom)
-                }
+                if (rtlMirror) m3Rect.set(w - right, top, w - left, bottom) else m3Rect.set(left, top, right, bottom)
                 canvas.drawRoundRect(m3Rect, r, r, m3FillPaint)
             }
         }
@@ -721,39 +1043,54 @@ class Material3ProgressView(context: Context) : PerigeeProgressView(context) {
 
     override fun drawCircular(canvas: Canvas, w: Float, h: Float, activeColor: Int, trackColor: Int) {
         val minDim = min(w, h)
-        val strokeW = (4.5f * hostDensity).coerceAtMost(minDim / 4f).coerceAtLeast(2f)
-        val diameter = (minDim - strokeW).coerceAtLeast(1f)
-        val left = (w - diameter) / 2f
-        val top = (h - diameter) / 2f
-        m3Rect.set(left, top, left + diameter, top + diameter)
+        val strokeW = (Material3WavyPath.STROKE_WIDTH_DP * hostDensity).coerceAtMost(minDim / 4f).coerceAtLeast(2f)
+        val waveAmp = if (props.wavy) (Material3WavyPath.CIRCULAR_AMPLITUDE_DP * hostDensity).coerceAtMost(minDim * 0.08f) else 0f
+        val radius = ((minDim - strokeW) / 2f - waveAmp).coerceAtLeast(1f)
+        val cx = w / 2f
+        val cy = h / 2f
+        m3Rect.set(cx - radius, cy - radius, cx + radius, cy + radius)
         m3StrokePaint.strokeWidth = strokeW
 
         val value = props.value
+        val startAngle: Float
+        val activeSweep: Float
+        val ampScale: Float
         if (value != null) {
             val fraction = clampProgressFraction(value)
-            val activeSweep = 360f * fraction
-            val gapDeg = if (fraction > 0.02f && fraction < 0.98f) 14f else 0f
-            val trackStart = -90f + activeSweep + gapDeg
-            val trackSweep = (360f - activeSweep - gapDeg * 2f).coerceAtLeast(0f)
-            if (trackSweep > 0f) {
-                m3StrokePaint.color = trackColor
-                canvas.drawArc(m3Rect, trackStart, trackSweep, false, m3StrokePaint)
-            }
-            if (activeSweep > 0f) {
-                m3StrokePaint.color = activeColor
-                canvas.drawArc(m3Rect, -90f, activeSweep, false, m3StrokePaint)
-            }
+            startAngle = -90f
+            activeSweep = 360f * fraction
+            ampScale = Material3WavyPath.determinateAmplitudeFactor(fraction)
         } else {
-            val startAngle = indeterminatePhase * 360f - 90f
-            val sweepAngle = 60f + 190f * sin(indeterminatePhase * PI).toFloat()
-            val gapDeg = 16f
-            val trackSweep = (360f - sweepAngle - gapDeg * 2f).coerceAtLeast(0f)
-            if (trackSweep > 0f) {
-                m3StrokePaint.color = trackColor
-                canvas.drawArc(m3Rect, startAngle + sweepAngle + gapDeg, trackSweep, false, m3StrokePaint)
-            }
+            startAngle = indeterminatePhase * 360f - 90f
+            activeSweep = 60f + 190f * sin(indeterminatePhase * PI).toFloat()
+            ampScale = 1f
+        }
+
+        val gapDeg = if (activeSweep > 4f && activeSweep < 352f) 14f else 0f
+        val trackSweep = (360f - activeSweep - gapDeg * 2f).coerceAtLeast(0f)
+        if (trackSweep > 0f) {
+            m3StrokePaint.color = trackColor
+            canvas.drawArc(m3Rect, startAngle + activeSweep + gapDeg, trackSweep, false, m3StrokePaint)
+        }
+
+        if (activeSweep > 0f) {
             m3StrokePaint.color = activeColor
-            canvas.drawArc(m3Rect, startAngle, sweepAngle, false, m3StrokePaint)
+            if (props.wavy && waveAmp * ampScale > 0.1f) {
+                Material3WavyPath.buildCircularWave(
+                    centerX = cx,
+                    centerY = cy,
+                    baseRadius = radius,
+                    startAngleDeg = startAngle,
+                    sweepAngleDeg = activeSweep,
+                    wavelengthPx = Material3WavyPath.CIRCULAR_WAVELENGTH_DP * hostDensity,
+                    amplitudePx = waveAmp * ampScale,
+                    phaseFraction = wavePhase,
+                    outPath = wavePath,
+                )
+                canvas.drawPath(wavePath, m3StrokePaint)
+            } else {
+                canvas.drawArc(m3Rect, startAngle, activeSweep, false, m3StrokePaint)
+            }
         }
     }
 }
@@ -774,5 +1111,324 @@ internal object Material3ProgressBinding : ViewComponentBinding<ProgressProps> {
 
     override fun updatePalette(view: View, node: ViewNodeScope<ProgressProps>) {
         (view as Material3ProgressView).refreshPalette(node.theme)
+    }
+}
+
+// --- Material 3 Expressive LoadingIndicator (`@perigee/loading-indicator`) ---
+
+/** Material 3 Expressive morphing polygon loading indicator using exact `Material3ColorTokens`. */
+class Material3LoadingIndicatorView(context: Context) : PerigeeLoadingIndicatorView(context) {
+    override fun resolveContainerAndIndicatorColors(): Pair<Int, Int> {
+        val tokens = Material3ColorTokens.resolve(themeScope)
+        val custom = props.color?.let(themeScope::resolve)
+        val indicator = custom ?: if (props.contained) tokens.onPrimaryContainer else tokens.primary
+        return tokens.primaryContainer to indicator
+    }
+}
+
+internal object Material3LoadingIndicatorBinding : ViewComponentBinding<LoadingIndicatorProps> {
+    override val codec = LoadingIndicatorCodec
+    override val id = Material3ViewPlugin.LOADING_INDICATOR
+    override val design = Material3ViewPlugin.DESIGN
+    override val behaviors = listOf("accessible_name", "progress")
+    override val metrics = mapOf("loading_indicator" to VIEW_LOADING_INDICATOR_METRICS)
+
+    override fun createView(context: Context): View = Material3LoadingIndicatorView(context)
+
+    override fun updateView(view: View, node: ViewNodeScope<LoadingIndicatorProps>) {
+        (view as Material3LoadingIndicatorView).bindLoadingIndicator(node)
+    }
+
+    override fun updatePalette(view: View, node: ViewNodeScope<LoadingIndicatorProps>) {
+        (view as Material3LoadingIndicatorView).refreshPalette(node.theme)
+    }
+}
+
+// --- Material 3 Expressive FloatingToolbar (`@perigee/floating-toolbar`) ---
+
+/** Material 3 Expressive floating toolbar using exact `surfaceContainer` / `primaryContainer` tokens. */
+class Material3FloatingToolbarView(context: Context) : PerigeeFloatingToolbarView(context) {
+    override fun resolveToolbarColors(theme: ViewTheme): Pair<Int, Int> {
+        val tokens = Material3ColorTokens.resolve(theme)
+        return if (props.vibrant) {
+            tokens.primaryContainer to argbWithAlpha(tokens.primary, 0.25f)
+        } else {
+            tokens.surfaceContainer to tokens.outlineVariant
+        }
+    }
+}
+
+internal object Material3FloatingToolbarBinding : ViewComponentBinding<FloatingToolbarProps> {
+    override val codec = FloatingToolbarCodec
+    override val id = Material3ViewPlugin.FLOATING_TOOLBAR
+    override val design = Material3ViewPlugin.DESIGN
+    override val behaviors = listOf("accessible_name", "toolbar")
+
+    override fun createView(context: Context): View = Material3FloatingToolbarView(context)
+
+    override fun updateView(view: View, node: ViewNodeScope<FloatingToolbarProps>) {
+        (view as Material3FloatingToolbarView).bindToolbar(node)
+    }
+
+    override fun updatePalette(view: View, node: ViewNodeScope<FloatingToolbarProps>) {
+        (view as Material3FloatingToolbarView).refreshSharedPalette()
+    }
+}
+
+// --- Material 3 Expressive SplitButton (`@perigee/split-button`) ---
+
+/**
+ * Material 3 Expressive SplitButton (`SplitButtonSmallTokens`):
+ * - `40dp` height, `2dp` gap, `CornerFull` outer corners, `4dp` inner rest corners morphing to
+ *   `12dp` on press, and trailing chevron rotating `0° <-> 180°` + full-circle morph when `expanded`
+ *   using `Material3MotionScheme.ExpressiveFastSpatial`.
+ */
+class Material3SplitButtonView(context: Context) : PerigeeSplitButtonView(context) {
+    private var expandProgress: Float = 0f
+    private var pressProgress: Float = 0f
+    private var expandAnimator: ValueAnimator? = null
+    private var pressAnimator: ValueAnimator? = null
+    private var hasBound: Boolean = false
+
+    override fun bindSplitButton(node: ViewNodeScope<SplitButtonProps>) {
+        val prevExpanded = props.expanded
+        super.bindSplitButton(node)
+        val target = if (props.expanded) 1f else 0f
+        if (!hasBound || prevExpanded == props.expanded || !isAttachedToWindow || !canRunViewAnimators()) {
+            expandAnimator?.cancel()
+            expandAnimator = null
+            expandProgress = target
+        } else {
+            expandAnimator?.cancel()
+            val spring = Material3MotionScheme.ExpressiveFastSpatial
+            expandAnimator = ValueAnimator.ofFloat(expandProgress, target).apply {
+                duration = spring.settledDurationMs()
+                interpolator = spring.toInterpolator()
+                addUpdateListener { anim ->
+                    expandProgress = (anim.animatedValue as Float).coerceIn(0f, 1.2f)
+                    invalidate()
+                }
+                start()
+            }
+        }
+        hasBound = true
+    }
+
+    override fun onHalfPressStateChanged(half: Int) {
+        val target = if (half != 0) 1f else 0f
+        pressAnimator?.cancel()
+        pressAnimator = null
+        if (!isAttachedToWindow || !canRunViewAnimators()) {
+            pressProgress = target
+            return
+        }
+        val spring = Material3MotionScheme.ExpressiveDefaultEffects
+        pressAnimator = ValueAnimator.ofFloat(pressProgress, target).apply {
+            duration = spring.settledDurationMs()
+            interpolator = spring.toInterpolator()
+            addUpdateListener { anim ->
+                pressProgress = (anim.animatedValue as Float).coerceIn(0f, 1f)
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        expandAnimator?.cancel()
+        expandAnimator = null
+        pressAnimator?.cancel()
+        pressAnimator = null
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val colors = resolveSplitButtonColors(props.variant, themeScope)
+        val fade = if (props.disabled) 0.38f else 1f
+        val visualH = (40f * hostDensity).coerceAtMost(h)
+        val top = (h - visualH) / 2f
+        val bottom = top + visualH
+        val gap = 2f * hostDensity
+        val trailingW = trailingWidthPx()
+        val leadingW = (w - trailingW - gap).coerceAtLeast(1f)
+        val outerR = visualH / 2f
+        val restInnerR = Material3ShapeScale.EXTRA_SMALL_DP * hostDensity
+        val pressedInnerR = (Material3ShapeScale.MEDIUM_DP * hostDensity).coerceAtMost(outerR)
+
+        val leadInner = if (pressedHalf == 1) {
+            restInnerR + (pressedInnerR - restInnerR) * pressProgress
+        } else {
+            restInnerR
+        }
+        val baseTrailInner = restInnerR + (outerR - restInnerR) * expandProgress.coerceIn(0f, 1f)
+        val trailInner = if (pressedHalf == 2 && !props.expanded) {
+            baseTrailInner + (pressedInnerR - baseTrailInner) * pressProgress
+        } else {
+            baseTrailInner
+        }
+
+        val leadLeft = if (rtlMirror) trailingW + gap else 0f
+        val leadRight = leadLeft + leadingW
+        val trailLeft = if (rtlMirror) 0f else leadingW + gap
+        val trailRight = trailLeft + trailingW
+
+        val leadRadii = if (rtlMirror) {
+            floatArrayOf(leadInner, leadInner, outerR, outerR, outerR, outerR, leadInner, leadInner)
+        } else {
+            floatArrayOf(outerR, outerR, leadInner, leadInner, leadInner, leadInner, outerR, outerR)
+        }
+        val trailRadii = if (rtlMirror) {
+            floatArrayOf(outerR, outerR, trailInner, trailInner, trailInner, trailInner, outerR, outerR)
+        } else {
+            floatArrayOf(trailInner, trailInner, outerR, outerR, outerR, outerR, trailInner, trailInner)
+        }
+
+        drawSplitHalf(canvas, leadLeft, top, leadRight, bottom, leadRadii, colors, fade, pressedHalf == 1)
+        drawSplitHalf(canvas, trailLeft, top, trailRight, bottom, trailRadii, colors, fade, pressedHalf == 2 || props.expanded)
+
+        val env = textEnv
+        val style = resolveTextStyle(TextRecipe(TypeRole.Label), env?.styles ?: Material3ViewPlugin.TEXT_STYLES)
+        labelPaint.textSize = spToPx(style.fontSizeSp, hostDensity, env?.fontScale ?: 1f, env?.displayMetrics)
+        labelPaint.color = argbWithAlpha(colors.ink, fade)
+        val fm = labelPaint.fontMetrics
+        val baseline = top + visualH / 2f - (fm.ascent + fm.descent) / 2f
+        val drawn = TextUtils.ellipsize(props.label, labelPaint, (leadingW - 16f * hostDensity).coerceAtLeast(0f), TextUtils.TruncateAt.END).toString()
+        canvas.drawText(drawn, (leadLeft + leadRight) / 2f, baseline, labelPaint)
+
+        drawChevron(
+            canvas = canvas,
+            cx = (trailLeft + trailRight) / 2f,
+            cy = top + visualH / 2f,
+            color = argbWithAlpha(colors.ink, fade),
+            rotationDeg = 180f * expandProgress,
+        )
+    }
+}
+
+internal object Material3SplitButtonBinding : ViewComponentBinding<SplitButtonProps> {
+    override val codec = SplitButtonCodec
+    override val id = Material3ViewPlugin.SPLIT_BUTTON
+    override val design = Material3ViewPlugin.DESIGN
+    override val behaviors = listOf("accessible_name", "disabled", "focus", "keyboard", "press", "toggle")
+    override val variants = SplitButtonVariant.entries.map { it.name.lowercase() }
+    override val metrics = VIEW_SPLIT_BUTTON_METRICS
+
+    override fun createView(context: Context): View = Material3SplitButtonView(context)
+
+    override fun updateView(view: View, node: ViewNodeScope<SplitButtonProps>) {
+        (view as Material3SplitButtonView).bindSplitButton(node)
+    }
+
+    override fun updatePalette(view: View, node: ViewNodeScope<SplitButtonProps>) {
+        (view as Material3SplitButtonView).refreshPalette(node.theme)
+    }
+}
+
+// --- Material 3 Expressive FloatingActionButton (`@perigee/fab`) ---
+
+/**
+ * Material 3 Expressive FAB with exact `FabSmall/Baseline/LargeTokens`, press corner-radius spring
+ * morph (`ExpressiveFastSpatial`), native `RippleDrawable` state layer, and M3 container roles.
+ */
+class Material3FabView(context: Context) : PerigeeFabView(context) {
+    private var pressMorph: Float = 0f
+    private var morphAnimator: ValueAnimator? = null
+    private var lastRippleColor: Int = 0
+    private var lastRippleRadius: Float = -1f
+
+    override fun bindFab(node: ViewNodeScope<FabProps>) {
+        super.bindFab(node)
+        syncRipple()
+    }
+
+    override fun refreshPalette(theme: ViewTheme) {
+        super.refreshPalette(theme)
+        syncRipple()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        syncRipple()
+    }
+
+    private fun syncRipple() {
+        if (props.disabled) {
+            foreground = null
+            lastRippleColor = 0
+            return
+        }
+        val (_, fg) = resolveFabColors()
+        val rippleColor = argbWithAlpha(fg, 0.14f)
+        val radius = (fabCornerRadiusDp(props.size) * hostDensity).coerceAtMost(min(width, height) / 2f).coerceAtLeast(12f * hostDensity)
+        val ripple = foreground as? RippleDrawable
+        if (ripple != null && radius == lastRippleRadius) {
+            if (rippleColor != lastRippleColor) ripple.setColor(ColorStateList.valueOf(rippleColor))
+            lastRippleColor = rippleColor
+        } else {
+            val mask = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = radius
+                setColor(0xFFFFFFFF.toInt())
+            }
+            foreground = RippleDrawable(ColorStateList.valueOf(rippleColor), null, mask)
+            lastRippleColor = rippleColor
+            lastRippleRadius = radius
+        }
+    }
+
+    override fun onFabPressChanged(pressed: Boolean) {
+        val target = if (pressed) 1f else 0f
+        morphAnimator?.cancel()
+        morphAnimator = null
+        if (!isAttachedToWindow || !canRunViewAnimators()) {
+            pressMorph = target
+            return
+        }
+        val spring = Material3MotionScheme.ExpressiveFastSpatial
+        morphAnimator = ValueAnimator.ofFloat(pressMorph, target).apply {
+            duration = spring.settledDurationMs()
+            interpolator = spring.toInterpolator()
+            addUpdateListener { anim ->
+                pressMorph = (anim.animatedValue as Float).coerceIn(0f, 1.2f)
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        morphAnimator?.cancel()
+        morphAnimator = null
+        super.onDetachedFromWindow()
+    }
+
+    override fun currentCornerRadiusPx(w: Float, h: Float): Float {
+        val half = min(w, h) / 2f
+        val rest = (fabCornerRadiusDp(props.size) * hostDensity).coerceAtMost(half)
+        val pressed = (rest * 0.65f).coerceAtLeast(Material3ShapeScale.SMALL_DP * hostDensity).coerceAtMost(rest)
+        return rest + (pressed - rest) * pressMorph.coerceIn(0f, 1f)
+    }
+}
+
+internal object Material3FabBinding : ViewComponentBinding<FabProps> {
+    override val codec = FabCodec
+    override val id = Material3ViewPlugin.FAB
+    override val design = Material3ViewPlugin.DESIGN
+    override val behaviors = listOf("accessible_name", "disabled", "focus", "keyboard", "press")
+    override val variants = FabSize.entries.map { it.name.lowercase() }
+    override val metrics = VIEW_FAB_METRICS
+
+    override fun createView(context: Context): View = Material3FabView(context)
+
+    override fun updateView(view: View, node: ViewNodeScope<FabProps>) {
+        (view as Material3FabView).bindFab(node)
+    }
+
+    override fun updatePalette(view: View, node: ViewNodeScope<FabProps>) {
+        (view as Material3FabView).refreshPalette(node.theme)
     }
 }

@@ -45,6 +45,10 @@ class CardsViewHostTest {
         ComponentChoice("@perigee/sheet", ViewBuiltinsPlugin.SHEET),
         ComponentChoice("@perigee/segmented", ViewBuiltinsPlugin.SEGMENTED),
         ComponentChoice("@perigee/progress", ViewBuiltinsPlugin.PROGRESS),
+        ComponentChoice("@perigee/loading-indicator", ViewBuiltinsPlugin.LOADING_INDICATOR),
+        ComponentChoice("@perigee/floating-toolbar", ViewBuiltinsPlugin.FLOATING_TOOLBAR),
+        ComponentChoice("@perigee/split-button", ViewBuiltinsPlugin.SPLIT_BUTTON),
+        ComponentChoice("@perigee/fab", ViewBuiltinsPlugin.FAB),
     )
 
     @Test
@@ -79,6 +83,10 @@ class CardsViewHostTest {
         assertEquals(Material3ViewPlugin.SHEET, material3["@perigee/sheet"])
         assertEquals(Material3ViewPlugin.SEGMENTED, material3["@perigee/segmented"])
         assertEquals(Material3ViewPlugin.PROGRESS, material3["@perigee/progress"])
+        assertEquals(Material3ViewPlugin.LOADING_INDICATOR, material3["@perigee/loading-indicator"])
+        assertEquals(Material3ViewPlugin.FLOATING_TOOLBAR, material3["@perigee/floating-toolbar"])
+        assertEquals(Material3ViewPlugin.SPLIT_BUTTON, material3["@perigee/split-button"])
+        assertEquals(Material3ViewPlugin.FAB, material3["@perigee/fab"])
         assertEquals(ViewBuiltinsPlugin.TEXT, material3["@perigee/text"])
         assertEquals(ViewBuiltinsPlugin.SCROLL, material3["@perigee/scroll"])
 

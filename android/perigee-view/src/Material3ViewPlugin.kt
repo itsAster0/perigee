@@ -13,8 +13,6 @@ import android.graphics.drawable.RippleDrawable
 import android.text.TextPaint
 import android.view.MotionEvent
 import android.view.View
-import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
 import dev.perigee.api.ColorPart
 import dev.perigee.api.ColorRole
 import dev.perigee.api.ControlMetrics
@@ -54,6 +52,10 @@ class Material3ViewPlugin : PerigeeViewPlugin {
         registrar.component(Material3SheetBinding)
         registrar.component(Material3SegmentedBinding)
         registrar.component(Material3ProgressBinding)
+        registrar.component(Material3LoadingIndicatorBinding)
+        registrar.component(Material3FloatingToolbarBinding)
+        registrar.component(Material3SplitButtonBinding)
+        registrar.component(Material3FabBinding)
     }
 
     companion object {
@@ -68,12 +70,20 @@ class Material3ViewPlugin : PerigeeViewPlugin {
         const val SHEET: String = "@perigee/m3-sheet"
         const val SEGMENTED: String = "@perigee/m3-segmented"
         const val PROGRESS: String = "@perigee/m3-progress"
+        const val LOADING_INDICATOR: String = "@perigee/m3-loading-indicator"
+        const val FLOATING_TOOLBAR: String = "@perigee/m3-floating-toolbar"
+        const val SPLIT_BUTTON: String = "@perigee/m3-split-button"
+        const val FAB: String = "@perigee/m3-fab"
 
-        /** Material 3 Expressive shape corner scale in dp. */
-        const val CORNER_SMALL_DP: Float = 8f
-        const val CORNER_MEDIUM_DP: Float = 12f
-        const val CORNER_LARGE_DP: Float = 16f
-        const val CORNER_EXTRA_LARGE_DP: Float = 28f
+        /** Material 3 Expressive shape corner scale in dp (`ShapeTokens.kt`). */
+        const val CORNER_EXTRA_SMALL_DP: Float = Material3ShapeScale.EXTRA_SMALL_DP
+        const val CORNER_SMALL_DP: Float = Material3ShapeScale.SMALL_DP
+        const val CORNER_MEDIUM_DP: Float = Material3ShapeScale.MEDIUM_DP
+        const val CORNER_LARGE_DP: Float = Material3ShapeScale.LARGE_DP
+        const val CORNER_LARGE_INCREASED_DP: Float = Material3ShapeScale.LARGE_INCREASED_DP
+        const val CORNER_EXTRA_LARGE_DP: Float = Material3ShapeScale.EXTRA_LARGE_DP
+        const val CORNER_EXTRA_LARGE_INCREASED_DP: Float = Material3ShapeScale.EXTRA_LARGE_INCREASED_DP
+        const val CORNER_EXTRA_EXTRA_LARGE_DP: Float = Material3ShapeScale.EXTRA_EXTRA_LARGE_DP
 
         /** Material 3 baseline typography scale (BodyMedium / TitleLarge / LabelLarge). */
         val TEXT_STYLES: ViewTextStyles = ViewTextStyles(
@@ -82,11 +92,11 @@ class Material3ViewPlugin : PerigeeViewPlugin {
             label = ViewTextRoleStyle(14f, 20f, 0.1f, 500),
         )
 
-        /** Material 3 Expressive emphasized typography scale with stronger title and label weights. */
+        /** Material 3 Expressive emphasized typography scale (`TypographyTokens.kt`). */
         val EXPRESSIVE_TEXT_STYLES: ViewTextStyles = ViewTextStyles(
-            body = ViewTextRoleStyle(15f, 22f, 0.2f, 450),
-            title = ViewTextRoleStyle(24f, 30f, -0.1f, 600),
-            label = ViewTextRoleStyle(14f, 20f, 0.1f, 600),
+            body = Material3TypographyScale.BodyMediumEmphasized,
+            title = Material3TypographyScale.TitleLargeEmphasized,
+            label = Material3TypographyScale.LabelLargeEmphasized,
         )
 
         /** Material 3 Expressive typography scale with OpenType tabular numerals (`tnum`) enabled. */
@@ -296,9 +306,14 @@ class Material3ButtonView(context: Context) : View(context) {
             pressMorphProgress = target
             return
         }
+        val spring = if (target > 0.5f) {
+            Material3MotionScheme.ExpressiveDefaultEffects
+        } else {
+            Material3MotionScheme.ExpressiveFastSpatial
+        }
         morphAnimator = ValueAnimator.ofFloat(pressMorphProgress, target).apply {
-            duration = if (target > 0.5f) 140L else 220L
-            interpolator = if (target > 0.5f) DecelerateInterpolator(1.5f) else OvershootInterpolator(1.15f)
+            duration = spring.settledDurationMs()
+            interpolator = spring.toInterpolator()
             addUpdateListener { animator ->
                 pressMorphProgress = (animator.animatedValue as Float).coerceIn(0f, 1f)
                 invalidate()
@@ -439,9 +454,10 @@ class Material3SwitchView(context: Context) : View(context) {
             thumbProgress = target
         } else {
             thumbAnimator?.cancel()
+            val spring = Material3MotionScheme.ExpressiveFastSpatial
             thumbAnimator = ValueAnimator.ofFloat(thumbProgress, target).apply {
-                duration = 200L
-                interpolator = OvershootInterpolator(0.9f)
+                duration = spring.settledDurationMs()
+                interpolator = spring.toInterpolator()
                 addUpdateListener { animator ->
                     thumbProgress = (animator.animatedValue as Float).coerceIn(0f, 1f)
                     invalidate()

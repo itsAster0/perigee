@@ -1273,24 +1273,65 @@ class ViewRendererTest {
         assertEquals("Loading", defaultProgressLabel(dev.perigee.builtins.generated.ProgressProps()))
         assertEquals("75%", defaultProgressLabel(dev.perigee.builtins.generated.ProgressProps(value = 0.75)))
 
-        // Expressive button corner radius morphs smoothly from full pill (20dp) -> 12dp rounded rect on press.
+        // Expressive button corner radius morphs from full pill (20dp) -> Small (8dp) per ButtonSmallTokens.
         assertEquals(40f, computeExpressiveButtonCornerRadiusPx(80f, 2f, 0f))
-        assertEquals(24f, computeExpressiveButtonCornerRadiusPx(80f, 2f, 1f))
-        assertEquals(32f, computeExpressiveButtonCornerRadiusPx(80f, 2f, 0.5f))
+        assertEquals(16f, computeExpressiveButtonCornerRadiusPx(80f, 2f, 1f))
+        assertEquals(28f, computeExpressiveButtonCornerRadiusPx(80f, 2f, 0.5f))
 
-        // Connected segment corners: outer ends full pill, inner connected edges 6dp, active segment full pill.
-        val leading = computeConnectedSegmentRadii(index = 0, count = 3, isSelected = false, outerRadiusPx = 20f, innerRadiusPx = 6f, rtl = false)
+        // Official MotionScheme.Expressive damped harmonic spring physics.
+        val fastSpatial = Material3MotionScheme.ExpressiveFastSpatial
+        assertEquals(0f, fastSpatial.evaluate(0f))
+        assertTrue(fastSpatial.evaluate(0.11f) > 1.0f, "Under-damped ExpressiveFastSpatial (zeta=0.6) must overshoot")
+        assertTrue(kotlin.math.abs(fastSpatial.evaluate(1.0f) - 1.0f) < 0.01f, "Spring must settle to 1.0")
+        val fastEffects = Material3MotionScheme.ExpressiveFastEffects
+        assertTrue(fastEffects.evaluate(0.05f) <= 1.001f, "Critically damped ExpressiveFastEffects (zeta=1.0) must not overshoot")
+
+        // Exact 7-polygon M3 Expressive LoadingIndicator morph sequence & wavy progress amplitude taper.
+        assertEquals(7, Material3ExpressiveShapes.IndeterminateSequence.size)
+        for (shape in Material3ExpressiveShapes.IndeterminateSequence) {
+            assertEquals(Material3ExpressiveShapes.SAMPLE_COUNT * 2, shape.size)
+        }
+        assertEquals(0f, Material3WavyPath.determinateAmplitudeFactor(0.02f))
+        assertEquals(1f, Material3WavyPath.determinateAmplitudeFactor(0.5f))
+        assertEquals(0f, Material3WavyPath.determinateAmplitudeFactor(0.99f))
+
+        // Exact 15% ButtonGroup sibling press-expansion keeps total width invariant.
+        val expandedWidths = Material3ButtonGroupLayout.computeWidths(
+            count = 3,
+            totalWidth = 304f,
+            gap = 2f,
+            pressedIndex = 1,
+            pressProgress = 1f,
+        )
+        assertTrue(expandedWidths[1] > 110f, "Pressed middle segment must expand ~15%")
+        assertTrue(expandedWidths[0] < 100f && expandedWidths[2] < 100f, "Adjacent segments must compress symmetrically")
+        assertEquals(300f, expandedWidths.sum(), 0.01f)
+
+        // Floating pill navigation bar geometry: 62dp tall, 14dp margin, floating 10dp above bottom safe area.
+        val pill = computeFloatingPillBounds(
+            viewWidthPx = 800f,
+            viewHeightPx = 1600f,
+            tabCount = 4,
+            density = 2f,
+            bottomSafeAreaPx = 48f,
+        )
+        assertEquals(124f, pill.height, 0.01f)
+        assertEquals(1600f - 20f - 48f, pill.bottom, 0.01f)
+
+        // Connected segment corners: outer ends full pill, inner connected edges 8dp, active segment full pill.
+        val leading = computeConnectedSegmentRadii(index = 0, count = 3, isSelected = false, outerRadiusPx = 20f, innerRadiusPx = 8f, rtl = false)
         assertEquals(20f, leading[0])
-        assertEquals(6f, leading[2])
-        val middle = computeConnectedSegmentRadii(index = 1, count = 3, isSelected = false, outerRadiusPx = 20f, innerRadiusPx = 6f, rtl = false)
-        assertEquals(6f, middle[0])
-        assertEquals(6f, middle[2])
-        val activeMiddle = computeConnectedSegmentRadii(index = 1, count = 3, isSelected = true, outerRadiusPx = 20f, innerRadiusPx = 6f, rtl = false)
+        assertEquals(8f, leading[2])
+        val middle = computeConnectedSegmentRadii(index = 1, count = 3, isSelected = false, outerRadiusPx = 20f, innerRadiusPx = 8f, rtl = false)
+        assertEquals(8f, middle[0])
+        assertEquals(8f, middle[2])
+        val activeMiddle = computeConnectedSegmentRadii(index = 1, count = 3, isSelected = true, outerRadiusPx = 20f, innerRadiusPx = 8f, rtl = false)
         assertEquals(20f, activeMiddle[0])
         assertEquals(20f, activeMiddle[2])
 
         // Expressive typography + tabular numerals (`tnum`) feature propagation.
-        assertEquals(600, Material3ViewPlugin.EXPRESSIVE_TEXT_STYLES.title.fontWeight)
+        assertEquals(500, Material3ViewPlugin.EXPRESSIVE_TEXT_STYLES.title.fontWeight)
+        assertEquals(700, Material3ViewPlugin.EXPRESSIVE_TEXT_STYLES.label.fontWeight)
         assertEquals("tnum", Material3ViewPlugin.TABULAR_EXPRESSIVE_TEXT_STYLES.body.fontFeatureSettings)
         val resolved = resolveTextStyle(
             TextRecipe(TypeRole.Body),
@@ -1298,7 +1339,7 @@ class ViewRendererTest {
         )
         assertEquals("tnum", resolved.fontFeatureSettings)
 
-        // Full 15-control registry swaps cleanly to Material 3 Expressive and back.
+        // Full 19-control registry swaps cleanly to Material 3 Expressive and back.
         val registry = ViewPlatformRegistry(
             plugins = listOf(ViewBuiltinsPlugin(), Material3ViewPlugin(), RetroViewPlugin()),
             design = ViewBuiltinsPlugin.DESIGN,
@@ -1307,7 +1348,7 @@ class ViewRendererTest {
             .filter { it.design == ViewBuiltinsPlugin.DESIGN }
             .sortedBy { it.component }
             .map { ComponentChoice(it.component, it.id) }
-        assertEquals(15, choices.size)
+        assertEquals(19, choices.size)
 
         val m3 = registry.resolve(choices, design = Material3ViewPlugin.DESIGN).associate { it.codec.name to it.id }
         assertEquals(Material3ViewPlugin.VIEW, m3["@perigee/view"])
@@ -1320,6 +1361,10 @@ class ViewRendererTest {
         assertEquals(Material3ViewPlugin.SHEET, m3["@perigee/sheet"])
         assertEquals(Material3ViewPlugin.SEGMENTED, m3["@perigee/segmented"])
         assertEquals(Material3ViewPlugin.PROGRESS, m3["@perigee/progress"])
+        assertEquals(Material3ViewPlugin.LOADING_INDICATOR, m3["@perigee/loading-indicator"])
+        assertEquals(Material3ViewPlugin.FLOATING_TOOLBAR, m3["@perigee/floating-toolbar"])
+        assertEquals(Material3ViewPlugin.SPLIT_BUTTON, m3["@perigee/split-button"])
+        assertEquals(Material3ViewPlugin.FAB, m3["@perigee/fab"])
         assertEquals(ViewBuiltinsPlugin.TEXT, m3["@perigee/text"])
 
         // Tabs content clip bounds keep child pixels strictly above the bottom tab bar (and safe-area reserve).
