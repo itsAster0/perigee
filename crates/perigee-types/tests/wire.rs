@@ -8,9 +8,13 @@ use perigee_types::env::{Contrast, ControlMetrics, Metrics};
 use perigee_types::geometry::Edges;
 use perigee_types::schema::{
     A11yRole, A11ySpec, ChildRule, ComponentSpec, EventSpec, Kind, Measure, Platform, PropSet,
-    PropSpec, SchemaError, Version,
+    PropSpec, SchemaError, TextRole, Version,
 };
 use perigee_types::shared;
+use perigee_types::text::{
+    Finite, MetricSpan, MetricsKey, TextContent, TextDirection, TextMetrics, TextRequest,
+    TextStyle, TextWidth,
+};
 use perigee_types::value::{
     Color, ColorPart, ColorRole, Length, Palette, PropValue, Scope, Space, Span,
 };
@@ -382,4 +386,78 @@ fn bytes_are_pinned() {
         9, 0, 0, 0, 0, 0, 0, 0, // revision
     ];
     assert_eq!(ack.encode(), expected);
+}
+
+fn nested(depth: usize) -> Value {
+    (0..depth).fold(Value::Null, |inside, _| Value::List(vec![inside]))
+}
+
+#[test]
+fn host_messages_roundtrip() {
+    let request = TextRequest {
+        content: Arc::new(TextContent {
+            spans: vec![MetricSpan {
+                text: "వార్త".to_owned(),
+                size: Some(Finite::new(18.5)),
+                weight: Some(600),
+                italic: true,
+            }],
+            style: TextStyle {
+                role: TextRole::Label,
+                control: Some("button.filled".into()),
+                size: None,
+                weight: Some(500),
+                tracking: Some(Finite::new(0.5)),
+                leading: None,
+                direction: TextDirection::Rtl,
+                ellipsis: true,
+            },
+            max_lines: Some(2),
+            key: Arc::new(MetricsKey {
+                density: Finite::new(2.625),
+                font_scale: Finite::new(1.3),
+                font_rev: 3,
+                generation: 4,
+                locale: "te-IN".to_owned(),
+                rtl: false,
+            }),
+        }),
+        width: TextWidth::Definite(320),
+    };
+    assert_eq!(TextRequest::decode(&request.encode()), Ok(request));
+    let metrics = TextMetrics {
+        w_px: 310,
+        h_px: 88,
+        baselines: vec![30.25, 74.25],
+        line_ends: vec![3, 6],
+        lines: 2,
+        overflow: true,
+    };
+    let bytes = metrics.encode();
+    assert_eq!(TextMetrics::decode(&bytes), Ok(metrics));
+    for end in 0..bytes.len() {
+        assert!(TextMetrics::decode(&bytes[..end]).is_err());
+    }
+    let value = Value::record([
+        ("count", Value::Number(3.0)),
+        ("done", Value::Bool(true)),
+        (
+            "items",
+            Value::List(vec![Value::Str("a".to_owned()), Value::Null]),
+        ),
+        ("nested", Value::record([("x", Value::Null)])),
+    ]);
+    let bytes = value.encode();
+    assert_eq!(Value::decode(&bytes), Ok(value));
+    for end in 0..bytes.len() {
+        assert!(Value::decode(&bytes[..end]).is_err());
+    }
+}
+
+#[test]
+fn host_data_has_a_depth() {
+    let deepest = nested(32);
+    assert_eq!(Value::decode(&deepest.encode()), Ok(deepest));
+    let refused = Value::decode(&nested(33).encode());
+    assert_eq!(refused, Err(WireError::TooLarge));
 }

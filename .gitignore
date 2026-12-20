@@ -1,3 +1,9 @@
 /build/
 /target/
 .perigee/
+/android/*/build/
+/samples/*/*/build/
+# Follows from the bridge, like the library it belongs to: `mise run android-dev`.
+/android/perigee-boltffi/src/generated/
+/samples/cards/android/jniLibs/
+/samples/*/bridge/target/

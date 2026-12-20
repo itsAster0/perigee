@@ -1,4 +1,4 @@
-//! The messages between the engine and a renderer, and their bytes.
+//! The messages between the engine and its host, and their bytes.
 //!
 //! The format is little-endian and never names a component's props, so a plugin adds its own
 //! without changes here. Every length is checked against what is left before anything is
@@ -15,8 +15,14 @@ use crate::ids::{
     AttachmentId, BindingGen, ComponentId, EnvRev, EventId, EventSet, MountGen, NodeId, PropId,
     Rev, SurfaceId,
 };
-use crate::schema::{MAX_SCOPES, MAX_SPANS, MAX_TEXT, PropSet};
-use crate::value::{Color, ColorPart, ColorRole, Length, Palette, PropValue, Scope, Space, Span};
+use crate::schema::{MAX_SCOPES, MAX_SPANS, MAX_TEXT, PropSet, TextRole};
+use crate::text::{
+    Finite, MetricSpan, MetricsKey, TextContent, TextDirection, TextMetrics, TextRequest,
+    TextStyle, TextWidth,
+};
+use crate::value::{
+    Color, ColorPart, ColorRole, Length, Palette, PropValue, Scope, Space, Span, Value,
+};
 
 /// Leads every message. Increase it with every change to the bytes. A renderer with another number is refused.
 pub const PROTOCOL_VERSION: u16 = 1;
@@ -361,6 +367,12 @@ wire_structs! {
         viewport_px, insets_px, density, font_scale, locale, rtl, contrast, reduced_motion,
         reduced_transparency, differentiate_without_color, font_rev, theme_rev, metrics
     }
+    MetricSpan { text, size, weight, italic }
+    TextStyle { role, control, size, weight, tracking, leading, direction, ellipsis }
+    MetricsKey { density, font_scale, font_rev, generation, locale, rtl }
+    TextContent { spans, style, max_lines, key }
+    TextRequest { content, width }
+    TextMetrics { w_px, h_px, baselines, line_ends, lines, overflow }
 }
 
 wire_enums! {
@@ -391,6 +403,9 @@ wire_enums! {
         7 => Bind { id, binding_gen, events },
         8 => Place { id, rect, content },
     }
+    TextRole, "text role" { 1 => Body, 2 => Title, 3 => Label, }
+    TextDirection, "direction" { 0 => Content, 1 => Ltr, 2 => Rtl, }
+    TextWidth, "width" { 0 => Definite(width), 1 => MinContent, 2 => MaxContent, }
     ControlKind, "control" { 1 => Attach, 2 => Detach, 3 => Resync, 4 => ConfirmHealthy, }
     ToRenderer, "message" { 1 => Batch(value), 2 => Snapshot(value), }
     ToEngine, "message" { 1 => Event(value), 2 => Ack(value), 3 => Control(value), 4 => Env(value), }
@@ -471,6 +486,81 @@ impl<T: Wire> Wire for Arc<T> {
     }
 }
 
+impl Wire for Arc<str> {
+    fn write(&self, out: &mut Writer) {
+        out.bytes(self.as_bytes());
+    }
+    fn read(input: &mut Reader<'_>) -> Result<Self> {
+        String::read(input).map(Self::from)
+    }
+}
+
+impl Wire for Finite {
+    fn write(&self, out: &mut Writer) {
+        self.get().write(out);
+    }
+    fn read(input: &mut Reader<'_>) -> Result<Self> {
+        f64::read(input).map(Self::new)
+    }
+}
+
+/// A host's data may nest this deep.
+const MAX_DEPTH: usize = 32;
+const MAX_ITEMS: usize = 10_000;
+
+impl Wire for Value {
+    fn write(&self, out: &mut Writer) {
+        let tag = |tag: u8, out: &mut Writer| tag.write(out);
+        match self {
+            Self::Null => tag(0, out),
+            Self::Bool(value) => {
+                tag(1, out);
+                value.write(out);
+            }
+            Self::Number(value) => {
+                tag(2, out);
+                value.write(out);
+            }
+            Self::Str(value) => {
+                tag(3, out);
+                value.write(out);
+            }
+            Self::List(items) => {
+                tag(4, out);
+                (items.len() as u32).write(out);
+                items.iter().for_each(|item| item.write(out));
+            }
+            Self::Record(fields) => {
+                tag(5, out);
+                fields.write(out);
+            }
+        }
+    }
+    fn read(input: &mut Reader<'_>) -> Result<Self> {
+        read_value(input, MAX_DEPTH)
+    }
+}
+
+fn read_value(input: &mut Reader<'_>, depth: usize) -> Result<Value> {
+    let inside = || depth.checked_sub(1).ok_or(WireError::TooLarge);
+    Ok(match u8::read(input)? {
+        0 => Value::Null,
+        1 => Value::Bool(Wire::read(input)?),
+        2 => Value::Number(Wire::read(input)?),
+        3 => Value::Str(Wire::read(input)?),
+        4 => {
+            let (depth, count) = (inside()?, input.count(1, MAX_ITEMS)?);
+            let items = (0..count).map(|_| read_value(input, depth));
+            Value::List(items.collect::<Result<_>>()?)
+        }
+        5 => {
+            let (depth, count) = (inside()?, input.count(5, MAX_ITEMS)?);
+            Value::Record(read_map(input, count, |input| read_value(input, depth))?)
+        }
+        tag => return Err(WireError::UnknownTag { what: "data", tag }),
+    })
+}
+
 /// How many entries a collection may have, and the fewest bytes one entry takes.
 pub(crate) trait Listed {
     const LIMIT: usize;
@@ -494,6 +584,22 @@ impl Listed for Span {
 
 impl Listed for Scope {
     const LIMIT: usize = MAX_SCOPES;
+    const SMALLEST: usize = 4;
+}
+
+impl Listed for MetricSpan {
+    const LIMIT: usize = MAX_SPANS;
+    const SMALLEST: usize = 7;
+}
+
+/// Text has at most one line for each byte.
+impl Listed for f32 {
+    const LIMIT: usize = MAX_TEXT;
+    const SMALLEST: usize = 4;
+}
+
+impl Listed for u32 {
+    const LIMIT: usize = MAX_TEXT;
     const SMALLEST: usize = 4;
 }
 
@@ -521,16 +627,24 @@ impl<K: Wire + Ord, V: Wire> Wire for BTreeMap<K, V> {
     }
     fn read(input: &mut Reader<'_>) -> Result<Self> {
         let count = input.count(2, 1024)?;
-        let mut map = Self::new();
-        for _ in 0..count {
-            let key = K::read(input)?;
-            if map.last_key_value().is_some_and(|(last, _)| *last >= key) {
-                return Err(WireError::UnorderedKeys);
-            }
-            map.insert(key, V::read(input)?);
-        }
-        Ok(map)
+        read_map(input, count, V::read)
     }
+}
+
+fn read_map<K: Wire + Ord, V>(
+    input: &mut Reader<'_>,
+    count: usize,
+    read: impl Fn(&mut Reader<'_>) -> Result<V>,
+) -> Result<BTreeMap<K, V>> {
+    let mut map = BTreeMap::new();
+    for _ in 0..count {
+        let key = K::read(input)?;
+        if map.last_key_value().is_some_and(|(last, _)| *last >= key) {
+            return Err(WireError::UnorderedKeys);
+        }
+        map.insert(key, read(input)?);
+    }
+    Ok(map)
 }
 
 impl Writer {
@@ -568,22 +682,17 @@ pub(crate) fn decode<T: Wire>(version: u16, limit: usize, bytes: &[u8]) -> Resul
     }
 }
 
-impl ToRenderer {
-    pub fn encode(&self) -> Vec<u8> {
-        encode(PROTOCOL_VERSION, self)
-    }
+macro_rules! messages {
+    ($($type:ident)*) => {$(
+        impl $type {
+            pub fn encode(&self) -> Vec<u8> {
+                encode(PROTOCOL_VERSION, self)
+            }
 
-    pub fn decode(bytes: &[u8]) -> Result<Self> {
-        decode(PROTOCOL_VERSION, MAX_MESSAGE, bytes)
-    }
+            pub fn decode(bytes: &[u8]) -> Result<Self> {
+                decode(PROTOCOL_VERSION, MAX_MESSAGE, bytes)
+            }
+        }
+    )*};
 }
-
-impl ToEngine {
-    pub fn encode(&self) -> Vec<u8> {
-        encode(PROTOCOL_VERSION, self)
-    }
-
-    pub fn decode(bytes: &[u8]) -> Result<Self> {
-        decode(PROTOCOL_VERSION, MAX_MESSAGE, bytes)
-    }
-}
+messages!(ToRenderer ToEngine Env Value TextRequest TextMetrics);
