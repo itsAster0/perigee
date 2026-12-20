@@ -128,6 +128,7 @@ final class CardsViewController: UIViewController {
                         self.host = host
                         self.statusLabel.isHidden = true
                         self.offerSurroundings()
+                        self.applyLaunchArgumentsWhenReady()
                     } catch {
                         self.statusLabel.text = "Failed to mount Cards: \(error)"
                         engine.close()
@@ -156,7 +157,9 @@ final class CardsViewController: UIViewController {
         let scale = max(1.0, view.window?.screen.scale ?? UIScreen.main.scale)
         let palette = activePalette()
         view.backgroundColor = palette.surface
-        overrideUserInterfaceStyle = darkOverride.map { $0 ? .dark : .light } ?? .unspecified
+        let style: UIUserInterfaceStyle = darkOverride.map { $0 ? .dark : .light } ?? .unspecified
+        overrideUserInterfaceStyle = style
+        navigationController?.overrideUserInterfaceStyle = style
 
         textPort.update(traitCollection: traitCollection, generation: metricsGeneration)
 
@@ -212,6 +215,105 @@ final class CardsViewController: UIViewController {
         themeButton.title = (!isDarkNow) ? "Light" : "Dark"
         themeRevision &+= 1
         offerSurroundings()
+    }
+
+    func handleCommandURL(_ url: URL) {
+        guard url.scheme == "perigeecards" else { return }
+        let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let action = url.host ?? ""
+        switch action {
+        case "scroll":
+            let y = CGFloat(Double(comps?.queryItems?.first(where: { $0.name == "y" })?.value ?? "0") ?? 0)
+            scrollTo(y: y)
+        case "tap":
+            let target = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+            if target == "add", let button = findButton(titled: "Add", in: surfaceContainer) {
+                button.sendActions(for: .touchUpInside)
+            } else if target == "clear", let button = findButton(titled: "Clear", in: surfaceContainer) {
+                button.sendActions(for: .touchUpInside)
+            }
+        case "design":
+            let mode = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+            let wantRetro = (mode == "retro")
+            if wantRetro != usingRetro {
+                toggleDesign()
+            }
+        case "theme":
+            let mode = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+            let wantDark = (mode == "dark")
+            let isDarkNow = darkOverride ?? (traitCollection.userInterfaceStyle == .dark)
+            if wantDark != isDarkNow {
+                toggleTheme()
+            }
+        default:
+            break
+        }
+    }
+
+    private func scrollTo(y: CGFloat) {
+        if let scroll = firstScrollView(in: surfaceContainer) {
+            let maxY = max(0, scroll.contentSize.height - scroll.bounds.height)
+            scroll.setContentOffset(CGPoint(x: 0, y: min(max(0, y), maxY)), animated: false)
+        }
+    }
+
+    private func applyLaunchArgumentsWhenReady(attempt: Int = 0) {
+        let args = ProcessInfo.processInfo.arguments
+        guard args.contains("--scroll") || args.contains("--taps") || args.contains("--theme") || args.contains("--design") else {
+            return
+        }
+        guard (host?.renderer?.store.revision ?? 0) > 0, firstScrollView(in: surfaceContainer) != nil else {
+            if attempt < 60 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                    self?.applyLaunchArgumentsWhenReady(attempt: attempt + 1)
+                }
+            }
+            return
+        }
+        func argValue(_ flag: String) -> String? {
+            guard let idx = args.firstIndex(of: flag), idx + 1 < args.count else { return nil }
+            return args[idx + 1]
+        }
+        if let theme = argValue("--theme")?.lowercased() {
+            let wantDark = (theme == "dark")
+            let isDarkNow = darkOverride ?? (traitCollection.userInterfaceStyle == .dark)
+            if wantDark != isDarkNow { toggleTheme() }
+        }
+        if let design = argValue("--design")?.lowercased(), (design == "retro") != usingRetro {
+            toggleDesign()
+        }
+        if let tapsStr = argValue("--taps"), let taps = Int(tapsStr), taps > 0 {
+            for i in 0..<taps {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15 + Double(i) * 0.12) { [weak self] in
+                    guard let self, let btn = self.findButton(titled: "Add", in: self.surfaceContainer) else { return }
+                    btn.sendActions(for: .touchUpInside)
+                }
+            }
+        }
+        if let scrollStr = argValue("--scroll"), let y = Double(scrollStr) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                self?.scrollTo(y: CGFloat(y))
+            }
+        }
+    }
+
+    private func firstScrollView(in root: UIView) -> UIScrollView? {
+        if let scroll = root as? UIScrollView { return scroll }
+        for sub in root.subviews {
+            if let found = firstScrollView(in: sub) { return found }
+        }
+        return nil
+    }
+
+    private func findButton(titled title: String, in root: UIView) -> UIButton? {
+        if let button = root as? UIButton,
+           button.configuration?.title == title || button.accessibilityLabel == title {
+            return button
+        }
+        for sub in root.subviews {
+            if let found = findButton(titled: title, in: sub) { return found }
+        }
+        return nil
     }
 
     private static func loadCardsInput(from url: URL) throws -> PerigeeData {

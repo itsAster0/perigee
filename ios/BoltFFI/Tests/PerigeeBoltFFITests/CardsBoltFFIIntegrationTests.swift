@@ -158,6 +158,7 @@ final class CardsBoltFFIIntegrationTests: XCTestCase {
         XCTAssertTrue(texts.contains { $0.hasSuffix(" 200") }, "Expected 200th card rendered")
         let scrollViews = allViews(in: rootView).compactMap { $0 as? UIScrollView }
         XCTAssertFalse(scrollViews.isEmpty, "Expected Cards scroll container")
+        XCTAssertTrue(scrollViews[0].clipsToBounds, "Scroll container must clip scrolled children to its bounds")
         XCTAssertGreaterThan(scrollViews[0].contentSize.height, 4000, "200 cards should produce tall scroll contentSize")
         XCTAssertGreaterThan(textPort.measureCalls, 0, "Expected real Rust text measurement calls")
 

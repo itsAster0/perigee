@@ -578,9 +578,16 @@ internal class ViewNodeStore(
         // Drive retained platform Views incrementally.
         disconnected?.forEach { old -> mountAdapter?.onNodeRemoved(old) }
         connected?.forEach { added -> mountAdapter?.onNodeCreated(added) }
-        for (node in updatedNodes) {
-            mountAdapter?.onNodeUpdated(node)
-            invalidateCount += 1L
+        if (geometryChanged && !staged.isSnapshot) {
+            for (node in nodes.values) {
+                mountAdapter?.onNodeUpdated(node)
+                invalidateCount += 1L
+            }
+        } else {
+            for (node in updatedNodes) {
+                mountAdapter?.onNodeUpdated(node)
+                invalidateCount += 1L
+            }
         }
         if (paletteChanged && nodes.isNotEmpty()) {
             mountAdapter?.onPaletteOnlyUpdate(nodes.values)

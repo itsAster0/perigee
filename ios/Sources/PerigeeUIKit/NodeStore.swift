@@ -197,7 +197,7 @@ public enum SharedViewStyle {
         }
         view.layer.cornerRadius = CGFloat(shared.radius)
         view.alpha = CGFloat(max(0.0, min(1.0, shared.opacity)))
-        view.clipsToBounds = shared.clip || shared.radius > 0
+        view.clipsToBounds = shared.clip || shared.radius > 0 || (view is UIScrollView) || (view is UIImageView)
         view.isHidden = shared.hidden
         _ = scale
     }

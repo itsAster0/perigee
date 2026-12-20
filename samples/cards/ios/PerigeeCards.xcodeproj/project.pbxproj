@@ -19,8 +19,8 @@
 /* Begin PBXFileReference section */
 		110000020000000000000001 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AppDelegate.swift; sourceTree = "<group>"; };
 		110000020000000000000002 /* CardsViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/CardsViewController.swift; sourceTree = "<group>"; };
-		110000020000000000000003 /* cards.bundle */ = {isa = PBXFileReference; lastKnownFileType = file; name = cards.bundle; path = ../../../samples/cards/android/assets/cards.bundle; sourceTree = "<group>"; };
-		110000020000000000000004 /* cards.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = cards.json; path = ../../../samples/data/cards.json; sourceTree = "<group>"; };
+		110000020000000000000003 /* cards.bundle */ = {isa = PBXFileReference; lastKnownFileType = file; name = cards.bundle; path = ../android/assets/cards.bundle; sourceTree = "<group>"; };
+		110000020000000000000004 /* cards.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = cards.json; path = ../../data/cards.json; sourceTree = "<group>"; };
 		110000020000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		110000020000000000000006 /* PerigeeCards.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PerigeeCards.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
@@ -103,8 +103,8 @@
 			);
 			mainGroup = 110000040000000000000001;
 			packageReferences = (
-				1100000A0000000000000001 /* XCLocalSwiftPackageReference "../.." */,
-				1100000A0000000000000002 /* XCLocalSwiftPackageReference "../../BoltFFI" */,
+				1100000A0000000000000001 /* XCLocalSwiftPackageReference "../../../ios" */,
+				1100000A0000000000000002 /* XCLocalSwiftPackageReference "../../../ios/BoltFFI" */,
 			);
 			productRefGroup = 110000040000000000000002 /* Products */;
 			projectDirPath = "";
@@ -219,30 +219,30 @@
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
-		1100000A0000000000000001 /* XCLocalSwiftPackageReference "../.." */ = {
+		1100000A0000000000000001 /* XCLocalSwiftPackageReference "../../../ios" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = ../..;
+			relativePath = ../../../ios;
 		};
-		1100000A0000000000000002 /* XCLocalSwiftPackageReference "../../BoltFFI" */ = {
+		1100000A0000000000000002 /* XCLocalSwiftPackageReference "../../../ios/BoltFFI" */ = {
 			isa = XCLocalSwiftPackageReference;
-			relativePath = ../../BoltFFI;
+			relativePath = ../../../ios/BoltFFI;
 		};
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
 		110000090000000000000001 /* PerigeeAPI */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 1100000A0000000000000001 /* XCLocalSwiftPackageReference "../.." */;
+			package = 1100000A0000000000000001 /* XCLocalSwiftPackageReference "../../../ios" */;
 			productName = PerigeeAPI;
 		};
 		110000090000000000000002 /* PerigeeUIKit */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 1100000A0000000000000001 /* XCLocalSwiftPackageReference "../.." */;
+			package = 1100000A0000000000000001 /* XCLocalSwiftPackageReference "../../../ios" */;
 			productName = PerigeeUIKit;
 		};
 		110000090000000000000003 /* PerigeeBoltFFI */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = 1100000A0000000000000002 /* XCLocalSwiftPackageReference "../../BoltFFI" */;
+			package = 1100000A0000000000000002 /* XCLocalSwiftPackageReference "../../../ios/BoltFFI" */;
 			productName = PerigeeBoltFFI;
 		};
 /* End XCSwiftPackageProductDependency section */

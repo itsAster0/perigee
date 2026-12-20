@@ -15,6 +15,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
 final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
+    private weak var cardsVC: CardsViewController?
 
     func scene(
         _ scene: UIScene,
@@ -23,9 +24,21 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     ) {
         guard let windowScene = scene as? UIWindowScene else { return }
         let window = UIWindow(windowScene: windowScene)
-        let nav = UINavigationController(rootViewController: CardsViewController())
+        let vc = CardsViewController()
+        self.cardsVC = vc
+        let nav = UINavigationController(rootViewController: vc)
         window.rootViewController = nav
         window.makeKeyAndVisible()
         self.window = window
+
+        if let url = connectionOptions.urlContexts.first?.url {
+            vc.handleCommandURL(url)
+        }
+    }
+
+    func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
+        for context in URLContexts {
+            cardsVC?.handleCommandURL(context.url)
+        }
     }
 }

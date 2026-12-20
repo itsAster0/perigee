@@ -11,6 +11,7 @@ import android.provider.Settings
 import android.util.AttributeSet
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.widget.FrameLayout
 import dev.perigee.api.ControlMetrics
@@ -502,6 +503,7 @@ class PerigeeViewSurface @JvmOverloads constructor(
     private var motionObserver: ContentObserver? = null
 
     private val hostStateListener: () -> Unit = { syncFallback() }
+    private val drawListener = ViewTreeObserver.OnDrawListener { notifyFrameDrawn() }
 
     init {
         addView(
@@ -540,6 +542,7 @@ class PerigeeViewSurface @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        viewTreeObserver.addOnDrawListener(drawListener)
         registerMotionObserver()
         if (host != null && lease == null) {
             startLease()
@@ -548,6 +551,9 @@ class PerigeeViewSurface @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
+        if (viewTreeObserver.isAlive) {
+            viewTreeObserver.removeOnDrawListener(drawListener)
+        }
         unregisterMotionObserver()
         lease?.end()
         lease = null
@@ -579,6 +585,10 @@ class PerigeeViewSurface @JvmOverloads constructor(
 
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
+        notifyFrameDrawn()
+    }
+
+    private fun notifyFrameDrawn() {
         val activeRenderer = host?.renderer ?: return
         val rev = activeRenderer.store.revision
         if (rev > 0L) {
@@ -616,7 +626,7 @@ class PerigeeViewSurface @JvmOverloads constructor(
             typefaces = emptyList(),
             controls = mergedControls,
             selectionKey = activeHost.selectionKey,
-            displayMetrics = dm,
+            displayMetrics = if (fontScaleOverride != null) null else dm,
         )
         val themeRevision = activeHost.themeClock.nextFor(palette)
         activeHost.themeClock.commit(palette, themeRevision)
