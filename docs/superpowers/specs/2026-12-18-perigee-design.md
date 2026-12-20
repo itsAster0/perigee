@@ -75,8 +75,9 @@ the engine.
 
 - Luau through `mlua` with sandboxing, budgets and the interpreter by default. Rust
   edition 2024, Taffy for layout, BoltFFI as the first transport for Kotlin and Swift.
-- Android: Compose, minSdk 28. iOS (milestone 4): UIKit + TextKit 2, iOS 17 minimum, Liquid
-  Glass (`UIGlassEffect` / `UIGlassContainerEffect`) behind `if #available(iOS 26, *)`.
+- Android: Compose now (minSdk 28), plus a retained Android View renderer (`perigee-view`,
+  milestone 4). iOS (milestone 4): UIKit + TextKit 2, iOS 17 minimum, Liquid Glass
+  (`UIGlassEffect` / `UIGlassContainerEffect`) behind `if #available(iOS 26, *)`.
 - Toolchains through `mise`. Use the Kotlin Toolchain without project Gradle files on Android
   and a Swift package plus an Xcode sample app on iOS.
 - MIT license.
@@ -140,7 +141,7 @@ perigee-ffi + native adapters (initially BoltFFI)
         │
 Perigee engine and callback interfaces
         │
-Android: perigee-compose        iOS: PerigeeUIKit
+Android: perigee-compose / perigee-view   iOS: PerigeeUIKit
 ```
 
 ### Repository
@@ -161,7 +162,7 @@ crates/perigee-test     fakes and harnesses (dev-dependency only)
 <plugin>/schema/        component and module descriptors owned by each plugin
 <plugin>/generated/     typed Luau modules, Rust validators and platform codecs
 lua/std/                @perigee/std runtime: signals, owners, components, Show/For/Catch
-android/                perigee-api contracts, perigee-boltffi adapter and perigee-compose renderer
+android/                perigee-api contracts, perigee-boltffi adapter, perigee-compose, and perigee-view (milestone 4)
 ios/                    PerigeeUIKit package (milestone 4)
 samples/cards/          the milestone app: lua/, android/, and bridge/ (its composition root)
 ```
@@ -542,6 +543,13 @@ and IME sessions is outside this contract. See [renderer compatibility](../../AR
   recompose. A single custom `Layout` per parent places children at their rects with fixed
   constraints. The text measurer and the renderer share one function that turns a text spec into a
   `TextStyle`.
+- **Android (View, milestone 4):** one retained `View`/`ViewGroup` per UI node placed directly at
+  its Taffy pixel rect (`view.layout(l, t, r, b)`), avoiding Compose's slot table and recomposition
+  overhead. The text measurer and renderer share `StaticLayout`/`BoringLayout` instances so drawing
+  reuses measured layouts without re-measuring. Palette switches update drawables and paint colors
+  with `invalidate()` only, skipping relayout. Visual designs (Material 3, Retro, or minimal
+  `Canvas`-drawn controls) plug in as `PerigeePlugin` control sets through `selectDesign`, letting
+  apps switch themes live or omit Material Components and Compose completely when unused.
 - **iOS (UIKit, milestone 4):** one view/layer node per UI node placed directly at its Taffy
   rect, avoiding a second declarative layout graph. The text measurer and the renderer share
   one TextKit 2 (`NSTextLayoutManager`) typography recipe and reuse off-thread layouts for
@@ -759,10 +767,14 @@ Not planned yet. These are the known questions, so nothing in the engine closes 
   work. Prove controller binding, rotation and owner cleanup with an external plugin.
   Build one real app screen, beyond the samples, on Perigee.
   Require release traces and an accessibility walkthrough.
-- **M4 · iOS.** UIKit host, navigation, TextKit 2 parity, VoiceOver and sample and pilot screens
-  on the simulator. Build the renderer without the Swift adapter and run the common transport
-  suite against the real adapter. Test app and scene delegate forwarding, plugin build requirements
-  and fallback when an Android-only capability is absent.
+- **M4 · Retained View & iOS renderers.** Build `android/perigee-view` and `ios/PerigeeUIKit` side
+  by side against the same Renderer SDK: direct rect placement, shared measured text layouts
+  (`StaticLayout`/`BoringLayout` on Android, TextKit 2 on iOS), TalkBack/VoiceOver, navigation, and
+  sample and pilot screens on the emulator and simulator. Prove pluggable View designs (Material 3
+  and a custom/Retro provider) via `selectDesign` and lean release sizing without Compose or unused
+  Material dependencies. Build both renderers without their native transport adapters and run the
+  common transport suite against the real adapters. Test iOS app and scene delegate forwarding,
+  plugin build requirements, and fallback when a platform-only capability is absent.
 - **Optional proofs.** Test GPUI and Iroh independently before combining them. Keep both
   dependencies outside the default host. Follow the [portability checks](../plans/2026-12-18-m1-cards.md#optional-portability-experiments).
 - **Later.** OTA delivery plugins, migration and offline recovery tests, and a web experiment.
