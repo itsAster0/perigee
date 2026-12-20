@@ -689,8 +689,15 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 	local function run_cell_cleanups(cell: MutableCell<T>)
 		local list = cell.cleanups
 		cell.cleanups = {}
+		local reported = 0
 		for at = #list, 1, -1 do
-			list[at]()
+			local ok, failure = owner.run({ phase = "effect", untracked = true }, list[at])
+			if not ok then
+				reported += 1
+				if reported <= 4 then
+					owner.report(failure)
+				end
+			end
 		end
 	end
 
@@ -700,12 +707,12 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 			active_cells_by_key[old_key] = nil
 		end
 		active_cells_by_id[cell.cell_id] = nil
-		run_cell_cleanups(cell)
 		cell.key = nil
 		cell.item_value = nil
 		cell.item_get = nil
 		cell.item_set = nil
 		cell.local_state = {}
+		run_cell_cleanups(cell)
 		table.insert(free_cells, cell)
 	end
 

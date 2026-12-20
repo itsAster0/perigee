@@ -226,6 +226,9 @@ local function call_async(module: string, op: number, args: any, timeout_ms: num
 	local handle: Pending<any> = {
 		kind = "pending" :: "pending",
 		cancel = function()
+			if owner.now.pure then
+				owner.raise("invalid_argument", "cancel can't be called in a getter or computed")
+			end
 			cancel_pending(rec)
 		end,
 	}
@@ -251,8 +254,11 @@ end
 
 local function await<T>(handle: Pending<T>): T
 	local task = current_task
-	if not task or not coroutine.isyieldable() then
+	if not task or coroutine.running() ~= task.thread or not coroutine.isyieldable() then
 		return owner.raise("invalid_argument", "await can only be used inside spawn")
+	end
+	if task.cancelled or task.done or task.scope.closed then
+		return owner.raise("cancelled", "this task was cancelled")
 	end
 	local rec = pending_by_handle[handle]
 	if not rec then
@@ -308,11 +314,24 @@ local function step_task(task: TaskRecord, ...: any)
 	now.reader, now.pure = prev_reader, prev_pure
 	now.phase, now.untracked = prev_phase, prev_untracked
 
+	if task.cancelled or task.scope.closed then
+		local active_pending = task.active_pending
+		close_task(task)
+		if active_pending then
+			cancel_pending(active_pending)
+		end
+		return
+	end
+
 	if not ok then
+		local active_pending = task.active_pending
 		task.done = true
 		task.active_token = nil
 		task.active_pending = nil
 		detach_task(task)
+		if active_pending then
+			cancel_pending(active_pending)
+		end
 		if not task.cancelled and not task.scope.closed then
 			task.scope.boundary.fail(owner.to_failure(first, "task"))
 		end
@@ -320,10 +339,14 @@ local function step_task(task: TaskRecord, ...: any)
 	end
 
 	if coroutine.status(task.thread) == "dead" then
+		local active_pending = task.active_pending
 		task.done = true
 		task.active_token = nil
 		task.active_pending = nil
 		detach_task(task)
+		if active_pending then
+			cancel_pending(active_pending)
+		end
 		return
 	end
 
@@ -355,6 +378,9 @@ local function spawn(fn: () -> ()): TaskHandle
 	step_task(task)
 	return table.freeze({
 		cancel = function()
+			if owner.now.pure then
+				owner.raise("invalid_argument", "cancel can't be called in a getter or computed")
+			end
 			cancel_task(task)
 		end,
 		done = function(): boolean

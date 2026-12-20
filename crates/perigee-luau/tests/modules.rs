@@ -2090,3 +2090,285 @@ fn ui_has_grant_reads_host_grants_dynamically_and_validates_argument() {
     harness.press("Refresh");
     assert_eq!(harness.texts()[0], "false,true");
 }
+
+// ---------------------------------------------------------------------------
+// 8. Nested coroutine await thread identity & task self-cancellation
+// ---------------------------------------------------------------------------
+
+#[test]
+fn nested_coroutine_await_checks_thread_identity_without_mutating_pending_on_caught_and_uncaught_exits()
+ {
+    let mut next_id = 1100u64;
+    let mut harness = Harness::new(
+        &[("@acme/echo", ECHO_MODULE)],
+        &["@acme/echo"],
+        Box::new(move |_, _, op, _, _| {
+            assert_eq!(op, OpId(2));
+            next_id += 1;
+            Ok(ModuleCallOutcome::Pending(TaskId(next_id)))
+        }),
+    );
+
+    harness
+        .mount(
+            &[(
+                "main.luau",
+                r#"local ui = require("@perigee/std")
+                local echo = require("@acme/echo")
+                return function()
+                    local caught_res, set_caught_res = ui.signal("pending")
+                    local cancel_res, set_cancel_res = ui.signal("pending")
+                    local preresolved_res, set_preresolved_res = ui.signal("pending")
+                    local outer_res, set_outer_res = ui.signal("pending")
+
+                    -- 1. Caught exit via ui.batch (owner.protect inner coroutine):
+                    --    must reject await without mutating pending or outer task, so outer task
+                    --    can still await the same pending handle afterward.
+                    local p_caught = echo.fetch("caught")
+                    ui.spawn(function()
+                        local ok, err = pcall(function()
+                            ui.batch(function()
+                                ui.await(p_caught)
+                            end)
+                        end)
+                        assert(not ok, "await inside ui.batch must fail")
+                        assert(type(err) == "table" and err.code == "invalid_argument", tostring(err))
+                        local val = ui.await(p_caught)
+                        set_caught_res(val)
+                    end)
+
+                    -- 2. Caught exit via ui.untrack and raw coroutine.create, followed by manual
+                    --    cancellation of the untouched pending handle: cancelling p2 must cancel
+                    --    host task once WITHOUT killing the outer task.
+                    local p_cancel = echo.fetch("cancel")
+                    local p_follow = echo.fetch("follow")
+                    local cancel_task_handle = ui.spawn(function()
+                        local ok1, err1 = pcall(function()
+                            ui.untrack(function()
+                                ui.await(p_cancel)
+                            end)
+                        end)
+                        assert(not ok1 and type(err1) == "table" and err1.code == "invalid_argument")
+
+                        local inner = coroutine.create(function()
+                            return ui.await(p_cancel)
+                        end)
+                        local ok2, err2 = coroutine.resume(inner)
+                        assert(not ok2 and type(err2) == "table" and err2.code == "invalid_argument")
+                        assert(coroutine.status(inner) == "dead")
+
+                        -- Cancelling p_cancel must NOT kill this outer task because it never awaited p_cancel.
+                        p_cancel.cancel()
+                        set_cancel_res(ui.await(p_follow))
+                    end)
+
+                    -- 3. Caught exit on an already-resolved handle inside ui.batch must NOT
+                    --    consume the pre-resolved handle.
+                    local p_pre = echo.fetch("preresolved")
+                    local p_gate = echo.fetch("gate")
+                    ui.spawn(function()
+                        local _ = ui.await(p_gate)
+                        local ok, err = pcall(function()
+                            ui.batch(function()
+                                ui.await(p_pre)
+                            end)
+                        end)
+                        assert(not ok and type(err) == "table" and err.code == "invalid_argument")
+                        set_preresolved_res(ui.await(p_pre))
+                    end)
+
+                    -- 4. Uncaught exit inside Catch:
+                    --    (a) pending created inside Catch is cancelled once when Catch disposes;
+                    --    (b) pending created in outer scope is NOT mutated by the inner failing await,
+                    --        so the outer scope can still await it afterward!
+                    local p_outer = echo.fetch("outer")
+                    ui.spawn(function()
+                        set_outer_res(ui.await(p_outer))
+                    end)
+
+                    return ui.View({
+                        ui.Text({ text = function() return `caught:{caught_res()}` end }),
+                        ui.Text({ text = function() return `cancel:{cancel_res()}:{cancel_task_handle.done()}` end }),
+                        ui.Text({ text = function() return `pre:{preresolved_res()}` end }),
+                        ui.Text({ text = function() return `outer:{outer_res()}` end }),
+                        ui.Catch({
+                            render = function()
+                                local p_inner = echo.fetch("inner")
+                                ui.spawn(function()
+                                    ui.batch(function()
+                                        ui.await(p_inner)
+                                    end)
+                                end)
+                                return ui.Text({ text = "inner-alive" })
+                            end,
+                            fallback = function(fault)
+                                return ui.Text({ text = `uncaught-inner:{fault.code}:{fault.phase}` })
+                            end,
+                        }),
+                        ui.Catch({
+                            render = function()
+                                ui.spawn(function()
+                                    ui.batch(function()
+                                        ui.await(p_outer)
+                                    end)
+                                end)
+                                return ui.Text({ text = "outer-ref-alive" })
+                            end,
+                            fallback = function(fault)
+                                return ui.Text({ text = `uncaught-outer:{fault.code}:{fault.phase}` })
+                            end,
+                        }),
+                    })
+                end"#,
+            )],
+            &["@acme/echo"],
+        )
+        .expect("mount");
+
+    // Task IDs created in order:
+    // 1101 = p_caught
+    // 1102 = p_cancel (cancelled manually during mount)
+    // 1103 = p_follow
+    // 1104 = p_pre
+    // 1105 = p_gate
+    // 1106 = p_outer
+    // 1107 = p_inner (cancelled when Catch disposes inner scope on uncaught exit)
+    assert_eq!(harness.state.calls.len(), 7);
+    assert_eq!(
+        harness.state.cancelled_tasks,
+        [TaskId(1102), TaskId(1107)],
+        "p_cancel and p_inner must each be cancelled once; p_outer must NOT be cancelled"
+    );
+    assert_eq!(
+        harness.texts(),
+        [
+            "caught:pending",
+            "cancel:pending:false",
+            "pre:pending",
+            "outer:pending",
+            "uncaught-inner:invalid_argument:task",
+            "uncaught-outer:invalid_argument:task",
+        ]
+    );
+
+    let owner = harness.state.calls[0].owner;
+    // Resolve p_caught, p_follow, p_pre (before p_gate!), p_gate, and p_outer.
+    harness
+        .resolve_task(TaskId(1101), owner, Ok(Value::Str("ok-caught".into())))
+        .expect("resolve p_caught");
+    harness
+        .resolve_task(TaskId(1103), owner, Ok(Value::Str("ok-follow".into())))
+        .expect("resolve p_follow");
+    harness
+        .resolve_task(TaskId(1104), owner, Ok(Value::Str("ok-pre".into())))
+        .expect("resolve p_pre before gate");
+    harness
+        .resolve_task(TaskId(1105), owner, Ok(Value::Str("go".into())))
+        .expect("resolve p_gate");
+    harness
+        .resolve_task(TaskId(1106), owner, Ok(Value::Str("ok-outer".into())))
+        .expect("resolve p_outer");
+
+    assert_eq!(
+        harness.texts(),
+        [
+            "caught:ok-caught",
+            "cancel:ok-follow:true",
+            "pre:ok-pre",
+            "outer:ok-outer",
+            "uncaught-inner:invalid_argument:task",
+            "uncaught-outer:invalid_argument:task",
+        ]
+    );
+}
+
+#[test]
+fn self_cancelling_task_rejects_later_await_and_closes_suspended_yield() {
+    let mut next_id = 1200u64;
+    let mut harness = Harness::new(
+        &[("@acme/echo", ECHO_MODULE)],
+        &["@acme/echo"],
+        Box::new(move |_, _, _, _, _| {
+            next_id += 1;
+            Ok(ModuleCallOutcome::Pending(TaskId(next_id)))
+        }),
+    );
+
+    harness
+        .mount(
+            &[(
+                "main.luau",
+                r#"local ui = require("@perigee/std")
+                local echo = require("@acme/echo")
+                return function()
+                    local status, set_status = ui.signal("init")
+                    local survivor, set_survivor = ui.signal("waiting")
+                    local p1 = echo.fetch("first")
+                    local p2 = echo.fetch("second")
+                    local p3 = echo.fetch("third")
+
+                    local h1: ui.TaskHandle
+                    h1 = ui.spawn(function()
+                        local _ = ui.await(p1)
+                        h1.cancel()
+                        local ok, err = pcall(ui.await, p2)
+                        assert(not ok and type(err) == "table" and err.code == "cancelled")
+                        set_status("self-cancel-await-rejected")
+                    end)
+
+                    -- Because h1's await(p2) was rejected without mutating p2, another task can await p2.
+                    ui.spawn(function()
+                        set_survivor(ui.await(p2))
+                    end)
+
+                    local h2: ui.TaskHandle
+                    h2 = ui.spawn(function()
+                        local _ = ui.await(p3)
+                        h2.cancel()
+                        -- Even a raw yield after self-cancellation must close cleanly without faulting Catch.
+                        coroutine.yield("ignored-after-cancel")
+                    end)
+
+                    local pure_cancel = ui.computed(function()
+                        h1.cancel()
+                        return "never"
+                    end)
+
+                    return ui.View({
+                        ui.Text({ text = status }),
+                        ui.Text({ text = survivor }),
+                        ui.Catch({
+                            render = function()
+                                return ui.Text({ text = pure_cancel })
+                            end,
+                            fallback = function(fault)
+                                return ui.Text({ text = `pure:{fault.code}` })
+                            end,
+                        }),
+                    })
+                end"#,
+            )],
+            &["@acme/echo"],
+        )
+        .expect("mount");
+
+    let owner = harness.state.calls[0].owner;
+    harness
+        .resolve_task(TaskId(1201), owner, Ok(Value::Str("step1".into())))
+        .expect("resolve p1");
+    harness
+        .resolve_task(TaskId(1202), owner, Ok(Value::Str("p2-live".into())))
+        .expect("resolve p2");
+    harness
+        .resolve_task(TaskId(1203), owner, Ok(Value::Str("step3".into())))
+        .expect("resolve p3");
+
+    assert_eq!(
+        harness.texts(),
+        [
+            "self-cancel-await-rejected",
+            "p2-live",
+            "pure:invalid_argument"
+        ]
+    );
+}

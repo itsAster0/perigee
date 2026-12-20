@@ -19,12 +19,17 @@ export type Failure = {
 export type Boundary = { read fail: (Failure) -> () }
 
 -- Something that can be read and tells its readers when it changes.
-export type Source = { subs: { [Reader]: true }, [string]: any }
+export type Source = {
+	subs: { [Reader]: true },
+	version: number,
+	[string]: any,
+}
 
 -- Something that runs again when what it read has changed.
 export type Reader = {
 	state: number,
 	deps: { Source },
+	dep_set: { [Source]: true },
 	closed: boolean,
 	[string]: any,
 }
@@ -235,11 +240,36 @@ local function host_owner(scope: Scope): number
 	return id
 end
 
+local function deactivate(node: Reader)
+	if not node.linked then
+		return
+	end
+	node.linked = false
+	for _, source in node.deps do
+		source.subs[node] = nil
+		if source.linked and next(source.subs) == nil then
+			deactivate(source :: any)
+		end
+	end
+end
+
 local function unlink(reader: Reader)
-	for _, source in reader.deps do
-		source.subs[reader] = nil
+	if reader.linked ~= false then
+		for _, source in reader.deps do
+			source.subs[reader] = nil
+			if source.linked and next(source.subs) == nil then
+				deactivate(source :: any)
+			end
+		end
+		if reader.linked ~= nil then
+			reader.linked = false
+		end
 	end
 	table.clear(reader.deps)
+	table.clear(reader.dep_set)
+	if reader.dep_versions then
+		table.clear(reader.dep_versions)
+	end
 end
 
 -- Nothing in the scope can be called any more, before the first cleanup runs.
@@ -248,6 +278,13 @@ local function retire(scope: Scope)
 	for _, reader in scope.readers do
 		unlink(reader)
 		reader.closed = true
+		if reader.compute then
+			reader.state = 2
+			reader.value = nil
+			if reader.version ~= nil then
+				reader.version += 1
+			end
+		end
 	end
 	for _, id in scope.bound do
 		handlers[id] = nil

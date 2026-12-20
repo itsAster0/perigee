@@ -243,6 +243,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn numeric_fields_are_read_in_index_order() {
+        let lua = Lua::new();
+        let table = lua.create_table_with_capacity(0, 16).unwrap();
+        for key in [3, 2, 1] {
+            table.raw_set(key, key).unwrap();
+        }
+        let value = LuaValue::Table(table.clone());
+        assert_eq!(
+            read_plain(&value).unwrap(),
+            Value::List(vec![
+                Value::Number(1.0),
+                Value::Number(2.0),
+                Value::Number(3.0)
+            ])
+        );
+        table.raw_set(2, LuaValue::Nil).unwrap();
+        assert!(read_plain(&value).is_err());
+    }
+
+    #[test]
     fn dag_is_rejected_without_expanding() {
         let lua = Lua::new();
         let dag: LuaValue = lua

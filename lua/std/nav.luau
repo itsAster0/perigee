@@ -299,8 +299,15 @@ local function create_stack(config: StackConfig): Stack
 	local function dispose_entry(entry: MutableEntry)
 		local list = entry.cleanups
 		entry.cleanups = {}
+		local reported = 0
 		for at = #list, 1, -1 do
-			list[at]()
+			local ok, failure = owner.run({ phase = "effect", untracked = true }, list[at])
+			if not ok then
+				reported += 1
+				if reported <= 4 then
+					owner.report(failure)
+				end
+			end
 		end
 	end
 
@@ -423,6 +430,8 @@ local function create_stack(config: StackConfig): Stack
 		end
 		clear_pending()
 		local removed = table.remove(items) :: MutableEntry
+		removed.mounted = false
+		removed.active = false
 		dispose_entry(removed)
 		publish()
 		return true
@@ -434,6 +443,8 @@ local function create_stack(config: StackConfig): Stack
 		clear_pending()
 		if #items > 0 then
 			local removed = table.remove(items) :: MutableEntry
+			removed.mounted = false
+			removed.active = false
 			dispose_entry(removed)
 		end
 		local entry = new_entry(valid_route, valid_params)
@@ -446,10 +457,13 @@ local function create_stack(config: StackConfig): Stack
 		local valid_route = validate_route(route, "nav.reset")
 		local valid_params = check_params(params, "nav.reset")
 		clear_pending()
-		for idx = #items, 1, -1 do
-			dispose_entry(items[idx])
-		end
+		local old_items = items
 		items = { new_entry(valid_route, valid_params) }
+		for idx = #old_items, 1, -1 do
+			old_items[idx].mounted = false
+			old_items[idx].active = false
+			dispose_entry(old_items[idx])
+		end
 		publish()
 		return items[1].instance_id
 	end
@@ -528,6 +542,8 @@ local function create_stack(config: StackConfig): Stack
 			return false
 		end
 		local removed = table.remove(items) :: MutableEntry
+		removed.mounted = false
+		removed.active = false
 		dispose_entry(removed)
 		publish()
 		drain_deep_links()
@@ -647,17 +663,20 @@ local function create_stack(config: StackConfig): Stack
 	local function restore(saved: any): boolean
 		clear_pending()
 		local ok, built = validate_snapshot(saved)
-		for idx = #items, 1, -1 do
-			dispose_entry(items[idx])
-		end
-		if ok and built then
+		local old_items = items
+		local restored = ok and built ~= nil
+		if restored and built then
 			items = built
-			publish()
-			return true
+		else
+			items = { new_entry(initial_route, initial_params) }
 		end
-		items = { new_entry(initial_route, initial_params) }
+		for idx = #old_items, 1, -1 do
+			old_items[idx].mounted = false
+			old_items[idx].active = false
+			dispose_entry(old_items[idx])
+		end
 		publish()
-		return false
+		return restored
 	end
 
 	-- Initialize stack from restore snapshot (if supplied) or initial route.

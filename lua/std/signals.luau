@@ -42,12 +42,34 @@ local function warn_about_snapshot()
 	end
 end
 
+local function activate(node: any)
+	if node.linked or node.closed then
+		return
+	end
+	node.linked = true
+	for _, source in node.deps do
+		source.subs[node] = true
+		if source.compute and not source.linked then
+			activate(source)
+		end
+	end
+end
+
 local function track(source: Source)
 	local reader = now.reader
 	if reader then
-		if not source.subs[reader] then
-			source.subs[reader] = true
+		if not reader.dep_set[source] then
+			reader.dep_set[source] = true
 			table.insert(reader.deps, source)
+			if reader.dep_versions then
+				table.insert(reader.dep_versions, source.version)
+			end
+			if reader.linked ~= false then
+				source.subs[reader] = true
+				if source.compute and not source.linked then
+					activate(source)
+				end
+			end
 		end
 	elseif host.debug and now.phase == "setup" and now.scope and not now.untracked then
 		warn_about_snapshot()
@@ -86,7 +108,7 @@ end
 
 -- Returns the getter and the setter.
 local function signal<T>(initial: T): (() -> T, (T) -> ())
-	local source: Source = { subs = {}, value = initial }
+	local source: Source = { subs = {}, value = initial, version = 0 }
 	if inspect then
 		source.debug_id = inspect.register_signal(host.where(), "signal")
 	end
@@ -108,6 +130,7 @@ local function signal<T>(initial: T): (() -> T, (T) -> ())
 			return
 		end
 		source.value = value
+		source.version += 1
 		for sub in source.subs do
 			mark(sub, DIRTY)
 		end
@@ -120,11 +143,29 @@ end
 local settle: (reader: Reader) -> ()
 
 local function update(node: any)
-	settle(node)
+	if node.linked then
+		settle(node)
+	elseif node.state ~= DIRTY then
+		for index, source in node.deps do
+			if source.closed then
+				node.state = DIRTY
+				break
+			end
+			if source.compute then
+				update(source)
+			end
+			if source.version ~= node.dep_versions[index] then
+				node.state = DIRTY
+				break
+			end
+		end
+	end
 	if node.state ~= DIRTY then
 		return
 	end
+	local should_link = next(node.subs) ~= nil
 	owner.unlink(node)
+	node.linked = should_link
 	node.state = CLEAN
 	node.running = true
 	local context: owner.Context =
@@ -133,10 +174,14 @@ local function update(node: any)
 	node.running = false
 	local changed = ok ~= node.ok or not same(value, node.value)
 	node.ok, node.value = ok, value
+	if changed then
+		node.version += 1
+	end
 	if node.closed then
 		-- Its scope is gone, so it can't follow anything and starts over each time.
 		owner.unlink(node)
 		node.state = DIRTY
+		node.value = nil
 	end
 	if changed then
 		for sub in node.subs do
@@ -153,6 +198,10 @@ function settle(reader: Reader)
 		return
 	end
 	for _, source in reader.deps do
+		if source.closed then
+			reader.state = DIRTY
+			return
+		end
 		if source.compute then
 			update(source)
 			if reader.state == DIRTY then
@@ -171,10 +220,14 @@ local function computed<T>(compute: () -> T): () -> T
 		state = DIRTY,
 		subs = {},
 		deps = {},
+		dep_set = {},
+		dep_versions = {},
 		compute = compute,
 		scope = now.scope,
 		running = false,
 		closed = false,
+		linked = false,
+		version = 0,
 		ok = true,
 	}
 	if inspect then
@@ -187,6 +240,30 @@ local function computed<T>(compute: () -> T): () -> T
 	return function(): T
 		if node.running then
 			owner.raise("script", "this computed reads itself", compute)
+		end
+		if node.closed then
+			if
+				not now.reader
+				and host.debug
+				and now.phase == "setup"
+				and now.scope
+				and not now.untracked
+			then
+				warn_about_snapshot()
+			end
+			node.running = true
+			local context: owner.Context = {
+				scope = node.scope,
+				reader = now.reader,
+				pure = true,
+				phase = "getter",
+			}
+			local ok, value = owner.run(context, node.compute)
+			node.running = false
+			if not ok then
+				error(value, 0)
+			end
+			return value
 		end
 		-- Only then does the caller follow it, so a first result doesn't count as a change.
 		update(node)
@@ -206,6 +283,7 @@ local function watch(step: (reader: Reader) -> ()): Reader
 	local reader: Reader = {
 		state = DIRTY,
 		deps = {},
+		dep_set = {},
 		closed = false,
 		order = made,
 		step = step,

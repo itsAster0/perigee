@@ -377,4 +377,118 @@ function cases.handlers_own_nothing()
 	}
 end
 
+function cases.closed_computed_never_returns_stale_cached_value()
+	local n, set_n = signal(1)
+	local shown, set_shown = signal(true)
+	local leaked = nil
+	local runs = 0
+	local screen = ui.Show({
+		when = shown,
+		render = function()
+			leaked = computed(function()
+				runs += 1
+				return n() * 10
+			end)
+			assert(leaked() == 10 and leaked() == 10 and runs == 1)
+			return ui.View({})
+		end,
+	})
+	local observe, set_observe = signal(false)
+	local seen = {}
+	effect(function()
+		if observe() and leaked then
+			table.insert(seen, leaked())
+		end
+	end)
+	return {
+		screen = screen,
+		function()
+			set_shown(false)
+		end,
+		function()
+			set_n(2)
+			-- Reading a closed computed must recompute fresh rather than returning cached 10.
+			assert(leaked() == 20, `expected 20, got {leaked()}`)
+			set_n(3)
+			assert(leaked() == 30, `expected 30, got {leaked()}`)
+			set_observe(true)
+		end,
+		function()
+			same(seen, { 30 })
+			-- Live effect reading a closed computed must still update when underlying signal changes.
+			set_n(4)
+		end,
+		function()
+			same(seen, { 30, 40 })
+		end,
+	}
+end
+
+function cases.unscoped_computed_caches_and_releases_subscriptions()
+	local n, set_n = signal(1)
+	local shown, set_shown = signal(false)
+	local runs = 0
+	local outer_runs = 0
+	local unscoped = nil
+	local chained = nil
+	local seen = {}
+	local screen = ui.Show({
+		when = shown,
+		render = function()
+			effect(function()
+				if chained then
+					table.insert(seen, chained())
+				end
+			end)
+			return ui.View({})
+		end,
+	})
+	return {
+		screen = screen,
+		function()
+			-- Created inside an event handler where `now.scope == nil`.
+			unscoped = computed(function()
+				runs += 1
+				return n() * 2
+			end)
+			chained = computed(function()
+				outer_runs += 1
+				return unscoped() + 1
+			end)
+			assert(runs == 0 and outer_runs == 0)
+			assert(chained() == 3 and chained() == 3)
+			assert(runs == 1 and outer_runs == 1)
+			set_n(2)
+			assert(runs == 1 and outer_runs == 1)
+			assert(chained() == 5 and runs == 2 and outer_runs == 2)
+			set_shown(true)
+		end,
+		function()
+			same(seen, { 5 })
+			assert(runs == 2 and outer_runs == 2)
+			set_n(3)
+		end,
+		function()
+			same(seen, { 5, 7 })
+			assert(runs == 3 and outer_runs == 3)
+			set_shown(false)
+		end,
+		function()
+			-- While unobserved, updates to `n` must not compute anything.
+			set_n(4)
+			set_n(5)
+			assert(runs == 3 and outer_runs == 3)
+			set_shown(true)
+		end,
+		function()
+			same(seen, { 5, 7, 11 })
+			assert(runs == 4 and outer_runs == 4)
+			set_n(6)
+		end,
+		function()
+			same(seen, { 5, 7, 11, 13 })
+		end,
+	}
+end
+
 return cases

@@ -159,3 +159,108 @@ fn nav_interrupted_transition_cancel_clears_pending_and_drains_deep_links() {
 
     assert_eq!(screen.texts(), vec!["cancel-recovery-ok"]);
 }
+
+#[test]
+fn nav_thrown_entry_cleanups_finish_remaining_cleanups_and_keep_state_consistent() {
+    let mut screen = Screen::of(
+        r#"
+        local log: { string } = {}
+        local function add_cleanups(stack: ui.Stack, id: number, tag: string)
+            assert(stack.on_entry_dispose(id, function()
+                table.insert(log, `{tag}:first`)
+            end))
+            assert(stack.on_entry_dispose(id, function()
+                error(`{tag}:boom`)
+            end))
+            assert(stack.on_entry_dispose(id, function()
+                table.insert(log, `{tag}:last`)
+            end))
+        end
+
+        local stack = ui.nav.create_stack({
+            routes = { home = true, a = true, b = true, c = true, d = true },
+            initial = "home",
+            max_mounted = 2,
+        })
+        stack.mark_ready()
+
+        -- 1. pop(): failing middle cleanup must not skip earlier cleanup or publish().
+        local a_id = stack.push("a")
+        add_cleanups(stack, a_id, "pop")
+        assert(stack.pop() == true)
+        assert(stack.top().route == "home")
+        assert(#stack.entries() == 1)
+
+        -- 2. replace(): failing cleanup must still insert replacement and publish().
+        local b_id = stack.push("b")
+        add_cleanups(stack, b_id, "replace")
+        stack.replace("c")
+        assert(stack.top().route == "c")
+        assert(#stack.entries() == 2)
+
+        -- 3. commit_transition(): failing cleanup must still publish() and drain deep links.
+        local c_id = stack.top().instance_id
+        add_cleanups(stack, c_id, "commit")
+        assert(stack.begin_transition("t1") == true)
+        stack.enqueue_deep_link("d")
+        assert(stack.commit_transition("t1") == true)
+        assert(stack.top().route == "d")
+        assert(stack.pending_deep_links() == 0)
+
+        -- 4. Eviction on push exceeding max_mounted (2): home is evicted when 3rd route pushes.
+        local home_id = stack.entries()[1].instance_id
+        add_cleanups(stack, home_id, "evict")
+        local a2_id = stack.push("a")
+        assert(stack.top().route == "a")
+        assert(#stack.mounted_entries() == 2)
+
+        -- 5. reset(): throwing cleanup on top entry must not skip lower entries or new root.
+        local d_id = stack.entries()[2].instance_id
+        add_cleanups(stack, d_id, "reset-d")
+        add_cleanups(stack, a2_id, "reset-a")
+        stack.reset("home")
+        assert(stack.top().route == "home")
+        assert(#stack.entries() == 1)
+
+        -- 6. restore(): throwing cleanup on existing entries must still restore snapshot cleanly.
+        local snap = stack.snapshot()
+        local b2_id = stack.push("b")
+        add_cleanups(stack, stack.entries()[1].instance_id, "restore-home")
+        add_cleanups(stack, b2_id, "restore-b")
+        assert(stack.restore(snap) == true)
+        assert(stack.top().route == "home")
+        assert(#stack.entries() == 1)
+
+        local expected = table.concat({
+            "pop:last", "pop:first",
+            "replace:last", "replace:first",
+            "commit:last", "commit:first",
+            "evict:last", "evict:first",
+            "reset-a:last", "reset-a:first",
+            "reset-d:last", "reset-d:first",
+            "restore-b:last", "restore-b:first",
+            "restore-home:last", "restore-home:first",
+        }, ",")
+        local actual = table.concat(log, ",")
+        assert(actual == expected, `expected {expected}, got {actual}`)
+
+        return ui.View { ui.Text { text = "nav-cleanups-isolated" } }
+    "#,
+    );
+
+    assert_eq!(screen.texts(), vec!["nav-cleanups-isolated"]);
+    let reports = screen.reports();
+    assert_eq!(
+        reports.len(),
+        8,
+        "every thrown cleanup must be reported: {reports:#?}"
+    );
+    assert!(
+        reports.iter().any(|r| r.contains("pop:boom")),
+        "{reports:#?}"
+    );
+    assert!(
+        reports.iter().any(|r| r.contains("restore-home:boom")),
+        "{reports:#?}"
+    );
+}

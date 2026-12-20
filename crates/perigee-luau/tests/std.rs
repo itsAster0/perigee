@@ -1426,3 +1426,436 @@ fn batch_and_untrack_reject_non_functions_with_invalid_argument() {
         assert!(found.contains(expected), "{call} -> {found}");
     }
 }
+
+#[test]
+fn mixed_platform_plugin_imports_lazily_and_rejects_missing_control_on_call() {
+    use perigee_luau::LuauFactory;
+    use perigee_sdk::limits::Pool;
+    use perigee_test::ManualClock;
+    use perigee_types::error::Diagnostic;
+    use perigee_types::pack::Program;
+    use perigee_types::schema::{
+        A11yRole, A11ySpec, ChildRule, ComponentSpec, ComponentTable, Measure, Platform, Version,
+    };
+    use perigee_types::{ComponentId, EventSet, Fault, NodeId, OwnerId, PropId};
+    use perigee_ui::{Tree, UiLimits};
+    use perigee_vm::{Host, HostError, VmConfig, VmFactory};
+
+    let portable_spec = ComponentSpec {
+        name: "@mixed/portable".into(),
+        version: Version::new(1, 0),
+        fingerprint: 0x1111_2222_3333_4444,
+        groups: vec![],
+        props: vec![],
+        events: vec![],
+        children: ChildRule::Many,
+        measure: Measure::Container,
+        a11y: A11ySpec {
+            role: A11yRole::None,
+            name_from: None,
+        },
+        platforms: vec![Platform::Android, Platform::Ios],
+        behaviors: vec![],
+        variants: None,
+        grants: vec![],
+    };
+    let stale_spec = ComponentSpec {
+        name: "@mixed/stale".into(),
+        version: Version::new(1, 0),
+        fingerprint: 0xaaaa_bbbb_cccc_dddd,
+        groups: vec![],
+        props: vec![],
+        events: vec![],
+        children: ChildRule::None,
+        measure: Measure::Container,
+        a11y: A11ySpec {
+            role: A11yRole::None,
+            name_from: None,
+        },
+        platforms: vec![Platform::Android, Platform::Ios],
+        behaviors: vec![],
+        variants: None,
+        grants: vec![],
+    };
+    // Note: `@mixed/ios_only` is intentionally omitted from `ComponentTable`, and `@mixed/stale`
+    // has a mismatched fingerprint in the generated script.
+    let mixed_script = r#"--!strict
+local component = require("@perigee/component")
+return table.freeze({
+    Portable = component.define({
+        name = "@mixed/portable",
+        fingerprint = "1111222233334444",
+        children = "many",
+        props = {},
+        required = {},
+        style = {},
+        a11y = {},
+        events = {},
+    }),
+    IosOnly = component.define({
+        name = "@mixed/ios_only",
+        fingerprint = "5555666677778888",
+        children = "none",
+        props = {},
+        required = {},
+        style = {},
+        a11y = {},
+        events = {},
+    }),
+    Stale = component.define({
+        name = "@mixed/stale",
+        fingerprint = "0000000000000000",
+        children = "none",
+        props = {},
+        required = {},
+        style = {},
+        a11y = {},
+        events = {},
+    }),
+})"#;
+
+    let mut specs = perigee_builtins::components::components();
+    specs.push(portable_spec);
+    specs.push(stale_spec);
+    let components = Arc::new(ComponentTable::new(specs).expect("unique"));
+    let scripts = Arc::new(
+        [
+            (
+                "@perigee/builtins".to_owned(),
+                perigee_builtins::components::SCRIPT.into(),
+            ),
+            ("@mixed/controls".to_owned(), mixed_script.into()),
+        ]
+        .into(),
+    );
+    let heap = Pool::new(8 << 20).reserve(8 << 20).expect("room");
+    let mut vm = LuauFactory::new()
+        .create(VmConfig {
+            heap,
+            turn_ms: 1_000,
+            turn_elapsed_ms: 1_000,
+            clock: Arc::new(ManualClock::new()),
+            components: components.clone(),
+            scripts,
+            debug: true,
+        })
+        .expect("vm");
+    let mut tree = Tree::new(
+        components,
+        UiLimits {
+            nodes: 5_000,
+            depth: 50,
+        },
+    );
+    struct Direct<'a, 'b> {
+        txn: &'a mut perigee_ui::Txn<'b>,
+        reports: Vec<String>,
+    }
+    fn map<T>(r: Result<T, perigee_ui::UiFault>) -> Result<T, HostError> {
+        r.map_err(|f| HostError::new(f.code, f.message))
+    }
+    impl Host for Direct<'_, '_> {
+        fn open_owner(&mut self, parent: OwnerId) -> Result<OwnerId, HostError> {
+            map(self.txn.open_owner(parent))
+        }
+        fn release_owner(&mut self, owner: OwnerId) -> Result<(), HostError> {
+            map(self.txn.release_owner(owner))
+        }
+        fn create(&mut self, owner: OwnerId, kind: ComponentId) -> Result<NodeId, HostError> {
+            map(self.txn.create(owner, kind))
+        }
+        fn set(&mut self, id: NodeId, prop: PropId, value: &Value) -> Result<(), HostError> {
+            map(self.txn.set(id, prop, value))
+        }
+        fn reset(&mut self, id: NodeId, prop: PropId) -> Result<(), HostError> {
+            map(self.txn.reset(id, prop))
+        }
+        fn bind(&mut self, id: NodeId, events: EventSet) -> Result<(), HostError> {
+            map(self.txn.bind(id, events))
+        }
+        fn place(
+            &mut self,
+            parent: NodeId,
+            id: NodeId,
+            before: Option<NodeId>,
+        ) -> Result<(), HostError> {
+            map(self.txn.place(parent, id, before))
+        }
+        fn remove(&mut self, id: NodeId) -> Result<(), HostError> {
+            map(self.txn.remove(id))
+        }
+        fn report(&mut self, fault: Fault, diagnostic: Diagnostic) {
+            self.reports.push(format!(
+                "{} in {}: {}",
+                fault.code.name(),
+                fault.phase.name(),
+                diagnostic.message()
+            ));
+        }
+        fn warn(&mut self, _: &str) {}
+        fn request_turn(&mut self) {}
+    }
+
+    let main = r#"
+        local ui = require("@perigee/std")
+        local mixed = require("@mixed/controls")
+        return function()
+            return mixed.Portable({
+                ui.Text({ text = "portable-ok" }),
+                ui.Catch({
+                    render = function()
+                        return mixed.IosOnly({})
+                    end,
+                    fallback = function(fault)
+                        return ui.Text({ text = `ios:{fault.code}:{fault.phase}` })
+                    end,
+                }),
+                ui.Catch({
+                    render = function()
+                        return mixed.Stale({})
+                    end,
+                    fallback = function(fault)
+                        return ui.Text({ text = `stale:{fault.code}:{fault.phase}` })
+                    end,
+                }),
+            })
+        end
+    "#;
+    let program = Program {
+        pack: "test".into(),
+        entry: "main.luau".into(),
+        sources: [("main.luau".to_owned(), main.into())].into(),
+        modules: vec![],
+        grants: vec![],
+    };
+    let reports = {
+        let mut txn = tree.begin();
+        let mut host = Direct {
+            txn: &mut txn,
+            reports: Vec::new(),
+        };
+        vm.mount(&program, &mut host)
+            .expect("importing mixed plugin and rendering portable part must succeed");
+        let reports = host.reports;
+        txn.commit();
+        reports
+    };
+
+    let texts: Vec<String> = tree
+        .snapshot()
+        .into_iter()
+        .filter_map(|node| match node.props.get(&text::TEXT) {
+            Some(PropValue::Str(s)) => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "portable-ok",
+            "ios:unavailable:setup",
+            "stale:unavailable:setup"
+        ]
+    );
+    assert!(
+        reports
+            .iter()
+            .any(|r| r.contains("this app has no component @mixed/ios_only")),
+        "{reports:#?}"
+    );
+    assert!(
+        reports
+            .iter()
+            .any(|r| r.contains("another version of its descriptor")),
+        "{reports:#?}"
+    );
+}
+
+#[test]
+fn unscoped_computed_subscriptions_do_not_pin_memory_on_long_lived_signal() {
+    use perigee_luau::LuauFactory;
+    use perigee_sdk::limits::Pool;
+    use perigee_test::ManualClock;
+    use perigee_types::error::Diagnostic;
+    use perigee_types::pack::Program;
+    use perigee_types::schema::ComponentTable;
+    use perigee_types::{ComponentId, EventId, EventSet, Fault, NodeId, OwnerId, PropId};
+    use perigee_ui::{Tree, UiLimits};
+    use perigee_vm::{Host, HostError, VmConfig, VmFactory};
+
+    let components =
+        Arc::new(ComponentTable::new(perigee_builtins::components::components()).expect("unique"));
+    let scripts = Arc::new(
+        [(
+            "@perigee/builtins".to_owned(),
+            perigee_builtins::components::SCRIPT.into(),
+        )]
+        .into(),
+    );
+    // Deliberately tight heap (2 MiB): mount fits comfortably, while retaining 500 temporary
+    // unscoped computeds that each capture an 8 KiB string would require > 4 MiB and fail OOM
+    // during `Churn` if `source.subs` keeps them alive.
+    let heap = Pool::new(4 << 20).reserve(2 << 20).expect("room");
+    let mut vm = LuauFactory::new()
+        .create(VmConfig {
+            heap,
+            turn_ms: 5_000,
+            turn_elapsed_ms: 5_000,
+            clock: Arc::new(ManualClock::new()),
+            components: components.clone(),
+            scripts,
+            debug: false,
+        })
+        .expect("vm");
+    let mut tree = Tree::new(
+        components,
+        UiLimits {
+            nodes: 5_000,
+            depth: 50,
+        },
+    );
+    struct Direct<'a, 'b>(&'a mut perigee_ui::Txn<'b>);
+    fn map<T>(r: Result<T, perigee_ui::UiFault>) -> Result<T, HostError> {
+        r.map_err(|f| HostError::new(f.code, f.message))
+    }
+    impl Host for Direct<'_, '_> {
+        fn open_owner(&mut self, parent: OwnerId) -> Result<OwnerId, HostError> {
+            map(self.0.open_owner(parent))
+        }
+        fn release_owner(&mut self, owner: OwnerId) -> Result<(), HostError> {
+            map(self.0.release_owner(owner))
+        }
+        fn create(&mut self, owner: OwnerId, kind: ComponentId) -> Result<NodeId, HostError> {
+            map(self.0.create(owner, kind))
+        }
+        fn set(&mut self, id: NodeId, prop: PropId, value: &Value) -> Result<(), HostError> {
+            map(self.0.set(id, prop, value))
+        }
+        fn reset(&mut self, id: NodeId, prop: PropId) -> Result<(), HostError> {
+            map(self.0.reset(id, prop))
+        }
+        fn bind(&mut self, id: NodeId, events: EventSet) -> Result<(), HostError> {
+            map(self.0.bind(id, events))
+        }
+        fn place(
+            &mut self,
+            parent: NodeId,
+            id: NodeId,
+            before: Option<NodeId>,
+        ) -> Result<(), HostError> {
+            map(self.0.place(parent, id, before))
+        }
+        fn remove(&mut self, id: NodeId) -> Result<(), HostError> {
+            map(self.0.remove(id))
+        }
+        fn report(&mut self, _: Fault, _: Diagnostic) {}
+        fn warn(&mut self, _: &str) {}
+        fn request_turn(&mut self) {}
+    }
+
+    let main = setup(
+        r#"
+        local n, set_n = ui.signal(0)
+        local last, set_last = ui.signal(0)
+        local active, set_active = ui.signal(nil :: (() -> number)?)
+        return ui.View({
+            ui.Text({ text = function() return tostring(last()) end }),
+            ui.Show({
+                when = function() return active() ~= nil end,
+                render = function()
+                    ui.effect(function()
+                        local getter = active()
+                        if getter then
+                            set_last(getter())
+                        end
+                    end)
+                    return ui.View({})
+                end,
+            }),
+            ui.Button({
+                label = "Churn",
+                on_press = function()
+                    for i = 1, 500 do
+                        local payload = string.rep("x", 8192) .. tostring(i)
+                        local c = ui.computed(function()
+                            return n() + #payload
+                        end)
+                        set_last(c())
+                    end
+                    set_n(n() + 1)
+                end,
+            }),
+            ui.Button({
+                label = "ShowOne",
+                on_press = function()
+                    local payload = string.rep("y", 8192) .. tostring(n())
+                    local c = ui.computed(function()
+                        return n() + #payload
+                    end)
+                    set_active(c)
+                end,
+            }),
+            ui.Button({
+                label = "HideOne",
+                on_press = function()
+                    set_active(nil)
+                    set_n(n() + 1)
+                end,
+            }),
+        })
+    "#,
+    );
+    let program = Program {
+        pack: "test".into(),
+        entry: "main.luau".into(),
+        sources: [("main.luau".to_owned(), main.into())].into(),
+        modules: vec![],
+        grants: vec![],
+    };
+    {
+        let mut txn = tree.begin();
+        vm.mount(&program, &mut Direct(&mut txn)).expect("mount");
+        txn.commit();
+    }
+    let find_button = |tree: &Tree, label: &str| {
+        tree.snapshot()
+            .into_iter()
+            .find(
+                |node| matches!(node.props.get(&text::TEXT), Some(PropValue::Str(s)) if s == label),
+            )
+            .expect("button")
+            .id
+    };
+    let churn_id = find_button(&tree, "Churn");
+    let show_id = find_button(&tree, "ShowOne");
+    let hide_id = find_button(&tree, "HideOne");
+    {
+        let mut txn = tree.begin();
+        vm.dispatch(
+            &ScriptInput::Event {
+                node: churn_id,
+                event: EventId(1),
+                payload: Value::Null,
+            },
+            &mut Direct(&mut txn),
+        )
+        .expect("temporary unscoped computeds must not leak and exhaust the 2 MiB heap");
+        txn.commit();
+    }
+    // Also churn 400 unscoped computeds subscribed via Show branches and then hidden.
+    for _ in 0..400 {
+        for button in [show_id, hide_id] {
+            let mut txn = tree.begin();
+            vm.dispatch(
+                &ScriptInput::Event {
+                    node: button,
+                    event: EventId(1),
+                    payload: Value::Null,
+                },
+                &mut Direct(&mut txn),
+            )
+            .expect("disposed Show branches must release unscoped computed subscriptions");
+            txn.commit();
+        }
+    }
+}

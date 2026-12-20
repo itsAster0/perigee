@@ -159,13 +159,20 @@ local function advise(message: string, value: any): string
 end
 
 local function define(descriptor: Descriptor): any
-	local kind, problem = host.component(descriptor.name, descriptor.fingerprint)
-	if not kind then
-		error(problem, 0)
-	end
 	learn(descriptor.style)
 	local name, children = descriptor.name, descriptor.children
 	local props, events = descriptor.props, descriptor.events
+	local kind: number? = nil
+	local function resolve_kind(): number
+		if kind == nil then
+			local resolved, problem = host.component(descriptor.name, descriptor.fingerprint)
+			if not resolved then
+				return owner.raise("unavailable", problem or `this app has no component {name}`)
+			end
+			kind = resolved
+		end
+		return kind :: number
+	end
 	-- For suggestions.
 	local accepted: { [string]: any } = { style = true, a11y = true }
 	for prop in props do
@@ -238,6 +245,9 @@ local function define(descriptor: Descriptor): any
 		local count, last = 0, 0
 		for key, value in given do
 			if type(key) == "number" then
+				if key < 1 or key ~= key or key == math.huge or math.floor(key) ~= key then
+					owner.raise("invalid_child", `{name} · a child is missing. Use Show for optional ones`)
+				end
 				count += 1
 				last = math.max(last, key)
 			elseif events[key] then
@@ -266,12 +276,13 @@ local function define(descriptor: Descriptor): any
 
 	return function(given: any): Node
 		local scope = owner.current(name)
+		local resolved_kind = resolve_kind()
 		local count = check(given)
 		local items = {}
 		for at = 1, count do
 			items[at] = nodes.take(given[at], `child {at} of {name}`)
 		end
-		local id, code, message = host.create(owner.host_owner(scope), kind)
+		local id, code, message = host.create(owner.host_owner(scope), resolved_kind)
 		if not id then
 			return owner.raise(code or "internal", message or "refused")
 		end
