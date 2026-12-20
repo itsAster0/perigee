@@ -43,20 +43,32 @@ public final class BackgroundEventDispatcher: EventDispatcher, @unchecked Sendab
 public final class UIKitNativeHost: @unchecked Sendable {
     public let host: NativeIntegrationHost
     private let lock = NSLock()
-    private weak var engine: PerigeeEngine?
+    private let engines = NSHashTable<AnyObject>(options: [.weakMemory, .objectPointerPersonality])
     private var nextSceneTokenId: UInt64 = 0
     private var scenes: [ObjectIdentifier: SceneToken] = [:]
     private var activeScenes: Set<ObjectIdentifier> = []
 
     public init(host: NativeIntegrationHost, engine: PerigeeEngine? = nil) {
         self.host = host
-        self.engine = engine
+        if let engine { engines.add(engine) }
     }
 
-    public func attachEngine(_ engine: PerigeeEngine?) {
+    public func attachEngine(_ engine: PerigeeEngine) {
         lock.lock()
-        self.engine = engine
+        engines.add(engine)
         lock.unlock()
+    }
+
+    public func detachEngine(_ engine: PerigeeEngine) {
+        lock.lock()
+        engines.remove(engine)
+        lock.unlock()
+    }
+
+    private func activeEngines() -> [PerigeeEngine] {
+        lock.lock()
+        defer { lock.unlock() }
+        return engines.allObjects.compactMap { $0 as? PerigeeEngine }
     }
 
     public var trackedSceneCount: Int {
@@ -85,7 +97,7 @@ public final class UIKitNativeHost: @unchecked Sendable {
 
     public func applicationWillTerminate() {
         lock.lock()
-        engine = nil
+        engines.removeAllObjects()
         scenes.removeAll()
         activeScenes.removeAll()
         lock.unlock()
@@ -94,10 +106,7 @@ public final class UIKitNativeHost: @unchecked Sendable {
 
     public func applicationDidReceiveMemoryWarning() {
         guard !host.isTornDown else { return }
-        lock.lock()
-        let currentEngine = engine
-        lock.unlock()
-        currentEngine?.memoryPressure(.critical)
+        for engine in activeEngines() { try? engine.memoryPressure(.critical) }
     }
 
     // MARK: - UISceneDelegate forwarding
@@ -168,13 +177,15 @@ public final class UIKitNativeHost: @unchecked Sendable {
     // MARK: - Permissions & App-Private Events
 
     @discardableResult
-    public func onPermissionRevoked(_ permission: String, grant: String? = nil) -> Int {
+    public func onPermissionRevoked(_ permission: String, grant: String? = nil) throws -> Int {
         let cancelled = host.onPermissionRevoked(permission)
         if let grant {
-            lock.lock()
-            let currentEngine = engine
-            lock.unlock()
-            currentEngine?.revokeGrant(grant)
+            var failure: Error?
+            for engine in activeEngines() {
+                do { try engine.revokeGrant(grant) }
+                catch { failure = failure ?? error }
+            }
+            if let failure { throw failure }
         }
         return cancelled
     }

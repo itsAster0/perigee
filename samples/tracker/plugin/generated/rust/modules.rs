@@ -317,6 +317,7 @@ pub mod repo {
     pub const OP_MARK_ATTENDANCE: OpId = OpId(4);
     pub const OP_RECONCILE_WRITE: OpId = OpId(5);
     pub const OP_CLOSE_SESSION: OpId = OpId(6);
+    pub const OP_NEXT_OP_ID: OpId = OpId(7);
     #[derive(Clone, Debug, PartialEq)]
     pub struct OpenSessionArgs {
         pub account_id: String,
@@ -692,6 +693,29 @@ pub mod repo {
         }
     }
     pub type CloseSessionResult = bool;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct NextOpIdArgs {
+        pub course_id: String,
+        pub session: HandleRef,
+    }
+    impl ModuleValue for NextOpIdArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                course_id: ModuleValue::from_module_value(fields.remove("course_id").ok_or_else(invalid)?)?,
+                session: decode_handle(fields.remove("session").ok_or_else(invalid)?, handle_kind_hash("@tracker/repo", "session"))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("course_id".to_owned(), self.course_id.into_module_value()?);
+            fields.insert("session".to_owned(), encode_handle(self.session, handle_kind_hash("@tracker/repo", "session"))?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type NextOpIdResult = String;
 
     pub fn spec() -> ModuleSpec {
         ModuleSpec {
@@ -707,6 +731,7 @@ pub mod repo {
                 ModuleOpSpec::new(4, "mark_attendance", OpMode::Async).doc("Records attendance deltas or a course note using an idempotent operation ID.").grant("tracker.write"),
                 ModuleOpSpec::new(5, "reconcile_write", OpMode::Async).doc("Reconciles the authoritative state of an uncertain write by operation ID."),
                 ModuleOpSpec::new(6, "close_session", OpMode::Sync).doc("Closes a repository session handle and releases its live streams."),
+                ModuleOpSpec::new(7, "next_op_id", OpMode::Sync).doc("Allocates a fresh monotonic write operation ID for a session.").grant("tracker.write"),
             ],
             limits: ModuleLimits {
                 max_arg_bytes: 65536,
@@ -733,6 +758,8 @@ pub trait RepoModule {
     fn reconcile_write(&mut self, cx: &mut Call<'_>, args: repo::ReconcileWriteArgs) -> Result<Pending<repo::ReconcileWriteResult>, ModuleFault>;
     /// Closes a repository session handle and releases its live streams.
     fn close_session(&mut self, cx: &mut Call<'_>, args: repo::CloseSessionArgs) -> Result<repo::CloseSessionResult, ModuleFault>;
+    /// Allocates a fresh monotonic write operation ID for a session.
+    fn next_op_id(&mut self, cx: &mut Call<'_>, args: repo::NextOpIdArgs) -> Result<repo::NextOpIdResult, ModuleFault>;
 
     fn on_session_change(&mut self, _session: SessionGen) {}
 }
@@ -748,6 +775,7 @@ impl<T: RepoModule> Module for RepoAdapter<T> {
             repo::OP_MARK_ATTENDANCE => (OpMode::Async, Reply::Pending(self.0.mark_attendance(cx, ModuleValue::from_module_value(args)?)?.0)),
             repo::OP_RECONCILE_WRITE => (OpMode::Async, Reply::Pending(self.0.reconcile_write(cx, ModuleValue::from_module_value(args)?)?.0)),
             repo::OP_CLOSE_SESSION => (OpMode::Sync, Reply::Ready(self.0.close_session(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            repo::OP_NEXT_OP_ID => (OpMode::Sync, Reply::Ready(self.0.next_op_id(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
             _ => return Err(ModuleFault::invalid_argument("unknown op")),
         };
         if !reply.matches_mode(expected) {

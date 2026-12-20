@@ -28,10 +28,13 @@ use perigee_types::wire::{
     Ack, Control, ControlKind, EnvUpdate, Event, NodeRecord, Target, ToEngine, ToRenderer,
 };
 use perigee_types::{
-    AttachmentId, ComponentId, Env, EnvRev, EventId, PropId, PropValue, Rev, SessionGen, SurfaceId,
-    Value, Version, VersionRange,
+    AttachmentId, ComponentId, Env, EnvRev, EventId, ModuleFault, PropId, PropValue, Rev,
+    SessionGen, SurfaceId, Value, Version, VersionRange,
 };
-use tracker_repo::{TrackerRepoPlugin, TrackerRepoState};
+use tracker_repo::{
+    MAX_RETAINED_GRANT_CHANGES, MAX_RETAINED_RELEASED_SESSIONS, MAX_RETAINED_SESSION_CHANGES,
+    MAX_RETAINED_WRITES_PER_ACCOUNT, TrackerRepoPlugin, TrackerRepoState,
+};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -1328,4 +1331,820 @@ fn real_tracker_pack_headless_end_to_end_replay() {
             && c.texts().iter().any(|t| t == "tracker.read: granted")
             && c.texts().iter().any(|t| t == "tracker.write: granted")
     });
+}
+
+// ---------------------------------------------------------------------------
+// 7. Write identity survives A -> B -> A remount & duplicate op_id checks payload
+// ---------------------------------------------------------------------------
+
+#[test]
+fn write_identity_survives_remount_and_rejects_mismatched_payload_reuse() {
+    let policy = GrantPolicy::deny_all().allow("@tracker/app", ["tracker.read", "tracker.write"]);
+    let mut h = Harness::new(policy);
+    let real_bundle = h.load(load_real_tracker_bundle());
+    let grants = GrantSet::from_iter(["tracker.read", "tracker.write"]);
+
+    // Mount student-a (Session 1), open CS 204, and record + Attended.
+    let mut client_a1 = h.mount_attached(
+        &real_bundle,
+        1,
+        SessionGen(1),
+        grants.clone(),
+        Some(Value::record([("account", Value::Str("student-a".into()))])),
+    );
+    let row_a1 = client_a1
+        .find_by_a11y_label("CS 204 Algorithms & Data Structures")
+        .expect("CS 204 row");
+    client_a1.send_event(&row_a1, components::view::ON_PRESS, PropSet::new());
+    h.settle_until(&mut client_a1, |c| {
+        c.texts()
+            .iter()
+            .any(|t| t == "CS 204 · Algorithms & Data Structures")
+    });
+    client_a1.press("+ Attended");
+    h.settle_until(&mut client_a1, |c| {
+        c.texts().iter().any(|t| t.contains("15 of 21 classes"))
+            && c.texts().iter().any(|t| t.contains("[confirmed]"))
+    });
+    assert_eq!(h.repo_state.total_writes_applied("student-a"), 1);
+
+    // Switch A -> B -> A via session retirement and fresh mounts.
+    h.engine
+        .handle
+        .retire_session(SessionGen(1))
+        .expect("retire session 1");
+    h.engine.settle();
+
+    let client_b = h.mount_attached(
+        &real_bundle,
+        1,
+        SessionGen(2),
+        grants.clone(),
+        Some(Value::record([("account", Value::Str("student-b".into()))])),
+    );
+    assert!(client_b.texts().iter().any(|t| t.contains("BI 101")));
+
+    h.engine
+        .handle
+        .retire_session(SessionGen(2))
+        .expect("retire session 2");
+    h.engine.settle();
+
+    let mut client_a2 = h.mount_attached(
+        &real_bundle,
+        1,
+        SessionGen(3),
+        grants.clone(),
+        Some(Value::record([("account", Value::Str("student-a".into()))])),
+    );
+    let row_a2 = client_a2
+        .find_by_a11y_label("CS 204 Algorithms & Data Structures")
+        .expect("CS 204 row after remount");
+    client_a2.send_event(&row_a2, components::view::ON_PRESS, PropSet::new());
+    h.settle_until(&mut client_a2, |c| {
+        c.texts()
+            .iter()
+            .any(|t| t == "CS 204 · Algorithms & Data Structures")
+    });
+
+    // Record + Missed on the same course after remount: MUST be a distinct second write!
+    client_a2.press("+ Missed");
+    h.settle_until(&mut client_a2, |c| {
+        c.texts().iter().any(|t| t.contains("15 of 22 classes"))
+            && c.texts().iter().any(|t| t.contains("[confirmed]"))
+    });
+    assert_eq!(
+        h.repo_state.total_writes_applied("student-a"),
+        2,
+        "remounting A -> B -> A must produce distinct write IDs"
+    );
+    let cs204 = h
+        .repo_state
+        .course_state("student-a", "cs204")
+        .expect("cs204");
+    assert_eq!((cs204.attended, cs204.held, cs204.version), (15, 22, 3));
+
+    // Direct repository check: reusing an op_id with a different payload must be rejected,
+    // while retrying with the exact same payload remains idempotent.
+    let conflict_src = r#"--!strict
+local ui = require("@perigee/std")
+local repo = require("@tracker/repo")
+
+return function()
+    local session = repo.open_session({ account_id = "student-a" })
+    local status, set_status = ui.signal("idle")
+
+    return ui.View({
+        ui.Text({ text = status }),
+        ui.Button({
+            label = "RunConflictCheck",
+            on_press = function()
+                ui.spawn(function()
+                    local first = ui.await(repo.mark_attendance({
+                        session = session,
+                        course_id = "cs101",
+                        delta_attended = 1,
+                        delta_held = 1,
+                        op_id = "dup-op-1",
+                    }))
+                    local retry = ui.await(repo.mark_attendance({
+                        session = session,
+                        course_id = "cs101",
+                        delta_attended = 1,
+                        delta_held = 1,
+                        op_id = "dup-op-1",
+                    }))
+                    local diff_delta_ok, diff_delta_err = pcall(function()
+                        return ui.await(repo.mark_attendance({
+                            session = session,
+                            course_id = "cs101",
+                            delta_attended = 0,
+                            delta_held = 1,
+                            op_id = "dup-op-1",
+                        }))
+                    end)
+                    local diff_course_ok = pcall(function()
+                        return ui.await(repo.mark_attendance({
+                            session = session,
+                            course_id = "cs204",
+                            delta_attended = 1,
+                            delta_held = 1,
+                            op_id = "dup-op-1",
+                        }))
+                    end)
+                    local diff_note_ok = pcall(function()
+                        return ui.await(repo.mark_attendance({
+                            session = session,
+                            course_id = "cs101",
+                            delta_attended = 1,
+                            delta_held = 1,
+                            note = "altered note",
+                            op_id = "dup-op-1",
+                        }))
+                    end)
+                    local code = if type(diff_delta_err) == "table" and type((diff_delta_err :: any).code) == "string"
+                        then (diff_delta_err :: any).code
+                        else "unknown"
+                    set_status(`done:{first.outcome}:{retry.outcome}:{tostring(diff_delta_ok)}:{code}:{tostring(diff_course_ok)}:{tostring(diff_note_ok)}`)
+                end)
+            end,
+        }),
+    })
+end
+"#;
+    let conflict_bundle = h.load(make_bundle(
+        "@tracker/app",
+        &[("main.luau", conflict_src)],
+        &[("@tracker/repo", "0.1..1.0")],
+        &["tracker.read", "tracker.write"],
+    ));
+    let mut client_c = h.mount_attached(&conflict_bundle, 2, SessionGen(4), grants, None);
+    client_c.press("RunConflictCheck");
+    h.settle_until(&mut client_c, |c| {
+        c.texts().iter().any(|t| t.starts_with("done:"))
+    });
+    assert!(
+        client_c
+            .texts()
+            .iter()
+            .any(|t| t == "done:confirmed:confirmed:false:invalid_argument:false:false"),
+        "duplicate op_id with mismatched payload must fail with invalid_argument: {:?}",
+        client_c.texts()
+    );
+    assert_eq!(h.repo_state.total_writes_applied("student-a"), 3);
+}
+
+// ---------------------------------------------------------------------------
+// 8. Read revocation with note sheet visible closes sheet and clears draft
+// ---------------------------------------------------------------------------
+
+#[test]
+fn read_grant_revocation_closes_open_note_sheet_and_clears_draft() {
+    let policy = GrantPolicy::deny_all().allow("@tracker/app", ["tracker.read", "tracker.write"]);
+    let mut h = Harness::new(policy);
+    let bundle = h.load(load_real_tracker_bundle());
+    let mut client = h.mount_attached(
+        &bundle,
+        1,
+        SessionGen(1),
+        GrantSet::from_iter(["tracker.read", "tracker.write"]),
+        None,
+    );
+
+    // Navigate to CS 204 detail and open the note editor Sheet.
+    let row = client
+        .find_by_a11y_label("CS 204 Algorithms & Data Structures")
+        .expect("CS 204 row");
+    client.send_event(&row, components::view::ON_PRESS, PropSet::new());
+    h.settle_until(&mut client, |c| {
+        c.texts()
+            .iter()
+            .any(|t| t == "CS 204 · Algorithms & Data Structures")
+    });
+
+    client.press("Edit note");
+    h.settle_until(&mut client, |c| {
+        c.find_component(components::sheet::NAME).is_some_and(|s| {
+            matches!(
+                s.props.get(&components::sheet::OPEN),
+                Some(PropValue::Bool(true))
+            )
+        })
+    });
+
+    // Type an unsaved draft note so can_dismiss becomes false.
+    let note_input = client
+        .find_by_a11y_label("Course note")
+        .expect("sheet note TextInput");
+    let mut note_payload = PropSet::new();
+    note_payload.insert(
+        PropId(1),
+        PropValue::Str("Private unsaved note draft".into()),
+    );
+    note_payload.insert(PropId(2), PropValue::Int(2));
+    note_payload.insert(PropId(3), PropValue::Int(26));
+    note_payload.insert(PropId(4), PropValue::Int(26));
+    client.send_event(&note_input, components::text_input::ON_EDIT, note_payload);
+    h.settle_until(&mut client, |c| {
+        c.find_component(components::sheet::NAME).is_some_and(|s| {
+            matches!(
+                s.props.get(&components::sheet::CAN_DISMISS),
+                Some(PropValue::Bool(false))
+            )
+        }) && c.find_by_a11y_label("Course note").is_some_and(|n| {
+            matches!(
+                n.props.get(&components::text_input::VALUE),
+                Some(PropValue::Str(v)) if v == "Private unsaved note draft"
+            )
+        })
+    });
+
+    // Revoke tracker.read while the sheet is visible and notify the surface via grant_rev input
+    // (the same sequence TrackerHostController performs on grant revocation).
+    let mount = MountId {
+        surface: client.target.surface,
+        mount_gen: client.target.mount_gen,
+    };
+    h.engine
+        .handle
+        .revoke_grant("tracker.read")
+        .expect("revoke tracker.read");
+    h.engine
+        .handle
+        .update_input(
+            mount,
+            Value::record([
+                ("account", Value::Str("student-a".into())),
+                ("grant_rev", Value::Number(1.0)),
+            ]),
+        )
+        .expect("update_input grant_rev");
+    h.settle_until(&mut client, |c| {
+        c.find_component(components::sheet::NAME).is_some_and(|s| {
+            matches!(
+                s.props.get(&components::sheet::OPEN),
+                Some(PropValue::Bool(false))
+            ) && matches!(
+                s.props.get(&components::sheet::CAN_DISMISS),
+                Some(PropValue::Bool(true))
+            )
+        }) && c.find_by_a11y_label("Course note").is_some_and(|n| {
+            matches!(
+                n.props.get(&components::text_input::VALUE),
+                Some(PropValue::Str(v)) if v.is_empty()
+            )
+        }) && c
+            .texts()
+            .iter()
+            .any(|t| t.contains("Attendance access unavailable"))
+    });
+    assert!(
+        !client
+            .texts()
+            .iter()
+            .any(|t| t.contains("Private unsaved note draft") || t.contains("CS 204")),
+        "revoked course data and note draft must not remain visible: {:?}",
+        client.texts()
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 9. Stack mounts multiple Screen children for system and predictive Back
+// ---------------------------------------------------------------------------
+
+#[test]
+fn stack_mounts_multiple_screens_for_system_and_predictive_back() {
+    let policy = GrantPolicy::deny_all().allow("@tracker/app", ["tracker.read", "tracker.write"]);
+    let mut h = Harness::new(policy);
+    let bundle = h.load(load_real_tracker_bundle());
+    let mut client = h.mount_attached(
+        &bundle,
+        1,
+        SessionGen(1),
+        GrantSet::from_iter(["tracker.read", "tracker.write"]),
+        None,
+    );
+
+    let screen_kind = client.kind_id(components::screen::NAME);
+    let stack_children = |c: &Client| -> (NodeRecord, Vec<NodeRecord>) {
+        let stack = c
+            .find_component(components::stack::NAME)
+            .expect("stack present");
+        let screens: Vec<NodeRecord> = c
+            .records()
+            .into_iter()
+            .filter(|n| n.parent == Some(stack.id) && n.kind == screen_kind)
+            .collect();
+        (stack, screens)
+    };
+
+    // Initially on overview: Stack has 1 Screen child.
+    let (stack_init, screens_init) = stack_children(&client);
+    assert_eq!(screens_init.len(), 1, "initial stack should have 1 screen");
+    assert_eq!(
+        stack_init.props.get(&components::stack::ACTIVE_ID),
+        screens_init[0].props.get(&components::screen::ROUTE_ID)
+    );
+
+    // Open CS 204 detail: Stack MUST mount both overview and detail screens (2 children)
+    // so Compose/View/UIKit enable system Back and predictive Back!
+    let row = client
+        .find_by_a11y_label("CS 204 Algorithms & Data Structures")
+        .expect("CS 204 row");
+    client.send_event(&row, components::view::ON_PRESS, PropSet::new());
+    h.settle_until(&mut client, |c| {
+        let (_, screens) = stack_children(c);
+        screens.len() == 2
+            && c.texts()
+                .iter()
+                .any(|t| t == "CS 204 · Algorithms & Data Structures")
+    });
+
+    let (stack_detail, screens_detail) = stack_children(&client);
+    assert_eq!(screens_detail.len(), 2);
+    assert_eq!(
+        stack_detail.props.get(&components::stack::ACTIVE_ID),
+        screens_detail[1].props.get(&components::screen::ROUTE_ID),
+        "active_id must match the top detail screen route_id"
+    );
+    assert!(matches!(
+        stack_detail.props.get(&components::stack::CAN_DISMISS),
+        Some(PropValue::Bool(true))
+    ));
+    for screen in &screens_detail {
+        assert_eq!(
+            (screen.rect.w, screen.rect.h),
+            (stack_detail.rect.w, stack_detail.rect.h),
+            "mounted stack screens must fill full Stack bounds, not split height"
+        );
+    }
+
+    // Cancelled predictive Back gesture: begin(1) -> pending_token=1 -> cancel(1) -> stays on detail.
+    let mut begin_cancel = PropSet::new();
+    begin_cancel.insert(PropId(1), PropValue::Int(1));
+    begin_cancel.insert(PropId(2), PropValue::Choice(0)); // begin
+    client.send_event(
+        &stack_detail,
+        components::stack::ON_TRANSITION,
+        begin_cancel,
+    );
+    h.settle_until(&mut client, |c| {
+        let (stack, screens) = stack_children(c);
+        screens.len() == 2
+            && matches!(
+                stack.props.get(&components::stack::PENDING_TOKEN),
+                Some(PropValue::Int(1))
+            )
+    });
+
+    let (stack_pending, _) = stack_children(&client);
+    let mut cancel_payload = PropSet::new();
+    cancel_payload.insert(PropId(1), PropValue::Int(1));
+    cancel_payload.insert(PropId(2), PropValue::Choice(2)); // cancel
+    client.send_event(
+        &stack_pending,
+        components::stack::ON_TRANSITION,
+        cancel_payload,
+    );
+    h.settle_until(&mut client, |c| {
+        let (stack, screens) = stack_children(c);
+        screens.len() == 2
+            && matches!(
+                stack.props.get(&components::stack::PENDING_TOKEN),
+                Some(PropValue::Int(0))
+            )
+            && c.texts()
+                .iter()
+                .any(|t| t == "CS 204 · Algorithms & Data Structures")
+    });
+
+    // Committed system Back gesture: begin(2) -> commit(2) -> pops back to overview (1 child).
+    let (stack_before_commit, _) = stack_children(&client);
+    let mut begin_commit = PropSet::new();
+    begin_commit.insert(PropId(1), PropValue::Int(2));
+    begin_commit.insert(PropId(2), PropValue::Choice(0)); // begin
+    client.send_event(
+        &stack_before_commit,
+        components::stack::ON_TRANSITION,
+        begin_commit,
+    );
+    h.settle_until(&mut client, |c| {
+        let (stack, _) = stack_children(c);
+        matches!(
+            stack.props.get(&components::stack::PENDING_TOKEN),
+            Some(PropValue::Int(2))
+        )
+    });
+
+    let (stack_committing, _) = stack_children(&client);
+    let mut commit_payload = PropSet::new();
+    commit_payload.insert(PropId(1), PropValue::Int(2));
+    commit_payload.insert(PropId(2), PropValue::Choice(1)); // commit
+    client.send_event(
+        &stack_committing,
+        components::stack::ON_TRANSITION,
+        commit_payload,
+    );
+    h.settle_until(&mut client, |c| {
+        let (stack, screens) = stack_children(c);
+        screens.len() == 1
+            && stack.props.get(&components::stack::ACTIVE_ID)
+                == screens[0].props.get(&components::screen::ROUTE_ID)
+            && matches!(
+                stack.props.get(&components::stack::PENDING_TOKEN),
+                Some(PropValue::Int(0))
+            )
+    });
+    assert!(
+        client.find_button("+ Attended").is_none() && client.find_button("Back").is_none(),
+        "detail screen must unmount after Back commit"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 10. Bounded storage evicts settled records without losing pending reconciliation
+// ---------------------------------------------------------------------------
+
+#[test]
+fn bounded_storage_evicts_settled_records_without_losing_pending_reconciliation() {
+    let src = r#"--!strict
+local ui = require("@perigee/std")
+local repo = require("@tracker/repo")
+
+return function()
+    local session = repo.open_session({ account_id = "student-a" })
+    local status, set_status = ui.signal("idle")
+
+    return ui.View({
+        ui.Text({ text = status }),
+        ui.Button({
+            label = "FloodWrites",
+            on_press = function()
+                ui.spawn(function()
+                    local pending = ui.await(repo.mark_attendance({
+                        session = session,
+                        course_id = "cs101",
+                        delta_attended = 1,
+                        delta_held = 1,
+                        op_id = "op-pending-keep",
+                        simulate_unknown = true,
+                    }))
+                    for i = 1, 100 do
+                        ui.await(repo.mark_attendance({
+                            session = session,
+                            course_id = "cs101",
+                            delta_attended = 0,
+                            delta_held = 1,
+                            op_id = `op-settled-{i}`,
+                        }))
+                    end
+                    local old_settled = ui.await(repo.reconcile_write({
+                        session = session,
+                        op_id = "op-settled-1",
+                    }))
+                    local recent_settled = ui.await(repo.reconcile_write({
+                        session = session,
+                        op_id = "op-settled-100",
+                    }))
+                    local kept_pending = ui.await(repo.reconcile_write({
+                        session = session,
+                        op_id = "op-pending-keep",
+                    }))
+                    set_status(`done:{pending.outcome}:{old_settled.outcome}:{recent_settled.outcome}:{kept_pending.outcome}`)
+                end)
+            end,
+        }),
+    })
+end
+"#;
+
+    let policy = GrantPolicy::deny_all().allow("@tracker/app", ["tracker.read", "tracker.write"]);
+    let mut h = Harness::new(policy);
+    let bundle = h.load(make_bundle(
+        "@tracker/app",
+        &[("main.luau", src)],
+        &[("@tracker/repo", "0.1..1.0")],
+        &["tracker.read", "tracker.write"],
+    ));
+    let grants = GrantSet::from_iter(["tracker.read", "tracker.write"]);
+    let mut client = h.mount_attached(&bundle, 1, SessionGen(1), grants.clone(), None);
+
+    client.press("FloodWrites");
+    h.settle_until(&mut client, |c| {
+        c.texts().iter().any(|t| t.starts_with("done:"))
+    });
+    assert!(
+        client
+            .texts()
+            .iter()
+            .any(|t| t == "done:unknown:not_sent:confirmed:confirmed"),
+        "oldest settled write must evict while pending reconciliation survives: {:?}",
+        client.texts()
+    );
+
+    assert!(
+        h.repo_state.retained_write_count("student-a") <= MAX_RETAINED_WRITES_PER_ACCOUNT,
+        "retained writes must be bounded, got {}",
+        h.repo_state.retained_write_count("student-a")
+    );
+    assert_eq!(
+        h.repo_state.pending_reconciliation_count("student-a"),
+        0,
+        "reconciling pending write clears pending flag"
+    );
+
+    // Churn sessions and grant changes to verify bounded history retention.
+    let churn_src = r#"--!strict
+local ui = require("@perigee/std")
+local repo = require("@tracker/repo")
+return function()
+    local s = repo.open_session({ account_id = "student-a" })
+    ui.on_cleanup(function()
+        pcall(function() repo.close_session({ session = s }) end)
+    end)
+    return ui.View({ ui.Text({ text = "ok" }) })
+end
+"#;
+    let churn_bundle = h.load(make_bundle(
+        "@tracker/app",
+        &[("main.luau", churn_src)],
+        &[("@tracker/repo", "0.1..1.0")],
+        &["tracker.read", "tracker.write"],
+    ));
+    for i in 2..=90u64 {
+        let _ = h.mount_attached(&churn_bundle, 2, SessionGen(i), grants.clone(), None);
+        h.engine
+            .handle
+            .set_surface_grants(SurfaceId(2), GrantSet::from_iter(["tracker.read"]))
+            .expect("set surface grants");
+        h.engine
+            .handle
+            .set_surface_grants(SurfaceId(2), grants.clone())
+            .expect("restore surface grants");
+        h.engine
+            .handle
+            .retire_session(SessionGen(i))
+            .expect("retire churn session");
+        h.engine.settle();
+    }
+    assert!(
+        h.repo_state.retained_session_count() <= MAX_RETAINED_RELEASED_SESSIONS + 1,
+        "released sessions must be bounded (1 live + cap), got {}",
+        h.repo_state.retained_session_count()
+    );
+    assert!(
+        h.repo_state.session_snapshots().len() <= MAX_RETAINED_RELEASED_SESSIONS + 1,
+        "session snapshots must be bounded, got {}",
+        h.repo_state.session_snapshots().len()
+    );
+    assert!(
+        h.repo_state.grant_changes().len() <= MAX_RETAINED_GRANT_CHANGES,
+        "grant change history must be bounded, got {}",
+        h.repo_state.grant_changes().len()
+    );
+    assert!(
+        h.repo_state.session_changes().len() <= MAX_RETAINED_SESSION_CHANGES,
+        "session change history must be bounded, got {}",
+        h.repo_state.session_changes().len()
+    );
+}
+
+// ---------------------------------------------------------------------------
+// 11. Uncertain post-dispatch failure requires reconciliation before next write
+// ---------------------------------------------------------------------------
+
+#[test]
+fn uncertain_post_dispatch_failure_requires_reconciliation_before_second_write() {
+    let policy = GrantPolicy::deny_all().allow("@tracker/app", ["tracker.read", "tracker.write"]);
+    let mut h = Harness::new(policy);
+    let bundle = h.load(load_real_tracker_bundle());
+    let mut client = h.mount_attached(
+        &bundle,
+        1,
+        SessionGen(1),
+        GrantSet::from_iter(["tracker.read", "tracker.write"]),
+        None,
+    );
+
+    // Navigate to CS 204 detail screen.
+    let row = client
+        .find_by_a11y_label("CS 204 Algorithms & Data Structures")
+        .expect("CS 204 row");
+    client.send_event(&row, components::view::ON_PRESS, PropSet::new());
+    h.settle_until(&mut client, |c| {
+        c.texts()
+            .iter()
+            .any(|t| t == "CS 204 · Algorithms & Data Structures")
+    });
+
+    // Case A: Write commits in the repository, then fails post-dispatch with Unavailable.
+    h.repo_state
+        .fail_next_write_after_commit(ModuleFault::unavailable(
+            "transport interrupted after commit",
+        ));
+    client.press("+ Attended");
+    h.settle_until(&mut client, |c| {
+        c.texts().iter().any(|t| t.contains("[unknown]")) && c.find_button("Check status").is_some()
+    });
+    assert!(
+        !client.texts().iter().any(|t| t.contains("[rejected]")),
+        "post-dispatch failure must map to unknown, not rejected: {:?}",
+        client.texts()
+    );
+    assert_eq!(h.repo_state.total_writes_applied("student-a"), 1);
+    assert_eq!(h.repo_state.pending_reconciliation_count("student-a"), 1);
+
+    // All write triggers must be disabled until reconciled.
+    for label in ["+ Attended", "+ Missed", "Edit note"] {
+        let btn = client
+            .find_button(label)
+            .unwrap_or_else(|| panic!("missing button `{label}`"));
+        assert!(
+            matches!(
+                btn.props.get(&components::button::DISABLED),
+                Some(PropValue::Bool(true))
+            ),
+            "button `{label}` must be disabled while an uncertain write awaits reconciliation"
+        );
+    }
+
+    // Even if a press event arrives for + Missed while uncertain, it must NOT start a second write.
+    client.press("+ Missed");
+    h.engine.settle();
+    client.publish();
+    h.engine.settle();
+    assert_eq!(
+        h.repo_state.total_writes_applied("student-a"),
+        1,
+        "second write must be blocked until original operation is reconciled"
+    );
+    assert!(client.texts().iter().any(|t| t.contains("[unknown]")));
+
+    // Reconcile the original operation -> confirms v2 and re-enables writes.
+    client.press("Check status");
+    h.settle_until(&mut client, |c| {
+        c.texts().iter().any(|t| t.contains("[confirmed]"))
+            && c.texts().iter().any(|t| t.contains("15 of 21 classes"))
+            && c.find_button("+ Missed").is_some_and(|b| {
+                !matches!(
+                    b.props.get(&components::button::DISABLED),
+                    Some(PropValue::Bool(true))
+                )
+            })
+    });
+    assert_eq!(h.repo_state.pending_reconciliation_count("student-a"), 0);
+
+    // Now a second write (+ Missed) succeeds cleanly.
+    client.press("+ Missed");
+    h.settle_until(&mut client, |c| {
+        c.texts().iter().any(|t| t.contains("15 of 22 classes"))
+            && c.texts().iter().any(|t| t.contains("[confirmed]"))
+    });
+    assert_eq!(h.repo_state.total_writes_applied("student-a"), 2);
+
+    // Case B: Post-dispatch deadline BEFORE commit -> maps to unknown, reconciles as not_sent,
+    // then unblocks subsequent writes.
+    h.repo_state
+        .fail_next_write_before_commit(ModuleFault::deadline("write timed out before commit"));
+    client.press("+ Attended");
+    h.settle_until(&mut client, |c| {
+        c.texts().iter().any(|t| t.contains("[unknown]")) && c.find_button("Check status").is_some()
+    });
+    assert_eq!(h.repo_state.total_writes_applied("student-a"), 2);
+
+    client.press("Check status");
+    h.settle_until(&mut client, |c| {
+        c.texts().iter().any(|t| t.contains("[not_sent]"))
+            && c.find_button("+ Attended").is_some_and(|b| {
+                !matches!(
+                    b.props.get(&components::button::DISABLED),
+                    Some(PropValue::Bool(true))
+                )
+            })
+    });
+
+    client.press("+ Attended");
+    h.settle_until(&mut client, |c| {
+        c.texts().iter().any(|t| t.contains("16 of 23 classes"))
+            && c.texts().iter().any(|t| t.contains("[confirmed]"))
+    });
+    assert_eq!(h.repo_state.total_writes_applied("student-a"), 3);
+}
+
+// ---------------------------------------------------------------------------
+// 12. Pending reconciliation cap rejects unreconciled floods and recovers
+// ---------------------------------------------------------------------------
+
+#[test]
+fn pending_reconciliation_cap_bounds_unreconciled_writes() {
+    let cap = MAX_RETAINED_WRITES_PER_ACCOUNT;
+    let src = format!(
+        r#"--!strict
+local ui = require("@perigee/std")
+local repo = require("@tracker/repo")
+
+return function()
+    local session = repo.open_session({{ account_id = "student-a" }})
+    local status, set_status = ui.signal("idle")
+
+    return ui.View({{
+        ui.Text({{ text = status }}),
+        ui.Button({{
+            label = "FillPending",
+            on_press = function()
+                ui.spawn(function()
+                    for i = 1, {cap} do
+                        ui.await(repo.mark_attendance({{
+                            session = session,
+                            course_id = "cs101",
+                            delta_attended = 0,
+                            delta_held = 1,
+                            op_id = `pending-{{i}}`,
+                            simulate_unknown = true,
+                        }}))
+                    end
+                    local overflow_ok, overflow_err = pcall(function()
+                        return ui.await(repo.mark_attendance({{
+                            session = session,
+                            course_id = "cs101",
+                            delta_attended = 0,
+                            delta_held = 1,
+                            op_id = "pending-overflow",
+                        }}))
+                    end)
+                    local code = if type(overflow_err) == "table" and type((overflow_err :: any).code) == "string"
+                        then (overflow_err :: any).code
+                        else "none"
+                    local rec = ui.await(repo.reconcile_write({{
+                        session = session,
+                        op_id = "pending-1",
+                    }}))
+                    local after = ui.await(repo.mark_attendance({{
+                        session = session,
+                        course_id = "cs101",
+                        delta_attended = 0,
+                        delta_held = 1,
+                        op_id = "after-reconcile",
+                    }}))
+                    set_status(`done:{{tostring(overflow_ok)}}:{{code}}:{{rec.outcome}}:{{after.outcome}}`)
+                end)
+            end,
+        }}),
+    }})
+end
+"#
+    );
+
+    let policy = GrantPolicy::deny_all().allow("@tracker/app", ["tracker.read", "tracker.write"]);
+    let mut h = Harness::new(policy);
+    let bundle = h.load(make_bundle(
+        "@tracker/app",
+        &[("main.luau", &src)],
+        &[("@tracker/repo", "0.1..1.0")],
+        &["tracker.read", "tracker.write"],
+    ));
+    let mut client = h.mount_attached(
+        &bundle,
+        1,
+        SessionGen(1),
+        GrantSet::from_iter(["tracker.read", "tracker.write"]),
+        None,
+    );
+
+    client.press("FillPending");
+    h.settle_until(&mut client, |c| {
+        c.texts().iter().any(|t| t.starts_with("done:"))
+    });
+    assert!(
+        client
+            .texts()
+            .iter()
+            .any(|t| t == "done:false:limit:confirmed:confirmed"),
+        "unreconciled flood must reject with limit and recover once reconciled: {:?}",
+        client.texts()
+    );
+    assert_eq!(
+        h.repo_state.retained_write_count("student-a"),
+        MAX_RETAINED_WRITES_PER_ACCOUNT
+    );
 }

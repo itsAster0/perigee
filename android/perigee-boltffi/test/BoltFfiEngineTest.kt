@@ -51,8 +51,11 @@ class BoltFfiEngineTest {
 
         override fun loadBundle(targeting: List<PerigeeEntry>) = "hash"
         override fun components() = onComponents()
-        override fun mount(surface: UInt, headless: Boolean, environment: ByteArray, input: ByteArray?) =
+        override fun mount(surface: UInt, headless: Boolean, environment: ByteArray, input: ByteArray?, grants: List<String>) =
             PerigeeMount(surface, 1u)
+        override fun startHeadless(environment: ByteArray, input: ByteArray?, channels: List<String>, grants: List<String>, deadlineMs: ULong) = 1uL
+        override fun sendHostEvent(channel: String, payload: ByteArray, ttlMs: ULong) = Unit
+        override fun cancelHeadless(context: ULong) = Unit
         override fun receive(message: ByteArray) = Unit
         override fun prepareDesign(mount: PerigeeMount, design: String?, overrides: List<PerigeeEntry>) {
             preparedCalls += Triple(mount, design, overrides)
@@ -94,6 +97,15 @@ class BoltFfiEngineTest {
 
     private val unusedText = TextPort { _: TextRequest ->
         TextMetrics(0, 0, floatArrayOf(), intArrayOf(), 0, false)
+    }
+
+    @Test
+    fun invalid_plain_data_is_reported_as_malformed() {
+        val engine = BoltFfiEngine(unusedText, emptyList(), openHandle = { _, _, _, _ -> FakeNative() })
+        engine.use {
+            val error = assertFailsWith<PerigeeException> { it.updateInput(MountId(1, 1), Double.NaN) }
+            assertEquals(ErrorCode.Malformed, error.code)
+        }
     }
 
     @Test

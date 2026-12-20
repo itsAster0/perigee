@@ -27,6 +27,7 @@ public final class SurfaceHost {
 
     private var lastSurroundings: UIKitSurroundings?
     private let repairAllowance = RepairAllowance()
+    private let initialGrants: () -> [String]
     private var input: PerigeeData?
     private var disposed = false
     private var terminalFailure = false
@@ -40,6 +41,7 @@ public final class SurfaceHost {
         registry: UIKitPlatformRegistry,
         surface: Int32 = 1,
         input: PerigeeData? = nil,
+        initialGrants: @escaping () -> [String] = { [] },
         rootView: UIView = UIView(),
         onProblem: @escaping (SurfaceProblem) -> Void = { _ in },
         usableRoot: ((UIView) -> Bool)? = nil,
@@ -52,6 +54,7 @@ public final class SurfaceHost {
         self.textPort = textPort
         self.registry = registry
         self.surface = surface
+        self.initialGrants = initialGrants
         self.input = input
         self.rootView = rootView
         self.onProblem = onProblem
@@ -259,7 +262,7 @@ public final class SurfaceHost {
     private func startMount(_ surroundings: UIKitSurroundings) -> MountId? {
         do {
             repairAllowance.reset()
-            let created = try engine.mount(surface: surface, environment: surroundings.environment, input: input, headless: false)
+            let created = try engine.mount(surface: surface, environment: surroundings.environment, input: input, headless: false, grants: initialGrants())
             mount = created
             return created
         } catch let error as PerigeeError {

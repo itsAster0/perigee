@@ -24,13 +24,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle, ThreadId};
 
 use perigee_core::{
-    BuildError, EngineBuilder, EngineHandle, GrantSet, InspectError, MemoryPressure, MountKind,
-    MountRequest, Refused, ReloadError, SystemClock,
+    BuildError, EngineBuilder, EngineHandle, GrantSet, HeadlessId, HeadlessRequest, InspectError,
+    MemoryPressure, MountKind, MountRequest, Refused, ReloadError, SystemClock,
 };
 use perigee_types::pack::{Candidate, MAX_BUNDLE_BYTES};
 use perigee_types::schema::Platform;
 use perigee_types::wire::MAX_MESSAGE;
-use perigee_types::{Env, SessionGen, SurfaceId, Value};
+use perigee_types::{Clock, ContextGen, Env, HostEvent, SessionGen, SurfaceId, Value};
 
 /// A constant, so that release builds drop the reload and inspection code itself.
 const DEV_TOOLS: bool = cfg!(feature = "dev-tools");
@@ -59,6 +59,7 @@ pub fn platform() -> Platform {
 #[export]
 pub struct PerigeeEngine {
     handle: EngineHandle,
+    clock: Arc<SystemClock>,
     thread: Mutex<Option<JoinHandle<()>>>,
     id: ThreadId,
 }
@@ -67,11 +68,12 @@ impl PerigeeEngine {
     /// For a bridge, which has chosen the script language, the plugins and the limits.
     pub fn start(builder: EngineBuilder, callbacks: Callbacks) -> Result<Self, PerigeeError> {
         guard(|| {
+            let clock = Arc::new(SystemClock::new());
             let engine = builder
                 .text_port(Arc::new(callbacks::Text(callbacks.text)))
                 .batch_sink(Arc::new(callbacks::Sink(callbacks.sink)))
                 .observer(Arc::new(callbacks::Host(callbacks.host)))
-                .clock(Arc::new(SystemClock::new()))
+                .clock(clock.clone())
                 .build()
                 .map_err(|error: BuildError| {
                     PerigeeError::new(PerigeeErrorCode::Invalid, &error)
@@ -81,6 +83,7 @@ impl PerigeeEngine {
                 .map_err(|error| PerigeeError::new(PerigeeErrorCode::Full, &error))?;
             Ok(Self {
                 handle: running.handle,
+                clock,
                 id: running.thread.thread().id(),
                 thread: Mutex::new(Some(running.thread)),
             })
@@ -126,6 +129,18 @@ impl PerigeeEngine {
         environment: Vec<u8>,
         input: Option<Vec<u8>>,
     ) -> Result<PerigeeMount, PerigeeError> {
+        self.mount_with_grants(surface, headless, environment, input, Vec::new())
+    }
+
+    /// Validate initial capabilities before admitting the first VM turn.
+    pub fn mount_with_grants(
+        &self,
+        surface: u32,
+        headless: bool,
+        environment: Vec<u8>,
+        input: Option<Vec<u8>>,
+        grants: Vec<String>,
+    ) -> Result<PerigeeMount, PerigeeError> {
         guard(|| {
             let bundle = (self.handle.bundle())
                 .ok_or(Refused::Invalid("load a bundle before the first mount"))?;
@@ -133,19 +148,93 @@ impl PerigeeEngine {
             if input.as_ref().is_some_and(|bytes| bytes.len() > max_input) {
                 return Err(Refused::Full.into());
             }
-            let mount = self.handle.mount(MountRequest {
-                surface: SurfaceId(surface),
-                kind: if headless {
-                    MountKind::Headless
-                } else {
-                    MountKind::Ui
+            let grants = GrantSet::try_from_iter(grants)
+                .map_err(|err| PerigeeError::new(PerigeeErrorCode::Invalid, &err))?;
+            let mount = self.handle.mount_with_grants(
+                MountRequest {
+                    surface: SurfaceId(surface),
+                    kind: if headless {
+                        MountKind::Headless
+                    } else {
+                        MountKind::Ui
+                    },
+                    bundle,
+                    env: Env::decode(&environment).map_err(Refused::Wire)?,
+                    input: (input.map(|bytes| Value::decode(&bytes)).transpose())
+                        .map_err(Refused::Wire)?,
                 },
-                bundle,
-                env: Env::decode(&environment).map_err(Refused::Wire)?,
-                input: (input.map(|bytes| Value::decode(&bytes)).transpose())
-                    .map_err(Refused::Wire)?,
-            })?;
+                grants,
+            )?;
             Ok(mount.into())
+        })
+    }
+
+    /// Start a renderer-free job. The deadline is a duration from context startup.
+    pub fn start_headless(
+        &self,
+        environment: Vec<u8>,
+        input: Option<Vec<u8>>,
+        channels: Vec<String>,
+        grants: Vec<String>,
+        deadline_ms: u64,
+    ) -> Result<u64, PerigeeError> {
+        guard(|| {
+            let bundle = self
+                .handle
+                .bundle()
+                .ok_or(Refused::Invalid("load a bundle before starting a job"))?;
+            if deadline_ms == 0 || channels.iter().any(String::is_empty) {
+                return Err(Refused::Invalid(
+                    "a job requires a positive deadline and nonempty channel names",
+                )
+                .into());
+            }
+            let limit = self.handle.surface_bytes().min(MAX_MESSAGE);
+            let mut size = input.as_ref().map_or(0, Vec::len);
+            for name in &channels {
+                size = size
+                    .saturating_add(size_of::<String>())
+                    .saturating_add(name.capacity());
+            }
+            if size > limit {
+                return Err(Refused::Full.into());
+            }
+            let mut request =
+                HeadlessRequest::new(bundle, Env::decode(&environment).map_err(Refused::Wire)?)
+                    .channels(channels)
+                    .grants(
+                        GrantSet::try_from_iter(grants)
+                            .map_err(|err| PerigeeError::new(PerigeeErrorCode::Invalid, &err))?,
+                    )
+                    .deadline_ms(deadline_ms);
+            request.input = input
+                .map(|bytes| Value::decode(&bytes))
+                .transpose()
+                .map_err(Refused::Wire)?;
+            Ok(self.handle.start_headless(request)?.context.0)
+        })
+    }
+
+    pub fn cancel_headless(&self, context: u64) -> Result<(), PerigeeError> {
+        guard(|| {
+            Ok(self.handle.cancel_headless(HeadlessId {
+                context: ContextGen(context),
+            })?)
+        })
+    }
+
+    /// Convert the caller's remaining lifetime to this engine's monotonic clock.
+    pub fn send_host_event(
+        &self,
+        channel: String,
+        payload: Vec<u8>,
+        ttl_ms: u64,
+    ) -> Result<(), PerigeeError> {
+        guard(|| {
+            let expires = self.clock.monotonic_ms().saturating_add(ttl_ms);
+            let event = HostEvent::new(channel, Value::decode(&payload).map_err(Refused::Wire)?)
+                .expires_at(expires);
+            Ok(self.handle.send_host_event(event)?)
         })
     }
 
@@ -286,10 +375,10 @@ impl PerigeeEngine {
 /// Turns a panic into an error before it reaches the generated code, which would end the process.
 /// A bridge wraps its own exports in it.
 pub fn guard<T>(work: impl FnOnce() -> Result<T, PerigeeError>) -> Result<T, PerigeeError> {
-    catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|panic| {
-        let text = (panic.downcast_ref::<String>().map(String::as_str))
-            .or_else(|| panic.downcast_ref::<&str>().copied());
-        let why = text.unwrap_or("no message");
-        Err(PerigeeError::new(PerigeeErrorCode::Panicked, &why))
+    catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| {
+        Err(PerigeeError::new(
+            PerigeeErrorCode::Panicked,
+            &"bridge operation panicked",
+        ))
     })
 }

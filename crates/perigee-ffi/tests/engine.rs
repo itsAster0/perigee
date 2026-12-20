@@ -237,7 +237,7 @@ fn exports_turn_panics_into_errors() {
     let result: Result<(), _> = guard(|| panic!("out of {}", "luck"));
     let error = result.expect_err("a panic");
     assert_eq!(error.code, PerigeeErrorCode::Panicked);
-    assert_eq!(error.reason, "out of luck");
+    assert!(!error.reason.contains("out of luck"));
 }
 
 #[test]
@@ -590,4 +590,56 @@ fn measure_batch_errors_and_wrong_length_surface_as_fault() {
         assert!(!event.message.is_empty());
         app.engine.join().expect("the engine goes on");
     }
+}
+
+#[test]
+fn invalid_initial_grants_never_start_a_mount() {
+    let app = App::new(|_| {});
+    assert_eq!(
+        code(app.engine.mount_with_grants(
+            2,
+            false,
+            env().encode(),
+            None,
+            vec!["bad grant!".into()]
+        )),
+        PerigeeErrorCode::Invalid,
+    );
+    let mount = app
+        .engine
+        .mount_with_grants(2, false, env().encode(), None, vec!["tracker.read".into()])
+        .expect("valid grants");
+    assert_eq!(mount.surface, 2);
+    app.engine.stop().expect("stop");
+    app.engine.join().expect("clean exit");
+}
+
+#[test]
+fn headless_exports_validate_channels_data_and_grants() {
+    let app = App::new(|_| {});
+    let start = |channel: &str, grant: &str| {
+        app.engine.start_headless(
+            env().encode(),
+            None,
+            vec![channel.into()],
+            vec![grant.into()],
+            1000,
+        )
+    };
+    assert_eq!(code(start("", "tracker.read")), PerigeeErrorCode::Invalid);
+    assert_eq!(code(start("sync", "bad grant!")), PerigeeErrorCode::Invalid);
+    assert_eq!(
+        code(app.engine.send_host_event("sync".into(), vec![], 5)),
+        PerigeeErrorCode::Malformed
+    );
+    let id = start("sync", "tracker.read").expect("admitted");
+    assert_ne!(id, 0);
+    app.engine
+        .send_host_event("sync".into(), Value::Null.encode(), 500)
+        .expect("plain event");
+    app.engine.join().expect("clean exit");
+    assert_eq!(
+        code(app.engine.cancel_headless(id)),
+        PerigeeErrorCode::Stopped
+    );
 }

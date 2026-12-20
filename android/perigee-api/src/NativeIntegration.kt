@@ -164,6 +164,8 @@ public data class EventStats(
     val droppedFull: Long,
     val rejected: Long,
     val queued: Int,
+    val queuedBytes: Int = 0,
+    val failed: Long = 0L,
 )
 
 /**
@@ -184,27 +186,68 @@ public class NativeIntegrationHost private constructor(
     private val dispatcher: EventDispatcher,
     private val clockMs: () -> Long,
     private val maxQueuedEvents: Int,
+    private val maxQueuedBytes: Int,
+    private val onDeliveryError: ((NativeEvent, Throwable) -> Unit)?,
 ) {
     private class PermissionJob(
         val permission: String,
         val onRevoked: () -> Unit,
     )
 
+    private class QueuedEvent(
+        val event: NativeEvent,
+        val bytes: Int,
+    )
+
+    private sealed class DeferredDelivery(
+        val event: NativeEvent,
+        val bytes: Int,
+    ) {
+        class Receiver(
+            event: NativeEvent,
+            bytes: Int,
+            val handler: (NativeEvent) -> Unit,
+        ) : DeferredDelivery(event, bytes)
+
+        class Consumer(
+            event: NativeEvent,
+            bytes: Int,
+        ) : DeferredDelivery(event, bytes)
+    }
+
+    private sealed interface DeliveryWork {
+        val event: NativeEvent
+
+        class Receiver(
+            override val event: NativeEvent,
+            val handler: (NativeEvent) -> Unit,
+        ) : DeliveryWork
+
+        class Consumer(
+            override val event: NativeEvent,
+            val target: NativeEventConsumer,
+        ) : DeliveryWork
+    }
+
     private val lock = Any()
     private var started = false
     private var tornDown = false
     private var foreground: Boolean? = null
-    private val activeActivities = LinkedHashMap<Any, List<ActivityLifecycleListener>>()
+    private val activeActivities = LinkedHashMap<Any, MutableList<ActivityLifecycleListener>>()
     private var permissionChecker: PermissionChecker = PermissionChecker { false }
     private var nextPermissionJobId = 0L
     private val permissionJobs = LinkedHashMap<String, PermissionJob>()
     private var consumer: NativeEventConsumer? = null
-    private var consumerGeneration = 0L
-    private val pendingQueue = ArrayDeque<NativeEvent>()
+    private val pendingQueue = ArrayDeque<QueuedEvent>()
+    private var pendingBytes = 0
+    private val deferredQueue = ArrayDeque<DeferredDelivery>()
+    private var deferredBytes = 0
+    private var drainScheduled = false
     private var deliveredCount = 0L
     private var expiredCount = 0L
     private var droppedFullCount = 0L
     private var rejectedCount = 0L
+    private var failedCount = 0L
 
     public val registeredChannels: Set<String> get() = Collections.unmodifiableSet(receivers.keys)
 
@@ -214,7 +257,9 @@ public class NativeIntegrationHost private constructor(
 
     public val attachedActivityCount: Int get() = synchronized(lock) { activeActivities.size }
 
-    public val queuedEventCount: Int get() = synchronized(lock) { pendingQueue.size }
+    public val queuedEventCount: Int get() = synchronized(lock) { pendingQueue.size + deferredQueue.size }
+
+    public val queuedBytes: Int get() = synchronized(lock) { pendingBytes + deferredBytes }
 
     public val activePermissionJobCount: Int get() = synchronized(lock) { permissionJobs.size }
 
@@ -391,9 +436,12 @@ public class NativeIntegrationHost private constructor(
             } else {
                 tornDown = true
                 consumer = null
-                consumerGeneration++
                 pendingQueue.clear()
-                remainingActivities = activeActivities.entries.map { (token, listeners) -> token to listeners }
+                pendingBytes = 0
+                deferredQueue.clear()
+                deferredBytes = 0
+                drainScheduled = false
+                remainingActivities = activeActivities.entries.map { (token, listeners) -> token to listeners.toList() }
                 activeActivities.clear()
                 remainingPermissionJobs = permissionJobs.values.map { it.onRevoked }
                 permissionJobs.clear()
@@ -425,78 +473,122 @@ public class NativeIntegrationHost private constructor(
 
     /**
      * Attaches fresh activity listeners for [activityToken]. Calling again for an already-attached
-     * token is a no-op.
+     * token is a no-op. If any listener throws during [ActivityLifecycleListener.onAttach],
+     * already-attached listeners are detached in reverse order before rethrowing.
      */
     public fun attachActivity(activityToken: Any) {
         val shouldCreate = synchronized(lock) { !tornDown && activityToken !in activeActivities }
         if (!shouldCreate) return
 
         val created = activityListenerFactories.map { factory -> factory() }
+        val attached = ArrayList<ActivityLifecycleListener>(created.size)
         val installed = synchronized(lock) {
             if (tornDown || activityToken in activeActivities) {
                 false
             } else {
-                activeActivities[activityToken] = created
+                activeActivities[activityToken] = attached
                 true
             }
         }
         if (!installed) return
 
         for (listener in created) {
-            listener.onAttach(activityToken)
+            val stillTracked = synchronized(lock) {
+                !tornDown && activeActivities[activityToken] === attached
+            }
+            if (!stillTracked) return
+
+            try {
+                listener.onAttach(activityToken)
+            } catch (t: Throwable) {
+                val toRollback = synchronized(lock) {
+                    if (activeActivities[activityToken] === attached) {
+                        activeActivities.remove(activityToken)
+                        attached.toList()
+                    } else {
+                        emptyList()
+                    }
+                }
+                if (toRollback.isNotEmpty()) {
+                    detachListeners(activityToken, toRollback, t)
+                }
+                throw t
+            }
+
+            val recorded = synchronized(lock) {
+                if (!tornDown && activeActivities[activityToken] === attached) {
+                    attached += listener
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!recorded) {
+                val failure = detachListeners(activityToken, listOf(listener), null)
+                if (failure != null) throw failure
+                return
+            }
         }
     }
 
     /** Detaches and discards all activity listeners bound to [activityToken]. Idempotent. */
     public fun detachActivity(activityToken: Any) {
-        val removed = synchronized(lock) { activeActivities.remove(activityToken) } ?: return
+        val removed = synchronized(lock) { activeActivities.remove(activityToken)?.toList() } ?: return
         val failure = detachListeners(activityToken, removed, null)
         if (failure != null) throw failure
     }
 
     /**
-     * Installs or clears the live [NativeEventConsumer] for events without a plugin receiver.
-     * Replacing or clearing invalidates any in-flight tasks scheduled for the previous consumer.
-     * Buffered events are flushed onto [dispatcher] in FIFO order.
+     * Installs, replaces, or clears the live [NativeEventConsumer] for events without a plugin
+     * receiver.
+     *
+     * Installing or replacing a consumer prevents any further deliveries to the previous consumer
+     * while preserving offline-buffered events in FIFO order. Replacing or clearing the consumer
+     * cancels consumer-targeted deferred deliveries while keeping offline-buffered events queued
+     * until a consumer attaches, they expire, or [clearQueuedEvents] is called.
      */
     public fun setEventConsumer(consumer: NativeEventConsumer?) {
-        val toFlush: List<NativeEvent>
-        val generation: Long
-        synchronized(lock) {
+        val shouldSchedule = synchronized(lock) {
             if (tornDown) return
-            this.consumer = consumer
-            consumerGeneration++
-            generation = consumerGeneration
-            if (consumer != null && pendingQueue.isNotEmpty()) {
-                toFlush = ArrayList(pendingQueue)
-                pendingQueue.clear()
-            } else {
-                toFlush = emptyList()
-            }
-        }
-        if (consumer != null && toFlush.isNotEmpty()) {
-            dispatcher.dispatch {
-                for (event in toFlush) {
-                    deliverToConsumer(event, consumer, generation)
+            if (this.consumer != null) {
+                val iterator = deferredQueue.iterator()
+                while (iterator.hasNext()) {
+                    val entry = iterator.next()
+                    if (entry is DeferredDelivery.Consumer) {
+                        deferredBytes -= entry.bytes
+                        iterator.remove()
+                    }
                 }
             }
+            this.consumer = consumer
+            if (!drainScheduled && hasDeliverableWorkLocked()) {
+                drainScheduled = true
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldSchedule) {
+            scheduleDrain()
         }
     }
 
-    /** Discards all currently buffered events, returning how many were removed. */
+    /** Discards all currently offline-buffered events, returning how many were removed. */
     public fun clearQueuedEvents(): Int = synchronized(lock) {
         val removed = pendingQueue.size
         pendingQueue.clear()
+        pendingBytes = 0
         removed
     }
 
     /**
      * Routes [event] off the caller thread through [dispatcher] to a registered channel receiver
-     * or live [NativeEventConsumer], or buffers it up to [maxQueuedEvents] when no consumer is ready.
+     * or live [NativeEventConsumer], or buffers it when no consumer is ready. All retained events
+     * (waiting or deferred on a stalled dispatcher) are bounded by count and bytes.
      */
     public fun dispatchEvent(event: NativeEvent): EventDispatchResult {
-        var receiverTask: ((NativeEvent) -> Unit)? = null
-        var consumerTask: Pair<NativeEventConsumer, Long>? = null
+        val eventBytes = estimateEventBytes(event)
+        var shouldSchedule = false
 
         val result = synchronized(lock) {
             if (tornDown) return@synchronized EventDispatchResult.TornDown
@@ -507,38 +599,55 @@ public class NativeIntegrationHost private constructor(
                 return@synchronized EventDispatchResult.Expired
             }
 
+            pruneExpiredLocked(now)
+            val retainedCount = pendingQueue.size + deferredQueue.size
+            val retainedBytes = pendingBytes + deferredBytes
+            val deliveryCountLimit = if (maxQueuedEvents == 0) 1 else maxQueuedEvents
+
             val receiver = receivers[event.channel]
             if (receiver != null) {
-                receiverTask = receiver
+                if (retainedCount >= deliveryCountLimit || eventBytes > maxQueuedBytes - retainedBytes) {
+                    droppedFullCount++
+                    return@synchronized EventDispatchResult.QueueFull
+                }
+                deferredQueue.addLast(DeferredDelivery.Receiver(event, eventBytes, receiver))
+                deferredBytes += eventBytes
+                if (!drainScheduled) {
+                    drainScheduled = true
+                    shouldSchedule = true
+                }
                 return@synchronized EventDispatchResult.Dispatched
             }
 
-            val activeConsumer = consumer
-            if (activeConsumer != null) {
-                consumerTask = activeConsumer to consumerGeneration
+            if (consumer != null) {
+                if (retainedCount >= deliveryCountLimit || eventBytes > maxQueuedBytes - retainedBytes) {
+                    droppedFullCount++
+                    return@synchronized EventDispatchResult.QueueFull
+                }
+                deferredQueue.addLast(DeferredDelivery.Consumer(event, eventBytes))
+                deferredBytes += eventBytes
+                if (!drainScheduled) {
+                    drainScheduled = true
+                    shouldSchedule = true
+                }
                 return@synchronized EventDispatchResult.Dispatched
             }
 
-            pruneExpiredLocked(now)
-            if (maxQueuedEvents == 0 || pendingQueue.size >= maxQueuedEvents) {
+            if (maxQueuedEvents == 0 ||
+                retainedCount >= maxQueuedEvents ||
+                eventBytes > maxQueuedBytes - retainedBytes
+            ) {
                 droppedFullCount++
                 return@synchronized EventDispatchResult.QueueFull
             }
 
-            pendingQueue.addLast(event)
+            pendingQueue.addLast(QueuedEvent(event, eventBytes))
+            pendingBytes += eventBytes
             EventDispatchResult.Queued
         }
 
-        val handler = receiverTask
-        if (handler != null) {
-            dispatcher.dispatch { deliverToReceiver(event, handler) }
-            return result
-        }
-
-        val target = consumerTask
-        if (target != null) {
-            val (activeConsumer, generation) = target
-            dispatcher.dispatch { deliverToConsumer(event, activeConsumer, generation) }
+        if (shouldSchedule) {
+            scheduleDrain()
         }
         return result
     }
@@ -549,62 +658,145 @@ public class NativeIntegrationHost private constructor(
             expired = expiredCount,
             droppedFull = droppedFullCount,
             rejected = rejectedCount,
-            queued = pendingQueue.size,
+            queued = pendingQueue.size + deferredQueue.size,
+            queuedBytes = pendingBytes + deferredBytes,
+            failed = failedCount,
         )
     }
 
-    private fun deliverToReceiver(event: NativeEvent, handler: (NativeEvent) -> Unit) {
-        val canDeliver = synchronized(lock) {
-            if (tornDown) return@synchronized false
-            if (isExpired(event, clockMs())) {
-                expiredCount++
-                return@synchronized false
-            }
-            true
-        }
-        if (!canDeliver) return
+    private fun hasDeliverableWorkLocked(): Boolean =
+        deferredQueue.isNotEmpty() || (consumer != null && pendingQueue.isNotEmpty())
 
-        handler(event)
-        synchronized(lock) { deliveredCount++ }
+    private fun scheduleDrain() {
+        try {
+            dispatcher.dispatch { drainDeliveries() }
+        } catch (t: Throwable) {
+            synchronized(lock) { drainScheduled = false }
+            throw t
+        }
     }
 
-    private fun deliverToConsumer(
-        event: NativeEvent,
-        targetConsumer: NativeEventConsumer,
-        expectedGeneration: Long,
-    ) {
-        val canDeliver = synchronized(lock) {
-            if (tornDown || consumerGeneration != expectedGeneration || consumer !== targetConsumer) {
-                return@synchronized false
+    private fun drainDeliveries() {
+        try {
+            while (true) {
+                val work: DeliveryWork? = synchronized(lock) {
+                    if (tornDown) {
+                        drainScheduled = false
+                        return@synchronized null
+                    }
+                    pruneExpiredLocked(clockMs())
+                    val activeConsumer = consumer
+                    when {
+                        activeConsumer != null && pendingQueue.isNotEmpty() -> {
+                            val next = pendingQueue.removeFirst()
+                            pendingBytes -= next.bytes
+                            DeliveryWork.Consumer(next.event, activeConsumer)
+                        }
+                        deferredQueue.isNotEmpty() -> {
+                            val next = deferredQueue.removeFirst()
+                            deferredBytes -= next.bytes
+                            when (next) {
+                                is DeferredDelivery.Receiver -> DeliveryWork.Receiver(next.event, next.handler)
+                                is DeferredDelivery.Consumer -> {
+                                    if (activeConsumer != null) {
+                                        DeliveryWork.Consumer(next.event, activeConsumer)
+                                    } else {
+                                        null
+                                    }
+                                }
+                            }
+                        }
+                        else -> {
+                            drainScheduled = false
+                            null
+                        }
+                    }
+                }
+                if (work == null) {
+                    val done = synchronized(lock) { !drainScheduled }
+                    if (done) return
+                    continue
+                }
+                when (work) {
+                    is DeliveryWork.Receiver -> {
+                        val failure = try {
+                            work.handler(work.event)
+                            null
+                        } catch (t: Throwable) {
+                            t
+                        }
+                        if (failure == null) {
+                            synchronized(lock) { deliveredCount++ }
+                        } else {
+                            synchronized(lock) { failedCount++ }
+                            reportDeliveryError(work.event, failure)
+                        }
+                    }
+                    is DeliveryWork.Consumer -> {
+                        var accepted = false
+                        val failure = try {
+                            accepted = work.target.onEvent(work.event)
+                            null
+                        } catch (t: Throwable) {
+                            t
+                        }
+                        if (failure == null) {
+                            synchronized(lock) {
+                                if (accepted) deliveredCount++ else rejectedCount++
+                            }
+                        } else {
+                            synchronized(lock) { failedCount++ }
+                            reportDeliveryError(work.event, failure)
+                        }
+                    }
+                }
             }
-            if (isExpired(event, clockMs())) {
-                expiredCount++
-                return@synchronized false
-            }
-            true
+        } catch (t: Throwable) {
+            synchronized(lock) { drainScheduled = false }
+            throw t
         }
-        if (!canDeliver) return
+    }
 
-        val accepted = targetConsumer.onEvent(event)
-        synchronized(lock) {
-            if (accepted) deliveredCount++ else rejectedCount++
+    private fun reportDeliveryError(event: NativeEvent, error: Throwable) {
+        val hook = onDeliveryError ?: return
+        try {
+            hook(event, error)
+        } catch (_: Throwable) {
+            // Error hooks must not abort remaining deliveries or wedge the drain loop.
         }
     }
 
     private fun pruneExpiredLocked(nowMs: Long) {
-        val iterator = pendingQueue.iterator()
-        while (iterator.hasNext()) {
-            if (isExpired(iterator.next(), nowMs)) {
-                iterator.remove()
+        val pendingIterator = pendingQueue.iterator()
+        while (pendingIterator.hasNext()) {
+            val entry = pendingIterator.next()
+            if (isExpired(entry.event, nowMs)) {
+                pendingBytes -= entry.bytes
+                pendingIterator.remove()
+                expiredCount++
+            }
+        }
+        val deferredIterator = deferredQueue.iterator()
+        while (deferredIterator.hasNext()) {
+            val entry = deferredIterator.next()
+            if (isExpired(entry.event, nowMs)) {
+                deferredBytes -= entry.bytes
+                deferredIterator.remove()
                 expiredCount++
             }
         }
     }
 
     private fun dispatchLifecycle(event: HostLifecycleEvent) {
+        var firstFailure: Throwable? = null
         for (listener in appListeners) {
-            listener.onLifecycle(event)
+            try {
+                listener.onLifecycle(event)
+            } catch (t: Throwable) {
+                if (firstFailure == null) firstFailure = t else firstFailure.addSuppressed(t)
+            }
         }
+        if (firstFailure != null) throw firstFailure
     }
 
     private fun detachListeners(
@@ -630,6 +822,53 @@ public class NativeIntegrationHost private constructor(
 
     public companion object {
         public const val DEFAULT_MAX_QUEUED_EVENTS: Int = 64
+        public const val DEFAULT_MAX_QUEUED_BYTES: Int = 256 * 1024
+
+        private fun utf8ByteCount(text: String): Long {
+            var bytes = 0L
+            var i = 0
+            while (i < text.length) {
+                val ch = text[i]
+                when {
+                    ch.code < 0x80 -> bytes += 1L
+                    ch.code < 0x800 -> bytes += 2L
+                    Character.isHighSurrogate(ch) && i + 1 < text.length && Character.isLowSurrogate(text[i + 1]) -> {
+                        bytes += 4L
+                        i++
+                    }
+                    else -> bytes += 3L
+                }
+                i++
+            }
+            return bytes
+        }
+
+        private fun estimateValueBytes(value: Value): Long = when (value) {
+            Value.Null -> 8L
+            is Value.Bool -> 8L
+            is Value.Number -> 16L
+            is Value.Str -> 16L + utf8ByteCount(value.value)
+            is Value.List -> {
+                var total = 24L
+                for (item in value.items) {
+                    total = (total + estimateValueBytes(item)).coerceAtMost(Int.MAX_VALUE.toLong())
+                }
+                total
+            }
+            is Value.Record -> {
+                var total = 32L
+                for ((key, field) in value.fields) {
+                    total = (total + 16L + utf8ByteCount(key) + estimateValueBytes(field))
+                        .coerceAtMost(Int.MAX_VALUE.toLong())
+                }
+                total
+            }
+        }
+
+        private fun estimateEventBytes(event: NativeEvent): Int {
+            val total = 32L + utf8ByteCount(event.channel) + estimateValueBytes(event.payload)
+            return total.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        }
 
         public fun create(
             platform: String,
@@ -638,6 +877,8 @@ public class NativeIntegrationHost private constructor(
             dispatcher: EventDispatcher,
             clockMs: () -> Long = System::currentTimeMillis,
             maxQueuedEvents: Int = DEFAULT_MAX_QUEUED_EVENTS,
+            maxQueuedBytes: Int = DEFAULT_MAX_QUEUED_BYTES,
+            onDeliveryError: ((NativeEvent, Throwable) -> Unit)? = null,
         ): NativeIntegrationHost {
             if (platform.isBlank()) {
                 throw NativeIntegrationException(
@@ -649,6 +890,12 @@ public class NativeIntegrationHost private constructor(
                 throw NativeIntegrationException(
                     NativeIntegrationError.InvalidConfiguration,
                     "maxQueuedEvents must not be negative: $maxQueuedEvents",
+                )
+            }
+            if (maxQueuedBytes < 0) {
+                throw NativeIntegrationException(
+                    NativeIntegrationError.InvalidConfiguration,
+                    "maxQueuedBytes must not be negative: $maxQueuedBytes",
                 )
             }
 
@@ -788,6 +1035,8 @@ public class NativeIntegrationHost private constructor(
                 dispatcher = dispatcher,
                 clockMs = clockMs,
                 maxQueuedEvents = maxQueuedEvents,
+                maxQueuedBytes = maxQueuedBytes,
+                onDeliveryError = onDeliveryError,
             )
         }
     }

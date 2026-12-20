@@ -55,6 +55,13 @@ export type CloseSessionArgs = {
 
 export type CloseSessionResult = boolean
 
+export type NextOpIdArgs = {
+	read course_id: string,
+	read session: Handle_tracker_repo_session,
+}
+
+export type NextOpIdResult = string
+
 -- Account-scoped course and attendance repository with offline caching, idempotent writes, and reconciliation.
 export type Repo = {
 	-- Opens a sealed repository session handle bound to an account.
@@ -69,6 +76,8 @@ export type Repo = {
 	read reconcile_write: (args: ReconcileWriteArgs) -> Pending<ReconcileWriteResult>,
 	-- Closes a repository session handle and releases its live streams.
 	read close_session: (args: CloseSessionArgs) -> CloseSessionResult,
+	-- Allocates a fresh monotonic write operation ID for a session.
+	read next_op_id: (args: NextOpIdArgs) -> NextOpIdResult,
 }
 
 local client: Repo = {
@@ -89,6 +98,9 @@ local client: Repo = {
 	end,
 	close_session = function(args: CloseSessionArgs): CloseSessionResult
 		return std.call_sync("@tracker/repo", 6, args)
+	end,
+	next_op_id = function(args: NextOpIdArgs): NextOpIdResult
+		return std.call_sync("@tracker/repo", 7, args)
 	end,
 }
 

@@ -12,7 +12,6 @@ import dev.perigee.api.PerigeeException
 import dev.perigee.api.TextPort
 import dev.perigee.app.plugins
 import dev.perigee.boltffi.BoltFfiEngine
-import dev.perigee.boltffi.generated.perigeeEngine
 import dev.perigee.builtins.BuiltinsPlatformPlugin
 import dev.perigee.compose.ComposeTextPort
 import dev.perigee.compose.PlatformRegistry
@@ -24,9 +23,7 @@ import kotlin.concurrent.thread
 /** Loads the native library, so call it on a background thread. */
 fun startEngine(
     text: TextPort, registry: PlatformRegistry, bundle: ByteArray, debug: Boolean = false,
-): PerigeeEngine = BoltFfiEngine(text, registry.controls, registry.design, registry.overrides) { renderer, port, sink, host ->
-    perigeeEngine(renderer, bundle, debug, port, sink, host)
-}
+): PerigeeEngine = BoltFfiEngine(text, registry.controls, registry.design, registry.overrides, bundle = bundle, debug = debug)
 
 /** A loaded engine with its retained text port and control registry, reused across in-host mounts. */
 class WarmEngine(

@@ -206,4 +206,211 @@ final class NativeIntegrationTests: XCTestCase {
         XCTAssertTrue(host.isTornDown)
         nowMs.value += 100
     }
+
+    func testStalledDispatcherBoundsDeferredDeliveriesByCountAndBytes() throws {
+        let nowMs = LockedBox<Int64>(100)
+        let queuedBlocks = LockedBox<[@Sendable () -> Void]>([])
+        let dispatcher = ClosureEventDispatcher { block in queuedBlocks.withLock { $0.append(block) } }
+        let receiverSeen = LockedBox<[NativeEvent]>([])
+
+        let rxPlugin = SimplePlugin(id: "@app/rx", platforms: ["ios"]) { reg in
+            try reg.receiver(channel: "app.rx") { ev in
+                receiverSeen.withLock { $0.append(ev) }
+            }
+        }
+
+        let host = try NativeIntegrationHost.create(
+            platform: "ios",
+            plugins: [rxPlugin],
+            dispatcher: dispatcher,
+            clockMs: { nowMs.value },
+            maxQueuedEvents: 2,
+            maxQueuedBytes: 1024
+        )
+
+        let consumerSeen = LockedBox<[NativeEvent]>([])
+        host.setEventConsumer { ev in
+            consumerSeen.withLock { $0.append(ev) }
+            return true
+        }
+
+        let c1 = NativeEvent(channel: "headless.ch", payload: .string("one"), expiresAtMs: 150)
+        let c2 = NativeEvent(channel: "headless.ch", payload: .string("two"), expiresAtMs: 300)
+        let c3 = NativeEvent(channel: "headless.ch", payload: .string("three"), expiresAtMs: 300)
+        let r1 = NativeEvent(channel: "app.rx", payload: .string("rx"), expiresAtMs: 300)
+
+        XCTAssertEqual(host.dispatchEvent(c1), .dispatched)
+        XCTAssertEqual(host.dispatchEvent(c2), .dispatched)
+        XCTAssertEqual(host.dispatchEvent(c3), .queueFull)
+        XCTAssertEqual(host.dispatchEvent(r1), .queueFull)
+        XCTAssertEqual(host.queuedEventCount, 2)
+        XCTAssertGreaterThan(host.queuedBytes, 0)
+        XCTAssertEqual(queuedBlocks.value.count, 1)
+
+        // Expiry frees slot and bytes in stalled queue.
+        nowMs.value = 150
+        XCTAssertEqual(host.dispatchEvent(r1), .dispatched)
+        XCTAssertEqual(host.queuedEventCount, 2)
+
+        while true {
+            var next: (@Sendable () -> Void)?
+            queuedBlocks.withLock { if !$0.isEmpty { next = $0.removeFirst() } }
+            guard let block = next else { break }
+            block()
+        }
+
+        XCTAssertEqual(consumerSeen.value, [c2])
+        XCTAssertEqual(receiverSeen.value, [r1])
+        XCTAssertEqual(host.queuedEventCount, 0)
+        XCTAssertEqual(host.queuedBytes, 0)
+        let stats = host.eventStats()
+        XCTAssertEqual(stats.delivered, 2)
+        XCTAssertEqual(stats.expired, 1)
+        XCTAssertEqual(stats.droppedFull, 2)
+        XCTAssertEqual(stats.queued, 0)
+        XCTAssertEqual(stats.queuedBytes, 0)
+
+        // Byte cap bounds waiting, consumer, and receiver events alike.
+        let byteBlocks = LockedBox<[@Sendable () -> Void]>([])
+        let byteRxSeen = LockedBox<[NativeEvent]>([])
+        let byteHost = try NativeIntegrationHost.create(
+            platform: "ios",
+            plugins: [SimplePlugin(id: "@app/byte-rx", platforms: ["ios"]) { reg in
+                try reg.receiver(channel: "app.rx") { ev in byteRxSeen.withLock { $0.append(ev) } }
+            }],
+            dispatcher: ClosureEventDispatcher { block in byteBlocks.withLock { $0.append(block) } },
+            clockMs: { nowMs.value },
+            maxQueuedEvents: 16,
+            maxQueuedBytes: 160
+        )
+
+        let medium = NativeEvent(channel: "headless.ch", payload: .string(String(repeating: "a", count: 80)))
+        let huge = NativeEvent(channel: "headless.ch", payload: .string(String(repeating: "b", count: 200)))
+        let mediumRx = NativeEvent(channel: "app.rx", payload: .string(String(repeating: "r", count: 80)))
+
+        XCTAssertEqual(byteHost.dispatchEvent(medium), .queued)
+        XCTAssertEqual(byteHost.dispatchEvent(medium), .queueFull)
+        XCTAssertEqual(byteHost.dispatchEvent(huge), .queueFull)
+        XCTAssertEqual(byteHost.dispatchEvent(mediumRx), .queueFull)
+        XCTAssertEqual(byteHost.queuedEventCount, 1)
+        XCTAssertGreaterThan(byteHost.queuedBytes, 0)
+        XCTAssertLessThanOrEqual(byteHost.queuedBytes, 160)
+
+        let byteConsumerSeen = LockedBox<[NativeEvent]>([])
+        byteHost.setEventConsumer { ev in
+            byteConsumerSeen.withLock { $0.append(ev) }
+            return true
+        }
+        XCTAssertEqual(byteHost.dispatchEvent(medium), .queueFull)
+
+        while true {
+            var next: (@Sendable () -> Void)?
+            byteBlocks.withLock { if !$0.isEmpty { next = $0.removeFirst() } }
+            guard let block = next else { break }
+            block()
+        }
+        XCTAssertEqual(byteConsumerSeen.value, [medium])
+        XCTAssertEqual(byteHost.queuedEventCount, 0)
+        XCTAssertEqual(byteHost.queuedBytes, 0)
+
+        XCTAssertEqual(byteHost.dispatchEvent(mediumRx), .dispatched)
+        XCTAssertEqual(byteHost.dispatchEvent(medium), .queueFull)
+        while true {
+            var next: (@Sendable () -> Void)?
+            byteBlocks.withLock { if !$0.isEmpty { next = $0.removeFirst() } }
+            guard let block = next else { break }
+            block()
+        }
+        XCTAssertEqual(byteRxSeen.value, [mediumRx])
+        XCTAssertEqual(byteHost.queuedBytes, 0)
+
+        XCTAssertThrowsError(
+            try NativeIntegrationHost.create(
+                platform: "ios",
+                dispatcher: ClosureEventDispatcher { $0() },
+                maxQueuedBytes: -1
+            )
+        ) { err in
+            XCTAssertEqual((err as? NativeIntegrationException)?.error, .invalidConfiguration)
+        }
+    }
+
+    func testReplacingConsumerPreservesOnlyOfflineEvents() throws {
+        let queuedBlocks = LockedBox<[@Sendable () -> Void]>([])
+        let dispatcher = ClosureEventDispatcher { block in queuedBlocks.withLock { $0.append(block) } }
+        let host = try NativeIntegrationHost.create(
+            platform: "ios",
+            dispatcher: dispatcher,
+            maxQueuedEvents: 8
+        )
+
+        let e1 = NativeEvent(channel: "headless.sync", payload: .string("buffered-1"))
+        let e2 = NativeEvent(channel: "headless.sync", payload: .string("buffered-2"))
+        let e3 = NativeEvent(channel: "headless.sync", payload: .string("deferred-3"))
+
+        XCTAssertEqual(host.dispatchEvent(e1), .queued)
+        XCTAssertEqual(host.dispatchEvent(e2), .queued)
+
+        let firstSeen = LockedBox<[NativeEvent]>([])
+        let secondSeen = LockedBox<[NativeEvent]>([])
+        host.setEventConsumer { ev in
+            firstSeen.withLock { $0.append(ev) }
+            return true
+        }
+        XCTAssertEqual(host.dispatchEvent(e3), .dispatched)
+
+        // Replace consumer before stalled dispatcher drains.
+        host.setEventConsumer { ev in
+            secondSeen.withLock { $0.append(ev) }
+            return true
+        }
+        while true {
+            var next: (@Sendable () -> Void)?
+            queuedBlocks.withLock { if !$0.isEmpty { next = $0.removeFirst() } }
+            guard let block = next else { break }
+            block()
+        }
+
+        XCTAssertTrue(firstSeen.value.isEmpty)
+        XCTAssertEqual(secondSeen.value, [e1, e2])
+        XCTAssertEqual(host.queuedEventCount, 0)
+        XCTAssertEqual(host.queuedBytes, 0)
+        XCTAssertEqual(host.eventStats().delivered, 2)
+
+        // Detaching consumer cancels consumer-targeted deferred deliveries while keeping offline-buffered events.
+        let e4 = NativeEvent(channel: "headless.sync", payload: .string("buffered-4"))
+        let e5 = NativeEvent(channel: "headless.sync", payload: .string("deferred-5"))
+        host.setEventConsumer(nil)
+        XCTAssertEqual(host.dispatchEvent(e4), .queued)
+        let thirdSeen = LockedBox<[NativeEvent]>([])
+        host.setEventConsumer { ev in
+            thirdSeen.withLock { $0.append(ev) }
+            return true
+        }
+        XCTAssertEqual(host.dispatchEvent(e5), .dispatched)
+        host.setEventConsumer(nil)
+        while true {
+            var next: (@Sendable () -> Void)?
+            queuedBlocks.withLock { if !$0.isEmpty { next = $0.removeFirst() } }
+            guard let block = next else { break }
+            block()
+        }
+        XCTAssertTrue(thirdSeen.value.isEmpty)
+        XCTAssertEqual(host.queuedEventCount, 1)
+
+        let fourthSeen = LockedBox<[NativeEvent]>([])
+        host.setEventConsumer { ev in
+            fourthSeen.withLock { $0.append(ev) }
+            return true
+        }
+        while true {
+            var next: (@Sendable () -> Void)?
+            queuedBlocks.withLock { if !$0.isEmpty { next = $0.removeFirst() } }
+            guard let block = next else { break }
+            block()
+        }
+        XCTAssertEqual(fourthSeen.value, [e4])
+        XCTAssertEqual(host.queuedEventCount, 0)
+        XCTAssertEqual(host.queuedBytes, 0)
+    }
 }

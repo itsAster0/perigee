@@ -70,6 +70,12 @@ public interface PerigeeEngine : AutoCloseable {
     /** [input] is plain data: see [Protocol.encodeData]. */
     public fun mount(surface: Int, environment: Environment, input: Any? = null, headless: Boolean = false): MountId
 
+    /** Admit the initial turn with these grants or reject it before creating a mount. */
+    public fun mountWithGrants(surface: Int, environment: Environment, input: Any?, headless: Boolean, grants: List<String>): MountId {
+        if (grants.isNotEmpty()) throw PerigeeException(ErrorCode.Unavailable, "Initial grants unsupported")
+        return mount(surface, environment, input, headless)
+    }
+
     /** Preserve accepted events and apply these providers with the next attachment. */
     public fun prepareDesign(mount: MountId, design: String?, overrides: Map<String, String>)
 
@@ -120,4 +126,11 @@ public interface Attachment {
     public fun resync(seen: Long)
     public fun confirmHealthy(seen: Long)
     public fun detach()
+}
+
+/** Renderer-free work. Deadlines and event lifetimes are durations in milliseconds. */
+public interface HeadlessEngine {
+    public fun startHeadless(environment: Environment, input: Any?, channels: List<String>, grants: List<String>, deadlineMs: Long): Long
+    public fun sendHostEvent(channel: String, payload: Any?, ttlMs: Long)
+    public fun cancelHeadless(context: Long)
 }

@@ -636,4 +636,353 @@ class NativeIntegrationTest {
             (deniedAfterTeardown.exceptionOrNull() as NativeIntegrationException).error,
         )
     }
+
+    @Test
+    fun `stalled dispatcher bounds deferred consumer and receiver deliveries by count and bytes`() {
+        var now = 100L
+        val dispatcher = ManualDispatcher()
+        val receiverSeen = mutableListOf<NativeEvent>()
+        val rxPlugin = plugin("@acme/rx") { r ->
+            r.receiver("app.rx") { event -> receiverSeen += event }
+        }
+        val host = NativeIntegrationHost.create(
+            platform = "android",
+            plugins = listOf(rxPlugin),
+            dispatcher = dispatcher,
+            clockMs = { now },
+            maxQueuedEvents = 2,
+            maxQueuedBytes = 1024,
+        )
+
+        val consumerSeen = mutableListOf<NativeEvent>()
+        host.setEventConsumer { event ->
+            consumerSeen += event
+            true
+        }
+
+        val c1 = NativeEvent("headless.ch", Value.Str("one"), expiresAtMs = 150L)
+        val c2 = NativeEvent("headless.ch", Value.Str("two"), expiresAtMs = 300L)
+        val c3 = NativeEvent("headless.ch", Value.Str("three"), expiresAtMs = 300L)
+        val r1 = NativeEvent("app.rx", Value.Str("rx"), expiresAtMs = 300L)
+
+        // Installed consumer cannot enqueue unlimited deferred deliveries when dispatcher is stalled.
+        assertEquals(EventDispatchResult.Dispatched, host.dispatchEvent(c1))
+        assertEquals(EventDispatchResult.Dispatched, host.dispatchEvent(c2))
+        assertEquals(EventDispatchResult.QueueFull, host.dispatchEvent(c3))
+        assertEquals(EventDispatchResult.QueueFull, host.dispatchEvent(r1))
+        assertEquals(2, host.queuedEventCount)
+        assertTrue(host.queuedBytes > 0)
+        assertEquals(1, dispatcher.pendingCount)
+
+        // Advancing clock past c1's expiry frees its slot and bytes for r1.
+        now = 150L
+        assertEquals(EventDispatchResult.Dispatched, host.dispatchEvent(r1))
+        assertEquals(2, host.queuedEventCount)
+
+        dispatcher.runAll()
+        assertEquals(listOf(c2), consumerSeen)
+        assertEquals(listOf(r1), receiverSeen)
+        assertEquals(0, host.queuedEventCount)
+        assertEquals(0, host.queuedBytes)
+        val stats = host.eventStats()
+        assertEquals(2L, stats.delivered)
+        assertEquals(1L, stats.expired)
+        assertEquals(2L, stats.droppedFull)
+        assertEquals(0, stats.queued)
+        assertEquals(0, stats.queuedBytes)
+
+        // Byte cap applies equally to waiting events, consumer deliveries, and receiver deliveries.
+        val byteDispatcher = ManualDispatcher()
+        val byteReceiverSeen = mutableListOf<NativeEvent>()
+        val byteHost = NativeIntegrationHost.create(
+            platform = "android",
+            plugins = listOf(plugin("@acme/byte-rx") { r -> r.receiver("app.rx") { byteReceiverSeen += it } }),
+            dispatcher = byteDispatcher,
+            clockMs = { now },
+            maxQueuedEvents = 16,
+            maxQueuedBytes = 160,
+        )
+        val medium = NativeEvent("headless.ch", Value.Str("a".repeat(80)))
+        val huge = NativeEvent("headless.ch", Value.Str("b".repeat(200)))
+
+        // Waiting for consumer: enforces byte cap even well below event count cap.
+        assertEquals(EventDispatchResult.Queued, byteHost.dispatchEvent(medium))
+        assertEquals(EventDispatchResult.QueueFull, byteHost.dispatchEvent(medium))
+        assertEquals(EventDispatchResult.QueueFull, byteHost.dispatchEvent(huge))
+        assertEquals(1, byteHost.queuedEventCount)
+        assertTrue(byteHost.queuedBytes in 1..160)
+
+        // Receiver delivery shares the same retained byte budget while dispatcher is stalled.
+        val mediumRx = NativeEvent("app.rx", Value.Str("r".repeat(80)))
+        assertEquals(EventDispatchResult.QueueFull, byteHost.dispatchEvent(mediumRx))
+
+        // Install consumer and drain; retained bytes drop to 0 and capacity opens back up.
+        val byteConsumerSeen = mutableListOf<NativeEvent>()
+        byteHost.setEventConsumer { event ->
+            byteConsumerSeen += event
+            true
+        }
+        assertEquals(EventDispatchResult.QueueFull, byteHost.dispatchEvent(medium))
+        byteDispatcher.runAll()
+        assertEquals(listOf(medium), byteConsumerSeen)
+        assertEquals(0, byteHost.queuedEventCount)
+        assertEquals(0, byteHost.queuedBytes)
+
+        assertEquals(EventDispatchResult.Dispatched, byteHost.dispatchEvent(mediumRx))
+        assertEquals(EventDispatchResult.QueueFull, byteHost.dispatchEvent(medium))
+        byteDispatcher.runAll()
+        assertEquals(listOf(mediumRx), byteReceiverSeen)
+        assertEquals(0, byteHost.queuedBytes)
+
+        assertFailsWith<NativeIntegrationException> {
+            NativeIntegrationHost.create(
+                platform = "android",
+                dispatcher = ManualDispatcher(),
+                maxQueuedBytes = -1,
+            )
+        }.also { assertEquals(NativeIntegrationError.InvalidConfiguration, it.error) }
+    }
+
+    @Test
+    fun `replacing event consumer preserves only offline events`() {
+        val dispatcher = ManualDispatcher()
+        val host = NativeIntegrationHost.create(
+            platform = "android",
+            dispatcher = dispatcher,
+            maxQueuedEvents = 8,
+        )
+
+        val e1 = NativeEvent("headless.sync", Value.Str("buffered-1"))
+        val e2 = NativeEvent("headless.sync", Value.Str("buffered-2"))
+        val e3 = NativeEvent("headless.sync", Value.Str("deferred-3"))
+
+        assertEquals(EventDispatchResult.Queued, host.dispatchEvent(e1))
+        assertEquals(EventDispatchResult.Queued, host.dispatchEvent(e2))
+
+        val firstSeen = mutableListOf<NativeEvent>()
+        val secondSeen = mutableListOf<NativeEvent>()
+        host.setEventConsumer { event ->
+            firstSeen += event
+            true
+        }
+        assertEquals(EventDispatchResult.Dispatched, host.dispatchEvent(e3))
+
+        // Replace consumer before stalled dispatcher drains; only offline events go to the replacement.
+        host.setEventConsumer { event ->
+            secondSeen += event
+            true
+        }
+        dispatcher.runAll()
+
+        assertTrue(firstSeen.isEmpty())
+        assertEquals(listOf(e1, e2), secondSeen)
+        assertEquals(0, host.queuedEventCount)
+        assertEquals(0, host.queuedBytes)
+        assertEquals(2L, host.eventStats().delivered)
+
+        // Clearing a consumer cancels consumer-targeted deferred deliveries but preserves offline-buffered events.
+        val e4 = NativeEvent("headless.sync", Value.Str("buffered-4"))
+        host.setEventConsumer(null)
+        assertEquals(EventDispatchResult.Queued, host.dispatchEvent(e4))
+        val thirdSeen = mutableListOf<NativeEvent>()
+        host.setEventConsumer { event ->
+            thirdSeen += event
+            true
+        }
+        val e5 = NativeEvent("headless.sync", Value.Str("deferred-5"))
+        assertEquals(EventDispatchResult.Dispatched, host.dispatchEvent(e5))
+        host.setEventConsumer(null)
+        dispatcher.runAll()
+        assertTrue(thirdSeen.isEmpty())
+        assertEquals(1, host.queuedEventCount)
+
+        val fourthSeen = mutableListOf<NativeEvent>()
+        host.setEventConsumer { event ->
+            fourthSeen += event
+            true
+        }
+        dispatcher.runAll()
+        assertEquals(listOf(e4), fourthSeen)
+        assertEquals(0, host.queuedEventCount)
+        assertEquals(0, host.queuedBytes)
+    }
+
+    @Test
+    fun `throwing activity attach rolls back attached listeners and isolates rollback errors`() {
+        val log = mutableListOf<String>()
+        var failSecondAttach = true
+        var failFirstDetach = false
+
+        val p1 = plugin("@acme/l1") { r ->
+            r.activityListener {
+                object : ActivityLifecycleListener {
+                    override fun onAttach(activityToken: Any) {
+                        log += "attach:1:$activityToken"
+                    }
+
+                    override fun onDetach(activityToken: Any) {
+                        log += "detach:1:$activityToken"
+                        if (failFirstDetach) throw IllegalStateException("detach-1-boom")
+                    }
+                }
+            }
+        }
+        val p2 = plugin("@acme/l2") { r ->
+            r.activityListener {
+                object : ActivityLifecycleListener {
+                    override fun onAttach(activityToken: Any) {
+                        log += "attach:2:$activityToken"
+                        if (failSecondAttach) throw IllegalArgumentException("attach-2-boom")
+                    }
+
+                    override fun onDetach(activityToken: Any) {
+                        log += "detach:2:$activityToken"
+                    }
+                }
+            }
+        }
+        val p3 = plugin("@acme/l3") { r ->
+            r.activityListener {
+                object : ActivityLifecycleListener {
+                    override fun onAttach(activityToken: Any) {
+                        log += "attach:3:$activityToken"
+                    }
+
+                    override fun onDetach(activityToken: Any) {
+                        log += "detach:3:$activityToken"
+                    }
+                }
+            }
+        }
+
+        val host = NativeIntegrationHost.create(
+            platform = "android",
+            plugins = listOf(p1, p2, p3),
+            dispatcher = ManualDispatcher(),
+        )
+
+        failFirstDetach = true
+        val attachErr = assertFailsWith<IllegalArgumentException> {
+            host.attachActivity("act-1")
+        }
+        assertEquals("attach-2-boom", attachErr.message)
+        assertEquals(1, attachErr.suppressedExceptions.size)
+        assertEquals("detach-1-boom", attachErr.suppressedExceptions.single().message)
+        assertEquals(0, host.attachedActivityCount)
+        assertEquals(listOf("attach:1:act-1", "attach:2:act-1", "detach:1:act-1"), log)
+
+        // Teardown must not invoke onDetach on rolled-back or unattached listeners.
+        log.clear()
+        failFirstDetach = false
+        failSecondAttach = false
+        host.attachActivity("act-1")
+        assertEquals(1, host.attachedActivityCount)
+        host.onTeardown()
+        assertEquals(0, host.attachedActivityCount)
+        assertEquals(
+            listOf(
+                "attach:1:act-1",
+                "attach:2:act-1",
+                "attach:3:act-1",
+                "detach:3:act-1",
+                "detach:2:act-1",
+                "detach:1:act-1",
+            ),
+            log,
+        )
+    }
+
+    @Test
+    fun `lifecycle callbacks and event deliveries isolate exceptions across listeners and events`() {
+        val lifecycleLog = mutableListOf<String>()
+        val p1 = plugin("@acme/app1") { r ->
+            r.appListener { event ->
+                lifecycleLog += "1:$event"
+                if (event == HostLifecycleEvent.Startup || event == HostLifecycleEvent.Foreground) {
+                    throw IllegalStateException("app1-$event")
+                }
+            }
+        }
+        val p2 = plugin("@acme/app2") { r ->
+            r.appListener { event -> lifecycleLog += "2:$event" }
+        }
+        val p3 = plugin("@acme/app3") { r ->
+            r.appListener { event ->
+                lifecycleLog += "3:$event"
+                if (event == HostLifecycleEvent.Startup) {
+                    throw IllegalArgumentException("app3-$event")
+                }
+            }
+        }
+
+        val dispatcher = ManualDispatcher()
+        val rxReceived = mutableListOf<String>()
+        val rxPlugin = plugin("@acme/rx") { r ->
+            r.receiver("app.rx") { event ->
+                val text = (event.payload as Value.Str).value
+                rxReceived += text
+                if (text == "boom") throw RuntimeException("rx-boom")
+            }
+        }
+        val deliveryErrors = mutableListOf<Pair<String, String>>()
+        val host = NativeIntegrationHost.create(
+            platform = "android",
+            plugins = listOf(p1, p2, p3, rxPlugin),
+            dispatcher = dispatcher,
+            onDeliveryError = { event, err ->
+                deliveryErrors += event.channel to (err.message ?: "")
+                if (event.channel == "headless.ch") throw IllegalStateException("error-hook-boom")
+            },
+        )
+
+        // Startup delivers to every listener despite multiple throwing listeners.
+        val startupErr = assertFailsWith<IllegalStateException> { host.onStartup() }
+        assertEquals("app1-Startup", startupErr.message)
+        assertEquals(1, startupErr.suppressedExceptions.size)
+        assertEquals("app3-Startup", startupErr.suppressedExceptions.single().message)
+        assertTrue(host.isStarted)
+
+        val fgErr = assertFailsWith<IllegalStateException> { host.onForeground() }
+        assertEquals("app1-Foreground", fgErr.message)
+        host.onBackground()
+        assertEquals(
+            listOf(
+                "1:Startup", "2:Startup", "3:Startup",
+                "1:Foreground", "2:Foreground", "3:Foreground",
+                "1:Background", "2:Background", "3:Background",
+            ),
+            lifecycleLog,
+        )
+
+        // Throwing receiver and throwing consumer must not abort remaining deliveries or wedge the pump.
+        val consumerReceived = mutableListOf<String>()
+        host.setEventConsumer { event ->
+            val text = (event.payload as Value.Str).value
+            consumerReceived += text
+            if (text == "boom") throw RuntimeException("consumer-boom")
+            true
+        }
+
+        assertEquals(EventDispatchResult.Dispatched, host.dispatchEvent(NativeEvent("app.rx", Value.Str("boom"))))
+        assertEquals(EventDispatchResult.Dispatched, host.dispatchEvent(NativeEvent("app.rx", Value.Str("ok-rx"))))
+        assertEquals(EventDispatchResult.Dispatched, host.dispatchEvent(NativeEvent("headless.ch", Value.Str("boom"))))
+        assertEquals(EventDispatchResult.Dispatched, host.dispatchEvent(NativeEvent("headless.ch", Value.Str("ok-consumer"))))
+
+        dispatcher.runAll()
+        assertEquals(listOf("boom", "ok-rx"), rxReceived)
+        assertEquals(listOf("boom", "ok-consumer"), consumerReceived)
+        assertEquals(listOf("app.rx" to "rx-boom", "headless.ch" to "consumer-boom"), deliveryErrors)
+
+        val stats = host.eventStats()
+        assertEquals(2L, stats.delivered)
+        assertEquals(2L, stats.failed)
+        assertEquals(0, stats.queued)
+        assertEquals(0, stats.queuedBytes)
+
+        // Further deliveries after errors still drain normally.
+        assertEquals(EventDispatchResult.Dispatched, host.dispatchEvent(NativeEvent("headless.ch", Value.Str("after"))))
+        dispatcher.runAll()
+        assertEquals(listOf("boom", "ok-consumer", "after"), consumerReceived)
+        assertEquals(3L, host.eventStats().delivered)
+    }
 }

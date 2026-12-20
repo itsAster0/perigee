@@ -139,6 +139,7 @@ public protocol PerigeeEngine: AnyObject {
 
     /// Mounts a surface with initial surroundings and optional plain host data.
     func mount(surface: Int32, environment: Environment, input: PerigeeData?, headless: Bool) throws -> MountId
+    func mount(surface: Int32, environment: Environment, input: PerigeeData?, headless: Bool, grants: [String]) throws -> MountId
 
     /// Prepares a live design/control override switch to take effect on the next attachment.
     func prepareDesign(mount: MountId, design: String?, overrides: [String: String]) throws
@@ -153,16 +154,16 @@ public protocol PerigeeEngine: AnyObject {
     func dispose(mount: MountId)
 
     /// Replaces user grants for the active mount on `surface`.
-    func setSurfaceGrants(surface: Int32, grants: [String])
+    func setSurfaceGrants(surface: Int32, grants: [String]) throws
 
     /// Revokes `grant` across all active/pending mounts and headless contexts.
-    func revokeGrant(_ grant: String)
+    func revokeGrant(_ grant: String) throws
 
     /// Retires `session`, cancelling work, releasing leases, and unmounting its surfaces.
-    func retireSession(_ session: UInt64)
+    func retireSession(_ session: UInt64) throws
 
     /// Signals host memory pressure so the engine trims reconstructible caches.
-    func memoryPressure(_ level: MemoryPressure)
+    func memoryPressure(_ level: MemoryPressure) throws
 
     @discardableResult
     func addListener(_ listener: @escaping MountListener) -> ListenerToken
@@ -173,6 +174,13 @@ public protocol PerigeeEngine: AnyObject {
 }
 
 public extension PerigeeEngine {
+    func mount(surface: Int32, environment: Environment, input: PerigeeData?, headless: Bool, grants: [String]) throws -> MountId {
+        guard grants.isEmpty else {
+            throw PerigeeError(code: .unavailable, reason: "Initial grants unsupported")
+        }
+        return try mount(surface: surface, environment: environment, input: input, headless: headless)
+    }
+
     func loadBundle() throws -> String {
         try loadBundle(targeting: [:])
     }
@@ -181,10 +189,10 @@ public extension PerigeeEngine {
         try mount(surface: surface, environment: environment, input: input, headless: false)
     }
 
-    func setSurfaceGrants(surface: Int32, grants: [String]) {}
-    func revokeGrant(_ grant: String) {}
-    func retireSession(_ session: UInt64) {}
-    func memoryPressure(_ level: MemoryPressure) {}
+    func setSurfaceGrants(surface: Int32, grants: [String]) throws {}
+    func revokeGrant(_ grant: String) throws {}
+    func retireSession(_ session: UInt64) throws {}
+    func memoryPressure(_ level: MemoryPressure) throws {}
 }
 
 /// One renderer connection to a mount. Retired automatically on `detach()` or takeover.
@@ -205,4 +213,11 @@ public protocol Attachment: AnyObject {
     func resync(seen: UInt64) throws
     func confirmHealthy(seen: UInt64) throws
     func detach()
+}
+
+/// Renderer-free work. Deadlines and event lifetimes are durations in milliseconds.
+public protocol HeadlessEngine: AnyObject {
+    func startHeadless(environment: Environment, input: PerigeeData?, channels: [String], grants: [String], deadlineMs: UInt64) throws -> UInt64
+    func sendHostEvent(channel: String, payload: PerigeeData, ttlMs: UInt64) throws
+    func cancelHeadless(context: UInt64) throws
 }

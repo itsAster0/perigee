@@ -21,7 +21,6 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import dev.perigee.api.PerigeeEngine
 import dev.perigee.boltffi.BoltFfiEngine
-import dev.perigee.boltffi.generated.perigeeEngine
 import dev.perigee.builtins.generated.ButtonProps
 import dev.perigee.builtins.generated.ScrollProps
 import dev.perigee.builtins.generated.TextProps
@@ -262,10 +261,7 @@ class MainActivity : Activity() {
                     textPort,
                     registry.controls,
                     registry.design,
-                    registry.overrides,
-                ) { renderer, port, sink, hostCallback ->
-                    perigeeEngine(renderer, bundle, isDebuggable, port, sink, hostCallback)
-                }
+                    registry.overrides, bundle = bundle, debug = isDebuggable)
                 runCatching { engine.loadBundle() }.onFailure { engine.close() }.getOrThrow()
                 feedThread.join()
                 val (feed, initialInput) = runCatching { checkNotNull(feedRef.get()).getOrThrow() }

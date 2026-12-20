@@ -42,7 +42,6 @@ public enum PerigeeData: Equatable, Hashable, Sendable {
 /// Perigee Protocol v3 binary encoder and decoder, byte-for-byte compatible with Rust and Kotlin.
 public enum PerigeeProtocol {
     public static let version: UInt16 = 3
-    private static let maxMessage = 8 * 1024 * 1024
 
     public static func decode(_ bytes: Data) throws -> ToRenderer {
         try read(bytes) { try $0.readToRenderer() }
@@ -81,7 +80,7 @@ public enum PerigeeProtocol {
             throw ProtocolError(.tooLarge, "text batch over its limit")
         }
         return try write { writer in
-            writer.u32(UInt32(metrics.count))
+            try writer.u32(UInt32(metrics.count))
             for item in metrics {
                 try writer.writeTextMetrics(item)
             }
@@ -97,12 +96,18 @@ public enum PerigeeProtocol {
     }
 
     public static func encodeData(_ value: PerigeeData) throws -> Data {
-        try write { try $0.writeData(value, depth: 0) }
+        try write {
+            var budget = DataBudget()
+            try $0.writeData(value, depth: 0, budget: &budget)
+        }
     }
 
     /// Encodes untyped Foundation/Swift data, rejecting handles with `.handleNotAllowed`.
     public static func encodeAnyData(_ value: Any?) throws -> Data {
-        try write { try $0.writeAnyData(value, depth: 0) }
+        try write {
+            var budget = DataBudget()
+            try $0.writeAnyData(value, depth: 0, budget: &budget)
+        }
     }
 
     public static func decodeData(_ bytes: Data) throws -> PerigeeData {
@@ -130,14 +135,18 @@ public enum PerigeeProtocol {
 
     private static func write(body: (inout Writer) throws -> Void) throws -> Data {
         var writer = Writer()
-        writer.u16(version)
+        try writer.u16(version)
         try body(&writer)
         return writer.finish()
     }
 }
 
+private let maxMessage = 8 * 1024 * 1024
 private let maxTextBytes = 64 * 1024
 private let maxTextBatch = 4096
+private let maxSpans = 256
+private let maxScopes = 16
+private let maxMapEntries = 1024
 private let maxDataDepth = 32
 private let maxDataEntries = 10_000
 private let maxDataBytes = 2 * 1024 * 1024
@@ -306,7 +315,7 @@ private struct Reader {
         readKey: (inout Reader) throws -> K,
         readValue: (inout Reader) throws -> V
     ) throws -> [K: V] {
-        let n = try count(smallest: 2, limit: 1024)
+        let n = try count(smallest: 2, limit: maxMapEntries)
         var result: [K: V] = [:]
         result.reserveCapacity(n)
         var last: K?
@@ -432,8 +441,8 @@ private struct Reader {
         case 5: return .choice(try u16())
         case 6: return .color(try readColor())
         case 7: return .length(try readLength())
-        case 8: return .spans(try list(smallest: 8, limit: 256) { try $0.readSpan() })
-        case 9: return .scopes(try list(smallest: 4, limit: 16) { try $0.readScope() })
+        case 8: return .spans(try list(smallest: 8, limit: maxSpans) { try $0.readSpan() })
+        case 9: return .scopes(try list(smallest: 4, limit: maxScopes) { try $0.readScope() })
         case 10: return .handle(try readHandleLease())
         default: throw ProtocolError(.unknownTag, "unknown value")
         }
@@ -510,13 +519,13 @@ private struct Reader {
             let base = try u64()
             let revision = try u64()
             let env = try u64()
-            let ops = try list(smallest: 9, limit: Int(Int32.max)) { try $0.readOp() }
+            let ops = try list(smallest: 9, limit: maxMessage) { try $0.readOp() }
             return .batch(Batch(target: target, base: base, revision: revision, environment: env, ops: ops))
         case 2:
             let target = try readTarget()
             let revision = try u64()
             let env = try u64()
-            let nodes = try list(smallest: 41, limit: Int(Int32.max)) { try $0.readNodeRecord() }
+            let nodes = try list(smallest: 41, limit: maxMessage) { try $0.readNodeRecord() }
             return .snapshot(Snapshot(target: target, revision: revision, environment: env, nodes: nodes))
         default:
             throw ProtocolError(.unknownTag, "unknown message")
@@ -687,7 +696,7 @@ private struct Reader {
     }
 
     mutating func readTextRequest() throws -> TextRequest {
-        let spans = try list(smallest: 7, limit: 256) { r in
+        let spans = try list(smallest: 7, limit: maxSpans) { r in
             MetricSpan(
                 text: try r.string(),
                 size: try r.optional { try $0.f64() },
@@ -751,8 +760,8 @@ private struct Reader {
     mutating func readTextMetrics() throws -> TextMetrics {
         let width = try i32()
         let height = try i32()
-        let baselines = try list(smallest: 4, limit: 65_536) { try $0.f32() }
-        let lineEnds = try list(smallest: 4, limit: 65_536) { try $0.i32() }
+        let baselines = try list(smallest: 4, limit: maxTextBytes) { try $0.f32() }
+        let lineEnds = try list(smallest: 4, limit: maxTextBytes) { try $0.i32() }
         let lines = try i32()
         let overflow = try bool()
         return TextMetrics(
@@ -777,48 +786,58 @@ private struct Writer {
         Data(buffer)
     }
 
-    mutating func u8(_ value: UInt8) {
+    private func checkRoom(_ count: Int) throws {
+        if count > maxMessage - buffer.count {
+            throw ProtocolError(.tooLarge, "message over its limit")
+        }
+    }
+
+    mutating func u8(_ value: UInt8) throws {
+        try checkRoom(1)
         buffer.append(value)
     }
 
-    mutating func u16(_ value: UInt16) {
+    mutating func u16(_ value: UInt16) throws {
+        try checkRoom(2)
         buffer.append(UInt8(truncatingIfNeeded: value))
         buffer.append(UInt8(truncatingIfNeeded: value >> 8))
     }
 
-    mutating func u32(_ value: UInt32) {
+    mutating func u32(_ value: UInt32) throws {
+        try checkRoom(4)
         buffer.append(UInt8(truncatingIfNeeded: value))
         buffer.append(UInt8(truncatingIfNeeded: value >> 8))
         buffer.append(UInt8(truncatingIfNeeded: value >> 16))
         buffer.append(UInt8(truncatingIfNeeded: value >> 24))
     }
 
-    mutating func i32(_ value: Int32) {
-        u32(UInt32(bitPattern: value))
+    mutating func i32(_ value: Int32) throws {
+        try u32(UInt32(bitPattern: value))
     }
 
-    mutating func u64(_ value: UInt64) {
+    mutating func u64(_ value: UInt64) throws {
+        try checkRoom(8)
         for i in 0..<8 {
             buffer.append(UInt8(truncatingIfNeeded: value >> UInt64(i * 8)))
         }
     }
 
-    mutating func bool(_ value: Bool) {
-        u8(value ? 1 : 0)
+    mutating func bool(_ value: Bool) throws {
+        try u8(value ? 1 : 0)
     }
 
     mutating func f32(_ value: Float) throws {
         guard value.isFinite else {
             throw ProtocolError(.notFinite, "number is not finite")
         }
-        u32(value.bitPattern)
+        try u32(value.bitPattern)
     }
 
     mutating func f64(_ value: Double) throws {
         guard value.isFinite else {
             throw ProtocolError(.notFinite, "number is not finite")
         }
-        u64(value.bitPattern)
+        try u64(value.bitPattern)
     }
 
     mutating func string(_ text: String) throws {
@@ -826,122 +845,146 @@ private struct Writer {
         if utf8.count > maxTextBytes {
             throw ProtocolError(.tooLarge, "text over its limit")
         }
-        i32(Int32(utf8.count))
+        try checkRoom(4 + utf8.count)
+        try i32(Int32(utf8.count))
+        buffer.append(contentsOf: utf8)
+    }
+
+    mutating func writeDataString(_ text: String, budget: inout DataBudget) throws {
+        let utf8 = Array(text.utf8)
+        if utf8.count > maxTextBytes {
+            throw ProtocolError(.tooLarge, "text over its limit")
+        }
+        try budget.chargeBytes(utf8.count)
+        try checkRoom(4 + utf8.count)
+        try i32(Int32(utf8.count))
         buffer.append(contentsOf: utf8)
     }
 
     mutating func optional<T>(_ value: T?, _ write: (inout Writer, T) throws -> Void) throws {
         if let value {
-            bool(true)
+            try bool(true)
             try write(&self, value)
         } else {
-            bool(false)
+            try bool(false)
         }
     }
 
-    mutating func writeTarget(_ target: Target) {
-        i32(target.surface)
-        i32(target.mountGeneration)
-        u64(target.attachment)
+    mutating func writeTarget(_ target: Target) throws {
+        try i32(target.surface)
+        try i32(target.mountGeneration)
+        try u64(target.attachment)
     }
 
-    mutating func writeHandleLease(_ lease: HandleLease) {
-        u64(lease.leaseId)
-        u64(lease.attachment)
-        u64(lease.kindHash)
-        u64(lease.generation)
+    mutating func writeHandleLease(_ lease: HandleLease) throws {
+        try u64(lease.leaseId)
+        try u64(lease.attachment)
+        try u64(lease.kindHash)
+        try u64(lease.generation)
     }
 
-    mutating func writeColor(_ color: ColorValue) {
+    mutating func writeColor(_ color: ColorValue) throws {
         switch color {
         case let .role(role, part):
-            u8(1)
-            u8(role.rawValue)
-            u8(part.rawValue)
+            try u8(1)
+            try u8(role.rawValue)
+            try u8(part.rawValue)
         case let .literal(light, dark, lightContrast, darkContrast):
-            u8(2)
-            u32(light)
-            u32(dark)
-            u32(lightContrast)
-            u32(darkContrast)
+            try u8(2)
+            try u32(light)
+            try u32(dark)
+            try u32(lightContrast)
+            try u32(darkContrast)
         }
     }
 
     mutating func writeLength(_ length: LengthValue) throws {
         switch length {
         case .auto:
-            u8(0)
+            try u8(0)
         case let .fixed(v):
-            u8(1)
+            try u8(1)
             try f64(v)
         case let .percent(v):
-            u8(2)
+            try u8(2)
             try f64(v)
         case let .named(space):
-            u8(3)
-            u8(space.rawValue)
+            try u8(3)
+            try u8(space.rawValue)
         }
     }
 
     mutating func writeSpan(_ span: SpanValue) throws {
         try string(span.text)
         try optional(span.size) { try $0.f64($1) }
-        try optional(span.weight) { $0.u16($1) }
-        bool(span.italic)
-        try optional(span.color) { $0.writeColor($1) }
+        try optional(span.weight) { try $0.u16($1) }
+        try bool(span.italic)
+        try optional(span.color) { try $0.writeColor($1) }
     }
 
     mutating func writePropValue(_ value: PropValue) throws {
         switch value {
         case let .bool(v):
-            u8(1)
-            bool(v)
+            try u8(1)
+            try bool(v)
         case let .whole(v):
-            u8(2)
-            i32(v)
+            try u8(2)
+            try i32(v)
         case let .number(v):
-            u8(3)
+            try u8(3)
             try f64(v)
         case let .string(v):
-            u8(4)
+            try u8(4)
             try string(v)
         case let .choice(v):
-            u8(5)
-            u16(v)
+            try u8(5)
+            try u16(v)
         case let .color(v):
-            u8(6)
-            writeColor(v)
+            try u8(6)
+            try writeColor(v)
         case let .length(v):
-            u8(7)
+            try u8(7)
             try writeLength(v)
         case let .spans(spans):
-            u8(8)
-            i32(Int32(spans.count))
+            if spans.count > maxSpans {
+                throw ProtocolError(.tooLarge, "too many spans")
+            }
+            try u8(8)
+            try i32(Int32(spans.count))
             for span in spans {
                 try writeSpan(span)
             }
         case let .scopes(scopes):
-            u8(9)
-            i32(Int32(scopes.count))
+            if scopes.count > maxScopes {
+                throw ProtocolError(.tooLarge, "too many scopes")
+            }
+            try u8(9)
+            try i32(Int32(scopes.count))
             for scope in scopes {
-                i32(Int32(scope.count))
+                if scope.count > maxMapEntries {
+                    throw ProtocolError(.tooLarge, "too many scope entries")
+                }
+                try i32(Int32(scope.count))
                 for role in scope.keys.sorted() {
                     let pair = scope[role]!
-                    u8(role.rawValue)
-                    writeColor(pair.fill)
-                    writeColor(pair.ink)
+                    try u8(role.rawValue)
+                    try writeColor(pair.fill)
+                    try writeColor(pair.ink)
                 }
             }
         case let .handle(lease):
-            u8(10)
-            writeHandleLease(lease)
+            try u8(10)
+            try writeHandleLease(lease)
         }
     }
 
     mutating func writeProps(_ props: PropSet) throws {
-        i32(Int32(props.count))
+        if props.count > maxMapEntries {
+            throw ProtocolError(.tooLarge, "too many props")
+        }
+        try i32(Int32(props.count))
         for id in props.keys.sorted() {
-            u16(id)
+            try u16(id)
             try writePropValue(props[id]!)
         }
     }
@@ -954,59 +997,62 @@ private struct Writer {
                     throw ProtocolError(.handleNotAllowed, "handles cannot cross this wire boundary")
                 }
             }
-            u8(1)
-            writeTarget(e.target)
-            u64(e.node)
-            i32(e.bindingGeneration)
-            u64(e.observed)
-            u8(e.event)
-            u64(e.sequence)
+            try u8(1)
+            try writeTarget(e.target)
+            try u64(e.node)
+            try i32(e.bindingGeneration)
+            try u64(e.observed)
+            try u8(e.event)
+            try u64(e.sequence)
             try writeProps(e.payload)
         case let .ack(a):
-            u8(2)
-            writeTarget(a.target)
-            u64(a.revision)
+            try u8(2)
+            try writeTarget(a.target)
+            try u64(a.revision)
         case let .control(c):
-            u8(3)
-            writeTarget(c.target)
-            u8(c.kind.rawValue)
-            u64(c.seen)
+            try u8(3)
+            try writeTarget(c.target)
+            try u8(c.kind.rawValue)
+            try u64(c.seen)
         case let .surroundings(s):
-            u8(4)
-            writeTarget(s.target)
-            u64(s.revision)
+            try u8(4)
+            try writeTarget(s.target)
+            try u64(s.revision)
             try writeEnvironment(s.environment)
         case let .islandReport(r):
-            u8(5)
-            writeTarget(r.target)
-            u64(r.node)
-            u64(r.environment)
-            u64(r.measureRev)
-            u64(r.sequence)
-            i32(r.widthPx)
-            i32(r.heightPx)
+            try u8(5)
+            try writeTarget(r.target)
+            try u64(r.node)
+            try u64(r.environment)
+            try u64(r.measureRev)
+            try u64(r.sequence)
+            try i32(r.widthPx)
+            try i32(r.heightPx)
         }
     }
 
     mutating func writeEnvironment(_ env: Environment) throws {
-        i32(env.width)
-        i32(env.height)
-        i32(env.insets.start)
-        i32(env.insets.top)
-        i32(env.insets.end)
-        i32(env.insets.bottom)
+        try i32(env.width)
+        try i32(env.height)
+        try i32(env.insets.start)
+        try i32(env.insets.top)
+        try i32(env.insets.end)
+        try i32(env.insets.bottom)
         try f32(env.density)
         try f32(env.fontScale)
         try string(env.locale)
-        bool(env.rtl)
-        u8(env.contrast.rawValue)
-        bool(env.reducedMotion)
-        bool(env.reducedTransparency)
-        bool(env.differentiateWithoutColor)
-        i32(env.fontRevision)
-        i32(env.themeRevision)
-        i32(env.metrics.generation)
-        i32(Int32(env.metrics.controls.count))
+        try bool(env.rtl)
+        try u8(env.contrast.rawValue)
+        try bool(env.reducedMotion)
+        try bool(env.reducedTransparency)
+        try bool(env.differentiateWithoutColor)
+        try i32(env.fontRevision)
+        try i32(env.themeRevision)
+        try i32(env.metrics.generation)
+        if env.metrics.controls.count > maxMapEntries {
+            throw ProtocolError(.tooLarge, "too many controls")
+        }
+        try i32(Int32(env.metrics.controls.count))
         for name in env.metrics.controls.keys.sorted(by: utf8Less) {
             let control = env.metrics.controls[name]!
             try string(name)
@@ -1020,67 +1066,85 @@ private struct Writer {
     }
 
     mutating func writeTextMetrics(_ metrics: TextMetrics) throws {
-        i32(metrics.width)
-        i32(metrics.height)
-        i32(Int32(metrics.baselines.count))
+        if metrics.baselines.count > maxTextBytes {
+            throw ProtocolError(.tooLarge, "too many baselines")
+        }
+        if metrics.lineEnds.count > maxTextBytes {
+            throw ProtocolError(.tooLarge, "too many line ends")
+        }
+        try i32(metrics.width)
+        try i32(metrics.height)
+        try i32(Int32(metrics.baselines.count))
         for b in metrics.baselines {
             try f32(b)
         }
-        i32(Int32(metrics.lineEnds.count))
+        try i32(Int32(metrics.lineEnds.count))
         for e in metrics.lineEnds {
-            i32(e)
+            try i32(e)
         }
-        i32(metrics.lines)
-        bool(metrics.overflow)
+        try i32(metrics.lines)
+        try bool(metrics.overflow)
     }
 
-    mutating func writeData(_ value: PerigeeData, depth: Int) throws {
-        if depth > maxDataDepth {
-            throw ProtocolError(.tooLarge, "data nested too deep")
-        }
+    mutating func writeData(_ value: PerigeeData, depth: Int, budget: inout DataBudget) throws {
+        try budget.chargeEntry()
         switch value {
         case .null:
-            u8(0)
+            try u8(0)
         case let .bool(v):
-            u8(1)
-            bool(v)
+            try u8(1)
+            try bool(v)
         case let .number(v):
-            u8(2)
+            try u8(2)
             try f64(v)
         case let .string(v):
-            u8(3)
-            try string(v)
+            try u8(3)
+            try writeDataString(v, budget: &budget)
         case let .array(items):
-            u8(4)
-            i32(Int32(items.count))
+            if depth >= maxDataDepth {
+                throw ProtocolError(.tooLarge, "data nested too deep")
+            }
+            if items.count > budget.remainingEntries {
+                throw ProtocolError(.tooLarge, "data has too many entries")
+            }
+            try u8(4)
+            try i32(Int32(items.count))
             for item in items {
-                try writeData(item, depth: depth + 1)
+                try writeData(item, depth: depth + 1, budget: &budget)
             }
         case let .object(dict):
-            u8(5)
-            i32(Int32(dict.count))
+            if depth >= maxDataDepth {
+                throw ProtocolError(.tooLarge, "data nested too deep")
+            }
+            if dict.count > budget.remainingEntries {
+                throw ProtocolError(.tooLarge, "data has too many entries")
+            }
+            try u8(5)
+            try i32(Int32(dict.count))
             for key in dict.keys.sorted(by: utf8Less) {
-                try string(key)
-                try writeData(dict[key]!, depth: depth + 1)
+                try writeDataString(key, budget: &budget)
+                try writeData(dict[key]!, depth: depth + 1, budget: &budget)
             }
         }
     }
 
-    mutating func writeAnyData(_ value: Any?, depth: Int) throws {
-        if depth > maxDataDepth {
-            throw ProtocolError(.tooLarge, "data nested too deep")
+    mutating func writeAnyData(_ value: Any?, depth: Int, budget: inout DataBudget) throws {
+        if let data = value as? PerigeeData {
+            try writeData(data, depth: depth, budget: &budget)
+            return
         }
+        if let nativeValue = value as? NativeValue {
+            try writeData(nativeValue.toData(), depth: depth, budget: &budget)
+            return
+        }
+        try budget.chargeEntry()
         guard let value else {
-            u8(0)
+            try u8(0)
             return
         }
         switch value {
         case is NSNull:
-            u8(0)
-        case let data as PerigeeData:
-            try writeData(data, depth: depth)
-        case let v as NativeValue:
-            try writeData(v.toData(), depth: depth)
+            try u8(0)
         case is HandleLease:
             throw ProtocolError(.handleNotAllowed, "handles cannot cross this wire boundary")
         case let prop as PropValue:
@@ -1089,38 +1153,50 @@ private struct Writer {
             }
             throw ProtocolError(.unknownTag, "unsupported value type \(type(of: value))")
         case let b as Bool:
-            u8(1)
-            bool(b)
+            try u8(1)
+            try bool(b)
         case let d as Double:
-            u8(2)
+            try u8(2)
             try f64(d)
         case let f as Float:
-            u8(2)
+            try u8(2)
             try f64(Double(f))
         case let i as Int:
-            u8(2)
+            try u8(2)
             try f64(Double(i))
         case let i as Int32:
-            u8(2)
+            try u8(2)
             try f64(Double(i))
         case let i as Int64:
-            u8(2)
+            try u8(2)
             try f64(Double(i))
         case let s as String:
-            u8(3)
-            try string(s)
+            try u8(3)
+            try writeDataString(s, budget: &budget)
         case let arr as [Any?]:
-            u8(4)
-            i32(Int32(arr.count))
+            if depth >= maxDataDepth {
+                throw ProtocolError(.tooLarge, "data nested too deep")
+            }
+            if arr.count > budget.remainingEntries {
+                throw ProtocolError(.tooLarge, "data has too many entries")
+            }
+            try u8(4)
+            try i32(Int32(arr.count))
             for item in arr {
-                try writeAnyData(item, depth: depth + 1)
+                try writeAnyData(item, depth: depth + 1, budget: &budget)
             }
         case let dict as [String: Any?]:
-            u8(5)
-            i32(Int32(dict.count))
+            if depth >= maxDataDepth {
+                throw ProtocolError(.tooLarge, "data nested too deep")
+            }
+            if dict.count > budget.remainingEntries {
+                throw ProtocolError(.tooLarge, "data has too many entries")
+            }
+            try u8(5)
+            try i32(Int32(dict.count))
             for key in dict.keys.sorted(by: utf8Less) {
-                try string(key)
-                try writeAnyData(dict[key] ?? nil, depth: depth + 1)
+                try writeDataString(key, budget: &budget)
+                try writeAnyData(dict[key] ?? nil, depth: depth + 1, budget: &budget)
             }
         default:
             throw ProtocolError(.unknownTag, "unsupported value type \(type(of: value))")

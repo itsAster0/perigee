@@ -548,6 +548,17 @@ final class BoltFfiTransportContractTests: XCTestCase {
         _ = engine.addListener { events.record($0) }
 
         // 1. Headless mount accounting & disposal.
+        XCTAssertThrowsError(try engine.startHeadless(
+            environment: makeEnvironment(), input: nil, channels: [""], grants: [], deadlineMs: 500
+        )) { error in
+            XCTAssertEqual((error as? PerigeeAPI.PerigeeError)?.code, .invalid)
+        }
+        XCTAssertThrowsError(try engine.sendHostEvent(channel: "", payload: .null, ttlMs: 500)) { error in
+            XCTAssertEqual((error as? PerigeeAPI.PerigeeError)?.code, .invalid)
+        }
+        XCTAssertThrowsError(try engine.cancelHeadless(context: 0)) { error in
+            XCTAssertEqual((error as? PerigeeAPI.PerigeeError)?.code, .noMount)
+        }
         let headlessMount = try engine.mount(surface: 10, environment: makeEnvironment(), input: makeCardsInput(), headless: true)
         XCTAssertNotNil(events.wait(for: .started, mount: headlessMount))
         XCTAssertEqual(try engine.usage().headlessContexts, 1)
@@ -563,14 +574,14 @@ final class BoltFfiTransportContractTests: XCTestCase {
         let snap = try XCTUnwrap(box.next())
         try att.ack(revision: snap.revision)
 
-        engine.memoryPressure(.moderate)
-        engine.memoryPressure(.critical)
+        try engine.memoryPressure(.moderate)
+        try engine.memoryPressure(.critical)
         try engine.updateInput(mount: uiMount, value: makeCardsInput(title: "after pressure"))
         let postPressure = try XCTUnwrap(box.next(), "Mount must stay live after memory pressure")
         try att.ack(revision: postPressure.revision)
 
         // 3. Session retirement disposes session-0 mount and permits a fresh mount on session 1.
-        engine.retireSession(0)
+        try engine.retireSession(0)
         XCTAssertNotNil(events.wait(for: .disposed, mount: uiMount))
         XCTAssertEqual(try engine.usage().uiContexts, 0)
 
@@ -632,12 +643,12 @@ final class BoltFfiTransportContractTests: XCTestCase {
             XCTAssertEqual((error as? PerigeeAPI.PerigeeError)?.code, .stopped)
         }
 
-        // Non-throwing methods remain safe no-ops after shutdown.
+        // Cleanup is idempotent. Mutations report shutdown.
         engine.dispose(mount: freshMount)
-        engine.setSurfaceGrants(surface: 1, grants: ["tracker.read"])
-        engine.revokeGrant("tracker.read")
-        engine.retireSession(1)
-        engine.memoryPressure(.critical)
+        XCTAssertThrowsError(try engine.setSurfaceGrants(surface: 1, grants: ["tracker.read"]))
+        XCTAssertThrowsError(try engine.revokeGrant("tracker.read"))
+        XCTAssertThrowsError(try engine.retireSession(1))
+        XCTAssertThrowsError(try engine.memoryPressure(.critical))
         freshAtt.detach()
     }
 }

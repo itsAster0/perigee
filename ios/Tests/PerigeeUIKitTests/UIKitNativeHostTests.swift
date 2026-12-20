@@ -87,7 +87,7 @@ final class UIKitNativeHostTests: XCTestCase {
         _ = try integrationHost.startPermissionJob(permission: "ios.location") {
             jobCancelled += 1
         }.get()
-        let cancelled = nativeHost.onPermissionRevoked("ios.location", grant: "location.read")
+        let cancelled = try nativeHost.onPermissionRevoked("ios.location", grant: "location.read")
         XCTAssertEqual(cancelled, 1)
         XCTAssertEqual(jobCancelled, 1)
         XCTAssertEqual(engine.revokedGrants, ["location.read"])

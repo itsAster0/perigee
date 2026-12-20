@@ -212,13 +212,22 @@ public struct EventStats: Equatable, Hashable, Sendable {
     public let droppedFull: Int64
     public let rejected: Int64
     public let queued: Int
+    public let queuedBytes: Int
 
-    public init(delivered: Int64, expired: Int64, droppedFull: Int64, rejected: Int64, queued: Int) {
+    public init(
+        delivered: Int64,
+        expired: Int64,
+        droppedFull: Int64,
+        rejected: Int64,
+        queued: Int,
+        queuedBytes: Int = 0
+    ) {
         self.delivered = delivered
         self.expired = expired
         self.droppedFull = droppedFull
         self.rejected = rejected
         self.queued = queued
+        self.queuedBytes = queuedBytes
     }
 }
 
@@ -229,10 +238,40 @@ public struct EventStats: Equatable, Hashable, Sendable {
 /// `NativeEvent`s off the caller thread with expiry and bounded queueing.
 public final class NativeIntegrationHost: @unchecked Sendable {
     public static let defaultMaxQueuedEvents: Int = 64
+    public static let defaultMaxQueuedBytes: Int = 256 * 1024
 
     private struct PermissionJob {
         let permission: String
         let onRevoked: () -> Void
+    }
+
+    private struct QueuedEvent {
+        let event: NativeEvent
+        let bytes: Int
+    }
+
+    private enum DeferredDelivery {
+        case receiver(event: NativeEvent, bytes: Int, handler: @Sendable (NativeEvent) -> Void)
+        case consumer(event: NativeEvent, bytes: Int)
+
+        var event: NativeEvent {
+            switch self {
+            case let .receiver(event, _, _): return event
+            case let .consumer(event, _): return event
+            }
+        }
+
+        var bytes: Int {
+            switch self {
+            case let .receiver(_, bytes, _): return bytes
+            case let .consumer(_, bytes): return bytes
+            }
+        }
+    }
+
+    private enum DeliveryWork {
+        case receiver(event: NativeEvent, handler: @Sendable (NativeEvent) -> Void)
+        case consumer(event: NativeEvent, target: NativeEventConsumer)
     }
 
     public let platform: String
@@ -246,6 +285,7 @@ public final class NativeIntegrationHost: @unchecked Sendable {
     private let dispatcher: EventDispatcher
     private let clockMs: @Sendable () -> Int64
     private let maxQueuedEvents: Int
+    private let maxQueuedBytes: Int
 
     private let lock = NSLock()
     private var started = false
@@ -258,8 +298,11 @@ public final class NativeIntegrationHost: @unchecked Sendable {
     private var permissionJobOrder: [String] = []
     private var permissionJobs: [String: PermissionJob] = [:]
     private var consumer: NativeEventConsumer?
-    private var consumerGeneration: UInt64 = 0
-    private var pendingQueue: [NativeEvent] = []
+    private var pendingQueue: [QueuedEvent] = []
+    private var pendingBytes: Int = 0
+    private var deferredQueue: [DeferredDelivery] = []
+    private var deferredBytes: Int = 0
+    private var drainScheduled = false
     private var deliveredCount: Int64 = 0
     private var expiredCount: Int64 = 0
     private var droppedFullCount: Int64 = 0
@@ -275,7 +318,8 @@ public final class NativeIntegrationHost: @unchecked Sendable {
         receivers: [String: @Sendable (NativeEvent) -> Void],
         dispatcher: EventDispatcher,
         clockMs: @escaping @Sendable () -> Int64,
-        maxQueuedEvents: Int
+        maxQueuedEvents: Int,
+        maxQueuedBytes: Int
     ) {
         self.platform = platform
         self.activePlugins = activePlugins
@@ -287,6 +331,7 @@ public final class NativeIntegrationHost: @unchecked Sendable {
         self.dispatcher = dispatcher
         self.clockMs = clockMs
         self.maxQueuedEvents = maxQueuedEvents
+        self.maxQueuedBytes = maxQueuedBytes
     }
 
     public var registeredChannels: Set<String> { Set(receivers.keys) }
@@ -308,7 +353,12 @@ public final class NativeIntegrationHost: @unchecked Sendable {
 
     public var queuedEventCount: Int {
         lock.lock(); defer { lock.unlock() }
-        return pendingQueue.count
+        return pendingQueue.count + deferredQueue.count
+    }
+
+    public var queuedBytes: Int {
+        lock.lock(); defer { lock.unlock() }
+        return pendingBytes + deferredBytes
     }
 
     public var activePermissionJobCount: Int {
@@ -470,8 +520,11 @@ public final class NativeIntegrationHost: @unchecked Sendable {
         if shouldDispatch {
             tornDown = true
             consumer = nil
-            consumerGeneration += 1
             pendingQueue.removeAll()
+            pendingBytes = 0
+            deferredQueue.removeAll()
+            deferredBytes = 0
+            drainScheduled = false
             for token in sceneOrder {
                 if let listeners = activeScenes[token] {
                     remainingScenes.append((token, listeners))
@@ -517,14 +570,34 @@ public final class NativeIntegrationHost: @unchecked Sendable {
             installed = false
         } else {
             sceneOrder.append(token)
-            activeScenes[token] = created
+            activeScenes[token] = []
             installed = true
         }
         lock.unlock()
 
         guard installed else { return }
         for listener in created {
+            lock.lock()
+            let stillTracked = !tornDown && activeScenes[token] != nil
+            lock.unlock()
+            guard stillTracked else { return }
+
             listener.onAttach(sceneToken: token)
+
+            lock.lock()
+            let recorded: Bool
+            if !tornDown, var attached = activeScenes[token] {
+                attached.append(listener)
+                activeScenes[token] = attached
+                recorded = true
+            } else {
+                recorded = false
+            }
+            lock.unlock()
+            if !recorded {
+                listener.onDetach(sceneToken: token)
+                return
+            }
         }
     }
 
@@ -542,29 +615,33 @@ public final class NativeIntegrationHost: @unchecked Sendable {
     }
 
     public func setEventConsumer(_ consumer: NativeEventConsumer?) {
-        var toFlush: [NativeEvent] = []
-        var generation: UInt64 = 0
+        var shouldSchedule = false
         lock.lock()
         if !tornDown {
+            // Only offline events can cross a consumer generation.
+            if self.consumer != nil {
+                var kept: [DeferredDelivery] = []
+                kept.reserveCapacity(deferredQueue.count)
+                for entry in deferredQueue {
+                    switch entry {
+                    case .receiver:
+                        kept.append(entry)
+                    case let .consumer(_, bytes):
+                        deferredBytes -= bytes
+                    }
+                }
+                deferredQueue = kept
+            }
             self.consumer = consumer
-            consumerGeneration += 1
-            generation = consumerGeneration
-            if consumer != nil && !pendingQueue.isEmpty {
-                toFlush = pendingQueue
-                pendingQueue.removeAll()
+            if !drainScheduled && hasDeliverableWorkLocked() {
+                drainScheduled = true
+                shouldSchedule = true
             }
         }
         lock.unlock()
 
-        if let consumer, !toFlush.isEmpty {
-            let flushBatch = toFlush
-            let expectedGen = generation
-            dispatcher.dispatch { [weak self] in
-                guard let self else { return }
-                for event in flushBatch {
-                    self.deliverToConsumer(event: event, targetConsumer: consumer, expectedGeneration: expectedGen)
-                }
-            }
+        if shouldSchedule {
+            scheduleDrain()
         }
     }
 
@@ -574,13 +651,14 @@ public final class NativeIntegrationHost: @unchecked Sendable {
         defer { lock.unlock() }
         let removed = pendingQueue.count
         pendingQueue.removeAll()
+        pendingBytes = 0
         return removed
     }
 
     @discardableResult
     public func dispatchEvent(_ event: NativeEvent) -> EventDispatchResult {
-        var receiverTask: (@Sendable (NativeEvent) -> Void)?
-        var consumerTask: (NativeEventConsumer, UInt64)?
+        let eventBytes = Self.estimateEventBytes(event)
+        var shouldSchedule = false
         let result: EventDispatchResult
 
         lock.lock()
@@ -591,36 +669,55 @@ public final class NativeIntegrationHost: @unchecked Sendable {
             if isExpired(event, nowMs: now) {
                 expiredCount += 1
                 result = .expired
-            } else if let receiver = receivers[event.channel] {
-                receiverTask = receiver
-                result = .dispatched
-            } else if let activeConsumer = consumer {
-                consumerTask = (activeConsumer, consumerGeneration)
-                result = .dispatched
             } else {
                 pruneExpiredLocked(nowMs: now)
-                if maxQueuedEvents == 0 || pendingQueue.count >= maxQueuedEvents {
+                let retainedCount = pendingQueue.count + deferredQueue.count
+                let retainedBytes = pendingBytes + deferredBytes
+                let deliveryCountLimit = maxQueuedEvents == 0 ? 1 : maxQueuedEvents
+
+                if let receiver = receivers[event.channel] {
+                    if retainedCount >= deliveryCountLimit || eventBytes > maxQueuedBytes - retainedBytes {
+                        droppedFullCount += 1
+                        result = .queueFull
+                    } else {
+                        deferredQueue.append(.receiver(event: event, bytes: eventBytes, handler: receiver))
+                        deferredBytes += eventBytes
+                        if !drainScheduled {
+                            drainScheduled = true
+                            shouldSchedule = true
+                        }
+                        result = .dispatched
+                    }
+                } else if consumer != nil {
+                    if retainedCount >= deliveryCountLimit || eventBytes > maxQueuedBytes - retainedBytes {
+                        droppedFullCount += 1
+                        result = .queueFull
+                    } else {
+                        deferredQueue.append(.consumer(event: event, bytes: eventBytes))
+                        deferredBytes += eventBytes
+                        if !drainScheduled {
+                            drainScheduled = true
+                            shouldSchedule = true
+                        }
+                        result = .dispatched
+                    }
+                } else if maxQueuedEvents == 0 ||
+                    retainedCount >= maxQueuedEvents ||
+                    eventBytes > maxQueuedBytes - retainedBytes
+                {
                     droppedFullCount += 1
                     result = .queueFull
                 } else {
-                    pendingQueue.append(event)
+                    pendingQueue.append(QueuedEvent(event: event, bytes: eventBytes))
+                    pendingBytes += eventBytes
                     result = .queued
                 }
             }
         }
         lock.unlock()
 
-        if let handler = receiverTask {
-            dispatcher.dispatch { [weak self] in
-                self?.deliverToReceiver(event: event, handler: handler)
-            }
-            return result
-        }
-
-        if let (activeConsumer, generation) = consumerTask {
-            dispatcher.dispatch { [weak self] in
-                self?.deliverToConsumer(event: event, targetConsumer: activeConsumer, expectedGeneration: generation)
-            }
+        if shouldSchedule {
+            scheduleDrain()
         }
         return result
     }
@@ -633,69 +730,103 @@ public final class NativeIntegrationHost: @unchecked Sendable {
             expired: expiredCount,
             droppedFull: droppedFullCount,
             rejected: rejectedCount,
-            queued: pendingQueue.count
+            queued: pendingQueue.count + deferredQueue.count,
+            queuedBytes: pendingBytes + deferredBytes
         )
     }
 
-    private func deliverToReceiver(event: NativeEvent, handler: @Sendable (NativeEvent) -> Void) {
-        lock.lock()
-        let canDeliver: Bool
-        if tornDown {
-            canDeliver = false
-        } else if isExpired(event, nowMs: clockMs()) {
-            expiredCount += 1
-            canDeliver = false
-        } else {
-            canDeliver = true
-        }
-        lock.unlock()
-        guard canDeliver else { return }
-
-        handler(event)
-        lock.lock()
-        deliveredCount += 1
-        lock.unlock()
+    private func hasDeliverableWorkLocked() -> Bool {
+        !deferredQueue.isEmpty || (consumer != nil && !pendingQueue.isEmpty)
     }
 
-    private func deliverToConsumer(
-        event: NativeEvent,
-        targetConsumer: NativeEventConsumer,
-        expectedGeneration: UInt64
-    ) {
-        lock.lock()
-        let canDeliver: Bool
-        if tornDown || consumerGeneration != expectedGeneration || consumer == nil {
-            canDeliver = false
-        } else if isExpired(event, nowMs: clockMs()) {
-            expiredCount += 1
-            canDeliver = false
-        } else {
-            canDeliver = true
+    private func scheduleDrain() {
+        dispatcher.dispatch { [weak self] in
+            self?.drainDeliveries()
         }
-        lock.unlock()
-        guard canDeliver else { return }
+    }
 
-        let accepted = targetConsumer(event)
-        lock.lock()
-        if accepted {
-            deliveredCount += 1
-        } else {
-            rejectedCount += 1
+    private func drainDeliveries() {
+        while true {
+            var work: DeliveryWork?
+            var done = false
+
+            lock.lock()
+            if tornDown {
+                drainScheduled = false
+                done = true
+            } else {
+                pruneExpiredLocked(nowMs: clockMs())
+                if let activeConsumer = consumer, !pendingQueue.isEmpty {
+                    let next = pendingQueue.removeFirst()
+                    pendingBytes -= next.bytes
+                    work = .consumer(event: next.event, target: activeConsumer)
+                } else if !deferredQueue.isEmpty {
+                    let next = deferredQueue.removeFirst()
+                    deferredBytes -= next.bytes
+                    switch next {
+                    case let .receiver(event, _, handler):
+                        work = .receiver(event: event, handler: handler)
+                    case let .consumer(event, _):
+                        if let activeConsumer = consumer {
+                            work = .consumer(event: event, target: activeConsumer)
+                        }
+                    }
+                } else {
+                    drainScheduled = false
+                    done = true
+                }
+            }
+            lock.unlock()
+
+            if done { return }
+            guard let work else { continue }
+
+            switch work {
+            case let .receiver(event, handler):
+                handler(event)
+                lock.lock()
+                deliveredCount += 1
+                lock.unlock()
+            case let .consumer(event, target):
+                let accepted = target(event)
+                lock.lock()
+                if accepted {
+                    deliveredCount += 1
+                } else {
+                    rejectedCount += 1
+                }
+                lock.unlock()
+            }
         }
-        lock.unlock()
     }
 
     private func pruneExpiredLocked(nowMs: Int64) {
-        var kept: [NativeEvent] = []
-        kept.reserveCapacity(pendingQueue.count)
-        for event in pendingQueue {
-            if isExpired(event, nowMs: nowMs) {
-                expiredCount += 1
-            } else {
-                kept.append(event)
+        if !pendingQueue.isEmpty {
+            var keptPending: [QueuedEvent] = []
+            keptPending.reserveCapacity(pendingQueue.count)
+            for entry in pendingQueue {
+                if isExpired(entry.event, nowMs: nowMs) {
+                    pendingBytes -= entry.bytes
+                    expiredCount += 1
+                } else {
+                    keptPending.append(entry)
+                }
             }
+            pendingQueue = keptPending
         }
-        pendingQueue = kept
+        if !deferredQueue.isEmpty {
+            var keptDeferred: [DeferredDelivery] = []
+            keptDeferred.reserveCapacity(deferredQueue.count)
+            for entry in deferredQueue {
+                if isExpired(entry.event, nowMs: nowMs) {
+                    deferredBytes -= entry.bytes
+                    expiredCount += 1
+                } else {
+                    keptDeferred.append(entry)
+                }
+            }
+            deferredQueue = keptDeferred
+        }
     }
 
     private func dispatchLifecycle(_ event: HostLifecycleEvent) {
@@ -709,13 +840,47 @@ public final class NativeIntegrationHost: @unchecked Sendable {
         return nowMs >= expiresAt
     }
 
+    private static func saturatingAdd(_ lhs: Int, _ rhs: Int) -> Int {
+        let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+        return overflow ? Int.max : sum
+    }
+
+    private static func estimateValueBytes(_ value: NativeValue) -> Int {
+        switch value {
+        case .null, .bool:
+            return 8
+        case .number:
+            return 16
+        case let .string(s):
+            return saturatingAdd(16, s.utf8.count)
+        case let .list(items):
+            var total = 24
+            for item in items {
+                total = saturatingAdd(total, estimateValueBytes(item))
+            }
+            return total
+        case let .record(fields):
+            var total = 32
+            for (key, field) in fields {
+                total = saturatingAdd(total, saturatingAdd(16, key.utf8.count))
+                total = saturatingAdd(total, estimateValueBytes(field))
+            }
+            return total
+        }
+    }
+
+    private static func estimateEventBytes(_ event: NativeEvent) -> Int {
+        saturatingAdd(saturatingAdd(32, event.channel.utf8.count), estimateValueBytes(event.payload))
+    }
+
     public static func create(
         platform: String,
         plugins: [NativeIntegrationPlugin] = [],
         acceptedRequirements: Set<NativeRequirement> = [],
         dispatcher: EventDispatcher,
         clockMs: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) },
-        maxQueuedEvents: Int = defaultMaxQueuedEvents
+        maxQueuedEvents: Int = defaultMaxQueuedEvents,
+        maxQueuedBytes: Int = defaultMaxQueuedBytes
     ) throws -> NativeIntegrationHost {
         if platform.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw NativeIntegrationException(error: .invalidConfiguration, message: "platform must not be blank")
@@ -724,6 +889,12 @@ public final class NativeIntegrationHost: @unchecked Sendable {
             throw NativeIntegrationException(
                 error: .invalidConfiguration,
                 message: "maxQueuedEvents must not be negative: \(maxQueuedEvents)"
+            )
+        }
+        if maxQueuedBytes < 0 {
+            throw NativeIntegrationException(
+                error: .invalidConfiguration,
+                message: "maxQueuedBytes must not be negative: \(maxQueuedBytes)"
             )
         }
 
@@ -863,7 +1034,8 @@ public final class NativeIntegrationHost: @unchecked Sendable {
             receivers: collector.receivers.mapValues(\.1),
             dispatcher: dispatcher,
             clockMs: clockMs,
-            maxQueuedEvents: maxQueuedEvents
+            maxQueuedEvents: maxQueuedEvents,
+            maxQueuedBytes: maxQueuedBytes
         )
     }
 }

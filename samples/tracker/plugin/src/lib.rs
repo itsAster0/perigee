@@ -10,7 +10,7 @@
 #[path = "../generated/rust/modules.rs"]
 pub mod modules;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -27,6 +27,18 @@ use crate::modules::{Pending, RepoAdapter, RepoModule, Sender, Stream, Update, r
 
 /// Minimum attendance percentage required to stay on target.
 pub const ATTENDANCE_TARGET_PERCENT: i64 = 75;
+
+/// Maximum number of retained write records per account.
+pub const MAX_RETAINED_WRITES_PER_ACCOUNT: usize = 64;
+
+/// Maximum number of released sessions retained for recent inspection.
+pub const MAX_RETAINED_RELEASED_SESSIONS: usize = 32;
+
+/// Maximum number of grant-change observations retained.
+pub const MAX_RETAINED_GRANT_CHANGES: usize = 64;
+
+/// Maximum number of session-change observations retained.
+pub const MAX_RETAINED_SESSION_CHANGES: usize = 64;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -96,10 +108,20 @@ impl CourseRecord {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct WritePayload {
+    course_id: String,
+    delta_attended: i64,
+    delta_held: i64,
+    note: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 struct WriteRecord {
+    payload: WritePayload,
     outcome: WriteOutcome,
     version: i64,
+    reconciliation_pending: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,10 +130,17 @@ enum WriteOutcome {
     Rejected,
 }
 
+#[derive(Clone, Debug)]
+enum NextWriteFault {
+    BeforeCommit(ModuleFault),
+    AfterCommit(ModuleFault),
+}
+
 struct AccountStore {
     courses: Vec<CourseRecord>,
     query_gen: i64,
     writes: BTreeMap<String, WriteRecord>,
+    write_order: VecDeque<String>,
     applied_writes: usize,
 }
 
@@ -179,6 +208,7 @@ impl AccountStore {
             ],
             query_gen: 1,
             writes: BTreeMap::new(),
+            write_order: VecDeque::new(),
             applied_writes: 0,
         }
     }
@@ -223,8 +253,43 @@ impl AccountStore {
             ],
             query_gen: 1,
             writes: BTreeMap::new(),
+            write_order: VecDeque::new(),
             applied_writes: 0,
         }
+    }
+
+    fn evict_settled_writes(&mut self, max_len: usize) {
+        while self.writes.len() > max_len {
+            let Some(pos) = self.write_order.iter().position(|op_id| {
+                self.writes
+                    .get(op_id)
+                    .is_none_or(|record| !record.reconciliation_pending)
+            }) else {
+                break;
+            };
+            if let Some(op_id) = self.write_order.remove(pos) {
+                self.writes.remove(&op_id);
+            }
+        }
+    }
+
+    fn admit_new_write(&mut self) -> Result<(), ModuleFault> {
+        let cap = MAX_RETAINED_WRITES_PER_ACCOUNT;
+        if self.writes.len() >= cap {
+            self.evict_settled_writes(cap.saturating_sub(1));
+        }
+        if self.writes.len() >= cap {
+            return Err(ModuleFault::limit(
+                "pending write reconciliation limit reached",
+            ));
+        }
+        Ok(())
+    }
+
+    fn record_write(&mut self, op_id: String, record: WriteRecord) {
+        self.writes.insert(op_id.clone(), record);
+        self.write_order.push_back(op_id);
+        self.evict_settled_writes(MAX_RETAINED_WRITES_PER_ACCOUNT);
     }
 
     fn build_snapshot(
@@ -321,10 +386,12 @@ impl StreamControl for TrackingStreamControl {
 
 struct InnerState {
     accounts: BTreeMap<String, AccountStore>,
+    next_op_seq: u64,
+    next_write_fault: Option<NextWriteFault>,
     sessions: BTreeMap<(ContextGen, HandleRef), SessionEntry>,
-    session_order: Vec<(ContextGen, HandleRef)>,
-    grant_changes: Vec<(ContextGen, GrantEpoch, BTreeSet<String>)>,
-    session_changes: Vec<(ContextGen, SessionGen)>,
+    session_order: VecDeque<(ContextGen, HandleRef)>,
+    grant_changes: VecDeque<(ContextGen, GrantEpoch, BTreeSet<String>)>,
+    session_changes: VecDeque<(ContextGen, SessionGen)>,
 }
 
 impl Default for InnerState {
@@ -334,15 +401,53 @@ impl Default for InnerState {
         accounts.insert("student-b".to_owned(), AccountStore::student_b());
         Self {
             accounts,
+            next_op_seq: 0,
+            next_write_fault: None,
             sessions: BTreeMap::new(),
-            session_order: Vec::new(),
-            grant_changes: Vec::new(),
-            session_changes: Vec::new(),
+            session_order: VecDeque::new(),
+            grant_changes: VecDeque::new(),
+            session_changes: VecDeque::new(),
         }
     }
 }
 
 impl InnerState {
+    fn prune_released_sessions(&mut self) {
+        let mut released_count = self
+            .sessions
+            .values()
+            .filter(|entry| entry.released)
+            .count();
+        while released_count > MAX_RETAINED_RELEASED_SESSIONS {
+            let Some(pos) = self
+                .session_order
+                .iter()
+                .position(|key| self.sessions.get(key).is_none_or(|entry| entry.released))
+            else {
+                break;
+            };
+            if let Some(key) = self.session_order.remove(pos)
+                && self.sessions.remove(&key).is_some_and(|e| e.released)
+            {
+                released_count = released_count.saturating_sub(1);
+            }
+        }
+    }
+
+    fn push_grant_change(&mut self, item: (ContextGen, GrantEpoch, BTreeSet<String>)) {
+        self.grant_changes.push_back(item);
+        while self.grant_changes.len() > MAX_RETAINED_GRANT_CHANGES {
+            self.grant_changes.pop_front();
+        }
+    }
+
+    fn push_session_change(&mut self, item: (ContextGen, SessionGen)) {
+        self.session_changes.push_back(item);
+        while self.session_changes.len() > MAX_RETAINED_SESSION_CHANGES {
+            self.session_changes.pop_front();
+        }
+    }
+
     fn broadcast_account(&mut self, account: &str) {
         let Some(store) = self.accounts.get(account) else {
             return;
@@ -432,11 +537,44 @@ impl TrackerRepoState {
     }
 
     pub fn grant_changes(&self) -> Vec<(ContextGen, GrantEpoch, BTreeSet<String>)> {
-        lock(&self.inner).grant_changes.clone()
+        lock(&self.inner).grant_changes.iter().cloned().collect()
     }
 
     pub fn session_changes(&self) -> Vec<(ContextGen, SessionGen)> {
-        lock(&self.inner).session_changes.clone()
+        lock(&self.inner).session_changes.iter().copied().collect()
+    }
+
+    pub fn retained_write_count(&self, account: &str) -> usize {
+        let state = lock(&self.inner);
+        state
+            .accounts
+            .get(account)
+            .map_or(0, |store| store.writes.len())
+    }
+
+    pub fn pending_reconciliation_count(&self, account: &str) -> usize {
+        let state = lock(&self.inner);
+        state.accounts.get(account).map_or(0, |store| {
+            store
+                .writes
+                .values()
+                .filter(|record| record.reconciliation_pending)
+                .count()
+        })
+    }
+
+    pub fn retained_session_count(&self) -> usize {
+        lock(&self.inner).sessions.len()
+    }
+
+    /// Injects a one-shot post-dispatch fault before the next `mark_attendance` commits.
+    pub fn fail_next_write_before_commit(&self, fault: ModuleFault) {
+        lock(&self.inner).next_write_fault = Some(NextWriteFault::BeforeCommit(fault));
+    }
+
+    /// Injects a one-shot post-dispatch fault after the next `mark_attendance` commits.
+    pub fn fail_next_write_after_commit(&self, fault: ModuleFault) {
+        lock(&self.inner).next_write_fault = Some(NextWriteFault::AfterCommit(fault));
     }
 }
 
@@ -531,7 +669,8 @@ impl RepoModule for RepoInstance {
             (self.context, handle),
             SessionEntry::new(account_id.to_owned()),
         );
-        state.session_order.push((self.context, handle));
+        state.session_order.push_back((self.context, handle));
+        state.prune_released_sessions();
         Ok(handle)
     }
 
@@ -572,6 +711,7 @@ impl RepoModule for RepoInstance {
                 if entry.released {
                     let _ = sender.try_send(Update::Closed(None));
                 } else {
+                    entry.streams.retain(|existing| !existing.is_closed());
                     entry.streams.push(sender);
                 }
             } else {
@@ -659,13 +799,18 @@ impl RepoModule for RepoInstance {
         if args.op_id.trim().is_empty() {
             return Err(ModuleFault::invalid_argument("op_id must not be empty"));
         }
+        if args.course_id.trim().is_empty() {
+            return Err(ModuleFault::invalid_argument("course_id must not be empty"));
+        }
         let shared = self.state.clone();
         let context = self.context;
         let handle = args.session;
-        let course_id = args.course_id;
-        let delta_attended = args.delta_attended;
-        let delta_held = args.delta_held;
-        let note = args.note;
+        let payload = WritePayload {
+            course_id: args.course_id,
+            delta_attended: args.delta_attended,
+            delta_held: args.delta_held,
+            note: args.note,
+        };
         let op_id = args.op_id;
         let simulate_unknown = args.simulate_unknown.unwrap_or(false);
 
@@ -687,75 +832,108 @@ impl RepoModule for RepoInstance {
                 entry.account.clone()
             };
 
+            let injected_fault = state.next_write_fault.take();
+            if let Some(NextWriteFault::BeforeCommit(fault)) = injected_fault {
+                return Err(fault);
+            }
+            let post_commit_fault = match injected_fault {
+                Some(NextWriteFault::AfterCommit(fault)) => Some(fault),
+                _ => None,
+            };
+
             let (result, should_broadcast) = {
                 let store = state
                     .accounts
                     .get_mut(&account)
                     .ok_or_else(|| ModuleFault::unavailable("account store missing"))?;
 
-                if let Some(existing) = store.writes.get(&op_id) {
+                if let Some(existing) = store.writes.get_mut(&op_id) {
+                    if existing.payload != payload {
+                        return Err(ModuleFault::invalid_argument(
+                            "op_id already used with a different write payload",
+                        ));
+                    }
                     let outcome = match existing.outcome {
                         WriteOutcome::Confirmed => repo::MarkAttendanceResultOutcome::Confirmed,
                         WriteOutcome::Rejected => repo::MarkAttendanceResultOutcome::Rejected,
                     };
+                    let version = existing.version;
+                    let mut broadcast = false;
+                    if existing.reconciliation_pending && !simulate_unknown {
+                        existing.reconciliation_pending = false;
+                        broadcast = existing.outcome == WriteOutcome::Confirmed;
+                        store.evict_settled_writes(MAX_RETAINED_WRITES_PER_ACCOUNT);
+                    }
                     (
                         repo::MarkAttendanceResult {
                             op_id: op_id.clone(),
                             outcome,
-                            version: existing.version,
-                        },
-                        false,
-                    )
-                } else if let Some(course) = store
-                    .courses
-                    .iter_mut()
-                    .find(|course| course.id == course_id)
-                {
-                    course.attended = course.attended.saturating_add(delta_attended);
-                    course.held = course.held.saturating_add(delta_held);
-                    if let Some(next_note) = note {
-                        course.note = next_note;
-                    }
-                    course.version = course.version.saturating_add(1);
-                    let version = course.version;
-                    store.query_gen = store.query_gen.saturating_add(1);
-                    store.applied_writes = store.applied_writes.saturating_add(1);
-                    store.writes.insert(
-                        op_id.clone(),
-                        WriteRecord {
-                            outcome: WriteOutcome::Confirmed,
                             version,
                         },
-                    );
-                    let reply_outcome = if simulate_unknown {
-                        repo::MarkAttendanceResultOutcome::Unknown
-                    } else {
-                        repo::MarkAttendanceResultOutcome::Confirmed
-                    };
-                    (
-                        repo::MarkAttendanceResult {
-                            op_id: op_id.clone(),
-                            outcome: reply_outcome,
-                            version,
-                        },
-                        !simulate_unknown,
+                        broadcast,
                     )
                 } else {
-                    store.writes.insert(
-                        op_id.clone(),
-                        WriteRecord {
-                            outcome: WriteOutcome::Rejected,
-                            version: 0,
-                        },
-                    );
-                    (
-                        repo::MarkAttendanceResult {
-                            op_id: op_id.clone(),
-                            outcome: repo::MarkAttendanceResultOutcome::Rejected,
-                            version: 0,
-                        },
-                        false,
-                    )
+                    store.admit_new_write()?;
+                    if let Some(course) = store
+                        .courses
+                        .iter_mut()
+                        .find(|course| course.id == payload.course_id)
+                    {
+                        course.attended = course.attended.saturating_add(payload.delta_attended);
+                        course.held = course.held.saturating_add(payload.delta_held);
+                        if let Some(next_note) = payload.note.clone() {
+                            course.note = next_note;
+                        }
+                        course.version = course.version.saturating_add(1);
+                        let version = course.version;
+                        store.query_gen = store.query_gen.saturating_add(1);
+                        store.applied_writes = store.applied_writes.saturating_add(1);
+                        let reconciliation_pending =
+                            simulate_unknown || post_commit_fault.is_some();
+                        store.record_write(
+                            op_id.clone(),
+                            WriteRecord {
+                                payload,
+                                outcome: WriteOutcome::Confirmed,
+                                version,
+                                reconciliation_pending,
+                            },
+                        );
+                        if let Some(fault) = post_commit_fault {
+                            return Err(fault);
+                        }
+                        let reply_outcome = if simulate_unknown {
+                            repo::MarkAttendanceResultOutcome::Unknown
+                        } else {
+                            repo::MarkAttendanceResultOutcome::Confirmed
+                        };
+                        (
+                            repo::MarkAttendanceResult {
+                                op_id: op_id.clone(),
+                                outcome: reply_outcome,
+                                version,
+                            },
+                            !simulate_unknown,
+                        )
+                    } else {
+                        store.record_write(
+                            op_id.clone(),
+                            WriteRecord {
+                                payload,
+                                outcome: WriteOutcome::Rejected,
+                                version: 0,
+                                reconciliation_pending: false,
+                            },
+                        );
+                        (
+                            repo::MarkAttendanceResult {
+                                op_id: op_id.clone(),
+                                outcome: repo::MarkAttendanceResultOutcome::Rejected,
+                                version: 0,
+                            },
+                            false,
+                        )
+                    }
                 }
             };
 
@@ -799,19 +977,20 @@ impl RepoModule for RepoInstance {
             let outcome = {
                 let store = state
                     .accounts
-                    .get(&account)
+                    .get_mut(&account)
                     .ok_or_else(|| ModuleFault::unavailable("account store missing"))?;
-                match store.writes.get(&op_id) {
-                    Some(WriteRecord {
-                        outcome: WriteOutcome::Confirmed,
-                        ..
-                    }) => repo::ReconcileWriteResultOutcome::Confirmed,
-                    Some(WriteRecord {
-                        outcome: WriteOutcome::Rejected,
-                        ..
-                    }) => repo::ReconcileWriteResultOutcome::Rejected,
+                let outcome = match store.writes.get_mut(&op_id) {
+                    Some(record) => {
+                        record.reconciliation_pending = false;
+                        match record.outcome {
+                            WriteOutcome::Confirmed => repo::ReconcileWriteResultOutcome::Confirmed,
+                            WriteOutcome::Rejected => repo::ReconcileWriteResultOutcome::Rejected,
+                        }
+                    }
                     None => repo::ReconcileWriteResultOutcome::NotSent,
-                }
+                };
+                store.evict_settled_writes(MAX_RETAINED_WRITES_PER_ACCOUNT);
+                outcome
             };
             if outcome == repo::ReconcileWriteResultOutcome::Confirmed {
                 state.broadcast_account(&account);
@@ -829,10 +1008,35 @@ impl RepoModule for RepoInstance {
         Ok(true)
     }
 
+    fn next_op_id(
+        &mut self,
+        cx: &mut Call<'_>,
+        args: repo::NextOpIdArgs,
+    ) -> Result<repo::NextOpIdResult, ModuleFault> {
+        cx.verify_handle(args.session, "session")?;
+        let course_id = args.course_id.trim();
+        if course_id.is_empty() {
+            return Err(ModuleFault::invalid_argument("course_id must not be empty"));
+        }
+        let mut state = lock(&self.state.inner);
+        let account = {
+            let entry = state
+                .sessions
+                .get(&(self.context, args.session))
+                .ok_or_else(|| ModuleFault::stale_handle("repository session not found"))?;
+            if entry.released {
+                return Err(ModuleFault::stale_handle(
+                    "repository session already closed",
+                ));
+            }
+            entry.account.clone()
+        };
+        state.next_op_seq = state.next_op_seq.saturating_add(1);
+        Ok(format!("{account}-{course_id}-{}", state.next_op_seq))
+    }
+
     fn on_session_change(&mut self, session: SessionGen) {
-        lock(&self.state.inner)
-            .session_changes
-            .push((self.context, session));
+        lock(&self.state.inner).push_session_change((self.context, session));
     }
 }
 
@@ -856,13 +1060,14 @@ impl Module for RepoModuleInstance {
             entry.released = true;
             entry.released_count += 1;
             entry.close_streams();
+            state.prune_released_sessions();
         }
     }
 
     fn on_grants_changed(&mut self, epoch: GrantEpoch, grants: &BTreeSet<String>) {
         let context = self.0.0.context;
         let mut state = lock(&self.0.0.state.inner);
-        state.grant_changes.push((context, epoch, grants.clone()));
+        state.push_grant_change((context, epoch, grants.clone()));
         if !grants.contains("tracker.read") {
             let keys: Vec<(ContextGen, HandleRef)> = state
                 .sessions

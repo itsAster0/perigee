@@ -195,50 +195,216 @@ class ProtocolTest {
         // An emoji sorts after every other character in UTF-8, but not in UTF-16.
         val sorted = hex(Protocol.encodeData(mapOf("\uD83D\uDC4B" to null, "\uFB01" to null)))
         assertTrue(sorted.indexOf("efac81") < sorted.indexOf("f09f918b"))
-        assertFailsWith<IllegalArgumentException> { Protocol.encodeData(Any()) }
-        assertFailsWith<IllegalArgumentException> { Protocol.encodeData(Double.NaN) }
+        assertEquals(
+            Malformed.UnknownTag,
+            assertFailsWith<ProtocolException> { Protocol.encodeData(Any()) }.reason,
+        )
+        assertEquals(
+            Malformed.UnknownTag,
+            assertFailsWith<ProtocolException> { Protocol.encodeData(mapOf(1 to "x")) }.reason,
+        )
+        assertEquals(
+            Malformed.NotFinite,
+            assertFailsWith<ProtocolException> { Protocol.encodeData(Double.NaN) }.reason,
+        )
     }
 
     @Test
-    fun `encoder validates unsigned bounds and UTF-16 surrogates`() {
+    fun `encoder validates unsigned bounds, limits, depth, and UTF-16 surrogates with matching ProtocolException reasons`() {
         val target = Target(1, 1, 1)
         // u8 bounds (event ID)
-        assertFailsWith<IllegalArgumentException> {
-            Protocol.encode(ToEngine.Event(target, 1, 1, 1, -1, 1, emptyMap()))
-        }
-        assertFailsWith<IllegalArgumentException> {
-            Protocol.encode(ToEngine.Event(target, 1, 1, 1, 256, 1, emptyMap()))
-        }
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> {
+                Protocol.encode(ToEngine.Event(target, 1, 1, 1, -1, 1, emptyMap()))
+            }.reason,
+        )
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> {
+                Protocol.encode(ToEngine.Event(target, 1, 1, 1, 256, 1, emptyMap()))
+            }.reason,
+        )
         Protocol.encode(ToEngine.Event(target, 1, 1, 1, 0, 1, emptyMap()))
         Protocol.encode(ToEngine.Event(target, 1, 1, 1, 255, 1, emptyMap()))
 
         // u16 bounds (prop ID, choice index, text span weight)
-        assertFailsWith<IllegalArgumentException> {
-            Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(-1 to PropValue.Bool(true))))
-        }
-        assertFailsWith<IllegalArgumentException> {
-            Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(65536 to PropValue.Bool(true))))
-        }
-        assertFailsWith<IllegalArgumentException> {
-            Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(1 to PropValue.Choice(-1))))
-        }
-        assertFailsWith<IllegalArgumentException> {
-            Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(1 to PropValue.Choice(65536))))
-        }
-        assertFailsWith<IllegalArgumentException> {
-            Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(1 to PropValue.Spans(listOf(TextSpan("a", weight = 65536))))))
-        }
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> {
+                Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(-1 to PropValue.Bool(true))))
+            }.reason,
+        )
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> {
+                Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(65536 to PropValue.Bool(true))))
+            }.reason,
+        )
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> {
+                Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(1 to PropValue.Choice(-1))))
+            }.reason,
+        )
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> {
+                Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(1 to PropValue.Choice(65536))))
+            }.reason,
+        )
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> {
+                Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(1 to PropValue.Spans(listOf(TextSpan("a", weight = 65536))))))
+            }.reason,
+        )
         Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(65535 to PropValue.Choice(65535))))
 
-        // Lone or reversed UTF-16 surrogates must be rejected, not silently turned into '?'.
+        // Lone or reversed UTF-16 surrogates must be rejected with NotUtf8, not silently turned into '?'.
         for (bad in listOf("\uD800", "\uDC00", "a\uD800b", "\uDC00\uD800")) {
-            assertFailsWith<IllegalArgumentException>("encodeData $bad") { Protocol.encodeData(bad) }
-            assertFailsWith<IllegalArgumentException>("encode event $bad") {
-                Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(1 to PropValue.Str(bad))))
-            }
+            assertEquals(
+                Malformed.NotUtf8,
+                assertFailsWith<ProtocolException>("encodeData $bad") { Protocol.encodeData(bad) }.reason,
+            )
+            assertEquals(
+                Malformed.NotUtf8,
+                assertFailsWith<ProtocolException>("encode event $bad") {
+                    Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(1 to PropValue.Str(bad))))
+                }.reason,
+            )
         }
-        // Valid surrogate pair still encodes cleanly.
-        Protocol.encodeData("\uD83D\uDC4B")
+        // Valid surrogate pair still encodes cleanly after rejected surrogates.
+        assertEquals("\uD83D\uDC4B", Protocol.decodeData(Protocol.encodeData("\uD83D\uDC4B")))
+
+        // Non-finite floats in environment and text metrics fail with NotFinite.
+        assertEquals(
+            Malformed.NotFinite,
+            assertFailsWith<ProtocolException> {
+                Protocol.encode(environment.copy(density = Float.NaN))
+            }.reason,
+        )
+        assertEquals(
+            Malformed.NotFinite,
+            assertFailsWith<ProtocolException> {
+                Protocol.encode(TextMetrics(10, 10, floatArrayOf(Float.POSITIVE_INFINITY), intArrayOf(1), 1, false))
+            }.reason,
+        )
+
+        // Depth parity: 32 nested containers holding a scalar (at depth 32) round-trips,
+        // while a 33rd container (at depth 32) is rejected by both encoder and decoder with TooLarge.
+        var maxValidList: Any? = 1.0
+        repeat(32) { maxValidList = listOf(maxValidList) }
+        val encodedMaxValid = Protocol.encodeData(maxValidList)
+        assertEquals(maxValidList, Protocol.decodeData(encodedMaxValid))
+
+        var tooDeepList: Any? = emptyList<Any?>()
+        repeat(32) { tooDeepList = listOf(tooDeepList) }
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> { Protocol.encodeData(tooDeepList) }.reason,
+        )
+
+        var tooDeepMap: Any? = emptyMap<String, Any?>()
+        repeat(32) { tooDeepMap = mapOf("k" to tooDeepMap) }
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> { Protocol.encodeData(tooDeepMap) }.reason,
+        )
+
+        // Data entry count (10_000) and total byte (2 MiB) budgets match decoder limits.
+        val atEntryLimit = List(9_999) { null } // 1 list + 9_999 items = 10_000 entries
+        assertEquals(atEntryLimit, Protocol.decodeData(Protocol.encodeData(atEntryLimit)))
+        val overEntryLimit = List(10_000) { null } // 10_001 entries
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> { Protocol.encodeData(overEntryLimit) }.reason,
+        )
+
+        val chunk64k = "a".repeat(64 * 1024)
+        val atByteLimit = List(32) { chunk64k } // 32 * 64 KiB = 2 MiB exact
+        assertEquals(atByteLimit, Protocol.decodeData(Protocol.encodeData(atByteLimit)))
+        val overByteLimit = atByteLimit + listOf("x") // 2 MiB + 1 byte
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> { Protocol.encodeData(overByteLimit) }.reason,
+        )
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> { Protocol.encodeData("a".repeat(64 * 1024 + 1)) }.reason,
+        )
+
+        // Collection size limits match decoder and Rust wire limits.
+        val tooManySpans = List(257) { TextSpan("a") }
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> {
+                Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(1 to PropValue.Spans(tooManySpans))))
+            }.reason,
+        )
+        val tooManyScopes = List(17) { emptyMap<ColorRole, ColorPair>() }
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> {
+                Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, mapOf(1 to PropValue.Scopes(tooManyScopes))))
+            }.reason,
+        )
+        val tooManyProps = (1..1025).associateWith { PropValue.Bool(true) }
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> {
+                Protocol.encode(ToEngine.Event(target, 1, 1, 1, 1, 1, tooManyProps))
+            }.reason,
+        )
+        val tooManyControls = (1..1025).associate { i ->
+            "c$i" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 1f, 1f)
+        }
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> {
+                Protocol.encode(environment.copy(metrics = Metrics(1, tooManyControls)))
+            }.reason,
+        )
+        val emptyMetrics = TextMetrics(0, 0, floatArrayOf(), intArrayOf(), 0, false)
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> {
+                Protocol.encodeTextMetricsBatch(List(4097) { emptyMetrics })
+            }.reason,
+        )
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> {
+                Protocol.encode(TextMetrics(0, 0, FloatArray(65_537), intArrayOf(), 0, false))
+            }.reason,
+        )
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> {
+                Protocol.encode(TextMetrics(0, 0, floatArrayOf(), IntArray(65_537), 0, false))
+            }.reason,
+        )
+
+        // Forged op/node counts exceeding MAX_MESSAGE (8 MiB) fail with TooLarge (matching Rust).
+        val header = byteArrayOf(Protocol.VERSION.toByte(), 0)
+        val forgedBatchOps = header +
+            byteArrayOf(1) + // Batch tag
+            ByteArray(16) + // Target
+            ByteArray(24) + // base, rev, env
+            byteArrayOf(0x01, 0x00, 0x80.toByte(), 0x00) // count = 8 MiB + 1
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> { Protocol.decode(forgedBatchOps) }.reason,
+        )
+        val forgedSnapshotNodes = header +
+            byteArrayOf(2) + // Snapshot tag
+            ByteArray(16) + // Target
+            ByteArray(16) + // rev, env
+            byteArrayOf(0x01, 0x00, 0x80.toByte(), 0x00) // count = 8 MiB + 1
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> { Protocol.decode(forgedSnapshotNodes) }.reason,
+        )
     }
 
     @Test

@@ -18,7 +18,6 @@ import dev.example.chips.ChipNativePlugin
 import dev.perigee.api.*
 import dev.perigee.app.plugins
 import dev.perigee.boltffi.BoltFfiEngine
-import dev.perigee.boltffi.generated.perigeeEngine
 import dev.perigee.compose.*
 import kotlin.concurrent.thread
 
@@ -70,9 +69,7 @@ class MainActivity : ComponentActivity() {
             val devRequested = isDebuggable && devMarker.isDirectory
             val result = runCatching {
                 val bundle = assets.open(asset).use { it.readBytes() }
-                val started = BoltFfiEngine(if (testing) checks.observe(text) else text, registry.controls, registry.design, registry.overrides) {
-                    renderer, port, sink, callbacks -> perigeeEngine(renderer, bundle, isDebuggable, port, sink, callbacks)
-                }
+                val started = BoltFfiEngine(if (testing) checks.observe(text) else text, registry.controls, registry.design, registry.overrides, bundle = bundle, debug = isDebuggable)
                 val loadedHash = runCatching { started.loadBundle() }.onFailure { started.close() }.getOrThrow()
                 started to loadedHash
             }

@@ -31,7 +31,8 @@ Run `mise run check`, `mise run check-android`, `mise run check-completions`, `m
   `HandleLease`, Android `ControllerLeaseRegistry` + `NodeScope.attachment`). Detach revokes
   leases without releasing controllers; rotation and snapshot repair issue fresh leases without
   replaying commands; close, owner disposal, mount teardown, and grant or session revocation
-  release controllers once and emit `Op::Reset`.
+  release controllers once. Losing an optional handle resets its property. Losing a
+  required handle or a component grant removes the control.
 - Added `EngineHandle::{retire_session, memory_pressure}` (and FFI/Kotlin bindings), trimming
   `TextCache` on `MemoryPressure::{Moderate, Critical}` via `AndroidNativeBridge.onTrimMemory`
   while preserving active trees, edits, and drafts.
@@ -69,7 +70,20 @@ Run `mise run check`, `mise run check-android`, `mise run check-completions`, `m
   - Release-lean Android bridge (`samples/tracker/bridge`, verified free of `dev-tools`) and host
     (`samples/tracker/tracker-android`, `allWarningsAsErrors: true`, `TrackerHostTest`: 3/3).
 
-## Verification
+## Follow-up checks
+
+- Set initial grants with the mount. Changing grants on a surface updates both the
+  visible mount and any pending replacement. A failed replacement cannot undo revocation.
+- Use consecutive session generations. The engine tracks 256 disjoint retired ranges.
+  A new range beyond that bound returns `Full` without retiring another account.
+  Treat a refused logout as incomplete and close the engine if retirement cannot finish.
+- Tracker retains the engine across Android activity recreation. The repository owns
+  operation IDs and keeps uncertain writes until reconciliation. Records live in memory.
+  After process death the host restores validated launch state only.
+- Only debug builds accept Tracker automation extras. The emulator results below
+  describe the original build.
+
+## Initial verification
 
 - `mise run check`: PASS (all workspace crates, `arch.rs`, `cargo deny`, `perigee generate --check`,
   strict `luau-analyze`, `tests/external-plugin` 22/22, `samples/tracker/plugin` 6/6, zero

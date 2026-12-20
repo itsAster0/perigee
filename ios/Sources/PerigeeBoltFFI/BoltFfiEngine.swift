@@ -89,7 +89,10 @@ public struct EngineUsage: Equatable, Hashable, Sendable {
 internal protocol NativeEngineHandle: AnyObject, Sendable {
     func loadBundle(targeting: [NativeEntry]) throws -> String
     func components() throws -> [NativeComponent]
-    func mount(surface: UInt32, headless: Bool, environment: Data, input: Data?) throws -> NativeMount
+    func mount(surface: UInt32, headless: Bool, environment: Data, input: Data?, grants: [String]) throws -> NativeMount
+    func startHeadless(environment: Data, input: Data?, channels: [String], grants: [String], deadlineMs: UInt64) throws -> UInt64
+    func sendHostEvent(channel: String, payload: Data, ttlMs: UInt64) throws
+    func cancelHeadless(context: UInt64) throws
     func receive(message: Data) throws
     func prepareDesign(mount: NativeMount, design: String?, overrides: [NativeEntry]) throws
     func updateInput(mount: NativeMount, value: Data) throws
@@ -120,8 +123,20 @@ private final class GeneratedEngineHandle: NativeEngineHandle, @unchecked Sendab
         try native.components()
     }
 
-    func mount(surface: UInt32, headless: Bool, environment: Data, input: Data?) throws -> NativeMount {
-        try native.mount(surface: surface, headless: headless, environment: environment, input: input)
+    func mount(surface: UInt32, headless: Bool, environment: Data, input: Data?, grants: [String]) throws -> NativeMount {
+        try native.mountWithGrants(surface: surface, headless: headless, environment: environment, input: input, grants: grants)
+    }
+
+    func startHeadless(environment: Data, input: Data?, channels: [String], grants: [String], deadlineMs: UInt64) throws -> UInt64 {
+        try native.startHeadless(environment: environment, input: input, channels: channels, grants: grants, deadlineMs: deadlineMs)
+    }
+
+    func sendHostEvent(channel: String, payload: Data, ttlMs: UInt64) throws {
+        try native.sendHostEvent(channel: channel, payload: payload, ttlMs: ttlMs)
+    }
+
+    func cancelHeadless(context: UInt64) throws {
+        try native.cancelHeadless(context: context)
     }
 
     func receive(message: Data) throws {
@@ -498,7 +513,7 @@ private final class EngineLifetime: @unchecked Sendable {
 /// Confines every generated BoltFFI type inside this module (Rules 33-36), guards native handle
 /// liveness with a read-write lock so `close()` never frees a handle under an in-flight call,
 /// redacts unexpected host callback errors, and releases all callbacks/threads cleanly on `close()`.
-public final class BoltFfiEngine: PerigeeAPI.PerigeeEngine, @unchecked Sendable {
+public final class BoltFfiEngine: PerigeeAPI.PerigeeEngine, HeadlessEngine, @unchecked Sendable {
     private let router: CallbackRouter
     private let lifetime: EngineLifetime
     private let attachLock = NSLock()
@@ -567,11 +582,38 @@ public final class BoltFfiEngine: PerigeeAPI.PerigeeEngine, @unchecked Sendable 
         try lifetime.call { try $0.loadBundle(targeting: makeEntries(targeting)) }
     }
 
+    public func startHeadless(environment: Environment, input: PerigeeData?, channels: [String], grants: [String], deadlineMs: UInt64) throws -> UInt64 {
+        let env = try encodeProtocol { try PerigeeProtocol.encode(environment) }
+        let data = try input.map { value in try encodeProtocol { try PerigeeProtocol.encodeData(value) } }
+        return try lifetime.call {
+            try $0.startHeadless(environment: env, input: data, channels: channels, grants: grants, deadlineMs: deadlineMs)
+        }
+    }
+
+    public func sendHostEvent(channel: String, payload: PerigeeData, ttlMs: UInt64) throws {
+        let data = try encodeProtocol { try PerigeeProtocol.encodeData(payload) }
+        try lifetime.call { try $0.sendHostEvent(channel: channel, payload: data, ttlMs: ttlMs) }
+    }
+
+    public func cancelHeadless(context: UInt64) throws {
+        try lifetime.call { try $0.cancelHeadless(context: context) }
+    }
+
     public func mount(
         surface: Int32,
         environment: Environment,
         input: PerigeeData?,
         headless: Bool
+    ) throws -> MountId {
+        try mount(surface: surface, environment: environment, input: input, headless: headless, grants: [])
+    }
+
+    public func mount(
+        surface: Int32,
+        environment: Environment,
+        input: PerigeeData?,
+        headless: Bool,
+        grants: [String]
     ) throws -> MountId {
         let envBytes = try encodeProtocol { try PerigeeProtocol.encode(environment) }
         let inputBytes = try input.map { value in
@@ -582,7 +624,8 @@ public final class BoltFfiEngine: PerigeeAPI.PerigeeEngine, @unchecked Sendable 
                 surface: UInt32(bitPattern: surface),
                 headless: headless,
                 environment: envBytes,
-                input: inputBytes
+                input: inputBytes,
+                grants: grants
             )
         }
         return nativeMount.toAPI()
@@ -603,20 +646,20 @@ public final class BoltFfiEngine: PerigeeAPI.PerigeeEngine, @unchecked Sendable 
         _ = try? lifetime.call { try $0.dispose(mount: mount.toNative()) }
     }
 
-    public func setSurfaceGrants(surface: Int32, grants: [String]) {
-        _ = try? lifetime.call { try $0.setSurfaceGrants(surface: UInt32(bitPattern: surface), grants: grants) }
+    public func setSurfaceGrants(surface: Int32, grants: [String]) throws {
+        try lifetime.call { try $0.setSurfaceGrants(surface: UInt32(bitPattern: surface), grants: grants) }
     }
 
-    public func revokeGrant(_ grant: String) {
-        _ = try? lifetime.call { try $0.revokeGrant(grant: grant) }
+    public func revokeGrant(_ grant: String) throws {
+        try lifetime.call { try $0.revokeGrant(grant: grant) }
     }
 
-    public func retireSession(_ session: UInt64) {
-        _ = try? lifetime.call { try $0.retireSession(session: session) }
+    public func retireSession(_ session: UInt64) throws {
+        try lifetime.call { try $0.retireSession(session: session) }
     }
 
-    public func memoryPressure(_ level: MemoryPressure) {
-        _ = try? lifetime.call { try $0.memoryPressure(level: level.rawValue) }
+    public func memoryPressure(_ level: MemoryPressure) throws {
+        try lifetime.call { try $0.memoryPressure(level: level.rawValue) }
     }
 
     /// Debug-only hot reload of an encoded candidate bundle. Returns the accepted bundle hash.
@@ -767,8 +810,8 @@ private func translate<T>(_ work: () throws -> T) throws -> T {
         return try work()
     } catch let error as NativeError {
         throw PerigeeAPI.PerigeeError(code: error.code.toAPI(), reason: error.reason)
-    } catch let error as NativeFfiError {
-        throw PerigeeAPI.PerigeeError(code: .panicked, reason: error.message)
+    } catch is NativeFfiError {
+        throw PerigeeAPI.PerigeeError(code: .panicked, reason: "Bridge operation failed")
     }
 }
 

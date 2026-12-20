@@ -272,6 +272,147 @@ final class ProtocolVectorTests: XCTestCase {
         }
     }
 
+    func testWriterValidationMatchesReaderLimitsAndReasons() throws {
+        // Depth parity: 32 nested containers holding a scalar (at depth 32) round-trips,
+        // while a 33rd container (at depth 32) is rejected by encodeData and encodeAnyData with .tooLarge.
+        var maxValidData: PerigeeData = .number(1.0)
+        for _ in 0..<32 {
+            maxValidData = .array([maxValidData])
+        }
+        let encodedMaxValid = try PerigeeProtocol.encodeData(maxValidData)
+        XCTAssertEqual(try PerigeeProtocol.decodeData(encodedMaxValid), maxValidData)
+
+        var tooDeepArray: PerigeeData = .array([])
+        for _ in 0..<32 {
+            tooDeepArray = .array([tooDeepArray])
+        }
+        XCTAssertThrowsError(try PerigeeProtocol.encodeData(tooDeepArray)) { err in
+            XCTAssertEqual((err as? ProtocolError)?.reason, .tooLarge)
+        }
+
+        var tooDeepObject: PerigeeData = .object([:])
+        for _ in 0..<32 {
+            tooDeepObject = .object(["k": tooDeepObject])
+        }
+        XCTAssertThrowsError(try PerigeeProtocol.encodeData(tooDeepObject)) { err in
+            XCTAssertEqual((err as? ProtocolError)?.reason, .tooLarge)
+        }
+
+        var tooDeepAny: Any = [Any?]()
+        for _ in 0..<32 {
+            tooDeepAny = [tooDeepAny] as [Any?]
+        }
+        XCTAssertThrowsError(try PerigeeProtocol.encodeAnyData(tooDeepAny)) { err in
+            XCTAssertEqual((err as? ProtocolError)?.reason, .tooLarge)
+        }
+
+        // Data entry count (10_000) and total byte (2 MiB) budgets match decoder limits.
+        let atEntryLimit: PerigeeData = .array(Array(repeating: .null, count: 9_999))
+        XCTAssertEqual(try PerigeeProtocol.decodeData(try PerigeeProtocol.encodeData(atEntryLimit)), atEntryLimit)
+        let overEntryLimit: PerigeeData = .array(Array(repeating: .null, count: 10_000))
+        XCTAssertThrowsError(try PerigeeProtocol.encodeData(overEntryLimit)) { err in
+            XCTAssertEqual((err as? ProtocolError)?.reason, .tooLarge)
+        }
+        let overEntryAny: [Any?] = Array(repeating: nil, count: 10_000)
+        XCTAssertThrowsError(try PerigeeProtocol.encodeAnyData(overEntryAny)) { err in
+            XCTAssertEqual((err as? ProtocolError)?.reason, .tooLarge)
+        }
+
+        let chunk64k = String(repeating: "a", count: 64 * 1024)
+        let atByteLimit: PerigeeData = .array(Array(repeating: .string(chunk64k), count: 32))
+        XCTAssertEqual(try PerigeeProtocol.decodeData(try PerigeeProtocol.encodeData(atByteLimit)), atByteLimit)
+        let overByteLimit: PerigeeData = .array(Array(repeating: .string(chunk64k), count: 32) + [.string("x")])
+        XCTAssertThrowsError(try PerigeeProtocol.encodeData(overByteLimit)) { err in
+            XCTAssertEqual((err as? ProtocolError)?.reason, .tooLarge)
+        }
+        XCTAssertThrowsError(try PerigeeProtocol.encodeData(.string(String(repeating: "a", count: 64 * 1024 + 1)))) { err in
+            XCTAssertEqual((err as? ProtocolError)?.reason, .tooLarge)
+        }
+
+        // Collection limits in writers match decoders and Rust wire limits.
+        let target = Target(surface: 1, mountGeneration: 1, attachment: 1)
+        let tooManySpans = Array(repeating: SpanValue(text: "a"), count: 257)
+        XCTAssertThrowsError(
+            try PerigeeProtocol.encode(.event(Event(
+                target: target, node: 1, bindingGeneration: 1, observed: 1, event: 1, sequence: 1,
+                payload: [1: .spans(tooManySpans)]
+            )))
+        ) { err in
+            XCTAssertEqual((err as? ProtocolError)?.reason, .tooLarge)
+        }
+        let tooManyScopes = Array(repeating: ScopeMap(), count: 17)
+        XCTAssertThrowsError(
+            try PerigeeProtocol.encode(.event(Event(
+                target: target, node: 1, bindingGeneration: 1, observed: 1, event: 1, sequence: 1,
+                payload: [1: .scopes(tooManyScopes)]
+            )))
+        ) { err in
+            XCTAssertEqual((err as? ProtocolError)?.reason, .tooLarge)
+        }
+        var tooManyProps: PropSet = [:]
+        for i: UInt16 in 1...1025 {
+            tooManyProps[i] = .bool(true)
+        }
+        XCTAssertThrowsError(
+            try PerigeeProtocol.encode(.event(Event(
+                target: target, node: 1, bindingGeneration: 1, observed: 1, event: 1, sequence: 1,
+                payload: tooManyProps
+            )))
+        ) { err in
+            XCTAssertEqual((err as? ProtocolError)?.reason, .tooLarge)
+        }
+        var tooManyControls: [String: ControlMetrics] = [:]
+        for i in 1...1025 {
+            tooManyControls["c\(i)"] = ControlMetrics(
+                inset: Edges(start: 0, top: 0, end: 0, bottom: 0),
+                minWidth: 1,
+                minHeight: 1
+            )
+        }
+        let badEnv = Environment(
+            width: 100, height: 100, insets: Edges(start: 0, top: 0, end: 0, bottom: 0),
+            density: 1, fontScale: 1, locale: "en-US", rtl: false, contrast: .standard,
+            reducedMotion: false, reducedTransparency: false, differentiateWithoutColor: false,
+            fontRevision: 1, themeRevision: 1, metrics: Metrics(generation: 1, controls: tooManyControls)
+        )
+        XCTAssertThrowsError(try PerigeeProtocol.encode(badEnv)) { err in
+            XCTAssertEqual((err as? ProtocolError)?.reason, .tooLarge)
+        }
+        XCTAssertThrowsError(
+            try PerigeeProtocol.encode(TextMetrics(
+                width: 0, height: 0, baselines: Array(repeating: 0, count: 65_537),
+                lineEnds: [], lines: 0, overflow: false
+            ))
+        ) { err in
+            XCTAssertEqual((err as? ProtocolError)?.reason, .tooLarge)
+        }
+        XCTAssertThrowsError(
+            try PerigeeProtocol.encode(TextMetrics(
+                width: 0, height: 0, baselines: [],
+                lineEnds: Array(repeating: 0, count: 65_537), lines: 0, overflow: false
+            ))
+        ) { err in
+            XCTAssertEqual((err as? ProtocolError)?.reason, .tooLarge)
+        }
+
+        // Forged op/node counts over MAX_MESSAGE (8 MiB) fail with .tooLarge (matching Rust).
+        let header = Data([UInt8(PerigeeProtocol.version), 0])
+        var forgedBatch = header
+        forgedBatch.append(1) // batch tag
+        forgedBatch.append(Data(repeating: 0, count: 16 + 24)) // target + base/rev/env
+        forgedBatch.append(contentsOf: [0x01, 0x00, 0x80, 0x00]) // 8 MiB + 1
+        XCTAssertThrowsError(try PerigeeProtocol.decode(forgedBatch)) { err in
+            XCTAssertEqual((err as? ProtocolError)?.reason, .tooLarge)
+        }
+        var forgedSnapshot = header
+        forgedSnapshot.append(2) // snapshot tag
+        forgedSnapshot.append(Data(repeating: 0, count: 16 + 16)) // target + rev/env
+        forgedSnapshot.append(contentsOf: [0x01, 0x00, 0x80, 0x00]) // 8 MiB + 1
+        XCTAssertThrowsError(try PerigeeProtocol.decode(forgedSnapshot)) { err in
+            XCTAssertEqual((err as? ProtocolError)?.reason, .tooLarge)
+        }
+    }
+
     func testHandleKindHashParityAndHandleRejectionAtWireBoundaries() throws {
         let kindHash = handleKindHash("@test/media", "player")
         XCTAssertEqual(kindHash, 5_609_796_509_140_257_751)

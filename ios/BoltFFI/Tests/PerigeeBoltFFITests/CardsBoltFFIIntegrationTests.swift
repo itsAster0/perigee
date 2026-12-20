@@ -258,7 +258,7 @@ final class CardsBoltFFIIntegrationTests: XCTestCase {
         let liveUsage = try engine.usage()
         XCTAssertEqual(liveUsage.uiContexts, 1)
         XCTAssertGreaterThan(liveUsage.heapBytes, 0)
-        engine.memoryPressure(.moderate)
+        try engine.memoryPressure(.moderate)
 
         // 7. Clean shutdown and post-close stopped error.
         host.dispose()

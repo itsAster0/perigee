@@ -148,6 +148,22 @@
         }
       },
       "result": "bool"
+    },
+    {
+      "id": 7,
+      "name": "next_op_id",
+      "mode": "sync",
+      "doc": "Allocates a fresh monotonic write operation ID for a session.",
+      "grants": ["tracker.write"],
+      "args": {
+        "session": {
+          "type": "handle",
+          "provider": "@tracker/repo",
+          "resource": "session"
+        },
+        "course_id": "string"
+      },
+      "result": "string"
     }
   ]
 }

@@ -21,7 +21,6 @@ public class ProtocolException(public val reason: Malformed, message: String) : 
  */
 public object Protocol {
     public const val VERSION: Int = 3
-    private const val MAX_MESSAGE = 8 * 1024 * 1024
 
     public fun decode(bytes: ByteArray): ToRenderer = read(bytes) { toRenderer() }
     public fun decodeToEngine(bytes: ByteArray): ToEngine = read(bytes) { toEngine() }
@@ -32,13 +31,13 @@ public object Protocol {
         read(bytes) { list(51, MAX_TEXT_BATCH) { textRequest() } }
     public fun encode(metrics: TextMetrics): ByteArray = write { metrics(metrics) }
     public fun encodeTextMetricsBatch(metrics: List<TextMetrics>): ByteArray = write {
-        require(metrics.size <= MAX_TEXT_BATCH) { "text batch over its limit" }
+        if (metrics.size > MAX_TEXT_BATCH) fail(Malformed.TooLarge, "text batch over its limit")
         i32(metrics.size)
         metrics.forEach(::metrics)
     }
 
     /** `null`, booleans, numbers, strings, lists, and maps with string keys. */
-    public fun encodeData(value: Any?): ByteArray = write { data(value, 0) }
+    public fun encodeData(value: Any?): ByteArray = write { data(value, 0, DataBudget()) }
     public fun decodeData(bytes: ByteArray): Any? = read(bytes) { data(0, DataBudget()) }
 
     private inline fun <T> read(bytes: ByteArray, body: Reader.() -> T): T {
@@ -61,8 +60,12 @@ public object Protocol {
 
 private fun fail(reason: Malformed, message: String): Nothing = throw ProtocolException(reason, message)
 
+private const val MAX_MESSAGE = 8 * 1024 * 1024
 private const val MAX_TEXT = 64 * 1024
 private const val MAX_TEXT_BATCH = 4096
+private const val MAX_SPANS = 256
+private const val MAX_SCOPES = 16
+private const val MAX_MAP_ENTRIES = 1024
 private const val MAX_DATA_DEPTH = 32
 private const val MAX_DATA_ENTRIES = 10_000
 private const val MAX_DATA_BYTES = 2 * 1024 * 1024
@@ -188,7 +191,7 @@ private class Reader(val input: ByteBuffer) {
     }
 
     inline fun <K, V> map(comparator: Comparator<K>, readKey: () -> K, readValue: () -> V): Map<K, V> {
-        val count = count(2, 1024)
+        val count = count(2, MAX_MAP_ENTRIES)
         val map = LinkedHashMap<K, V>(count * 2)
         var last: K? = null
         repeat(count) {
@@ -237,8 +240,8 @@ private class Reader(val input: ByteBuffer) {
         5 -> PropValue.Choice(u16())
         6 -> PropValue.Color(color())
         7 -> PropValue.Length(length())
-        8 -> PropValue.Spans(list(8, 256) { span() })
-        9 -> PropValue.Scopes(list(4, 16) { scope() })
+        8 -> PropValue.Spans(list(8, MAX_SPANS) { span() })
+        9 -> PropValue.Scopes(list(4, MAX_SCOPES) { scope() })
         10 -> PropValue.Handle(handleLease())
         else -> tag("value")
     }
@@ -262,8 +265,8 @@ private class Reader(val input: ByteBuffer) {
     )
 
     fun toRenderer(): ToRenderer = when (u8()) {
-        1 -> ToRenderer.Batch(target(), i64(), i64(), i64(), list(9, Int.MAX_VALUE) { op() })
-        2 -> ToRenderer.Snapshot(target(), i64(), i64(), list(41, Int.MAX_VALUE) { node() })
+        1 -> ToRenderer.Batch(target(), i64(), i64(), i64(), list(9, MAX_MESSAGE) { op() })
+        2 -> ToRenderer.Snapshot(target(), i64(), i64(), list(41, MAX_MESSAGE) { node() })
         else -> tag("message")
     }
 
@@ -356,7 +359,7 @@ private class Reader(val input: ByteBuffer) {
     }
 
     fun textRequest(): TextRequest {
-        val spans = list(7, 256) { TextSpan(string(), optional { f64() }, optional { u16() }, bool()) }
+        val spans = list(7, MAX_SPANS) { TextSpan(string(), optional { f64() }, optional { u16() }, bool()) }
         val role = entry(TypeRole.entries, "text role")
         val control = optional { string() }
         val size = optional { f64() }
@@ -391,8 +394,13 @@ private class Writer {
     private var out = ByteBuffer.allocate(256).order(ByteOrder.LITTLE_ENDIAN)
 
     private fun room(count: Int): ByteBuffer {
+        if (count > MAX_MESSAGE - out.position()) {
+            fail(Malformed.TooLarge, "message over its limit")
+        }
         if (out.remaining() < count) {
-            val larger = ByteBuffer.allocate(maxOf(out.capacity() * 2, out.position() + count))
+            val needed = out.position() + count
+            val grown = minOf(MAX_MESSAGE.toLong(), maxOf(out.capacity().toLong() * 2L, needed.toLong())).toInt()
+            val larger = ByteBuffer.allocate(grown)
             out.flip()
             out = larger.order(ByteOrder.LITTLE_ENDIAN).put(out)
         }
@@ -402,22 +410,28 @@ private class Writer {
     fun finish(): ByteArray = out.array().copyOf(out.position())
 
     fun u8(value: Int) {
-        require(value in 0..0xff) { "u8 out of range: $value" }
+        if (value !in 0..0xff) fail(Malformed.TooLarge, "u8 out of range: $value")
         room(1).put(value.toByte())
     }
 
     fun u16(value: Int) {
-        require(value in 0..0xffff) { "u16 out of range: $value" }
+        if (value !in 0..0xffff) fail(Malformed.TooLarge, "u16 out of range: $value")
         room(2).putShort(value.toShort())
     }
 
     fun i32(value: Int) { room(4).putInt(value) }
     fun i64(value: Long) { room(8).putLong(value) }
     fun bool(value: Boolean) { u8(if (value) 1 else 0) }
-    fun f32(value: Float) { require(value.isFinite()); room(4).putFloat(value) }
-    fun f64(value: Double) { require(value.isFinite()); room(8).putDouble(value) }
+    fun f32(value: Float) {
+        if (!value.isFinite()) fail(Malformed.NotFinite, "number is not finite")
+        room(4).putFloat(value)
+    }
+    fun f64(value: Double) {
+        if (!value.isFinite()) fail(Malformed.NotFinite, "number is not finite")
+        room(8).putDouble(value)
+    }
 
-    fun string(text: String) {
+    fun string(text: String, budget: DataBudget? = null) {
         val len = text.length
         var ascii = true
         for (i in 0 until len) {
@@ -427,7 +441,8 @@ private class Writer {
             }
         }
         if (ascii) {
-            require(len <= MAX_TEXT) { "text over its limit" }
+            if (len > MAX_TEXT) fail(Malformed.TooLarge, "text over its limit")
+            budget?.chargeBytes(len)
             i32(len)
             if (len > 0) {
                 val buf = room(len)
@@ -443,11 +458,13 @@ private class Writer {
         val bytes = try {
             UTF8_ENCODER.get().reset().encode(CharBuffer.wrap(text))
         } catch (_: CharacterCodingException) {
-            throw IllegalArgumentException("text contains invalid Unicode")
+            fail(Malformed.NotUtf8, "text is not UTF-8")
         }
-        require(bytes.remaining() <= MAX_TEXT) { "text over its limit" }
-        i32(bytes.remaining())
-        room(bytes.remaining()).put(bytes)
+        val byteLen = bytes.remaining()
+        if (byteLen > MAX_TEXT) fail(Malformed.TooLarge, "text over its limit")
+        budget?.chargeBytes(byteLen)
+        i32(byteLen)
+        room(byteLen).put(bytes)
     }
 
     inline fun <T : Any> optional(value: T?, write: (T) -> Unit) {
@@ -491,11 +508,16 @@ private class Writer {
             is PropValue.Choice -> { u8(5); u16(value.index) }
             is PropValue.Color -> { u8(6); color(value.value) }
             is PropValue.Length -> { u8(7); length(value.value) }
-            is PropValue.Spans -> { u8(8); i32(value.value.size); value.value.forEach(::span) }
+            is PropValue.Spans -> {
+                if (value.value.size > MAX_SPANS) fail(Malformed.TooLarge, "too many spans")
+                u8(8); i32(value.value.size); value.value.forEach(::span)
+            }
             is PropValue.Scopes -> {
+                if (value.value.size > MAX_SCOPES) fail(Malformed.TooLarge, "too many scopes")
                 u8(9)
                 i32(value.value.size)
                 for (scope in value.value) {
+                    if (scope.size > MAX_MAP_ENTRIES) fail(Malformed.TooLarge, "too many scope entries")
                     i32(scope.size)
                     for ((role, pair) in scope.toSortedMap()) { u8(role.ordinal + 1); color(pair.fill); color(pair.ink) }
                 }
@@ -505,6 +527,7 @@ private class Writer {
     }
 
     fun props(props: Map<Int, PropValue>) {
+        if (props.size > MAX_MAP_ENTRIES) fail(Malformed.TooLarge, "too many props")
         i32(props.size)
         for ((id, value) in props.toSortedMap()) { u16(id); value(value) }
     }
@@ -541,6 +564,7 @@ private class Writer {
         bool(env.reducedMotion); bool(env.reducedTransparency); bool(env.differentiateWithoutColor)
         i32(env.fontRevision); i32(env.themeRevision)
         i32(env.metrics.generation)
+        if (env.metrics.controls.size > MAX_MAP_ENTRIES) fail(Malformed.TooLarge, "too many controls")
         i32(env.metrics.controls.size)
         for ((name, control) in env.metrics.controls.toSortedMap(UTF8_BYTE_ORDER)) {
             string(name)
@@ -550,31 +574,46 @@ private class Writer {
     }
 
     fun metrics(metrics: TextMetrics) {
+        if (metrics.baselines.size > MAX_TEXT) fail(Malformed.TooLarge, "too many baselines")
+        if (metrics.lineEnds.size > MAX_TEXT) fail(Malformed.TooLarge, "too many line ends")
         i32(metrics.width); i32(metrics.height)
         i32(metrics.baselines.size); metrics.baselines.forEach(::f32)
         i32(metrics.lineEnds.size); metrics.lineEnds.forEach(::i32)
         i32(metrics.lines); bool(metrics.overflow)
     }
 
-    fun data(value: Any?, depth: Int) {
-        require(depth <= 32) { "data nested too deep" }
+    fun data(value: Any?, depth: Int, budget: DataBudget) {
+        budget.chargeEntry()
         when (value) {
             null -> u8(0)
             is Boolean -> { u8(1); bool(value) }
             is Number -> { u8(2); f64(value.toDouble()) }
-            is String -> { u8(3); string(value) }
+            is String -> { u8(3); string(value, budget) }
             is HandleLease, is PropValue.Handle ->
                 fail(Malformed.HandleNotAllowed, "handles cannot cross this wire boundary")
-            is Collection<*> -> { u8(4); i32(value.size); value.forEach { data(it, depth + 1) } }
+            is Collection<*> -> {
+                if (depth >= MAX_DATA_DEPTH) fail(Malformed.TooLarge, "data nested too deep")
+                if (value.size > budget.remainingEntries()) fail(Malformed.TooLarge, "data has too many entries")
+                u8(4)
+                i32(value.size)
+                value.forEach { data(it, depth + 1, budget) }
+            }
             is Map<*, *> -> {
+                if (depth >= MAX_DATA_DEPTH) fail(Malformed.TooLarge, "data nested too deep")
+                if (value.size > budget.remainingEntries()) fail(Malformed.TooLarge, "data has too many entries")
                 u8(5)
                 i32(value.size)
-                val fields = value.entries.associate { (name, field) ->
-                    (name as? String ?: throw IllegalArgumentException("keys must be strings")) to field
+                val fields = LinkedHashMap<String, Any?>(value.size)
+                for ((name, field) in value) {
+                    val key = name as? String ?: fail(Malformed.UnknownTag, "keys must be strings")
+                    fields[key] = field
                 }
-                for ((name, field) in fields.toSortedMap(UTF8_BYTE_ORDER)) { string(name); data(field, depth + 1) }
+                for ((name, field) in fields.toSortedMap(UTF8_BYTE_ORDER)) {
+                    string(name, budget)
+                    data(field, depth + 1, budget)
+                }
             }
-            else -> throw IllegalArgumentException("${value::class} can't cross to the scripts")
+            else -> fail(Malformed.UnknownTag, "${value::class} can't cross to the scripts")
         }
     }
 }

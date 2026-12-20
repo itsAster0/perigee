@@ -1,14 +1,18 @@
 package dev.perigee.tracker
 
+import android.app.Application
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -17,176 +21,253 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.lifecycle.AndroidViewModel
 import dev.perigee.api.NativeIntegrationHost
 import dev.perigee.boltffi.BoltFfiEngine
-import dev.perigee.boltffi.generated.perigeeEngine
 import dev.perigee.builtins.BuiltinsPlatformPlugin
 import dev.perigee.compose.AndroidNativeBridge
 import dev.perigee.compose.ComposeTextPort
 import dev.perigee.compose.PerigeeSurface
 import dev.perigee.compose.PlatformRegistry
 import dev.perigee.compose.SurfaceHost
+import dev.perigee.compose.SurfaceProblem
 import kotlin.concurrent.thread
+import kotlinx.coroutines.flow.first
 
 private const val TAG = "PerigeeTracker"
 private const val BUNDLE_ASSET = "tracker.bundle"
+private const val STATE_VERSION = "tracker.state.version"
+private const val STATE_ACCOUNT = "tracker.state.account"
+private const val STATE_GRANTS = "tracker.state.grants"
+private const val STATE_GRANT_REV = "tracker.state.grant_rev"
+
+private class MainLooperScheduler(
+    private val handler: Handler = Handler(Looper.getMainLooper()),
+) : TrackerScheduler {
+    override fun post(work: () -> Unit) {
+        handler.post(work)
+    }
+
+    override fun schedule(delayMs: Long, work: () -> Unit): AutoCloseable {
+        val runnable = Runnable { work() }
+        handler.postDelayed(runnable, delayMs)
+        return AutoCloseable { handler.removeCallbacks(runnable) }
+    }
+}
+
+/**
+ * Retains the [TrackerSession] (engine, in-memory repository, live mount, and native bridge)
+ * across Activity rotation and closes everything only when the host finishes permanently.
+ */
+class TrackerModel(app: Application) : AndroidViewModel(app) {
+    private var retainedSession: TrackerSession? = null
+
+    fun ensureSession(config: TrackerLaunchConfig): TrackerSession {
+        val existing = retainedSession
+        if (existing != null && !existing.isClosed) {
+            existing.startIfNeeded()
+            return existing
+        }
+
+        val app = getApplication<Application>()
+        val dispatcher = AndroidNativeBridge.backgroundDispatcher("tracker-native")
+        val nativeHost = NativeIntegrationHost.create(
+            platform = "android",
+            plugins = emptyList(),
+            acceptedRequirements = emptySet(),
+            dispatcher = dispatcher,
+        )
+        val nativeBridge = AndroidNativeBridge(nativeHost)
+        val platformRegistry = PlatformRegistry(
+            listOf(BuiltinsPlatformPlugin()),
+            design = BuiltinsPlatformPlugin.DESIGN,
+        )
+        val textPort = ComposeTextPort(app)
+        val created = TrackerSession(
+            config = config,
+            bridge = nativeBridge,
+            dispatcher = dispatcher,
+            scheduler = MainLooperScheduler(),
+            runAsync = { work -> thread(name = "tracker-start", block = work) },
+            createEngine = {
+                val bundle = app.assets.open(BUNDLE_ASSET).use { it.readBytes() }
+                BoltFfiEngine(
+                    textPort,
+                    platformRegistry.controls,
+                    platformRegistry.design,
+                    platformRegistry.overrides,
+                    bundle = bundle,
+                    debug = config.automationEnabled,
+                )
+            },
+            createSurface = { engine, surface, input, onEvent ->
+                ComposeTrackerSurface(
+                    SurfaceHost(
+                        engine = engine,
+                        textPort = textPort,
+                        registry = platformRegistry,
+                        surface = surface,
+                        input = input,
+                        onEvent = onEvent,
+                    ),
+                )
+            },
+        )
+        retainedSession = created
+        created.startIfNeeded()
+        return created
+    }
+
+    override fun onCleared() {
+        retainedSession?.close()
+        retainedSession = null
+    }
+}
 
 class MainActivity : ComponentActivity() {
-    private var host by mutableStateOf<SurfaceHost?>(null)
-    private var status by mutableStateOf("Loading courses...")
-    private var engine: BoltFfiEngine? = null
-    private var controller: TrackerHostController? = null
-    private var textPort: ComposeTextPort? = null
-    private var registry: PlatformRegistry? = null
-    private val dispatcher = AndroidNativeBridge.backgroundDispatcher("tracker-native")
-    private val nativeHost = NativeIntegrationHost.create(
-        platform = "android",
-        plugins = emptyList(),
-        acceptedRequirements = emptySet(),
-        dispatcher = dispatcher,
-    )
-    private val nativeBridge = AndroidNativeBridge(nativeHost)
+    private val model: TrackerModel by viewModels()
+    private lateinit var session: TrackerSession
+    private var reportedFullyDrawn = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        nativeBridge.onStartup()
-        nativeBridge.onActivityCreated(this)
 
-        val initialAccount = intent.getStringExtra("account") ?: "student-a"
-        val initialGrants = parseGrantList(intent.getStringExtra("grants"))
-        val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        val isDebuggable = isAppDebuggable()
+        val restored = savedInstanceState?.let(::readTrackerSavedState)
+        val launchConfig = resolveTrackerLaunchConfig(
+            automationEnabled = isDebuggable,
+            intentAccount = intent.getStringExtra("account"),
+            intentGrants = intent.getStringExtra("grants"),
+            restored = restored,
+        )
 
+        session = model.ensureSession(launchConfig)
+        session.onActivityCreated(this)
+        session.attachRecoveryListener { problem ->
+            if (isDestroyed || isFinishing) return@attachRecoveryListener
+            if (problem != null) showRecovery(problem) else showContent()
+        }
+
+        val existingProblem = session.problem
+        if (existingProblem != null) {
+            showRecovery(existingProblem)
+        } else {
+            showContent()
+        }
+    }
+
+    private fun showContent() {
         setContent {
             val scheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()
             MaterialTheme(colorScheme = scheme) {
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-                    val activeHost = host
-                    if (activeHost == null) {
-                        Text(status)
+                    val activeSurface = session.surface as? ComposeTrackerSurface
+                    if (activeSurface == null) {
+                        Text(session.status)
                     } else {
+                        val activeHost = activeSurface.host
                         PerigeeSurface(activeHost, Modifier.fillMaxSize()) { problem ->
-                            Text("Tracker unavailable (${problem.code}): ${problem.message}")
+                            LaunchedEffect(problem) { session.fail(problem) }
+                        }
+                        LaunchedEffect(activeSurface) {
+                            confirmWhenUsable(activeSurface)
                         }
                     }
                 }
             }
         }
+    }
 
-        val platformRegistry = PlatformRegistry(
-            listOf(BuiltinsPlatformPlugin()),
-            design = BuiltinsPlatformPlugin.DESIGN,
+    private suspend fun confirmWhenUsable(activeSurface: ComposeTrackerSurface) {
+        val host = activeSurface.host
+        snapshotFlow {
+            host.problem == null &&
+                host.presented > 0L &&
+                isTrackerUsable(host::shows)
+        }.first { it }
+        if (session.confirmPresentationIfUsable(activeSurface) && !reportedFullyDrawn) {
+            reportedFullyDrawn = true
+            reportFullyDrawn()
+        }
+    }
+
+    private fun showRecovery(problem: SurfaceProblem) {
+        Log.w(TAG, "Tracker terminal recovery code=${problem.code}: ${problem.message}")
+        val retryAction: (() -> Unit)? = if (session.canRetry) {
+            { session.retry() }
+        } else {
+            null
+        }
+        setContentView(
+            trackerRecoveryView(
+                context = this,
+                code = problem.code,
+                onRetry = retryAction,
+                onClose = ::closeFromRecovery,
+            ),
         )
-        val port = ComposeTextPort(applicationContext)
-        registry = platformRegistry
-        textPort = port
+    }
 
-        thread(name = "tracker-start") {
-            val result = runCatching {
-                val bundle = assets.open(BUNDLE_ASSET).use { it.readBytes() }
-                val started = BoltFfiEngine(
-                    port,
-                    platformRegistry.controls,
-                    platformRegistry.design,
-                    platformRegistry.overrides,
-                ) { renderer, textCallback, sink, hostCallback ->
-                    perigeeEngine(renderer, bundle, isDebuggable, textCallback, sink, hostCallback)
-                }
-                runCatching { started.loadBundle() }.onFailure { started.close() }.getOrThrow()
-                started
-            }
-            runOnUiThread {
-                val started = result.getOrElse { error ->
-                    status = "Failed to start tracker: $error"
-                    Log.e(TAG, status, error)
-                    return@runOnUiThread
-                }
-                if (isDestroyed || isFinishing) {
-                    started.close()
-                    return@runOnUiThread
-                }
-                engine = started
-                val hostController = TrackerHostController(
-                    engine = started,
-                    bridge = nativeBridge,
-                    surface = 1,
-                    initialAccount = initialAccount,
-                    initialGrants = initialGrants,
-                )
-                controller = hostController
-                host = SurfaceHost(
-                    hostController.grantingEngine,
-                    port,
-                    platformRegistry,
-                    surface = hostController.surface,
-                    input = hostController.mountInput(),
-                )
-            }
+    private fun closeFromRecovery() {
+        session.close()
+        finish()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (::session.isInitialized) {
+            writeTrackerSavedState(outState, session.snapshotSavedState())
         }
     }
 
     override fun onStart() {
         super.onStart()
-        nativeBridge.onActivityStarted(this)
+        session.onActivityStarted(this)
     }
 
     override fun onStop() {
-        nativeBridge.onActivityStopped(this)
+        session.onActivityStopped(this)
         super.onStop()
     }
 
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        controller?.onTrimMemory(level)
+        if (::session.isInitialized) {
+            session.onTrimMemory(level)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (!isAppDebuggable()) return
         val command = intent.getStringExtra("do") ?: return
-        val activeController = controller ?: return
-        val outcome = activeController.handleCommand(
+        val outcome = session.handleCommand(
             command = command,
-            onRemount = { nextInput ->
-                val port = textPort ?: return@handleCommand
-                val platformRegistry = registry ?: return@handleCommand
-                host?.dispose()
-                host = SurfaceHost(
-                    activeController.grantingEngine,
-                    port,
-                    platformRegistry,
-                    surface = activeController.surface,
-                    input = nextInput,
-                )
-            },
-            onUpdateInput = { nextInput ->
-                host?.updateInput(nextInput)
-            },
-            onA11yAudit = { runA11yAudit() },
+            onA11yAudit = ::runA11yAudit,
         )
         Log.i(TAG, "did $command -> $outcome")
     }
 
     override fun onDestroy() {
-        nativeBridge.onActivityDestroyed(this)
-        nativeBridge.onTeardown()
-        dispatcher.close()
-        host?.dispose()
-        host = null
-        engine?.close()
-        engine = null
-        controller = null
+        if (::session.isInitialized) {
+            session.attachRecoveryListener(null)
+            session.onActivityDestroyed(this)
+        }
         super.onDestroy()
     }
+
+    private fun isAppDebuggable(): Boolean =
+        (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
     private fun runA11yAudit(): String {
         val root = (findComposeRoot(window.decorView) as? RootForTest)
@@ -201,6 +282,23 @@ class MainActivity : ComponentActivity() {
         Log.i(TAG, line)
         return line
     }
+}
+
+private fun writeTrackerSavedState(outState: Bundle, state: TrackerSavedState) {
+    outState.putInt(STATE_VERSION, state.version)
+    outState.putString(STATE_ACCOUNT, state.account)
+    outState.putStringArrayList(STATE_GRANTS, ArrayList(state.grants))
+    outState.putInt(STATE_GRANT_REV, state.grantRevision)
+}
+
+private fun readTrackerSavedState(bundle: Bundle): TrackerSavedState? {
+    if (!bundle.containsKey(STATE_VERSION)) return null
+    return TrackerSavedState.restore(
+        version = bundle.getInt(STATE_VERSION, -1),
+        account = bundle.getString(STATE_ACCOUNT),
+        grants = bundle.getStringArrayList(STATE_GRANTS),
+        grantRevision = bundle.getInt(STATE_GRANT_REV, 0),
+    )
 }
 
 private fun findComposeRoot(view: View): View? {

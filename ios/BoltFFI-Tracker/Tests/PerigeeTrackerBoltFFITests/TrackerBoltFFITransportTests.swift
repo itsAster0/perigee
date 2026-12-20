@@ -170,7 +170,7 @@ final class TrackerBoltFFITransportTests: XCTestCase {
         XCTAssertFalse(allTextStrings(in: rootView).contains { $0.contains("8 courses") })
 
         // 2. Invalid grant name is safely rejected and does not grant access.
-        engine.setSurfaceGrants(surface: 1, grants: ["bad grant!"])
+        XCTAssertThrowsError(try engine.setSurfaceGrants(surface: 1, grants: ["bad grant!"]))
         try host.updateInput(.object([
             "account": .string("student-a"),
             "offline": .bool(false),
@@ -180,7 +180,7 @@ final class TrackerBoltFFITransportTests: XCTestCase {
         XCTAssertTrue(allTextStrings(in: rootView).contains("[Revoked] Attendance access unavailable"))
 
         // 3. Grant ONLY tracker.read (no tracker.write): courses appear while write remains denied.
-        engine.setSurfaceGrants(surface: 1, grants: ["tracker.read"])
+        try engine.setSurfaceGrants(surface: 1, grants: ["tracker.read"])
         try host.updateInput(.object([
             "account": .string("student-a"),
             "offline": .bool(false),
@@ -196,7 +196,7 @@ final class TrackerBoltFFITransportTests: XCTestCase {
         )
 
         // 4. Clearing surface grants via setSurfaceGrants(grants: []) immediately revokes access.
-        engine.setSurfaceGrants(surface: 1, grants: [])
+        try engine.setSurfaceGrants(surface: 1, grants: [])
         try host.updateInput(.object([
             "account": .string("student-a"),
             "offline": .bool(false),
@@ -210,7 +210,7 @@ final class TrackerBoltFFITransportTests: XCTestCase {
         )
 
         // 5. Re-grant tracker.read + tracker.write, then revokeGrant("tracker.read"), then re-grant again.
-        engine.setSurfaceGrants(surface: 1, grants: ["tracker.read", "tracker.write"])
+        try engine.setSurfaceGrants(surface: 1, grants: ["tracker.read", "tracker.write"])
         try host.updateInput(.object([
             "account": .string("student-a"),
             "offline": .bool(false),
@@ -221,7 +221,7 @@ final class TrackerBoltFFITransportTests: XCTestCase {
             "Re-granting tracker.read/write must restore courses"
         )
 
-        engine.revokeGrant("tracker.read")
+        try engine.revokeGrant("tracker.read")
         try host.updateInput(.object([
             "account": .string("student-a"),
             "offline": .bool(false),
@@ -232,7 +232,7 @@ final class TrackerBoltFFITransportTests: XCTestCase {
             "revokeGrant('tracker.read') must hide courses"
         )
 
-        engine.setSurfaceGrants(surface: 1, grants: ["tracker.read", "tracker.write"])
+        try engine.setSurfaceGrants(surface: 1, grants: ["tracker.read", "tracker.write"])
         try host.updateInput(.object([
             "account": .string("student-a"),
             "offline": .bool(false),
@@ -292,7 +292,7 @@ final class TrackerBoltFFITransportTests: XCTestCase {
         XCTAssertTrue(waitUntil { hostA.mount != nil && (hostA.renderer?.store.revision ?? 0) > 0 })
         let mountA = try XCTUnwrap(hostA.mount)
 
-        engine.setSurfaceGrants(surface: 1, grants: ["tracker.read", "tracker.write"])
+        try engine.setSurfaceGrants(surface: 1, grants: ["tracker.read", "tracker.write"])
         try hostA.updateInput(.object([
             "account": .string("student-a"),
             "offline": .bool(false),
@@ -304,7 +304,7 @@ final class TrackerBoltFFITransportTests: XCTestCase {
         )
 
         // 2. Retire session 0: mountA must dispose and UI context count returns to 0.
-        engine.retireSession(0)
+        try engine.retireSession(0)
         XCTAssertNotNil(events.wait(for: .disposed, mount: mountA), "retireSession(0) must dispose student-a mount")
         XCTAssertEqual(try engine.usage().uiContexts, 0)
         hostA.dispose()
@@ -327,7 +327,7 @@ final class TrackerBoltFFITransportTests: XCTestCase {
         hostB.offer(makeSurroundings(textPort: textPort, controls: UIKitPlatformRegistry.controlMetrics(for: hostB.activeComponents)))
         XCTAssertTrue(waitUntil { hostB.mount != nil && (hostB.renderer?.store.revision ?? 0) > 0 })
 
-        engine.setSurfaceGrants(surface: 1, grants: ["tracker.read", "tracker.write"])
+        try engine.setSurfaceGrants(surface: 1, grants: ["tracker.read", "tracker.write"])
         try hostB.updateInput(.object([
             "account": .string("student-b"),
             "offline": .bool(false),
@@ -394,7 +394,7 @@ final class TrackerBoltFFITransportTests: XCTestCase {
         }
 
         // Granting + updating input flows only to att2, never att1.
-        engine.setSurfaceGrants(surface: 1, grants: ["tracker.read", "tracker.write"])
+        try engine.setSurfaceGrants(surface: 1, grants: ["tracker.read", "tracker.write"])
         try engine.updateInput(
             mount: mount,
             value: .object(["account": .string("student-a"), "offline": .bool(false), "grant_rev": .number(1)])

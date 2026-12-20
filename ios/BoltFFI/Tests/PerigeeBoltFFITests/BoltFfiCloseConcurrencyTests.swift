@@ -112,10 +112,13 @@ final class BoltFfiCloseConcurrencyTests: XCTestCase {
             try onComponents()
         }
 
-        func mount(surface: UInt32, headless: Bool, environment: Data, input: Data?) throws -> NativeMount {
+        func mount(surface: UInt32, headless: Bool, environment: Data, input: Data?, grants: [String]) throws -> NativeMount {
             NativeMount(surface: surface, mountGen: 1)
         }
 
+        func startHeadless(environment: Data, input: Data?, channels: [String], grants: [String], deadlineMs: UInt64) throws -> UInt64 { 1 }
+        func sendHostEvent(channel: String, payload: Data, ttlMs: UInt64) throws {}
+        func cancelHeadless(context: UInt64) throws {}
         func receive(message: Data) throws {}
 
         func prepareDesign(mount: NativeMount, design: String?, overrides: [NativeEntry]) throws {
@@ -726,7 +729,7 @@ final class BoltFfiCloseConcurrencyTests: XCTestCase {
                         case 2:
                             _ = try? engine.updateInput(mount: mount, value: self.makeMinimalCardsInput())
                         case 3:
-                            engine.memoryPressure(.moderate)
+                            try? engine.memoryPressure(.moderate)
                         default:
                             _ = try? attachment.environment(revision: UInt64(step + 2), environment: self.makeEnvironment(themeRevision: Int32(step + 2)))
                         }

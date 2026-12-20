@@ -16,6 +16,7 @@ import dev.perigee.api.MountListener
 import dev.perigee.api.PerigeeEngine
 import dev.perigee.api.PerigeeException
 import dev.perigee.api.Protocol
+import dev.perigee.api.ProtocolException
 import dev.perigee.api.Target
 import dev.perigee.api.TextPort
 import dev.perigee.api.TextUnavailableException
@@ -45,12 +46,15 @@ import kotlin.concurrent.write
 import dev.perigee.boltffi.generated.PerigeeEngine as NativeEngine
 
 /** The generated function that an app's bridge exports, with the app's own arguments filled in. */
-typealias BridgeStart = (PerigeeRenderer, PerigeeTextPort, PerigeeSink, PerigeeHost) -> NativeEngine
+internal typealias BridgeStart = (PerigeeRenderer, PerigeeTextPort, PerigeeSink, PerigeeHost) -> NativeEngine
 
 internal interface NativeHandle : AutoCloseable {
     fun loadBundle(targeting: List<PerigeeEntry>): String
     fun components(): List<PerigeeComponent>
-    fun mount(surface: UInt, headless: Boolean, environment: ByteArray, input: ByteArray?): PerigeeMount
+    fun mount(surface: UInt, headless: Boolean, environment: ByteArray, input: ByteArray?, grants: List<String>): PerigeeMount
+    fun startHeadless(environment: ByteArray, input: ByteArray?, channels: List<String>, grants: List<String>, deadlineMs: ULong): ULong
+    fun sendHostEvent(channel: String, payload: ByteArray, ttlMs: ULong)
+    fun cancelHeadless(context: ULong)
     fun receive(message: ByteArray)
     fun prepareDesign(mount: PerigeeMount, design: String?, overrides: List<PerigeeEntry>)
     fun updateInput(mount: PerigeeMount, value: ByteArray)
@@ -68,8 +72,12 @@ internal interface NativeHandle : AutoCloseable {
 private class GeneratedHandle(private val native: NativeEngine) : NativeHandle {
     override fun loadBundle(targeting: List<PerigeeEntry>) = native.loadBundle(targeting)
     override fun components() = native.components()
-    override fun mount(surface: UInt, headless: Boolean, environment: ByteArray, input: ByteArray?) =
-        native.mount(surface, headless, environment, input)
+    override fun mount(surface: UInt, headless: Boolean, environment: ByteArray, input: ByteArray?, grants: List<String>) =
+        native.mountWithGrants(surface, headless, environment, input, grants)
+    override fun startHeadless(environment: ByteArray, input: ByteArray?, channels: List<String>, grants: List<String>, deadlineMs: ULong) =
+        native.startHeadless(environment, input, channels, grants, deadlineMs)
+    override fun sendHostEvent(channel: String, payload: ByteArray, ttlMs: ULong) = native.sendHostEvent(channel, payload, ttlMs)
+    override fun cancelHeadless(context: ULong) = native.cancelHeadless(context)
     override fun receive(message: ByteArray) = native.receive(message)
     override fun prepareDesign(mount: PerigeeMount, design: String?, overrides: List<PerigeeEntry>) =
         native.prepareDesign(mount, design, overrides)
@@ -99,8 +107,19 @@ class BoltFfiEngine internal constructor(
     private val spawnClose: (() -> Unit) -> Unit = { work ->
         thread(name = "perigee-close", isDaemon = true, block = work)
     },
-) : PerigeeEngine {
+) : PerigeeEngine, dev.perigee.api.HeadlessEngine {
     constructor(
+        text: TextPort,
+        controls: List<ControlSpec>,
+        design: String? = null,
+        overrides: Map<String, String> = emptyMap(),
+        bundle: ByteArray,
+        debug: Boolean,
+    ) : this(text, controls, design, overrides, start = { renderer, port, sink, host ->
+        dev.perigee.boltffi.generated.perigeeEngine(renderer, bundle, debug, port, sink, host)
+    })
+
+    internal constructor(
         text: TextPort,
         controls: List<ControlSpec>,
         design: String? = null,
@@ -146,16 +165,33 @@ class BoltFfiEngine internal constructor(
 
     override fun loadBundle(targeting: Map<String, String>): String = call { it.loadBundle(entries(targeting)) }
 
-    override fun mount(surface: Int, environment: Environment, input: Any?, headless: Boolean): MountId {
-        val data = input?.let(Protocol::encodeData)
-        return call { it.mount(surface.toUInt(), headless, Protocol.encode(environment), data) }.api()
+    override fun startHeadless(environment: Environment, input: Any?, channels: List<String>, grants: List<String>, deadlineMs: Long): Long {
+        if (deadlineMs <= 0) throw PerigeeException(ErrorCode.Invalid, "Expected positive deadline")
+        return call {
+            it.startHeadless(Protocol.encode(environment), input?.let(Protocol::encodeData), channels, grants, deadlineMs.toULong())
+        }.toLong()
+    }
+
+    override fun sendHostEvent(channel: String, payload: Any?, ttlMs: Long) {
+        if (ttlMs < 0) throw PerigeeException(ErrorCode.Invalid, "Negative event lifetime")
+        call { it.sendHostEvent(channel, Protocol.encodeData(payload), ttlMs.toULong()) }
+    }
+
+    override fun cancelHeadless(context: Long) = call { it.cancelHeadless(context.toULong()) }
+
+    override fun mount(surface: Int, environment: Environment, input: Any?, headless: Boolean): MountId =
+        mountWithGrants(surface, environment, input, headless, emptyList())
+
+    override fun mountWithGrants(surface: Int, environment: Environment, input: Any?, headless: Boolean, grants: List<String>): MountId {
+        val data = translated { input?.let(Protocol::encodeData) }
+        return call { it.mount(surface.toUInt(), headless, Protocol.encode(environment), data, grants) }.api()
     }
 
     override fun prepareDesign(mount: MountId, design: String?, overrides: Map<String, String>) =
         call { it.prepareDesign(mount.generated(), design, entries(overrides)) }
 
     override fun updateInput(mount: MountId, value: Any?) {
-        val data = Protocol.encodeData(value)
+        val data = translated { Protocol.encodeData(value) }
         call { it.updateInput(mount.generated(), data) }
     }
 
@@ -180,7 +216,7 @@ class BoltFfiEngine internal constructor(
     fun inspect(surface: Int = 1): String = call { it.inspect(surface.toUInt()) }
 
     private fun send(message: ToEngine) {
-        val bytes = Protocol.encode(message)
+        val bytes = translated { Protocol.encode(message) }
         call { it.receive(bytes) }
     }
 
@@ -282,10 +318,12 @@ private typealias PerigeeTarget = dev.perigee.boltffi.generated.PerigeeTarget
 
 private inline fun <T> translated(work: () -> T): T = try {
     work()
+} catch (error: ProtocolException) {
+    throw PerigeeException(ErrorCode.Malformed, error.reason.name)
 } catch (error: PerigeeError) {
     throw PerigeeException(error.code.api(), error.reason)
-} catch (error: FfiException) {
-    throw PerigeeException(ErrorCode.Panicked, error.message.orEmpty())
+} catch (_: FfiException) {
+    throw PerigeeException(ErrorCode.Panicked, "Bridge operation failed")
 }
 
 internal inline fun <T> answered(work: () -> T): T = try {

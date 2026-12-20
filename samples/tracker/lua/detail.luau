@@ -39,10 +39,21 @@ local function Detail(props: DetailProps): ui.Node
 		return `Note: {c.note}`
 	end)
 
+	local write_blocked = ui.computed(function(): boolean
+		local st = props.write_state()
+		return st ~= nil and (st.outcome == "pending" or st.outcome == "unknown")
+	end)
+
 	local active_write = ui.computed(function(): types.WriteState?
 		local c = props.course()
 		local st = props.write_state()
-		if c == nil or st == nil or st.course_id ~= c.id then
+		if st == nil then
+			return nil
+		end
+		if st.outcome == "pending" or st.outcome == "unknown" then
+			return st
+		end
+		if c == nil or st.course_id ~= c.id then
 			return nil
 		end
 		return st
@@ -157,7 +168,7 @@ local function Detail(props: DetailProps): ui.Node
 							label = "+ Attended",
 							variant = "filled",
 							disabled = function(): boolean
-								return not props.can_write()
+								return not props.can_write() or write_blocked()
 							end,
 							style = { grow = 1, min_height = 48 },
 							on_press = function()
@@ -171,7 +182,7 @@ local function Detail(props: DetailProps): ui.Node
 							label = "+ Missed",
 							variant = "tonal",
 							disabled = function(): boolean
-								return not props.can_write()
+								return not props.can_write() or write_blocked()
 							end,
 							style = { grow = 1, min_height = 48 },
 							on_press = function()
@@ -186,7 +197,7 @@ local function Detail(props: DetailProps): ui.Node
 						label = "Edit note",
 						variant = "outlined",
 						disabled = function(): boolean
-							return not props.can_write()
+							return not props.can_write() or write_blocked()
 						end,
 						style = { width = "100%", min_height = 48 },
 						on_press = function()

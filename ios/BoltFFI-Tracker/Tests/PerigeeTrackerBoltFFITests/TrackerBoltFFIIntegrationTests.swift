@@ -120,6 +120,7 @@ final class TrackerBoltFFIIntegrationTests: XCTestCase {
             registry: registry,
             surface: 1,
             input: initialInput,
+            initialGrants: { ["tracker.read", "tracker.write"] },
             rootView: rootView
         )
         defer { host.dispose() }
@@ -127,20 +128,12 @@ final class TrackerBoltFFIIntegrationTests: XCTestCase {
         let controls = UIKitPlatformRegistry.controlMetrics(for: host.activeComponents)
         host.offer(makeSurroundings(textPort: textPort, controls: controls))
 
-        // Wait for initial mount, then apply grants as the host controller does.
+        // The first turn must have access without a second input update.
         XCTAssertTrue(
             waitUntil { host.mount != nil && (host.renderer?.store.revision ?? 0) > 0 },
             "Tracker initial frame did not render (problem: \(String(describing: host.problem)))"
         )
         XCTAssertNil(host.problem)
-
-        // Grant tracker.read + tracker.write and bump grant_rev so Tracker opens its repo session.
-        engine.setSurfaceGrants(surface: 1, grants: ["tracker.read", "tracker.write"])
-        try host.updateInput(.object([
-            "account": .string("student-a"),
-            "offline": .bool(false),
-            "grant_rev": .number(1),
-        ]))
 
         XCTAssertTrue(
             waitUntil {
@@ -173,7 +166,7 @@ final class TrackerBoltFFIIntegrationTests: XCTestCase {
         )
 
         // Live OS permission revocation: revoke tracker.read and verify UI switches to revoked banner.
-        engine.revokeGrant("tracker.read")
+        try engine.revokeGrant("tracker.read")
         try host.updateInput(.object([
             "account": .string("student-a"),
             "offline": .bool(false),
