@@ -687,19 +687,51 @@ open class PerigeeScrollView(
 
     override fun onDraw(canvas: Canvas) {
         val theme = themeScope
-        if (theme != null && sharedProps.background != null) {
+        if (theme != null && sharedProps.background != null && width > 0 && height > 0) {
+            val save = canvas.save()
+            canvas.translate(scrollX.toFloat(), scrollY.toFloat())
             decoration.drawBackground(
                 canvas,
-                (width + scrollX).toFloat(),
-                (height + scrollY).toFloat(),
+                width.toFloat(),
+                height.toFloat(),
                 sharedProps,
                 theme,
                 hostDensity,
             )
+            canvas.restoreToCount(save)
         }
         super.onDraw(canvas)
     }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0) return
+        val viewport = scrollViewportClipRect(scrollX, scrollY, w, h)
+        val save = canvas.save()
+        val sx = viewport.x.toFloat()
+        val sy = viewport.y.toFloat()
+        if (sharedProps.radius > 0.0) {
+            canvas.translate(sx, sy)
+            decoration.applyClip(canvas, viewport.width.toFloat(), viewport.height.toFloat(), sharedProps, hostDensity)
+            canvas.translate(-sx, -sy)
+        } else {
+            canvas.clipRect(sx, sy, sx + viewport.width.toFloat(), sy + viewport.height.toFloat())
+        }
+        super.dispatchDraw(canvas)
+        canvas.restoreToCount(save)
+        val theme = themeScope
+        if (theme != null && sharedProps.borderWidth > 0.0) {
+            val borderSave = canvas.save()
+            canvas.translate(sx, sy)
+            decoration.drawBorder(canvas, viewport.width.toFloat(), viewport.height.toFloat(), sharedProps, theme, hostDensity)
+            canvas.restoreToCount(borderSave)
+        }
+    }
 }
+
+internal fun scrollViewportClipRect(scrollX: Int, scrollY: Int, width: Int, height: Int): dev.perigee.api.PxRect =
+    dev.perigee.api.PxRect(scrollX, scrollY, width.coerceAtLeast(0), height.coerceAtLeast(0))
 
 internal object ViewScrollBinding : ViewComponentBinding<ScrollProps> {
     override val codec = ScrollCodec

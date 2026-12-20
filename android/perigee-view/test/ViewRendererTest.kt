@@ -1326,5 +1326,9 @@ class ViewRendererTest {
         assertEquals(1440f, tabsContentClipBottomPx(viewHeightPx = 1600, barReservePx = 160f, hasTabs = true))
         assertEquals(1600f, tabsContentClipBottomPx(viewHeightPx = 1600, barReservePx = 160f, hasTabs = false))
         assertEquals(0f, tabsContentClipBottomPx(viewHeightPx = 100, barReservePx = 160f, hasTabs = true))
+
+        // Scroll viewport clip rect tracks (scrollX, scrollY, width, height) for both vertical and horizontal scroll.
+        assertEquals(PxRect(0, 240, 360, 500), scrollViewportClipRect(scrollX = 0, scrollY = 240, width = 360, height = 500))
+        assertEquals(PxRect(180, 0, 360, 120), scrollViewportClipRect(scrollX = 180, scrollY = 0, width = 360, height = 120))
     }
 }
