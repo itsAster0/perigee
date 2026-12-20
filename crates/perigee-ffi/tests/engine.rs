@@ -257,7 +257,18 @@ fn bad_calls_name_their_problem() {
         PerigeeErrorCode::Malformed
     );
     let huge = vec![0; 1 << 20];
-    assert_eq!(code(app.engine.receive(huge)), PerigeeErrorCode::Full);
+    assert_eq!(
+        code(app.engine.receive(huge.clone())),
+        PerigeeErrorCode::Full
+    );
+    assert_eq!(
+        code(app.engine.update_input(app.mount, huge.clone())),
+        PerigeeErrorCode::Full
+    );
+    assert_eq!(
+        code(app.engine.mount(2, false, env().encode(), Some(huge))),
+        PerigeeErrorCode::Full
+    );
     let unknown = PerigeeMount {
         surface: 9,
         mount_gen: 9,

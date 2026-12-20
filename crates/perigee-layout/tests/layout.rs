@@ -578,10 +578,37 @@ fn positions_out_of_range_are_refused() {
     let mut stage = Stage::new(env(200, 400, 3.0));
     let fault = stage.edit(|txn| {
         let root = view(txn, SURFACE, &[]);
-        let far = [(id::MARGIN_TOP, n(1e30)), (id::HEIGHT, n(1e30))];
-        view(txn, root, &far)
+        // Each valid 1,000,000 dp box is 3,000,000 px at density 3.0; 6 exceed MAX_PX.
+        let tall = [(id::HEIGHT, n(1_000_000.0)), (id::SHRINK, n(0.0))];
+        for _ in 0..6 {
+            view(txn, root, &tall);
+        }
     });
     assert_eq!(fault.map(|_| ()), Err(LayoutFault::OutOfRange));
+}
+
+#[test]
+fn invalid_control_metrics_are_refused() {
+    for bad_inset in [f32::NAN, f32::INFINITY, -1.0, 1e30] {
+        let mut stage = Stage::new(env(400, 400, 2.0));
+        let mut metrics = (*controls(2)).clone();
+        metrics
+            .controls
+            .get_mut("button.filled")
+            .expect("listed")
+            .inset
+            .start = bad_inset;
+        stage.env.metrics = Arc::new(metrics);
+        let fault = stage.edit(|txn| {
+            let root = view(txn, SURFACE, &[]);
+            button(txn, root, "Go", &[]);
+        });
+        assert_eq!(
+            fault.map(|_| ()),
+            Err(LayoutFault::OutOfRange),
+            "{bad_inset}"
+        );
+    }
 }
 
 #[test]

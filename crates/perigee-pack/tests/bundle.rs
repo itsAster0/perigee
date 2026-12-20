@@ -448,6 +448,40 @@ fn a_failed_activation_keeps_the_bundle_in_use() {
 }
 
 #[test]
+fn activate_checks_limits_before_encoding_or_remembering() {
+    let mut active = Active::default();
+    let first = active
+        .activate(with(|_| {}), &installed())
+        .expect("bundle A");
+
+    let oversized = Candidate {
+        manifest: vec![0; MAX_BUNDLE_BYTES + 1],
+        packs: vec![],
+    };
+    for _ in 0..2 {
+        let error = active
+            .activate(oversized.clone(), &installed())
+            .expect_err("oversized bundle");
+        assert!(matches!(error, PackError::TooLarge { .. }), "{error:?}");
+    }
+
+    let too_many_packs = Candidate {
+        manifest: vec![],
+        packs: (0..=MAX_PACKS)
+            .map(|_| CandidatePack {
+                manifest: vec![],
+                files: vec![],
+            })
+            .collect(),
+    };
+    let error = active
+        .activate(too_many_packs, &installed())
+        .expect_err("too many packs");
+    assert!(matches!(error, PackError::TooLarge { .. }), "{error:?}");
+    assert!(Arc::ptr_eq(active.current().expect("still A"), &first));
+}
+
+#[test]
 fn compatibility_is_checked_again_at_activation() {
     let snapshot = verify(with(|_| {}), &installed()).expect("valid when verified");
     let mut updated = installed();

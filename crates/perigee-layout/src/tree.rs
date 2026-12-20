@@ -341,7 +341,15 @@ impl Layout {
                 (Some(LeafKind::Sized(width, height)), Edges::default())
             }
             Measure::Island(estimate) => {
-                let px = |length: f32| snap::nearest((length * now.density).into()) as f32;
+                let px = |length: f32| {
+                    let scaled = f64::from(length) * f64::from(now.density);
+                    let bounded = if scaled.is_finite() {
+                        scaled.clamp(0.0, snap::MAX_PX)
+                    } else {
+                        0.0
+                    };
+                    snap::nearest(bounded) as f32
+                };
                 let island = Island {
                     key: now.key.clone(),
                     estimate: estimate.map(|(width, height)| (px(width), px(height))),
@@ -503,18 +511,26 @@ impl Layout {
             let y = parent.y.child(layout.location.y, layout.size.height)?;
             (parent.x.last, parent.y.last) = (x.end, y.end);
             let rect = PxRect {
-                x: x.start_px - parent.x.start_px,
-                y: y.start_px - parent.y.start_px,
-                w: (x.end.px - x.start_px).max(0),
-                h: (y.end.px - y.start_px).max(0),
+                x: x.start_px.saturating_sub(parent.x.start_px),
+                y: y.start_px.saturating_sub(parent.y.start_px),
+                w: x.end.px.saturating_sub(x.start_px).max(0),
+                h: y.end.px.saturating_sub(y.start_px).max(0),
             };
             let whole = |length: f32| snap::nearest(length.into());
             if let Some(scroll) = parent.scroll
                 && let (_, Placed { content, .. }) = &mut places[scroll]
                 && let Some((width, height)) = content
             {
-                *width = (*width).max(rect.x + rect.w + whole(layout.margin.right));
-                *height = (*height).max(rect.y + rect.h + whole(layout.margin.bottom));
+                *width = (*width).max(
+                    rect.x
+                        .saturating_add(rect.w)
+                        .saturating_add(whole(layout.margin.right)),
+                );
+                *height = (*height).max(
+                    rect.y
+                        .saturating_add(rect.h)
+                        .saturating_add(whole(layout.margin.bottom)),
+                );
             }
             let spec = self.components.get(node.kind);
             let scrolls = spec.is_some_and(|it| matches!(it.measure, Measure::Scroll { .. }));
@@ -535,9 +551,12 @@ impl Layout {
             if let Some((width, height)) = &mut place.content {
                 let layout = self.taffy.layout(self.node(*id)?.taffy);
                 let layout = layout.expect("the node exists");
-                let end = |padding: f32, border: f32| snap::nearest((padding + border).into());
-                *width += end(layout.padding.right, layout.border.right);
-                *height += end(layout.padding.bottom, layout.border.bottom);
+                let end = |padding: f32, border: f32| {
+                    snap::nearest(f64::from(padding) + f64::from(border))
+                };
+                *width = (*width).saturating_add(end(layout.padding.right, layout.border.right));
+                *height =
+                    (*height).saturating_add(end(layout.padding.bottom, layout.border.bottom));
                 *width = (*width).max(place.rect.w);
                 *height = (*height).max(place.rect.h);
             }
@@ -568,7 +587,11 @@ impl Layout {
                 continue;
             };
             let around = layout.padding.horizontal_axis_sum() + layout.border.horizontal_axis_sum();
-            let drawn = (place.rect.w - snap::nearest(around.into())).max(0);
+            let drawn = place
+                .rect
+                .w
+                .saturating_sub(snap::nearest(around.into()))
+                .max(0);
             let width = (layout.size.width - around).max(0.0);
             let used = text.target(width);
             let old = measurer.exact(*id, text, used);
@@ -687,15 +710,22 @@ impl Controls<'_> {
             node: self.id,
             metric: metric.to_owned(),
         })?;
-        let px = |length: f32| snap::nearest((length * self.now.density).into());
+        let px = |length: f32| -> Result<i32> {
+            let scaled = f64::from(length) * f64::from(self.now.density);
+            if scaled.is_finite() && (0.0..=snap::MAX_PX).contains(&scaled) {
+                Ok(snap::nearest(scaled))
+            } else {
+                Err(LayoutFault::OutOfRange)
+            }
+        };
         Ok(Control {
             inset: Edges {
-                start: px(control.inset.start),
-                top: px(control.inset.top),
-                end: px(control.inset.end),
-                bottom: px(control.inset.bottom),
+                start: px(control.inset.start)?,
+                top: px(control.inset.top)?,
+                end: px(control.inset.end)?,
+                bottom: px(control.inset.bottom)?,
             },
-            min: (px(control.min_width), px(control.min_height)),
+            min: (px(control.min_width)?, px(control.min_height)?),
         })
     }
 
@@ -760,8 +790,14 @@ impl Controls<'_> {
             let (width, height) = frame.min;
             let inset = &frame.inset;
             (
-                (width - inset.start - inset.end).max(0),
-                (height - inset.top - inset.bottom).max(0),
+                width
+                    .saturating_sub(inset.start)
+                    .saturating_sub(inset.end)
+                    .max(0),
+                height
+                    .saturating_sub(inset.top)
+                    .saturating_sub(inset.bottom)
+                    .max(0),
             )
         });
         Ok((

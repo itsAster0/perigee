@@ -1,4 +1,5 @@
-//! Measured text, bounded by entries and by estimated bytes. The oldest use goes first.
+//! Measured text, bounded by entries and by estimated bytes. Obsolete metric generations go
+//! first, then the oldest use.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -28,8 +29,8 @@ struct Entry {
 pub(crate) struct TextCache {
     limits: CacheLimits,
     entries: HashMap<TextRequest, Entry>,
-    /// By last use.
-    order: BTreeMap<u64, TextRequest>,
+    /// By metric generation, then last use.
+    order: BTreeMap<(u32, u64), TextRequest>,
     bytes: usize,
     clock: u64,
 }
@@ -47,10 +48,12 @@ impl TextCache {
 
     pub fn get(&mut self, request: &TextRequest) -> Option<Measured> {
         let entry = self.entries.get_mut(request)?;
+        let generation = request.content.key.generation;
         self.clock += 1;
-        let request = self.order.remove(&entry.used);
+        let request = self.order.remove(&(generation, entry.used));
         entry.used = self.clock;
-        self.order.extend(request.map(|it| (self.clock, it)));
+        self.order
+            .extend(request.map(|it| ((generation, self.clock), it)));
         Some(entry.measured)
     }
 
@@ -60,16 +63,16 @@ impl TextCache {
         if bytes > self.limits.bytes || self.limits.entries == 0 {
             return;
         }
+        let incoming = request.content.key.generation;
         self.remove(&request);
         while self.entries.len() >= self.limits.entries || self.bytes + bytes > self.limits.bytes {
-            let Some((_, oldest)) = self.order.pop_first() else {
+            if !self.evict_one(incoming) {
                 break;
-            };
-            self.remove(&oldest);
+            }
         }
         self.clock += 1;
         self.bytes += bytes;
-        self.order.insert(self.clock, request.clone());
+        self.order.insert((incoming, self.clock), request.clone());
         let used = self.clock;
         self.entries.insert(
             request,
@@ -81,10 +84,34 @@ impl TextCache {
         );
     }
 
+    /// Evicts the least recently used entry from an obsolete generation before touching the
+    /// incoming generation.
+    fn evict_one(&mut self, incoming: u32) -> bool {
+        let victim = if let Some((&(generation, _), _)) = self.order.first_key_value()
+            && generation < incoming
+        {
+            self.order.pop_first()
+        } else if let Some(next_gen) = incoming.checked_add(1)
+            && let Some((&key, _)) = self.order.range((next_gen, 0)..).next()
+        {
+            self.order.remove_entry(&key)
+        } else {
+            self.order.pop_first()
+        };
+        match victim {
+            Some((_, oldest)) => {
+                self.remove(&oldest);
+                true
+            }
+            None => false,
+        }
+    }
+
     fn remove(&mut self, request: &TextRequest) {
         if let Some(entry) = self.entries.remove(request) {
             self.bytes -= entry.bytes;
-            self.order.remove(&entry.used);
+            self.order
+                .remove(&(request.content.key.generation, entry.used));
         }
     }
 
@@ -105,7 +132,7 @@ fn estimate(request: &TextRequest) -> usize {
         .sum();
     let names = content.key.locale.len() + content.style.control.as_ref().map_or(0, |it| it.len());
     // Both maps keep some room free.
-    2 * (size_of::<TextRequest>() * 2 + size_of::<Entry>() + size_of::<u64>())
+    2 * (size_of::<TextRequest>() * 2 + size_of::<Entry>() + size_of::<(u32, u64)>())
         + size_of_val(&**content)
         + size_of_val(&*content.key)
         + names
@@ -124,6 +151,10 @@ mod tests {
     use super::*;
 
     fn request(text: &str) -> TextRequest {
+        request_gen(text, 0)
+    }
+
+    fn request_gen(text: &str, generation: u32) -> TextRequest {
         let span = MetricSpan {
             text: text.to_owned(),
             size: None,
@@ -147,7 +178,7 @@ mod tests {
                 density: Finite::new(1.0),
                 font_scale: Finite::new(1.0),
                 font_rev: 0,
-                generation: 0,
+                generation,
                 locale: "en".to_owned(),
                 rtl: false,
             }),
@@ -216,5 +247,33 @@ mod tests {
         cache.insert(request("a"), Measured::default());
         check(&cache);
         assert_eq!((cache.len(), cache.bytes()), (1, bytes));
+    }
+
+    #[test]
+    fn evicts_stale_generations_before_older_current_entries() {
+        let mut cache = TextCache::new(CacheLimits {
+            entries: 3,
+            bytes: 1 << 20,
+        });
+        let cur_old = request_gen("cur_old", 2);
+        let cur_new = request_gen("cur_new", 2);
+        let stale = request_gen("stale", 1);
+        let incoming = request_gen("incoming", 2);
+
+        cache.insert(cur_old.clone(), Measured::default());
+        cache.insert(cur_new.clone(), Measured::default());
+        cache.insert(stale.clone(), Measured::default());
+        // Touch `stale` so its recency is newer than `cur_old` and `cur_new`.
+        assert!(cache.get(&stale).is_some());
+
+        cache.insert(incoming.clone(), Measured::default());
+        check(&cache);
+        assert!(
+            cache.get(&stale).is_none(),
+            "stale generation should be evicted first even though it was used most recently"
+        );
+        assert!(cache.get(&cur_old).is_some());
+        assert!(cache.get(&cur_new).is_some());
+        assert!(cache.get(&incoming).is_some());
     }
 }

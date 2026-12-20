@@ -268,7 +268,7 @@ impl Surface {
             link.needs = 0;
         } else if link.acked < Some(snapshot) {
             // The answer is already on its way. It still has to arrive.
-            let deadline = now + ports.limits.repair_ms;
+            let deadline = now.saturating_add(ports.limits.repair_ms);
             self.repairs.expect(snapshot, deadline);
         }
         Ok(())
@@ -502,7 +502,11 @@ impl Surface {
         {
             return Ok(());
         }
-        let rev = Rev(self.sent.0 + 1);
+        let Some(next) = self.sent.0.checked_add(1) else {
+            let why = "too many revisions";
+            return Err(VmFault::new(FaultCode::Limit, Phase::Renderer, why).into());
+        };
+        let rev = Rev(next);
         let target = Target {
             surface: self.mail.id.surface,
             mount_gen: self.mail.id.mount_gen,
@@ -554,7 +558,10 @@ impl Surface {
             link.snapshot = Some(rev);
             link.first.get_or_insert(rev);
             link.trusted.get_or_insert(rev);
-            let deadline = ports.clock.monotonic_ms() + ports.limits.repair_ms;
+            let deadline = ports
+                .clock
+                .monotonic_ms()
+                .saturating_add(ports.limits.repair_ms);
             self.repairs.sent(rev, deadline);
         }
         self.sent = rev;
@@ -615,7 +622,7 @@ impl Notes {
         if self.events.len() < REPORTS_PER_TURN {
             self.events.push(event);
         } else {
-            self.dropped += 1;
+            self.dropped = self.dropped.saturating_add(1);
         }
     }
 }

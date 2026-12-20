@@ -1,6 +1,167 @@
 //! Untyped values from scripts, and the typed values that props hold.
 
 use std::collections::BTreeMap;
+use std::fmt;
+
+/// Bounds on untyped data crossing the wire or a script boundary.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ValueLimits {
+    /// Maximum container nesting depth.
+    pub max_depth: usize,
+    /// Maximum total values across the whole tree.
+    pub max_entries: usize,
+    /// Maximum total UTF-8 string bytes (string values and record keys) across the whole tree.
+    pub max_bytes: usize,
+}
+
+/// Why an untyped value failed validation against [`ValueLimits`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ValueError {
+    TooDeep,
+    TooManyEntries,
+    TooLarge,
+    NotFinite,
+}
+
+impl fmt::Display for ValueError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooDeep => f.write_str("it contains itself or nests too deeply"),
+            Self::TooManyEntries => f.write_str("it has too many entries"),
+            Self::TooLarge => f.write_str("it is too large"),
+            Self::NotFinite => f.write_str("it contains a number that isn't finite"),
+        }
+    }
+}
+
+impl std::error::Error for ValueError {}
+
+impl ValueLimits {
+    /// Default bounds for host data decoded from the wire.
+    pub const WIRE: Self = Self {
+        max_depth: 32,
+        max_entries: 10_000,
+        max_bytes: 2 * 1024 * 1024,
+    };
+
+    /// Default bounds for plain data read out of scripts.
+    pub const SCRIPT: Self = Self {
+        max_depth: 16,
+        max_entries: 10_000,
+        max_bytes: 256 * 1024,
+    };
+
+    pub const fn new(max_depth: usize, max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            max_depth,
+            max_entries,
+            max_bytes,
+        }
+    }
+
+    pub const fn budget(self) -> ValueBudget {
+        ValueBudget::new(self)
+    }
+
+    /// Checks a value already in memory against these limits, including finite numbers.
+    pub fn check(self, value: &Value) -> Result<(), ValueError> {
+        let mut budget = self.budget();
+        check_value(value, 0, &mut budget)
+    }
+}
+
+impl Default for ValueLimits {
+    fn default() -> Self {
+        Self::WIRE
+    }
+}
+
+/// Tracks aggregate depth, entry count and string bytes while building or checking a [`Value`].
+#[derive(Clone, Copy, Debug)]
+pub struct ValueBudget {
+    limits: ValueLimits,
+    entries: usize,
+    bytes: usize,
+}
+
+impl ValueBudget {
+    pub const fn new(limits: ValueLimits) -> Self {
+        Self {
+            limits,
+            entries: 0,
+            bytes: 0,
+        }
+    }
+
+    pub fn check_depth(&self, depth: usize) -> Result<(), ValueError> {
+        if depth < self.limits.max_depth {
+            Ok(())
+        } else {
+            Err(ValueError::TooDeep)
+        }
+    }
+
+    pub fn charge_entry(&mut self) -> Result<(), ValueError> {
+        let next = self
+            .entries
+            .checked_add(1)
+            .ok_or(ValueError::TooManyEntries)?;
+        if next > self.limits.max_entries {
+            return Err(ValueError::TooManyEntries);
+        }
+        self.entries = next;
+        Ok(())
+    }
+
+    pub fn charge_bytes(&mut self, len: usize) -> Result<(), ValueError> {
+        let next = self.bytes.checked_add(len).ok_or(ValueError::TooLarge)?;
+        if next > self.limits.max_bytes {
+            return Err(ValueError::TooLarge);
+        }
+        self.bytes = next;
+        Ok(())
+    }
+
+    pub fn check_number(value: f64) -> Result<f64, ValueError> {
+        if value.is_finite() {
+            Ok(value)
+        } else {
+            Err(ValueError::NotFinite)
+        }
+    }
+
+    pub fn remaining_entries(&self) -> usize {
+        self.limits.max_entries.saturating_sub(self.entries)
+    }
+
+    pub fn remaining_bytes(&self) -> usize {
+        self.limits.max_bytes.saturating_sub(self.bytes)
+    }
+}
+
+fn check_value(value: &Value, depth: usize, budget: &mut ValueBudget) -> Result<(), ValueError> {
+    budget.charge_entry()?;
+    match value {
+        Value::Null | Value::Bool(_) => Ok(()),
+        Value::Number(number) => ValueBudget::check_number(*number).map(|_| ()),
+        Value::Str(text) => budget.charge_bytes(text.len()),
+        Value::List(items) => {
+            budget.check_depth(depth)?;
+            for item in items {
+                check_value(item, depth + 1, budget)?;
+            }
+            Ok(())
+        }
+        Value::Record(fields) => {
+            budget.check_depth(depth)?;
+            for (key, value) in fields {
+                budget.charge_bytes(key.len())?;
+                check_value(value, depth + 1, budget)?;
+            }
+            Ok(())
+        }
+    }
+}
 
 /// What can cross between a script and Rust. It never holds a function or a VM reference.
 #[derive(Clone, Debug, PartialEq)]

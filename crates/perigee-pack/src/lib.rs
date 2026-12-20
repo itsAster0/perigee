@@ -189,18 +189,26 @@ fn limits(candidate: &Candidate) -> Result<(), PackError> {
         return Err(too_large("the number of packs"));
     }
     let mut total = candidate.manifest.len();
+    if total > MAX_BUNDLE_BYTES {
+        return Err(too_large("the bundle"));
+    }
     for pack in &candidate.packs {
         if pack.files.len() > MAX_FILES {
             return Err(too_large("the number of files in a pack"));
         }
-        let size: usize = pack.files.iter().map(|(_, bytes)| bytes.len()).sum();
-        if size > MAX_PACK_BYTES {
-            return Err(too_large("a pack"));
+        let mut size = 0_usize;
+        for (_, bytes) in &pack.files {
+            size = size.saturating_add(bytes.len());
+            if size > MAX_PACK_BYTES {
+                return Err(too_large("a pack"));
+            }
         }
-        total += size + pack.manifest.len();
-    }
-    if total > MAX_BUNDLE_BYTES {
-        return Err(too_large("the bundle"));
+        total = total
+            .saturating_add(size)
+            .saturating_add(pack.manifest.len());
+        if total > MAX_BUNDLE_BYTES {
+            return Err(too_large("the bundle"));
+        }
     }
     Ok(())
 }
@@ -380,6 +388,7 @@ impl Active {
         candidate: Candidate,
         installed: &Installed,
     ) -> Result<Arc<BundleSnapshot>, PackError> {
+        limits(&candidate)?;
         // All of the bytes, since a damaged file leaves the manifest's hash as it was.
         let offer = hash(&candidate.encode());
         if self.rejected.contains(&offer) {

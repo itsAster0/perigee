@@ -460,6 +460,28 @@ fn a_bad_layout_takes_no_presses() {
 
 #[test]
 fn an_impossible_environment_is_refused() {
+    use std::sync::Arc;
+
+    use perigee_types::env::{ControlMetrics, Metrics};
+    use perigee_types::geometry::Edges;
+
+    let with_control = |name: &str, control: ControlMetrics| Env {
+        metrics: Arc::new(Metrics {
+            generation: 1,
+            controls: BTreeMap::from([(name.to_owned(), control)]),
+        }),
+        ..env()
+    };
+    let too_many_controls = Env {
+        metrics: Arc::new(Metrics {
+            generation: 1,
+            controls: (0..1025)
+                .map(|i| (format!("c{i}"), ControlMetrics::default()))
+                .collect(),
+        }),
+        ..env()
+    };
+
     let rig = Rig::new();
     for bad in [
         Env {
@@ -474,6 +496,43 @@ fn an_impossible_environment_is_refused() {
             viewport_px: (-1, 5),
             ..env()
         },
+        with_control(
+            "button.filled",
+            ControlMetrics {
+                inset: Edges {
+                    start: f32::NAN,
+                    ..Edges::default()
+                },
+                ..ControlMetrics::default()
+            },
+        ),
+        with_control(
+            "button.filled",
+            ControlMetrics {
+                inset: Edges {
+                    top: f32::INFINITY,
+                    ..Edges::default()
+                },
+                ..ControlMetrics::default()
+            },
+        ),
+        with_control(
+            "button.filled",
+            ControlMetrics {
+                min_width: -1.0,
+                ..ControlMetrics::default()
+            },
+        ),
+        with_control(
+            "button.filled",
+            ControlMetrics {
+                min_height: 1_000_000.0,
+                ..ControlMetrics::default()
+            },
+        ),
+        with_control("", ControlMetrics::default()),
+        with_control(&"a".repeat(200), ControlMetrics::default()),
+        too_many_controls,
     ] {
         let mut request = rig.request(1);
         request.env = bad;

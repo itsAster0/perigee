@@ -193,6 +193,10 @@ fn lengths_take_numbers_spaces_percentages_and_auto() {
     let read = |value| card().read(shared::id::WIDTH, &value);
     let length = |length| Ok(PropValue::Length(length));
     assert_eq!(read(Value::Number(0.0)), length(Length::Fixed(0.0)));
+    assert_eq!(
+        read(Value::Number(MAX_LENGTH)),
+        length(Length::Fixed(MAX_LENGTH))
+    );
     assert_eq!(read("50%".into()), length(Length::Percent(50.0)));
     assert_eq!(read("auto".into()), length(Length::Auto));
     assert_eq!(read(space("md")), length(Length::Space(Space::Md)));
@@ -200,6 +204,29 @@ fn lengths_take_numbers_spaces_percentages_and_auto() {
     for bad in ["50", "%", "inf%", "wide"] {
         assert!(read(bad.into()).is_err(), "{bad}");
     }
+    assert_eq!(
+        reason(shared::id::WIDTH, Value::Number(MAX_LENGTH + 1.0)),
+        Reason::OutOfRange
+    );
+    assert_eq!(
+        reason(shared::id::WIDTH, Value::Number(1e30)),
+        Reason::OutOfRange
+    );
+    assert_eq!(
+        reason(shared::id::INSET_START, Value::Number(-MAX_LENGTH - 1.0)),
+        Reason::OutOfRange
+    );
+    assert_eq!(
+        card().read(shared::id::INSET_START, &Value::Number(-MAX_LENGTH)),
+        length(Length::Fixed(-MAX_LENGTH))
+    );
+    assert_eq!(
+        reason(
+            shared::id::WIDTH,
+            format!("{}%", MAX_PERCENT + 1.0).as_str().into()
+        ),
+        Reason::OutOfRange
+    );
     assert_eq!(
         reason(shared::id::WIDTH, space("huge")),
         Reason::UnknownRole("huge".to_owned())

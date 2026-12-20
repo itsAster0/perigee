@@ -372,13 +372,14 @@ impl EngineHandle {
         let limits = &shared.admission.limits;
         let id = MountId {
             surface: request.surface,
-            mount_gen: MountGen(shared.generation.fetch_add(1, Ordering::Relaxed) + 1),
+            mount_gen: next_mount_gen(&shared.generation)?,
         };
         let mail = Arc::new(Mailbox::new(
             id,
             request.kind == MountKind::Ui,
             limits.surface_messages,
             shared.queued.split(limits.surface_bytes),
+            shared.queued.clone(),
         ));
         if let Some(input) = request.input {
             mail.update_input(input)?;
@@ -409,6 +410,11 @@ impl EngineHandle {
         }
         let mail = lock(&self.shared.mail);
         mail.get(&id).cloned().ok_or(Refused::NoMount)
+    }
+
+    /// Configured maximum queued bytes for one surface.
+    pub fn surface_bytes(&self) -> usize {
+        self.shared.admission.limits.surface_bytes
     }
 
     /// Takes one encoded message from a renderer.
@@ -468,13 +474,35 @@ impl EngineHandle {
 
 /// Decoding has made sure that the numbers are finite.
 fn check_env(env: &Env) -> Result<(), Refused> {
+    const MAX_CONTROL_METRICS: usize = 1024;
+    const MAX_CONTROL_NAME: usize = 128;
+    const MAX_CONTROL_SIZE: f32 = 100_000.0;
+
     let scale = |number: f32| number.is_finite() && number > 0.0 && number <= 100.0;
+    let control_size =
+        |number: f32| number.is_finite() && (0.0..=MAX_CONTROL_SIZE).contains(&number);
     let (width, height) = env.viewport_px;
     let insets = &env.insets_px;
     let edges = [insets.start, insets.top, insets.end, insets.bottom];
+    let controls_ok = env.metrics.controls.len() <= MAX_CONTROL_METRICS
+        && env.metrics.controls.iter().all(|(name, control)| {
+            !name.is_empty()
+                && name.len() <= MAX_CONTROL_NAME
+                && [
+                    control.inset.start,
+                    control.inset.top,
+                    control.inset.end,
+                    control.inset.bottom,
+                    control.min_width,
+                    control.min_height,
+                ]
+                .into_iter()
+                .all(control_size)
+        });
     if scale(env.density)
         && scale(env.font_scale)
         && (edges.iter().chain([&width, &height])).all(|edge| (0..=1 << 20).contains(edge))
+        && controls_ok
     {
         Ok(())
     } else {
@@ -609,6 +637,28 @@ impl Core {
     }
 }
 
+fn next_mount_gen(counter: &AtomicU32) -> Result<MountGen, Refused> {
+    let previous = counter
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
+            current.checked_add(1)
+        })
+        .map_err(|_| Refused::Full)?;
+    Ok(MountGen(previous + 1))
+}
+
 fn failed(VmFault { fault, diagnostic }: VmFault) -> MountEvent {
     MountEvent::Failed { fault, diagnostic }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mount_gen_refuses_overflow() {
+        let counter = AtomicU32::new(u32::MAX - 1);
+        assert_eq!(next_mount_gen(&counter), Ok(MountGen(u32::MAX)));
+        assert_eq!(next_mount_gen(&counter), Err(Refused::Full));
+        assert_eq!(counter.load(Ordering::Relaxed), u32::MAX);
+    }
 }

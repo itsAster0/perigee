@@ -27,6 +27,7 @@ use perigee_core::{
     BuildError, EngineBuilder, EngineHandle, MountKind, MountRequest, Refused, SystemClock,
 };
 use perigee_types::schema::Platform;
+use perigee_types::wire::MAX_MESSAGE;
 use perigee_types::{Env, SurfaceId, Value};
 
 #[cfg(not(panic = "unwind"))]
@@ -123,6 +124,10 @@ impl PerigeeEngine {
         guard(|| {
             let bundle = (self.handle.bundle())
                 .ok_or(Refused::Invalid("load a bundle before the first mount"))?;
+            let max_input = self.handle.surface_bytes().min(MAX_MESSAGE);
+            if input.as_ref().is_some_and(|bytes| bytes.len() > max_input) {
+                return Err(Refused::Full.into());
+            }
             let mount = self.handle.mount(MountRequest {
                 surface: SurfaceId(surface),
                 kind: if headless {
@@ -147,6 +152,9 @@ impl PerigeeEngine {
     /// One encoded `Value`. It replaces the last one that the scripts haven't seen.
     pub fn update_input(&self, mount: PerigeeMount, value: Vec<u8>) -> Result<(), PerigeeError> {
         guard(|| {
+            if value.len() > self.handle.surface_bytes().min(MAX_MESSAGE) {
+                return Err(Refused::Full.into());
+            }
             let value = Value::decode(&value).map_err(Refused::Wire)?;
             Ok(self.handle.update_input(mount.into(), value)?)
         })

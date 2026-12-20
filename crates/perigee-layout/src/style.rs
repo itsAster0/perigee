@@ -55,7 +55,21 @@ impl Props<'_> {
     }
 
     fn px(&self, logical: f64) -> f32 {
-        logical as f32 * self.density
+        let px = logical * f64::from(self.density);
+        if px.is_finite() {
+            px.clamp(-2.0 * snap::MAX_PX, 2.0 * snap::MAX_PX) as f32
+        } else {
+            0.0
+        }
+    }
+
+    fn percent(value: f64) -> f32 {
+        let ratio = value / 100.0;
+        if ratio.is_finite() {
+            ratio.clamp(-snap::MAX_PX, snap::MAX_PX) as f32
+        } else {
+            0.0
+        }
     }
 
     /// A length that can't be `auto`, or a fraction of the parent.
@@ -70,7 +84,7 @@ impl Props<'_> {
     fn dimension(&self, id: PropId) -> Dimension {
         match self.length(id) {
             Length::Auto => Dimension::auto(),
-            Length::Percent(value) => Dimension::percent(value as f32 / 100.0),
+            Length::Percent(value) => Dimension::percent(Self::percent(value)),
             Length::Fixed(_) | Length::Space(_) => Dimension::length(self.spacing(id)),
         }
     }
@@ -78,7 +92,7 @@ impl Props<'_> {
     fn limit(&self, id: PropId) -> LengthPercentageAuto {
         match self.length(id) {
             Length::Auto => LengthPercentageAuto::auto(),
-            Length::Percent(value) => LengthPercentageAuto::percent(value as f32 / 100.0),
+            Length::Percent(value) => LengthPercentageAuto::percent(Self::percent(value)),
             Length::Fixed(_) | Length::Space(_) => LengthPercentageAuto::length(self.spacing(id)),
         }
     }
@@ -131,13 +145,12 @@ impl Props<'_> {
         );
         if is_leaf {
             // The renderer draws the content in whole pixels, so what surrounds it is whole too.
-            let whole = |length: f32| snap::nearest(length.into()) as f32;
-            padding = padding.map(whole);
-            border = border.map(whole);
-            padding.left += frame.start as f32;
-            padding.top += frame.top as f32;
-            padding.right += frame.end as f32;
-            padding.bottom += frame.bottom as f32;
+            let whole = |length: f32| snap::nearest(length.into());
+            padding.left = whole(padding.left).saturating_add(frame.start) as f32;
+            padding.top = whole(padding.top).saturating_add(frame.top) as f32;
+            padding.right = whole(padding.right).saturating_add(frame.end) as f32;
+            padding.bottom = whole(padding.bottom).saturating_add(frame.bottom) as f32;
+            border = border.map(|length| whole(length) as f32);
         }
         let mut style = Style {
             display: Display::Flex,
@@ -166,7 +179,10 @@ impl Props<'_> {
                 width: self.limit(id::MAX_WIDTH),
                 height: self.limit(id::MAX_HEIGHT),
             },
-            aspect_ratio: self.number(id::ASPECT).map(|ratio| ratio as f32),
+            aspect_ratio: self
+                .number(id::ASPECT)
+                .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
+                .map(|ratio| ratio as f32),
             margin: (self.edges(
                 [
                     id::MARGIN_START,
@@ -218,8 +234,14 @@ impl Props<'_> {
             } else {
                 FlexWrap::NoWrap
             },
-            flex_grow: self.number(id::GROW).unwrap_or(0.0) as f32,
-            flex_shrink: self.number(id::SHRINK).unwrap_or(1.0) as f32,
+            flex_grow: self
+                .number(id::GROW)
+                .filter(|n| n.is_finite() && *n >= 0.0)
+                .unwrap_or(0.0) as f32,
+            flex_shrink: self
+                .number(id::SHRINK)
+                .filter(|n| n.is_finite() && *n >= 0.0)
+                .unwrap_or(1.0) as f32,
             flex_basis: self.dimension(id::BASIS),
             ..Style::default()
         };

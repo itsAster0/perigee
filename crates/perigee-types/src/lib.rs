@@ -20,5 +20,5 @@ pub use env::Env;
 pub use error::Fault;
 pub use geometry::PxRect;
 pub use ids::*;
-pub use value::{PropValue, Value};
+pub use value::{PropValue, Value, ValueBudget, ValueError, ValueLimits};
 pub use version::{Version, VersionRange};

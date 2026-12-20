@@ -50,6 +50,7 @@ impl TextPort for FakeMeasurer {
 struct Char {
     advance: i32,
     space: bool,
+    utf16_end: u32,
 }
 
 fn measure(content: &TextContent, width: TextWidth) -> TextMetrics {
@@ -62,16 +63,20 @@ fn measure(content: &TextContent, width: TextWidth) -> TextMetrics {
     };
     let size = style.size.map_or(role_size, |size| size.get());
     let mut largest = size;
+    let mut utf16 = 0_u32;
     let mut chars = Vec::new();
     for span in &content.spans {
         let size = span.size.map_or(size, |size| size.get());
         largest = largest.max(size);
         let advance = (size * scale / 2.0).round() as i32 + key.font_rev as i32;
-        let space = |char: char| char == ' ';
-        chars.extend((span.text.chars()).map(|char| Char {
-            advance,
-            space: space(char),
-        }));
+        for ch in span.text.chars() {
+            utf16 = utf16.saturating_add(ch.len_utf16() as u32);
+            chars.push(Char {
+                advance,
+                space: ch == ' ',
+                utf16_end: utf16,
+            });
+        }
     }
     let limit = match width {
         TextWidth::Definite(width) => width,
@@ -101,7 +106,7 @@ fn measure(content: &TextContent, width: TextWidth) -> TextMetrics {
             fit.unwrap_or((end, used))
         };
         widest = widest.max(used);
-        line_ends.push(end as u32);
+        line_ends.push(chars[end - 1].utf16_end);
         start = end;
     }
     if line_ends.is_empty() {
@@ -120,5 +125,77 @@ fn measure(content: &TextContent, width: TextWidth) -> TextMetrics {
         lines: line_ends.len() as u32,
         line_ends,
         overflow,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use perigee_types::text::{Finite, MetricSpan, MetricsKey, TextDirection, TextStyle};
+
+    use super::*;
+
+    fn request(text: &str, width: TextWidth) -> TextRequest {
+        TextRequest {
+            content: Arc::new(TextContent {
+                spans: vec![MetricSpan {
+                    text: text.to_owned(),
+                    size: None,
+                    weight: None,
+                    italic: false,
+                }],
+                style: TextStyle {
+                    role: TextRole::Body,
+                    control: None,
+                    size: None,
+                    weight: None,
+                    tracking: None,
+                    leading: None,
+                    direction: TextDirection::Content,
+                    ellipsis: true,
+                },
+                max_lines: None,
+                key: Arc::new(MetricsKey {
+                    density: Finite::new(1.0),
+                    font_scale: Finite::new(1.0),
+                    font_rev: 0,
+                    generation: 0,
+                    locale: "en".to_owned(),
+                    rtl: false,
+                }),
+            }),
+            width,
+        }
+    }
+
+    #[test]
+    fn line_ends_count_utf16_code_units() {
+        let measurer = FakeMeasurer::default();
+
+        // BMP multi-byte UTF-8 (Telugu): 5 scalars = 5 UTF-16 code units (15 UTF-8 bytes).
+        let telugu = "వార్త";
+        let m = measurer
+            .measure(&request(telugu, TextWidth::MaxContent))
+            .expect("ok");
+        assert_eq!(m.line_ends, [telugu.encode_utf16().count() as u32]);
+        assert_eq!(m.line_ends, [5]);
+
+        // Astral emoji (surrogate pairs): each emoji is 2 UTF-16 code units.
+        let emoji = "a 👋 b";
+        let m = measurer
+            .measure(&request(emoji, TextWidth::MaxContent))
+            .expect("ok");
+        assert_eq!(m.line_ends, [emoji.encode_utf16().count() as u32]);
+        assert_eq!(m.line_ends, [6]);
+
+        // Wrapped line with surrogate pairs: "a👋 " (4 UTF-16 units) then "bc🎉" (4 UTF-16 units).
+        // Body size 16 -> advance 8 px per char; width 24 fits 3 chars ("a👋 ") on line 1.
+        let wrapped = "a👋 bc🎉";
+        let m = measurer
+            .measure(&request(wrapped, TextWidth::Definite(24)))
+            .expect("ok");
+        assert_eq!(m.line_ends, [4, wrapped.encode_utf16().count() as u32]);
+        assert_eq!(m.line_ends, [4, 8]);
     }
 }

@@ -426,3 +426,37 @@ fn unplaced_nodes_stay_private() {
     assert_eq!(mirror.records(), tree.snapshot());
     assert!(tree.binding(words).is_some());
 }
+
+#[test]
+fn releasing_mount_twice_does_not_panic() {
+    let (mut tree, root, _) = three();
+    let mut txn = tree.begin();
+    let child = txn.open_owner(MOUNT).expect("child owner");
+    let grandchild = txn.open_owner(child).expect("grandchild owner");
+    let nested = label(&mut txn, grandchild, "nested");
+    txn.place(root, nested, None).expect("room");
+    txn.commit();
+
+    // Aborting a mount release restores child owners cleanly.
+    {
+        let mut txn = tree.begin();
+        txn.release_owner(MOUNT).expect("first release");
+        txn.release_owner(MOUNT)
+            .expect("second release in same txn");
+        txn.abort();
+    }
+    assert!(!tree.is_empty());
+
+    // Committing a mount release twice succeeds cleanly without panicking.
+    let first = tree.dispose_owner(MOUNT).expect("first dispose");
+    assert_eq!(first.ops, [Op::Remove { id: root }]);
+    assert!(tree.is_empty());
+
+    let second = tree.dispose_owner(MOUNT).expect("second dispose");
+    assert!(second.ops.is_empty());
+    assert!(tree.is_empty());
+
+    let mut txn = tree.begin();
+    assert_eq!(code(txn.open_owner(child)), FaultCode::StaleHandle);
+    assert_eq!(code(txn.open_owner(grandchild)), FaultCode::StaleHandle);
+}

@@ -29,7 +29,7 @@ impl Edge {
     pub fn plus(self, size: f64) -> Result<Self, LayoutFault> {
         let end = Self::new(self.at + size)?;
         Ok(Self {
-            px: self.px + size as i32,
+            px: self.px.saturating_add(size as i32),
             ..end
         })
     }
@@ -58,6 +58,9 @@ fn edge(position: f64) -> Result<i32, LayoutFault> {
 
 /// For lengths that don't have a place yet.
 pub(crate) fn nearest(length: f64) -> i32 {
+    if !length.is_finite() {
+        return 0;
+    }
     (length + (1.0 - ROUND_UP_FROM)).floor() as i32
 }
 

@@ -52,7 +52,13 @@ impl<'a> Txn<'a> {
             let message = format!("more than {} nodes", self.tree.limits.nodes);
             return Err(UiFault::new(FaultCode::Limit, message));
         }
-        let id = NodeId(self.tree.last_node.0 + 1);
+        let id = self
+            .tree
+            .last_node
+            .0
+            .checked_add(1)
+            .map(NodeId)
+            .ok_or_else(|| UiFault::new(FaultCode::Limit, "too many nodes"))?;
         self.owner(owner)?.nodes.insert(id);
         self.undo.push(Undo::Created(id, owner));
         self.tree.last_node = id;
@@ -99,8 +105,15 @@ impl<'a> Txn<'a> {
             let name = format!("event #{}", bit + 1);
             return Err(spec.error(&name, Reason::Unknown).into());
         }
+        let next = self
+            .node(id)?
+            .binding_gen
+            .0
+            .checked_add(1)
+            .map(BindingGen)
+            .ok_or_else(|| UiFault::new(FaultCode::Limit, "too many bindings"))?;
         let node = self.change(id);
-        node.binding_gen = BindingGen(node.binding_gen.0 + 1);
+        node.binding_gen = next;
         node.events = events;
         Ok(())
     }
@@ -314,5 +327,83 @@ impl Drop for Txn<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use perigee_types::schema::{
+        A11yRole, A11ySpec, ChildRule, ComponentSpec, ComponentTable, EventSpec, Measure, Version,
+    };
+
+    use super::*;
+    use crate::tree::{MOUNT, UiLimits};
+
+    fn test_tree() -> (Tree, ComponentId) {
+        let spec = ComponentSpec {
+            name: "@test/box".into(),
+            version: Version::new(1, 0),
+            fingerprint: 1,
+            groups: vec![],
+            props: vec![],
+            events: vec![EventSpec {
+                id: EventId(1),
+                name: "on_press".into(),
+                payload: vec![],
+                positional: false,
+            }],
+            children: ChildRule::Many,
+            measure: Measure::Container,
+            a11y: A11ySpec {
+                role: A11yRole::None,
+                name_from: None,
+            },
+            platforms: vec![],
+            behaviors: vec![],
+            variants: None,
+        };
+        let table = Arc::new(ComponentTable::new(vec![spec]).expect("unique"));
+        let id = table.find("@test/box").expect("present").0;
+        let tree = Tree::new(
+            table,
+            UiLimits {
+                nodes: 10,
+                depth: 10,
+            },
+        );
+        (tree, id)
+    }
+
+    #[test]
+    fn monotonic_counters_return_limit_instead_of_overflowing() {
+        let (mut tree, kind) = test_tree();
+        tree.last_owner = OwnerId(u64::MAX);
+        assert_eq!(
+            tree.begin().open_owner(MOUNT).expect_err("exhausted").code,
+            FaultCode::Limit
+        );
+
+        tree.last_owner = MOUNT;
+        tree.last_node = NodeId(u64::MAX);
+        assert_eq!(
+            tree.begin()
+                .create(MOUNT, kind)
+                .expect_err("exhausted")
+                .code,
+            FaultCode::Limit
+        );
+
+        tree.last_node = SURFACE;
+        let mut txn = tree.begin();
+        let node = txn.create(MOUNT, kind).expect("node");
+        txn.commit();
+        tree.nodes.get_mut(&node).expect("present").binding_gen = BindingGen(u32::MAX);
+        assert_eq!(
+            tree.begin()
+                .bind(node, EventSet(1))
+                .expect_err("exhausted")
+                .code,
+            FaultCode::Limit
+        );
     }
 }

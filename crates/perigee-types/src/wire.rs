@@ -22,6 +22,7 @@ use crate::text::{
 };
 use crate::value::{
     Color, ColorPart, ColorRole, Length, Palette, PropValue, Scope, Space, Span, Value,
+    ValueBudget, ValueLimits,
 };
 
 /// Leads every message. Increase it with every change to the bytes. A renderer with another number is refused.
@@ -504,10 +505,6 @@ impl Wire for Finite {
     }
 }
 
-/// A host's data may nest this deep.
-const MAX_DEPTH: usize = 32;
-const MAX_ITEMS: usize = 10_000;
-
 impl Wire for Value {
     fn write(&self, out: &mut Writer) {
         let tag = |tag: u8, out: &mut Writer| tag.write(out);
@@ -537,25 +534,72 @@ impl Wire for Value {
         }
     }
     fn read(input: &mut Reader<'_>) -> Result<Self> {
-        read_value(input, MAX_DEPTH)
+        let mut budget = ValueLimits::WIRE.budget();
+        read_value(input, 0, &mut budget)
     }
 }
 
-fn read_value(input: &mut Reader<'_>, depth: usize) -> Result<Value> {
-    let inside = || depth.checked_sub(1).ok_or(WireError::TooLarge);
+impl Value {
+    pub fn decode_with(bytes: &[u8], limit: usize, limits: ValueLimits) -> Result<Self> {
+        if bytes.len() > limit {
+            return Err(WireError::TooLarge);
+        }
+        let mut input = Reader(bytes);
+        let found = u16::read(&mut input)?;
+        if found != PROTOCOL_VERSION {
+            return Err(WireError::Protocol {
+                expected: PROTOCOL_VERSION,
+                found,
+            });
+        }
+        let mut budget = limits.budget();
+        let value = read_value(&mut input, 0, &mut budget)?;
+        if input.0.is_empty() {
+            Ok(value)
+        } else {
+            Err(WireError::TrailingBytes)
+        }
+    }
+}
+
+fn read_value_string(input: &mut Reader<'_>, budget: &mut ValueBudget) -> Result<String> {
+    let limit = MAX_TEXT.min(budget.remaining_bytes());
+    let length = input.count(1, limit)?;
+    budget
+        .charge_bytes(length)
+        .map_err(|_| WireError::TooLarge)?;
+    let text = std::str::from_utf8(input.take(length)?).map_err(|_| WireError::NotUtf8)?;
+    Ok(text.to_owned())
+}
+
+fn read_value(input: &mut Reader<'_>, depth: usize, budget: &mut ValueBudget) -> Result<Value> {
+    budget.charge_entry().map_err(|_| WireError::TooLarge)?;
     Ok(match u8::read(input)? {
         0 => Value::Null,
         1 => Value::Bool(Wire::read(input)?),
         2 => Value::Number(Wire::read(input)?),
-        3 => Value::Str(Wire::read(input)?),
+        3 => Value::Str(read_value_string(input, budget)?),
         4 => {
-            let (depth, count) = (inside()?, input.count(1, MAX_ITEMS)?);
-            let items = (0..count).map(|_| read_value(input, depth));
-            Value::List(items.collect::<Result<_>>()?)
+            budget.check_depth(depth).map_err(|_| WireError::TooLarge)?;
+            let count = input.count(1, budget.remaining_entries())?;
+            let mut items = Vec::with_capacity(count.min(64));
+            for _ in 0..count {
+                items.push(read_value(input, depth + 1, budget)?);
+            }
+            Value::List(items)
         }
         5 => {
-            let (depth, count) = (inside()?, input.count(5, MAX_ITEMS)?);
-            Value::Record(read_map(input, count, |input| read_value(input, depth))?)
+            budget.check_depth(depth).map_err(|_| WireError::TooLarge)?;
+            let count = input.count(5, budget.remaining_entries())?;
+            let mut map = BTreeMap::new();
+            for _ in 0..count {
+                let key = read_value_string(input, budget)?;
+                if map.last_key_value().is_some_and(|(last, _)| *last >= key) {
+                    return Err(WireError::UnorderedKeys);
+                }
+                map.insert(key, read_value(input, depth + 1, budget)?);
+            }
+            Value::Record(map)
         }
         tag => return Err(WireError::UnknownTag { what: "data", tag }),
     })

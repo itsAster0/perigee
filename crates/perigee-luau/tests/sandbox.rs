@@ -390,3 +390,40 @@ fn scripts_from_another_descriptor_are_refused() {
         "{message}"
     );
 }
+
+#[test]
+fn prop_dag_and_non_finite_numbers_are_refused() {
+    let dag = "local ui = require('@perigee/std')
+        return function()
+            local t = { 1, 2 }
+            for _ = 1, 15 do
+                t = { t, t }
+            end
+            return ui.Text({ text = t })
+        end";
+    let fault = mount(&[("main.luau", dag)]).err().expect("DAG refused");
+    assert_eq!(fault.fault.code, FaultCode::InvalidProp);
+    assert!(
+        fault.diagnostic.message().contains("too many entries"),
+        "{}",
+        fault.diagnostic.message()
+    );
+
+    for expr in ["0 / 0", "math.huge", "-math.huge"] {
+        let source = format!(
+            "local ui = require('@perigee/std')
+             return function()
+                 return ui.View({{ style = {{ width = {expr} }} }})
+             end"
+        );
+        let fault = mount(&[("main.luau", &source)])
+            .err()
+            .expect("non-finite refused");
+        assert_eq!(fault.fault.code, FaultCode::InvalidProp);
+        assert!(
+            fault.diagnostic.message().contains("finite"),
+            "{expr}: {}",
+            fault.diagnostic.message()
+        );
+    }
+}

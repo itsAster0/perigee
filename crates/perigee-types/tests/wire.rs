@@ -7,8 +7,8 @@ use std::sync::Arc;
 use perigee_types::env::{Contrast, ControlMetrics, Metrics};
 use perigee_types::geometry::Edges;
 use perigee_types::schema::{
-    A11yRole, A11ySpec, ChildRule, ComponentSpec, EventSpec, Kind, Measure, Platform, PropSet,
-    PropSpec, SchemaError, TextRole, Version,
+    A11yRole, A11ySpec, ChildRule, ComponentSpec, EventSpec, Kind, MAX_TEXT, Measure, Platform,
+    PropSet, PropSpec, SchemaError, TextRole, Version,
 };
 use perigee_types::shared;
 use perigee_types::text::{
@@ -460,4 +460,58 @@ fn host_data_has_a_depth() {
     assert_eq!(Value::decode(&deepest.encode()), Ok(deepest));
     let refused = Value::decode(&nested(33).encode());
     assert_eq!(refused, Err(WireError::TooLarge));
+}
+
+#[test]
+fn host_data_enforces_aggregate_entries_and_bytes() {
+    // Many small lists stay under the per-container cap, but exceed the aggregate entry limit.
+    let chunk = Value::List(vec![Value::Null; 200]);
+    let wide = Value::List(vec![chunk; 60]);
+    let encoded = wide.encode();
+    assert!(encoded.len() < MAX_MESSAGE);
+    assert_eq!(Value::decode(&encoded), Err(WireError::TooLarge));
+
+    // Many strings stay under MAX_TEXT each, but exceed the aggregate byte limit.
+    let big_str = Value::Str("a".repeat(MAX_TEXT));
+    let many_strings = Value::List(vec![big_str; 40]);
+    let encoded = many_strings.encode();
+    assert!(encoded.len() < MAX_MESSAGE);
+    assert_eq!(Value::decode(&encoded), Err(WireError::TooLarge));
+
+    // Record keys count toward aggregate bytes too.
+    let mut fields = std::collections::BTreeMap::new();
+    for i in 0..40 {
+        fields.insert(format!("{i:04}{}", "k".repeat(MAX_TEXT - 4)), Value::Null);
+    }
+    let many_keys = Value::Record(fields);
+    assert_eq!(Value::decode(&many_keys.encode()), Err(WireError::TooLarge));
+
+    // Custom tight limits work via decode_with and ValueLimits::check.
+    let small = Value::List(vec![Value::Str("hello".into()), Value::Number(1.0)]);
+    let tight = ValueLimits::new(4, 3, 5);
+    assert_eq!(tight.check(&small), Ok(()));
+    assert_eq!(
+        Value::decode_with(&small.encode(), MAX_MESSAGE, tight),
+        Ok(small.clone())
+    );
+    assert_eq!(
+        ValueLimits::new(4, 2, 5).check(&small),
+        Err(ValueError::TooManyEntries)
+    );
+    assert_eq!(
+        Value::decode_with(&small.encode(), MAX_MESSAGE, ValueLimits::new(4, 2, 5)),
+        Err(WireError::TooLarge)
+    );
+    assert_eq!(
+        ValueLimits::new(4, 10, 4).check(&small),
+        Err(ValueError::TooLarge)
+    );
+    assert_eq!(
+        ValueLimits::WIRE.check(&Value::Number(f64::NAN)),
+        Err(ValueError::NotFinite)
+    );
+    assert_eq!(
+        ValueLimits::WIRE.check(&Value::Number(f64::INFINITY)),
+        Err(ValueError::NotFinite)
+    );
 }

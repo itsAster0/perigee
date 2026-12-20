@@ -18,7 +18,29 @@ pub(crate) struct Mailbox {
     renders: bool,
     messages: usize,
     bytes: Pool,
+    engine_bytes: Pool,
     inbox: Mutex<Inbox>,
+}
+
+/// One or more reservations that together cover a queued input without ever releasing it early.
+pub(crate) struct Held {
+    parts: Vec<Reservation>,
+    bytes: usize,
+}
+
+impl Held {
+    fn new(room: Reservation) -> Self {
+        let bytes = room.amount();
+        Self {
+            parts: vec![room],
+            bytes,
+        }
+    }
+
+    fn push(&mut self, room: Reservation) {
+        self.bytes = self.bytes.saturating_add(room.amount());
+        self.parts.push(room);
+    }
 }
 
 #[derive(Default)]
@@ -29,7 +51,7 @@ struct Inbox {
     attachment: Option<AttachmentId>,
     newest: Option<AttachmentId>,
     events: VecDeque<(Event, Reservation)>,
-    input: Option<(Value, Reservation)>,
+    input: Option<(Value, Held)>,
     control: Pending,
 }
 
@@ -47,12 +69,19 @@ pub(crate) struct Pending {
 }
 
 impl Mailbox {
-    pub fn new(id: MountId, renders: bool, messages: usize, bytes: Pool) -> Self {
+    pub fn new(
+        id: MountId,
+        renders: bool,
+        messages: usize,
+        bytes: Pool,
+        engine_bytes: Pool,
+    ) -> Self {
         Self {
             id,
             renders,
             messages,
             bytes,
+            engine_bytes,
             inbox: Mutex::default(),
         }
     }
@@ -149,28 +178,46 @@ impl Mailbox {
     /// Replaces what the scripts haven't seen yet.
     pub fn update_input(&self, value: Value) -> Result<(), Refused> {
         let mut inbox = self.open()?;
-        let before = inbox.input.take();
-        if before.is_none() && inbox.waiting() >= self.messages {
+        let size = weight(&value);
+        if let Some((slot, held)) = &mut inbox.input {
+            if size > held.bytes {
+                // Keep the old reservation intact while reserving only the additional bytes, so
+                // contention on the shared pool can never drop the previously accepted input.
+                let delta = size - held.bytes;
+                let extra = self.bytes.reserve(delta).map_err(|_| Refused::Full)?;
+                held.push(extra);
+                *slot = value;
+                if held.parts.len() > 16
+                    && has_spare(&self.bytes, held.bytes)
+                    && has_spare(&self.engine_bytes, held.bytes)
+                    && let Ok(compact) = self.bytes.reserve(held.bytes)
+                {
+                    *held = Held::new(compact);
+                }
+            } else {
+                *slot = value;
+                while held.parts.len() > 1
+                    && held.bytes - held.parts.last().expect("non-empty").amount() >= size
+                {
+                    let extra = held.parts.pop().expect("non-empty");
+                    held.bytes -= extra.amount();
+                }
+                if held.bytes > size
+                    && has_spare(&self.bytes, size)
+                    && has_spare(&self.engine_bytes, size)
+                    && let Ok(compact) = self.bytes.reserve(size)
+                {
+                    *held = Held::new(compact);
+                }
+            }
+            return Ok(());
+        }
+        if inbox.waiting() >= self.messages {
             return Err(Refused::Full);
         }
-        // The old value goes first, so that replacing one never needs room for two.
-        let size = weight(&value);
-        let (old, freed) = before.unzip();
-        let freed = freed.map(|room| room.amount());
-        match self.bytes.reserve(size) {
-            Ok(room) => {
-                inbox.input = Some((value, room));
-                Ok(())
-            }
-            Err(_) => {
-                if let (Some(old), Some(size)) = (old, freed)
-                    && let Ok(room) = self.bytes.reserve(size)
-                {
-                    inbox.input = Some((old, room));
-                }
-                Err(Refused::Full)
-            }
-        }
+        let room = self.bytes.reserve(size).map_err(|_| Refused::Full)?;
+        inbox.input = Some((value, Held::new(room)));
+        Ok(())
     }
 
     /// The renderer failed, so the engine hangs up.
@@ -185,7 +232,7 @@ impl Mailbox {
         std::mem::take(&mut self.lock().control)
     }
 
-    pub fn take_input(&self) -> Option<(Value, Reservation)> {
+    pub fn take_input(&self) -> Option<(Value, Held)> {
         self.lock().input.take()
     }
 
@@ -222,29 +269,133 @@ impl Inbox {
     }
 }
 
+fn has_spare(pool: &Pool, needs: usize) -> bool {
+    pool.limit().saturating_sub(pool.used()) >= needs
+}
+
 /// Bytes that a value keeps alive, roughly.
 pub(crate) fn weight(value: &Value) -> usize {
-    size_of::<Value>()
-        + match value {
-            Value::Null | Value::Bool(_) | Value::Number(_) => 0,
-            Value::Str(text) => text.len(),
-            Value::List(items) => items.iter().map(weight).sum(),
-            Value::Record(fields) => (fields.iter())
-                .map(|(name, value)| size_of::<String>() + name.len() + weight(value))
-                .sum(),
-        }
+    let inner = match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => 0,
+        Value::Str(text) => text.len(),
+        Value::List(items) => items
+            .iter()
+            .fold(0_usize, |sum, item| sum.saturating_add(weight(item))),
+        Value::Record(fields) => fields.iter().fold(0_usize, |sum, (name, value)| {
+            sum.saturating_add(size_of::<String>())
+                .saturating_add(name.len())
+                .saturating_add(weight(value))
+        }),
+    };
+    size_of::<Value>().saturating_add(inner)
 }
 
 fn props_weight(props: &PropSet) -> usize {
     let inner = |value: &PropValue| match value {
         PropValue::Str(text) => text.len(),
-        PropValue::Spans(spans) => spans
-            .iter()
-            .map(|span| size_of_val(span) + span.text.len())
-            .sum(),
+        PropValue::Spans(spans) => spans.iter().fold(0_usize, |sum, span| {
+            sum.saturating_add(size_of_val(span))
+                .saturating_add(span.text.len())
+        }),
         _ => 0,
     };
-    (props.values())
-        .map(|value| size_of::<PropValue>() + inner(value))
-        .sum()
+    props.values().fold(0_usize, |sum, value| {
+        sum.saturating_add(size_of::<PropValue>())
+            .saturating_add(inner(value))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
+
+    use perigee_types::{MountGen, SurfaceId};
+
+    use super::*;
+
+    fn mount_id(surface: u32) -> MountId {
+        MountId {
+            surface: SurfaceId(surface),
+            mount_gen: MountGen(1),
+        }
+    }
+
+    #[test]
+    fn failed_update_under_contention_keeps_previous_input_intact() {
+        let first = Value::Str("a".repeat(80));
+        let first_bytes = weight(&first);
+        let engine_pool = Pool::new(first_bytes + 40);
+        let mail_a = Arc::new(Mailbox::new(
+            mount_id(1),
+            true,
+            8,
+            engine_pool.split(first_bytes + 40),
+            engine_pool.clone(),
+        ));
+        let mail_b = Arc::new(Mailbox::new(
+            mount_id(2),
+            true,
+            8,
+            engine_pool.split(first_bytes + 40),
+            engine_pool.clone(),
+        ));
+
+        mail_a.update_input(first.clone()).expect("initial input");
+        assert_eq!(engine_pool.used(), first_bytes);
+
+        let done = Arc::new(AtomicBool::new(false));
+        let contender = {
+            let done = done.clone();
+            let mail_b = mail_b.clone();
+            thread::spawn(move || {
+                let small = Value::Str("b".repeat(8));
+                while !done.load(Ordering::Relaxed) {
+                    let _ = mail_b.update_input(small.clone());
+                    let _ = mail_b.take_input();
+                }
+            })
+        };
+
+        // Repeatedly attempt oversized replacements that fail while another surface contends for
+        // the shared engine pool. The old input must never be lost.
+        let too_big = Value::Str("x".repeat(200));
+        for _ in 0..2000 {
+            assert_eq!(mail_a.update_input(too_big.clone()), Err(Refused::Full));
+        }
+        done.store(true, Ordering::Relaxed);
+        contender.join().expect("contender finishes");
+
+        let (kept, room) = mail_a.take_input().expect("previous input stayed intact");
+        assert_eq!(kept, first);
+        drop(room);
+        assert_eq!(engine_pool.used(), 0);
+    }
+
+    #[test]
+    fn growing_and_shrinking_input_tracks_pool_usage() {
+        let base = Value::Str("a".repeat(20));
+        let grown = Value::Str("b".repeat(60));
+        let shrunk = Value::Str("c".repeat(10));
+        let limit = weight(&grown) + 100;
+        let engine_pool = Pool::new(limit);
+        let mail = Mailbox::new(
+            mount_id(1),
+            true,
+            8,
+            engine_pool.split(limit),
+            engine_pool.clone(),
+        );
+
+        mail.update_input(base).expect("base");
+        mail.update_input(grown.clone()).expect("grown");
+        assert_eq!(engine_pool.used(), weight(&grown));
+        mail.update_input(shrunk.clone()).expect("shrunk");
+        assert_eq!(engine_pool.used(), weight(&shrunk));
+        let (value, room) = mail.take_input().expect("present");
+        assert_eq!(value, shrunk);
+        drop(room);
+        assert_eq!(engine_pool.used(), 0);
+    }
 }

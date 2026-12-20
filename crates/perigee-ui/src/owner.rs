@@ -16,7 +16,13 @@ pub(crate) struct Owner {
 
 impl Txn<'_> {
     pub fn open_owner(&mut self, parent: OwnerId) -> Result<OwnerId, UiFault> {
-        let id = OwnerId(self.tree.last_owner.0 + 1);
+        let id = self
+            .tree
+            .last_owner
+            .0
+            .checked_add(1)
+            .map(OwnerId)
+            .ok_or_else(|| UiFault::new(FaultCode::Limit, "too many owners"))?;
         self.owner(parent)?.owners.insert(id);
         self.tree.last_owner = id;
         let owner = Owner {
@@ -47,6 +53,7 @@ impl Txn<'_> {
         }
         if id == MOUNT {
             // The mount itself stays, so that a later change fails cleanly.
+            self.owner(MOUNT)?.owners.clear();
             inside.remove(0);
         } else {
             self.owner(parent)?.owners.remove(&id);

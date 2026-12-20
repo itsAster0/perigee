@@ -20,6 +20,10 @@ pub type PropSet = BTreeMap<PropId, PropValue>;
 pub const MAX_TEXT: usize = 64 * 1024;
 pub const MAX_SPANS: usize = 256;
 pub const MAX_SCOPES: usize = 16;
+/// Largest logical length accepted on a prop.
+pub const MAX_LENGTH: f64 = 1_000_000.0;
+/// Largest percentage accepted on a length prop.
+pub const MAX_PERCENT: f64 = 10_000.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
@@ -470,7 +474,8 @@ impl Kind {
             (Self::Text, PropValue::Spans(spans)) => {
                 for span in spans {
                     if let Some(size) = span.size {
-                        in_span_range(finite(size)? > 0.0)?;
+                        let size = finite(size)?;
+                        in_span_range(size > 0.0 && size <= MAX_LENGTH)?;
                     }
                     in_span_range(span.weight.is_none_or(|w| (100..=900).contains(&w)))?;
                 }
@@ -487,8 +492,14 @@ impl Kind {
                 PropValue::Length(length),
             ) => match length {
                 Length::Auto => *auto,
-                Length::Fixed(value) => finite(*value)? >= 0.0 || *signed,
-                Length::Percent(value) => *percent && (finite(*value)? >= 0.0 || *signed),
+                Length::Fixed(value) => {
+                    let value = finite(*value)?;
+                    (value >= 0.0 || *signed) && value.abs() <= MAX_LENGTH
+                }
+                Length::Percent(value) => {
+                    let value = finite(*value)?;
+                    *percent && (value >= 0.0 || *signed) && value.abs() <= MAX_PERCENT
+                }
                 Length::Space(_) => true,
             },
             (Self::Scopes, PropValue::Scopes(scopes)) => {
