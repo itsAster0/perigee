@@ -1,0 +1,16 @@
+{
+  "component": "@perigee/loading-indicator",
+  "luau": "LoadingIndicator",
+  "version": "1.0",
+  "doc": "An expressive morphing loading indicator with optional tonal container.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": { "fixed": { "metric": "loading_indicator" } },
+  "a11y": { "role": "none", "name_from": "label" },
+  "behaviors": ["accessible_name", "progress"],
+  "props": [
+    { "id": 1, "name": "contained", "type": "bool", "default": false, "effect": "paint", "doc": "Draw a circular tonal container behind the morphing indicator." },
+    { "id": 2, "name": "color", "type": "color", "effect": "paint" },
+    { "id": 3, "name": "label", "type": "string", "effect": "paint", "doc": "Accessible description of the loading state." }
+  ]
+}

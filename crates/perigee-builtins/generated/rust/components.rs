@@ -12,7 +12,7 @@ pub const SCRIPT: &str = include_str!("../luau/builtins.luau");
 
 /// Every component of this plugin.
 pub fn components() -> Vec<ComponentSpec> {
-    vec![button::spec(), image::spec(), list::spec(), progress::spec(), screen::spec(), scroll::spec(), segmented::spec(), sheet::spec(), slider::spec(), stack::spec(), switch::spec(), tabs::spec(), text::spec(), text_input::spec(), view::spec()]
+    vec![button::spec(), fab::spec(), floating_toolbar::spec(), image::spec(), list::spec(), loading_indicator::spec(), progress::spec(), screen::spec(), scroll::spec(), segmented::spec(), sheet::spec(), slider::spec(), split_button::spec(), stack::spec(), switch::spec(), tabs::spec(), text::spec(), text_input::spec(), view::spec()]
 }
 
 /// The platform's own button.
@@ -47,6 +47,78 @@ pub mod button {
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "disabled".into(), "focus".into(), "keyboard".into(), "press".into()],
             variants: Some(Variants { prop: PropId(2), fallbacks: vec![("outlined".into(), "tonal".into())] }),
+            grants: vec![],
+        }
+    }
+}
+
+/// A floating action button in small, medium, large, or extended form.
+pub mod fab {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/fab";
+    pub const LABEL: PropId = PropId(1);
+    pub const ICON: PropId = PropId(2);
+    pub const SIZE: PropId = PropId(3);
+    pub const VARIANT: PropId = PropId(4);
+    pub const DISABLED: PropId = PropId(5);
+    pub const ON_PRESS: EventId = EventId(1);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x0c57c79d94401ca5,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "label", Kind::Str).default(PropValue::Str("".into())),
+                PropSpec::new(2, "icon", Kind::Str).paint().default(PropValue::Str("+".into())),
+                PropSpec::new(3, "size", Kind::Choice(vec!["small".into(), "medium".into(), "large".into()])).default(PropValue::Choice(1)),
+                PropSpec::new(4, "variant", Kind::Choice(vec!["primary".into(), "secondary".into(), "tertiary".into(), "surface".into()])).paint().default(PropValue::Choice(0)),
+                PropSpec::new(5, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_press".into(), payload: vec![], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, frame: Some(Frame { metric: "fab".into(), by: Some(PropId(3)) }) }),
+            a11y: A11ySpec { role: A11yRole::Button, name_from: Some(PropId(1)) },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into(), "disabled".into(), "focus".into(), "keyboard".into(), "press".into()],
+            variants: Some(Variants { prop: PropId(3), fallbacks: vec![] }),
+            grants: vec![],
+        }
+    }
+}
+
+/// A floating pill toolbar container for contextual actions.
+pub mod floating_toolbar {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/floating-toolbar";
+    pub const ORIENTATION: PropId = PropId(1);
+    pub const VIBRANT: PropId = PropId(2);
+    pub const EXPANDED: PropId = PropId(3);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x235ba197a953f73d,
+            groups: vec![Group::Container, Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "orientation", Kind::Choice(vec!["horizontal".into(), "vertical".into()])).default(PropValue::Choice(0)),
+                PropSpec::new(2, "vibrant", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(3, "expanded", Kind::Bool).paint().default(PropValue::Bool(true)),
+            ],
+            events: vec![
+            ],
+            children: ChildRule::Many,
+            measure: Measure::Container,
+            a11y: A11ySpec { role: A11yRole::None, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into(), "toolbar".into()],
+            variants: None,
             grants: vec![],
         }
     }
@@ -132,6 +204,39 @@ pub mod list {
     }
 }
 
+/// An expressive morphing loading indicator with optional tonal container.
+pub mod loading_indicator {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/loading-indicator";
+    pub const CONTAINED: PropId = PropId(1);
+    pub const COLOR: PropId = PropId(2);
+    pub const LABEL: PropId = PropId(3);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x1af53640c0fb5be4,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "contained", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(2, "color", Kind::Color).paint(),
+                PropSpec::new(3, "label", Kind::Str).paint(),
+            ],
+            events: vec![
+            ],
+            children: ChildRule::None,
+            measure: Measure::Fixed("loading_indicator".into()),
+            a11y: A11ySpec { role: A11yRole::None, name_from: Some(PropId(3)) },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into(), "progress".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
 /// A native determinate or indeterminate linear or circular progress indicator.
 pub mod progress {
     use super::*;
@@ -141,18 +246,20 @@ pub mod progress {
     pub const VARIANT: PropId = PropId(2);
     pub const COLOR: PropId = PropId(3);
     pub const LABEL: PropId = PropId(4);
+    pub const WAVY: PropId = PropId(5);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x0b9f19c8ced4d16c,
+            fingerprint: 0x1d68775be289452e,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "value", Kind::Number { min: f64::MIN, max: f64::MAX }).paint(),
                 PropSpec::new(2, "variant", Kind::Choice(vec!["linear".into(), "circular".into()])).paint().default(PropValue::Choice(0)),
                 PropSpec::new(3, "color", Kind::Color).paint(),
                 PropSpec::new(4, "label", Kind::Str).paint(),
+                PropSpec::new(5, "wavy", Kind::Bool).paint().default(PropValue::Bool(false)),
             ],
             events: vec![
             ],
@@ -343,6 +450,47 @@ pub mod slider {
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "adjustable".into(), "disabled".into(), "focus".into(), "keyboard".into()],
             variants: None,
+            grants: vec![],
+        }
+    }
+}
+
+/// A connected primary action button paired with a trailing menu toggle button.
+pub mod split_button {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/split-button";
+    pub const LABEL: PropId = PropId(1);
+    pub const VARIANT: PropId = PropId(2);
+    pub const EXPANDED: PropId = PropId(3);
+    pub const DISABLED: PropId = PropId(4);
+    pub const TOGGLE_LABEL: PropId = PropId(5);
+    pub const ON_PRESS: EventId = EventId(1);
+    pub const ON_TOGGLE: EventId = EventId(2);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x3f5920f93d991a58,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "label", Kind::Str).required(),
+                PropSpec::new(2, "variant", Kind::Choice(vec!["filled".into(), "tonal".into(), "outlined".into()])).default(PropValue::Choice(0)),
+                PropSpec::new(3, "expanded", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(4, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(5, "toggle_label", Kind::Str).paint(),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_press".into(), payload: vec![], positional: false },
+                EventSpec { id: EventId(2), name: "on_toggle".into(), payload: vec![PropSpec::new(1, "expanded", Kind::Bool).required()], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, frame: Some(Frame { metric: "split_button".into(), by: Some(PropId(2)) }) }),
+            a11y: A11ySpec { role: A11yRole::Button, name_from: Some(PropId(1)) },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into(), "disabled".into(), "focus".into(), "keyboard".into(), "press".into(), "toggle".into()],
+            variants: Some(Variants { prop: PropId(2), fallbacks: vec![("outlined".into(), "tonal".into())] }),
             grants: vec![],
         }
     }

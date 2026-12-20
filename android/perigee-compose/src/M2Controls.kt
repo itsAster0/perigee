@@ -17,8 +17,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -48,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -87,12 +92,20 @@ import dev.perigee.api.ColorRole
 import dev.perigee.api.ControlMetrics
 import dev.perigee.api.Edges
 import dev.perigee.api.ImageSources
+import dev.perigee.builtins.generated.FabCodec
+import dev.perigee.builtins.generated.FabProps
+import dev.perigee.builtins.generated.FabSize
+import dev.perigee.builtins.generated.FabVariant
+import dev.perigee.builtins.generated.FloatingToolbarCodec
+import dev.perigee.builtins.generated.FloatingToolbarProps
 import dev.perigee.builtins.generated.ImageCodec
 import dev.perigee.builtins.generated.ImageFit
 import dev.perigee.builtins.generated.ImageProps
 import dev.perigee.builtins.generated.ListAxis
 import dev.perigee.builtins.generated.ListCodec
 import dev.perigee.builtins.generated.ListProps
+import dev.perigee.builtins.generated.LoadingIndicatorCodec
+import dev.perigee.builtins.generated.LoadingIndicatorProps
 import dev.perigee.builtins.generated.ProgressCodec
 import dev.perigee.builtins.generated.ProgressProps
 import dev.perigee.builtins.generated.ProgressVariant
@@ -100,10 +113,14 @@ import dev.perigee.builtins.generated.SegmentedCodec
 import dev.perigee.builtins.generated.SegmentedProps
 import dev.perigee.builtins.generated.SliderCodec
 import dev.perigee.builtins.generated.SliderProps
+import dev.perigee.builtins.generated.SplitButtonCodec
+import dev.perigee.builtins.generated.SplitButtonProps
+import dev.perigee.builtins.generated.SplitButtonVariant
 import dev.perigee.builtins.generated.SwitchCodec
 import dev.perigee.builtins.generated.SwitchProps
 import dev.perigee.builtins.generated.TextInputCodec
 import dev.perigee.builtins.generated.TextInputProps
+import dev.perigee.compose.Children
 import dev.perigee.compose.ComponentBinding
 import dev.perigee.compose.LocalTheme
 import dev.perigee.compose.NodeScope
@@ -120,6 +137,15 @@ private val SLIDER_METRICS = ControlMetrics(Edges(0f, 0f, 0f, 0f), 120f, 48f)
 private val IMAGE_METRICS = ControlMetrics(Edges(0f, 0f, 0f, 0f), 48f, 48f)
 private val SEGMENTED_METRICS = ControlMetrics(Edges(0f, 0f, 0f, 0f), 140f, 48f)
 private val PROGRESS_METRICS = ControlMetrics(Edges(0f, 0f, 0f, 0f), 40f, 40f)
+private val LOADING_INDICATOR_METRICS = ControlMetrics(Edges(0f, 0f, 0f, 0f), 48f, 48f)
+private val SPLIT_BUTTON_METRICS = SplitButtonVariant.entries.associate { variant ->
+    "split_button.${variant.name.lowercase()}" to ControlMetrics(Edges(16f, 10f, 56f, 10f), 98f, 48f)
+}
+private val FAB_METRICS = mapOf(
+    "fab.small" to ControlMetrics(Edges(16f, 8f, 16f, 8f), 40f, 40f),
+    "fab.medium" to ControlMetrics(Edges(16f, 12f, 16f, 12f), 56f, 56f),
+    "fab.large" to ControlMetrics(Edges(24f, 16f, 24f, 16f), 96f, 96f),
+)
 
 internal object SwitchBinding : ComponentBinding<SwitchProps> {
     override val codec = SwitchCodec
@@ -995,6 +1021,204 @@ internal object ProgressBinding : ComponentBinding<ProgressProps> {
                     }
                 }
             }
+        }
+    }
+}
+
+internal object LoadingIndicatorBinding : ComponentBinding<LoadingIndicatorProps> {
+    override val codec = LoadingIndicatorCodec
+    override val id = "@perigee/material-loading-indicator"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("accessible_name", "progress")
+    override val metrics = mapOf("loading_indicator" to LOADING_INDICATOR_METRICS)
+
+    @Composable
+    override fun Render(node: NodeScope<LoadingIndicatorProps>, modifier: Modifier) {
+        val props = node.props
+        val theme = LocalTheme.current
+        val indicatorColor = props.color?.let(theme::resolve) ?: if (props.contained) {
+            theme.palette.tonalInk
+        } else {
+            theme.resolve(ColorRole.Accent, ColorPart.Fill)
+        }
+        val containerMod = if (props.contained) {
+            modifier.clip(CircleShape).background(theme.palette.tonal)
+        } else {
+            modifier
+        }
+        Box(
+            modifier = containerMod.semantics { contentDescription = props.label ?: "Loading" },
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(32.dp),
+                color = indicatorColor,
+                trackColor = indicatorColor.copy(alpha = 0.2f),
+            )
+        }
+    }
+}
+
+internal object FloatingToolbarBinding : ComponentBinding<FloatingToolbarProps> {
+    override val codec = FloatingToolbarCodec
+    override val id = "@perigee/material-floating-toolbar"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("accessible_name", "toolbar")
+
+    @Composable
+    override fun Render(node: NodeScope<FloatingToolbarProps>, modifier: Modifier) {
+        val props = node.props
+        val theme = LocalTheme.current
+        val shape = RoundedCornerShape(percent = 50)
+        val bg = if (props.vibrant) theme.palette.tonal else theme.resolve(ColorRole.Surface, ColorPart.Fill)
+        val rim = theme.palette.outline.copy(alpha = 0.24f)
+        Children(
+            node,
+            modifier
+                .shadow(4.dp, shape)
+                .clip(shape)
+                .background(bg)
+                .border(1.dp, rim, shape),
+        )
+    }
+}
+
+internal object SplitButtonBinding : ComponentBinding<SplitButtonProps> {
+    override val codec = SplitButtonCodec
+    override val id = "@perigee/material-split-button"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("accessible_name", "disabled", "focus", "keyboard", "press", "toggle")
+    override val variants = SplitButtonVariant.entries.map { it.name.lowercase() }
+    override val metrics = SPLIT_BUTTON_METRICS
+
+    @Composable
+    override fun Render(node: NodeScope<SplitButtonProps>, modifier: Modifier) {
+        val props = node.props
+        val emitter = node.emitter
+        val theme = LocalTheme.current
+        val fill = theme.resolve(ColorRole.Accent, ColorPart.Fill)
+        val ink = theme.resolve(ColorRole.Accent, ColorPart.Ink)
+        val bg = when (props.variant) {
+            SplitButtonVariant.Filled -> fill
+            SplitButtonVariant.Tonal -> theme.palette.tonal
+            SplitButtonVariant.Outlined -> theme.resolve(ColorRole.Surface, ColorPart.Fill).copy(alpha = 0f)
+        }
+        val fg = when (props.variant) {
+            SplitButtonVariant.Filled -> ink
+            SplitButtonVariant.Tonal -> theme.palette.tonalInk
+            SplitButtonVariant.Outlined -> fill
+        }
+        val borderColor = if (props.variant == SplitButtonVariant.Outlined) theme.palette.outline else null
+        val leadShape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp, topEnd = 4.dp, bottomEnd = 4.dp)
+        val trailShape = if (props.expanded) {
+            CircleShape
+        } else {
+            RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 20.dp, bottomEnd = 20.dp)
+        }
+        Row(
+            modifier = modifier,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val leadMod = Modifier
+                .weight(1f)
+                .height(40.dp)
+                .clip(leadShape)
+                .background(bg.copy(alpha = if (props.disabled) 0.12f else bg.alpha))
+                .let { if (borderColor != null) it.border(1.dp, borderColor, leadShape) else it }
+                .semantics {
+                    role = Role.Button
+                    contentDescription = props.label
+                }
+                .clickable(enabled = !props.disabled) { emitter.emit(SplitButtonCodec.onPress()) }
+                .padding(horizontal = 16.dp)
+            Box(modifier = leadMod, contentAlignment = Alignment.Center) {
+                Text(
+                    text = props.label,
+                    color = fg.copy(alpha = if (props.disabled) 0.38f else 1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+            val trailMod = Modifier
+                .width(44.dp)
+                .height(40.dp)
+                .clip(trailShape)
+                .background(bg.copy(alpha = if (props.disabled) 0.12f else bg.alpha))
+                .let { if (borderColor != null) it.border(1.dp, borderColor, trailShape) else it }
+                .semantics {
+                    role = Role.Button
+                    contentDescription = props.toggleLabel ?: "More options"
+                }
+                .clickable(enabled = !props.disabled) {
+                    emitter.emit(SplitButtonCodec.onToggle(!props.expanded))
+                }
+            Box(modifier = trailMod, contentAlignment = Alignment.Center) {
+                Text(
+                    text = if (props.expanded) "^" else "v",
+                    color = fg.copy(alpha = if (props.disabled) 0.38f else 1f),
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
+}
+
+internal object FabBinding : ComponentBinding<FabProps> {
+    override val codec = FabCodec
+    override val id = "@perigee/material-fab"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("accessible_name", "disabled", "focus", "keyboard", "press")
+    override val variants = FabSize.entries.map { it.name.lowercase() }
+    override val metrics = FAB_METRICS
+
+    @Composable
+    override fun Render(node: NodeScope<FabProps>, modifier: Modifier) {
+        val props = node.props
+        val emitter = node.emitter
+        val theme = LocalTheme.current
+        val corner = when (props.size) {
+            FabSize.Small -> 12.dp
+            FabSize.Medium -> 16.dp
+            FabSize.Large -> 28.dp
+        }
+        val shape = RoundedCornerShape(corner)
+        val bg = when (props.variant) {
+            FabVariant.Primary, FabVariant.Secondary, FabVariant.Tertiary -> theme.palette.tonal
+            FabVariant.Surface -> theme.resolve(ColorRole.Surface, ColorPart.Fill)
+        }
+        val fg = when (props.variant) {
+            FabVariant.Primary, FabVariant.Secondary, FabVariant.Tertiary -> theme.palette.tonalInk
+            FabVariant.Surface -> theme.resolve(ColorRole.Accent, ColorPart.Fill)
+        }
+        val iconGlyph = when (props.icon.trim().lowercase()) {
+            "add", "plus", "+" -> "+"
+            "close", "x", "clear" -> "x"
+            "check", "done" -> "v"
+            else -> props.icon.trim().take(2).ifEmpty { "+" }
+        }
+        val labelText = props.label.ifBlank { iconGlyph }
+        Box(
+            modifier = modifier
+                .shadow(if (props.disabled) 0.dp else 6.dp, shape)
+                .clip(shape)
+                .background(bg.copy(alpha = if (props.disabled) 0.24f else 1f))
+                .semantics {
+                    role = Role.Button
+                    contentDescription = props.label.ifBlank { props.icon }
+                }
+                .clickable(enabled = !props.disabled) { emitter.emit(FabCodec.onPress()) }
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = if (props.label.isNotBlank()) "$iconGlyph $labelText" else iconGlyph,
+                color = fg.copy(alpha = if (props.disabled) 0.38f else 1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
     }
 }

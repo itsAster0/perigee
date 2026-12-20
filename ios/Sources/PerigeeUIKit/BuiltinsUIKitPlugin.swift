@@ -5,7 +5,7 @@ import ImageIO
 import PerigeeAPI
 import UIKit
 
-/// Built-in UIKit plugin providing all 15 standard controls with VoiceOver accessibility,
+/// Built-in UIKit plugin providing all 19 standard controls with VoiceOver accessibility,
 /// TextKit 2 layout reuse, direct Taffy framing, and Liquid Glass chrome on iOS 26+.
 public final class BuiltinsUIKitPlugin: UIKitPerigeePlugin {
     public static let design: String = "@perigee/uikit"
@@ -30,6 +30,10 @@ public final class BuiltinsUIKitPlugin: UIKitPerigeePlugin {
         registrar.component(SheetUIKitBinding())
         registrar.component(SegmentedUIKitBinding())
         registrar.component(ProgressUIKitBinding())
+        registrar.component(LoadingIndicatorUIKitBinding())
+        registrar.component(FloatingToolbarUIKitBinding())
+        registrar.component(SplitButtonUIKitBinding())
+        registrar.component(FabUIKitBinding())
     }
 }
 
@@ -1923,6 +1927,505 @@ public final class ProgressUIKitBinding: UIKitComponentBinding {
     public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<ProgressProps>) {
         guard let progress = view as? PerigeeProgressView else { return }
         progress.updateAppearanceOnly(theme: scope.theme)
+    }
+}
+
+// MARK: - 16. LoadingIndicator
+
+public final class PerigeeLoadingIndicatorView: UIView {
+    public let activityIndicator = UIActivityIndicatorView(style: .medium)
+    private let containerView = UIView()
+    private var currentProps: LoadingIndicatorProps = LoadingIndicatorCodec.shared.initial
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        containerView.isUserInteractionEnabled = false
+        addSubview(containerView)
+        activityIndicator.hidesWhenStopped = false
+        addSubview(activityIndicator)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        let side = min(bounds.width, bounds.height)
+        containerView.frame = CGRect(
+            x: (bounds.width - side) / 2,
+            y: (bounds.height - side) / 2,
+            width: side,
+            height: side
+        )
+        containerView.layer.cornerRadius = side * 0.5
+        activityIndicator.center = CGPoint(x: bounds.width / 2, y: bounds.height / 2)
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            if !activityIndicator.isAnimating { activityIndicator.startAnimating() }
+        } else if activityIndicator.isAnimating {
+            activityIndicator.stopAnimating()
+        }
+    }
+
+    func configure(props: LoadingIndicatorProps, theme: UIKitTheme, shared: SharedProps, node: UIKitNode) {
+        currentProps = props
+        alpha = CGFloat(max(0, min(1, shared.opacity)))
+        containerView.isHidden = !props.contained
+        applyTheme(theme)
+        if window != nil && !activityIndicator.isAnimating {
+            activityIndicator.startAnimating()
+        }
+        SharedViewStyle.applyAccessibility(
+            to: self,
+            shared: shared,
+            node: node,
+            defaultLabel: props.label ?? "Loading",
+            defaultTraits: [.updatesFrequently]
+        )
+        isAccessibilityElement = true
+    }
+
+    func updateAppearanceOnly(theme: UIKitTheme) {
+        applyTheme(theme)
+        setNeedsDisplay()
+    }
+
+    private func applyTheme(_ theme: UIKitTheme) {
+        containerView.backgroundColor = theme.palette.tonal
+        let indicatorColor: UIColor
+        if let custom = currentProps.color {
+            indicatorColor = theme.resolve(custom)
+        } else if currentProps.contained {
+            indicatorColor = theme.palette.tonalInk
+        } else {
+            indicatorColor = theme.resolve(.accent, .fill)
+        }
+        activityIndicator.color = indicatorColor
+    }
+}
+
+public final class LoadingIndicatorUIKitBinding: UIKitComponentBinding {
+    public let codec = LoadingIndicatorCodec.shared
+    public let id: String
+    public let design: String
+    public let behaviors = ["accessible_name", "progress"]
+    public let metrics: [String: ControlMetrics] = [
+        "loading_indicator": ControlMetrics(inset: Edges(start: 0, top: 0, end: 0, bottom: 0), minWidth: 48, minHeight: 48),
+    ]
+
+    public init(id: String = "@perigee/uikit-loading-indicator", design: String = BuiltinsUIKitPlugin.design) {
+        self.id = id
+        self.design = design
+    }
+
+    public func makeView(scope: UIKitNodeScope<LoadingIndicatorProps>) -> UIView {
+        PerigeeLoadingIndicatorView()
+    }
+
+    public func updateView(_ view: UIView, scope: UIKitNodeScope<LoadingIndicatorProps>) {
+        guard let loading = view as? PerigeeLoadingIndicatorView else { return }
+        loading.configure(props: scope.props, theme: scope.theme, shared: scope.shared, node: scope.node)
+    }
+
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<LoadingIndicatorProps>) {
+        guard let loading = view as? PerigeeLoadingIndicatorView else { return }
+        loading.updateAppearanceOnly(theme: scope.theme)
+    }
+}
+
+// MARK: - 17. FloatingToolbar
+
+public final class PerigeeFloatingToolbarView: UIView {
+    private let backdropView = UIVisualEffectView(effect: nil)
+    public let contentContainer = UIView()
+    private var currentProps: FloatingToolbarProps = FloatingToolbarCodec.shared.initial
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        backdropView.isUserInteractionEnabled = false
+        addSubview(backdropView)
+        contentContainer.backgroundColor = .clear
+        contentContainer.clipsToBounds = true
+        addSubview(contentContainer)
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.14
+        layer.shadowRadius = 10
+        layer.shadowOffset = CGSize(width: 0, height: 4)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        let radius = min(bounds.width, bounds.height) * 0.5
+        backdropView.frame = bounds
+        backdropView.layer.cornerRadius = radius
+        contentContainer.frame = bounds
+        contentContainer.layer.cornerRadius = radius
+    }
+
+    func configure(props: FloatingToolbarProps, theme: UIKitTheme, shared: SharedProps, node: UIKitNode) {
+        currentProps = props
+        alpha = CGFloat(max(0, min(1, shared.opacity)))
+        applyTheme(theme)
+        SharedViewStyle.applyAccessibility(to: self, shared: shared, node: node, isContainer: true)
+    }
+
+    func updateAppearanceOnly(theme: UIKitTheme) {
+        applyTheme(theme)
+        setNeedsDisplay()
+    }
+
+    private func applyTheme(_ theme: UIKitTheme) {
+        let radius = min(bounds.width, bounds.height) * 0.5
+        let tint: UIColor? = currentProps.vibrant ? theme.palette.tonal : nil
+        PerigeeGlass.applyBackdrop(
+            to: backdropView,
+            style: .regular,
+            interactive: true,
+            tintColor: tint,
+            cornerRadius: radius
+        )
+        backdropView.layer.borderWidth = 0.5
+        backdropView.layer.borderColor = theme.palette.outline.withAlphaComponent(0.28).cgColor
+    }
+}
+
+public final class FloatingToolbarUIKitBinding: UIKitComponentBinding {
+    public let codec = FloatingToolbarCodec.shared
+    public let id: String
+    public let design: String
+    public let behaviors = ["accessible_name", "toolbar"]
+
+    public init(id: String = "@perigee/uikit-floating-toolbar", design: String = BuiltinsUIKitPlugin.design) {
+        self.id = id
+        self.design = design
+    }
+
+    public func makeView(scope: UIKitNodeScope<FloatingToolbarProps>) -> UIView {
+        PerigeeFloatingToolbarView()
+    }
+
+    public func updateView(_ view: UIView, scope: UIKitNodeScope<FloatingToolbarProps>) {
+        guard let toolbar = view as? PerigeeFloatingToolbarView else { return }
+        toolbar.configure(props: scope.props, theme: scope.theme, shared: scope.shared, node: scope.node)
+    }
+
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<FloatingToolbarProps>) {
+        guard let toolbar = view as? PerigeeFloatingToolbarView else { return }
+        toolbar.updateAppearanceOnly(theme: scope.theme)
+    }
+
+    public func childContainer(for view: UIView) -> UIView {
+        (view as? PerigeeFloatingToolbarView)?.contentContainer ?? view
+    }
+}
+
+// MARK: - 18. SplitButton
+
+public final class PerigeeSplitButtonView: UIView {
+    public let leadingButton = UIButton(type: .system)
+    public let trailingButton = UIButton(type: .system)
+    private var currentProps: SplitButtonProps = SplitButtonCodec.shared.initial
+    private var pressHandler: (() -> Void)?
+    private var toggleHandler: ((Bool) -> Void)?
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        leadingButton.titleLabel?.font = UIFont.preferredFont(forTextStyle: .callout)
+        leadingButton.titleLabel?.lineBreakMode = .byTruncatingTail
+        leadingButton.addAction(
+            UIAction { [weak self] _ in
+                self?.pressHandler?()
+            },
+            for: .touchUpInside
+        )
+        trailingButton.addAction(
+            UIAction { [weak self] _ in
+                guard let self else { return }
+                self.toggleHandler?(!self.currentProps.expanded)
+            },
+            for: .touchUpInside
+        )
+        addSubview(leadingButton)
+        addSubview(trailingButton)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        let w = bounds.width
+        let h = bounds.height
+        let visualH = min(h, 40)
+        let top = (h - visualH) / 2
+        let gap: CGFloat = 2
+        let trailingW = min(44, w * 0.42)
+        let leadingW = max(1, w - trailingW - gap)
+        leadingButton.frame = CGRect(x: 0, y: top, width: leadingW, height: visualH)
+        trailingButton.frame = CGRect(x: leadingW + gap, y: top, width: trailingW, height: visualH)
+        applyCornerShapes(visualH: visualH)
+    }
+
+    func configure(
+        props: SplitButtonProps,
+        theme: UIKitTheme,
+        emitter: UIKitEmitter,
+        shared: SharedProps,
+        node: UIKitNode
+    ) {
+        currentProps = props
+        leadingButton.setTitle(props.label, for: .normal)
+        let chevronImage = UIImage(systemName: "chevron.down")
+        trailingButton.setImage(chevronImage, for: .normal)
+        trailingButton.imageView?.transform = props.expanded ? CGAffineTransform(rotationAngle: .pi) : .identity
+
+        leadingButton.isEnabled = !props.disabled
+        trailingButton.isEnabled = !props.disabled
+        alpha = props.disabled ? 0.45 : CGFloat(max(0, min(1, shared.opacity)))
+
+        pressHandler = { emitter.emit(SplitButtonCodec.onPress()) }
+        toggleHandler = { next in emitter.emit(SplitButtonCodec.onToggle(expanded: next)) }
+
+        applyTheme(theme)
+        applyCornerShapes(visualH: min(bounds.height, 40))
+
+        var traits: UIAccessibilityTraits = [.button]
+        if props.disabled { traits.insert(.notEnabled) }
+        SharedViewStyle.applyAccessibility(
+            to: leadingButton,
+            shared: shared,
+            node: node,
+            defaultLabel: props.label,
+            defaultTraits: traits
+        )
+        trailingButton.isAccessibilityElement = true
+        trailingButton.accessibilityLabel = props.toggleLabel ?? "More options"
+        trailingButton.accessibilityTraits = traits
+    }
+
+    func updateAppearanceOnly(theme: UIKitTheme) {
+        applyTheme(theme)
+        setNeedsDisplay()
+    }
+
+    private func applyCornerShapes(visualH: CGFloat) {
+        let outerR = max(0, visualH * 0.5)
+        leadingButton.layer.cornerRadius = outerR
+        leadingButton.layer.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner]
+        trailingButton.layer.cornerRadius = outerR
+        trailingButton.layer.maskedCorners = currentProps.expanded
+            ? [.layerMinXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+            : [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+    }
+
+    private func applyTheme(_ theme: UIKitTheme) {
+        let fill = theme.resolve(.accent, .fill)
+        let ink = theme.resolve(.accent, .ink)
+        let bg: UIColor
+        let fg: UIColor
+        let border: UIColor?
+        switch currentProps.variant {
+        case .filled:
+            bg = fill
+            fg = ink
+            border = nil
+        case .tonal:
+            bg = theme.palette.tonal
+            fg = theme.palette.tonalInk
+            border = nil
+        case .outlined:
+            bg = .clear
+            fg = fill
+            border = theme.palette.outline
+        }
+        for btn in [leadingButton, trailingButton] {
+            btn.backgroundColor = bg
+            btn.setTitleColor(fg, for: .normal)
+            btn.tintColor = fg
+            btn.layer.borderWidth = border == nil ? 0 : 1
+            btn.layer.borderColor = border?.cgColor
+        }
+    }
+}
+
+public final class SplitButtonUIKitBinding: UIKitComponentBinding {
+    public let codec = SplitButtonCodec.shared
+    public let id: String
+    public let design: String
+    public let behaviors = ["accessible_name", "disabled", "focus", "keyboard", "press", "toggle"]
+    public let variants = ["filled", "tonal", "outlined"]
+    public let metrics: [String: ControlMetrics] = [
+        "split_button.filled": ControlMetrics(inset: Edges(start: 16, top: 10, end: 56, bottom: 10), minWidth: 98, minHeight: 44),
+        "split_button.tonal": ControlMetrics(inset: Edges(start: 16, top: 10, end: 56, bottom: 10), minWidth: 98, minHeight: 44),
+        "split_button.outlined": ControlMetrics(inset: Edges(start: 16, top: 10, end: 56, bottom: 10), minWidth: 98, minHeight: 44),
+    ]
+
+    public init(id: String = "@perigee/uikit-split-button", design: String = BuiltinsUIKitPlugin.design) {
+        self.id = id
+        self.design = design
+    }
+
+    public func makeView(scope: UIKitNodeScope<SplitButtonProps>) -> UIView {
+        PerigeeSplitButtonView()
+    }
+
+    public func updateView(_ view: UIView, scope: UIKitNodeScope<SplitButtonProps>) {
+        guard let split = view as? PerigeeSplitButtonView else { return }
+        split.configure(props: scope.props, theme: scope.theme, emitter: scope.emitter, shared: scope.shared, node: scope.node)
+    }
+
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<SplitButtonProps>) {
+        guard let split = view as? PerigeeSplitButtonView else { return }
+        split.updateAppearanceOnly(theme: scope.theme)
+    }
+}
+
+// MARK: - 19. Fab
+
+private func sfSymbolNameForFabIcon(_ icon: String) -> String? {
+    switch icon.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "+", "add", "plus": return "plus"
+    case "edit", "compose": return "pencil"
+    case "check", "done": return "checkmark"
+    case "close", "x", "clear": return "xmark"
+    case "search": return "magnifyingglass"
+    case "share": return "square.and.arrow.up"
+    case "menu": return "line.3.horizontal"
+    default: return nil
+    }
+}
+
+public final class PerigeeFabView: UIButton {
+    private var currentProps: FabProps = FabCodec.shared.initial
+    private var pressHandler: (() -> Void)?
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
+        addAction(
+            UIAction { [weak self] _ in
+                self?.pressHandler?()
+            },
+            for: .touchUpInside
+        )
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.18
+        layer.shadowRadius = 8
+        layer.shadowOffset = CGSize(width: 0, height: 4)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        let requestedRadius: CGFloat
+        switch currentProps.size {
+        case .small: requestedRadius = 12
+        case .medium: requestedRadius = 16
+        case .large: requestedRadius = 28
+        }
+        layer.cornerRadius = SharedViewStyle.clampedCornerRadius(Double(requestedRadius), boundsSize: bounds.size)
+    }
+
+    func configure(
+        props: FabProps,
+        theme: UIKitTheme,
+        emitter: UIKitEmitter,
+        shared: SharedProps,
+        node: UIKitNode
+    ) {
+        currentProps = props
+        isEnabled = !props.disabled
+        alpha = props.disabled ? 0.45 : CGFloat(max(0, min(1, shared.opacity)))
+        pressHandler = { emitter.emit(FabCodec.onPress()) }
+
+        let trimmedLabel = props.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let symbol = sfSymbolNameForFabIcon(props.icon), let image = UIImage(systemName: symbol) {
+            setImage(image, for: .normal)
+            setTitle(trimmedLabel.isEmpty ? nil : " \(trimmedLabel)", for: .normal)
+        } else {
+            setImage(nil, for: .normal)
+            let fallback = props.icon.trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = trimmedLabel.isEmpty ? (fallback.isEmpty ? "+" : fallback) : "\(fallback) \(trimmedLabel)"
+            setTitle(title, for: .normal)
+        }
+
+        applyTheme(theme)
+        setNeedsLayout()
+
+        var traits: UIAccessibilityTraits = [.button]
+        if props.disabled { traits.insert(.notEnabled) }
+        SharedViewStyle.applyAccessibility(
+            to: self,
+            shared: shared,
+            node: node,
+            defaultLabel: trimmedLabel.isEmpty ? props.icon : trimmedLabel,
+            defaultTraits: traits
+        )
+    }
+
+    func updateAppearanceOnly(theme: UIKitTheme) {
+        applyTheme(theme)
+        setNeedsDisplay()
+    }
+
+    private func applyTheme(_ theme: UIKitTheme) {
+        let bg: UIColor
+        let fg: UIColor
+        switch currentProps.variant {
+        case .primary, .secondary, .tertiary:
+            bg = theme.palette.tonal
+            fg = theme.palette.tonalInk
+        case .surface:
+            bg = theme.resolve(.surface, .fill)
+            fg = theme.resolve(.accent, .fill)
+        }
+        backgroundColor = bg
+        tintColor = fg
+        setTitleColor(fg, for: .normal)
+    }
+}
+
+public final class FabUIKitBinding: UIKitComponentBinding {
+    public let codec = FabCodec.shared
+    public let id: String
+    public let design: String
+    public let behaviors = ["accessible_name", "disabled", "focus", "keyboard", "press"]
+    public let variants = ["small", "medium", "large"]
+    public let metrics: [String: ControlMetrics] = [
+        "fab.small": ControlMetrics(inset: Edges(start: 16, top: 8, end: 16, bottom: 8), minWidth: 40, minHeight: 40),
+        "fab.medium": ControlMetrics(inset: Edges(start: 16, top: 12, end: 16, bottom: 12), minWidth: 56, minHeight: 56),
+        "fab.large": ControlMetrics(inset: Edges(start: 24, top: 16, end: 24, bottom: 16), minWidth: 96, minHeight: 96),
+    ]
+
+    public init(id: String = "@perigee/uikit-fab", design: String = BuiltinsUIKitPlugin.design) {
+        self.id = id
+        self.design = design
+    }
+
+    public func makeView(scope: UIKitNodeScope<FabProps>) -> UIView {
+        PerigeeFabView()
+    }
+
+    public func updateView(_ view: UIView, scope: UIKitNodeScope<FabProps>) {
+        guard let fab = view as? PerigeeFabView else { return }
+        fab.configure(props: scope.props, theme: scope.theme, emitter: scope.emitter, shared: scope.shared, node: scope.node)
+    }
+
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<FabProps>) {
+        guard let fab = view as? PerigeeFabView else { return }
+        fab.updateAppearanceOnly(theme: scope.theme)
     }
 }
 #endif

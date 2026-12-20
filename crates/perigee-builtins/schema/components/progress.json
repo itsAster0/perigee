@@ -13,6 +13,7 @@
     { "id": 1, "name": "value", "type": "number", "effect": "paint", "doc": "Progress fraction in 0..1. Omit for indeterminate loading." },
     { "id": 2, "name": "variant", "type": { "choice": ["linear", "circular"] }, "default": "linear", "effect": "paint" },
     { "id": 3, "name": "color", "type": "color", "effect": "paint" },
-    { "id": 4, "name": "label", "type": "string", "effect": "paint", "doc": "Accessible description of the progress state." }
+    { "id": 4, "name": "label", "type": "string", "effect": "paint", "doc": "Accessible description of the progress state." },
+    { "id": 5, "name": "wavy", "type": "bool", "default": false, "effect": "paint", "doc": "Use expressive wavy progress path when supported." }
   ]
 }

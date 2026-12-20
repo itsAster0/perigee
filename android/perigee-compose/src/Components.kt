@@ -96,6 +96,10 @@ class BuiltinsPlatformPlugin : PerigeePlugin {
         registrar.component(SheetBinding)
         registrar.component(SegmentedBinding)
         registrar.component(ProgressBinding)
+        registrar.component(LoadingIndicatorBinding)
+        registrar.component(FloatingToolbarBinding)
+        registrar.component(SplitButtonBinding)
+        registrar.component(FabBinding)
     }
 
     companion object {

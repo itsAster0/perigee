@@ -1,0 +1,16 @@
+{
+  "component": "@perigee/floating-toolbar",
+  "luau": "FloatingToolbar",
+  "version": "1.0",
+  "doc": "A floating pill toolbar container for contextual actions.",
+  "style": ["container", "item", "decoration"],
+  "children": "many",
+  "measure": "container",
+  "a11y": { "role": "none" },
+  "behaviors": ["accessible_name", "toolbar"],
+  "props": [
+    { "id": 1, "name": "orientation", "type": { "choice": ["horizontal", "vertical"] }, "default": "horizontal" },
+    { "id": 2, "name": "vibrant", "type": "bool", "default": false, "effect": "paint", "doc": "Use vibrant primary-container emphasis instead of standard tonal surface." },
+    { "id": 3, "name": "expanded", "type": "bool", "default": true, "effect": "paint", "doc": "Whether secondary toolbar actions are expanded." }
+  ]
+}

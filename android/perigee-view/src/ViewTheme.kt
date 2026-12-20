@@ -265,6 +265,13 @@ internal val DEFAULT_VIEW_CONTROL_METRICS: Map<String, ControlMetrics> = mapOf(
     "tabs.bar" to ControlMetrics(Edges(0f, 0f, 0f, 80f), 0f, 80f),
     "segmented" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 140f, 48f),
     "progress" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 40f, 40f),
+    "loading_indicator" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 48f, 48f),
+    "split_button.filled" to ControlMetrics(Edges(16f, 10f, 56f, 10f), 98f, 48f),
+    "split_button.tonal" to ControlMetrics(Edges(16f, 10f, 56f, 10f), 98f, 48f),
+    "split_button.outlined" to ControlMetrics(Edges(16f, 10f, 56f, 10f), 98f, 48f),
+    "fab.small" to ControlMetrics(Edges(16f, 8f, 16f, 8f), 40f, 40f),
+    "fab.medium" to ControlMetrics(Edges(16f, 12f, 16f, 12f), 56f, 56f),
+    "fab.large" to ControlMetrics(Edges(24f, 16f, 24f, 16f), 96f, 96f),
 )
 
 internal fun hostContrast(context: Context): Contrast {

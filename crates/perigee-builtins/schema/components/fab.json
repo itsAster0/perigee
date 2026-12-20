@@ -1,0 +1,28 @@
+{
+  "component": "@perigee/fab",
+  "luau": "Fab",
+  "version": "1.0",
+  "doc": "A floating action button in small, medium, large, or extended form.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": {
+    "text": {
+      "text": "label",
+      "role": { "fixed": "label" },
+      "frame": { "metric": "fab", "by": "size" }
+    }
+  },
+  "a11y": { "role": "button", "name_from": "label" },
+  "behaviors": ["accessible_name", "disabled", "focus", "keyboard", "press"],
+  "variants": { "prop": "size" },
+  "props": [
+    { "id": 1, "name": "label", "type": "string", "default": "", "doc": "Optional label; when non-empty renders an extended FAB." },
+    { "id": 2, "name": "icon", "type": "string", "default": "+", "effect": "paint", "doc": "Icon name (add, edit, check, close, search, share, menu) or short glyph." },
+    { "id": 3, "name": "size", "type": { "choice": ["small", "medium", "large"] }, "default": "medium" },
+    { "id": 4, "name": "variant", "type": { "choice": ["primary", "secondary", "tertiary", "surface"] }, "default": "primary", "effect": "paint" },
+    { "id": 5, "name": "disabled", "type": "bool", "default": false, "effect": "paint" }
+  ],
+  "events": [
+    { "id": 1, "name": "on_press" }
+  ]
+}

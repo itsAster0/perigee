@@ -1443,5 +1443,99 @@ final class ControlsIntegrationTests: XCTestCase {
 
         XCTAssertEqual(pillView.layer.cornerRadius, 30, accuracy: 0.01)
     }
+
+    @MainActor
+    func testExpressiveLoadingToolbarSplitButtonAndFabRenderAndEmit() throws {
+        let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()], design: BuiltinsUIKitPlugin.design)
+        let components = [
+            ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view"),
+            ComponentChoice(name: "@perigee/loading-indicator", control: "@perigee/uikit-loading-indicator"),
+            ComponentChoice(name: "@perigee/floating-toolbar", control: "@perigee/uikit-floating-toolbar"),
+            ComponentChoice(name: "@perigee/split-button", control: "@perigee/uikit-split-button"),
+            ComponentChoice(name: "@perigee/fab", control: "@perigee/uikit-fab"),
+        ]
+        let engine = FakeEngine(components: components)
+        let textPort = TextKit2Port()
+        let replay = try SurfaceReplay(engine: engine, registry: registry)
+        replay.attach(
+            environment: makeEnvironment(density: 2.0, themeRevision: 1),
+            palette: .defaultLight,
+            textPort: textPort
+        )
+        let target = Target(surface: 1, mountGeneration: 1, attachment: 1)
+
+        replay.deliver(.snapshot(Snapshot(
+            target: target,
+            revision: 1,
+            environment: 1,
+            nodes: [
+                NodeRecord(
+                    id: 1, kind: 1, parent: nil,
+                    props: [:], binding: .none,
+                    rect: PxRect(left: 0, top: 0, width: 780, height: 1200),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 2, kind: 2, parent: 1,
+                    props: [1: .bool(true), 3: .string("Fetching schedule")],
+                    binding: .none,
+                    rect: PxRect(left: 20, top: 20, width: 96, height: 96),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 3, kind: 3, parent: 1,
+                    props: [2: .bool(true)],
+                    binding: .none,
+                    rect: PxRect(left: 20, top: 140, width: 400, height: 128),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 4, kind: 4, parent: 1,
+                    props: [1: .string("Export"), 2: .choice(SplitButtonVariant.tonal.rawValue), 3: .bool(false)],
+                    binding: Binding(generation: 1, events: eventMask(SplitButtonEvents.onPress, SplitButtonEvents.onToggle)),
+                    rect: PxRect(left: 20, top: 300, width: 300, height: 88),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 5, kind: 5, parent: 1,
+                    props: [1: .string("Compose"), 2: .string("edit"), 3: .choice(FabSize.medium.rawValue)],
+                    binding: Binding(generation: 1, events: eventMask(FabEvents.onPress)),
+                    rect: PxRect(left: 20, top: 420, width: 260, height: 112),
+                    content: nil
+                ),
+            ]
+        )))
+
+        let loading = try XCTUnwrap(replay.node(2)?.view as? PerigeeLoadingIndicatorView)
+        XCTAssertEqual(loading.accessibilityLabel, "Fetching schedule")
+
+        let toolbar = try XCTUnwrap(replay.node(3)?.view as? PerigeeFloatingToolbarView)
+        XCTAssertNotNil(toolbar.contentContainer)
+
+        let split = try XCTUnwrap(replay.node(4)?.view as? PerigeeSplitButtonView)
+        XCTAssertEqual(split.leadingButton.title(for: .normal), "Export")
+        split.leadingButton.sendActions(for: .touchUpInside)
+        split.trailingButton.sendActions(for: .touchUpInside)
+        let splitPresses: [Event] = engine.sent.compactMap { msg in
+            if case let .event(e) = msg, e.node == 4, e.event == SplitButtonEvents.onPress { return e }
+            return nil
+        }
+        let splitToggles: [Event] = engine.sent.compactMap { msg in
+            if case let .event(e) = msg, e.node == 4, e.event == SplitButtonEvents.onToggle { return e }
+            return nil
+        }
+        XCTAssertEqual(splitPresses.count, 1)
+        XCTAssertEqual(splitToggles.count, 1)
+        XCTAssertEqual(splitToggles.first?.payload[1], .bool(true))
+
+        let fab = try XCTUnwrap(replay.node(5)?.view as? PerigeeFabView)
+        XCTAssertEqual(fab.accessibilityLabel, "Compose")
+        fab.sendActions(for: .touchUpInside)
+        let fabPresses: [Event] = engine.sent.compactMap { msg in
+            if case let .event(e) = msg, e.node == 5, e.event == FabEvents.onPress { return e }
+            return nil
+        }
+        XCTAssertEqual(fabPresses.count, 1)
+    }
 }
 #endif

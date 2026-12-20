@@ -1,0 +1,35 @@
+{
+  "component": "@perigee/split-button",
+  "luau": "SplitButton",
+  "version": "1.0",
+  "doc": "A connected primary action button paired with a trailing menu toggle button.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": {
+    "text": {
+      "text": "label",
+      "role": { "fixed": "label" },
+      "frame": { "metric": "split_button", "by": "variant" }
+    }
+  },
+  "a11y": { "role": "button", "name_from": "label" },
+  "behaviors": ["accessible_name", "disabled", "focus", "keyboard", "press", "toggle"],
+  "variants": { "prop": "variant", "fallbacks": { "outlined": "tonal" } },
+  "props": [
+    { "id": 1, "name": "label", "type": "string", "required": true },
+    { "id": 2, "name": "variant", "type": { "choice": ["filled", "tonal", "outlined"] }, "default": "filled" },
+    { "id": 3, "name": "expanded", "type": "bool", "default": false, "effect": "paint", "doc": "Marks the trailing menu toggle as expanded and rotates its chevron." },
+    { "id": 4, "name": "disabled", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 5, "name": "toggle_label", "type": "string", "effect": "paint", "doc": "Accessible name for the trailing menu toggle." }
+  ],
+  "events": [
+    { "id": 1, "name": "on_press" },
+    {
+      "id": 2,
+      "name": "on_toggle",
+      "payload": [
+        { "id": 1, "name": "expanded", "type": "bool", "required": true }
+      ]
+    }
+  ]
+}

@@ -51,6 +51,77 @@ public object ButtonCodec : ComponentCodec<ButtonProps> {
     public fun onPress(): EventPayload = EventPayload.of(ON_PRESS)
 }
 
+public enum class FabSize { Small, Medium, Large }
+
+public enum class FabVariant { Primary, Secondary, Tertiary, Surface }
+
+/** A floating action button in small, medium, large, or extended form. */
+public data class FabProps(
+    val label: String = "",
+    val icon: String = "+",
+    val size: FabSize = FabSize.Medium,
+    val variant: FabVariant = FabVariant.Primary,
+    val disabled: Boolean = false,
+)
+
+public object FabCodec : ComponentCodec<FabProps> {
+    override val name: String = "@perigee/fab"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 889398931039984805L
+    override val initial: FabProps = FabProps()
+    public const val ON_PRESS: Int = 1
+
+    override fun set(props: FabProps, id: Int, value: PropValue): FabProps = when (id) {
+        1 -> props.copy(label = value.string())
+        2 -> props.copy(icon = value.string())
+        3 -> props.copy(size = value.choice(FabSize.entries))
+        4 -> props.copy(variant = value.choice(FabVariant.entries))
+        5 -> props.copy(disabled = value.bool())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: FabProps, id: Int): FabProps = when (id) {
+        1 -> props.copy(label = initial.label)
+        2 -> props.copy(icon = initial.icon)
+        3 -> props.copy(size = initial.size)
+        4 -> props.copy(variant = initial.variant)
+        5 -> props.copy(disabled = initial.disabled)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onPress(): EventPayload = EventPayload.of(ON_PRESS)
+}
+
+public enum class FloatingToolbarOrientation { Horizontal, Vertical }
+
+/** A floating pill toolbar container for contextual actions. */
+public data class FloatingToolbarProps(
+    val orientation: FloatingToolbarOrientation = FloatingToolbarOrientation.Horizontal,
+    val vibrant: Boolean = false,
+    val expanded: Boolean = true,
+)
+
+public object FloatingToolbarCodec : ComponentCodec<FloatingToolbarProps> {
+    override val name: String = "@perigee/floating-toolbar"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 2547807686961133373L
+    override val initial: FloatingToolbarProps = FloatingToolbarProps()
+
+    override fun set(props: FloatingToolbarProps, id: Int, value: PropValue): FloatingToolbarProps = when (id) {
+        1 -> props.copy(orientation = value.choice(FloatingToolbarOrientation.entries))
+        2 -> props.copy(vibrant = value.bool())
+        3 -> props.copy(expanded = value.bool())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: FloatingToolbarProps, id: Int): FloatingToolbarProps = when (id) {
+        1 -> props.copy(orientation = initial.orientation)
+        2 -> props.copy(vibrant = initial.vibrant)
+        3 -> props.copy(expanded = initial.expanded)
+        else -> throw UnknownPropException(name, id)
+    }
+}
+
 public enum class ImageFit { Contain, Cover, Fill, None }
 
 /** A native image from an app asset or URI. */
@@ -132,6 +203,34 @@ public object ListCodec : ComponentCodec<ListProps> {
     public fun onViewport(topPx: Int, heightPx: Int, velocity: Double, density: Double? = null, overscan: Int? = null, scrollRevision: Int? = null, crossPx: Int? = null): EventPayload = EventPayload.of(ON_VIEWPORT, 1 to topPx, 2 to heightPx, 3 to velocity, 4 to density, 5 to overscan, 6 to scrollRevision, 7 to crossPx)
 }
 
+/** An expressive morphing loading indicator with optional tonal container. */
+public data class LoadingIndicatorProps(
+    val contained: Boolean = false,
+    val color: ColorValue? = null,
+    val label: String? = null,
+)
+
+public object LoadingIndicatorCodec : ComponentCodec<LoadingIndicatorProps> {
+    override val name: String = "@perigee/loading-indicator"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 1942518466023742436L
+    override val initial: LoadingIndicatorProps = LoadingIndicatorProps()
+
+    override fun set(props: LoadingIndicatorProps, id: Int, value: PropValue): LoadingIndicatorProps = when (id) {
+        1 -> props.copy(contained = value.bool())
+        2 -> props.copy(color = value.color())
+        3 -> props.copy(label = value.string())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: LoadingIndicatorProps, id: Int): LoadingIndicatorProps = when (id) {
+        1 -> props.copy(contained = initial.contained)
+        2 -> props.copy(color = initial.color)
+        3 -> props.copy(label = initial.label)
+        else -> throw UnknownPropException(name, id)
+    }
+}
+
 public enum class ProgressVariant { Linear, Circular }
 
 /** A native determinate or indeterminate linear or circular progress indicator. */
@@ -140,12 +239,13 @@ public data class ProgressProps(
     val variant: ProgressVariant = ProgressVariant.Linear,
     val color: ColorValue? = null,
     val label: String? = null,
+    val wavy: Boolean = false,
 )
 
 public object ProgressCodec : ComponentCodec<ProgressProps> {
     override val name: String = "@perigee/progress"
     override val version: String = "1.0"
-    override val fingerprint: Long = 837416405968408940L
+    override val fingerprint: Long = 2119074861204194606L
     override val initial: ProgressProps = ProgressProps()
 
     override fun set(props: ProgressProps, id: Int, value: PropValue): ProgressProps = when (id) {
@@ -153,6 +253,7 @@ public object ProgressCodec : ComponentCodec<ProgressProps> {
         2 -> props.copy(variant = value.choice(ProgressVariant.entries))
         3 -> props.copy(color = value.color())
         4 -> props.copy(label = value.string())
+        5 -> props.copy(wavy = value.bool())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -161,6 +262,7 @@ public object ProgressCodec : ComponentCodec<ProgressProps> {
         2 -> props.copy(variant = initial.variant)
         3 -> props.copy(color = initial.color)
         4 -> props.copy(label = initial.label)
+        5 -> props.copy(wavy = initial.wavy)
         else -> throw UnknownPropException(name, id)
     }
 }
@@ -331,6 +433,48 @@ public object SliderCodec : ComponentCodec<SliderProps> {
     public fun onChange(value: Double): EventPayload = EventPayload.of(ON_CHANGE, 1 to value)
 
     public fun onCommit(value: Double): EventPayload = EventPayload.of(ON_COMMIT, 1 to value)
+}
+
+public enum class SplitButtonVariant { Filled, Tonal, Outlined }
+
+/** A connected primary action button paired with a trailing menu toggle button. */
+public data class SplitButtonProps(
+    val label: String = "",
+    val variant: SplitButtonVariant = SplitButtonVariant.Filled,
+    val expanded: Boolean = false,
+    val disabled: Boolean = false,
+    val toggleLabel: String? = null,
+)
+
+public object SplitButtonCodec : ComponentCodec<SplitButtonProps> {
+    override val name: String = "@perigee/split-button"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 4564715952169097816L
+    override val initial: SplitButtonProps = SplitButtonProps()
+    public const val ON_PRESS: Int = 1
+    public const val ON_TOGGLE: Int = 2
+
+    override fun set(props: SplitButtonProps, id: Int, value: PropValue): SplitButtonProps = when (id) {
+        1 -> props.copy(label = value.string())
+        2 -> props.copy(variant = value.choice(SplitButtonVariant.entries))
+        3 -> props.copy(expanded = value.bool())
+        4 -> props.copy(disabled = value.bool())
+        5 -> props.copy(toggleLabel = value.string())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: SplitButtonProps, id: Int): SplitButtonProps = when (id) {
+        1 -> props.copy(label = initial.label)
+        2 -> props.copy(variant = initial.variant)
+        3 -> props.copy(expanded = initial.expanded)
+        4 -> props.copy(disabled = initial.disabled)
+        5 -> props.copy(toggleLabel = initial.toggleLabel)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onPress(): EventPayload = EventPayload.of(ON_PRESS)
+
+    public fun onToggle(expanded: Boolean): EventPayload = EventPayload.of(ON_TOGGLE, 1 to expanded)
 }
 
 public enum class StackOnTransitionPhase { Begin, Commit, Cancel }

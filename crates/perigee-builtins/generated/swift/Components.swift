@@ -74,6 +74,146 @@ public struct ButtonCodec: ComponentCodec {
     }
 }
 
+public enum FabSize: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case small = 0
+    case medium = 1
+    case large = 2
+}
+
+public enum FabVariant: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case primary = 0
+    case secondary = 1
+    case tertiary = 2
+    case surface = 3
+}
+
+public enum FabEvents {
+    public static let onPress: UInt8 = 1
+}
+
+/// A floating action button in small, medium, large, or extended form.
+public struct FabProps: Equatable, Hashable, Sendable {
+    /// Optional label; when non-empty renders an extended FAB.
+    public var label: String
+    /// Icon name (add, edit, check, close, search, share, menu) or short glyph.
+    public var icon: String
+    public var size: FabSize
+    public var variant: FabVariant
+    public var disabled: Bool
+
+    public init(
+        label: String = "",
+        icon: String = "+",
+        size: FabSize = FabSize.medium,
+        variant: FabVariant = FabVariant.primary,
+        disabled: Bool = false
+    ) {
+        self.label = label
+        self.icon = icon
+        self.size = size
+        self.variant = variant
+        self.disabled = disabled
+    }
+}
+
+public struct FabCodec: ComponentCodec {
+    public static let shared = FabCodec()
+
+    public let name: String = "@perigee/fab"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 889398931039984805
+    public let initial: FabProps = FabProps()
+
+    public init() {}
+
+    public func set(_ props: FabProps, id: UInt16, value: PropValue) throws -> FabProps {
+        var copy = props
+        switch id {
+        case 1: copy.label = try value.stringValue()
+        case 2: copy.icon = try value.stringValue()
+        case 3: copy.size = try value.choiceValue(FabSize.allCases)
+        case 4: copy.variant = try value.choiceValue(FabVariant.allCases)
+        case 5: copy.disabled = try value.boolValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: FabProps, id: UInt16) throws -> FabProps {
+        var copy = props
+        switch id {
+        case 1: copy.label = initial.label
+        case 2: copy.icon = initial.icon
+        case 3: copy.size = initial.size
+        case 4: copy.variant = initial.variant
+        case 5: copy.disabled = initial.disabled
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onPress() -> EventPayload {
+        EventPayload.unchecked(event: FabEvents.onPress)
+    }
+}
+
+public enum FloatingToolbarOrientation: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case horizontal = 0
+    case vertical = 1
+}
+
+/// A floating pill toolbar container for contextual actions.
+public struct FloatingToolbarProps: Equatable, Hashable, Sendable {
+    public var orientation: FloatingToolbarOrientation
+    /// Use vibrant primary-container emphasis instead of standard tonal surface.
+    public var vibrant: Bool
+    /// Whether secondary toolbar actions are expanded.
+    public var expanded: Bool
+
+    public init(
+        orientation: FloatingToolbarOrientation = FloatingToolbarOrientation.horizontal,
+        vibrant: Bool = false,
+        expanded: Bool = true
+    ) {
+        self.orientation = orientation
+        self.vibrant = vibrant
+        self.expanded = expanded
+    }
+}
+
+public struct FloatingToolbarCodec: ComponentCodec {
+    public static let shared = FloatingToolbarCodec()
+
+    public let name: String = "@perigee/floating-toolbar"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 2547807686961133373
+    public let initial: FloatingToolbarProps = FloatingToolbarProps()
+
+    public init() {}
+
+    public func set(_ props: FloatingToolbarProps, id: UInt16, value: PropValue) throws -> FloatingToolbarProps {
+        var copy = props
+        switch id {
+        case 1: copy.orientation = try value.choiceValue(FloatingToolbarOrientation.allCases)
+        case 2: copy.vibrant = try value.boolValue()
+        case 3: copy.expanded = try value.boolValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: FloatingToolbarProps, id: UInt16) throws -> FloatingToolbarProps {
+        var copy = props
+        switch id {
+        case 1: copy.orientation = initial.orientation
+        case 2: copy.vibrant = initial.vibrant
+        case 3: copy.expanded = initial.expanded
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+}
+
 public enum ImageFit: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case contain = 0
     case cover = 1
@@ -240,6 +380,58 @@ public struct ListCodec: ComponentCodec {
     }
 }
 
+/// An expressive morphing loading indicator with optional tonal container.
+public struct LoadingIndicatorProps: Equatable, Hashable, Sendable {
+    /// Draw a circular tonal container behind the morphing indicator.
+    public var contained: Bool
+    public var color: ColorValue?
+    /// Accessible description of the loading state.
+    public var label: String?
+
+    public init(
+        contained: Bool = false,
+        color: ColorValue? = nil,
+        label: String? = nil
+    ) {
+        self.contained = contained
+        self.color = color
+        self.label = label
+    }
+}
+
+public struct LoadingIndicatorCodec: ComponentCodec {
+    public static let shared = LoadingIndicatorCodec()
+
+    public let name: String = "@perigee/loading-indicator"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 1942518466023742436
+    public let initial: LoadingIndicatorProps = LoadingIndicatorProps()
+
+    public init() {}
+
+    public func set(_ props: LoadingIndicatorProps, id: UInt16, value: PropValue) throws -> LoadingIndicatorProps {
+        var copy = props
+        switch id {
+        case 1: copy.contained = try value.boolValue()
+        case 2: copy.color = try value.colorValue()
+        case 3: copy.label = try value.stringValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: LoadingIndicatorProps, id: UInt16) throws -> LoadingIndicatorProps {
+        var copy = props
+        switch id {
+        case 1: copy.contained = initial.contained
+        case 2: copy.color = initial.color
+        case 3: copy.label = initial.label
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+}
+
 public enum ProgressVariant: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case linear = 0
     case circular = 1
@@ -253,17 +445,21 @@ public struct ProgressProps: Equatable, Hashable, Sendable {
     public var color: ColorValue?
     /// Accessible description of the progress state.
     public var label: String?
+    /// Use expressive wavy progress path when supported.
+    public var wavy: Bool
 
     public init(
         value: Double? = nil,
         variant: ProgressVariant = ProgressVariant.linear,
         color: ColorValue? = nil,
-        label: String? = nil
+        label: String? = nil,
+        wavy: Bool = false
     ) {
         self.value = value
         self.variant = variant
         self.color = color
         self.label = label
+        self.wavy = wavy
     }
 }
 
@@ -272,7 +468,7 @@ public struct ProgressCodec: ComponentCodec {
 
     public let name: String = "@perigee/progress"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 837416405968408940
+    public let fingerprint: UInt64 = 2119074861204194606
     public let initial: ProgressProps = ProgressProps()
 
     public init() {}
@@ -284,6 +480,7 @@ public struct ProgressCodec: ComponentCodec {
         case 2: copy.variant = try value.choiceValue(ProgressVariant.allCases)
         case 3: copy.color = try value.colorValue()
         case 4: copy.label = try value.stringValue()
+        case 5: copy.wavy = try value.boolValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -296,6 +493,7 @@ public struct ProgressCodec: ComponentCodec {
         case 2: copy.variant = initial.variant
         case 3: copy.color = initial.color
         case 4: copy.label = initial.label
+        case 5: copy.wavy = initial.wavy
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -622,6 +820,89 @@ public struct SliderCodec: ComponentCodec {
     public static func onCommit(value: Double) -> EventPayload {
         EventPayload.unchecked(event: SliderEvents.onCommit, fields: [
             1: .number(value),
+        ])
+    }
+}
+
+public enum SplitButtonVariant: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case filled = 0
+    case tonal = 1
+    case outlined = 2
+}
+
+public enum SplitButtonEvents {
+    public static let onPress: UInt8 = 1
+    public static let onToggle: UInt8 = 2
+}
+
+/// A connected primary action button paired with a trailing menu toggle button.
+public struct SplitButtonProps: Equatable, Hashable, Sendable {
+    public var label: String
+    public var variant: SplitButtonVariant
+    /// Marks the trailing menu toggle as expanded and rotates its chevron.
+    public var expanded: Bool
+    public var disabled: Bool
+    /// Accessible name for the trailing menu toggle.
+    public var toggleLabel: String?
+
+    public init(
+        label: String = "",
+        variant: SplitButtonVariant = SplitButtonVariant.filled,
+        expanded: Bool = false,
+        disabled: Bool = false,
+        toggleLabel: String? = nil
+    ) {
+        self.label = label
+        self.variant = variant
+        self.expanded = expanded
+        self.disabled = disabled
+        self.toggleLabel = toggleLabel
+    }
+}
+
+public struct SplitButtonCodec: ComponentCodec {
+    public static let shared = SplitButtonCodec()
+
+    public let name: String = "@perigee/split-button"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 4564715952169097816
+    public let initial: SplitButtonProps = SplitButtonProps()
+
+    public init() {}
+
+    public func set(_ props: SplitButtonProps, id: UInt16, value: PropValue) throws -> SplitButtonProps {
+        var copy = props
+        switch id {
+        case 1: copy.label = try value.stringValue()
+        case 2: copy.variant = try value.choiceValue(SplitButtonVariant.allCases)
+        case 3: copy.expanded = try value.boolValue()
+        case 4: copy.disabled = try value.boolValue()
+        case 5: copy.toggleLabel = try value.stringValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: SplitButtonProps, id: UInt16) throws -> SplitButtonProps {
+        var copy = props
+        switch id {
+        case 1: copy.label = initial.label
+        case 2: copy.variant = initial.variant
+        case 3: copy.expanded = initial.expanded
+        case 4: copy.disabled = initial.disabled
+        case 5: copy.toggleLabel = initial.toggleLabel
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onPress() -> EventPayload {
+        EventPayload.unchecked(event: SplitButtonEvents.onPress)
+    }
+
+    public static func onToggle(expanded: Bool) -> EventPayload {
+        EventPayload.unchecked(event: SplitButtonEvents.onToggle, fields: [
+            1: .bool(expanded),
         ])
     }
 }
@@ -1070,14 +1351,18 @@ public enum BuiltinsComponents {
     public static let pluginId: String = "@perigee/builtins"
     public static let all: [any ComponentCodec] = [
         ButtonCodec.shared,
+        FabCodec.shared,
+        FloatingToolbarCodec.shared,
         ImageCodec.shared,
         ListCodec.shared,
+        LoadingIndicatorCodec.shared,
         ProgressCodec.shared,
         ScreenCodec.shared,
         ScrollCodec.shared,
         SegmentedCodec.shared,
         SheetCodec.shared,
         SliderCodec.shared,
+        SplitButtonCodec.shared,
         StackCodec.shared,
         SwitchCodec.shared,
         TabsCodec.shared,
