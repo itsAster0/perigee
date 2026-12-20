@@ -7,7 +7,7 @@ use perigee_types::schema::{
     ChildRule, Effect, EventSpec, Kind, Measure, PropSpec, RoleSource, TextRecipe,
 };
 use perigee_types::shared::{self, Field, Group, SHORTHANDS};
-use perigee_types::value::{Color, Length, PropValue, Span};
+use perigee_types::value::{Color, ColorPart, ColorRole, Length, PropValue, Space, Span};
 use perigee_types::{OpMode, PropId, StreamMode, shared::Shorthand};
 use serde_json::json;
 
@@ -905,6 +905,493 @@ fn kotlin_event(out: &mut String, component: &str, event: &EventSpec) {
         "\n    public fun {function}({}): EventPayload = EventPayload.of({constant}{values})",
         parameters.join(", ")
     );
+}
+
+// Swift
+
+pub fn emit_swift(plugin: &Plugin) -> String {
+    let mut out = format!("// {MARK}. Do not edit by hand. Edit `schema/` instead.\n\n");
+    out += "import Foundation\nimport PerigeeAPI\n";
+    for component in &plugin.components {
+        swift_component(&mut out, component);
+    }
+    let summary = format!("{}Components", pascal(plugin.short_name()));
+    line!(out, "\npublic enum {summary} {{");
+    line!(
+        out,
+        "    public static let pluginId: String = {}",
+        swift_quoted(&plugin.id)
+    );
+    if plugin.components.is_empty() {
+        line!(out, "    public static let all: [any ComponentCodec] = []");
+    } else {
+        line!(out, "    public static let all: [any ComponentCodec] = [");
+        for component in &plugin.components {
+            line!(out, "        {}Codec.shared,", component.luau);
+        }
+        line!(out, "    ]");
+    }
+    line!(out, "}}");
+    out
+}
+
+/// A member, parameter, case, or method identifier in Swift.
+fn swift_name(name: &str) -> String {
+    const KEYWORDS: &[&str] = &[
+        "_",
+        "Any",
+        "Self",
+        "as",
+        "associatedtype",
+        "await",
+        "break",
+        "case",
+        "catch",
+        "class",
+        "continue",
+        "default",
+        "defer",
+        "deinit",
+        "do",
+        "else",
+        "enum",
+        "extension",
+        "fallthrough",
+        "false",
+        "fileprivate",
+        "for",
+        "func",
+        "guard",
+        "if",
+        "import",
+        "in",
+        "init",
+        "inout",
+        "internal",
+        "is",
+        "let",
+        "nil",
+        "open",
+        "operator",
+        "precedencegroup",
+        "private",
+        "protocol",
+        "public",
+        "repeat",
+        "rethrows",
+        "return",
+        "self",
+        "static",
+        "struct",
+        "subscript",
+        "super",
+        "switch",
+        "throw",
+        "throws",
+        "true",
+        "try",
+        "typealias",
+        "var",
+        "where",
+        "while",
+    ];
+    let name = camel(name, false);
+    if KEYWORDS.contains(&name.as_str()) {
+        format!("`{name}`")
+    } else {
+        name
+    }
+}
+
+/// Parameter declaration and local variable name for Swift `init` / `func` parameters.
+///
+/// Using `_self` as the internal parameter name prevents a parameter labeled `` `self` `` from
+/// shadowing `self` inside the body.
+fn swift_param(name: &str) -> (String, String) {
+    let label = swift_name(name);
+    match camel(name, false).as_str() {
+        "self" => (format!("{label} _self"), "_self".to_owned()),
+        "Self" => (format!("{label} _Self"), "_Self".to_owned()),
+        _ => (label.clone(), label),
+    }
+}
+
+fn swift_type(prefix: &str, prop: &PropSpec) -> (String, String) {
+    let plain = |kind: &str, call: &str| (kind.to_owned(), format!("{call}()"));
+    match &prop.kind {
+        Kind::Bool => plain("Bool", "boolValue"),
+        Kind::Int { .. } => plain("Int32", "intValue"),
+        Kind::Number { .. } => plain("Double", "numberValue"),
+        Kind::Str => plain("String", "stringValue"),
+        Kind::Text => plain("RichText", "textValue"),
+        Kind::Color => plain("ColorValue", "colorValue"),
+        Kind::Length { .. } => plain("LengthValue", "lengthValue"),
+        Kind::Choice(_) => {
+            let name = format!("{prefix}{}", camel(&prop.name, true));
+            let call = format!("choiceValue({name}.allCases)");
+            (name, call)
+        }
+        Kind::Handle { .. } => plain("HandleLease", "handleValue"),
+        Kind::Scopes => unreachable!("a descriptor can't declare scopes"),
+    }
+}
+
+fn swift_default(kind: &str, prop: &PropSpec) -> Option<String> {
+    match (&prop.default, &prop.kind) {
+        (Some(PropValue::Bool(value)), _) => Some(value.to_string()),
+        (Some(PropValue::Int(value)), _) => Some(value.to_string()),
+        (Some(PropValue::Number(value)), _) => Some(format!("{value:?}")),
+        (Some(PropValue::Str(text)), Kind::Text) => {
+            Some(format!("RichText({})", swift_quoted(text)))
+        }
+        (Some(PropValue::Str(text)), _) => Some(swift_quoted(text)),
+        (Some(PropValue::Spans(spans)), Kind::Text) => {
+            let items: Vec<_> = spans.iter().map(swift_span).collect();
+            Some(format!("RichText(spans: [{}])", items.join(", ")))
+        }
+        (Some(PropValue::Choice(index)), Kind::Choice(names)) => Some(format!(
+            "{kind}.{}",
+            swift_name(&names[usize::from(*index)])
+        )),
+        (Some(PropValue::Color(color)), _) => Some(swift_color(color)),
+        (Some(PropValue::Length(Length::Auto)), _) => Some("LengthValue.auto".to_owned()),
+        (Some(PropValue::Length(Length::Fixed(value))), _) => {
+            Some(format!("LengthValue.fixed({value:?})"))
+        }
+        (Some(PropValue::Length(Length::Percent(value))), _) => {
+            Some(format!("LengthValue.percent({value:?})"))
+        }
+        (Some(PropValue::Length(Length::Space(space))), _) => {
+            let name = match space {
+                Space::Xs => "xs",
+                Space::Sm => "sm",
+                Space::Md => "md",
+                Space::Lg => "lg",
+                Space::Xl => "xl",
+            };
+            Some(format!("LengthValue.named(.{name})"))
+        }
+        (None, Kind::Str) if prop.required => Some("\"\"".to_owned()),
+        (None, Kind::Text) if prop.required => Some("RichText(\"\")".to_owned()),
+        _ => None,
+    }
+}
+
+fn swift_color(color: &Color) -> String {
+    match color {
+        Color::Role(role, part) => {
+            let role = match role {
+                ColorRole::Surface => "surface",
+                ColorRole::Accent => "accent",
+                ColorRole::Critical => "critical",
+            };
+            let part = match part {
+                ColorPart::Fill => "fill",
+                ColorPart::Ink => "ink",
+            };
+            format!("ColorValue.role(.{role}, .{part})")
+        }
+        Color::Literal(palette) => format!(
+            "ColorValue.literal(light: 0x{:08X}, dark: 0x{:08X}, lightContrast: 0x{:08X}, darkContrast: 0x{:08X})",
+            palette.light, palette.dark, palette.light_contrast, palette.dark_contrast
+        ),
+    }
+}
+
+fn swift_span(span: &Span) -> String {
+    let mut args = vec![format!("text: {}", swift_quoted(&span.text))];
+    if let Some(size) = span.size {
+        args.push(format!("size: {size:?}"));
+    }
+    if let Some(weight) = span.weight {
+        args.push(format!("weight: {weight}"));
+    }
+    if span.italic {
+        args.push("italic: true".to_owned());
+    }
+    if let Some(color) = &span.color {
+        args.push(format!("color: {}", swift_color(color)));
+    }
+    format!("SpanValue({})", args.join(", "))
+}
+
+fn swift_doc(out: &mut String, indent: &str, doc: &str) {
+    if doc.is_empty() {
+        return;
+    }
+    for part in doc.lines() {
+        if part.is_empty() {
+            line!(out, "{indent}///");
+        } else {
+            line!(out, "{indent}/// {part}");
+        }
+    }
+}
+
+fn swift_quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\0"),
+            c if c.is_control() => {
+                write!(out, "\\u{{{:X}}}", c as u32).expect("write to a string");
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn swift_event_value(kind: &Kind, expr: &str) -> String {
+    match kind {
+        Kind::Bool => format!(".bool({expr})"),
+        Kind::Int { .. } => format!(".whole({expr})"),
+        Kind::Number { .. } => format!(".number({expr})"),
+        Kind::Str => format!(".string({expr})"),
+        Kind::Text => format!(".spans({expr}.spans)"),
+        Kind::Color => format!(".color({expr})"),
+        Kind::Length { .. } => format!(".length({expr})"),
+        Kind::Choice(_) => format!(".choice({expr}.rawValue)"),
+        Kind::Handle { .. } => unreachable!("event payloads cannot be handles"),
+        Kind::Scopes => unreachable!("a descriptor can't declare scopes"),
+    }
+}
+
+fn swift_component(out: &mut String, component: &Component) {
+    let (name, spec) = (&component.luau, &component.spec);
+    let payloads = spec.events.iter().flat_map(|event| {
+        let prefix = format!("{name}{}", camel(&event.name, true));
+        event
+            .payload
+            .iter()
+            .map(move |field| (prefix.clone(), field))
+    });
+    for (prefix, prop) in (spec.props.iter().map(|p| (name.clone(), p))).chain(payloads) {
+        if let Kind::Choice(names) = &prop.kind {
+            let (kind, _) = swift_type(&prefix, prop);
+            line!(
+                out,
+                "\npublic enum {kind}: UInt16, CaseIterable, Equatable, Hashable, Sendable {{"
+            );
+            for (index, choice) in names.iter().enumerate() {
+                line!(out, "    case {} = {index}", swift_name(choice));
+            }
+            line!(out, "}}");
+        }
+    }
+    if !spec.events.is_empty() {
+        line!(out, "\npublic enum {name}Events {{");
+        for event in &spec.events {
+            if let Some(doc) = component.docs.get(event.name.as_ref()) {
+                swift_doc(out, "    ", doc);
+            }
+            line!(
+                out,
+                "    public static let {}: UInt8 = {}",
+                swift_name(&event.name),
+                event.id.0
+            );
+        }
+        line!(out, "}}");
+    }
+    out.push('\n');
+    swift_doc(out, "", &component.doc);
+    line!(
+        out,
+        "public struct {name}Props: Equatable, Hashable, Sendable {{"
+    );
+    if spec.props.is_empty() {
+        line!(out, "    public init() {{}}");
+    } else {
+        for prop in &spec.props {
+            if let Some(doc) = component.docs.get(prop.name.as_ref()) {
+                swift_doc(out, "    ", doc);
+            }
+            let (kind, _) = swift_type(name, prop);
+            let member = swift_name(&prop.name);
+            let optional = if swift_default(&kind, prop).is_some() {
+                ""
+            } else {
+                "?"
+            };
+            line!(out, "    public var {member}: {kind}{optional}");
+        }
+        line!(out, "\n    public init(");
+        for (index, prop) in spec.props.iter().enumerate() {
+            let (kind, _) = swift_type(name, prop);
+            let (param_decl, _) = swift_param(&prop.name);
+            let comma = if index + 1 == spec.props.len() {
+                ""
+            } else {
+                ","
+            };
+            match swift_default(&kind, prop) {
+                Some(default) => {
+                    line!(out, "        {param_decl}: {kind} = {default}{comma}");
+                }
+                None => {
+                    line!(out, "        {param_decl}: {kind}? = nil{comma}");
+                }
+            }
+        }
+        line!(out, "    ) {{");
+        for prop in &spec.props {
+            let member = swift_name(&prop.name);
+            let (_, local) = swift_param(&prop.name);
+            line!(out, "        self.{member} = {local}");
+        }
+        line!(out, "    }}");
+    }
+    line!(out, "}}");
+
+    line!(out, "\npublic struct {name}Codec: ComponentCodec {{");
+    line!(out, "    public static let shared = {name}Codec()\n");
+    line!(
+        out,
+        "    public let name: String = {}",
+        swift_quoted(&spec.name)
+    );
+    line!(
+        out,
+        "    public let version: String = {}",
+        swift_quoted(&spec.version.to_string())
+    );
+    line!(
+        out,
+        "    public let fingerprint: UInt64 = {}",
+        spec.fingerprint
+    );
+    line!(out, "    public let initial: {name}Props = {name}Props()\n");
+    line!(out, "    public init() {{}}\n");
+
+    line!(
+        out,
+        "    public func set(_ props: {name}Props, id: UInt16, value: PropValue) throws -> {name}Props {{"
+    );
+    if spec.props.is_empty() {
+        line!(
+            out,
+            "        throw SchemaError.unknownProp(component: name, id: id)"
+        );
+    } else {
+        line!(out, "        var copy = props");
+        line!(out, "        switch id {{");
+        for prop in &spec.props {
+            let member = swift_name(&prop.name);
+            let (_, unwrap) = swift_type(name, prop);
+            line!(
+                out,
+                "        case {}: copy.{member} = try value.{unwrap}",
+                prop.id.0
+            );
+        }
+        line!(
+            out,
+            "        default: throw SchemaError.unknownProp(component: name, id: id)"
+        );
+        line!(out, "        }}");
+        line!(out, "        return copy");
+    }
+    line!(out, "    }}\n");
+
+    line!(
+        out,
+        "    public func reset(_ props: {name}Props, id: UInt16) throws -> {name}Props {{"
+    );
+    if spec.props.is_empty() {
+        line!(
+            out,
+            "        throw SchemaError.unknownProp(component: name, id: id)"
+        );
+    } else {
+        line!(out, "        var copy = props");
+        line!(out, "        switch id {{");
+        for prop in &spec.props {
+            let member = swift_name(&prop.name);
+            line!(
+                out,
+                "        case {}: copy.{member} = initial.{member}",
+                prop.id.0
+            );
+        }
+        line!(
+            out,
+            "        default: throw SchemaError.unknownProp(component: name, id: id)"
+        );
+        line!(out, "        }}");
+        line!(out, "        return copy");
+    }
+    line!(out, "    }}");
+
+    for event in &spec.events {
+        swift_event(out, name, event);
+    }
+    line!(out, "}}");
+}
+
+fn swift_event(out: &mut String, component: &str, event: &EventSpec) {
+    let prefix = format!("{component}{}", camel(&event.name, true));
+    let mut parameters = Vec::new();
+    let mut required_entries = Vec::new();
+    let mut optional_entries = Vec::new();
+    for field in &event.payload {
+        let (kind, _) = swift_type(&prefix, field);
+        let (param_decl, local) = swift_param(&field.name);
+        if field.required {
+            parameters.push(format!("{param_decl}: {kind}"));
+            required_entries.push((field.id.0, swift_event_value(&field.kind, &local)));
+        } else {
+            parameters.push(format!("{param_decl}: {kind}? = nil"));
+            optional_entries.push((field.id.0, local, swift_event_value(&field.kind, "_value")));
+        }
+    }
+    let method = swift_name(&event.name);
+    let event_ref = format!("{component}Events.{method}");
+    line!(
+        out,
+        "\n    public static func {method}({}) -> EventPayload {{",
+        parameters.join(", ")
+    );
+    if event.payload.is_empty() {
+        line!(out, "        EventPayload.unchecked(event: {event_ref})");
+    } else if optional_entries.is_empty() {
+        line!(
+            out,
+            "        EventPayload.unchecked(event: {event_ref}, fields: ["
+        );
+        for (id, value) in required_entries {
+            line!(out, "            {id}: {value},");
+        }
+        line!(out, "        ])");
+    } else {
+        if required_entries.is_empty() {
+            line!(out, "        var _fields: PropSet = [:]");
+        } else {
+            line!(out, "        var _fields: PropSet = [");
+            for (id, value) in required_entries {
+                line!(out, "            {id}: {value},");
+            }
+            line!(out, "        ]");
+        }
+        for (id, local, value) in optional_entries {
+            line!(
+                out,
+                "        if let _value = {local} {{ _fields[{id}] = {value} }}"
+            );
+        }
+        line!(
+            out,
+            "        return EventPayload.unchecked(event: {event_ref}, fields: _fields)"
+        );
+    }
+    line!(out, "    }}");
 }
 
 // Fixtures

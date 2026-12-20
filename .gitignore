@@ -10,3 +10,7 @@
 /samples/cards/checks/jniLibs/
 /samples/cards/checks/assets/
 /samples/*/bridge/target/
+/ios/.build/
+/ios/.swiftpm/
+/ios/Sources/PerigeeBoltFFI/generated/
+/ios/Frameworks/

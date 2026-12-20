@@ -1,0 +1,708 @@
+package dev.perigee.view
+
+import android.content.Context
+import android.content.res.Configuration
+import android.database.ContentObserver
+import android.graphics.Canvas
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.util.AttributeSet
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.widget.FrameLayout
+import dev.perigee.api.ControlMetrics
+import dev.perigee.api.Edges
+import dev.perigee.api.Environment
+import dev.perigee.api.ErrorCode
+import dev.perigee.api.MountEvent
+import dev.perigee.api.MountEventKind
+import dev.perigee.api.MountId
+import dev.perigee.api.MountListener
+import dev.perigee.api.PerigeeEngine
+import dev.perigee.api.PerigeeException
+
+/**
+ * Retained controller for one mounted Perigee screen rendered with Android Views.
+ * Outlives Activity recreation and manages live `selectDesign` swaps with atomic rollback.
+ */
+class PerigeeViewHost internal constructor(
+    private val engine: PerigeeEngine,
+    internal val textPort: ViewTextPort,
+    private val registry: ViewPlatformRegistry,
+    private val surface: Int,
+    input: Any?,
+    private val onEvent: (MountEvent) -> Unit,
+    private val post: (() -> Unit) -> Unit,
+) {
+    constructor(
+        engine: PerigeeEngine,
+        textPort: ViewTextPort,
+        registry: ViewPlatformRegistry,
+        surface: Int = 1,
+        input: Any? = null,
+        onEvent: (MountEvent) -> Unit = {},
+    ) : this(engine, textPort, registry, surface, input, onEvent, ::postToMainThread)
+
+    private var activeDesign: String? = registry.design
+    private var components: List<ViewComponentBinding<*>> = registry.select(engine.components)
+    internal var controls: Map<String, ControlMetrics> = controlMetrics(components)
+        private set
+    internal var selectionKey: String = selectionKeyOf(components)
+        private set
+
+    private var lastSurroundings: ViewSurroundings? = null
+    private var activeLease: ViewSurfaceLease? = null
+    private var activeMountAdapter: ViewMountAdapter? = null
+    private val repairAllowance = ViewRepairAllowance()
+    internal val themeClock = ViewThemeClock()
+    private var input: Any? = input
+    private var disposed = false
+    private var terminalFailure = false
+
+    private val stateListeners = LinkedHashSet<() -> Unit>()
+
+    var mount: MountId? = null
+        private set
+
+    var problem: ViewSurfaceProblem? = null
+        private set
+
+    internal var renderer: ViewSurfaceRenderer? = null
+        private set
+
+    /** The newest revision drawn on screen since the current surface attached, or 0. */
+    val presented: Long get() = renderer?.presented ?: 0L
+
+    /** The active bindings currently serving this surface. */
+    val activeBindings: List<ViewComponentBinding<*>> get() = components
+
+    fun addStateListener(listener: () -> Unit) {
+        stateListeners += listener
+    }
+
+    fun removeStateListener(listener: () -> Unit) {
+        stateListeners -= listener
+    }
+
+    private fun notifyStateChanged() {
+        for (listener in stateListeners.toList()) listener()
+    }
+
+    /** Whether any node in the retained tree matches [check]. */
+    fun shows(check: (props: Any) -> Boolean): Boolean {
+        fun within(nodes: List<ViewNode>): Boolean = nodes.any { check(it.props) || within(it.children) }
+        return renderer?.store?.let { within(it.roots) } ?: false
+    }
+
+    private val listener = MountListener { event ->
+        post {
+            if (event.mount == mount) heard(event)
+            onEvent(event)
+        }
+    }
+
+    init {
+        engine.addListener(listener)
+    }
+
+    private fun failTerminally(surfaceProblem: ViewSurfaceProblem) {
+        terminalFailure = true
+        problem = surfaceProblem
+        renderer?.stop()
+        renderer = null
+        mount?.let(::end)
+        mount = null
+        notifyStateChanged()
+    }
+
+    private fun heard(event: MountEvent) {
+        when (event.kind) {
+            MountEventKind.Failed, MountEventKind.BlockedFallback -> {
+                problem = ViewSurfaceProblem(event.code, event.message)
+                if (event.kind == MountEventKind.Failed) {
+                    terminalFailure = true
+                    mount = null
+                    renderer?.stop()
+                    renderer = null
+                }
+                notifyStateChanged()
+            }
+            MountEventKind.Resumed -> if (!terminalFailure) {
+                problem = null
+                notifyStateChanged()
+            }
+            MountEventKind.Disposed -> {
+                mount = null
+                notifyStateChanged()
+            }
+            MountEventKind.RendererLost -> renderer?.recover(event.message)
+            else -> Unit
+        }
+    }
+
+    internal fun attach(mountAdapter: ViewMountAdapter? = null): ViewSurfaceLease =
+        ViewSurfaceLease(this, mountAdapter).also {
+            activeLease = it
+            activeMountAdapter = mountAdapter
+        }
+
+    internal class ViewSurfaceLease(
+        private val host: PerigeeViewHost,
+        private val mountAdapter: ViewMountAdapter?,
+    ) {
+        private var ended = false
+
+        fun offer(surroundings: ViewSurroundings) {
+            if (ended || host.activeLease !== this) return
+            if (surroundings.environment.width <= 0 || surroundings.environment.height <= 0) return
+            if (host.disposed || host.terminalFailure || (host.problem != null && host.mount == null)) return
+            host.lastSurroundings = surroundings
+            val current = host.renderer ?: run {
+                val mount = host.mount ?: host.start(surroundings) ?: return
+                val made = ViewSurfaceRenderer(
+                    engine = host.engine,
+                    mount = mount,
+                    components = host.components,
+                    post = host.post,
+                    onProblem = host::failTerminally,
+                    allowance = host.repairAllowance,
+                    mountAdapter = mountAdapter,
+                )
+                host.renderer = made
+                made.offer(surroundings)
+                made.start()
+                host.notifyStateChanged()
+                return
+            }
+            current.offer(surroundings)
+        }
+
+        fun end() {
+            if (ended) return
+            ended = true
+            if (host.activeLease === this) {
+                host.renderer?.stop()
+                host.renderer = null
+                host.activeLease = null
+                host.activeMountAdapter = null
+                host.notifyStateChanged()
+            }
+        }
+    }
+
+    /**
+     * Switches control providers on the active mount from the retained [ViewPlatformRegistry].
+     * Validates completeness and compatibility BEFORE touching the live surface, pauses new input,
+     * drains accepted edits, swaps bindings on the same mount, and rolls back cleanly if takeover fails.
+     */
+    fun selectDesign(design: String? = null, overrides: Map<String, String> = emptyMap()) {
+        check(!disposed) { "view host is disposed" }
+        val nextComponents = registry.resolve(engine.components, design, overrides)
+        if (nextComponents == components) return
+        val nextControls = controlMetrics(nextComponents)
+        val nextKey = selectionKeyOf(nextComponents)
+        val currentMount = mount
+        val prevRenderer = renderer
+        val prevDesign = activeDesign
+        val prevSurroundings = lastSurroundings
+        val nextSurroundings = prevSurroundings?.let { preparedSurroundings(it, nextControls, nextKey) }
+
+        prevRenderer?.pauseInput()
+        try {
+            prevRenderer?.drainAccepted()
+            currentMount?.let { prepare(it, design, nextComponents) }
+        } catch (error: Exception) {
+            prevRenderer?.resumeInput()
+            throw error
+        }
+
+        activeDesign = design
+        if (currentMount == null || prevRenderer == null) {
+            components = nextComponents
+            controls = nextControls
+            selectionKey = nextKey
+            notifyStateChanged()
+            return
+        }
+
+        val prevComponents = components
+        val prevControls = controls
+        val prevKey = selectionKey
+        val adapter = activeMountAdapter
+        prevRenderer.stop()
+
+        components = nextComponents
+        controls = nextControls
+        selectionKey = nextKey
+        if (nextSurroundings != null) lastSurroundings = nextSurroundings
+
+        val rollback: (String) -> Unit = rollback@{ reason ->
+            if (disposed || mount != currentMount) return@rollback
+            activeDesign = prevDesign
+            components = prevComponents
+            controls = prevControls
+            selectionKey = prevKey
+            val rollbackSurroundings = (lastSurroundings ?: prevSurroundings)?.let {
+                preparedSurroundings(it, prevControls, prevKey)
+            }
+            if (rollbackSurroundings != null) lastSurroundings = rollbackSurroundings
+            try {
+                prepare(currentMount, prevDesign, prevComponents)
+            } catch (error: PerigeeException) {
+                failTerminally(ViewSurfaceProblem(error.code.name.lowercase(), error.message.orEmpty()))
+                return@rollback
+            }
+            val restored = ViewSurfaceRenderer(
+                engine = engine,
+                mount = currentMount,
+                components = prevComponents,
+                post = post,
+                onProblem = ::failTerminally,
+                allowance = repairAllowance,
+                mountAdapter = adapter,
+            )
+            renderer = restored
+            rollbackSurroundings?.let(restored::offer)
+            if (!restored.start()) {
+                failTerminally(ViewSurfaceProblem("renderer", reason))
+                return@rollback
+            }
+            notifyStateChanged()
+        }
+
+        val takeover = ViewSurfaceRenderer(
+            engine = engine,
+            mount = currentMount,
+            components = nextComponents,
+            post = post,
+            onProblem = ::failTerminally,
+            allowance = repairAllowance,
+            mountAdapter = adapter,
+            onTakeoverFailed = rollback,
+        )
+        renderer = takeover
+        nextSurroundings?.let(takeover::offer)
+        takeover.start()
+        notifyStateChanged()
+    }
+
+    /** Re-tints all live views immediately for a palette-only change with zero engine relayout. */
+    fun applyPaletteOnly(palette: ViewPalette) {
+        renderer?.applyPaletteOnly(palette)
+    }
+
+    private fun prepare(mount: MountId, design: String?, bindings: List<ViewComponentBinding<*>>) {
+        engine.prepareDesign(mount, design, bindings.associate { it.codec.name to it.id })
+    }
+
+    private fun preparedSurroundings(
+        base: ViewSurroundings,
+        nextControls: Map<String, ControlMetrics>,
+        nextKey: String,
+    ): ViewSurroundings {
+        val text = textPort.environment(
+            styles = base.text.styles,
+            density = base.text.density,
+            fontScale = base.text.fontScale,
+            typefaces = base.text.typefaces,
+            controls = DEFAULT_VIEW_CONTROL_METRICS + nextControls,
+            selectionKey = nextKey,
+            displayMetrics = base.text.displayMetrics,
+        )
+        return base.copy(
+            environment = base.environment.copy(fontRevision = text.fontRevision, metrics = text.metrics),
+            text = text,
+        )
+    }
+
+    private fun start(surroundings: ViewSurroundings): MountId? = try {
+        repairAllowance.reset()
+        engine.mount(surface, surroundings.environment, input).also { created ->
+            try {
+                if (components != registry.select(engine.components)) {
+                    prepare(created, activeDesign, components)
+                }
+                mount = created
+            } catch (error: PerigeeException) {
+                end(created)
+                throw error
+            }
+        }
+    } catch (error: PerigeeException) {
+        terminalFailure = true
+        problem = ViewSurfaceProblem(error.code.name.lowercase(), error.message.orEmpty())
+        notifyStateChanged()
+        null
+    }
+
+    fun updateInput(value: Any?) {
+        try {
+            mount?.let { engine.updateInput(it, value) }
+        } catch (error: PerigeeException) {
+            if (error.code != ErrorCode.NoMount && error.code != ErrorCode.Stopped) throw error
+        }
+        input = value
+    }
+
+    fun confirmHealthy() {
+        renderer?.confirmHealthy()
+    }
+
+    fun retry() {
+        renderer?.stop()
+        renderer = null
+        mount?.let(::end)
+        mount = null
+        repairAllowance.reset()
+        terminalFailure = false
+        problem = null
+        notifyStateChanged()
+    }
+
+    fun dispose() {
+        if (disposed) return
+        disposed = true
+        renderer?.stop()
+        renderer = null
+        mount?.let(::end)
+        mount = null
+        engine.removeListener(listener)
+        notifyStateChanged()
+    }
+
+    private fun end(mount: MountId) = try {
+        engine.dispose(mount)
+    } catch (_: PerigeeException) {
+        // Already ended on engine side.
+    }
+
+    private companion object {
+        fun controlMetrics(components: List<ViewComponentBinding<*>>): Map<String, ControlMetrics> =
+            components.flatMap { it.metrics.entries }.associate { it.key to it.value }
+
+        fun selectionKeyOf(components: List<ViewComponentBinding<*>>): String =
+            components.joinToString(",") { it.id }
+    }
+}
+
+private val mainThreadHandler by lazy { Handler.createAsync(Looper.getMainLooper()) }
+
+private fun postToMainThread(work: () -> Unit) {
+    mainThreadHandler.post(work)
+}
+
+/**
+ * Retained Android [View] mount adapter directly driving a [PerigeeCanvasGroup] root.
+ * Mutates only touched views and invokes `updatePalette` (`invalidate()`) on palette-only switches.
+ */
+internal class AndroidViewMountAdapter(
+    private val context: Context,
+    private val rootGroup: PerigeeCanvasGroup,
+) : ViewMountAdapter {
+    private val views = HashMap<Long, View>()
+
+    operator fun get(nodeId: Long): View? = views[nodeId]
+
+    override fun onNodeCreated(node: ViewNode) {
+        val view = node.binding.createView(context)
+        views[node.id] = view
+    }
+
+    override fun onNodeUpdated(node: ViewNode) {
+        val view = views[node.id] ?: return
+        @Suppress("UNCHECKED_CAST")
+        val binding = node.binding as ViewComponentBinding<Any>
+        binding.updateView(view, node.scope)
+    }
+
+    override fun onLayoutUpdated(
+        touchedParents: Set<Long>,
+        roots: List<ViewNode>,
+        nodesById: Map<Long, ViewNode>,
+        rootWidth: Int,
+        rtl: Boolean,
+        revision: Long,
+    ) {
+        if (VIEW_SURFACE_ROOT in touchedParents) {
+            val rootViews = roots.mapNotNull { views[it.id] }
+            val rootRects = roots.map { it.place.rect }
+            if (rootViews.size == rootRects.size) {
+                rootGroup.syncChildren(rootViews, rootRects, rtl, revision)
+            }
+        }
+        for (parentId in touchedParents) {
+            if (parentId == VIEW_SURFACE_ROOT) continue
+            val parentNode = nodesById[parentId] ?: continue
+            val parentView = views[parentId] ?: continue
+            val container = parentNode.binding.childContainer(parentView) ?: continue
+            val childViews = parentNode.children.mapNotNull { views[it.id] }
+            val childRects = parentNode.children.map { it.place.rect }
+            if (childViews.size == childRects.size) {
+                container.syncChildren(childViews, childRects, rtl, revision)
+            }
+        }
+    }
+
+    override fun onPaletteOnlyUpdate(nodes: Collection<ViewNode>) {
+        for (node in nodes) {
+            val view = views[node.id] ?: continue
+            @Suppress("UNCHECKED_CAST")
+            val binding = node.binding as ViewComponentBinding<Any>
+            binding.updatePalette(view, node.scope)
+        }
+    }
+
+    override fun onNodeRemoved(node: ViewNode) {
+        val view = views.remove(node.id) ?: return
+        (view.parent as? ViewGroup)?.removeView(view)
+        @Suppress("UNCHECKED_CAST")
+        val binding = node.binding as ViewComponentBinding<Any>
+        binding.destroyView(view, node.scope)
+    }
+
+    override fun onCleared(nodes: List<ViewNode>) {
+        for (node in nodes) {
+            val view = views.remove(node.id) ?: continue
+            (view.parent as? ViewGroup)?.removeView(view)
+            @Suppress("UNCHECKED_CAST")
+            val binding = node.binding as ViewComponentBinding<Any>
+            binding.destroyView(view, node.scope)
+        }
+        rootGroup.removeAllViews()
+        views.clear()
+    }
+}
+
+/**
+ * Pure Android [FrameLayout] surface hosting a retained [PerigeeCanvasGroup] tree.
+ * Requires zero Compose and zero Material dependencies.
+ */
+class PerigeeViewSurface @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0,
+) : FrameLayout(context, attrs, defStyleAttr) {
+    val canvasGroup: PerigeeCanvasGroup = PerigeeCanvasGroup(context)
+    private val mountAdapter = AndroidViewMountAdapter(context, canvasGroup)
+    private var host: PerigeeViewHost? = null
+    private var lease: PerigeeViewHost.ViewSurfaceLease? = null
+    private var fallbackFactory: ((ViewSurfaceProblem) -> View)? = null
+    private var fallbackView: View? = null
+    private var lastInsets: Edges<Int> = Edges(0, 0, 0, 0)
+    private var reducedMotion: Boolean = readReducedMotion(context)
+    private var textStyles: ViewTextStyles = ViewTextStyles.Default
+    private var motionObserver: ContentObserver? = null
+
+    private val hostStateListener: () -> Unit = { syncFallback() }
+
+    init {
+        addView(
+            canvasGroup,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
+        )
+    }
+
+    /** Binds this surface to [viewHost] with an optional native [fallback] view builder. */
+    fun bind(
+        viewHost: PerigeeViewHost,
+        styles: ViewTextStyles = ViewTextStyles.Default,
+        fallback: ((ViewSurfaceProblem) -> View)? = null,
+    ) {
+        if (host === viewHost && fallbackFactory === fallback) return
+        unbind()
+        host = viewHost
+        textStyles = styles
+        fallbackFactory = fallback
+        viewHost.addStateListener(hostStateListener)
+        if (isAttachedToWindow) {
+            startLease()
+        }
+        syncFallback()
+    }
+
+    /** Detaches from the bound [PerigeeViewHost] without disposing the host's mount. */
+    fun unbind() {
+        lease?.end()
+        lease = null
+        host?.removeStateListener(hostStateListener)
+        host = null
+        fallbackFactory = null
+        clearFallback()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        registerMotionObserver()
+        if (host != null && lease == null) {
+            startLease()
+        }
+        requestApplyInsets()
+    }
+
+    override fun onDetachedFromWindow() {
+        unregisterMotionObserver()
+        lease?.end()
+        lease = null
+        super.onDetachedFromWindow()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        offerCurrentSurroundings(w, h)
+    }
+
+    override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
+        lastInsets = extractInsets(insets, isRtlLayout())
+        offerCurrentSurroundings(width, height)
+        return super.onApplyWindowInsets(insets)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        offerCurrentSurroundings(width, height)
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        val activeRenderer = host?.renderer ?: return
+        val rev = activeRenderer.store.revision
+        if (rev > 0L) {
+            activeRenderer.onDrawn(rev)
+        }
+    }
+
+    private fun startLease() {
+        val activeHost = host ?: return
+        lease = activeHost.attach(mountAdapter)
+        if (width > 0 && height > 0) {
+            offerCurrentSurroundings(width, height)
+        }
+    }
+
+    private fun offerCurrentSurroundings(w: Int, h: Int) {
+        val activeHost = host ?: return
+        val activeLease = lease ?: return
+        if (w <= 0 || h <= 0) return
+        val dm = resources.displayMetrics
+        val config = resources.configuration
+        val rtl = isRtlLayout()
+        val contrast = hostContrast(context)
+        val palette = ViewPalette.fromContext(context)
+        val mergedControls = DEFAULT_VIEW_CONTROL_METRICS + activeHost.controls
+        val textEnv = activeHost.textPort.environment(
+            styles = textStyles,
+            density = dm.density,
+            fontScale = config.fontScale,
+            typefaces = emptyList(),
+            controls = mergedControls,
+            selectionKey = activeHost.selectionKey,
+            displayMetrics = dm,
+        )
+        val themeRevision = activeHost.themeClock.nextFor(palette)
+        activeHost.themeClock.commit(palette, themeRevision)
+        val locale = if (config.locales.isEmpty) "en" else config.locales[0].toLanguageTag()
+        val environment = Environment(
+            width = w,
+            height = h,
+            insets = lastInsets,
+            density = dm.density,
+            fontScale = config.fontScale,
+            locale = locale,
+            rtl = rtl,
+            contrast = contrast,
+            reducedMotion = reducedMotion,
+            reducedTransparency = false,
+            differentiateWithoutColor = false,
+            fontRevision = textEnv.fontRevision,
+            themeRevision = themeRevision,
+            metrics = textEnv.metrics,
+        )
+        activeLease.offer(ViewSurroundings(environment, palette, textEnv))
+    }
+
+    private fun syncFallback() {
+        val currentProblem = host?.problem
+        if (currentProblem == null) {
+            clearFallback()
+            canvasGroup.visibility = View.VISIBLE
+            return
+        }
+        canvasGroup.visibility = View.GONE
+        clearFallback()
+        fallbackFactory?.invoke(currentProblem)?.let { view ->
+            fallbackView = view
+            addView(view, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
+    }
+
+    private fun clearFallback() {
+        fallbackView?.let(::removeView)
+        fallbackView = null
+    }
+
+    private fun isRtlLayout(): Boolean =
+        resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+
+    private fun registerMotionObserver() {
+        if (motionObserver != null) return
+        val observer = object : ContentObserver(mainThreadHandler) {
+            override fun onChange(selfChange: Boolean) {
+                val next = readReducedMotion(context)
+                if (next != reducedMotion) {
+                    reducedMotion = next
+                    offerCurrentSurroundings(width, height)
+                }
+            }
+        }
+        motionObserver = observer
+        runCatching {
+            val uri = Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE)
+            context.contentResolver.registerContentObserver(uri, false, observer)
+        }
+    }
+
+    private fun unregisterMotionObserver() {
+        motionObserver?.let { observer ->
+            runCatching { context.contentResolver.unregisterContentObserver(observer) }
+        }
+        motionObserver = null
+    }
+
+    companion object {
+        private fun readReducedMotion(context: Context): Boolean = runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+
+        private fun extractInsets(insets: WindowInsets, rtl: Boolean): Edges<Int> {
+            return if (Build.VERSION.SDK_INT >= 30) {
+                val bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout(),
+                )
+                Edges(
+                    start = if (rtl) bars.right else bars.left,
+                    top = bars.top,
+                    end = if (rtl) bars.left else bars.right,
+                    bottom = bars.bottom,
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                val left = insets.systemWindowInsetLeft
+                @Suppress("DEPRECATION")
+                val top = insets.systemWindowInsetTop
+                @Suppress("DEPRECATION")
+                val right = insets.systemWindowInsetRight
+                @Suppress("DEPRECATION")
+                val bottom = insets.systemWindowInsetBottom
+                Edges(
+                    start = if (rtl) right else left,
+                    top = top,
+                    end = if (rtl) left else right,
+                    bottom = bottom,
+                )
+            }
+        }
+    }
+}

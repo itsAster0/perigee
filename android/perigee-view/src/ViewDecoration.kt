@@ -1,0 +1,463 @@
+package dev.perigee.view
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.os.Build
+import android.view.View
+import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
+import dev.perigee.api.Checked
+import dev.perigee.api.ColorPart
+import dev.perigee.api.ColorRole
+import dev.perigee.api.ColorValue
+import dev.perigee.api.Live
+import dev.perigee.api.PxRect
+import dev.perigee.api.RoleOverride
+import dev.perigee.api.SharedProps
+import kotlin.math.ceil
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+/** Concrete physical-pixel bounds passed directly to `View.layout(left, top, right, bottom)`. */
+data class PixelBounds(
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+) {
+    val width: Int get() = (right - left).coerceAtLeast(0)
+    val height: Int get() = (bottom - top).coerceAtLeast(0)
+}
+
+/**
+ * Converts a start-relative Taffy [PxRect] into physical Android `View.layout` bounds.
+ * Right-to-left mirroring happens exactly once here.
+ */
+fun resolveChildBounds(rect: PxRect, parentWidth: Int, rtl: Boolean): PixelBounds {
+    val w = rect.width.coerceAtLeast(0)
+    val h = rect.height.coerceAtLeast(0)
+    val left = if (rtl) parentWidth - rect.x - w else rect.x
+    return PixelBounds(left = left, top = rect.y, right = left + w, bottom = rect.y + h)
+}
+
+/** Inset stroke geometry so borders stay inside the laid-out box without clipping half their width. */
+data class ViewBorderGeometry(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val cornerRadius: Float,
+    val strokeWidth: Float,
+)
+
+fun computeBorderGeometry(
+    width: Float,
+    height: Float,
+    borderPx: Float,
+    radiusPx: Float,
+): ViewBorderGeometry? {
+    if (borderPx <= 0f || width <= 0f || height <= 0f) return null
+    val minDim = min(width, height)
+    val inset = borderPx / 2f
+    val clampedRadius = radiusPx.coerceAtMost(minDim / 2f).coerceAtLeast(0f)
+    val left = inset.coerceAtMost(width / 2f)
+    val top = inset.coerceAtMost(height / 2f)
+    val right = (width - inset).coerceAtLeast(left)
+    val bottom = (height - inset).coerceAtLeast(top)
+    return ViewBorderGeometry(
+        left = left,
+        top = top,
+        right = right,
+        bottom = bottom,
+        cornerRadius = (clampedRadius - inset).coerceAtLeast(0f),
+        strokeWidth = borderPx.coerceAtMost(minDim),
+    )
+}
+
+internal const val MIN_TOUCH_TARGET_DP: Float = 48f
+
+fun minTouchTargetPx(density: Float): Int = ceil(MIN_TOUCH_TARGET_DP * density.coerceAtLeast(0.5f)).toInt()
+
+internal const val LIVE_REGION_NONE: Int = 0
+internal const val LIVE_REGION_POLITE: Int = 1
+internal const val LIVE_REGION_ASSERTIVE: Int = 2
+
+/** Pure TalkBack accessibility metadata derived from [SharedProps] and control semantics. */
+data class ViewAccessibilityMetadata(
+    val contentDescription: String? = null,
+    val stateDescription: String? = null,
+    val className: String? = null,
+    val isHeading: Boolean = false,
+    val isSelected: Boolean = false,
+    val isCheckable: Boolean = false,
+    val isChecked: Boolean = false,
+    val isEnabled: Boolean = true,
+    val isClickable: Boolean = false,
+    val isFocusable: Boolean = false,
+    val isHidden: Boolean = false,
+    val isGroup: Boolean = false,
+    val liveRegion: Int = LIVE_REGION_NONE,
+    val minTouchTargetPx: Int = 0,
+)
+
+/** Resolves TalkBack metadata cleanly without touching Android SDK classes so JVM tests can assert it. */
+fun resolveAccessibilityMetadata(
+    shared: SharedProps,
+    defaultLabel: String? = null,
+    defaultRoleClassName: String? = null,
+    interactive: Boolean = false,
+    enabled: Boolean = true,
+    checkedOverride: Boolean? = null,
+    checkable: Boolean = false,
+    density: Float = 1f,
+): ViewAccessibilityMetadata {
+    if (shared.hidden) {
+        return ViewAccessibilityMetadata(isHidden = true, isEnabled = enabled)
+    }
+    val className = when (shared.role) {
+        RoleOverride.Button, RoleOverride.Link -> "android.widget.Button"
+        RoleOverride.Image -> "android.widget.ImageView"
+        RoleOverride.Heading -> defaultRoleClassName
+        RoleOverride.None -> null
+        RoleOverride.Auto -> defaultRoleClassName
+    }
+    val resolvedCheckable = checkable || shared.checked != Checked.None
+    val resolvedChecked = when (shared.checked) {
+        Checked.On -> true
+        Checked.Off -> false
+        Checked.Mixed -> false
+        Checked.None -> checkedOverride ?: false
+    }
+    val resolvedState = shared.value ?: when (shared.checked) {
+        Checked.Mixed -> "Partially checked"
+        else -> null
+    }
+    val live = when (shared.live) {
+        Live.Off -> LIVE_REGION_NONE
+        Live.Polite -> LIVE_REGION_POLITE
+        Live.Assertive -> LIVE_REGION_ASSERTIVE
+    }
+    return ViewAccessibilityMetadata(
+        contentDescription = shared.label ?: defaultLabel,
+        stateDescription = resolvedState,
+        className = className,
+        isHeading = shared.role == RoleOverride.Heading,
+        isSelected = shared.selected,
+        isCheckable = resolvedCheckable,
+        isChecked = resolvedChecked,
+        isEnabled = enabled,
+        isClickable = interactive && enabled,
+        isFocusable = interactive || shared.group || shared.label != null || shared.role == RoleOverride.Heading,
+        isHidden = false,
+        isGroup = shared.group,
+        liveRegion = live,
+        minTouchTargetPx = if (interactive) minTouchTargetPx(density) else 0,
+    )
+}
+
+/** TalkBack [View.AccessibilityDelegate] applying [ViewAccessibilityMetadata] onto [AccessibilityNodeInfo]. */
+class PerigeeAccessibilityDelegate(
+    var metadata: ViewAccessibilityMetadata,
+) : View.AccessibilityDelegate() {
+    override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(host, info)
+        val m = metadata
+        if (m.isHidden) {
+            info.isVisibleToUser = false
+            return
+        }
+        m.className?.let { info.className = it }
+        m.contentDescription?.let { info.contentDescription = it }
+        if (Build.VERSION.SDK_INT >= 30 && m.stateDescription != null) {
+            info.stateDescription = m.stateDescription
+        }
+        info.isHeading = m.isHeading
+        info.isSelected = m.isSelected
+        if (m.isCheckable) {
+            info.isCheckable = true
+            @Suppress("DEPRECATION")
+            info.isChecked = m.isChecked
+        }
+        info.isEnabled = m.isEnabled
+        info.isClickable = m.isClickable
+    }
+}
+
+private const val TAG_ACCESSIBILITY_DELEGATE = 0x50455201
+
+/** Applies [ViewAccessibilityMetadata] to an Android [View] without triggering unnecessary relayouts. */
+internal fun applyViewAccessibility(view: View, metadata: ViewAccessibilityMetadata) {
+    val existing = view.getTag(TAG_ACCESSIBILITY_DELEGATE) as? PerigeeAccessibilityDelegate
+    if (existing != null) {
+        existing.metadata = metadata
+    } else {
+        val delegate = PerigeeAccessibilityDelegate(metadata)
+        view.setTag(TAG_ACCESSIBILITY_DELEGATE, delegate)
+        view.accessibilityDelegate = delegate
+    }
+    val importance = when {
+        metadata.isHidden -> View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        metadata.isGroup || metadata.isHeading || metadata.contentDescription != null || metadata.isClickable ->
+            View.IMPORTANT_FOR_ACCESSIBILITY_YES
+        else -> View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+    }
+    if (view.importantForAccessibility != importance) {
+        view.importantForAccessibility = importance
+    }
+    val region = when (metadata.liveRegion) {
+        LIVE_REGION_POLITE -> View.ACCESSIBILITY_LIVE_REGION_POLITE
+        LIVE_REGION_ASSERTIVE -> View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE
+        else -> View.ACCESSIBILITY_LIVE_REGION_NONE
+    }
+    if (view.accessibilityLiveRegion != region) {
+        view.accessibilityLiveRegion = region
+    }
+    if (view.contentDescription != metadata.contentDescription) {
+        view.contentDescription = metadata.contentDescription
+    }
+    view.isFocusable = metadata.isFocusable
+    view.isSelected = metadata.isSelected
+    view.isEnabled = metadata.isEnabled
+}
+
+/** Shared box decoration helper drawn onto Canvas in [PerigeeCanvasGroup] / leaf views. */
+internal class BoxDecorationPainter {
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val rectF = RectF()
+    private val clipPath = Path()
+
+    fun drawBackground(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        shared: SharedProps,
+        theme: ViewTheme,
+        density: Float,
+    ) {
+        val bg = shared.background ?: return
+        if (width <= 0f || height <= 0f) return
+        val radiusPx = (shared.radius.toFloat() * density).coerceAtMost(min(width, height) / 2f).coerceAtLeast(0f)
+        fillPaint.color = theme.resolve(bg)
+        rectF.set(0f, 0f, width, height)
+        if (radiusPx > 0f) {
+            canvas.drawRoundRect(rectF, radiusPx, radiusPx, fillPaint)
+        } else {
+            canvas.drawRect(rectF, fillPaint)
+        }
+    }
+
+    fun drawBorder(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        shared: SharedProps,
+        theme: ViewTheme,
+        density: Float,
+    ) {
+        if (shared.borderWidth <= 0.0 || width <= 0f || height <= 0f) return
+        val borderPx = (shared.borderWidth.toFloat() * density).roundToInt().toFloat()
+        val radiusPx = (shared.radius.toFloat() * density).coerceAtLeast(0f)
+        val geometry = computeBorderGeometry(width, height, borderPx, radiusPx) ?: return
+        val color = shared.borderColor ?: ColorValue.Role(ColorRole.Surface, ColorPart.Ink)
+        strokePaint.color = theme.resolve(color)
+        strokePaint.strokeWidth = geometry.strokeWidth
+        rectF.set(geometry.left, geometry.top, geometry.right, geometry.bottom)
+        if (geometry.cornerRadius > 0f) {
+            canvas.drawRoundRect(rectF, geometry.cornerRadius, geometry.cornerRadius, strokePaint)
+        } else {
+            canvas.drawRect(rectF, strokePaint)
+        }
+    }
+
+    fun applyClip(canvas: Canvas, width: Float, height: Float, shared: SharedProps, density: Float): Boolean {
+        if (!shared.clip || width <= 0f || height <= 0f) return false
+        val radiusPx = (shared.radius.toFloat() * density).coerceAtMost(min(width, height) / 2f).coerceAtLeast(0f)
+        if (radiusPx <= 0f) {
+            canvas.clipRect(0f, 0f, width, height)
+        } else {
+            clipPath.reset()
+            rectF.set(0f, 0f, width, height)
+            clipPath.addRoundRect(rectF, radiusPx, radiusPx, Path.Direction.CW)
+            canvas.clipPath(clipPath)
+        }
+        return true
+    }
+}
+
+/**
+ * High-performance retained [ViewGroup] that places every child directly at its Taffy-resolved
+ * pixel [PxRect] (`child.layout(left, top, right, bottom)`), skipping measure passes whenever
+ * exact dimensions already match.
+ */
+open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
+    class LayoutParams(
+        var rect: PxRect = PxRect.Zero,
+        var needsNativeMeasure: Boolean = false,
+    ) : ViewGroup.LayoutParams(rect.width.coerceAtLeast(0), rect.height.coerceAtLeast(0))
+
+    var rtlMirror: Boolean = false
+        internal set
+
+    var layoutRevision: Long = 0L
+        internal set
+
+    /** Diagnostic counter incremented on every `requestLayout()`. */
+    var relayoutCount: Long = 0L
+        private set
+
+    /** Diagnostic counter incremented on every `invalidate()`. */
+    var invalidateCount: Long = 0L
+        private set
+
+    internal var sharedProps: SharedProps = SharedProps()
+    internal var themeScope: ViewTheme? = null
+    internal var hostDensity: Float = 1f
+    private val decoration = BoxDecorationPainter()
+
+    init {
+        setWillNotDraw(false)
+        clipChildren = false
+        clipToPadding = false
+    }
+
+    override fun requestLayout() {
+        relayoutCount += 1L
+        super.requestLayout()
+    }
+
+    override fun invalidate() {
+        invalidateCount += 1L
+        super.invalidate()
+    }
+
+    override fun generateDefaultLayoutParams(): ViewGroup.LayoutParams = LayoutParams()
+
+    override fun checkLayoutParams(p: ViewGroup.LayoutParams?): Boolean = p is LayoutParams
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        val h = MeasureSpec.getSize(heightMeasureSpec)
+        setMeasuredDimension(w, h)
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            val lp = child.layoutParams as? LayoutParams ?: continue
+            val cw = lp.rect.width.coerceAtLeast(0)
+            val ch = lp.rect.height.coerceAtLeast(0)
+            // Skip redundant child.measure() when exact Taffy dimensions already match.
+            if (lp.needsNativeMeasure || child.measuredWidth != cw || child.measuredHeight != ch) {
+                child.measure(
+                    MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(ch, MeasureSpec.EXACTLY),
+                )
+            }
+        }
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        viewTraceSection("perigee.view.layout:$layoutRevision") {
+            val parentWidth = (r - l).coerceAtLeast(0)
+            layoutManagedChildren(parentWidth)
+        }
+    }
+
+    /** Hook allowing subclasses (e.g. virtualized list content) to offset child rects cleanly. */
+    protected open fun layoutManagedChildren(parentWidth: Int) {
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            val lp = child.layoutParams as? LayoutParams ?: continue
+            val bounds = resolveChildBounds(lp.rect, parentWidth, rtlMirror)
+            child.layout(bounds.left, bounds.top, bounds.right, bounds.bottom)
+        }
+    }
+
+    /** Updates child order and direct pixel rects in place, avoiding `requestLayout()` if unchanged. */
+    internal fun syncChildren(
+        orderedViews: List<View>,
+        rects: List<PxRect>,
+        rtl: Boolean,
+        revision: Long,
+        needsMeasurePredicate: (View) -> Boolean = { it !is PerigeeCanvasGroup && it !is PerigeeTextView },
+    ) {
+        var layoutDirty = rtlMirror != rtl
+        rtlMirror = rtl
+        layoutRevision = revision
+
+        // Remove any child no longer in orderedViews.
+        val desiredSet = HashSet<View>(orderedViews.size * 2 + 1).apply { addAll(orderedViews) }
+        for (i in childCount - 1 downTo 0) {
+            val existing = getChildAt(i)
+            if (existing !in desiredSet) {
+                removeViewAt(i)
+                layoutDirty = true
+            }
+        }
+
+        // Insert or reorder views to match engine order in place.
+        for (index in orderedViews.indices) {
+            val view = orderedViews[index]
+            val rect = rects[index]
+            val lp = (view.layoutParams as? LayoutParams) ?: LayoutParams(rect, needsMeasurePredicate(view)).also {
+                view.layoutParams = it
+            }
+            if (lp.rect != rect) {
+                lp.rect = rect
+                lp.width = rect.width.coerceAtLeast(0)
+                lp.height = rect.height.coerceAtLeast(0)
+                layoutDirty = true
+            }
+            val currentAtIndex = if (index < childCount) getChildAt(index) else null
+            if (currentAtIndex !== view) {
+                (view.parent as? ViewGroup)?.removeView(view)
+                addView(view, index, lp)
+                layoutDirty = true
+            }
+        }
+
+        if (layoutDirty) {
+            requestLayout()
+        }
+    }
+
+    internal fun applySharedStyle(shared: SharedProps, theme: ViewTheme, density: Float) {
+        sharedProps = shared
+        themeScope = theme
+        hostDensity = density
+        val targetAlpha = shared.opacity.toFloat().coerceIn(0f, 1f)
+        if (alpha != targetAlpha) alpha = targetAlpha
+        invalidate()
+    }
+
+    internal fun refreshSharedPalette() {
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val theme = themeScope
+        if (theme != null && sharedProps.background != null) {
+            decoration.drawBackground(canvas, width.toFloat(), height.toFloat(), sharedProps, theme, hostDensity)
+        }
+        super.onDraw(canvas)
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        val save = if (sharedProps.clip) {
+            canvas.save().also {
+                decoration.applyClip(canvas, width.toFloat(), height.toFloat(), sharedProps, hostDensity)
+            }
+        } else {
+            -1
+        }
+        super.dispatchDraw(canvas)
+        if (save >= 0) {
+            canvas.restoreToCount(save)
+        }
+        val theme = themeScope
+        if (theme != null && sharedProps.borderWidth > 0.0) {
+            decoration.drawBorder(canvas, width.toFloat(), height.toFloat(), sharedProps, theme, hostDensity)
+        }
+    }
+}

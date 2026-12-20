@@ -1,0 +1,19 @@
+# Retained Android View renderer. Depends only on perigee-api and the Android SDK (zero Compose/Material/BoltFFI).
+product:
+  type: kmp/lib
+  platforms: [android]
+
+settings:
+  android:
+    namespace: dev.perigee.view
+    minSdk: 28
+  compose:
+    enabled: false
+  kotlin:
+    allWarningsAsErrors: true
+  jvm:
+    jdk:
+      version: 26
+
+dependencies:
+  - //android/perigee-api: exported

@@ -208,6 +208,7 @@ impl Plugin {
             if let Some(android) = &self.manifest.android {
                 outputs.add("kotlin/Components.kt", emit::kotlin(self, &android.package));
             }
+            outputs.add("swift/Components.swift", emit::emit_swift(self));
         }
         if !self.modules.is_empty() {
             outputs.add("rust/modules.rs", emit::rust_modules(self));

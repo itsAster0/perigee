@@ -1,0 +1,230 @@
+#if canImport(UIKit)
+import Foundation
+import PerigeeAPI
+import UIKit
+
+/// Resolved UIKit host palette for one appearance snapshot.
+/// Palette-only changes update paint colors and call `setNeedsDisplay()` without triggering engine layout.
+public struct UIKitPalette: Equatable {
+    public let surface: UIColor
+    public let surfaceInk: UIColor
+    public let accent: UIColor
+    public let accentInk: UIColor
+    public let critical: UIColor
+    public let criticalInk: UIColor
+    public let tonal: UIColor
+    public let tonalInk: UIColor
+    public let criticalTonal: UIColor
+    public let criticalTonalInk: UIColor
+    public let outline: UIColor
+    public let dark: Bool
+    public let highContrast: Bool
+
+    public init(
+        surface: UIColor,
+        surfaceInk: UIColor,
+        accent: UIColor,
+        accentInk: UIColor,
+        critical: UIColor,
+        criticalInk: UIColor,
+        tonal: UIColor,
+        tonalInk: UIColor,
+        criticalTonal: UIColor,
+        criticalTonalInk: UIColor,
+        outline: UIColor,
+        dark: Bool,
+        highContrast: Bool
+    ) {
+        self.surface = surface
+        self.surfaceInk = surfaceInk
+        self.accent = accent
+        self.accentInk = accentInk
+        self.critical = critical
+        self.criticalInk = criticalInk
+        self.tonal = tonal
+        self.tonalInk = tonalInk
+        self.criticalTonal = criticalTonal
+        self.criticalTonalInk = criticalTonalInk
+        self.outline = outline
+        self.dark = dark
+        self.highContrast = highContrast
+    }
+
+    public subscript(role: ColorRole, part: ColorPart) -> UIColor {
+        switch role {
+        case .surface: return part == .fill ? surface : surfaceInk
+        case .accent: return part == .fill ? accent : accentInk
+        case .critical: return part == .fill ? critical : criticalInk
+        }
+    }
+
+    /// Resolves semantic UIKit colors against `traitCollection` (light, dark, increased contrast).
+    public static func from(traitCollection: UITraitCollection) -> UIKitPalette {
+        let dark = traitCollection.userInterfaceStyle == .dark
+        let highContrast = traitCollection.accessibilityContrast == .high
+        let surface = UIColor.systemBackground.resolvedColor(with: traitCollection)
+        let surfaceInk = UIColor.label.resolvedColor(with: traitCollection)
+        let accent = UIColor.systemBlue.resolvedColor(with: traitCollection)
+        let accentInk = UIColor.white
+        let critical = UIColor.systemRed.resolvedColor(with: traitCollection)
+        let criticalInk = UIColor.white
+        let tonal = UIColor.secondarySystemFill.resolvedColor(with: traitCollection)
+        let tonalInk = UIColor.label.resolvedColor(with: traitCollection)
+        let criticalTonal = UIColor.systemRed.resolvedColor(with: traitCollection).withAlphaComponent(dark ? 0.25 : 0.14)
+        let criticalTonalInk = UIColor.systemRed.resolvedColor(with: traitCollection)
+        let outline = UIColor.separator.resolvedColor(with: traitCollection)
+        return UIKitPalette(
+            surface: surface,
+            surfaceInk: surfaceInk,
+            accent: accent,
+            accentInk: accentInk,
+            critical: critical,
+            criticalInk: criticalInk,
+            tonal: tonal,
+            tonalInk: tonalInk,
+            criticalTonal: criticalTonal,
+            criticalTonalInk: criticalTonalInk,
+            outline: outline,
+            dark: dark,
+            highContrast: highContrast
+        )
+    }
+
+    public static let defaultLight = UIKitPalette(
+        surface: .white,
+        surfaceInk: .black,
+        accent: .systemBlue,
+        accentInk: .white,
+        critical: .systemRed,
+        criticalInk: .white,
+        tonal: UIColor(white: 0.92, alpha: 1),
+        tonalInk: .black,
+        criticalTonal: UIColor(red: 1.0, green: 0.88, blue: 0.88, alpha: 1),
+        criticalTonalInk: .systemRed,
+        outline: .systemGray3,
+        dark: false,
+        highContrast: false
+    )
+
+    public static let defaultDark = UIKitPalette(
+        surface: UIColor(white: 0.08, alpha: 1),
+        surfaceInk: .white,
+        accent: UIColor(red: 0.35, green: 0.65, blue: 1.0, alpha: 1),
+        accentInk: .black,
+        critical: UIColor(red: 1.0, green: 0.38, blue: 0.35, alpha: 1),
+        criticalInk: .black,
+        tonal: UIColor(white: 0.20, alpha: 1),
+        tonalInk: .white,
+        criticalTonal: UIColor(red: 0.36, green: 0.12, blue: 0.12, alpha: 1),
+        criticalTonalInk: UIColor(red: 1.0, green: 0.65, blue: 0.65, alpha: 1),
+        outline: .systemGray2,
+        dark: true,
+        highContrast: false
+    )
+}
+
+/// Resolves symbolic `ColorRole` and literal ARGB `ColorValue`s through nested `ScopeMap` overrides.
+public final class UIKitTheme {
+    private let parent: UIKitTheme?
+    private let overrides: ScopeMap
+    private let paletteProvider: () -> UIKitPalette
+
+    public var palette: UIKitPalette { paletteProvider() }
+
+    public init(
+        parent: UIKitTheme? = nil,
+        overrides: ScopeMap = [:],
+        palette: @escaping () -> UIKitPalette
+    ) {
+        self.parent = parent
+        self.overrides = overrides
+        self.paletteProvider = palette
+    }
+
+    public convenience init(palette: UIKitPalette) {
+        self.init(parent: nil, overrides: [:], palette: { palette })
+    }
+
+    public func resolve(_ color: ColorValue) -> UIColor {
+        switch color {
+        case let .literal(light, dark, lightContrast, darkContrast):
+            let p = palette
+            let argb: UInt32
+            if p.dark {
+                argb = p.highContrast ? darkContrast : dark
+            } else {
+                argb = p.highContrast ? lightContrast : light
+            }
+            return Self.colorFromARGB(argb)
+
+        case let .role(role, part):
+            if let pair = overrides[role] {
+                if let parent {
+                    return parent.resolve(pair[part])
+                }
+                // Root override falls back to host palette for inner symbolic references.
+                let hostRoot = UIKitTheme(parent: nil, overrides: [:], palette: paletteProvider)
+                return hostRoot.resolve(pair[part])
+            }
+            if let parent {
+                return parent.resolve(color)
+            }
+            return palette[role, part]
+        }
+    }
+
+    public func resolve(_ role: ColorRole, _ part: ColorPart) -> UIColor {
+        resolve(.role(role, part))
+    }
+
+    public func overrides(_ role: ColorRole) -> Bool {
+        overrides[role] != nil || (parent?.overrides(role) ?? false)
+    }
+
+    public func nested(_ scopes: [ScopeMap]) -> UIKitTheme {
+        scopes.reduce(self) { outer, scope in
+            UIKitTheme(parent: outer, overrides: scope, palette: paletteProvider)
+        }
+    }
+
+    public static func colorFromARGB(_ argb: UInt32) -> UIColor {
+        let a = CGFloat((argb >> 24) & 0xff) / 255.0
+        let r = CGFloat((argb >> 16) & 0xff) / 255.0
+        let g = CGFloat((argb >> 8) & 0xff) / 255.0
+        let b = CGFloat(argb & 0xff) / 255.0
+        return UIColor(red: r, green: g, blue: b, alpha: a)
+    }
+}
+
+/// Complete UIKit surroundings bundle offered to the engine and kept in sync with commits.
+public struct UIKitSurroundings: Equatable {
+    public let environment: Environment
+    public let palette: UIKitPalette
+    public let traitCollection: UITraitCollection
+    public let textPort: TextKit2Port?
+
+    public var scale: CGFloat {
+        max(1.0, CGFloat(environment.density))
+    }
+
+    public init(
+        environment: Environment,
+        palette: UIKitPalette,
+        traitCollection: UITraitCollection = UITraitCollection(userInterfaceStyle: .light),
+        textPort: TextKit2Port? = nil
+    ) {
+        self.environment = environment
+        self.palette = palette
+        self.traitCollection = traitCollection
+        self.textPort = textPort
+    }
+
+    public static func == (lhs: UIKitSurroundings, rhs: UIKitSurroundings) -> Bool {
+        lhs.environment == rhs.environment
+            && lhs.palette == rhs.palette
+            && lhs.traitCollection.userInterfaceStyle == rhs.traitCollection.userInterfaceStyle
+            && lhs.traitCollection.accessibilityContrast == rhs.traitCollection.accessibilityContrast
+            && lhs.traitCollection.preferredContentSizeCategory == rhs.traitCollection.preferredContentSizeCategory
+    }
+}
+#endif

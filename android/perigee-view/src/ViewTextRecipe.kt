@@ -1,0 +1,235 @@
+package dev.perigee.view
+
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.text.Layout
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.TextDirectionHeuristic
+import android.text.TextDirectionHeuristics
+import android.text.TextPaint
+import android.text.style.AbsoluteSizeSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.TypefaceSpan
+import android.util.DisplayMetrics
+import android.util.TypedValue
+import dev.perigee.api.ColorValue
+import dev.perigee.api.ControlMetrics
+import dev.perigee.api.Flow
+import dev.perigee.api.Metrics
+import dev.perigee.api.TextRecipe
+import dev.perigee.api.TextSpan
+import dev.perigee.api.TypeRole
+import dev.perigee.builtins.generated.TextAlign
+import dev.perigee.builtins.generated.TextDirection
+import dev.perigee.builtins.generated.TextProps
+import dev.perigee.builtins.generated.TextRole
+import kotlin.math.roundToInt
+
+/** Base typography role metrics in sp, independent of paint colour. */
+data class ViewTextRoleStyle(
+    val fontSizeSp: Float,
+    val lineHeightSp: Float? = null,
+    val letterSpacingSp: Float = 0f,
+    val fontWeight: Int = 400,
+    val typeface: Typeface? = null,
+)
+
+/** Role styles shared between text measurement on the engine thread and drawing on the UI thread. */
+data class ViewTextStyles(
+    val body: ViewTextRoleStyle = ViewTextRoleStyle(14f, 20f, 0.25f, 400),
+    val title: ViewTextRoleStyle = ViewTextRoleStyle(22f, 28f, 0f, 400),
+    val label: ViewTextRoleStyle = ViewTextRoleStyle(14f, 20f, 0.1f, 500),
+) {
+    companion object {
+        val Default: ViewTextStyles = ViewTextStyles()
+    }
+}
+
+/** Fully resolved typography inputs (without paint colour) shared by measuring and drawing. */
+data class ResolvedTextStyle(
+    val fontSizeSp: Float,
+    val lineHeightSp: Float?,
+    val letterSpacingSp: Float,
+    val fontWeight: Int,
+    val direction: Flow,
+    val typeface: Typeface?,
+)
+
+/** Everything text measurement depends on. Immutable so engine and UI threads can share it safely. */
+class ViewTextEnvironment internal constructor(
+    val styles: ViewTextStyles,
+    val density: Float,
+    val fontScale: Float,
+    internal val typefaces: List<Any>,
+    val metrics: Metrics,
+    val fontRevision: Int,
+    internal val selectionKey: String = "",
+    internal val port: ViewTextPort? = null,
+    internal val displayMetrics: DisplayMetrics? = null,
+) {
+    internal fun matches(
+        styles: ViewTextStyles,
+        density: Float,
+        fontScale: Float,
+        typefaces: List<Any>,
+        controls: Map<String, ControlMetrics>,
+        selectionKey: String,
+    ): Boolean = this.styles == styles &&
+        this.density == density &&
+        this.fontScale == fontScale &&
+        this.typefaces == typefaces &&
+        metrics.controls == controls &&
+        this.selectionKey == selectionKey
+}
+
+/** Resolves a [TextRecipe] against [styles], keeping line height open when [TextRecipe.size] overrides it. */
+fun resolveTextStyle(recipe: TextRecipe, styles: ViewTextStyles): ResolvedTextStyle {
+    val role = when (recipe.role) {
+        TypeRole.Body -> styles.body
+        TypeRole.Title -> styles.title
+        TypeRole.Label -> styles.label
+    }
+    val fontSizeSp = recipe.size?.toFloat() ?: role.fontSizeSp
+    val lineHeightSp = recipe.leading?.toFloat() ?: if (recipe.size == null) role.lineHeightSp else null
+    val letterSpacingSp = recipe.tracking?.toFloat() ?: role.letterSpacingSp
+    val fontWeight = (recipe.weight ?: role.fontWeight).coerceIn(1, 1000)
+    return ResolvedTextStyle(
+        fontSizeSp = fontSizeSp,
+        lineHeightSp = lineHeightSp,
+        letterSpacingSp = letterSpacingSp,
+        fontWeight = fontWeight,
+        direction = recipe.direction,
+        typeface = role.typeface,
+    )
+}
+
+/**
+ * Converts logical sp into physical pixels. When [displayMetrics] is present on Android 14+,
+ * [TypedValue.applyDimension] applies the platform's nonlinear font scaling curve automatically.
+ */
+internal fun spToPx(
+    sp: Float,
+    density: Float,
+    fontScale: Float,
+    displayMetrics: DisplayMetrics? = null,
+): Float {
+    if (displayMetrics != null) {
+        return runCatching {
+            TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, displayMetrics)
+        }.getOrElse { sp * density * fontScale }
+    }
+    return sp * density * fontScale
+}
+
+/** Builds an immutable [TextPaint] configured with every metric-affecting property from [resolved]. */
+internal fun buildTextPaint(
+    resolved: ResolvedTextStyle,
+    density: Float,
+    fontScale: Float,
+    displayMetrics: DisplayMetrics? = null,
+    color: Int = 0xFF000000.toInt(),
+): TextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+    val textSizePx = spToPx(resolved.fontSizeSp, density, fontScale, displayMetrics).coerceAtLeast(1f)
+    this.density = density
+    this.textSize = textSizePx
+    this.color = color
+    val baseFamily = resolved.typeface ?: Typeface.DEFAULT
+    this.typeface = Typeface.create(baseFamily, resolved.fontWeight, false)
+    if (resolved.letterSpacingSp != 0f) {
+        val letterPx = spToPx(resolved.letterSpacingSp, density, fontScale, displayMetrics)
+        this.letterSpacing = letterPx / textSizePx
+    }
+}
+
+/**
+ * Builds the [CharSequence] for measuring or drawing.
+ *
+ * When [paintColor] is null (engine measurement), colours are omitted completely so colour-only
+ * spans never invalidate measurement or cache keys. Single unstyled text returns a plain [String]
+ * so Android's [android.text.BoringLayout] fast path can run.
+ */
+internal fun buildTextCharSequence(
+    spans: List<TextSpan>,
+    density: Float,
+    fontScale: Float,
+    displayMetrics: DisplayMetrics? = null,
+    paintColor: ((ColorValue) -> Int)? = null,
+): CharSequence {
+    if (spans.isEmpty()) return ""
+    if (spans.size == 1) {
+        val only = spans[0]
+        val hasColor = paintColor != null && only.color != null
+        if (only.size == null && only.weight == null && !only.italic && !hasColor) {
+            return only.text
+        }
+    }
+    val builder = SpannableStringBuilder()
+    for (span in spans) {
+        val start = builder.length
+        builder.append(span.text)
+        val end = builder.length
+        if (end == start) continue
+        span.size?.let { sizeSp ->
+            val px = spToPx(sizeSp.toFloat(), density, fontScale, displayMetrics).roundToInt().coerceAtLeast(1)
+            builder.setSpan(AbsoluteSizeSpan(px, false), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        if (span.weight != null || span.italic) {
+            val weight = (span.weight ?: 400).coerceIn(1, 1000)
+            val tf = Typeface.create(Typeface.DEFAULT, weight, span.italic)
+            builder.setSpan(TypefaceSpan(tf), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        val spanColor = span.color
+        if (paintColor != null && spanColor != null) {
+            builder.setSpan(
+                ForegroundColorSpan(paintColor(spanColor)),
+                start,
+                end,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+        }
+    }
+    return builder
+}
+
+/** Strips colours from [spans] so cache keys depend only on geometry-affecting text inputs. */
+internal fun stripSpanColors(spans: List<TextSpan>): List<TextSpan> {
+    var anyColor = false
+    for (i in spans.indices) {
+        if (spans[i].color != null) {
+            anyColor = true
+            break
+        }
+    }
+    if (!anyColor) return spans
+    return spans.map { if (it.color == null) it else it.copy(color = null) }
+}
+
+internal fun textDirectionHeuristic(direction: Flow, rtl: Boolean): TextDirectionHeuristic = when (direction) {
+    Flow.Ltr -> TextDirectionHeuristics.LTR
+    Flow.Rtl -> TextDirectionHeuristics.RTL
+    Flow.Content -> if (rtl) TextDirectionHeuristics.FIRSTSTRONG_RTL else TextDirectionHeuristics.FIRSTSTRONG_LTR
+}
+
+internal fun layoutAlignment(align: TextAlign, rtl: Boolean): Layout.Alignment = when (align) {
+    TextAlign.Start -> Layout.Alignment.ALIGN_NORMAL
+    TextAlign.End -> Layout.Alignment.ALIGN_OPPOSITE
+    TextAlign.Center -> Layout.Alignment.ALIGN_CENTER
+    TextAlign.Justify -> if (rtl) Layout.Alignment.ALIGN_OPPOSITE else Layout.Alignment.ALIGN_NORMAL
+}
+
+internal fun TextProps.toTextRecipe(): TextRecipe = TextRecipe(
+    role = when (role) {
+        TextRole.Body -> TypeRole.Body
+        TextRole.Title -> TypeRole.Title
+    },
+    size = size,
+    weight = weight,
+    tracking = tracking,
+    leading = leading,
+    direction = when (direction) {
+        TextDirection.Content -> Flow.Content
+        TextDirection.Ltr -> Flow.Ltr
+        TextDirection.Rtl -> Flow.Rtl
+    },
+)

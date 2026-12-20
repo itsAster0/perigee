@@ -77,6 +77,7 @@ fn generate_check_detects_drift() {
         "rust/components.rs",
         "luau/chips.luau",
         "kotlin/Components.kt",
+        "swift/Components.swift",
     ] {
         let path = root.join("generated").join(file);
         let original = fs::read_to_string(&path).expect("a generated file");
@@ -132,6 +133,10 @@ fn documentation_does_not_change_the_fingerprint() {
         let number = u64::from_str_radix(&rest[..16], 16).expect("hexadecimal");
         // Every side refers to the same descriptor.
         assert!(generated["kotlin/Components.kt"].contains(&format!("= {number}L")));
+        assert!(
+            generated["swift/Components.swift"]
+                .contains(&format!("public let fingerprint: UInt64 = {number}"))
+        );
         assert!(generated["luau/chips.luau"].contains(&format!("{number:016x}")));
         number
     };
@@ -495,6 +500,18 @@ fn multiline_docs_stay_valid_comments_in_all_languages() {
     assert!(
         kotlin.contains("/**\n * First line.\n * Second line.\n * Contains * / safely.\n */\npublic data class NoteProps"),
         "{kotlin}"
+    );
+
+    let swift = &generated["swift/Components.swift"];
+    assert!(
+        swift.contains("/// First line.\n/// Second line.\n/// Contains */ safely.\npublic struct NoteProps: Equatable, Hashable, Sendable"),
+        "{swift}"
+    );
+    assert!(
+        swift.contains(
+            "    /// Prop line one.\n    /// Prop line two.\n    public var body: String?"
+        ),
+        "{swift}"
     );
 }
 
@@ -1849,5 +1866,190 @@ end
         let err = perigee(&["check", pack.to_str().expect("UTF-8")])
             .expect_err(&format!("expected strict Luau error for: {label}"));
         assert!(err.contains("has type errors"), "{label}: {err}");
+    }
+}
+
+#[test]
+fn swift_codegen_covers_types_keywords_handles_fingerprints_and_parses() {
+    use std::process::Command;
+
+    let root = folder("swift-codegen");
+    plugin(&root, "@acme/swift-kit");
+
+    let widget = json!({
+        "component": "@acme/widget",
+        "luau": "Widget",
+        "version": "1.2",
+        "doc": "Widget overview.\nSecond doc line.",
+        "children": "none",
+        "measure": "island",
+        "a11y": { "role": "button", "name_from": "title" },
+        "props": [
+            { "id": 1, "name": "title", "type": "text", "required": true, "doc": "Primary heading.\nSupports spans." },
+            { "id": 2, "name": "tint", "type": "color", "default": { "kind": "color", "role": "accent", "part": "fill" } },
+            { "id": 3, "name": "custom_color", "type": "color", "default": { "kind": "color", "light": "#0B57D0", "dark": "#A8C7FA" } },
+            { "id": 4, "name": "width_auto", "type": { "length": { "auto": true } }, "default": "auto" },
+            { "id": 5, "name": "ratio", "type": { "length": { "percent": true } }, "default": "50%" },
+            { "id": 6, "name": "inset", "type": { "length": {} }, "default": { "kind": "space", "id": "md" } },
+            { "id": 7, "name": "gap", "type": { "length": {} }, "default": 12.5 },
+            {
+                "id": 8,
+                "name": "caption",
+                "type": "text",
+                "default": [{
+                    "text": "Hi \\(world)",
+                    "size": 14.0,
+                    "weight": 600,
+                    "italic": true,
+                    "color": { "kind": "color", "role": "critical", "part": "ink" }
+                }]
+            },
+            { "id": 9, "name": "controller", "type": "handle", "provider": "@acme/player", "resource": "session" },
+            { "id": 10, "name": "default", "type": "bool", "default": false },
+            { "id": 11, "name": "class", "type": "string", "default": "a" },
+            { "id": 12, "name": "struct", "type": "int", "default": 7 },
+            { "id": 13, "name": "self", "type": "string", "default": "me" },
+            { "id": 14, "name": "init", "type": "bool", "default": true },
+            { "id": 15, "name": "continue", "type": "bool", "default": false },
+            { "id": 16, "name": "where", "type": { "choice": ["default", "repeat", "in", "nil", "true", "false", "case", "switch"] }, "default": "default" }
+        ],
+        "events": [
+            { "id": 1, "name": "on_tap" },
+            {
+                "id": 2,
+                "name": "protocol",
+                "payload": [
+                    { "id": 1, "name": "self", "type": "string", "required": true },
+                    { "id": 2, "name": "try", "type": { "choice": ["catch", "throw", "var", "let", "func"] }, "required": true },
+                    { "id": 3, "name": "switch", "type": "int" },
+                    { "id": 4, "name": "note", "type": "text" }
+                ]
+            }
+        ]
+    });
+    let empty = json!({
+        "component": "@acme/empty",
+        "luau": "Empty",
+        "version": "1.0",
+        "children": "none",
+        "measure": "container",
+        "a11y": { "role": "none" }
+    });
+    write(
+        &root.join("schema/components/widget.json"),
+        &widget.to_string(),
+    );
+    write(
+        &root.join("schema/components/empty.json"),
+        &empty.to_string(),
+    );
+
+    generate("--plugin", &root).expect("generate swift-kit");
+    checked(&root).expect("no drift");
+
+    let generated = files(&root.join("generated"));
+    let swift = &generated["swift/Components.swift"];
+    let rust = &generated["rust/components.rs"];
+    let kotlin = &generated["kotlin/Components.kt"];
+
+    // Exact fingerprint parity across Rust, Kotlin, and Swift.
+    let (_, rest) = rust.split_once("pub mod widget").expect("widget rust");
+    let (_, fp_rest) = rest.split_once("fingerprint: 0x").expect("fingerprint");
+    let fp = u64::from_str_radix(&fp_rest[..16], 16).expect("hex");
+    assert!(kotlin.contains(&format!("override val fingerprint: Long = {fp}L")));
+    assert!(swift.contains(&format!("public let fingerprint: UInt64 = {fp}")));
+
+    for needed in [
+        "// Generated by `perigee generate`. Do not edit by hand.",
+        "import Foundation\nimport PerigeeAPI",
+        "public enum WidgetWhere: UInt16, CaseIterable, Equatable, Hashable, Sendable {",
+        "    case `default` = 0",
+        "    case `repeat` = 1",
+        "    case `in` = 2",
+        "    case `nil` = 3",
+        "    case `true` = 4",
+        "    case `false` = 5",
+        "    case `case` = 6",
+        "    case `switch` = 7",
+        "public enum WidgetProtocolTry: UInt16, CaseIterable, Equatable, Hashable, Sendable {",
+        "    case `catch` = 0",
+        "    case `throw` = 1",
+        "    case `var` = 2",
+        "    case `let` = 3",
+        "    case `func` = 4",
+        "public enum WidgetEvents {",
+        "    public static let onTap: UInt8 = 1",
+        "    public static let `protocol`: UInt8 = 2",
+        "/// Widget overview.\n/// Second doc line.\npublic struct WidgetProps: Equatable, Hashable, Sendable {",
+        "    /// Primary heading.\n    /// Supports spans.\n    public var title: RichText",
+        "        title: RichText = RichText(\"\"),",
+        "        tint: ColorValue = ColorValue.role(.accent, .fill),",
+        "        customColor: ColorValue = ColorValue.literal(light: 0xFF0B57D0, dark: 0xFFA8C7FA, lightContrast: 0xFF0B57D0, darkContrast: 0xFFA8C7FA),",
+        "        widthAuto: LengthValue = LengthValue.auto,",
+        "        ratio: LengthValue = LengthValue.percent(50.0),",
+        "        inset: LengthValue = LengthValue.named(.md),",
+        "        gap: LengthValue = LengthValue.fixed(12.5),",
+        "        caption: RichText = RichText(spans: [SpanValue(text: \"Hi \\\\(world)\", size: 14.0, weight: 600, italic: true, color: ColorValue.role(.critical, .ink))]),",
+        "        controller: HandleLease? = nil,",
+        "        `default`: Bool = false,",
+        "        `class`: String = \"a\",",
+        "        `struct`: Int32 = 7,",
+        "        `self` _self: String = \"me\",",
+        "        `init`: Bool = true,",
+        "        `continue`: Bool = false,",
+        "        `where`: WidgetWhere = WidgetWhere.`default`",
+        "        self.`self` = _self",
+        "        case 9: copy.controller = try value.handleValue()",
+        "        case 10: copy.`default` = try value.boolValue()",
+        "        case 13: copy.`self` = try value.stringValue()",
+        "        case 16: copy.`where` = try value.choiceValue(WidgetWhere.allCases)",
+        "        case 13: copy.`self` = initial.`self`",
+        "    public static func onTap() -> EventPayload {\n        EventPayload.unchecked(event: WidgetEvents.onTap)\n    }",
+        "    public static func `protocol`(`self` _self: String, `try`: WidgetProtocolTry, `switch`: Int32? = nil, note: RichText? = nil) -> EventPayload {",
+        "            1: .string(_self),",
+        "            2: .choice(`try`.rawValue),",
+        "        if let _value = `switch` { _fields[3] = .whole(_value) }",
+        "        if let _value = note { _fields[4] = .spans(_value.spans) }",
+        "public struct EmptyProps: Equatable, Hashable, Sendable {\n    public init() {}\n}",
+        "public enum SwiftKitComponents {",
+        "    public static let pluginId: String = \"@acme/swift-kit\"",
+        "    public static let all: [any ComponentCodec] = [",
+        "        EmptyCodec.shared,",
+        "        WidgetCodec.shared,",
+    ] {
+        assert!(swift.contains(needed), "missing `{needed}` in:\n{swift}");
+    }
+
+    // Pure-module plugins do not emit swift/Components.swift.
+    let pure_mod = echo_plugin("swift-pure-mod");
+    generate("--plugin", &pure_mod).expect("generate pure module");
+    assert!(!files(&pure_mod.join("generated")).contains_key("swift/Components.swift"));
+
+    // Verify generated Swift files parse cleanly with `swiftc -parse` when available.
+    let swiftc = if Path::new("/usr/bin/swiftc").exists() {
+        Some(Path::new("/usr/bin/swiftc"))
+    } else {
+        None
+    };
+    if let Some(swiftc) = swiftc {
+        let swift_files = [
+            root.join("generated/swift/Components.swift"),
+            repository().join("crates/perigee-builtins/generated/swift/Components.swift"),
+            repository().join("tests/external-plugin/generated/swift/Components.swift"),
+        ];
+        for file in swift_files {
+            let output = Command::new(swiftc)
+                .arg("-parse")
+                .arg(&file)
+                .output()
+                .expect("run swiftc -parse");
+            assert!(
+                output.status.success(),
+                "swiftc -parse failed for {}:\nstdout: {}\nstderr: {}",
+                file.display(),
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+        }
     }
 }

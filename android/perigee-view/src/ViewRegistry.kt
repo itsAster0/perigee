@@ -1,0 +1,183 @@
+package dev.perigee.view
+
+import android.content.Context
+import android.view.View
+import dev.perigee.api.ComponentChoice
+import dev.perigee.api.ComponentCodec
+import dev.perigee.api.ControlMetrics
+import dev.perigee.api.ControlSpec
+
+/** The native Android View half of a Perigee plugin. Built-ins and custom designs use this exact interface. */
+interface PerigeeViewPlugin {
+    val id: String
+    fun register(registrar: ViewPlatformRegistrar)
+}
+
+interface ViewPlatformRegistrar {
+    fun component(binding: ViewComponentBinding<*>)
+}
+
+/**
+ * One retained Android [View] implementation for one component.
+ *
+ * Built-ins and external plugins implement this exact interface (Rule 8).
+ */
+interface ViewComponentBinding<P : Any> {
+    val codec: ComponentCodec<P>
+
+    /** Names this control, not the component. An app chooses controls by it. */
+    val id: String
+
+    /** The design system that this control belongs to (e.g. `android-view`, `retro`). */
+    val design: String
+    val behaviors: List<String>
+    val variants: List<String> get() = emptyList()
+
+    /** The logical sizes the Rust engine lays out with. Must equal what the View draws. */
+    val metrics: Map<String, ControlMetrics> get() = emptyMap()
+
+    /** Creates one retained Android [View] instance for a newly created node. */
+    fun createView(context: Context): View
+
+    /** Mutates [view] in place when props, shared decorations, children or theme scopes change. */
+    fun updateView(view: View, node: ViewNodeScope<P>)
+
+    /**
+     * Re-tints [view] after a palette-only change. Implementations must call `invalidate()` and
+     * never `requestLayout()`.
+     */
+    fun updatePalette(view: View, node: ViewNodeScope<P>) {
+        view.invalidate()
+    }
+
+    /** Optional hook to expose the [PerigeeCanvasGroup] that hosts this node's children. */
+    fun childContainer(view: View): PerigeeCanvasGroup? = view as? PerigeeCanvasGroup
+
+    /** Releases any native view resources when [view] is permanently removed from the surface. */
+    fun destroyView(view: View, node: ViewNodeScope<P>) {}
+
+    /** The node is live on screen for the first time on this attachment. */
+    fun connect(node: ViewNodeScope<P>) {}
+
+    /** The node's handler binding generation changed; drop state tied to previous handlers. */
+    fun reset(node: ViewNodeScope<P>) {}
+
+    /** The node is gone. Called once per [connect], even if [connect] threw. */
+    fun disconnect(node: ViewNodeScope<P>) {}
+}
+
+/**
+ * Catalog of all registered [ViewComponentBinding]s and the active design selection.
+ * Validates duplicate IDs, resolves engine choices, and validates live `selectDesign` swaps before
+ * disturbing any live surface.
+ */
+class ViewPlatformRegistry(
+    plugins: List<PerigeeViewPlugin>,
+    /** Draws whatever [overrides] does not name explicitly. */
+    val design: String? = null,
+    /** Component name to control ID. */
+    val overrides: Map<String, String> = emptyMap(),
+) {
+    private val bindings = LinkedHashMap<String, ViewComponentBinding<*>>()
+
+    init {
+        val owners = HashMap<String, String>()
+        for (plugin in plugins) {
+            plugin.register(object : ViewPlatformRegistrar {
+                override fun component(binding: ViewComponentBinding<*>) {
+                    val other = owners.put(binding.id, plugin.id)
+                    require(other == null) { "${plugin.id} and $other both register ${binding.id}" }
+                    bindings[binding.id] = binding
+                }
+            })
+        }
+    }
+
+    /** Control specs passed to the Rust engine for validation and selection. */
+    val controls: List<ControlSpec> = bindings.values.map {
+        ControlSpec(it.id, it.design, it.codec.name, it.codec.fingerprint, it.behaviors, it.variants)
+    }
+
+    /** Looks up a registered binding by control ID, or null if absent. */
+    operator fun get(controlId: String): ViewComponentBinding<*>? = bindings[controlId]
+
+    /** Resolves the engine's chosen controls in protocol component-ID order (1-based). */
+    fun select(components: List<ComponentChoice>): List<ViewComponentBinding<*>> = components.map { choice ->
+        val control = requireNotNull(choice.control) { "nothing draws ${choice.name}" }
+        requireNotNull(bindings[control]) { "$control draws ${choice.name} in the engine, but is missing here" }
+    }
+
+    /**
+     * Resolves and validates a complete compatible set of bindings for a live design switch
+     * before disturbing the active surface.
+     */
+    fun resolve(
+        components: List<ComponentChoice>,
+        design: String? = null,
+        overrides: Map<String, String> = emptyMap(),
+    ): List<ViewComponentBinding<*>> {
+        val knownComponents = components.mapTo(HashSet()) { it.name }
+        for ((component, provider) in overrides) {
+            require(component in knownComponents) { "$component: no control is called $provider" }
+        }
+        val baseline = select(components)
+        return components.zip(baseline).map { (choice, base) ->
+            val candidate = resolveOne(choice.name, design, overrides)
+            validateCompatibility(choice.name, base, candidate)
+            candidate
+        }
+    }
+
+    private fun resolveOne(
+        component: String,
+        design: String?,
+        overrides: Map<String, String>,
+    ): ViewComponentBinding<*> {
+        val overrideId = overrides[component]
+        if (overrideId != null) {
+            return requireNotNull(bindings[overrideId]) { "$component: no control is called $overrideId" }
+        }
+        val all = bindings.values.filter { it.codec.name == component }
+        val preferred = if (design != null) all.filter { it.design == design } else emptyList()
+        return when {
+            preferred.size == 1 -> preferred.single()
+            preferred.isEmpty() && all.size == 1 -> all.single()
+            all.isEmpty() -> throw IllegalArgumentException("$component: nothing draws it")
+            else -> {
+                val names = all.map { it.id }.sorted().joinToString(" and ")
+                throw IllegalArgumentException("$component: choose between $names")
+            }
+        }
+    }
+
+    private fun validateCompatibility(
+        component: String,
+        baseline: ViewComponentBinding<*>,
+        candidate: ViewComponentBinding<*>,
+    ) {
+        val gaps = ArrayList<String>()
+        if (candidate.codec.name != component) {
+            gaps += "draws a different component (${candidate.codec.name})"
+        } else {
+            if (candidate.codec.fingerprint != baseline.codec.fingerprint) {
+                gaps += "was built from a different descriptor"
+            }
+            for (behavior in baseline.behaviors) {
+                if (behavior !in candidate.behaviors) {
+                    gaps += "lacks the behavior `$behavior`"
+                }
+            }
+            for (variant in baseline.variants) {
+                if (variant !in candidate.variants) {
+                    gaps += "lacks the variant `$variant`"
+                }
+            }
+            for (metric in baseline.metrics.keys) {
+                if (metric !in candidate.metrics) {
+                    gaps += "is missing required metric `$metric`"
+                }
+            }
+        }
+        require(gaps.isEmpty()) { "$component: ${candidate.id} ${gaps.joinToString(", ")}" }
+    }
+}

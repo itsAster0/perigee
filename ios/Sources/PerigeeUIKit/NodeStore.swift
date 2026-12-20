@@ -1,0 +1,905 @@
+#if canImport(UIKit)
+import Foundation
+import os.signpost
+import PerigeeAPI
+import UIKit
+
+/// Attachment link owned by one live renderer connection.
+internal protocol SurfaceLink: AnyObject {
+    var attachmentId: UInt64 { get }
+    func send(node: UInt64, generation: Int32, payload: EventPayload)
+    func reportIsland(
+        node: UInt64,
+        envRev: UInt64,
+        measureRev: UInt64,
+        sequence: UInt64,
+        widthPx: Int32,
+        heightPx: Int32
+    )
+}
+
+internal let perigeeMaxIslandPx: Int32 = 1_000_000
+internal let perigeeSurfaceRootId: UInt64 = 0
+
+/// Sends user/control events for one node to the binding generation that was active at the time.
+public final class UIKitEmitter {
+    private weak var link: SurfaceLink?
+    private let node: UInt64
+    public let binding: Binding
+
+    init(link: SurfaceLink?, node: UInt64, binding: Binding) {
+        self.link = link
+        self.node = node
+        self.binding = binding
+    }
+
+    public func handles(_ event: UInt8) -> Bool {
+        binding.has(event)
+    }
+
+    public func emit(_ payload: EventPayload) {
+        guard handles(payload.event) else { return }
+        link?.send(node: node, generation: binding.generation, payload: payload)
+    }
+}
+
+/// Geometry placement delivered by Taffy from the engine.
+public struct NodePlace: Equatable {
+    public let rect: PxRect
+    public let content: PxSize?
+    public let measureRev: UInt64?
+
+    public init(rect: PxRect, content: PxSize? = nil, measureRev: UInt64? = nil) {
+        self.rect = rect
+        self.content = content
+        self.measureRev = measureRev
+    }
+}
+
+/// Retained UIKit node owning one `UIView` placed directly at Taffy pixel rects.
+public final class UIKitNode {
+    public let id: UInt64
+    public let binding: AnyUIKitComponentBinding
+    public var props: Any
+    public var shared: SharedProps
+    public var children: [UIKitNode]
+    public var emitter: UIKitEmitter
+    public var place: NodePlace
+    public var parent: UInt64 = perigeeSurfaceRootId
+    public var handlers: Binding = .none
+    public var surroundings: UIKitSurroundings?
+    public var theme: UIKitTheme
+    public var view: UIView?
+
+    weak var measureLink: SurfaceLink?
+    var measureEnvRev: UInt64 = 0
+    var lastMeasureRev: UInt64?
+    var measureSeq: UInt64 = 0
+    private var connected = false
+    var lastAnnouncedLiveText: String?
+
+    init(
+        id: UInt64,
+        binding: AnyUIKitComponentBinding,
+        props: Any,
+        shared: SharedProps,
+        children: [UIKitNode],
+        emitter: UIKitEmitter,
+        place: NodePlace,
+        surroundings: UIKitSurroundings?,
+        theme: UIKitTheme
+    ) {
+        self.id = id
+        self.binding = binding
+        self.props = props
+        self.shared = shared
+        self.children = children
+        self.emitter = emitter
+        self.place = place
+        self.surroundings = surroundings
+        self.theme = theme
+        self.lastMeasureRev = place.measureRev
+    }
+
+    func connect() {
+        connected = true
+        binding.connect(node: self)
+    }
+
+    func reset() {
+        binding.reset(node: self)
+    }
+
+    func disconnect() {
+        guard connected else { return }
+        connected = false
+        binding.disconnect(node: self)
+        measureLink = nil
+        view?.removeFromSuperview()
+        view = nil
+    }
+
+    func reportSize(widthPx: Int32, heightPx: Int32) {
+        guard let rev = place.measureRev else { return }
+        guard widthPx >= 0 && widthPx <= perigeeMaxIslandPx && heightPx >= 0 && heightPx <= perigeeMaxIslandPx else {
+            return
+        }
+        guard let link = measureLink else { return }
+        measureSeq += 1
+        link.reportIsland(
+            node: id,
+            envRev: measureEnvRev,
+            measureRev: rev,
+            sequence: measureSeq,
+            widthPx: widthPx,
+            heightPx: heightPx
+        )
+    }
+}
+
+/// Typed scope handed to a `UIKitComponentBinding` when creating, updating, or connecting a node.
+public struct UIKitNodeScope<P> {
+    internal let node: UIKitNode
+
+    public var id: UInt64 { node.id }
+    public var attachment: UInt64 { node.measureLink?.attachmentId ?? 0 }
+    public var props: P { node.props as! P }
+    public var shared: SharedProps { node.shared }
+    public var emitter: UIKitEmitter { node.emitter }
+    public var rect: PxRect { node.place.rect }
+    public var contentSize: PxSize? { node.place.content }
+    public var measureRev: UInt64? { node.place.measureRev }
+    public var surroundings: UIKitSurroundings? { node.surroundings }
+    public var theme: UIKitTheme { node.theme }
+    public var childNodes: [UIKitNode] { node.children }
+
+    public func emit(_ payload: EventPayload) {
+        node.emitter.emit(payload)
+    }
+
+    public func reportSize(widthPx: Int32, heightPx: Int32) {
+        node.reportSize(widthPx: widthPx, heightPx: heightPx)
+    }
+}
+
+/// Message staging refusal: the currently displayed tree remains untouched.
+public enum Refusal: Error, Equatable, CustomStringConvertible {
+    /// Missing prior revision or unknown node ID; a full snapshot resync can repair this.
+    case gap(String)
+    /// Protocol/descriptor mismatch; retrying the same snapshot will not help.
+    case incompatible(String)
+
+    public var description: String {
+        switch self {
+        case let .gap(msg), let .incompatible(msg): return msg
+        }
+    }
+}
+
+/// Applies shared decoration and VoiceOver accessibility props to any retained `UIView`.
+public enum SharedViewStyle {
+    public static func applyDecoration(
+        to view: UIView,
+        shared: SharedProps,
+        theme: UIKitTheme,
+        scale: CGFloat
+    ) {
+        if let bg = shared.background {
+            view.backgroundColor = theme.resolve(bg)
+        } else if view is PerigeeContainerView {
+            view.backgroundColor = .clear
+        }
+        view.layer.borderWidth = CGFloat(shared.borderWidth)
+        if let borderColor = shared.borderColor {
+            view.layer.borderColor = theme.resolve(borderColor).cgColor
+        } else {
+            view.layer.borderColor = nil
+        }
+        view.layer.cornerRadius = CGFloat(shared.radius)
+        view.alpha = CGFloat(max(0.0, min(1.0, shared.opacity)))
+        view.clipsToBounds = shared.clip || shared.radius > 0
+        view.isHidden = shared.hidden
+        _ = scale
+    }
+
+    /// Paint-only update: changes colors and calls `setNeedsDisplay()` without altering geometry or calling `setNeedsLayout()`.
+    public static func applyAppearanceOnly(
+        to view: UIView,
+        shared: SharedProps,
+        theme: UIKitTheme
+    ) {
+        if let bg = shared.background {
+            view.backgroundColor = theme.resolve(bg)
+        }
+        if let borderColor = shared.borderColor {
+            view.layer.borderColor = theme.resolve(borderColor).cgColor
+        }
+        view.setNeedsDisplay()
+    }
+
+    public static func applyAccessibility(
+        to view: UIView,
+        shared: SharedProps,
+        node: UIKitNode,
+        defaultLabel: String? = nil,
+        defaultTraits: UIAccessibilityTraits = []
+    ) {
+        if shared.hidden {
+            view.isAccessibilityElement = false
+            view.accessibilityElementsHidden = true
+            return
+        }
+        view.accessibilityElementsHidden = false
+
+        var traits = defaultTraits
+        switch shared.role {
+        case .auto:
+            break
+        case .none:
+            traits = []
+        case .button:
+            traits.insert(.button)
+        case .heading:
+            traits.insert(.header)
+        case .image:
+            traits.insert(.image)
+        case .link:
+            traits.insert(.link)
+        }
+
+        if shared.selected {
+            traits.insert(.selected)
+        }
+
+        let effectiveLabel = shared.label ?? defaultLabel
+        if let effectiveLabel, !effectiveLabel.isEmpty {
+            view.accessibilityLabel = effectiveLabel
+        }
+
+        var valueParts: [String] = []
+        if let v = shared.value, !v.isEmpty {
+            valueParts.append(v)
+        }
+        switch shared.checked {
+        case .none: break
+        case .off: valueParts.append("unchecked")
+        case .on: valueParts.append("checked")
+        case .mixed: valueParts.append("mixed")
+        }
+        if !valueParts.isEmpty {
+            view.accessibilityValue = valueParts.joined(separator: ", ")
+        }
+
+        if shared.group {
+            view.shouldGroupAccessibilityChildren = true
+        }
+
+        if shared.role != .none && (effectiveLabel != nil || !traits.isEmpty) {
+            if !(view is PerigeeContainerView) || shared.label != nil || shared.role != .auto {
+                view.isAccessibilityElement = true
+            }
+        }
+        view.accessibilityTraits = traits
+
+        if shared.live != .off, let announcement = shared.label ?? shared.value, !announcement.isEmpty {
+            if node.lastAnnouncedLiveText != announcement {
+                node.lastAnnouncedLiveText = announcement
+                UIAccessibility.post(notification: .announcement, argument: announcement)
+            }
+        }
+    }
+}
+
+/// Retained UIKit node store with two-phase stage/commit and direct Taffy `UIView.frame` placement.
+public final class UIKitNodeStore {
+    private static let signposter = OSSignposter(subsystem: "dev.perigee.uikit", category: "render")
+
+    private let components: [AnyUIKitComponentBinding]
+    private var nodes: [UInt64: UIKitNode] = [:]
+    public private(set) var roots: [UIKitNode] = []
+    public private(set) var revision: UInt64 = 0
+    public private(set) var palette: UIKitPalette?
+    public private(set) var surroundings: UIKitSurroundings?
+
+    /// Root container `UIView` hosting all top-level rendered node views.
+    public let rootView: UIView
+
+    /// Diagnostic counters verifying zero layout passes on palette-only switches.
+    public private(set) var layoutApplyCount: Int = 0
+    public private(set) var appearanceOnlyCount: Int = 0
+
+    public init(components: [AnyUIKitComponentBinding], rootView: UIView = UIView()) {
+        self.components = components
+        self.rootView = rootView
+        self.rootView.translatesAutoresizingMaskIntoConstraints = true
+    }
+
+    public subscript(id: UInt64) -> UIKitNode? {
+        nodes[id]
+    }
+
+    public var count: Int { nodes.count }
+
+    public func resetDiagnostics() {
+        layoutApplyCount = 0
+        appearanceOnlyCount = 0
+    }
+
+    final class Draft {
+        let id: UInt64
+        let binding: AnyUIKitComponentBinding
+        let node: UIKitNode?
+        var props: Any
+        var shared: SharedProps
+        var children: [UInt64]?
+        var handlers: Binding
+        var place: NodePlace
+        var parent: UInt64?
+
+        init(id: UInt64, binding: AnyUIKitComponentBinding, node: UIKitNode?) {
+            self.id = id
+            self.binding = binding
+            self.node = node
+            self.props = node?.props ?? binding.initialProps
+            self.shared = node?.shared ?? SharedProps()
+            self.children = nil
+            self.handlers = node?.handlers ?? .none
+            self.place = node?.place ?? NodePlace(rect: .zero)
+            self.parent = node?.parent
+        }
+    }
+
+    final class Staged {
+        private let components: [AnyUIKitComponentBinding]
+        private let base: [UInt64: UIKitNode]
+        private let known: [UInt64: UIKitNode]
+        private let currentRoots: [UIKitNode]
+        let isSnapshot: Bool
+
+        var draftOrder: [UInt64] = []
+        var drafts: [UInt64: Draft] = [:]
+        var removed: Set<UInt64> = []
+        var rootIds: [UInt64]?
+
+        init(
+            components: [AnyUIKitComponentBinding],
+            base: [UInt64: UIKitNode],
+            known: [UInt64: UIKitNode],
+            currentRoots: [UIKitNode],
+            isSnapshot: Bool
+        ) {
+            self.components = components
+            self.base = base
+            self.known = known
+            self.currentRoots = currentRoots
+            self.isSnapshot = isSnapshot
+            self.rootIds = isSnapshot ? [] : nil
+        }
+
+        private func topList() -> [UInt64] {
+            if let existing = rootIds { return existing }
+            let list = currentRoots.map(\.id)
+            rootIds = list
+            return list
+        }
+
+        private func setTopList(_ list: [UInt64]) {
+            rootIds = list
+        }
+
+        private func draft(_ id: UInt64) throws -> Draft {
+            if let existing = drafts[id] { return existing }
+            guard let node = base[id], !removed.contains(id) else {
+                throw Refusal.gap("no node \(id)")
+            }
+            let d = Draft(id: id, binding: node.binding, node: node)
+            draftOrder.append(id)
+            drafts[id] = d
+            return d
+        }
+
+        private func parentOf(_ id: UInt64) throws -> UInt64? {
+            if let d = drafts[id] { return d.parent }
+            guard let node = base[id], !removed.contains(id) else {
+                throw Refusal.gap("no node \(id)")
+            }
+            return node.parent
+        }
+
+        private func childrenOf(_ parent: UInt64) throws -> [UInt64] {
+            if parent == perigeeSurfaceRootId {
+                return topList()
+            }
+            let d = try draft(parent)
+            if let existing = d.children { return existing }
+            let kids = d.node?.children.map(\.id) ?? []
+            d.children = kids
+            return kids
+        }
+
+        private func setChildren(_ kids: [UInt64], of parent: UInt64) throws {
+            if parent == perigeeSurfaceRootId {
+                setTopList(kids)
+            } else {
+                let d = try draft(parent)
+                d.children = kids
+            }
+        }
+
+        @discardableResult
+        private func create(id: UInt64, kind: UInt16) throws -> Draft {
+            let index = Int(kind) - 1
+            guard index >= 0 && index < components.count else {
+                throw Refusal.incompatible("unknown component #\(kind)")
+            }
+            let binding = components[index]
+            if id == perigeeSurfaceRootId || drafts[id] != nil || (base[id] != nil && !removed.contains(id)) {
+                throw Refusal.gap("node \(id) is already there")
+            }
+            let reused = known[id].flatMap { $0.binding === binding ? $0 : nil }
+            let d = Draft(id: id, binding: binding, node: reused)
+            d.parent = nil
+            if let reused {
+                d.props = binding.initialProps
+                d.shared = SharedProps()
+                if !reused.children.isEmpty {
+                    d.children = []
+                }
+            }
+            removed.remove(id)
+            draftOrder.append(id)
+            drafts[id] = d
+            return d
+        }
+
+        private func setProps(_ d: Draft, _ props: PropSet) throws {
+            for (propId, value) in props {
+                do {
+                    if propId < SharedProps.first {
+                        d.props = try d.binding.setProp(d.props, id: propId, value: value)
+                    } else {
+                        d.shared = try d.shared.setting(propId, to: value)
+                    }
+                } catch let error as SchemaError {
+                    throw Refusal.incompatible("node \(d.id): \(error)")
+                }
+            }
+        }
+
+        private func insert(_ d: Draft, parent: UInt64, index: Int32) throws {
+            if d.parent != nil {
+                throw Refusal.gap("node \(d.id) already has a place")
+            }
+            var above = parent
+            while above != perigeeSurfaceRootId {
+                if above == d.id {
+                    throw Refusal.gap("node \(above) would contain itself")
+                }
+                guard let nextParent = try parentOf(above) else { break }
+                above = nextParent
+            }
+            var siblings = try childrenOf(parent)
+            let idx = Int(index)
+            guard idx >= 0 && idx <= siblings.count else {
+                throw Refusal.gap("no place \(index) in node \(parent)")
+            }
+            siblings.insert(d.id, at: idx)
+            try setChildren(siblings, of: parent)
+            d.parent = parent
+        }
+
+        private func detach(_ d: Draft) throws {
+            guard let parent = d.parent else {
+                throw Refusal.gap("node \(d.id) has no place")
+            }
+            var siblings = try childrenOf(parent)
+            if let pos = siblings.firstIndex(of: d.id) {
+                siblings.remove(at: pos)
+            }
+            try setChildren(siblings, of: parent)
+            d.parent = nil
+        }
+
+        private func isNoOpMove(_ d: Draft, parent: UInt64, index: Int32) -> Bool {
+            guard d.parent == parent else { return false }
+            let idx = Int(index)
+            if parent == perigeeSurfaceRootId {
+                if let current = rootIds {
+                    return idx >= 0 && idx < current.count && current[idx] == d.id
+                }
+                return idx >= 0 && idx < currentRoots.count && currentRoots[idx].id == d.id
+            }
+            if let parentDraft = drafts[parent], let current = parentDraft.children {
+                return idx >= 0 && idx < current.count && current[idx] == d.id
+            }
+            let existing = (drafts[parent]?.node ?? base[parent])?.children ?? []
+            return idx >= 0 && idx < existing.count && existing[idx].id == d.id
+        }
+
+        func apply(_ op: Op) throws {
+            switch op {
+            case let .create(id, kind):
+                try create(id: id, kind: kind)
+            case let .set(id, props):
+                try setProps(try draft(id), props)
+            case let .reset(id, propId):
+                let d = try draft(id)
+                do {
+                    if propId < SharedProps.first {
+                        d.props = try d.binding.resetProp(d.props, id: propId)
+                    } else {
+                        d.shared = try d.shared.resetting(propId)
+                    }
+                } catch let error as SchemaError {
+                    throw Refusal.incompatible("node \(id): \(error)")
+                }
+            case let .insert(id, parent, index):
+                try insert(try draft(id), parent: parent, index: index)
+            case let .move(id, parent, index):
+                let d = try draft(id)
+                if !isNoOpMove(d, parent: parent, index: index) {
+                    try detach(d)
+                    try insert(d, parent: parent, index: index)
+                }
+            case let .remove(id):
+                try detach(try draft(id))
+                var doomed: [UInt64] = [id]
+                while let target = doomed.popLast() {
+                    if let existing = drafts.removeValue(forKey: target) {
+                        if let kids = existing.children {
+                            doomed.append(contentsOf: kids)
+                        } else if let existingNode = existing.node {
+                            doomed.append(contentsOf: existingNode.children.map(\.id))
+                        }
+                    } else if let baseNode = base[target] {
+                        doomed.append(contentsOf: baseNode.children.map(\.id))
+                    }
+                    removed.insert(target)
+                }
+            case let .bind(id, binding):
+                let d = try draft(id)
+                if binding.generation <= d.handlers.generation {
+                    throw Refusal.gap("node \(id) has newer handlers")
+                }
+                d.handlers = binding
+            case let .place(id, rect, content, measureRev):
+                let d = try draft(id)
+                d.place = NodePlace(rect: rect, content: content, measureRev: measureRev)
+            }
+        }
+
+        func fill(_ records: [NodeRecord]) throws {
+            for record in records {
+                let d = try create(id: record.id, kind: record.kind)
+                try setProps(d, record.props)
+                d.handlers = record.binding
+                d.place = NodePlace(rect: record.rect, content: record.content, measureRev: record.measureRev)
+                let parent = record.parent ?? perigeeSurfaceRootId
+                let siblings = try childrenOf(parent)
+                try insert(d, parent: parent, index: Int32(siblings.count))
+            }
+            for id in known.keys where drafts[id] == nil {
+                removed.insert(id)
+            }
+        }
+
+        func finish() throws {
+            for id in draftOrder {
+                guard let d = drafts[id] else { continue }
+                if d.parent == nil {
+                    throw Refusal.gap("node \(d.id) has no place")
+                }
+            }
+        }
+    }
+
+    struct Changes {
+        let connected: [UIKitNode]
+        let reset: [UIKitNode]
+        let disconnected: [UIKitNode]
+    }
+
+    /// Validates an entire message and prepares mutations without altering the visible view tree.
+    func stage(_ message: ToRenderer) throws -> Staged {
+        let staged: Staged
+        switch message {
+        case let .batch(batch):
+            if batch.base != revision {
+                throw Refusal.gap("builds on \(batch.base), but \(revision) is here")
+            }
+            staged = Staged(
+                components: components,
+                base: nodes,
+                known: [:],
+                currentRoots: roots,
+                isSnapshot: false
+            )
+            for op in batch.ops {
+                try staged.apply(op)
+            }
+        case let .snapshot(snapshot):
+            staged = Staged(
+                components: components,
+                base: [:],
+                known: nodes,
+                currentRoots: roots,
+                isSnapshot: true
+            )
+            try staged.fill(snapshot.nodes)
+        }
+        try staged.finish()
+        return staged
+    }
+
+    /// Commits staged mutations onto the retained `UIView` hierarchy.
+    /// When a batch has zero structural/geometry ops and only the palette changed, runs the
+    /// paint-only appearance update path with zero layout work!
+    func commit(
+        _ staged: Staged,
+        revision: UInt64,
+        envRev: UInt64,
+        surroundings: UIKitSurroundings,
+        link: SurfaceLink
+    ) -> Changes {
+        let applyID = Self.signposter.makeSignpostID()
+        let applyState = Self.signposter.beginInterval("perigee.apply", id: applyID, "rev=\(revision)")
+        defer { Self.signposter.endInterval("perigee.apply", applyState) }
+
+        let paletteChanged = self.palette != surroundings.palette
+        let isPaletteOnly = !staged.isSnapshot && staged.drafts.isEmpty && staged.removed.isEmpty && staged.rootIds == nil
+
+        if isPaletteOnly {
+            self.palette = surroundings.palette
+            self.surroundings = surroundings
+            self.revision = revision
+            if paletteChanged {
+                let rootTheme = UIKitTheme(palette: surroundings.palette)
+                applyAppearanceOnlyTree(roots, parentTheme: rootTheme, surroundings: surroundings)
+                appearanceOnlyCount += 1
+            }
+            return Changes(connected: [], reset: [], disconnected: [])
+        }
+
+        var created: [UInt64: UIKitNode] = [:]
+        var connected: [UIKitNode] = []
+        var disconnected: [UIKitNode] = []
+        var resetNodes: [UIKitNode] = []
+
+        for id in staged.removed {
+            if let old = nodes[id] {
+                disconnected.append(old)
+            }
+        }
+
+        let rootTheme = UIKitTheme(palette: surroundings.palette)
+
+        for id in staged.draftOrder {
+            guard let draft = staged.drafts[id], draft.node == nil else { continue }
+            if let old = nodes[draft.id] {
+                disconnected.append(old)
+            }
+            let node = UIKitNode(
+                id: draft.id,
+                binding: draft.binding,
+                props: draft.props,
+                shared: draft.shared,
+                children: [],
+                emitter: UIKitEmitter(link: link, node: draft.id, binding: draft.handlers),
+                place: draft.place,
+                surroundings: surroundings,
+                theme: rootTheme
+            )
+            node.handlers = draft.handlers
+            node.measureLink = link
+            node.measureEnvRev = envRev
+            node.lastMeasureRev = draft.place.measureRev
+            node.measureSeq = 0
+            created[draft.id] = node
+            connected.append(node)
+        }
+
+        func resolveNode(_ id: UInt64) -> UIKitNode {
+            if let n = created[id] { return n }
+            return nodes[id]!
+        }
+
+        var dirtyNodes: [UIKitNode] = []
+        var hierarchyChanged = staged.isSnapshot || staged.rootIds != nil
+
+        for id in staged.draftOrder {
+            guard let draft = staged.drafts[id] else { continue }
+            let node = draft.node ?? created[draft.id]!
+            let prevChildren = node.children
+            let nextChildren: [UIKitNode]
+            if let childIds = draft.children {
+                nextChildren = childIds.map(resolveNode)
+                if nextChildren.count != prevChildren.count || zip(nextChildren, prevChildren).contains(where: { $0 !== $1 }) {
+                    hierarchyChanged = true
+                }
+            } else {
+                nextChildren = prevChildren
+            }
+
+            let emitter: UIKitEmitter
+            if draft.handlers == node.handlers && node.measureLink === link {
+                emitter = node.emitter
+            } else {
+                emitter = UIKitEmitter(link: link, node: draft.id, binding: draft.handlers)
+            }
+
+            node.props = draft.props
+            node.shared = draft.shared
+            node.children = nextChildren
+            node.emitter = emitter
+            node.place = draft.place
+            node.surroundings = surroundings
+            node.parent = draft.parent ?? perigeeSurfaceRootId
+
+            if node.measureLink !== link || node.lastMeasureRev != draft.place.measureRev {
+                node.measureLink = link
+                node.measureEnvRev = envRev
+                node.lastMeasureRev = draft.place.measureRev
+                node.measureSeq = 0
+            }
+            if node.handlers.generation != draft.handlers.generation {
+                if draft.node != nil {
+                    resetNodes.append(node)
+                }
+                node.handlers = draft.handlers
+            }
+            dirtyNodes.append(node)
+        }
+
+        if let rootIds = staged.rootIds {
+            roots = rootIds.map(resolveNode)
+        }
+
+        if staged.isSnapshot {
+            var next: [UInt64: UIKitNode] = [:]
+            next.reserveCapacity(staged.drafts.count)
+            for id in staged.draftOrder {
+                guard let draft = staged.drafts[id] else { continue }
+                next[draft.id] = draft.node ?? created[draft.id]!
+            }
+            nodes = next
+        } else {
+            for id in staged.removed {
+                nodes.removeValue(forKey: id)
+            }
+            for (id, node) in created {
+                nodes[id] = node
+            }
+        }
+
+        self.palette = surroundings.palette
+        self.surroundings = surroundings
+        self.revision = revision
+
+        // Apply layout and retained UIView synchronization.
+        let layoutID = Self.signposter.makeSignpostID()
+        let layoutState = Self.signposter.beginInterval("perigee.layout", id: layoutID, "rev=\(revision)")
+        defer { Self.signposter.endInterval("perigee.layout", layoutState) }
+
+        syncViews(
+            parentView: rootView,
+            nodes: roots,
+            parentTheme: rootTheme,
+            surroundings: surroundings,
+            forceAppearance: paletteChanged,
+            dirtySet: Set(dirtyNodes.map(\.id)),
+            syncHierarchy: hierarchyChanged
+        )
+        layoutApplyCount += 1
+
+        return Changes(connected: connected, reset: resetNodes, disconnected: disconnected)
+    }
+
+    private func applyAppearanceOnlyTree(
+        _ list: [UIKitNode],
+        parentTheme: UIKitTheme,
+        surroundings: UIKitSurroundings
+    ) {
+        for node in list {
+            let nodeTheme = node.shared.scopes.isEmpty ? parentTheme : parentTheme.nested(node.shared.scopes)
+            node.theme = nodeTheme
+            node.surroundings = surroundings
+            if let view = node.view {
+                SharedViewStyle.applyAppearanceOnly(to: view, shared: node.shared, theme: nodeTheme)
+                node.binding.updateAppearance(view, for: node)
+            }
+            applyAppearanceOnlyTree(node.children, parentTheme: nodeTheme, surroundings: surroundings)
+        }
+    }
+
+    private func syncViews(
+        parentView: UIView,
+        nodes list: [UIKitNode],
+        parentTheme: UIKitTheme,
+        surroundings: UIKitSurroundings,
+        forceAppearance: Bool,
+        dirtySet: Set<UInt64>,
+        syncHierarchy: Bool
+    ) {
+        let scale = surroundings.scale
+        var desiredSubviews: [UIView] = []
+        desiredSubviews.reserveCapacity(list.count)
+
+        for node in list {
+            let nodeTheme = node.shared.scopes.isEmpty ? parentTheme : parentTheme.nested(node.shared.scopes)
+            node.theme = nodeTheme
+            node.surroundings = surroundings
+
+            let isNew = (node.view == nil)
+            let view: UIView
+            if let existing = node.view {
+                view = existing
+            } else {
+                let created = node.binding.makeView(for: node)
+                created.translatesAutoresizingMaskIntoConstraints = true
+                node.view = created
+                view = created
+            }
+
+            if isNew || dirtySet.contains(node.id) {
+                SharedViewStyle.applyDecoration(to: view, shared: node.shared, theme: nodeTheme, scale: scale)
+                node.binding.updateView(view, for: node)
+                // Direct Taffy frame placement — zero Auto Layout pass.
+                let rect = node.place.rect
+                let targetFrame = CGRect(
+                    x: CGFloat(rect.left) / scale,
+                    y: CGFloat(rect.top) / scale,
+                    width: CGFloat(rect.width) / scale,
+                    height: CGFloat(rect.height) / scale
+                )
+                if view.frame != targetFrame {
+                    view.frame = targetFrame
+                }
+            } else if forceAppearance {
+                SharedViewStyle.applyAppearanceOnly(to: view, shared: node.shared, theme: nodeTheme)
+                node.binding.updateAppearance(view, for: node)
+            }
+
+            desiredSubviews.append(view)
+            let container = node.binding.childContainer(for: view)
+            syncViews(
+                parentView: container,
+                nodes: node.children,
+                parentTheme: nodeTheme,
+                surroundings: surroundings,
+                forceAppearance: forceAppearance,
+                dirtySet: dirtySet,
+                syncHierarchy: syncHierarchy || isNew
+            )
+        }
+
+        if syncHierarchy {
+            let desiredSet = Set(desiredSubviews.map(ObjectIdentifier.init))
+            for sub in parentView.subviews {
+                if !desiredSet.contains(ObjectIdentifier(sub)) && sub.tag == perigeeManagedViewTag {
+                    sub.removeFromSuperview()
+                }
+            }
+            for (index, sub) in desiredSubviews.enumerated() {
+                sub.tag = perigeeManagedViewTag
+                if sub.superview !== parentView {
+                    parentView.insertSubview(sub, at: min(index, parentView.subviews.count))
+                } else if let currentIdx = parentView.subviews.firstIndex(of: sub), currentIdx != index {
+                    parentView.insertSubview(sub, at: min(index, parentView.subviews.count - 1))
+                }
+            }
+        }
+    }
+
+    public func clear() -> [UIKitNode] {
+        let all = Array(nodes.values)
+        nodes.removeAll()
+        roots.removeAll()
+        revision = 0
+        palette = nil
+        surroundings = nil
+        return all
+    }
+}
+
+internal let perigeeManagedViewTag = 0x5045_5249 // "PERI"
+#endif

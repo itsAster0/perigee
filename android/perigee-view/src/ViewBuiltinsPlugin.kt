@@ -1,0 +1,705 @@
+package dev.perigee.view
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextUtils
+import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
+import android.widget.OverScroller
+import dev.perigee.api.ColorPart
+import dev.perigee.api.ColorRole
+import dev.perigee.api.ColorValue
+import dev.perigee.api.ControlMetrics
+import dev.perigee.api.Edges
+import dev.perigee.api.SharedProps
+import dev.perigee.api.TextRecipe
+import dev.perigee.api.TypeRole
+import dev.perigee.builtins.generated.ButtonCodec
+import dev.perigee.builtins.generated.ButtonProps
+import dev.perigee.builtins.generated.ButtonVariant
+import dev.perigee.builtins.generated.ScrollAxis
+import dev.perigee.builtins.generated.ScrollCodec
+import dev.perigee.builtins.generated.ScrollProps
+import dev.perigee.builtins.generated.TextCodec
+import dev.perigee.builtins.generated.TextProps
+import dev.perigee.builtins.generated.ViewCodec
+import dev.perigee.builtins.generated.ViewProps
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * Pure Android View built-in controls for all 13 standard Perigee components (zero Compose, zero Material).
+ * Uses the exact same public [PerigeeViewPlugin] / [ViewComponentBinding] API as external plugins.
+ */
+class ViewBuiltinsPlugin : PerigeeViewPlugin {
+    override val id: String = "@perigee/view-builtins"
+
+    override fun register(registrar: ViewPlatformRegistrar) {
+        registrar.component(ViewBoxBinding)
+        registrar.component(ViewTextBinding)
+        registrar.component(ViewButtonBinding)
+        registrar.component(ViewScrollBinding)
+        registrar.component(ViewImageBinding)
+        registrar.component(ViewSwitchBinding)
+        registrar.component(ViewSliderBinding)
+        registrar.component(ViewTextInputBinding)
+        registrar.component(ViewListBinding)
+        registrar.component(ViewStackBinding)
+        registrar.component(ViewScreenBinding)
+        registrar.component(ViewTabsBinding)
+        registrar.component(ViewSheetBinding)
+    }
+
+    companion object {
+        const val DESIGN: String = "android-view"
+        const val VIEW: String = "@perigee/view-box"
+        const val TEXT: String = "@perigee/view-text"
+        const val BUTTON: String = "@perigee/view-button"
+        const val SCROLL: String = "@perigee/view-scroll"
+        const val IMAGE: String = "@perigee/view-image"
+        const val SWITCH: String = "@perigee/view-switch"
+        const val SLIDER: String = "@perigee/view-slider"
+        const val TEXT_INPUT: String = "@perigee/view-text-input"
+        const val LIST: String = "@perigee/view-list"
+        const val STACK: String = "@perigee/view-stack"
+        const val SCREEN: String = "@perigee/view-screen"
+        const val TABS: String = "@perigee/view-tabs"
+        const val SHEET: String = "@perigee/view-sheet"
+    }
+}
+
+internal fun ButtonVariant.metricKey(): String = "button.${name.lowercase()}"
+
+internal fun ButtonVariant.textRecipe(): TextRecipe = TextRecipe(TypeRole.Label, control = metricKey())
+
+internal data class ViewButtonColors(val fill: Int, val ink: Int, val border: Int?)
+
+internal fun resolveButtonColors(props: ButtonProps, theme: ViewTheme): ViewButtonColors {
+    val role = if (props.destructive) ColorRole.Critical else ColorRole.Accent
+    val fill = theme.resolve(role, ColorPart.Fill)
+    val ink = theme.resolve(role, ColorPart.Ink)
+    val palette = theme.palette
+    return when (props.variant) {
+        ButtonVariant.Filled -> ViewButtonColors(fill, ink, null)
+        ButtonVariant.Tonal -> when {
+            theme.overrides(role) -> ViewButtonColors(fill, ink, null)
+            props.destructive -> ViewButtonColors(palette.criticalTonal, palette.criticalTonalInk, null)
+            else -> ViewButtonColors(palette.tonal, palette.tonalInk, null)
+        }
+        ButtonVariant.Outlined -> ViewButtonColors(0x00000000, fill, palette.outline)
+        ButtonVariant.Plain -> ViewButtonColors(0x00000000, fill, null)
+    }
+}
+
+private val DEFAULT_INK = ColorValue.Role(ColorRole.Surface, ColorPart.Ink)
+
+/** Retained View for `@perigee/view`: box decoration, clip, tap press and TalkBack accessibility. */
+open class PerigeeBoxView(context: Context) : PerigeeCanvasGroup(context) {
+    private var pressHandler: (() -> Unit)? = null
+
+    fun bindBox(node: ViewNodeScope<ViewProps>) {
+        val props = node.props
+        val shared = node.shared
+        val clickable = node.emitter.handles(ViewCodec.ON_PRESS)
+        applySharedStyle(shared, node.theme, node.density)
+        if (clickable) {
+            pressHandler = { node.emit(ViewCodec.onPress()) }
+            isClickable = !props.disabled
+            setOnClickListener {
+                if (!props.disabled) pressHandler?.invoke()
+            }
+        } else {
+            pressHandler = null
+            isClickable = false
+            setOnClickListener(null)
+        }
+        val a11y = resolveAccessibilityMetadata(
+            shared = shared,
+            defaultRoleClassName = if (clickable) "android.widget.Button" else null,
+            interactive = clickable,
+            enabled = !props.disabled,
+            density = node.density,
+        )
+        applyViewAccessibility(this, a11y)
+    }
+}
+
+internal object ViewBoxBinding : ViewComponentBinding<ViewProps> {
+    override val codec = ViewCodec
+    override val id = ViewBuiltinsPlugin.VIEW
+    override val design = ViewBuiltinsPlugin.DESIGN
+    override val behaviors = listOf("accessible_name", "disabled", "focus", "keyboard", "press")
+
+    override fun createView(context: Context): View = PerigeeBoxView(context)
+
+    override fun updateView(view: View, node: ViewNodeScope<ViewProps>) {
+        (view as PerigeeBoxView).bindBox(node)
+    }
+
+    override fun updatePalette(view: View, node: ViewNodeScope<ViewProps>) {
+        (view as PerigeeBoxView).refreshSharedPalette()
+    }
+}
+
+/**
+ * Retained text view that draws the exact engine-measured [android.text.StaticLayout] or
+ * [android.text.BoringLayout] from [ViewTextLayoutCache] directly onto [Canvas] with zero
+ * duplicate measurement, and re-tints via `invalidate()` alone on palette switches.
+ */
+class PerigeeTextView(context: Context) : View(context) {
+    private var props: TextProps = TextCodec.initial
+    private var sharedProps: SharedProps = SharedProps()
+    private var themeScope: ViewTheme = ViewTheme.root { ViewPalette.Light }
+    private var textEnv: ViewTextEnvironment? = null
+    private var hostDensity: Float = 1f
+    private var hostRtl: Boolean = false
+    private val decoration = BoxDecorationPainter()
+
+    // Cached layout reference for the current width so repeated draws need zero map lookups too.
+    private var cachedLayout: Layout? = null
+    private var cachedLayoutWidth: Int = -1
+    private var cachedSpansColored: Boolean = false
+
+    var relayoutCount: Long = 0L
+        private set
+
+    var invalidateCount: Long = 0L
+        private set
+
+    override fun requestLayout() {
+        relayoutCount += 1L
+        super.requestLayout()
+    }
+
+    override fun invalidate() {
+        invalidateCount += 1L
+        super.invalidate()
+    }
+
+    fun bindText(node: ViewNodeScope<TextProps>) {
+        val nextProps = node.props
+        val nextEnv = node.textEnvironment
+        val nextRtl = node.rtl
+        val geometryChanged = props.text != nextProps.text ||
+            props.role != nextProps.role ||
+            props.size != nextProps.size ||
+            props.weight != nextProps.weight ||
+            props.tracking != nextProps.tracking ||
+            props.leading != nextProps.leading ||
+            props.align != nextProps.align ||
+            props.direction != nextProps.direction ||
+            props.maxLines != nextProps.maxLines ||
+            props.ellipsis != nextProps.ellipsis ||
+            textEnv !== nextEnv ||
+            hostRtl != nextRtl
+
+        props = nextProps
+        sharedProps = node.shared
+        themeScope = node.theme
+        textEnv = nextEnv
+        hostDensity = node.density
+        hostRtl = nextRtl
+
+        if (geometryChanged) {
+            cachedLayout = null
+            cachedLayoutWidth = -1
+            cachedSpansColored = props.text.spans.any { it.color != null }
+        }
+
+        val targetAlpha = sharedProps.opacity.toFloat().coerceIn(0f, 1f)
+        if (alpha != targetAlpha) alpha = targetAlpha
+
+        val a11y = resolveAccessibilityMetadata(
+            shared = sharedProps,
+            defaultLabel = props.text.plain.takeIf { it.isNotEmpty() },
+            density = node.density,
+        )
+        applyViewAccessibility(this, a11y)
+        invalidate()
+    }
+
+    /** Palette-only update: drops only colored-span overlay cache and calls `invalidate()` (zero relayout). */
+    fun refreshPalette(theme: ViewTheme) {
+        themeScope = theme
+        if (cachedSpansColored) {
+            cachedLayout = null
+            cachedLayoutWidth = -1
+        }
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0) return
+
+        decoration.drawBackground(canvas, w.toFloat(), h.toFloat(), sharedProps, themeScope, hostDensity)
+
+        val save = if (sharedProps.clip) {
+            canvas.save().also { decoration.applyClip(canvas, w.toFloat(), h.toFloat(), sharedProps, hostDensity) }
+        } else {
+            -1
+        }
+
+        val layout = resolveDrawLayout(w)
+        if (layout != null) {
+            val ink = themeScope.resolve(props.color ?: DEFAULT_INK)
+            layout.paint.color = ink
+            layout.draw(canvas)
+        }
+
+        if (save >= 0) {
+            canvas.restoreToCount(save)
+        }
+        decoration.drawBorder(canvas, w.toFloat(), h.toFloat(), sharedProps, themeScope, hostDensity)
+    }
+
+    private fun resolveDrawLayout(widthPx: Int): Layout? {
+        if (cachedLayout != null && cachedLayoutWidth == widthPx) {
+            return cachedLayout
+        }
+        val env = textEnv ?: return null
+        val recipe = props.toTextRecipe()
+        val spans = props.text.spans
+
+        if (!cachedSpansColored) {
+            val shaped = env.port?.resolveForDraw(
+                environment = env,
+                spans = spans,
+                recipe = recipe,
+                ellipsis = props.ellipsis,
+                maxLines = props.maxLines,
+                rtl = hostRtl,
+                widthPx = widthPx,
+                align = props.align,
+            )
+            val layout = shaped?.layout
+            if (layout != null) {
+                cachedLayout = layout
+                cachedLayoutWidth = widthPx
+                return layout
+            }
+        }
+
+        // Colored spans need ForegroundColorSpan applied with active theme colours.
+        val resolved = resolveTextStyle(recipe, env.styles)
+        val paint = buildTextPaint(
+            resolved = resolved,
+            density = env.density,
+            fontScale = env.fontScale,
+            displayMetrics = env.displayMetrics,
+            color = themeScope.resolve(props.color ?: DEFAULT_INK),
+        )
+        val text = buildTextCharSequence(
+            spans = spans,
+            density = env.density,
+            fontScale = env.fontScale,
+            displayMetrics = env.displayMetrics,
+            paintColor = themeScope::resolve,
+        )
+        val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, widthPx)
+            .setAlignment(layoutAlignment(props.align, hostRtl))
+            .setTextDirection(textDirectionHeuristic(resolved.direction, hostRtl))
+            .setIncludePad(false)
+            .setMaxLines(props.maxLines?.coerceAtLeast(1) ?: Int.MAX_VALUE)
+            .apply {
+                if (props.ellipsis) {
+                    setEllipsize(TextUtils.TruncateAt.END)
+                    setEllipsizedWidth(widthPx)
+                }
+            }
+            .build()
+        cachedLayout = layout
+        cachedLayoutWidth = widthPx
+        return layout
+    }
+}
+
+internal object ViewTextBinding : ViewComponentBinding<TextProps> {
+    override val codec = TextCodec
+    override val id = ViewBuiltinsPlugin.TEXT
+    override val design = ViewBuiltinsPlugin.DESIGN
+    override val behaviors = listOf("accessible_name")
+
+    override fun createView(context: Context): View = PerigeeTextView(context)
+
+    override fun updateView(view: View, node: ViewNodeScope<TextProps>) {
+        (view as PerigeeTextView).bindText(node)
+    }
+
+    override fun updatePalette(view: View, node: ViewNodeScope<TextProps>) {
+        (view as PerigeeTextView).refreshPalette(node.theme)
+    }
+}
+
+/** Pure Android View button with filled/tonal/outlined/plain variants, press feedback, and 48dp a11y target. */
+class PerigeeButtonView(context: Context) : View(context) {
+    private var props: ButtonProps = ButtonCodec.initial
+    private var sharedProps: SharedProps = SharedProps()
+    private var themeScope: ViewTheme = ViewTheme.root { ViewPalette.Light }
+    private var textEnv: ViewTextEnvironment? = null
+    private var hostDensity: Float = 1f
+    private var pressedVisual: Boolean = false
+    private var onPressCallback: (() -> Unit)? = null
+
+    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val rectF = RectF()
+
+    init {
+        isClickable = true
+        isFocusable = true
+    }
+
+    fun bindButton(node: ViewNodeScope<ButtonProps>) {
+        props = node.props
+        sharedProps = node.shared
+        themeScope = node.theme
+        textEnv = node.textEnvironment
+        hostDensity = node.density
+        onPressCallback = { node.emit(ButtonCodec.onPress()) }
+
+        isEnabled = !props.disabled
+        isClickable = !props.disabled
+        setOnClickListener {
+            if (!props.disabled) onPressCallback?.invoke()
+        }
+
+        val targetAlpha = sharedProps.opacity.toFloat().coerceIn(0f, 1f)
+        if (alpha != targetAlpha) alpha = targetAlpha
+
+        val a11y = resolveAccessibilityMetadata(
+            shared = sharedProps,
+            defaultLabel = props.label,
+            defaultRoleClassName = "android.widget.Button",
+            interactive = true,
+            enabled = !props.disabled,
+            density = node.density,
+        )
+        applyViewAccessibility(this, a11y)
+        invalidate()
+    }
+
+    fun refreshPalette(theme: ViewTheme) {
+        themeScope = theme
+        invalidate()
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!props.disabled) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    pressedVisual = true
+                    invalidate()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (pressedVisual) {
+                        pressedVisual = false
+                        invalidate()
+                    }
+                }
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+
+        val colors = resolveButtonColors(props, themeScope)
+        val fade = when {
+            props.disabled -> 0.38f
+            pressedVisual -> 0.82f
+            else -> 1f
+        }
+        val radius = (h / 2f).coerceAtMost(20f * hostDensity)
+
+        if (colors.fill != 0) {
+            fillPaint.color = argbWithAlpha(colors.fill, fade)
+            rectF.set(0f, 0f, w, h)
+            canvas.drawRoundRect(rectF, radius, radius, fillPaint)
+        } else if (pressedVisual && !props.disabled) {
+            fillPaint.color = argbWithAlpha(colors.ink, 0.12f)
+            rectF.set(0f, 0f, w, h)
+            canvas.drawRoundRect(rectF, radius, radius, fillPaint)
+        }
+
+        val border = when {
+            isFocused -> (2f * hostDensity) to themeScope.palette.surfaceInk
+            colors.border != null -> (1f * hostDensity) to argbWithAlpha(colors.border, fade)
+            else -> null
+        }
+        if (border != null) {
+            val (bw, bc) = border
+            computeBorderGeometry(w, h, bw, radius)?.let { g ->
+                strokePaint.color = bc
+                strokePaint.strokeWidth = g.strokeWidth
+                rectF.set(g.left, g.top, g.right, g.bottom)
+                canvas.drawRoundRect(rectF, g.cornerRadius, g.cornerRadius, strokePaint)
+            }
+        }
+
+        val env = textEnv
+        val style = resolveTextStyle(props.variant.textRecipe(), env?.styles ?: ViewTextStyles.Default)
+        val textSizePx = spToPx(style.fontSizeSp, hostDensity, env?.fontScale ?: 1f, env?.displayMetrics)
+        labelPaint.textSize = textSizePx
+        labelPaint.color = argbWithAlpha(colors.ink, fade)
+        val fm = labelPaint.fontMetrics
+        val baseline = h / 2f - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(props.label, w / 2f, baseline, labelPaint)
+    }
+}
+
+internal object ViewButtonBinding : ViewComponentBinding<ButtonProps> {
+    override val codec = ButtonCodec
+    override val id = ViewBuiltinsPlugin.BUTTON
+    override val design = ViewBuiltinsPlugin.DESIGN
+    override val behaviors = listOf("accessible_name", "disabled", "focus", "keyboard", "press")
+    override val variants = ButtonVariant.entries.map { it.name.lowercase() }
+
+    override val metrics: Map<String, ControlMetrics> = ButtonVariant.entries.associate { variant ->
+        val horizontal = if (variant == ButtonVariant.Plain) 12f else 24f
+        variant.metricKey() to ControlMetrics(
+            inset = Edges(horizontal, 8f, horizontal, 8f),
+            minWidth = 58f,
+            minHeight = 40f,
+        )
+    }
+
+    override fun createView(context: Context): View = PerigeeButtonView(context)
+
+    override fun updateView(view: View, node: ViewNodeScope<ButtonProps>) {
+        (view as PerigeeButtonView).bindButton(node)
+    }
+
+    override fun updatePalette(view: View, node: ViewNodeScope<ButtonProps>) {
+        (view as PerigeeButtonView).refreshPalette(node.theme)
+    }
+}
+
+/**
+ * Pure Android [ViewGroup] scroll container owning its own scroll offset and native [OverScroller]
+ * fling physics, placing children inside [contentGroup] at `Place.content`.
+ */
+open class PerigeeScrollView(
+    context: Context,
+    val contentGroup: PerigeeCanvasGroup = PerigeeCanvasGroup(context),
+) : ViewGroup(context) {
+    protected var scrollAxis: ScrollAxis = ScrollAxis.Vertical
+    protected var contentWidthPx: Int = 0
+    protected var contentHeightPx: Int = 0
+    private val scroller = OverScroller(context)
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val minFlingVelocity = ViewConfiguration.get(context).scaledMinimumFlingVelocity
+    private val maxFlingVelocity = ViewConfiguration.get(context).scaledMaximumFlingVelocity
+    private var velocityTracker: VelocityTracker? = null
+    private var lastTouchX: Float = 0f
+    private var lastTouchY: Float = 0f
+    private var dragging: Boolean = false
+
+    private var sharedProps: SharedProps = SharedProps()
+    private var themeScope: ViewTheme? = null
+    private var hostDensity: Float = 1f
+    private val decoration = BoxDecorationPainter()
+
+    init {
+        setWillNotDraw(false)
+        clipChildren = true
+        addView(contentGroup, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    fun bindScroll(node: ViewNodeScope<ScrollProps>) {
+        scrollAxis = node.props.axis
+        val content = node.contentSize
+        val nextW = (content?.width ?: node.rect.width).coerceAtLeast(0)
+        val nextH = (content?.height ?: node.rect.height).coerceAtLeast(0)
+        val extentChanged = nextW != contentWidthPx || nextH != contentHeightPx
+        contentWidthPx = nextW
+        contentHeightPx = nextH
+        applyContainerShared(node.shared, node.theme, node.density)
+        if (extentChanged) {
+            requestLayout()
+            clampScrollOffset()
+        }
+    }
+
+    protected fun applyContainerShared(shared: SharedProps, theme: ViewTheme, density: Float) {
+        sharedProps = shared
+        themeScope = theme
+        hostDensity = density
+        val targetAlpha = shared.opacity.toFloat().coerceIn(0f, 1f)
+        if (alpha != targetAlpha) alpha = targetAlpha
+        applyViewAccessibility(this, resolveAccessibilityMetadata(shared, density = density))
+        invalidate()
+    }
+
+    fun refreshPalette(theme: ViewTheme) {
+        themeScope = theme
+        invalidate()
+    }
+
+    protected fun maxScrollX(): Int = (contentWidthPx - width).coerceAtLeast(0)
+    protected fun maxScrollY(): Int = (contentHeightPx - height).coerceAtLeast(0)
+
+    protected fun clampScrollOffset() {
+        val targetX = if (scrollAxis == ScrollAxis.Horizontal) scrollX.coerceIn(0, maxScrollX()) else 0
+        val targetY = if (scrollAxis == ScrollAxis.Vertical) scrollY.coerceIn(0, maxScrollY()) else 0
+        if (targetX != scrollX || targetY != scrollY) {
+            scrollTo(targetX, targetY)
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        val h = MeasureSpec.getSize(heightMeasureSpec)
+        setMeasuredDimension(w, h)
+        val cw = contentWidthPx.coerceAtLeast(w)
+        val ch = contentHeightPx.coerceAtLeast(h)
+        contentGroup.measure(
+            MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(ch, MeasureSpec.EXACTLY),
+        )
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val w = (r - l).coerceAtLeast(0)
+        val h = (b - t).coerceAtLeast(0)
+        val cw = contentWidthPx.coerceAtLeast(w)
+        val ch = contentHeightPx.coerceAtLeast(h)
+        contentGroup.layout(0, 0, cw, ch)
+        clampScrollOffset()
+    }
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (!scroller.isFinished) scroller.abortAnimation()
+                lastTouchX = ev.x
+                lastTouchY = ev.y
+                dragging = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = abs(ev.x - lastTouchX)
+                val dy = abs(ev.y - lastTouchY)
+                val shouldScroll = if (scrollAxis == ScrollAxis.Horizontal) {
+                    dx > touchSlop && dx > dy && maxScrollX() > 0
+                } else {
+                    dy > touchSlop && dy > dx && maxScrollY() > 0
+                }
+                if (shouldScroll) {
+                    dragging = true
+                    lastTouchX = ev.x
+                    lastTouchY = ev.y
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dragging = false
+        }
+        return dragging
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val tracker = velocityTracker ?: VelocityTracker.obtain().also { velocityTracker = it }
+        tracker.addMovement(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (!scroller.isFinished) scroller.abortAnimation()
+                lastTouchX = event.x
+                lastTouchY = event.y
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = (lastTouchX - event.x).roundToInt()
+                val dy = (lastTouchY - event.y).roundToInt()
+                lastTouchX = event.x
+                lastTouchY = event.y
+                val nextX = if (scrollAxis == ScrollAxis.Horizontal) (scrollX + dx).coerceIn(0, maxScrollX()) else 0
+                val nextY = if (scrollAxis == ScrollAxis.Vertical) (scrollY + dy).coerceIn(0, maxScrollY()) else 0
+                scrollTo(nextX, nextY)
+                onScrollPositionChanged(moving = true)
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                tracker.computeCurrentVelocity(1000, maxFlingVelocity.toFloat())
+                val vx = if (scrollAxis == ScrollAxis.Horizontal) (-tracker.xVelocity).roundToInt() else 0
+                val vy = if (scrollAxis == ScrollAxis.Vertical) (-tracker.yVelocity).roundToInt() else 0
+                if (abs(vx) >= minFlingVelocity || abs(vy) >= minFlingVelocity) {
+                    scroller.fling(scrollX, scrollY, vx, vy, 0, maxScrollX(), 0, maxScrollY())
+                    postInvalidateOnAnimation()
+                } else {
+                    onScrollPositionChanged(moving = false)
+                }
+                recycleVelocityTracker()
+                dragging = false
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                recycleVelocityTracker()
+                dragging = false
+                onScrollPositionChanged(moving = false)
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun computeScroll() {
+        if (scroller.computeScrollOffset()) {
+            scrollTo(scroller.currX, scroller.currY)
+            onScrollPositionChanged(moving = !scroller.isFinished)
+            postInvalidateOnAnimation()
+        }
+    }
+
+    protected open fun onScrollPositionChanged(moving: Boolean) {}
+
+    private fun recycleVelocityTracker() {
+        velocityTracker?.recycle()
+        velocityTracker = null
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val theme = themeScope
+        if (theme != null && sharedProps.background != null) {
+            decoration.drawBackground(
+                canvas,
+                (width + scrollX).toFloat(),
+                (height + scrollY).toFloat(),
+                sharedProps,
+                theme,
+                hostDensity,
+            )
+        }
+        super.onDraw(canvas)
+    }
+}
+
+internal object ViewScrollBinding : ViewComponentBinding<ScrollProps> {
+    override val codec = ScrollCodec
+    override val id = ViewBuiltinsPlugin.SCROLL
+    override val design = ViewBuiltinsPlugin.DESIGN
+    override val behaviors = listOf("scroll")
+
+    override fun createView(context: Context): View = PerigeeScrollView(context)
+
+    override fun updateView(view: View, node: ViewNodeScope<ScrollProps>) {
+        (view as PerigeeScrollView).bindScroll(node)
+    }
+
+    override fun updatePalette(view: View, node: ViewNodeScope<ScrollProps>) {
+        (view as PerigeeScrollView).refreshPalette(node.theme)
+    }
+
+    override fun childContainer(view: View): PerigeeCanvasGroup = (view as PerigeeScrollView).contentGroup
+}
