@@ -1,0 +1,16 @@
+{
+  "component": "@example/chip",
+  "luau": "Chip",
+  "version": "1.0",
+  "doc": "An icon and a short action label.",
+  "style": ["item"],
+  "children": "none",
+  "measure": { "text": { "text": "label", "role": { "fixed": "label" }, "frame": { "metric": "chip" } } },
+  "a11y": { "role": "button", "name_from": "label" },
+  "behaviors": ["accessible_name", "focus", "keyboard", "press"],
+  "props": [
+    { "id": 1, "name": "label", "type": "string", "required": true },
+    { "id": 2, "name": "icon", "type": { "choice": ["add", "check"] }, "default": "add", "effect": "paint" }
+  ],
+  "events": [{ "id": 1, "name": "on_press" }]
+}

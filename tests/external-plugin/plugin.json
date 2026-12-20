@@ -1,0 +1,10 @@
+{
+  "id": "@example/chips",
+  "version": "1.0",
+  "platforms": ["android"],
+  "rust": "example_chip::Chips",
+  "android": {
+    "package": "dev.example.chips.generated",
+    "plugin": "dev.example.chips.ChipPlugin"
+  }
+}

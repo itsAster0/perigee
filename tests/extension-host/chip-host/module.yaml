@@ -1,0 +1,19 @@
+product: android/app
+
+settings:
+  android:
+    applicationId: dev.example.chiphost
+    namespace: dev.example.chiphost
+    minSdk: 28
+    abiFilters: [arm64-v8a]
+  compose:
+    enabled: true
+  jvm:
+    jdk:
+      version: 26
+
+dependencies:
+  - //android/perigee-boltffi
+  - //android/perigee-compose
+  - androidx.activity:activity-compose:1.13.0
+  - //tests/external-plugin/chip

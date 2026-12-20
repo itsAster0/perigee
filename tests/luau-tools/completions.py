@@ -64,24 +64,24 @@ class Server:
                 return message["result"]
 
 
-def main():
+def main(root, folder, module, cases):
     server = Server()
     server.request(
         "initialize",
         {
             "processId": None,
-            "rootUri": ROOT.as_uri(),
-            "workspaceFolders": [{"uri": ROOT.as_uri(), "name": "luau-tools"}],
+            "rootUri": root.as_uri(),
+            "workspaceFolders": [{"uri": root.as_uri(), "name": "luau-tools"}],
             "capabilities": {"workspace": {"configuration": True}},
             "initializationOptions": {},
         },
     )
     server.send({"method": "initialized", "params": {}})
     failed = False
-    for number, (source, wanted, unwanted) in enumerate(CASES):
-        uri = (ROOT / "valid" / f"probe{number}.luau").as_uri()
+    for number, (source, wanted, unwanted) in enumerate(cases):
+        uri = (root / folder / f"probe{number}.luau").as_uri()
         line = len(source[: source.index("|")])
-        text = 'local ui = require("@perigee/std")\n' + source.replace("|", "")
+        text = f'local ui = require("{module}")\n' + source.replace("|", "")
         document = {"uri": uri, "languageId": "luau", "version": 1, "text": text}
         server.send({"method": "textDocument/didOpen", "params": {"textDocument": document}})
         result = server.request(
@@ -100,7 +100,12 @@ def main():
             print(f"PASS {source}")
     server.request("shutdown", None)
     server.send({"method": "exit"})
-    sys.exit(failed)
+    return failed
 
 
-main()
+failed = main(ROOT, "valid", "@perigee/std", CASES)
+failed |= main(ROOT.parent / "extension-host", "lua", "@example/chips", [
+    ("return ui.Chip({ | })", ["icon", "label", "on_press"], ["variant"]),
+    ('return ui.Chip({ label = "Go", icon = "|" })', ["add", "check"], ["filled"]),
+])
+sys.exit(failed)

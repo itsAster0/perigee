@@ -1,0 +1,11 @@
+[workspace]
+
+[package]
+name = "example-chip"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+perigee-sdk = { path = "../../crates/perigee-sdk" }
+perigee-types = { path = "../../crates/perigee-types" }

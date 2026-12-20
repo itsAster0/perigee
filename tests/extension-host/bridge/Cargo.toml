@@ -1,0 +1,24 @@
+[workspace]
+
+[package]
+name = "cards-bridge"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+example-chip = { path = "../../external-plugin" }
+perigee-builtins = { path = "../../../crates/perigee-builtins" }
+perigee-core = { path = "../../../crates/perigee-core" }
+perigee-ffi = { path = "../../../crates/perigee-ffi" }
+perigee-luau = { path = "../../../crates/perigee-luau" }
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+panic = "unwind"
+# Line tables for the symbol archive. The shipped library is stripped.
+debug = 1

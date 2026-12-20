@@ -5,3 +5,5 @@ modules:
   - android/perigee-compose
   - samples/cards/android
   - samples/cards/checks
+  - tests/extension-host/chip-host
+  - tests/external-plugin/chip

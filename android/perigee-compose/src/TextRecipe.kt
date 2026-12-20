@@ -55,3 +55,7 @@ internal fun annotated(spans: List<TextSpan>, paint: ((ColorValue) -> Color)? = 
         }
     }
 }
+
+/** Resolve a control's measurement recipe against the typography of this surface. */
+@androidx.compose.runtime.Composable
+fun textStyleFor(recipe: TextRecipe): TextStyle = textStyleFor(recipe, LocalTextEnvironment.current())

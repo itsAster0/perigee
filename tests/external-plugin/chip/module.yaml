@@ -1,0 +1,17 @@
+# Draws what an engine sends. It knows the interfaces in perigee-api and no transport.
+product:
+  type: kmp/lib
+  platforms: [android]
+
+settings:
+  android:
+    namespace: dev.example.chips
+    minSdk: 28
+  compose:
+    enabled: true
+  jvm:
+    jdk:
+      version: 26
+
+dependencies:
+  - //android/perigee-compose: exported

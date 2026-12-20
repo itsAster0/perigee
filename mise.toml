@@ -30,6 +30,11 @@ perigee check tests/luau-tools/valid
 perigee generate --app samples/cards
 perigee test samples/cards/lua
 perigee test samples/cards/diagnostics
+perigee generate --plugin tests/external-plugin --check
+perigee generate --app tests/extension-host
+perigee check tests/extension-host/lua
+cargo fmt --manifest-path tests/external-plugin/Cargo.toml --check
+cargo test --manifest-path tests/external-plugin/Cargo.toml --locked
 # The runtime itself, including the parts that no pack may import.
 luau-analyze --mode=strict tests/luau-tools/.perigee/luau/*/*.luau
 """
@@ -40,12 +45,15 @@ run = """
 set -eu
 perigee() { cargo run --quiet -p perigee-cli -- "$@"; }
 perigee generate --plugin crates/perigee-builtins
+perigee generate --plugin tests/external-plugin
+perigee generate --app tests/extension-host
 perigee generate --app tests/luau-tools
 perigee generate --app samples/cards
 """
 
 [tasks.check-completions]
 description = "What the editor offers. Run after changing the generator, lua/std or the Luau tools"
+depends = ["extension-assets"]
 run = "uv run --no-project tests/luau-tools/completions.py"
 
 [tasks.bindings]
@@ -84,7 +92,7 @@ cp samples/cards/android/assets/* tests/text-corpus/corpus.json samples/cards/ch
 
 [tasks.check-android]
 description = "Compile and test the Kotlin modules. Needs the Android SDK and NDK"
-depends = ["bindings", "cards-assets"]
+depends = ["bindings", "cards-assets", "extension-assets"]
 run = "kotlin test"
 
 [tasks.reference-build]
@@ -107,3 +115,29 @@ run = "uv run --no-project samples/bench/bench.py size"
 description = "Build the signed Cards release for emulator benchmarks"
 depends = ["bindings", "cards-assets"]
 run = "uv run --no-project samples/bench/bench.py build cards"
+
+[tasks.extension-bridge]
+dir = "tests/extension-host/bridge"
+run = """
+set -eu
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+export CXX_aarch64_linux_android="$(echo "$ANDROID_HOME"/ndk/28.2.13676358/toolchains/llvm/prebuilt/*/bin)/aarch64-linux-android28-clang++"
+export CXXSTDLIB_aarch64_linux_android=c++_static
+boltffi pack android --release --deny-skipped
+"""
+
+[tasks.extension-assets]
+run = """
+set -eu
+mkdir -p tests/extension-host/chip-host/assets
+cargo run --quiet --locked -p perigee-cli -- generate --app tests/extension-host
+cargo run --quiet --locked -p perigee-cli -- pack build tests/extension-host/lua --out tests/extension-host/chip-host/assets/chip.bundle
+"""
+
+[tasks.extension-build]
+depends = ["bindings", "extension-assets", "extension-bridge"]
+run = """
+set -eu
+diff -r android/perigee-boltffi/src/generated/dev build/chip/fixture-bindings/dev
+uv run --no-project tests/extension-host/build.py
+"""
