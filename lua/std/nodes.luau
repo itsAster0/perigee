@@ -170,15 +170,44 @@ local function fill(up: Slot, items: { Slot })
 	end
 end
 
+-- The most surviving slots that can stay because they are already in the right order.
+local function longest_run(order: { Slot }, old_index: { [Slot]: number }): { [Slot]: true }
+	-- For each length, the `order` index and `old` index of the run that ends earliest.
+	local ends: { number } = {}
+	local end_pos: { number } = {}
+	local back: { [number]: number } = {}
+	for index = 1, #order do
+		local pos = old_index[order[index]]
+		if pos ~= nil then
+			local lo = 1
+			local hi = #ends + 1
+			while lo < hi do
+				local mid = math.floor((lo + hi) / 2)
+				if end_pos[mid] < pos then
+					lo = mid + 1
+				else
+					hi = mid
+				end
+			end
+			if lo > 1 then
+				back[index] = ends[lo - 1]
+			end
+			ends[lo] = index
+			end_pos[lo] = pos
+		end
+	end
+	local stay: { [Slot]: true } = {}
+	local next_index: number? = if #ends > 0 then ends[#ends] else nil
+	while next_index ~= nil do
+		stay[order[next_index]] = true
+		next_index = back[next_index]
+	end
+	return stay
+end
+
 -- For rows that stay: `order` is the new content. Only rows that are new or out of order move.
 local function arrange(up: Slot, order: { Slot })
 	local old = up.items
-	local stays: { [Slot]: true } = {}
-	for _, slot in order do
-		if slot.up then
-			stays[slot] = true
-		end
-	end
 	for index, slot in order do
 		slot.up, slot.index = up, index
 	end
@@ -187,19 +216,20 @@ local function arrange(up: Slot, order: { Slot })
 	if not parent then
 		return
 	end
+	local stay: { [Slot]: true } = {}
+	if #old > 0 and #order > 0 then
+		local old_index: { [Slot]: number } = {}
+		for index, slot in old do
+			old_index[slot] = index
+		end
+		stay = longest_run(order, old_index)
+	end
 	local before = following(up)
-	local at = #old
-	local moved: { [Slot]: true } = {}
 	for index = #order, 1, -1 do
 		local slot = order[index]
-		while at > 0 and (moved[old[at]] or not stays[old[at]]) do
-			at -= 1
-		end
-		if at > 0 and old[at] == slot then
-			at -= 1
+		if stay[slot] then
 			before = first(slot) or before
 		else
-			moved[slot] = true
 			before = place(slot, parent, before)
 		end
 	end

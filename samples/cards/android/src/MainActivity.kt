@@ -89,18 +89,21 @@ class CardsModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun mount(): Session {
-        unmount()
         val app = getApplication<Application>()
         val nextFeed = Feed(loadCards(app))
-        val nextSession = Session.cards(app, nextFeed)
+        val existing = session
         feed = nextFeed
+        if (existing != null) {
+            existing.remount(nextFeed::input)
+            return existing
+        }
+        val nextSession = Session.cards(app, nextFeed)
         session = nextSession
         return nextSession
     }
 
     fun unmount() {
-        session?.end()
-        session = null
+        session?.unmount()
         feed = null
     }
 
@@ -109,14 +112,16 @@ class CardsModel(app: Application) : AndroidViewModel(app) {
         val currentSession = session ?: return
         val host = currentSession.host ?: return
         val start = System.nanoTime()
-        val (key, value) = currentFeed.update(kind)
-        currentSession.update()
-        if (timed) onTick?.invoke(kind, key, value, start, host)
+        val update = currentFeed.update(kind)
+        currentSession.update(update.input)
+        if (timed) onTick?.invoke(kind, update.key, update.value, start, host)
     }
 
     override fun onCleared() {
         main.removeCallbacks(ticker)
-        unmount()
+        session?.end()
+        session = null
+        feed = null
     }
 }
 

@@ -93,6 +93,39 @@ const REPORTS_PER_TURN: usize = 16;
 const MAX_ISLAND_RELAYOUTS: usize = 4;
 const MAX_ENV_KEYS: usize = 64;
 
+/// Retains the most recent host input only when `dev-tools` and debug mode are enabled so hot
+/// reload can replay it without cloning or holding the `Value` tree in release builds.
+#[derive(Clone, Default)]
+struct RetainedInput {
+    #[cfg(feature = "dev-tools")]
+    value: Option<Value>,
+}
+
+#[cfg(not(feature = "dev-tools"))]
+const _: () = assert!(std::mem::size_of::<RetainedInput>() == 0);
+
+impl RetainedInput {
+    fn record(&mut self, debug: bool, value: &Value) {
+        #[cfg(feature = "dev-tools")]
+        if debug {
+            self.value = Some(value.clone());
+        }
+        #[cfg(not(feature = "dev-tools"))]
+        let _ = (debug, value);
+    }
+
+    fn cloned(&self) -> Option<Value> {
+        #[cfg(feature = "dev-tools")]
+        {
+            self.value.clone()
+        }
+        #[cfg(not(feature = "dev-tools"))]
+        {
+            None
+        }
+    }
+}
+
 pub(crate) struct Surface {
     // Drops first, on the thread that made it.
     vm: Box<dyn ScriptVm>,
@@ -108,7 +141,7 @@ pub(crate) struct Surface {
     pending_stream_events: VecDeque<ReadyStreamEvent>,
     env: Arc<Env>,
     env_rev: EnvRev,
-    last_input: Option<Value>,
+    last_input: RetainedInput,
     selection: Option<Arc<DesignSelection>>,
     reload_state: ReloadState,
     /// Committed, and not laid out yet.
@@ -211,7 +244,7 @@ impl Surface {
             pending_stream_events: VecDeque::new(),
             env: Arc::new(arrival.env),
             env_rev: EnvRev::default(),
-            last_input: None,
+            last_input: RetainedInput::default(),
             selection,
             reload_state: ReloadState::Fresh,
             changes: Changes::default(),
@@ -236,7 +269,7 @@ impl Surface {
         // The first screen already has them.
         let input = surface.mail.take_input();
         if let Some((value, _)) = &input {
-            surface.last_input = Some(value.clone());
+            surface.last_input.record(ports.debug, value);
         }
         surface.enter(ports, |vm, host| {
             vm.dispatch(&env, host)?;
@@ -344,7 +377,7 @@ impl Surface {
             _context: context,
         };
         let env = ScriptInput::Env(replacement.env.clone());
-        let preserved = replacement.last_input.clone();
+        let preserved = replacement.last_input.cloned();
         replacement.enter(ports, |vm, host| {
             vm.dispatch(&env, host)?;
             if let Some(value) = preserved {
@@ -854,7 +887,7 @@ impl Surface {
             self.enter(ports, |vm, host| vm.dispatch(&ScriptInput::Again, host))?;
         }
         if let Some((value, _room)) = self.mail.take_input() {
-            self.last_input = Some(value.clone());
+            self.last_input.record(ports.debug, &value);
             let input = ScriptInput::Data(value);
             self.enter(ports, |vm, host| vm.dispatch(&input, host))?;
         }
@@ -1358,5 +1391,43 @@ impl Host for Turn<'_, '_> {
 
     fn request_stream_snapshot(&mut self, stream: StreamId) {
         self.streams.request_snapshot(stream);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(feature = "dev-tools")]
+    #[test]
+    fn last_input_is_retained_only_when_debug_is_enabled() {
+        let mut retained = RetainedInput::default();
+        assert_eq!(retained.cloned(), None);
+
+        let initial = Value::record([("title", Value::from("release"))]);
+        retained.record(false, &initial);
+        assert_eq!(
+            retained.cloned(),
+            None,
+            "release mode must not clone or retain input"
+        );
+
+        let first = Value::record([("title", Value::from("first"))]);
+        retained.record(true, &first);
+        assert_eq!(retained.cloned(), Some(first));
+
+        let updated = Value::record([("title", Value::from("updated"))]);
+        retained.record(true, &updated);
+        assert_eq!(retained.cloned(), Some(updated.clone()));
+        assert_eq!(retained.clone().cloned(), Some(updated));
+    }
+
+    #[cfg(not(feature = "dev-tools"))]
+    #[test]
+    fn last_input_is_omitted_without_dev_tools() {
+        assert_eq!(std::mem::size_of::<RetainedInput>(), 0);
+        let mut retained = RetainedInput::default();
+        retained.record(true, &Value::record([("title", Value::from("never"))]));
+        assert_eq!(retained.cloned(), None);
     }
 }

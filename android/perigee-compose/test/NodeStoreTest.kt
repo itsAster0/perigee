@@ -560,4 +560,357 @@ class NodeStoreTest {
         assertNull(borderGeometry(Size(0f, 10f), border = 2f, radius = 4f))
         assertNull(borderGeometry(Size(10f, 10f), border = 0f, radius = 4f))
     }
+
+    @Test
+    fun incremental_batch_commits_create_set_move_remove_and_replace() {
+        val rig = Rig().start()
+        val initial = ToRenderer.Snapshot(
+            target(), revision = 1, environment = 1,
+            nodes = listOf(
+                record(1, VIEW, parent = null),
+                record(2, VIEW, parent = 1),
+                record(3, TEXT, parent = 2, text = "leaf"),
+                record(4, PAD, parent = 1, generation = 1),
+                record(5, VIEW, parent = null),
+            ),
+        )
+        rig.receive(initial)
+        assertEquals(5, rig.store.size)
+        assertEquals(listOf(1L, 5L), rig.store.roots.map { it.id })
+        val node1 = rig.node(1)
+        val node2 = rig.node(2)
+        val node3 = rig.node(3)
+        val node4 = rig.node(4)
+        val node5 = rig.node(5)
+        val look5Before = node5.look
+
+        // Create + Set + Insert + Place under node 2 (root 5 and node 1 untouched).
+        val look1Before = node1.look
+        rig.receive(
+            batch(
+                Op.Create(6, TEXT),
+                say("added", node = 6),
+                Op.Insert(6, 2, 1),
+                Op.Place(6, PxRect(1, 2, 30, 40), null),
+                base = 1, revision = 2,
+            ),
+        )
+        assertEquals(6, rig.store.size)
+        assertEquals("added", rig.text(6))
+        assertEquals(listOf(3L, 6L), rig.node(2).look.children.map { it.id })
+        assertEquals(2L, rig.node(6).parent)
+        assertSame(look1Before, rig.node(1).look, "untouched ancestor must not rebuild Look")
+        assertSame(look5Before, rig.node(5).look, "untouched root must not rebuild Look")
+
+        // Single-node Set + Place leaves roots and unrelated nodes untouched.
+        val rootsBefore = rig.store.roots
+        val look2Before = rig.node(2).look
+        rig.receive(
+            batch(
+                say("updated", node = 3),
+                Op.Place(3, PxRect(4, 5, 60, 20), null),
+                base = 2, revision = 3,
+            ),
+        )
+        assertEquals("updated", rig.text(3))
+        assertEquals(PxRect(4, 5, 60, 20), rig.node(3).place.rect)
+        assertSame(rootsBefore, rig.store.roots)
+        assertSame(look2Before, rig.node(2).look)
+        assertSame(node3, rig.node(3))
+
+        // No-op Move (same parent, same index) and root no-op Move leave Look and roots identical.
+        val look2BeforeNoOp = rig.node(2).look
+        rig.receive(
+            batch(
+                Op.Move(3, 2, 0),
+                Op.Move(5, SURFACE, 1),
+                base = 3, revision = 4,
+            ),
+        )
+        assertSame(look2BeforeNoOp, rig.node(2).look)
+        assertSame(rootsBefore, rig.store.roots)
+
+        // Move child across containers (move 6 from 2 to 5) and reorder roots (move 5 to 0).
+        val look6Before = rig.node(6).look
+        rig.receive(
+            batch(
+                Op.Move(6, 5, 0),
+                Op.Move(5, SURFACE, 0),
+                base = 4, revision = 5,
+            ),
+        )
+        assertEquals(listOf(5L, 1L), rig.store.roots.map { it.id })
+        assertEquals(listOf(3L), rig.node(2).look.children.map { it.id })
+        assertEquals(listOf(6L), rig.node(5).look.children.map { it.id })
+        assertEquals(5L, rig.node(6).parent)
+        assertSame(look6Before, rig.node(6).look)
+
+        // Remove nested subtree (2 -> 3) drops both parent and descendant from the store.
+        rig.receive(batch(Op.Remove(2), base = 5, revision = 6))
+        assertEquals(4, rig.store.size)
+        assertNull(rig.store[2])
+        assertNull(rig.store[3])
+        assertEquals(listOf(4L), rig.node(1).look.children.map { it.id })
+
+        // Replace node 4 (PAD -> TEXT) under the same ID in one incremental batch.
+        rig.receive(
+            batch(
+                Op.Remove(4),
+                Op.Create(4, TEXT),
+                say("replaced", node = 4),
+                Op.Insert(4, 1, 0),
+                base = 6, revision = 7,
+            ),
+        )
+        assertEquals(4, rig.store.size)
+        assertNotEquals(node4, rig.node(4))
+        assertEquals("replaced", rig.text(4))
+        assertSame(rig.node(4), rig.node(1).look.children.single())
+        assertEquals(listOf("connect 4", "disconnect 4"), rig.pad.journal)
+
+        // Snapshot repair after incremental edits keeps matching nodes and prunes dropped ones.
+        val replacementText4 = rig.node(4)
+        rig.receive(
+            ToRenderer.Snapshot(
+                target(), revision = 8, environment = 1,
+                nodes = listOf(
+                    record(1, VIEW, parent = null),
+                    record(4, TEXT, parent = 1, text = "kept"),
+                ),
+            ),
+        )
+        assertEquals(2, rig.store.size)
+        assertSame(node1, rig.node(1))
+        assertSame(replacementText4, rig.node(4))
+        assertEquals("kept", rig.text(4))
+        assertNull(rig.store[5])
+        assertNull(rig.store[6])
+        assertEquals(listOf(1L), rig.store.roots.map { it.id })
+    }
+
+    @Test
+    fun stage_and_commit_failure_leave_store_unchanged() {
+        class ExplodingProps(val failOnEquals: Boolean = false) {
+            override fun equals(other: Any?): Boolean {
+                if (failOnEquals || (other as? ExplodingProps)?.failOnEquals == true) {
+                    throw IllegalStateException("boom")
+                }
+                return other is ExplodingProps
+            }
+
+            override fun hashCode(): Int = failOnEquals.hashCode()
+        }
+
+        val explodingCodec = object : dev.perigee.api.ComponentCodec<ExplodingProps> {
+            override val name = "@test/exploding"
+            override val version = "1.0"
+            override val fingerprint = 2L
+            override val initial = ExplodingProps()
+            override fun set(props: ExplodingProps, id: Int, value: PropValue) =
+                ExplodingProps(failOnEquals = value.bool())
+            override fun reset(props: ExplodingProps, id: Int) = initial
+        }
+        val explodingBinding = object : ComponentBinding<ExplodingProps> {
+            override val codec = explodingCodec
+            override val id = "@test/exploding-control"
+            override val design = "@test/design"
+            override val behaviors = emptyList<String>()
+
+            @androidx.compose.runtime.Composable
+            override fun Render(node: NodeScope<ExplodingProps>, modifier: androidx.compose.ui.Modifier) = Unit
+        }
+        val pad = PadBinding()
+        val bindings = components(pad) + explodingBinding
+        val explodingKind = bindings.size
+        val store = NodeStore(bindings)
+        val link = object : Link {
+            override fun send(node: Long, generation: Int, payload: EventPayload) = Unit
+            override fun reportIsland(
+                node: Long, envRev: Long, measureRev: Long, sequence: Long, widthPx: Int, heightPx: Int,
+            ) = Unit
+        }
+        val env1 = surroundings()
+        val initial = ToRenderer.Snapshot(
+            target(), revision = 1, environment = 1,
+            nodes = listOf(
+                record(1, VIEW, parent = null),
+                record(2, TEXT, parent = 1, text = "one"),
+                record(3, PAD, parent = 1, generation = 1),
+                record(4, explodingKind, parent = 1),
+            ),
+        )
+        store.commit(store.stage(initial), revision = 1, envRev = 1, surroundings = env1, link = link)
+        assertEquals(4, store.size)
+        val oldPad = store[3]!!
+        val oldRoot = store[1]!!
+
+        // 1. Staging failure mid-batch leaves store untouched.
+        assertFailsWith<Refusal.Gap> {
+            store.stage(
+                batch(
+                    Op.Create(5, TEXT),
+                    Op.Insert(5, 1, 0),
+                    Op.Remove(3),
+                    say("two", node = 2),
+                    Op.Set(999, mapOf(1 to PropValue.Str("missing"))),
+                    base = 1, revision = 2,
+                ),
+            )
+        }
+        assertEquals(4, store.size)
+        assertNull(store[5])
+        assertSame(oldPad, store[3])
+        assertEquals("one", (store[2]!!.look.props as dev.perigee.builtins.generated.TextProps).text.plain)
+
+        // 2. Commit failure inside Snapshot.withMutableSnapshot rolls back snapshot state and
+        //    leaves `nodes`, `roots`, `revision`, and existing Node fields untouched.
+        val failingBatch = batch(
+            say("two", node = 2),
+            Op.Remove(3),
+            Op.Create(5, TEXT),
+            say("five", node = 5),
+            Op.Insert(5, 1, 0),
+            Op.Set(4, mapOf(1 to PropValue.Bool(true))),
+            base = 1, revision = 2,
+        )
+        val staged = store.stage(failingBatch)
+        val night = palette.copy(surface = Color.Black, surfaceInk = Color.White, dark = true)
+        val env2 = surroundings(theme = 2, palette = night)
+        val err = assertFailsWith<IllegalStateException> {
+            store.commit(staged, revision = 2, envRev = 2, surroundings = env2, link = link)
+        }
+        assertEquals("boom", err.message)
+
+        // Store must be completely consistent with revision 1.
+        assertEquals(4, store.size)
+        assertNull(store[5], "newly created node must not enter nodes on failed commit")
+        assertSame(oldPad, store[3], "removed node must remain in nodes on failed commit")
+        assertSame(oldRoot, store[1])
+        assertEquals("one", (store[2]!!.look.props as dev.perigee.builtins.generated.TextProps).text.plain)
+        assertEquals(listOf(2L, 3L, 4L), store[1]!!.look.children.map { it.id })
+        assertEquals(listOf(1L), store.roots.map { it.id })
+        assertEquals(1L, store.revision)
+        assertEquals(env1.palette, store.palette)
+        assertSame(env1.text, store.text)
+        assertEquals(1L, oldPad.parent)
+
+        // A valid incremental batch still commits cleanly after the failed one.
+        val recovery = store.stage(batch(say("recovered", node = 2), base = 1, revision = 2))
+        store.commit(recovery, revision = 2, envRev = 2, surroundings = env2, link = link)
+        assertEquals(2L, store.revision)
+        assertEquals("recovered", (store[2]!!.look.props as dev.perigee.builtins.generated.TextProps).text.plain)
+        assertEquals(night, store.palette)
+    }
+
+    @Test
+    fun staged_incremental_batches_avoid_unnecessary_copies() {
+        val rig = Rig().start()
+        rig.receive(
+            ToRenderer.Snapshot(
+                target(), revision = 1, environment = 1,
+                nodes = listOf(
+                    record(1, VIEW, parent = null),
+                    record(2, VIEW, parent = 1),
+                    record(3, TEXT, parent = 2, text = "deep"),
+                ),
+            ),
+        )
+
+        // Single-node Op.Set and Op.Place do not copy rootIds, removed, or parent children.
+        val setStaged = rig.store.stage(batch(say("updated", node = 3), Op.Place(3, PxRect(1, 2, 3, 4), null)))
+        assertNull(setStaged.rootIds)
+        assertEquals(false, setStaged.hasRemoved)
+        assertEquals(setOf(3L), setStaged.drafts.keys)
+        assertNull(setStaged.drafts.getValue(3L).children)
+
+        // No-op Op.Move does not copy parent children or rootIds.
+        val noOpMove = rig.store.stage(batch(Op.Move(3, 2, 0), Op.Move(1, SURFACE, 0)))
+        assertNull(noOpMove.rootIds)
+        assertNull(noOpMove.drafts[2L]?.children)
+
+        // Deep Op.Insert drafts only the inserted node and its direct parent, not untouched ancestors.
+        val deepInsert = rig.store.stage(batch(Op.Create(4, TEXT), Op.Insert(4, 2, 1)))
+        assertNull(deepInsert.rootIds)
+        assertEquals(setOf(4L, 2L), deepInsert.drafts.keys)
+    }
+
+    @Test
+    fun textStyleCache_reuses_style_for_non_style_changes_and_updates_for_every_style_field() {
+        val port = ComposeTextPort(noFonts)
+        val env1 = port.environment(styles, androidx.compose.ui.unit.Density(1f), emptyList(), emptyMap())
+        val env2 = port.environment(styles, androidx.compose.ui.unit.Density(2f), emptyList(), emptyMap())
+        val base = dev.perigee.builtins.generated.TextProps(text = dev.perigee.api.RichText("hello"))
+        val cache = dev.perigee.builtins.TextStyleCache(base, env1)
+        val initial = cache.get(base, env1)
+        assertEquals(dev.perigee.builtins.textStyleForProps(base, env1), initial)
+
+        // Non-style fields must return the exact same cached TextStyle instance.
+        val nonStyleUpdates = listOf(
+            base.copy(text = dev.perigee.api.RichText("world")),
+            base.copy(color = dev.perigee.api.ColorValue.Literal(1, 2, 3, 4)),
+            base.copy(maxLines = 2),
+            base.copy(ellipsis = false),
+        )
+        for (updated in nonStyleUpdates) {
+            assertSame(initial, cache.get(updated, env1))
+        }
+
+        // Every style-affecting field and environment change must refresh the cached style.
+        val styleUpdates = listOf(
+            base.copy(role = dev.perigee.builtins.generated.TextRole.Title) to env1,
+            base.copy(size = 18.0) to env1,
+            base.copy(weight = 700) to env1,
+            base.copy(tracking = 0.5) to env1,
+            base.copy(leading = 24.0) to env1,
+            base.copy(direction = dev.perigee.builtins.generated.TextDirection.Rtl) to env1,
+            base.copy(align = dev.perigee.builtins.generated.TextAlign.Center) to env1,
+            base to env2,
+        )
+        for ((props, env) in styleUpdates) {
+            val expected = dev.perigee.builtins.textStyleForProps(props, env)
+            val actual = cache.get(props, env)
+            assertEquals(expected, actual)
+            assertSame(actual, cache.get(props.copy(text = dev.perigee.api.RichText("again")), env))
+        }
+    }
+
+    @Test
+    fun composeTextPort_fast_paths_preserve_parity_and_generation_lookup() {
+        val port = ComposeTextPort(noFonts)
+        val env1 = port.environment(styles, androidx.compose.ui.unit.Density(1f), emptyList(), emptyMap())
+        val env2 = port.environment(styles, androidx.compose.ui.unit.Density(2f), emptyList(), emptyMap())
+        assertSame(env2, port.find(env2.metrics.generation))
+        assertSame(env1, port.find(env1.metrics.generation))
+
+        // Default role recipes reuse cached TextStyle instances and equal textStyleFor().
+        for (role in dev.perigee.api.TypeRole.entries) {
+            val recipe = dev.perigee.api.TextRecipe(role)
+            val first = measureStyleFor(recipe, env1)
+            val second = measureStyleFor(recipe, env1)
+            assertSame(first, second)
+            assertEquals(textStyleFor(recipe, env1), first)
+        }
+        val custom = dev.perigee.api.TextRecipe(
+            dev.perigee.api.TypeRole.Body, size = 20.0, weight = 600, tracking = 0.5,
+            leading = 28.0, direction = dev.perigee.api.Flow.Rtl,
+        )
+        assertEquals(textStyleFor(custom, env1), measureStyleFor(custom, env1))
+
+        // measureAnnotated matches annotated() across empty, plain, color-only, styled, and multi-span inputs.
+        assertEquals(annotated(emptyList()), measureAnnotated(emptyList()))
+        val plain = listOf(dev.perigee.api.TextSpan("hello"))
+        assertEquals(annotated(plain), measureAnnotated(plain))
+        val colorOnly = listOf(
+            dev.perigee.api.TextSpan("tinted", color = dev.perigee.api.ColorValue.Literal(1, 2, 3, 4)),
+        )
+        assertEquals("tinted", measureAnnotated(colorOnly).text)
+        assertEquals(emptyList(), measureAnnotated(colorOnly).spanStyles)
+        val styled = listOf(dev.perigee.api.TextSpan("bold", weight = 700, italic = true))
+        assertEquals(annotated(styled), measureAnnotated(styled))
+        val multi = listOf(
+            dev.perigee.api.TextSpan("a"),
+            dev.perigee.api.TextSpan("b", size = 18.0),
+        )
+        assertEquals(annotated(multi), measureAnnotated(multi))
+    }
 }

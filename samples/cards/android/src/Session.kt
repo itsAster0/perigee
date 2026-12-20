@@ -27,22 +27,39 @@ fun startEngine(
     perigeeEngine(renderer, bundle, debug, port, sink, host)
 }
 
+/** A loaded engine with its retained text port and control registry, reused across in-host mounts. */
+class WarmEngine(
+    val engine: PerigeeEngine,
+    val text: ComposeTextPort,
+    val registry: PlatformRegistry,
+) : AutoCloseable {
+    fun host(input: Any?, onEvent: (MountEvent) -> Unit = {}): SurfaceHost =
+        SurfaceHost(engine, text, registry, input = input, onEvent = onEvent)
+
+    override fun close() {
+        engine.close()
+    }
+}
+
 /**
  * The engine and the one screen of this app. It outlives its activities and runs on the main thread,
  * which never waits for the engine.
  */
 class Session(
     context: Context,
-    private val input: () -> Any?,
-    private val start: (Context) -> Pair<PerigeeEngine, (PerigeeEngine) -> SurfaceHost>,
+    private var input: () -> Any?,
+    private val onEvent: (MountEvent) -> Unit = {},
+    private val start: (Context) -> WarmEngine,
 ) {
     private val context = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
-    private var engine: PerigeeEngine? = null
+    private var warm: WarmEngine? = null
+    private var starting = false
+    private var mounted = true
     private var ended = false
     private var run = 0
 
-    /** Ready to show. Null while it starts. */
+    /** Ready to show. Null while it starts or when unmounted. */
     var host by mutableStateOf<SurfaceHost?>(null)
         private set
 
@@ -55,32 +72,43 @@ class Session(
     val canRetry: Boolean get() = problem?.code != retried
 
     private val overdue = Runnable {
-        if (host?.presented == 0L || host == null) fail(SurfaceProblem("timeout", "nothing to show in $PATIENCE_MS ms"))
+        if (mounted && (host?.presented == 0L || host == null)) {
+            fail(SurfaceProblem("timeout", "nothing to show in $PATIENCE_MS ms"))
+        }
     }
 
     init {
         launch()
     }
 
-    private fun launch() {
-        val mine = ++run
+    private fun armOverdue() {
         main.removeCallbacks(overdue)
         main.postDelayed(overdue, PATIENCE_MS)
+    }
+
+    private fun launch() {
+        val mine = ++run
+        starting = true
+        armOverdue()
         thread(name = "cards-start") {
             val result = runCatching {
-                val (engine, makeHost) = start(context)
-                runCatching { engine.loadBundle() }.onFailure { engine.close() }.getOrThrow()
-                engine to makeHost
+                val created = start(context)
+                runCatching { created.engine.loadBundle() }.onFailure { created.close() }.getOrThrow()
+                created
             }
             main.post {
                 val started = result.getOrElse {
+                    if (mine == run) starting = false
                     // Also a library that doesn't load, which is an `Error`.
-                    if (!ended && mine == run && problem == null) fail(SurfaceProblem(codeOf(it), "$it"))
+                    if (!ended && mounted && mine == run && problem == null) {
+                        fail(SurfaceProblem(codeOf(it), "$it"))
+                    }
                     return@post
                 }
-                if (ended || mine != run || problem != null) return@post started.first.close()
-                engine = started.first
-                host = started.second(started.first)
+                if (ended || mine != run || problem != null) return@post started.close()
+                starting = false
+                warm = started
+                if (mounted) host = started.host(input(), onEvent)
             }
         }
     }
@@ -92,27 +120,73 @@ class Session(
         this.problem = problem
     }
 
+    /**
+     * Mounts a fresh screen with [nextInput], reusing the warm engine when already ready.
+     * Falls back to starting a fresh engine if none is ready yet.
+     */
+    fun remount(nextInput: () -> Any?) {
+        if (ended) return
+        host?.dispose()
+        host = null
+        input = nextInput
+        mounted = true
+        problem = null
+        retried = null
+        val ready = warm
+        if (ready != null) {
+            armOverdue()
+            host = ready.host(input(), onEvent)
+        } else if (!starting) {
+            launch()
+        } else {
+            armOverdue()
+        }
+    }
+
+    /** Disposes the current surface host while keeping a healthy warm engine alive for future mounts. */
+    fun unmount() {
+        mounted = false
+        main.removeCallbacks(overdue)
+        host?.dispose()
+        host = null
+        if (problem != null) {
+            // Do not reuse an engine that just surfaced a failure.
+            run++
+            starting = false
+            warm?.close()
+            warm = null
+        }
+        problem = null
+        retried = null
+    }
+
     /** One fresh start with everything new. The old engine may be stuck, and nobody waits for it. */
     fun retry() {
         retried = problem?.code
         release()
         problem = null
+        mounted = true
         launch()
     }
 
-    fun update() {
-        host?.updateInput(input())
+    fun update(value: Any? = input()) {
+        val current = host ?: return
+        // Before the first mount exists, SurfaceHost caches input for engine.mount(...), which needs a full snapshot.
+        current.updateInput(if (current.mount == null) input() else value)
     }
 
     private fun release() {
         host?.dispose()
         host = null
-        engine?.close()
-        engine = null
+        run++
+        starting = false
+        warm?.close()
+        warm = null
     }
 
     fun end() {
         ended = true
+        mounted = false
         main.removeCallbacks(overdue)
         release()
     }
@@ -121,13 +195,11 @@ class Session(
         const val PATIENCE_MS = 10_000L
 
         fun cards(context: Context, feed: Feed, onEvent: (MountEvent) -> Unit = {}) =
-            Session(context, feed::input) { app ->
+            Session(context, feed::input, onEvent) { app ->
                 val registry = PlatformRegistry(plugins(), design = BuiltinsPlatformPlugin.DESIGN)
                 val text = ComposeTextPort(app)
                 val bundle = app.assets.open("cards.bundle").use { it.readBytes() }
-                startEngine(text, registry, bundle) to { engine ->
-                    SurfaceHost(engine, text, registry, input = feed.input(), onEvent = onEvent)
-                }
+                WarmEngine(startEngine(text, registry, bundle), text, registry)
             }
     }
 }

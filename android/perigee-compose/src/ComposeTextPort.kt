@@ -2,6 +2,7 @@ package dev.perigee.compose
 
 import android.content.Context
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.MultiParagraphIntrinsics
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
@@ -9,17 +10,22 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.createFontFamilyResolver
 import androidx.compose.ui.text.resolveDefaults
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import dev.perigee.api.ControlMetrics
+import dev.perigee.api.Flow
 import dev.perigee.api.Metrics
 import dev.perigee.api.TextMetrics
 import dev.perigee.api.TextPort
+import dev.perigee.api.TextRecipe
 import dev.perigee.api.TextRequest
+import dev.perigee.api.TextSpan
 import dev.perigee.api.TextUnavailableException
 import dev.perigee.api.TextWidth
+import dev.perigee.api.TypeRole
 import kotlin.math.ceil
 
 @Immutable
@@ -38,6 +44,10 @@ class TextEnvironment internal constructor(
     val fontRevision: Int,
     internal val selectionKey: String = "",
 ) {
+    internal val defaultBodyStyle: TextStyle = styles.body.copy(textDirection = TextDirection.Content)
+    internal val defaultTitleStyle: TextStyle = styles.title.copy(textDirection = TextDirection.Content)
+    internal val defaultLabelStyle: TextStyle = styles.label.copy(textDirection = TextDirection.Content)
+
     internal fun matches(
         styles: TextStyles,
         density: Density,
@@ -60,6 +70,8 @@ class ComposeTextPort internal constructor(internal val fonts: FontFamily.Resolv
 
     /** Newest last. Older ones stay a while, because the engine may still ask about them. */
     private val known = ArrayDeque<TextEnvironment>()
+    @Volatile
+    private var latest: TextEnvironment? = null
     private var generation = 0
     private val lock = Any()
 
@@ -74,6 +86,7 @@ class ComposeTextPort internal constructor(internal val fonts: FontFamily.Resolv
         known.find { it.matches(styles, density, typefaces, controls, selectionKey) }?.let { found ->
             known.remove(found)
             known.addLast(found)
+            latest = found
             return found
         }
         val before = known.lastOrNull()
@@ -83,13 +96,20 @@ class ComposeTextPort internal constructor(internal val fonts: FontFamily.Resolv
             styles, density, fonts, typefaces, Metrics(generation, controls), fontRevision, selectionKey,
         )
         known.addLast(made)
+        latest = made
         if (known.size > KEPT) known.removeFirst()
         made
     }
 
-    private fun find(generation: Int): TextEnvironment = synchronized(lock) {
-        known.find { it.metrics.generation == generation }
-            ?: throw TextUnavailableException("generation $generation is gone")
+    internal fun find(generation: Int): TextEnvironment {
+        latest?.let { if (it.metrics.generation == generation) return it }
+        return synchronized(lock) {
+            for (i in known.lastIndex downTo 0) {
+                val env = known[i]
+                if (env.metrics.generation == generation) return env
+            }
+            throw TextUnavailableException("generation $generation is gone")
+        }
     }
 
     // Not safe to share between threads, so each measuring thread gets its own.
@@ -97,8 +117,8 @@ class ComposeTextPort internal constructor(internal val fonts: FontFamily.Resolv
 
     override fun measure(request: TextRequest): TextMetrics {
         val text = find(request.generation)
-        val style = textStyleFor(request.recipe, text)
-        val spans = annotated(request.spans)
+        val style = measureStyleFor(request.recipe, text)
+        val spans = measureAnnotated(request.spans)
         val direction = if (request.rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
         val constraints = when (val width = request.width) {
             is TextWidth.Definite -> Constraints(minWidth = width.px, maxWidth = width.px)
@@ -117,11 +137,14 @@ class ComposeTextPort internal constructor(internal val fonts: FontFamily.Resolv
             text = spans,
             style = style,
             overflow = overflow(request.ellipsis),
+            softWrap = true,
             maxLines = request.maxLines ?: Int.MAX_VALUE,
+            placeholders = emptyList(),
             constraints = constraints,
             layoutDirection = direction,
             density = text.density,
             fontFamilyResolver = fonts,
+            skipCache = true,
         ).metrics()
     }
 
@@ -130,12 +153,38 @@ class ComposeTextPort internal constructor(internal val fonts: FontFamily.Resolv
     }
 }
 
+private val EMPTY_ANNOTATED = AnnotatedString("")
+
+internal fun measureAnnotated(spans: List<TextSpan>): AnnotatedString {
+    if (spans.isEmpty()) return EMPTY_ANNOTATED
+    if (spans.size == 1) {
+        val only = spans[0]
+        if (only.size == null && only.weight == null && !only.italic) {
+            return AnnotatedString(only.text)
+        }
+    }
+    return annotated(spans)
+}
+
+internal fun measureStyleFor(recipe: TextRecipe, text: TextEnvironment): TextStyle {
+    if (recipe.size == null && recipe.weight == null && recipe.tracking == null &&
+        recipe.leading == null && recipe.direction == Flow.Content
+    ) {
+        return when (recipe.role) {
+            TypeRole.Body -> text.defaultBodyStyle
+            TypeRole.Title -> text.defaultTitleStyle
+            TypeRole.Label -> text.defaultLabelStyle
+        }
+    }
+    return textStyleFor(recipe, text)
+}
+
 internal fun overflow(ellipsis: Boolean) = if (ellipsis) TextOverflow.Ellipsis else TextOverflow.Clip
 
 internal fun TextLayoutResult.metrics() = TextMetrics(
     width = size.width,
     height = size.height,
-    baselines = FloatArray(lineCount, ::getLineBaseline),
+    baselines = FloatArray(lineCount) { getLineBaseline(it) },
     lineEnds = IntArray(lineCount) { getLineEnd(it) },
     lines = lineCount,
     overflow = hasVisualOverflow,

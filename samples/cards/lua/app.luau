@@ -3,7 +3,7 @@ local Card = require("./card")
 local feed = require("./feed")
 local newSelection = require("./selection")
 
-type Input = { read cards: { feed.Card } }
+type Input = feed.Input
 
 local function Header(props: {
 	read title: () -> string,
@@ -28,7 +28,7 @@ end
 local App: ui.Screen<Input> = function(input)
 	local count, setCount = ui.signal(0)
 	local selection = newSelection()
-	local all = feed(function() return input().cards end)
+	local all = feed(input)
 
 	ui.effect(function() selection.keep(all.exists) end)
 

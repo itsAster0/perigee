@@ -35,15 +35,66 @@ fn data() -> Vec<Card> {
         .collect()
 }
 
+fn card_value(card: &Card) -> Value {
+    Value::record([
+        ("id", Value::Number(f64::from(card.id))),
+        ("title", Value::Str(card.title.clone())),
+        ("body", Value::Str(card.body.clone())),
+    ])
+}
+
 fn feed(cards: &[Card]) -> Value {
-    let card = |card: &Card| {
-        Value::record([
-            ("id", Value::Number(f64::from(card.id))),
-            ("title", Value::Str(card.title.clone())),
-            ("body", Value::Str(card.body.clone())),
-        ])
+    Value::record([("cards", Value::List(cards.iter().map(card_value).collect()))])
+}
+
+fn edit_delta(seq: usize, card: &Card) -> Value {
+    Value::record([
+        ("op", Value::Str("edit".to_owned())),
+        ("seq", Value::Number(seq as f64)),
+        ("card", card_value(card)),
+    ])
+}
+
+fn reorder_delta(seq: usize, from: usize, to: usize) -> Value {
+    Value::record([
+        ("op", Value::Str("reorder".to_owned())),
+        ("seq", Value::Number(seq as f64)),
+        ("from", Value::Number(from as f64)),
+        ("to", Value::Number(to as f64)),
+    ])
+}
+
+fn assert_no_tree_change(ops: &[Op]) {
+    let allowed = |op: &Op| {
+        matches!(
+            op,
+            Op::Set { .. } | Op::Reset { .. } | Op::Bind { .. } | Op::Place { .. }
+        )
     };
-    Value::record([("cards", Value::List(cards.iter().map(card).collect()))])
+    assert!(ops.iter().all(allowed), "{ops:?}");
+}
+
+fn first_card_texts(client: &Client) -> (String, String) {
+    let records = client.mirror.records();
+    let scroll = records
+        .iter()
+        .find(|node| node.content.is_some())
+        .expect("a scroll container");
+    let first_card = records
+        .iter()
+        .find(|node| node.parent == Some(scroll.id))
+        .expect("first card view");
+    let mut texts = records
+        .iter()
+        .filter(|node| node.parent == Some(first_card.id))
+        .map(|node| text(node).expect("card text").to_owned());
+    let title = texts.next().expect("first card title");
+    let body = texts.next().expect("first card body");
+    (title, body)
+}
+
+fn first_card_title(client: &Client) -> String {
+    first_card_texts(client).0
 }
 
 /// The host's updates, as in the sample app.
@@ -173,4 +224,124 @@ fn list_changes_keep_what_stays() {
     assert_eq!(sets(&ops), [header]);
     assert_eq!(showing(&client, "Cards").id, header);
     assert!(record(&client, title).is_none());
+}
+
+#[test]
+fn delta_edit_updates_one_card_and_keeps_selection() {
+    let original = data();
+    let mut cards = original.clone();
+    let (mut rig, mut client) = start(feed(&cards));
+
+    press(&mut rig, &mut client, &cards[6].title);
+    showing(&client, "Card 7");
+
+    // Edit a different card via delta.
+    tick(&mut cards, &original, 1);
+    let edited_id = (37 % original.len() + 1) as u32;
+    let edited = cards
+        .iter()
+        .find(|card| card.id == edited_id)
+        .expect("edited card")
+        .clone();
+    let ops = tell(&mut rig, &mut client, edit_delta(1, &edited));
+    assert_no_tree_change(&ops);
+    let body_node = showing(&client, &edited.body).id;
+    assert_eq!(sets(&ops), [body_node]);
+    showing(&client, "Card 7");
+
+    // Repeating the same card content is a no-op.
+    assert_eq!(tell(&mut rig, &mut client, edit_delta(2, &edited)), []);
+
+    // Editing the selected card keeps it selected.
+    cards[6].title = "Moved to Friday".to_owned();
+    let selected_title_node = showing(&client, &original[6].title).id;
+    let ops = tell(&mut rig, &mut client, edit_delta(3, &cards[6]));
+    assert_no_tree_change(&ops);
+    assert_eq!(sets(&ops), [selected_title_node]);
+    assert_eq!(showing(&client, "Moved to Friday").id, selected_title_node);
+    showing(&client, "Card 7");
+}
+
+#[test]
+fn delta_reorder_moves_card_and_keeps_selection() {
+    let original = data();
+    let mut cards = original.clone();
+    let (mut rig, mut client) = start(feed(&cards));
+
+    press(&mut rig, &mut client, &cards[6].title);
+    showing(&client, "Card 7");
+
+    // Move last card to front (1-based indices).
+    let last = cards.pop().expect("cards");
+    cards.insert(0, last);
+    let ops = tell(&mut rig, &mut client, reorder_delta(1, cards.len(), 1));
+    assert_eq!(sets(&ops), []);
+    let moves = ops
+        .iter()
+        .filter(|op| matches!(op, Op::Move { .. }))
+        .count();
+    assert_eq!(moves, 1, "one card moved");
+    assert_eq!(first_card_title(&client), cards[0].title);
+    showing(&client, "Card 7");
+
+    // A second identical-index reorder with a new seq must also apply.
+    let last = cards.pop().expect("cards");
+    cards.insert(0, last);
+    let ops = tell(&mut rig, &mut client, reorder_delta(2, cards.len(), 1));
+    assert_eq!(sets(&ops), []);
+    let moves = ops
+        .iter()
+        .filter(|op| matches!(op, Op::Move { .. }))
+        .count();
+    assert_eq!(moves, 1, "second card moved");
+    assert_eq!(first_card_title(&client), cards[0].title);
+    showing(&client, "Card 7");
+
+    // A no-op reorder costs nothing.
+    assert_eq!(tell(&mut rig, &mut client, reorder_delta(3, 1, 1)), []);
+
+    // Editing a moved card after reorder still finds its updated position.
+    cards[0].body = format!("{} Edited after reorder.", cards[0].body);
+    let ops = tell(&mut rig, &mut client, edit_delta(4, &cards[0]));
+    assert_no_tree_change(&ops);
+    let body_node = showing(&client, &cards[0].body).id;
+    assert_eq!(sets(&ops), [body_node]);
+    showing(&client, "Card 7");
+}
+
+#[test]
+fn bulk_full_update_after_deltas_keeps_selection() {
+    let original = data();
+    let mut cards = original.clone();
+    let (mut rig, mut client) = start(feed(&cards));
+
+    press(&mut rig, &mut client, &cards[6].title);
+    let header = showing(&client, "Card 7").id;
+
+    // Apply both delta kinds first.
+    let last = cards.pop().expect("cards");
+    cards.insert(0, last);
+    tell(&mut rig, &mut client, reorder_delta(1, cards.len(), 1));
+
+    cards[0].body = format!("{} Update 2.", original[cards[0].id as usize - 1].body);
+    tell(&mut rig, &mut client, edit_delta(2, &cards[0]));
+
+    // Now send a full bulk update changing every card's body.
+    for card in &mut cards {
+        card.body = format!("{} Update 3.", original[card.id as usize - 1].body);
+    }
+    let ops = tell(&mut rig, &mut client, feed(&cards));
+    assert_no_tree_change(&ops);
+    assert_eq!(sets(&ops).len(), cards.len());
+    assert_eq!(
+        first_card_texts(&client),
+        (cards[0].title.clone(), cards[0].body.clone())
+    );
+    showing(&client, "Card 7");
+
+    // Removing the selected card via full list still clears selection.
+    cards.retain(|card| card.id != 7);
+    let ops = tell(&mut rig, &mut client, feed(&cards));
+    assert_eq!(sets(&ops), [header]);
+    assert_eq!(showing(&client, "Cards").id, header);
 }

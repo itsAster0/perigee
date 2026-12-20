@@ -21,6 +21,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign as ComposeTextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -52,6 +54,7 @@ import dev.perigee.compose.LocalTheme
 import dev.perigee.compose.NodeScope
 import dev.perigee.compose.PerigeePlugin
 import dev.perigee.compose.PlatformRegistrar
+import dev.perigee.compose.TextEnvironment
 import dev.perigee.compose.ThemeScope
 import dev.perigee.compose.annotated
 import dev.perigee.compose.exactly
@@ -120,6 +123,51 @@ internal fun TextProps.recipe() = TextRecipe(
 
 private val INK = ColorValue.Role(ColorRole.Surface, ColorPart.Ink)
 
+internal fun textStyleForProps(props: TextProps, environment: TextEnvironment): TextStyle =
+    textStyleFor(props.recipe(), environment).copy(
+        textAlign = when (props.align) {
+            TextAlign.Start -> ComposeTextAlign.Start
+            TextAlign.Center -> ComposeTextAlign.Center
+            TextAlign.End -> ComposeTextAlign.End
+            TextAlign.Justify -> ComposeTextAlign.Justify
+        },
+    )
+
+internal class TextStyleCache(props: TextProps, environment: TextEnvironment) {
+    private var role: TextRole = props.role
+    private var size: Double? = props.size
+    private var weight: Int? = props.weight
+    private var tracking: Double? = props.tracking
+    private var leading: Double? = props.leading
+    private var direction: TextDirection = props.direction
+    private var align: TextAlign = props.align
+    private var environment: TextEnvironment = environment
+    private var style: TextStyle = textStyleForProps(props, environment)
+
+    fun get(props: TextProps, environment: TextEnvironment): TextStyle {
+        if (role != props.role ||
+            size != props.size ||
+            weight != props.weight ||
+            tracking != props.tracking ||
+            leading != props.leading ||
+            direction != props.direction ||
+            align != props.align ||
+            this.environment !== environment
+        ) {
+            role = props.role
+            size = props.size
+            weight = props.weight
+            tracking = props.tracking
+            leading = props.leading
+            direction = props.direction
+            align = props.align
+            this.environment = environment
+            style = textStyleForProps(props, environment)
+        }
+        return style
+    }
+}
+
 internal object TextBinding : ComponentBinding<TextProps> {
     override val codec = TextCodec
     override val id = "@perigee/compose-text"
@@ -131,21 +179,31 @@ internal object TextBinding : ComponentBinding<TextProps> {
         val props = node.props
         val theme = LocalTheme.current
         val environment = LocalTextEnvironment.current()
-        val style = remember(props.copy(text = EMPTY, color = null), environment) {
-            textStyleFor(props.recipe(), environment).copy(
-                textAlign = when (props.align) {
-                    TextAlign.Start -> ComposeTextAlign.Start
-                    TextAlign.Center -> ComposeTextAlign.Center
-                    TextAlign.End -> ComposeTextAlign.End
-                    TextAlign.Justify -> ComposeTextAlign.Justify
-                },
-            )
+        val styleCache = remember { TextStyleCache(props, environment) }
+        val style = styleCache.get(props, environment)
+        val spans = props.text.spans
+        val hasSpanColors = remember(spans) {
+            var colored = false
+            for (i in spans.indices) {
+                if (spans[i].color != null) {
+                    colored = true
+                    break
+                }
+            }
+            colored
         }
-        val hasSpanColors = remember(props.text.spans) { props.text.spans.any { it.color != null } }
         val text = if (hasSpanColors) {
-            annotated(props.text.spans, theme::resolve)
+            annotated(spans, theme::resolve)
         } else {
-            remember(props.text.spans) { annotated(props.text.spans) }
+            remember(spans) {
+                if (spans.size == 1) {
+                    val only = spans[0]
+                    if (only.size == null && only.weight == null && !only.italic) {
+                        return@remember AnnotatedString(only.text)
+                    }
+                }
+                annotated(spans)
+            }
         }
         BasicText(
             text = text,
@@ -157,8 +215,6 @@ internal object TextBinding : ComponentBinding<TextProps> {
             color = ColorProducer { theme.resolve(props.color ?: INK) },
         )
     }
-
-    private val EMPTY = dev.perigee.api.RichText("")
 }
 
 private fun PaddingValues.metrics(minWidth: Dp, minHeight: Dp) = ControlMetrics(

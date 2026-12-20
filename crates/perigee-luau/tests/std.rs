@@ -391,6 +391,204 @@ fn keyed_for_reorders_with_move_not_recreate() {
 }
 
 #[test]
+fn keyed_for_uses_lis_to_minimize_place_calls() {
+    use perigee_luau::LuauFactory;
+    use perigee_sdk::limits::Pool;
+    use perigee_test::{ManualClock, Mirror};
+    use perigee_types::error::Diagnostic;
+    use perigee_types::pack::Program;
+    use perigee_types::schema::ComponentTable;
+    use perigee_types::{ComponentId, EventId, EventSet, Fault, NodeId, OwnerId, PropId};
+    use perigee_ui::{Tree, UiLimits};
+    use perigee_vm::{Host, HostError, VmConfig, VmFactory};
+
+    struct CountingHost<'a, 'b> {
+        txn: &'a mut perigee_ui::Txn<'b>,
+        places: usize,
+    }
+    fn map<T>(r: Result<T, perigee_ui::UiFault>) -> Result<T, HostError> {
+        r.map_err(|f| HostError::new(f.code, f.message))
+    }
+    impl Host for CountingHost<'_, '_> {
+        fn open_owner(&mut self, parent: OwnerId) -> Result<OwnerId, HostError> {
+            map(self.txn.open_owner(parent))
+        }
+        fn release_owner(&mut self, owner: OwnerId) -> Result<(), HostError> {
+            map(self.txn.release_owner(owner))
+        }
+        fn create(&mut self, owner: OwnerId, kind: ComponentId) -> Result<NodeId, HostError> {
+            map(self.txn.create(owner, kind))
+        }
+        fn set(&mut self, id: NodeId, prop: PropId, value: &Value) -> Result<(), HostError> {
+            map(self.txn.set(id, prop, value))
+        }
+        fn reset(&mut self, id: NodeId, prop: PropId) -> Result<(), HostError> {
+            map(self.txn.reset(id, prop))
+        }
+        fn bind(&mut self, id: NodeId, events: EventSet) -> Result<(), HostError> {
+            map(self.txn.bind(id, events))
+        }
+        fn place(
+            &mut self,
+            parent: NodeId,
+            id: NodeId,
+            before: Option<NodeId>,
+        ) -> Result<(), HostError> {
+            self.places += 1;
+            map(self.txn.place(parent, id, before))
+        }
+        fn remove(&mut self, id: NodeId) -> Result<(), HostError> {
+            map(self.txn.remove(id))
+        }
+        fn report(&mut self, _: Fault, _: Diagnostic) {}
+        fn warn(&mut self, _: &str) {}
+        fn request_turn(&mut self) {}
+    }
+
+    let components =
+        Arc::new(ComponentTable::new(perigee_builtins::components::components()).expect("unique"));
+    let scripts = Arc::new(
+        [(
+            "@perigee/builtins".to_owned(),
+            perigee_builtins::components::SCRIPT.into(),
+        )]
+        .into(),
+    );
+    let heap = Pool::new(8 << 20).reserve(8 << 20).expect("room");
+    let mut vm = LuauFactory::new()
+        .create(VmConfig {
+            heap,
+            turn_ms: 1_000,
+            turn_elapsed_ms: 1_000,
+            clock: Arc::new(ManualClock::new()),
+            components: components.clone(),
+            scripts,
+            debug: true,
+        })
+        .expect("vm");
+    let mut tree = Tree::new(
+        components,
+        UiLimits {
+            nodes: 5_000,
+            depth: 50,
+        },
+    );
+    let mut mirror = Mirror::default();
+
+    let main = setup(
+        "local items, set = ui.signal({ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 })
+        local hide_even, set_hide_even = ui.signal(false)
+        local function step(label, run) return ui.Button({ label = label, on_press = run }) end
+        return ui.View({
+            ui.For({
+                each = items,
+                key = function(n) return n end,
+                render = function(n)
+                    return ui.Show({
+                        when = function() return not hide_even() or n() % 2 == 1 end,
+                        render = function() return ui.Text({ text = function() return tostring(n()) end }) end,
+                    })
+                end,
+            }),
+            step('last_to_front', function() set({ 10, 1, 2, 3, 4, 5, 6, 7, 8, 9 }) end),
+            step('front_to_last', function() set({ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 }) end),
+            step('mixed', function() set({ 10, 2, 11, 4, 5, 12, 1 }) end),
+            step('hide_even', function() set_hide_even(true) end),
+            step('show_even', function() set_hide_even(false) end),
+        })",
+    );
+    let program = Program {
+        pack: "test".into(),
+        entry: "main.luau".into(),
+        sources: [("main.luau".to_owned(), main.into())].into(),
+        modules: vec![],
+    };
+    {
+        let mut txn = tree.begin();
+        let mut host = CountingHost {
+            txn: &mut txn,
+            places: 0,
+        };
+        vm.mount(&program, &mut host).expect("mount");
+        let changes = txn.commit();
+        mirror.apply(&changes.ops);
+        assert_eq!(mirror.records(), tree.snapshot());
+    }
+
+    let texts = |tree: &Tree| -> Vec<String> {
+        tree.snapshot()
+            .into_iter()
+            .filter_map(|node| match node.props.get(&text::TEXT) {
+                Some(PropValue::Str(s)) => Some(s.clone()),
+                _ => None,
+            })
+            .take_while(|s| s != "last_to_front")
+            .collect()
+    };
+    assert_eq!(
+        texts(&tree),
+        ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]
+    );
+    let mut press = |label: &str| -> (usize, Vec<String>) {
+        let node = tree
+            .snapshot()
+            .into_iter()
+            .find(|node| {
+                matches!(
+                    node.props.get(&text::TEXT),
+                    Some(PropValue::Str(s)) if s == label
+                )
+            })
+            .expect("button")
+            .id;
+        let mut txn = tree.begin();
+        let mut host = CountingHost {
+            txn: &mut txn,
+            places: 0,
+        };
+        vm.dispatch(
+            &ScriptInput::Event {
+                node,
+                event: EventId(1),
+                payload: Value::Null,
+            },
+            &mut host,
+        )
+        .expect("dispatch");
+        let places = host.places;
+        let changes = txn.commit();
+        mirror.apply(&changes.ops);
+        assert_eq!(mirror.records(), tree.snapshot());
+        (places, texts(&tree))
+    };
+
+    // Moving the last item to the front only needs a single host.place call (LIS = [1..9]).
+    let (places, order) = press("last_to_front");
+    assert!(
+        places <= 1,
+        "expected at most 1 host.place call for last-to-front reorder, got {places}"
+    );
+    assert_eq!(order, ["10", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
+
+    // Moving the first item to the end also only needs a single host.place call (LIS = [1..9]).
+    let (places, order) = press("front_to_last");
+    assert!(
+        places <= 1,
+        "expected at most 1 host.place call for front-to-last reorder, got {places}"
+    );
+    assert_eq!(order, ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"]);
+
+    // Hide even rows (creating empty Show regions), then perform a mixed insert/delete/reorder,
+    // then unhide even rows to verify slot.up/slot.index stayed accurate for nested regions.
+    let (_, order) = press("hide_even");
+    assert_eq!(order, ["1", "3", "5", "7", "9"]);
+    let (_, order) = press("mixed");
+    assert_eq!(order, ["11", "5", "1"]);
+    let (_, order) = press("show_even");
+    assert_eq!(order, ["10", "2", "11", "4", "5", "12", "1"]);
+}
+
+#[test]
 fn same_key_new_item_updates_accessor_and_retires_old_presses() {
     let mut screen = Screen::of(ROWS);
     let row = screen.find("B").expect("the row");

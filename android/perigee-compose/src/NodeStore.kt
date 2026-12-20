@@ -149,9 +149,9 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
     fun stage(message: ToRenderer): Staged = when (message) {
         is ToRenderer.Batch -> {
             if (message.base != revision) throw Refusal.Gap("builds on ${message.base}, but $revision is here")
-            Staged(nodes).also { staged -> message.ops.forEach(staged::apply) }
+            Staged(nodes, isSnapshot = false).also { staged -> message.ops.forEach(staged::apply) }
         }
-        is ToRenderer.Snapshot -> Staged(emptyMap(), nodes).also { it.fill(message.nodes) }
+        is ToRenderer.Snapshot -> Staged(emptyMap(), nodes, isSnapshot = true).also { it.fill(message.nodes) }
     }.also { it.finish() }
 
     /** One node in preparation. */
@@ -169,26 +169,41 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
         private val base: Map<Long, Node>,
         /** Nodes that a snapshot may take over, so that scrolling and focus survive a repair. */
         private val known: Map<Long, Node> = emptyMap(),
+        val isSnapshot: Boolean = base.isEmpty(),
     ) {
         val drafts = LinkedHashMap<Long, Draft>()
-        val removed = HashSet<Long>()
-        private val top: MutableList<Long> =
-            if (known.isEmpty()) roots.mapTo(ArrayList()) { it.id } else ArrayList()
-        val rootIds: List<Long> get() = top
-        val isSnapshot = base.isEmpty()
+        private var _removed: HashSet<Long>? = null
+        val removed: Set<Long> get() = _removed ?: emptySet()
+        val hasRemoved: Boolean get() = _removed?.isNotEmpty() == true
+        private var top: MutableList<Long>? = if (isSnapshot) ArrayList() else null
+        val rootIds: List<Long>? get() = top
 
-        init {
-            // A snapshot for a store that was never filled also starts from nothing.
-            if (isSnapshot) top.clear()
+        private fun isRemoved(id: Long): Boolean = _removed?.contains(id) == true
+
+        private fun markRemoved(id: Long) {
+            (_removed ?: HashSet<Long>().also { _removed = it }).add(id)
         }
 
+        private fun unmarkRemoved(id: Long) {
+            _removed?.remove(id)
+        }
+
+        private fun topList(): MutableList<Long> =
+            top ?: roots.mapTo(ArrayList()) { it.id }.also { top = it }
+
         private fun draft(id: Long): Draft = drafts[id] ?: run {
-            val node = base[id]?.takeIf { id !in removed } ?: throw Refusal.Gap("no node $id")
+            val node = base[id]?.takeIf { !isRemoved(id) } ?: throw Refusal.Gap("no node $id")
             Draft(id, node.binding, node).also { drafts[id] = it }
         }
 
+        private fun parentOf(id: Long): Long? {
+            drafts[id]?.let { return it.parent }
+            val node = base[id]?.takeIf { !isRemoved(id) } ?: throw Refusal.Gap("no node $id")
+            return node.parent
+        }
+
         private fun children(parent: Long): MutableList<Long> {
-            if (parent == SURFACE) return top
+            if (parent == SURFACE) return topList()
             val draft = draft(parent)
             return draft.children ?: run {
                 val now = draft.node?.look?.children?.mapTo(ArrayList()) { it.id } ?: ArrayList()
@@ -198,7 +213,7 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
 
         private fun create(id: Long, kind: Int): Draft {
             val binding = components.getOrNull(kind - 1) ?: throw Refusal.Incompatible("unknown component #$kind")
-            if (id == SURFACE || id in drafts || (id in base && id !in removed)) {
+            if (id == SURFACE || id in drafts || (id in base && !isRemoved(id))) {
                 throw Refusal.Gap("node $id is already there")
             }
             val node = known[id]?.takeIf { it.binding === binding }
@@ -208,9 +223,9 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
                 // A snapshot says everything, so nothing old may remain.
                 draft.props = binding.codec.initial
                 draft.shared = SharedProps()
-                draft.children = ArrayList()
+                if (node.look.children.isNotEmpty()) draft.children = ArrayList()
             }
-            removed.remove(id)
+            unmarkRemoved(id)
             drafts[id] = draft
             return draft
         }
@@ -235,7 +250,7 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
             var above = parent
             while (above != SURFACE) {
                 if (above == draft.id) throw Refusal.Gap("node $above would contain itself")
-                above = draft(above).parent ?: break
+                above = parentOf(above) ?: break
             }
             val siblings = children(parent)
             if (index !in 0..siblings.size) throw Refusal.Gap("no place $index in node $parent")
@@ -247,6 +262,26 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
             val parent = draft.parent ?: throw Refusal.Gap("node ${draft.id} has no place")
             children(parent).remove(draft.id)
             draft.parent = null
+        }
+
+        private fun isNoOpMove(draft: Draft, parent: Long, index: Int): Boolean {
+            if (draft.parent != parent) return false
+            if (parent == SURFACE) {
+                val current = top
+                return if (current != null) {
+                    index in current.indices && current[index] == draft.id
+                } else {
+                    index in roots.indices && roots[index].id == draft.id
+                }
+            }
+            val parentDraft = drafts[parent]
+            val current = parentDraft?.children
+            return if (current != null) {
+                index in current.indices && current[index] == draft.id
+            } else {
+                val existing = (parentDraft?.node ?: base[parent])?.look?.children ?: return false
+                index in existing.indices && existing[index].id == draft.id
+            }
         }
 
         fun apply(op: Op) {
@@ -265,17 +300,25 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
                 is Op.Insert -> insert(draft(op.id), op.parent, op.index)
                 is Op.Move -> {
                     val draft = draft(op.id)
-                    detach(draft)
-                    insert(draft, op.parent, op.index)
+                    if (!isNoOpMove(draft, op.parent, op.index)) {
+                        detach(draft)
+                        insert(draft, op.parent, op.index)
+                    }
                 }
                 is Op.Remove -> {
                     detach(draft(op.id))
                     val doomed = arrayListOf(op.id)
                     while (doomed.isNotEmpty()) {
                         val id = doomed.removeAt(doomed.lastIndex)
-                        doomed += children(id)
-                        drafts.remove(id)
-                        removed += id
+                        val existing = drafts.remove(id)
+                        if (existing != null) {
+                            val kids = existing.children
+                            if (kids != null) doomed.addAll(kids)
+                            else existing.node?.look?.children?.forEach { doomed += it.id }
+                        } else {
+                            base[id]?.look?.children?.forEach { doomed += it.id }
+                        }
+                        markRemoved(id)
                     }
                 }
                 is Op.Bind -> {
@@ -298,16 +341,42 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
                 val parent = record.parent ?: SURFACE
                 insert(draft, parent, children(parent).size)
             }
-            removed += known.keys - drafts.keys
+            if (known.isNotEmpty()) {
+                for (id in known.keys) {
+                    if (id !in drafts) markRemoved(id)
+                }
+            }
         }
 
         fun finish() {
-            drafts.values.find { it.parent == null }?.let { throw Refusal.Gap("node ${it.id} has no place") }
+            for (draft in drafts.values) {
+                if (draft.parent == null) throw Refusal.Gap("node ${draft.id} has no place")
+            }
         }
     }
 
     /** What else a commit has to tell the bindings. */
     class Changes(val connected: List<Node>, val reset: List<Node>, val disconnected: List<Node>)
+
+    private inline fun updateCommitted(
+        node: Node,
+        draft: Draft,
+        envRev: Long,
+        link: Link,
+        onReset: (Node) -> Unit,
+    ) {
+        node.parent = draft.parent ?: SURFACE
+        if (node.measureLink !== link || node.lastMeasureRev != draft.place.measureRev) {
+            node.measureLink = link
+            node.measureEnvRev = envRev
+            node.lastMeasureRev = draft.place.measureRev
+            node.measureSeq = 0L
+        }
+        if (node.handlers.generation != draft.handlers.generation) {
+            if (draft.node != null) onReset(node)
+            node.handlers = draft.handlers
+        }
+    }
 
     /** Shows everything at once. If it throws, nothing has changed. */
     fun commit(
@@ -317,63 +386,89 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
         surroundings: Surroundings,
         link: Link,
     ): Changes {
-        val next = if (staged.isSnapshot) HashMap() else HashMap(nodes)
-        val connected = ArrayList<Node>()
-        val reset = ArrayList<Node>()
-        val gone = staged.removed.mapNotNull { nodes[it] }
-        // A node that another kind replaced under the same number.
-        val replaced = staged.drafts.values.mapNotNull { draft -> nodes[draft.id]?.takeIf { it !== draft.node } }
-        next.keys.removeAll(staged.removed)
-        for (draft in staged.drafts.values) {
-            val node = draft.node ?: Node(
-                draft.id, draft.binding,
-                Look(draft.props, draft.shared, emptyList(), Emitter(link, draft.id, draft.handlers)), draft.place,
-            ).also {
-                it.measureLink = link
-                it.measureEnvRev = envRev
-                it.lastMeasureRev = draft.place.measureRev
-                it.measureSeq = 0L
-                connected += it
+        var created: HashMap<Long, Node>? = null
+        var connected: ArrayList<Node>? = null
+        var disconnected: ArrayList<Node>? = null
+        if (staged.hasRemoved) {
+            for (id in staged.removed) {
+                val old = nodes[id] ?: continue
+                (disconnected ?: ArrayList<Node>().also { disconnected = it }).add(old)
             }
-            next[draft.id] = node
         }
-        fun node(id: Long) = next.getValue(id)
+        for (draft in staged.drafts.values) {
+            if (draft.node == null) {
+                // A node that another kind replaced under the same number.
+                nodes[draft.id]?.let { old ->
+                    (disconnected ?: ArrayList<Node>().also { disconnected = it }).add(old)
+                }
+                val node = Node(
+                    draft.id, draft.binding,
+                    Look(draft.props, draft.shared, emptyList(), Emitter(link, draft.id, draft.handlers)), draft.place,
+                ).also {
+                    it.handlers = draft.handlers
+                    it.measureLink = link
+                    it.measureEnvRev = envRev
+                    it.lastMeasureRev = draft.place.measureRev
+                    it.measureSeq = 0L
+                }
+                (created ?: HashMap<Long, Node>().also { created = it })[draft.id] = node
+                (connected ?: ArrayList<Node>().also { connected = it }).add(node)
+            }
+        }
+        fun node(id: Long): Node = created?.get(id) ?: nodes.getValue(id)
         Snapshot.withMutableSnapshot {
             for (draft in staged.drafts.values) {
-                val node = node(draft.id)
+                val node = draft.node ?: created!!.getValue(draft.id)
                 val before = node.look
                 // Reconnect emitters when handlers change or a new attachment took over.
                 val emitter =
                     if (draft.handlers == node.handlers && node.measureLink === link) before.emitter
                     else Emitter(link, draft.id, draft.handlers)
-                val children = draft.children?.map(::node) ?: before.children
-                val look = Look(draft.props, draft.shared, children, emitter)
-                if (look != before) node.look = look
+                val children = draft.children?.let { ids ->
+                    if (ids.isEmpty()) emptyList() else ids.map(::node)
+                } ?: before.children
+                if (draft.props !== before.props && draft.props != before.props ||
+                    draft.shared !== before.shared && draft.shared != before.shared ||
+                    children !== before.children && children != before.children ||
+                    emitter !== before.emitter
+                ) {
+                    node.look = Look(draft.props, draft.shared, children, emitter)
+                }
                 if (draft.place != node.place) node.place = draft.place
             }
-            val tops = staged.rootIds.map(::node)
-            if (tops != roots) roots = tops
+            staged.rootIds?.let { ids ->
+                val tops = if (ids.isEmpty()) emptyList() else ids.map(::node)
+                if (tops != roots) roots = tops
+            }
             palette = surroundings.palette
             text = surroundings.text
             this.revision = revision
         }
         // From here on nothing can fail.
-        for (draft in staged.drafts.values) {
-            val node = node(draft.id)
-            node.parent = draft.parent ?: SURFACE
-            if (node.measureLink !== link || node.lastMeasureRev != draft.place.measureRev) {
-                node.measureLink = link
-                node.measureEnvRev = envRev
-                node.lastMeasureRev = draft.place.measureRev
-                node.measureSeq = 0L
+        var reset: ArrayList<Node>? = null
+        if (staged.isSnapshot) {
+            val next = HashMap<Long, Node>((staged.drafts.size * 4) / 3 + 1)
+            for (draft in staged.drafts.values) {
+                val node = draft.node ?: created!!.getValue(draft.id)
+                updateCommitted(node, draft, envRev, link) {
+                    (reset ?: ArrayList<Node>().also { reset = it }).add(it)
+                }
+                next[draft.id] = node
             }
-            if (node.handlers.generation != draft.handlers.generation) {
-                if (draft.node != null) reset += node
-                node.handlers = draft.handlers
+            nodes = next
+        } else {
+            for (draft in staged.drafts.values) {
+                val node = draft.node ?: created!!.getValue(draft.id)
+                updateCommitted(node, draft, envRev, link) {
+                    (reset ?: ArrayList<Node>().also { reset = it }).add(it)
+                }
             }
+            if (staged.hasRemoved) {
+                for (id in staged.removed) nodes.remove(id)
+            }
+            created?.let(nodes::putAll)
         }
-        nodes = next
-        return Changes(connected, reset, gone + replaced)
+        return Changes(connected ?: emptyList(), reset ?: emptyList(), disconnected ?: emptyList())
     }
 
     /** Empties the store and returns what was in it. */
