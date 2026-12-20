@@ -8,7 +8,9 @@ mod descriptor;
 mod emit;
 mod imports;
 mod outputs;
+mod pack;
 mod plugin;
+mod test;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -30,6 +32,8 @@ struct Cli {
 enum Command {
     Generate(Generate),
     Check(Check),
+    Pack(Pack),
+    Test(Test),
 }
 
 /// Write the code that follows from a plugin's descriptors or an app's choices.
@@ -59,6 +63,41 @@ struct Check {
     path: PathBuf,
 }
 
+/// Work with packs.
+#[derive(FromArgs)]
+#[argh(subcommand, name = "pack")]
+struct Pack {
+    #[argh(subcommand)]
+    command: PackCommand,
+}
+
+#[derive(FromArgs)]
+#[argh(subcommand)]
+enum PackCommand {
+    Build(Build),
+}
+
+/// Write the bundle that an app ships, with this pack as its entry.
+#[derive(FromArgs)]
+#[argh(subcommand, name = "build")]
+struct Build {
+    /// folder with a pack.json
+    #[argh(positional)]
+    path: PathBuf,
+    /// the file to write, usually among the app's assets
+    #[argh(option)]
+    out: PathBuf,
+}
+
+/// Check a pack and run its app's headless tests on it.
+#[derive(FromArgs)]
+#[argh(subcommand, name = "test")]
+struct Test {
+    /// folder with a pack.json
+    #[argh(positional)]
+    path: PathBuf,
+}
+
 fn run(command: Command) -> Result<()> {
     match command {
         Command::Generate(args) => {
@@ -74,6 +113,10 @@ fn run(command: Command) -> Result<()> {
             }
         }
         Command::Check(args) => check::check(&args.path),
+        Command::Pack(Pack {
+            command: PackCommand::Build(args),
+        }) => pack::build(&args.path, &args.out),
+        Command::Test(args) => test::test(&args.path),
     }
 }
 

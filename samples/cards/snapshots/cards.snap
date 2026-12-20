@@ -1,0 +1,45 @@
+---
+source: samples/cards/headless/tests/cards.rs
+---
+view 7 [0 0 400x800] row_gap=8 column_gap=8 padding_start=16 padding_top=16 padding_end=16 padding_bottom=16 grow=1 background=surface.fill
+  view 5 [16 16 368x40] direction=row row_gap=8 column_gap=8 align=center
+    text 1 [0 6 128x28] text="Cards" role=title grow=1 basis=0 a11y.role=heading
+    text 2 [136 10 64x20] text="Count: 0"
+    button 3 [208 0 69x40] bound#1 label="Add"
+    button 4 [285 0 83x40] bound#1 label="Clear"
+  scroll 6 [16 64 368x720] content 368x720 row_gap=8 column_gap=8 grow=1 basis=0
+    view 10 [0 0 368x68] bound#1 row_gap=4 column_gap=4 padding_start=12 padding_top=12 padding_end=12 padding_bottom=12 background=#ffece6f0/#ff2b2930 radius=12 clip=true
+      text 8 [12 12 344x20] text="Morning shuttle 1" size=16 weight=500 tracking=0.15 leading=24
+      text 9 [12 36 344x20] text="Seats are limited."
+    view 13 [0 76 368x148] bound#1 row_gap=4 column_gap=4 padding_start=12 padding_top=12 padding_end=12 padding_bottom=12 background=#ffece6f0/#ff2b2930 radius=12 clip=true
+      text 11 [12 12 344x20] text="Library hours 2" size=16 weight=500 tracking=0.15 leading=24
+      text 12 [12 36 344x100] text="The first departure is at 07:45 from the main gate. Doors open ten minutes before the session starts. The room has moved to the second floor of the west building, next to the stairs."
+    view 16 [0 232 368x108] bound#1 row_gap=4 column_gap=4 padding_start=12 padding_top=12 padding_end=12 padding_bottom=12 background=#ffece6f0/#ff2b2930 radius=12 clip=true
+      text 14 [12 12 344x20] text="Lab booking 3" size=16 weight=500 tracking=0.15 leading=24
+      text 15 [12 36 344x60] text="The first departure is at 07:45 from the main gate. Late requests are reviewed the following morning."
+    view 19 [0 348 368x108] bound#1 row_gap=4 column_gap=4 padding_start=12 padding_top=12 padding_end=12 padding_bottom=12 background=#ffece6f0/#ff2b2930 radius=12 clip=true
+      text 17 [12 12 344x20] text="Exam timetable 4" size=16 weight=500 tracking=0.15 leading=24
+      text 18 [12 36 344x60] text="Bring your identity card, because entry is checked at the desk. Late requests are reviewed the following morning."
+    view 22 [0 464 368x68] bound#1 row_gap=4 column_gap=4 padding_start=12 padding_top=12 padding_end=12 padding_bottom=12 background=#ffece6f0/#ff2b2930 radius=12 clip=true
+      text 20 [12 12 344x20] text="Lunch menu 5" size=16 weight=500 tracking=0.15 leading=24
+      text 21 [12 36 344x20] text="Settings"
+
+after 500 ms
+set 15 text="The first departure is at 07:45 from the main gate. Late requests are reviewed the following morning. Update 1."
+bind 16#2
+
+after 1000 ms
+set 21 text="Settings Update 2."
+bind 22#2
+
+after 1500 ms
+set 12 text="The first departure is at 07:45 from the main gate. Doors open ten minutes before the session starts. The room has moved to the second floor of the west building, next to the stairs. Update 3."
+bind 13#2
+
+after 2000 ms
+set 18 text="Bring your identity card, because entry is checked at the desk. Late requests are reviewed the following morning. Update 4."
+bind 19#2
+
+after 2500 ms
+set 9 text="Seats are limited. Update 5."
+bind 10#2

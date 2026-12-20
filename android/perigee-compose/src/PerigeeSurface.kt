@@ -74,6 +74,15 @@ class SurfaceHost internal constructor(
     /** The last revision that was drawn since the current activity attached, or 0. */
     val presented: Long get() = renderer?.presented ?: 0
 
+    /**
+     * Whether any node on screen matches. It gets each node's properties, such as `ButtonProps`. Read
+     * it in composition or a snapshot flow to follow changes.
+     */
+    fun shows(check: (props: Any) -> Boolean): Boolean {
+        fun within(nodes: List<Node>): Boolean = nodes.any { check(it.look.props) || within(it.look.children) }
+        return renderer?.store?.let { within(it.roots) } ?: false
+    }
+
     private val listener = MountListener { event ->
         post {
             if (event.mount == mount) heard(event)

@@ -1,0 +1,20 @@
+[package]
+name = "cards-headless"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+# Everything here is for tests, because the fakes may never be part of an app.
+[dev-dependencies]
+insta.workspace = true
+perigee-builtins.workspace = true
+perigee-core.workspace = true
+perigee-luau.workspace = true
+perigee-pack.workspace = true
+perigee-sdk.workspace = true
+perigee-test.workspace = true
+perigee-types.workspace = true
+perigee-vm.workspace = true
+serde_json.workspace = true

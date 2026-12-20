@@ -1,0 +1,9 @@
+{
+  "id": "cards",
+  "targets": {
+    "android": { "renderer": "@perigee/compose" }
+  },
+  "packs": ["lua", "diagnostics"],
+  "plugins": ["../../crates/perigee-builtins"],
+  "tests": "cards-headless"
+}

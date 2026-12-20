@@ -90,6 +90,7 @@ dependency checks, generated code and strict Luau. Run it before saying a task i
 - `mise run check-android` compiles and tests the Kotlin modules. Run it after changing `android/`,
   the protocol, its vectors or a descriptor.
 - `mise run generate` after changing a descriptor or `lua/std`.
+- `mise run cards-assets` builds the Cards pack into the app. `perigee test samples/cards/lua` replays it headless.
 - `mise run check-completions` after changing the generator or the Luau tools.
 
 Task 17 adds the external plugin build and tests.

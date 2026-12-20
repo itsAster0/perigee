@@ -19,7 +19,7 @@ set -eu
 cargo fetch --quiet --locked
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+cargo test --workspace --exclude cards-headless --locked
 # One crate at a time: in a workspace build, one crate can borrow features another one enabled.
 for crate in crates/*; do cargo check --quiet --locked -p "$(basename "$crate")"; done
 cargo deny --log-level error check bans licenses sources
@@ -27,6 +27,9 @@ perigee() { cargo run --quiet --locked -p perigee-cli -- "$@"; }
 perigee generate --plugin crates/perigee-builtins --check
 perigee generate --app tests/luau-tools
 perigee check tests/luau-tools/valid
+perigee generate --app samples/cards
+perigee test samples/cards/lua
+perigee test samples/cards/diagnostics
 # The runtime itself, including the parts that no pack may import.
 luau-analyze --mode=strict tests/luau-tools/.perigee/luau/*/*.luau
 """
@@ -38,6 +41,7 @@ set -eu
 perigee() { cargo run --quiet -p perigee-cli -- "$@"; }
 perigee generate --plugin crates/perigee-builtins
 perigee generate --app tests/luau-tools
+perigee generate --app samples/cards
 """
 
 [tasks.check-completions]
@@ -60,11 +64,26 @@ export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 export CXX_aarch64_linux_android="$(echo "$ANDROID_HOME"/ndk/28.2.13676358/toolchains/llvm/prebuilt/*/bin)/aarch64-linux-android28-clang++"
 export CXXSTDLIB_aarch64_linux_android=c++_static
 boltffi pack android --release --deny-skipped
+mkdir -p ../checks/jniLibs
+cp -R ../android/jniLibs/ ../checks/jniLibs/
+"""
+
+[tasks.cards-assets]
+description = "Put the sample's bundle and data where its Android app ships them"
+run = """
+set -eu
+mkdir -p samples/cards/android/assets
+cp samples/data/cards.json samples/cards/android/assets/
+cargo run --quiet --locked -p perigee-cli -- generate --app samples/cards
+cargo run --quiet --locked -p perigee-cli -- pack build samples/cards/lua --out samples/cards/android/assets/cards.bundle
+# The checks are an app of their own, so that none of them can ship with the sample.
+mkdir -p samples/cards/checks/assets
+cargo run --quiet --locked -p perigee-cli -- pack build samples/cards/diagnostics --out samples/cards/checks/assets/diagnostics.bundle
 """
 
 [tasks.check-android]
 description = "Compile and test the Kotlin modules. Needs the Android SDK and NDK"
-depends = ["bindings"]
+depends = ["bindings", "cards-assets"]
 run = "kotlin test"
 
 [tasks.reference-build]

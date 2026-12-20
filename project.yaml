@@ -3,3 +3,5 @@ modules:
   - android/perigee-api
   - android/perigee-boltffi
   - android/perigee-compose
+  - samples/cards/android
+  - samples/cards/checks

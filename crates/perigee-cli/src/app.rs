@@ -19,12 +19,14 @@ const BUILTINS: &str = "@perigee/builtins";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AppJson {
+pub struct AppJson {
     id: String,
     targets: BTreeMap<String, TargetJson>,
     packs: Vec<PathBuf>,
     /// Available, not selected. A plugin ships only if something needs it.
     plugins: Vec<PathBuf>,
+    /// The Cargo package that tests the packs without a device.
+    pub tests: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -44,26 +46,30 @@ struct TargetJson {
 
 /// The parts of a pack that decide what the app has to ship.
 #[derive(Deserialize)]
-struct PackJson {
-    id: String,
-    entry: String,
+pub struct PackJson {
+    pub id: String,
+    /// Only a pack that gets built needs one.
+    pub version: Option<String>,
+    pub entry: String,
     /// Imports the pack can do without, and what it does then.
     #[serde(default)]
-    optional: BTreeMap<String, String>,
+    pub optional: BTreeMap<String, String>,
 }
 
 pub struct App {
     root: PathBuf,
-    json: AppJson,
+    pub json: AppJson,
     packs: Vec<Pack>,
     pub plugins: BTreeMap<String, Plugin>,
 }
 
-struct Pack {
+pub struct Pack {
     folder: PathBuf,
-    json: PackJson,
+    pub json: PackJson,
     /// Module name to the files that import it.
-    imports: BTreeMap<String, BTreeSet<String>>,
+    pub imports: BTreeMap<String, BTreeSet<String>>,
+    /// Every file that the entry reaches, by its path in the pack.
+    pub sources: BTreeMap<String, String>,
 }
 
 impl App {
@@ -97,11 +103,20 @@ impl App {
         }
     }
 
-    pub fn has_pack(&self, path: &Path) -> bool {
-        let packs = self.json.packs.iter();
-        let mut folders = packs.map(|folder| normal(&self.root.join(folder)));
-        std::path::absolute(path)
-            .is_ok_and(|path| folders.any(|folder| normal(&path).starts_with(folder)))
+    /// The pack that a path is in.
+    pub fn pack(&self, path: &Path) -> Result<&Pack> {
+        let inside = |pack: &&Pack| {
+            let folder = normal(&self.root.join(&pack.folder));
+            std::path::absolute(path).is_ok_and(|path| normal(&path).starts_with(folder))
+        };
+        (self.packs.iter().find(inside))
+            .ok_or_else(|| format!("{} isn't in one of the app's packs", path.display()))
+    }
+
+    /// The plugin whose components a module offers.
+    pub fn provider(&self, module: &str) -> Option<&Plugin> {
+        let runtime = RUNTIME.iter().any(|known| known.name == module);
+        (self.plugins).get(if runtime { BUILTINS } else { module })
     }
 
     /// With `out`, writes only there and leaves the packs alone.
@@ -182,6 +197,7 @@ impl Pack {
         let mut pack = Self {
             folder: folder.to_owned(),
             imports: BTreeMap::new(),
+            sources: BTreeMap::new(),
             json,
         };
         pack.follow(&path)?;
@@ -194,7 +210,8 @@ impl Pack {
         let mut seen = BTreeSet::from([next[0].clone()]);
         while let Some(file) = next.pop_front() {
             let shown = self.folder.join(&file).display().to_string();
-            let names = imports(&read(&root.join(&file))?)
+            let source = read(&root.join(&file))?;
+            let names = imports(&source)
                 .map_err(|line| format!("{shown}:{line}: `require` needs a literal name"))?;
             for name in names {
                 if name.starts_with('@') {
@@ -211,6 +228,9 @@ impl Pack {
                     next.push_back(target);
                 }
             }
+            let parts = file.iter().filter_map(|part| part.to_str());
+            let path = parts.collect::<Vec<_>>().join("/");
+            self.sources.insert(path, source);
         }
         Ok(())
     }
@@ -391,7 +411,7 @@ impl Selection {
 
     fn write_android(&self, app: &App, outputs: &mut Outputs) {
         let mut kotlin = format!("// {MARK}.\npackage dev.perigee.app\n\n");
-        kotlin += "import dev.perigee.api.PerigeePlugin\n\n";
+        kotlin += "import dev.perigee.compose.PerigeePlugin\n\n";
         kotlin += "internal fun plugins(): List<PerigeePlugin> = listOf(\n";
         let mut keep = format!("# {MARK}.\n");
         let mut permissions = BTreeSet::new();

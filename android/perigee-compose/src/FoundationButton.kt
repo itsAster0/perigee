@@ -33,8 +33,8 @@ import dev.perigee.compose.PlatformRegistrar
 import dev.perigee.compose.textStyleFor
 
 /** A second button, without Material. It shows that an app can replace one control and keep the rest. */
-object FoundationButtonPlugin : PerigeePlugin {
-    const val BUTTON: String = "@perigee/foundation-button"
+class FoundationButtonPlugin : PerigeePlugin {
+    companion object { const val BUTTON: String = "@perigee/foundation-button" }
     override val id: String = "@perigee/foundation"
     override fun register(registrar: PlatformRegistrar) = registrar.component(FoundationButtonBinding)
 }
