@@ -3,7 +3,9 @@
 -- between their neighbours, so a late branch has to find its place.
 
 local host = require("@perigee/ui")
-local inspect = require("@perigee/inspect")
+local inspect: typeof(require("@perigee/inspect"))? = if host.debug
+	then require("@perigee/inspect")
+	else nil
 local owner = require("@perigee/owner")
 
 -- What scripts hold. It tells them nothing.
@@ -131,6 +133,9 @@ local function collect_effective_overrides(slot: Slot): { { [string]: any } }
 end
 
 local function refresh_inspect_theme(slot: Slot)
+	if not inspect then
+		return
+	end
 	if slot.id then
 		inspect.record_theme_scope(slot.id, collect_effective_overrides(slot))
 	end
@@ -143,7 +148,7 @@ end
 local function place(slot: Slot, parent: number, before: number?): number?
 	if slot.id then
 		set_theme(slot)
-		if host.debug then
+		if inspect then
 			refresh_inspect_theme(slot)
 		end
 		owner.expect(host.place(parent, slot.id, before))
@@ -241,7 +246,7 @@ local function retheme(region: Slot)
 		if item.id then
 			if parent_of(item) then
 				set_theme(item)
-				if host.debug then
+				if inspect then
 					refresh_inspect_theme(item)
 				end
 			end

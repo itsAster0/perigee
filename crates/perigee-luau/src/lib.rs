@@ -69,7 +69,8 @@ impl LuauFactory {
                 let loader = Loader::new(
                     sandbox.clone(),
                     config.scripts,
-                    functions.clone(),
+                    functions.table(),
+                    debug,
                     declared.clone(),
                 )?;
                 let init = loader.init(lua)?;
@@ -108,7 +109,7 @@ enum State {
 
 pub struct LuauVm {
     init: Table,
-    functions: Table,
+    functions: ui::HostTable,
     declared: Rc<RefCell<BTreeSet<String>>>,
     debug: bool,
     loader: Rc<Loader>,
@@ -267,5 +268,258 @@ impl ScriptVm for LuauVm {
 
     fn heap_bytes(&self) -> usize {
         self.sandbox.heap_bytes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use perigee_sdk::limits::Pool;
+    use perigee_test::{ManualClock, RecordingHost};
+    use perigee_types::pack::Program;
+    use perigee_types::schema::ComponentTable;
+    use perigee_types::{EventId, NodeId, OpId, OwnerId, StreamId, StreamMode, Value};
+    use perigee_vm::{Host, HostError, ModuleCallOutcome, ScriptInput, ScriptVm};
+
+    use super::*;
+
+    fn test_vm(debug: bool) -> LuauVm {
+        let components = Arc::new(
+            ComponentTable::new(perigee_builtins::components::components()).expect("unique names"),
+        );
+        let heap = Pool::new(8 << 20).reserve(8 << 20).expect("room");
+        let scripts = Arc::new(BTreeMap::from([(
+            "@perigee/builtins".to_owned(),
+            perigee_builtins::components::SCRIPT.into(),
+        )]));
+        LuauFactory::new()
+            .create_luau(VmConfig {
+                heap,
+                turn_ms: 1_000,
+                turn_elapsed_ms: 1_000,
+                clock: Arc::new(ManualClock::new()),
+                components,
+                scripts,
+                debug,
+            })
+            .expect("vm")
+    }
+
+    fn program(source: &str, modules: Vec<String>) -> Program {
+        Program {
+            pack: "test".into(),
+            entry: "main.luau".into(),
+            sources: BTreeMap::from([("main.luau".to_owned(), source.into())]),
+            modules,
+            grants: vec![],
+        }
+    }
+
+    #[test]
+    fn minimal_release_screen_skips_heavy_optional_stdlib_modules() {
+        let mut vm = test_vm(false);
+        let mut host = RecordingHost::default();
+        let source = r#"
+            local ui = require("@perigee/std")
+            return function()
+                local count, _ = ui.signal(1)
+                local style = ui.merge({ padding = ui.md }, { gap = ui.sm })
+                assert(ui.debug_inspect() == nil)
+                return ui.View({
+                    style = style,
+                    ui.Text({ text = function() return tostring(count()) end }),
+                })
+            end
+        "#;
+        vm.mount(&program(source, vec![]), &mut host)
+            .expect("minimal screen mounts");
+        assert_eq!(vm.debug_inspect().expect("release inspect"), None);
+
+        let loaded = vm.loader.loaded_runtime_modules();
+        for skipped in [
+            "@perigee/list",
+            "@perigee/nav",
+            "@perigee/streams",
+            "@perigee/tasks",
+            "@perigee/inspect",
+        ] {
+            assert!(
+                !loaded.iter().any(|name| name == skipped),
+                "{skipped} should not be loaded on minimal release mount; loaded = {loaded:?}"
+            );
+        }
+    }
+
+    struct StreamHost {
+        inner: RecordingHost,
+    }
+
+    impl Host for StreamHost {
+        fn open_owner(&mut self, parent: OwnerId) -> Result<OwnerId, HostError> {
+            self.inner.open_owner(parent)
+        }
+        fn release_owner(&mut self, owner: OwnerId) -> Result<(), HostError> {
+            self.inner.release_owner(owner)
+        }
+        fn create(
+            &mut self,
+            owner: OwnerId,
+            kind: perigee_types::ComponentId,
+        ) -> Result<NodeId, HostError> {
+            self.inner.create(owner, kind)
+        }
+        fn set(
+            &mut self,
+            id: NodeId,
+            prop: perigee_types::PropId,
+            value: &Value,
+        ) -> Result<(), HostError> {
+            self.inner.set(id, prop, value)
+        }
+        fn reset(&mut self, id: NodeId, prop: perigee_types::PropId) -> Result<(), HostError> {
+            self.inner.reset(id, prop)
+        }
+        fn bind(&mut self, id: NodeId, events: perigee_types::EventSet) -> Result<(), HostError> {
+            self.inner.bind(id, events)
+        }
+        fn place(
+            &mut self,
+            parent: NodeId,
+            id: NodeId,
+            before: Option<NodeId>,
+        ) -> Result<(), HostError> {
+            self.inner.place(parent, id, before)
+        }
+        fn remove(&mut self, id: NodeId) -> Result<(), HostError> {
+            self.inner.remove(id)
+        }
+        fn report(
+            &mut self,
+            fault: perigee_types::Fault,
+            diagnostic: perigee_types::error::Diagnostic,
+        ) {
+            self.inner.report(fault, diagnostic)
+        }
+        fn warn(&mut self, message: &str) {
+            self.inner.warn(message)
+        }
+        fn request_turn(&mut self) {
+            self.inner.request_turn()
+        }
+        fn has_module(&self, name: &str) -> bool {
+            name == "@test/feed"
+        }
+        fn call_module(
+            &mut self,
+            _owner: OwnerId,
+            module: &str,
+            _op: OpId,
+            _args: Value,
+            _timeout_ms: Option<u64>,
+        ) -> Result<ModuleCallOutcome, HostError> {
+            assert_eq!(module, "@test/feed");
+            Ok(ModuleCallOutcome::Stream {
+                id: StreamId(7),
+                mode: StreamMode::State,
+                initial: Some((1, Value::Str("hello".into()))),
+            })
+        }
+    }
+
+    #[test]
+    fn lazy_stdlib_modules_load_on_demand_and_work() {
+        let mut vm = test_vm(false);
+        let mut host = StreamHost {
+            inner: RecordingHost::default(),
+        };
+        let source = r#"
+            local ui = require("@perigee/std")
+            return function()
+                return ui.Button({
+                    label = "Run",
+                    on_press = function()
+                        local stack = ui.nav.create_stack({
+                            routes = { home = true, detail = true },
+                            initial = "home",
+                        })
+                        stack.push("detail")
+                        assert(stack.top().route == "detail")
+
+                        assert(ui.utf16.len("hi") == 2)
+                        local list = ui.virtual_list.create({
+                            key = function(item: { id: string }) return item.id end,
+                        })
+                        list.set_items({ { id = "a" }, { id = "b" } })
+                        assert(list.item_count() == 2)
+
+                        assert(ui.has_module("@test/feed") == true)
+                        assert(ui.has_module("@test/missing") == false)
+                    end,
+                })
+            end
+        "#;
+        vm.mount(&program(source, vec!["@test/feed".into()]), &mut host)
+            .expect("mount");
+
+        let before = vm.loader.loaded_runtime_modules();
+        assert!(!before.iter().any(|m| m == "@perigee/nav"));
+        assert!(!before.iter().any(|m| m == "@perigee/list"));
+        assert!(!before.iter().any(|m| m == "@perigee/tasks"));
+        assert!(!before.iter().any(|m| m == "@perigee/streams"));
+        assert!(!before.iter().any(|m| m == "@perigee/inspect"));
+
+        let button_id = host
+            .inner
+            .changes
+            .iter()
+            .find_map(|c| match c {
+                perigee_test::Change::Create(id, _, _) => Some(*id),
+                _ => None,
+            })
+            .expect("button node");
+        vm.dispatch(
+            &ScriptInput::Event {
+                node: button_id,
+                event: EventId(1),
+                payload: Value::Null,
+            },
+            &mut host,
+        )
+        .expect("on_press exercises lazy nav/list/tasks");
+
+        let after_press = vm.loader.loaded_runtime_modules();
+        assert!(after_press.iter().any(|m| m == "@perigee/nav"));
+        assert!(after_press.iter().any(|m| m == "@perigee/list"));
+        assert!(after_press.iter().any(|m| m == "@perigee/tasks"));
+        assert!(!after_press.iter().any(|m| m == "@perigee/streams"));
+        assert!(!after_press.iter().any(|m| m == "@perigee/inspect"));
+
+        // Verify subscribe_state loads @perigee/streams lazily and receives updates cleanly.
+        let mut stream_vm = test_vm(false);
+        let mut stream_host = StreamHost {
+            inner: RecordingHost::default(),
+        };
+        let stream_source = r#"
+            local ui = require("@perigee/std")
+            return function()
+                local s = ui.subscribe_state("@test/feed", 1, {})
+                assert(s.value() == "hello")
+                return ui.Text({ text = function() return s.value() or "" end })
+            end
+        "#;
+        stream_vm
+            .mount(
+                &program(stream_source, vec!["@test/feed".into()]),
+                &mut stream_host,
+            )
+            .expect("stream mount");
+        let stream_loaded = stream_vm.loader.loaded_runtime_modules();
+        assert!(stream_loaded.iter().any(|m| m == "@perigee/streams"));
+        assert!(!stream_loaded.iter().any(|m| m == "@perigee/nav"));
+        assert!(!stream_loaded.iter().any(|m| m == "@perigee/list"));
+        assert!(!stream_loaded.iter().any(|m| m == "@perigee/tasks"));
+        assert!(!stream_loaded.iter().any(|m| m == "@perigee/inspect"));
     }
 }

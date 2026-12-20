@@ -1,10 +1,11 @@
 //! One Luau state with a heap ceiling, a time budget and no way for scripts to hide a breach.
 
 use std::cell::Cell;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use mlua::{
     Buffer, ChunkMode, Compiler, Error, FromLuaMulti, Function, IntoLuaMulti, Lua, Table, Value,
@@ -126,11 +127,22 @@ pub struct Sandbox {
     watch: Rc<Watch>,
 }
 
+/// Interrupts between monotonic clock checks inside a tight pure-Luau loop.
+const INTERRUPT_CLOCK_STRIDE: u32 = 64;
+
+/// Maximum number of pack/plugin source modules held in the process-wide bytecode cache.
+const SOURCE_CACHE_CAP: usize = 128;
+
+/// Avoid pinning abnormally large one-off scripts in the process-wide cache.
+const SOURCE_CACHE_MAX_BYTES: usize = 1 << 20;
+
 struct Watch {
     /// Set to 1 by the guard when a script catches a refused allocation.
     denied: Buffer,
     breach: Cell<Option<Breach>>,
     turn: Cell<Option<Turn>>,
+    /// Counts down interrupts until the next monotonic clock check; 0 checks immediately.
+    clock_countdown: Cell<u32>,
     turn_ms: u64,
     turn_elapsed_ms: u64,
     clock: Arc<dyn Clock>,
@@ -159,6 +171,7 @@ impl Watch {
     }
 
     fn start_turn(&self) {
+        self.clock_countdown.set(0);
         let now = self.clock.monotonic_ms();
         let end = now.saturating_add(self.turn_elapsed_ms);
         self.turn.set(Some(Turn {
@@ -191,10 +204,20 @@ impl Watch {
     /// Runs at loops, calls and allocations. After a breach it fails every time, so a script
     /// that catches the error only meets it again.
     fn interrupt(&self) -> mlua::Result<VmState> {
-        if self.breach().is_none() && self.is_out_of_time() {
-            self.fail(Breach::Time);
+        if self.breach().is_some() {
+            return Err(Error::runtime("this script was stopped"));
         }
-        self.check().map(|()| VmState::Continue)
+        let remaining = self.clock_countdown.get();
+        if remaining == 0 {
+            self.clock_countdown.set(INTERRUPT_CLOCK_STRIDE - 1);
+            if self.is_out_of_time() {
+                self.fail(Breach::Time);
+                return Err(Error::runtime("this script was stopped"));
+            }
+        } else {
+            self.clock_countdown.set(remaining - 1);
+        }
+        Ok(VmState::Continue)
     }
 
     fn check(&self) -> mlua::Result<()> {
@@ -222,13 +245,16 @@ pub struct Gate(Rc<Watch>);
 impl Gate {
     pub fn serve<T>(&self, work: impl FnOnce() -> mlua::Result<T>) -> mlua::Result<T> {
         self.0.check()?;
-        match catch_unwind(AssertUnwindSafe(work)) {
+        let outcome = match catch_unwind(AssertUnwindSafe(work)) {
             Ok(result) => self.0.inspect(result),
             Err(_) => {
                 self.0.fail(Breach::Panic);
                 Err(Error::runtime("this script was stopped"))
             }
-        }
+        };
+        // A host call may spend wall or CPU time, so re-check on the next interrupt.
+        self.0.clock_countdown.set(0);
+        outcome
     }
 }
 
@@ -266,15 +292,16 @@ impl Sandbox {
             }
         }
         let denied = lua.create_buffer([0u8])?;
-        lua.load(GUARD)
+        lua.load(guard_bytecode())
             .set_name("=@perigee/guard")
-            .set_mode(ChunkMode::Text)
+            .set_mode(ChunkMode::Binary)
             .call::<()>((denied.clone(), globals.clone()))?;
         lua.sandbox(true)?;
         let watch = Rc::new(Watch {
             denied,
             breach: Cell::new(None),
             turn: Cell::new(None),
+            clock_countdown: Cell::new(0),
             turn_ms,
             turn_elapsed_ms,
             clock,
@@ -348,7 +375,34 @@ impl Sandbox {
     }
 }
 
-/// Compiles and runs one module. Only text is accepted: Luau trusts bytecode without checking it.
+/// Compiles trusted embedded or pack Luau text into bytecode with our compiler.
+/// Untrusted binary chunks are refused.
+pub fn compile_trusted(source: &str) -> mlua::Result<Vec<u8>> {
+    if looks_like_binary(source) {
+        return Err(Error::runtime("attempt to load a binary chunk"));
+    }
+    let bytes = compiler().compile(source)?;
+    if bytes.is_empty() || bytes[0] == 0 {
+        return Err(Error::runtime("failed to compile Luau source"));
+    }
+    Ok(bytes)
+}
+
+/// Loads and runs bytecode that was compiled in-process by [`compile_trusted`].
+pub fn evaluate_bytecode(
+    lua: &Lua,
+    name: &str,
+    bytecode: &[u8],
+    env: Table,
+    argument: Option<&Table>,
+) -> mlua::Result<Value> {
+    let chunk = lua.load(bytecode).set_mode(ChunkMode::Binary);
+    let chunk = chunk.set_name(format!("={name}")).set_environment(env);
+    chunk.call(argument)
+}
+
+/// Compiles and runs one module, reusing trusted in-process bytecode for identical sources.
+/// Only text is accepted: Luau trusts bytecode without checking it.
 pub fn evaluate(
     lua: &Lua,
     name: &str,
@@ -356,14 +410,95 @@ pub fn evaluate(
     env: Table,
     argument: Option<&Table>,
 ) -> mlua::Result<Value> {
+    if looks_like_binary(source) {
+        return Err(Error::SyntaxError {
+            message: format!("{name}: attempt to load a binary chunk (mode is 'text')"),
+            incomplete_input: false,
+        });
+    }
+    if let Some(bytecode) = cached_bytecode(source) {
+        return evaluate_bytecode(lua, name, &bytecode, env, argument);
+    }
     let chunk = lua.load(source).set_mode(ChunkMode::Text);
     let chunk = chunk.set_name(format!("={name}")).set_environment(env);
     chunk.call(argument)
 }
 
+/// Luau bytecode begins with a low format-version byte (`< '\t'`), never valid text syntax.
+fn looks_like_binary(source: &str) -> bool {
+    source.as_bytes().first().is_some_and(|&byte| byte < b'\t')
+}
+
+fn guard_bytecode() -> &'static [u8] {
+    static BYTECODE: OnceLock<Vec<u8>> = OnceLock::new();
+    BYTECODE.get_or_init(|| compile_trusted(GUARD).expect("embedded guard.luau must compile"))
+}
+
+struct SourceCache {
+    entries: HashMap<Arc<str>, Arc<[u8]>>,
+    order: VecDeque<Arc<str>>,
+    #[cfg(test)]
+    hits: u64,
+}
+
+impl SourceCache {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::with_capacity(SOURCE_CACHE_CAP),
+            order: VecDeque::with_capacity(SOURCE_CACHE_CAP),
+            #[cfg(test)]
+            hits: 0,
+        }
+    }
+}
+
+fn source_cache() -> &'static Mutex<SourceCache> {
+    static CACHE: OnceLock<Mutex<SourceCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(SourceCache::new()))
+}
+
+fn cached_bytecode(source: &str) -> Option<Arc<[u8]>> {
+    if looks_like_binary(source) {
+        return None;
+    }
+    {
+        #[cfg(test)]
+        let mut cache = source_cache().lock().unwrap_or_else(|e| e.into_inner());
+        #[cfg(not(test))]
+        let cache = source_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(bytecode) = cache.entries.get(source).cloned() {
+            #[cfg(test)]
+            {
+                cache.hits += 1;
+            }
+            return Some(bytecode);
+        }
+    }
+    let compiled: Arc<[u8]> = compile_trusted(source).ok()?.into();
+    if source.len() <= SOURCE_CACHE_MAX_BYTES {
+        let mut cache = source_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if !cache.entries.contains_key(source) {
+            while cache.entries.len() >= SOURCE_CACHE_CAP {
+                if let Some(oldest) = cache.order.pop_front() {
+                    cache.entries.remove(&oldest);
+                } else {
+                    break;
+                }
+            }
+            let key: Arc<str> = Arc::from(source);
+            cache.order.push_back(key.clone());
+            cache.entries.insert(key, compiled.clone());
+        }
+    }
+    Some(compiled)
+}
+
 /// Keeps line numbers and function names for error messages.
 fn compiler() -> Compiler {
-    Compiler::new().set_optimization_level(1).set_debug_level(1)
+    let optimization = if cfg!(debug_assertions) { 1 } else { 2 };
+    Compiler::new()
+        .set_optimization_level(optimization)
+        .set_debug_level(1)
 }
 
 #[cfg(test)]
@@ -660,5 +795,118 @@ mod tests {
             chunk.eval::<Value>()
         });
         assert!(matches!(result, Err(Stop::Script(_))), "{result:?}");
+    }
+
+    #[test]
+    fn untrusted_bytecode_passed_to_evaluate_is_rejected() {
+        let probe = patient();
+        for payload in ["\u{6}\u{3}\0\0\0", "\u{5}\0\0\0", "\u{0}bad"] {
+            let result = probe.sandbox.enter(|lua| {
+                let env = probe.sandbox.environment(&[])?;
+                evaluate(lua, "evil.luau", payload, env, None)
+            });
+            let Err(Stop::Script(err)) = result else {
+                panic!("expected script error for binary payload, got {result:?}");
+            };
+            assert!(err.to_string().contains("binary chunk"), "{err}");
+            let cached = source_cache()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entries
+                .contains_key(payload);
+            assert!(!cached, "rejected binary payload must never be cached");
+        }
+    }
+
+    #[test]
+    fn repeated_loads_reuse_cached_bytecode_and_preserve_line_numbers() {
+        let source = "-- unique cached_bytecode_line_check_1\nlocal a = nil\nreturn a.missing";
+        let first = patient();
+        let second = patient();
+
+        let err1 = first
+            .sandbox
+            .enter(|lua| {
+                let env = first.sandbox.environment(&[])?;
+                evaluate(lua, "alpha.luau", source, env, None)
+            })
+            .expect_err("line 3 errors");
+        let hits_before = source_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .hits;
+        let err2 = second
+            .sandbox
+            .enter(|lua| {
+                let env = second.sandbox.environment(&[])?;
+                evaluate(lua, "beta.luau", source, env, None)
+            })
+            .expect_err("line 3 errors on cached load");
+        let hits_after = source_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .hits;
+
+        assert!(
+            hits_after > hits_before,
+            "second load of identical source should hit bytecode cache"
+        );
+        assert!(
+            err1.message().contains("alpha.luau:3"),
+            "first load lost line info: {}",
+            err1.message()
+        );
+        assert!(
+            err2.message().contains("beta.luau:3"),
+            "cached load lost chunk name or line info: {}",
+            err2.message()
+        );
+    }
+
+    #[test]
+    fn tight_loop_throttles_monotonic_clock_reads() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        struct CountingClock {
+            monotonic_reads: AtomicU64,
+        }
+
+        impl Clock for CountingClock {
+            fn monotonic_ms(&self) -> u64 {
+                self.monotonic_reads.fetch_add(1, Ordering::Relaxed);
+                0
+            }
+
+            fn thread_cpu_ms(&self) -> u64 {
+                0
+            }
+
+            fn wall_ms(&self) -> i64 {
+                0
+            }
+        }
+
+        let clock = Arc::new(CountingClock {
+            monotonic_reads: AtomicU64::new(0),
+        });
+        let sandbox = Sandbox::new(HEAP, 1_000, 1_000, clock.clone()).expect("sandbox");
+        let value = sandbox
+            .enter(|lua| {
+                let env = sandbox.environment(&[])?;
+                evaluate(
+                    lua,
+                    "loop.luau",
+                    "local s = 0 for i = 1, 10000 do s += i end return s",
+                    env,
+                    None,
+                )
+            })
+            .expect("loop completes");
+        assert!(matches!(value, Value::Number(_) | Value::Integer(_)));
+        let reads = clock.monotonic_reads.load(Ordering::Relaxed);
+        assert!(
+            reads < 500,
+            "expected far fewer monotonic_ms calls than 10,000 iterations, got {reads}"
+        );
     }
 }

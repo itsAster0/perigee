@@ -120,8 +120,13 @@ class BoltFfiEngine internal constructor(
     private val lock = ReentrantReadWriteLock()
     private var released = false
 
+    private val textPort = object : PerigeeTextPort {
+        override fun measure(request: ByteArray): ByteArray = this@BoltFfiEngine.measure(request)
+        override fun measureBatch(requests: ByteArray): ByteArray = this@BoltFfiEngine.measureBatch(requests)
+    }
+
     private val native: NativeHandle = translated {
-        openHandle(renderer(controls, design, overrides), ::measure, ::deliver, ::notify)
+        openHandle(renderer(controls, design, overrides), textPort, ::deliver, ::notify)
     }
 
     override val components: List<ComponentChoice> = try {
@@ -247,6 +252,10 @@ class BoltFfiEngine internal constructor(
 
     private fun measure(request: ByteArray): ByteArray = answered {
         Protocol.encode(text.measure(Protocol.decodeTextRequest(request)))
+    }
+
+    private fun measureBatch(requests: ByteArray): ByteArray = answered {
+        Protocol.encodeTextMetricsBatch(text.measureBatch(Protocol.decodeTextRequests(requests)))
     }
 
     private fun deliver(target: PerigeeTarget, message: ByteArray) = answered {

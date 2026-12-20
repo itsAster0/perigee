@@ -18,6 +18,7 @@ import dev.perigee.compose.ComposeTextPort
 import dev.perigee.compose.PlatformRegistry
 import dev.perigee.compose.SurfaceHost
 import dev.perigee.compose.SurfaceProblem
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 /** Loads the native library, so call it on a background thread. */
@@ -47,8 +48,10 @@ class WarmEngine(
  */
 class Session(
     context: Context,
-    private var input: () -> Any?,
+    private var input: (() -> Any?)? = null,
     private val onEvent: (MountEvent) -> Unit = {},
+    private val prepareFeed: ((Context) -> Feed)? = null,
+    private val onFeedReady: (Feed) -> Unit = {},
     private val start: (Context) -> WarmEngine,
 ) {
     private val context = context.applicationContext
@@ -90,14 +93,32 @@ class Session(
         val mine = ++run
         starting = true
         armOverdue()
+        val loader = if (input == null) prepareFeed else null
+        val feedResult = AtomicReference<Result<Pair<Feed, Any?>>?>()
+        val feedThread = loader?.let { load ->
+            thread(name = "cards-feed") {
+                feedResult.set(
+                    runCatching {
+                        val loaded = load(context)
+                        loaded to loaded.input()
+                    },
+                )
+            }
+        }
         thread(name = "cards-start") {
             val result = runCatching {
                 val created = start(context)
                 runCatching { created.engine.loadBundle() }.onFailure { created.close() }.getOrThrow()
-                created
+                val loadedFeed = feedThread?.let {
+                    it.join()
+                    runCatching { checkNotNull(feedResult.get()).getOrThrow() }
+                        .onFailure { created.close() }
+                        .getOrThrow()
+                }
+                created to loadedFeed
             }
             main.post {
-                val started = result.getOrElse {
+                val (started, loadedFeed) = result.getOrElse {
                     if (mine == run) starting = false
                     // Also a library that doesn't load, which is an `Error`.
                     if (!ended && mounted && mine == run && problem == null) {
@@ -108,7 +129,17 @@ class Session(
                 if (ended || mine != run || problem != null) return@post started.close()
                 starting = false
                 warm = started
-                if (mounted) host = started.host(input(), onEvent)
+                if (mounted) {
+                    val initialInput = if (loadedFeed != null && input == null) {
+                        val (loaded, preparedInput) = loadedFeed
+                        input = loaded::input
+                        onFeedReady(loaded)
+                        preparedInput
+                    } else {
+                        input?.invoke()
+                    }
+                    host = started.host(initialInput, onEvent)
+                }
             }
         }
     }
@@ -135,7 +166,7 @@ class Session(
         val ready = warm
         if (ready != null) {
             armOverdue()
-            host = ready.host(input(), onEvent)
+            host = ready.host(input?.invoke(), onEvent)
         } else if (!starting) {
             launch()
         } else {
@@ -169,10 +200,10 @@ class Session(
         launch()
     }
 
-    fun update(value: Any? = input()) {
+    fun update(value: Any? = input?.invoke()) {
         val current = host ?: return
         // Before the first mount exists, SurfaceHost caches input for engine.mount(...), which needs a full snapshot.
-        current.updateInput(if (current.mount == null) input() else value)
+        current.updateInput(if (current.mount == null) input?.invoke() else value)
     }
 
     private fun release() {
@@ -194,12 +225,20 @@ class Session(
     companion object {
         const val PATIENCE_MS = 10_000L
 
-        fun cards(context: Context, feed: Feed, onEvent: (MountEvent) -> Unit = {}) =
-            Session(context, feed::input, onEvent) { app ->
-                val registry = PlatformRegistry(plugins(), design = BuiltinsPlatformPlugin.DESIGN)
-                val text = ComposeTextPort(app)
-                val bundle = app.assets.open("cards.bundle").use { it.readBytes() }
-                WarmEngine(startEngine(text, registry, bundle), text, registry)
-            }
+        fun cards(
+            context: Context,
+            onFeedReady: (Feed) -> Unit,
+            onEvent: (MountEvent) -> Unit = {},
+        ) = Session(
+            context = context,
+            onEvent = onEvent,
+            prepareFeed = { app -> Feed(loadCards(app)) },
+            onFeedReady = onFeedReady,
+        ) { app ->
+            val registry = PlatformRegistry(plugins(), design = BuiltinsPlatformPlugin.DESIGN)
+            val text = ComposeTextPort(app)
+            val bundle = app.assets.open("cards.bundle").use { it.readBytes() }
+            WarmEngine(startEngine(text, registry, bundle), text, registry)
+        }
     }
 }

@@ -2,8 +2,10 @@ package dev.perigee.compose
 
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import dev.perigee.api.Attachment
 import dev.perigee.api.ErrorCode
 import dev.perigee.api.EventPayload
@@ -65,6 +67,14 @@ internal class SurfaceRenderer(
     var presented by mutableStateOf(0L)
         private set
 
+    /** Incremented when a palette-only change is applied locally on the UI thread. */
+    var paletteRevision by mutableLongStateOf(0L)
+        private set
+
+    /** The newest local palette revision drawn since the last attach. */
+    var palettePresented by mutableLongStateOf(0L)
+        private set
+
     private inner class Connection : Link {
         lateinit var attachment: Attachment
         override val attachmentId: Long
@@ -82,6 +92,13 @@ internal class SurfaceRenderer(
         private var good = 0L
         /** The newest revision already scheduled from the draw phase. */
         var noted = 0L
+        /** The newest local palette revision already scheduled from the draw phase. */
+        var notedPalette = 0L
+        /** The authoritative surroundings of the last published engine message. */
+        private var publishedSurroundings: Surroundings? = null
+        /** Locally applied palette ahead of the engine's confirmation batch. */
+        private var localPalette: HostPalette? = null
+        private var localPaletteEnv = 0L
         private var sequence = 0L
         private val deferred = ArrayList<() -> Unit>()
 
@@ -118,6 +135,21 @@ internal class SurfaceRenderer(
             staged[revision] = surroundings
             // The engine answers with the newest. If it answers with one that is gone, ask again.
             while (staged.size > MAX_STAGED) staged.remove(staged.keys.first())
+            val base = publishedSurroundings
+            if (base != null &&
+                !repairing &&
+                store.revision > 0L &&
+                surroundings.text === base.text &&
+                surroundings.palette != store.palette &&
+                surroundings.environment.copy(themeRevision = base.environment.themeRevision) == base.environment
+            ) {
+                localPalette = surroundings.palette
+                localPaletteEnv = revision
+                Snapshot.withMutableSnapshot {
+                    store.applyPalette(surroundings.palette)
+                    paletteRevision += 1L
+                }
+            }
             try {
                 attachment.environment(revision, surroundings.environment)
             } catch (error: PerigeeException) {
@@ -153,10 +185,18 @@ internal class SurfaceRenderer(
         }
 
         private fun publish(message: ToRenderer, prepared: NodeStore.Staged, surroundings: Surroundings) {
+            val pendingPalette = localPalette
+            val effectiveSurroundings = if (pendingPalette != null && message.environment < localPaletteEnv) {
+                surroundings.copy(palette = pendingPalette)
+            } else {
+                surroundings
+            }
             publishing = true
             var gone = emptyList<Node>()
             try {
-                val changes = store.commit(prepared, message.revision, message.environment, surroundings, this)
+                val changes = store.commit(
+                    prepared, message.revision, message.environment, effectiveSurroundings, this,
+                )
                 gone = changes.disconnected
                 gone.forEach(Node::disconnect)
                 changes.reset.forEach(Node::reset)
@@ -177,6 +217,11 @@ internal class SurfaceRenderer(
             }
             onTakeoverFailed = null
             good = message.revision
+            publishedSurroundings = surroundings
+            if (message.environment >= localPaletteEnv) {
+                localPalette = null
+                localPaletteEnv = 0L
+            }
             staged.keys.removeAll { it < message.environment }
             repairing = false
             tell { attachment.ack(message.revision) }
@@ -185,6 +230,8 @@ internal class SurfaceRenderer(
 
         private fun repair() {
             repairing = true
+            localPalette = null
+            localPaletteEnv = 0L
             tell { attachment.resync(seen) }
         }
 
@@ -213,6 +260,8 @@ internal class SurfaceRenderer(
         check(connection == null) { "already started" }
         store = NodeStore(components)
         presented = 0
+        paletteRevision = 0
+        palettePresented = 0
         val next = Connection()
         connection = next
         try {
@@ -269,13 +318,25 @@ internal class SurfaceRenderer(
         if (revision > presented) presented = revision
     }
 
-    /** Safe to call from Compose's draw phase: defers the snapshot state write off the draw pass. */
-    fun onDrawn(revision: Long) {
+    /** This local palette revision has been drawn. */
+    fun paletteDrawn(revision: Long) {
+        if (revision > palettePresented) palettePresented = revision
+    }
+
+    /** Safe to call from Compose's draw phase: defers snapshot state writes off the draw pass. */
+    fun onDrawn(revision: Long, paletteRev: Long = paletteRevision) {
         val active = connection ?: return
-        if (!active.live || revision <= active.noted) return
-        active.noted = revision
+        if (!active.live) return
+        val revChanged = revision > active.noted
+        val palChanged = paletteRev > active.notedPalette
+        if (!revChanged && !palChanged) return
+        if (revChanged) active.noted = revision
+        if (palChanged) active.notedPalette = paletteRev
         post {
-            if (connection === active && active.live) drawn(revision)
+            if (connection === active && active.live) {
+                if (revChanged) drawn(revision)
+                if (palChanged) paletteDrawn(paletteRev)
+            }
         }
     }
 

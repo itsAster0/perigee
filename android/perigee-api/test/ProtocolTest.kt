@@ -118,6 +118,75 @@ class ProtocolTest {
     }
 
     @Test
+    fun `text batches match wire format and reject malformed input`() {
+        val vectors = good("text_request")
+        assertEquals(3, vectors.size)
+        val header = byteArrayOf(Protocol.VERSION.toByte(), 0)
+
+        // Empty batch.
+        assertEquals(emptyList(), Protocol.decodeTextRequests(header + byteArrayOf(0, 0, 0, 0)))
+        assertEquals(
+            hex(header + byteArrayOf(0, 0, 0, 0)),
+            hex(Protocol.encodeTextMetricsBatch(emptyList())),
+        )
+
+        // Multi-item TextRequest batch built from the single-request vector bodies.
+        val bodies = vectors.map { bytes(it["bytes"] as String).drop(2).toByteArray() }
+        val countBytes = byteArrayOf(vectors.size.toByte(), 0, 0, 0)
+        val batchBytes = bodies.fold(header + countBytes) { acc, body -> acc + body }
+        val decoded = Protocol.decodeTextRequests(batchBytes)
+        assertEquals(vectors.size, decoded.size)
+        for ((vector, request) in vectors.zip(decoded)) {
+            assertEquals(vector["value"], describe(request), vector["name"] as String)
+        }
+
+        // Trailing byte, truncation, and over-limit count are refused.
+        assertEquals(
+            Malformed.TrailingBytes,
+            assertFailsWith<ProtocolException> { Protocol.decodeTextRequests(batchBytes + byteArrayOf(0)) }.reason,
+        )
+        assertEquals(
+            Malformed.Truncated,
+            assertFailsWith<ProtocolException> {
+                Protocol.decodeTextRequests(batchBytes.copyOf(batchBytes.size - 1))
+            }.reason,
+        )
+        val tooMany = header + byteArrayOf(0x01, 0x10, 0, 0) // 4097
+        assertEquals(
+            Malformed.TooLarge,
+            assertFailsWith<ProtocolException> { Protocol.decodeTextRequests(tooMany) }.reason,
+        )
+
+        // Multi-item TextMetrics batch matches header + count + repeated metric body.
+        val metrics = TextMetrics(310, 88, floatArrayOf(30.25f, 74.25f), intArrayOf(3, 6), 2, true)
+        val metricBody = bytes(good("text_metrics").single()["bytes"] as String).drop(2).toByteArray()
+        val expectedBatch = header + byteArrayOf(2, 0, 0, 0) + metricBody + metricBody
+        assertEquals(hex(expectedBatch), hex(Protocol.encodeTextMetricsBatch(listOf(metrics, metrics))))
+    }
+
+    @Test
+    fun `string codec handles empty, ASCII, multi-byte UTF-8, and rejects invalid UTF-8 cleanly`() {
+        for (sample in listOf("", "hello world 123!", "héllo — వార్త \uD83D\uDC4B")) {
+            val encoded = Protocol.encodeData(sample)
+            assertEquals(sample, Protocol.decodeData(encoded))
+        }
+
+        // Invalid UTF-8 sequences must throw Malformed.NotUtf8 and leave the thread-local decoder usable.
+        val invalid = byteArrayOf(
+            Protocol.VERSION.toByte(), 0,
+            3, // Data::Str tag
+            3, 0, 0, 0, // length = 3
+            0x61, 0xFF.toByte(), 0x62, // "a\xffb"
+        )
+        val err = assertFailsWith<ProtocolException> { Protocol.decodeData(invalid) }
+        assertEquals(Malformed.NotUtf8, err.reason)
+
+        // Subsequent valid multi-byte decode on the same thread must still succeed.
+        val validMultiByte = Protocol.encodeData("après \uD83D\uDE80")
+        assertEquals("après \uD83D\uDE80", Protocol.decodeData(validMultiByte))
+    }
+
+    @Test
     fun `host data matches`() {
         val vector = good("value").single()
         val encoded = Protocol.encodeData(vector["value"])

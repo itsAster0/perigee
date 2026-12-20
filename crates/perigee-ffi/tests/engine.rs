@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use engine::{World, controls, env};
 use perigee_core::Limits;
 use perigee_ffi::*;
-use perigee_types::text::{TextPort, TextRequest};
+use perigee_types::text::{TextMetrics, TextPort, TextRequest};
 use perigee_types::wire::*;
 use perigee_types::*;
 
@@ -19,6 +19,7 @@ type Measure = dyn Fn(Vec<u8>) -> Result<Vec<u8>, PerigeeHostError> + Send + Syn
 /// The native side. A test replaces the callback it cares about.
 struct Native {
     measure: Box<Measure>,
+    measure_batch: Option<Box<Measure>>,
     deliver: Box<Deliver>,
     notified: Box<Deliver>,
     batches: Mutex<Sender<ToRenderer>>,
@@ -28,6 +29,20 @@ struct Native {
 impl PerigeeTextPort for Native {
     fn measure(&self, request: Vec<u8>) -> Result<Vec<u8>, PerigeeHostError> {
         (self.measure)(request)
+    }
+
+    fn measure_batch(&self, requests: Vec<u8>) -> Result<Vec<u8>, PerigeeHostError> {
+        if let Some(measure_batch) = &self.measure_batch {
+            return measure_batch(requests);
+        }
+        let decoded = TextRequest::decode_batch(&requests).expect("well formed");
+        let mut metrics = Vec::with_capacity(decoded.len());
+        for request in decoded {
+            let answer = (self.measure)(request.encode())?;
+            let metric = TextMetrics::decode(&answer).map_err(|_| failed("malformed"))?;
+            metrics.push(metric);
+        }
+        Ok(TextMetrics::encode_batch(&metrics))
     }
 }
 
@@ -70,6 +85,7 @@ impl App {
         let (events, seen) = channel();
         let mut native = Native {
             measure: Box::new(measure),
+            measure_batch: None,
             deliver: Box::new(|| Ok(())),
             notified: Box::new(|| Ok(())),
             batches: Mutex::new(batches),
@@ -441,6 +457,7 @@ fn reload_candidate_and_inspect_are_unavailable_in_release_mode() {
     let (events, _seen) = channel();
     let native = Arc::new(Native {
         measure: Box::new(measure),
+        measure_batch: None,
         deliver: Box::new(|| Ok(())),
         notified: Box::new(|| Ok(())),
         batches: Mutex::new(batches),
@@ -555,4 +572,22 @@ fn m3_grants_session_retirement_and_memory_pressure_exports() {
     app.wait(PerigeeEventKind::Disposed);
 
     app.engine.join().expect("clean join");
+}
+
+#[test]
+fn measure_batch_errors_and_wrong_length_surface_as_fault() {
+    let broken: [Box<Measure>; 5] = [
+        Box::new(|_| Err(failed("no font"))),
+        Box::new(|_| Err(PerigeeHostError::Unavailable)),
+        Box::new(|_| Ok(vec![1, 2, 3])),
+        Box::new(|_| Ok(TextMetrics::encode_batch(&[]))),
+        Box::new(|_| panic!("on purpose")),
+    ];
+    for answer in broken {
+        let app = App::new(|native| native.measure_batch = Some(answer));
+        let event = app.wait(PerigeeEventKind::BlockedFallback);
+        assert_eq!((&*event.code, &*event.phase), ("unavailable", "layout"));
+        assert!(!event.message.is_empty());
+        app.engine.join().expect("the engine goes on");
+    }
 }

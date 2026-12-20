@@ -5,7 +5,9 @@
 -- effects run when the turn ends, so nobody ever sees half of a change.
 
 local host = require("@perigee/ui")
-local inspect = require("@perigee/inspect")
+local inspect: typeof(require("@perigee/inspect"))? = if host.debug
+	then require("@perigee/inspect")
+	else nil
 local owner = require("@perigee/owner")
 
 type Reader = owner.Reader
@@ -85,7 +87,7 @@ end
 -- Returns the getter and the setter.
 local function signal<T>(initial: T): (() -> T, (T) -> ())
 	local source: Source = { subs = {}, value = initial }
-	if host.debug then
+	if inspect then
 		source.debug_id = inspect.register_signal(host.where(), "signal")
 	end
 
@@ -175,7 +177,7 @@ local function computed<T>(compute: () -> T): () -> T
 		closed = false,
 		ok = true,
 	}
-	if host.debug then
+	if inspect then
 		node.debug_id = inspect.register_signal(host.where(compute), "computed")
 	end
 	if now.scope then

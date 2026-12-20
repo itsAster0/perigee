@@ -97,9 +97,11 @@ internal fun surroundings(
     }
     val configuration = LocalConfiguration.current
     val contrast = remember(configuration) { contrast(context) }
-    val palette = HostPalette(
-        scheme, dark = scheme.surface.luminance() < 0.5f, highContrast = contrast == Contrast.High,
-    )
+    val palette = remember(scheme, contrast) {
+        HostPalette(
+            scheme, dark = scheme.surface.luminance() < 0.5f, highContrast = contrast == Contrast.High,
+        )
+    }
     val safe = WindowInsets.safeDrawing.exclude(consumed)
     val rtl = direction == LayoutDirection.Rtl
     val left = safe.getLeft(density, direction)

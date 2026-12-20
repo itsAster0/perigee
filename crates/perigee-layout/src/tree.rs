@@ -1,6 +1,6 @@
 //! A Taffy node for every attached UI node, and the rectangles the renderer has.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use perigee_types::env::Metrics;
@@ -10,9 +10,10 @@ use perigee_types::schema::{
     TextRole,
 };
 use perigee_types::text::{
-    Finite, MetricSpan, MetricsKey, TextContent, TextDirection, TextPort, TextStyle,
+    Finite, MeasureError, MetricSpan, MetricsKey, TextContent, TextDirection, TextPort,
+    TextRequest, TextStyle, TextWidth,
 };
-use perigee_types::wire::{Changes, NodeRecord, Op};
+use perigee_types::wire::{Changes, MAX_TEXT_BATCH, NodeRecord, Op};
 use perigee_types::{
     ComponentId, Env, MeasureRev, MemoryPressure, NodeId, PropId, PropValue, PxRect,
 };
@@ -76,6 +77,8 @@ pub struct Layout {
     waiting: BTreeSet<NodeId>,
     /// Texts with a `cap` from the last update.
     capped: BTreeSet<NodeId>,
+    /// Text leaves whose content or width constraints changed since the last measurement batch.
+    dirty_texts: BTreeSet<NodeId>,
     /// Active provider selection ID included in `MetricsKey`.
     selection: u64,
     /// Monotonic counter for island `MeasureRev`.
@@ -104,6 +107,7 @@ impl Layout {
             invalidated_islands: BTreeSet::new(),
             waiting: BTreeSet::new(),
             capped: BTreeSet::new(),
+            dirty_texts: BTreeSet::new(),
             selection: 0,
             next_measure_rev: 0,
             now: None,
@@ -173,6 +177,7 @@ impl Layout {
             return Ok(Vec::new());
         }
         self.uncap();
+        self.pre_measure(text)?;
         let mut left = PASSES;
         let mut may_cap = true;
         while left > 0 {
@@ -215,9 +220,11 @@ impl Layout {
                 self.pending.insert(*id);
             }
             Op::Set { id, props } => {
-                let components = self.components.clone();
-                let node = self.node_mut(*id)?;
-                let spec = components.get(node.kind);
+                let node = self
+                    .nodes
+                    .get_mut(id)
+                    .ok_or(LayoutFault::UnknownNode(*id))?;
+                let spec = self.components.get(node.kind);
                 let moves = |prop: &PropId| {
                     let prop = spec.and_then(|spec| spec.prop(*prop));
                     prop.is_none_or(|prop| prop.effect == Effect::Geometry)
@@ -283,6 +290,7 @@ impl Layout {
             self.invalidated_islands.remove(&id);
             self.waiting.remove(&id);
             self.capped.remove(&id);
+            self.dirty_texts.remove(&id);
             if let Some(node) = self.nodes.remove(&id) {
                 doomed.extend(node.children);
                 (self.taffy.remove(node.taffy)).expect("every node has its own in Taffy");
@@ -342,6 +350,17 @@ impl Layout {
                     .collect();
                 self.invalidated_islands.extend(islands.iter().copied());
                 self.pending.extend(islands);
+                let texts: Vec<NodeId> = self
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| {
+                        self.taffy
+                            .get_node_context(node.taffy)
+                            .is_some_and(|leaf| matches!(leaf.kind, LeafKind::Text(_)))
+                    })
+                    .map(|(id, _)| *id)
+                    .collect();
+                self.dirty_texts.extend(texts);
             }
         }
         let same = before.is_some_and(|before| {
@@ -410,9 +429,9 @@ impl Layout {
 
     fn restyle_one(&mut self, id: NodeId) -> Result<()> {
         let now = self.now.as_ref().expect("the surroundings come first");
-        let node = self.node(id)?;
-        let components = self.components.clone();
-        let spec = components
+        let node = self.nodes.get(&id).ok_or(LayoutFault::UnknownNode(id))?;
+        let spec = self
+            .components
             .get(node.kind)
             .ok_or(LayoutFault::UnknownNode(id))?;
         let props = Props {
@@ -422,7 +441,7 @@ impl Layout {
         };
         let parent = match self.nodes.get(&node.parent) {
             Some(above) => {
-                let spec = components.get(above.kind);
+                let spec = self.components.get(above.kind);
                 let spec = spec.ok_or(LayoutFault::UnknownNode(node.parent))?;
                 let set = &above.props;
                 Parent::Node(Props { set, spec, ..props }.flow())
@@ -430,8 +449,7 @@ impl Layout {
             None => Parent::Surface,
         };
         let controls = Controls { id, now };
-        let (taffy, flow, node_parent, node_props) =
-            (node.taffy, props.flow(), node.parent, node.props.clone());
+        let (taffy, flow, node_parent) = (node.taffy, props.flow(), node.parent);
         let (leaf, frame) = match &spec.measure {
             Measure::Container | Measure::Scroll { .. } => (None, Edges::default()),
             Measure::FramedContainer(frame) => (None, controls.container_frame(&props, frame)?),
@@ -453,6 +471,7 @@ impl Layout {
                 let style = props.style(parent, Edges::default());
                 let new_estimate = estimate.map(|(width, height)| (px(width), px(height)));
                 let new_key = now.key.clone();
+                let node_props = node.props.clone();
                 let forced = self.invalidated_islands.remove(&id);
                 let keep = !forced
                     && self
@@ -511,10 +530,14 @@ impl Layout {
             self.taffy.set_style(taffy, style).expect("the node exists");
         }
         if let Some(kind) = leaf {
+            let is_text = matches!(kind, LeafKind::Text(_));
             let old = self.taffy.get_node_context(taffy);
             if !old.is_some_and(|old| old.kind.same(&kind)) {
                 let leaf = Leaf { node: id, kind };
                 (self.taffy.set_node_context(taffy, Some(leaf))).expect("the node exists");
+            }
+            if is_text {
+                self.dirty_texts.insert(id);
             }
             self.await_island(id, taffy);
         }
@@ -599,8 +622,181 @@ impl Layout {
                 && text.cap.take().is_some()
             {
                 self.taffy.mark_dirty(taffy).expect("the node exists");
+                self.dirty_texts.insert(id);
             }
         }
+    }
+
+    /// Computes the definite pixel width that Taffy will pass to a stretched or fixed-width text
+    /// leaf, or `None` if its width depends on content sizing (`MaxContent`).
+    fn known_text_width(&self, id: NodeId, text: &Text) -> Option<i32> {
+        let area_width = self.now.as_ref()?.area.w as f32;
+        let mut cur = id;
+        let mut inset = 0.0_f32;
+        loop {
+            let node = self.nodes.get(&cur)?;
+            let style = self.taffy.style(node.taffy).ok()?;
+            let padding =
+                style.padding.left.into_raw().value() + style.padding.right.into_raw().value();
+            let border =
+                style.border.left.into_raw().value() + style.border.right.into_raw().value();
+            inset += padding + border;
+
+            if style.aspect_ratio.is_some() {
+                return None;
+            }
+            let size_w = style.size.width.into_raw();
+            if size_w.tag() == taffy::CompactLength::LENGTH_TAG {
+                if !style.min_size.width.is_auto() || !style.max_size.width.is_auto() {
+                    return None;
+                }
+                let inner = (size_w.value() - inset).max(0.0);
+                return Some(text.target(inner));
+            }
+            if !style.size.width.is_auto()
+                || style.position != taffy::Position::Relative
+                || !style.min_size.width.is_auto()
+            {
+                return None;
+            }
+            let max_w = style.max_size.width.into_raw();
+            if !style.max_size.width.is_auto()
+                && !(max_w.tag() == taffy::CompactLength::PERCENT_TAG && max_w.value() == 1.0)
+            {
+                return None;
+            }
+
+            let margin =
+                style.margin.left.into_raw().value() + style.margin.right.into_raw().value();
+            inset += margin;
+
+            if node.parent == NodeId::SURFACE {
+                if !self.roots.contains(&cur) {
+                    return None;
+                }
+                let align = style.align_self.unwrap_or(AlignItems::STRETCH);
+                if align != AlignItems::STRETCH {
+                    return None;
+                }
+                let inner = (area_width - inset).max(0.0);
+                return Some(text.target(inner));
+            }
+            let parent = self.nodes.get(&node.parent)?;
+            let parent_style = self.taffy.style(parent.taffy).ok()?;
+            if parent_style.flex_direction != FlexDirection::Column
+                || parent_style.overflow.x == taffy::Overflow::Scroll
+                || parent_style.flex_wrap != taffy::FlexWrap::NoWrap
+            {
+                return None;
+            }
+            let align = style.align_self.unwrap_or(parent_style.align_items);
+            if align != AlignItems::STRETCH {
+                return None;
+            }
+            cur = node.parent;
+        }
+    }
+
+    /// Determines which [`TextWidth`] queries Taffy will issue for this text leaf during layout.
+    fn pre_measure_widths(
+        &self,
+        id: NodeId,
+        text: &Text,
+    ) -> (Option<TextWidth>, Option<TextWidth>) {
+        if let Some(px) = self.known_text_width(id, text) {
+            return (Some(TextWidth::Definite(px)), None);
+        }
+        let Some(node) = self.nodes.get(&id) else {
+            return (None, None);
+        };
+        let Ok(style) = self.taffy.style(node.taffy) else {
+            return (None, None);
+        };
+        if node.parent != NodeId::SURFACE
+            && let Some(parent) = self.nodes.get(&node.parent)
+            && let Ok(parent_style) = self.taffy.style(parent.taffy)
+            && parent_style.flex_direction == FlexDirection::Row
+        {
+            let needs_min = style.position == taffy::Position::Relative
+                && style.min_size.width.is_auto()
+                && style.flex_shrink > 0.0
+                && parent_style.overflow.x != taffy::Overflow::Scroll;
+            if style.flex_grow > 0.0 && !style.flex_basis.is_auto() {
+                return (needs_min.then_some(TextWidth::MinContent), None);
+            }
+            return (
+                needs_min.then_some(TextWidth::MinContent),
+                Some(TextWidth::MaxContent),
+            );
+        }
+        (Some(TextWidth::MaxContent), None)
+    }
+
+    /// Pre-measures dirty, uncached text leaves in a single batched host call before Taffy runs.
+    fn pre_measure(&mut self, port: &dyn TextPort) -> Result<()> {
+        if self.dirty_texts.is_empty() {
+            return Ok(());
+        }
+        let mut nodes = Vec::new();
+        let mut requests = Vec::new();
+        let mut seen = HashSet::new();
+        let dirty: Vec<NodeId> = self.dirty_texts.iter().copied().collect();
+        for id in dirty {
+            let Some(node) = self.nodes.get(&id) else {
+                continue;
+            };
+            if self.taffy.parent(node.taffy).is_none() {
+                continue;
+            }
+            let Some(LeafKind::Text(text)) = self
+                .taffy
+                .get_node_context(node.taffy)
+                .map(|leaf| &leaf.kind)
+            else {
+                continue;
+            };
+            let (first, second) = self.pre_measure_widths(id, text);
+            for width in [first, second].into_iter().flatten() {
+                let request = TextRequest {
+                    content: text.content.clone(),
+                    width,
+                };
+                if self.cache.get(&request).is_some() || !seen.insert(request.clone()) {
+                    continue;
+                }
+                nodes.push(id);
+                requests.push(request);
+            }
+        }
+        if !requests.is_empty() {
+            for (node_chunk, req_chunk) in nodes
+                .chunks(MAX_TEXT_BATCH)
+                .zip(requests.chunks(MAX_TEXT_BATCH))
+            {
+                self.stats.port_calls += 1;
+                let metrics =
+                    port.measure_batch(req_chunk)
+                        .map_err(|error| LayoutFault::Measure {
+                            node: node_chunk[0],
+                            error,
+                        })?;
+                if metrics.len() != req_chunk.len() {
+                    return Err(LayoutFault::Measure {
+                        node: node_chunk[0],
+                        error: MeasureError::Failed,
+                    });
+                }
+                for ((&node, request), metric) in
+                    node_chunk.iter().zip(req_chunk.iter()).zip(metrics.iter())
+                {
+                    let measured = crate::measure::check(metric)
+                        .map_err(|error| LayoutFault::Measure { node, error })?;
+                    self.cache.insert(request.clone(), measured);
+                }
+            }
+        }
+        self.dirty_texts.clear();
+        Ok(())
     }
 
     fn compute(&mut self, text: &dyn TextPort) -> Result<()> {

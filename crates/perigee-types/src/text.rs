@@ -10,6 +10,14 @@ use crate::value::Span;
 pub trait TextPort: Send + Sync {
     /// The same request always gets the same answer.
     fn measure(&self, request: &TextRequest) -> Result<TextMetrics, MeasureError>;
+
+    /// Measures several requests in one call.
+    fn measure_batch(&self, requests: &[TextRequest]) -> Result<Vec<TextMetrics>, MeasureError> {
+        requests
+            .iter()
+            .map(|request| self.measure(request))
+            .collect()
+    }
 }
 
 /// Everything that can change the answer, and nothing else. It is also the cache key.

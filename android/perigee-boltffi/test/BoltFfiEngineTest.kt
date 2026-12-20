@@ -4,6 +4,7 @@ import dev.perigee.api.ErrorCode
 import dev.perigee.api.MemoryPressure
 import dev.perigee.api.MountId
 import dev.perigee.api.PerigeeException
+import dev.perigee.api.Protocol
 import dev.perigee.api.TextMetrics
 import dev.perigee.api.TextPort
 import dev.perigee.api.TextRequest
@@ -150,6 +151,12 @@ class BoltFfiEngineTest {
         }
         assertFalse(secret in textErr.reason)
         assertEquals("host callback failed", textErr.reason)
+
+        val batchErr = assertFailsWith<PerigeeHostError.Failed> {
+            capturedText!!.measureBatch(byteArrayOf())
+        }
+        assertFalse(secret in batchErr.reason)
+        assertEquals("host callback failed", batchErr.reason)
 
         val notifyErr = assertFailsWith<PerigeeHostError.Failed> {
             capturedHost!!.notify(PerigeeEvent(PerigeeMount(1u, 1u), PerigeeEventKind.STARTED, "", "", 0u, "", 0u))
@@ -317,5 +324,41 @@ class BoltFfiEngineTest {
             ErrorCode.Stopped,
             assertFailsWith<PerigeeException> { engine.memoryPressure(MemoryPressure.Critical) }.code,
         )
+    }
+
+    @Test
+    fun measure_batch_delegates_to_text_port_and_maps_unavailable() {
+        val batchCalls = ArrayList<Int>()
+        var throwUnavailable = false
+        val port = object : TextPort {
+            override fun measure(request: TextRequest): TextMetrics = error("expected batch call")
+            override fun measureBatch(requests: List<TextRequest>): List<TextMetrics> {
+                if (throwUnavailable) throw TextUnavailableException("generation gone")
+                batchCalls += requests.size
+                return requests.map { TextMetrics(10, 20, floatArrayOf(15f), intArrayOf(1), 1, false) }
+            }
+        }
+        var capturedText: PerigeeTextPort? = null
+        val engine = BoltFfiEngine(
+            port,
+            emptyList(),
+            openHandle = { _, text, _, _ ->
+                capturedText = text
+                FakeNative()
+            },
+            spawnClose = { it() },
+        )
+
+        val textCallback = capturedText!!
+        val emptyBatch = byteArrayOf(Protocol.VERSION.toByte(), 0, 0, 0, 0, 0)
+        val encoded = textCallback.measureBatch(emptyBatch)
+        assertTrue(emptyBatch.contentEquals(encoded))
+        assertEquals(listOf(0), batchCalls)
+
+        throwUnavailable = true
+        assertFailsWith<PerigeeHostError.Unavailable> {
+            textCallback.measureBatch(emptyBatch)
+        }
+        engine.close()
     }
 }

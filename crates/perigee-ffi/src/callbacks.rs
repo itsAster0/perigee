@@ -34,6 +34,10 @@ pub trait PerigeeTextPort: Send + Sync {
     /// Takes an encoded `TextRequest` and returns an encoded `TextMetrics`. It must not wait for
     /// the main thread.
     fn measure(&self, request: Vec<u8>) -> Result<Vec<u8>, PerigeeHostError>;
+
+    /// Takes an encoded batch of `TextRequest`s and returns an encoded batch of `TextMetrics`.
+    /// It must not wait for the main thread.
+    fn measure_batch(&self, requests: Vec<u8>) -> Result<Vec<u8>, PerigeeHostError>;
 }
 
 #[export]
@@ -71,6 +75,29 @@ impl TextPort for Text {
                 tracing::error!(%error, "the host sent malformed metrics");
                 MeasureError::Failed
             }),
+            Err(PerigeeHostError::Unavailable) => Err(MeasureError::Unavailable),
+            Err(PerigeeHostError::Failed { .. }) => Err(MeasureError::Failed),
+        }
+    }
+
+    fn measure_batch(&self, requests: &[TextRequest]) -> Result<Vec<TextMetrics>, MeasureError> {
+        let encoded = TextRequest::encode_batch(requests);
+        match call("measure_batch", || self.0.measure_batch(encoded)) {
+            Ok(answer) => {
+                let metrics = TextMetrics::decode_batch(&answer).map_err(|error| {
+                    tracing::error!(%error, "the host sent malformed metrics batch");
+                    MeasureError::Failed
+                })?;
+                if metrics.len() != requests.len() {
+                    tracing::error!(
+                        expected = requests.len(),
+                        got = metrics.len(),
+                        "the host returned the wrong number of metrics"
+                    );
+                    return Err(MeasureError::Failed);
+                }
+                Ok(metrics)
+            }
             Err(PerigeeHostError::Unavailable) => Err(MeasureError::Unavailable),
             Err(PerigeeHostError::Failed { .. }) => Err(MeasureError::Failed),
         }

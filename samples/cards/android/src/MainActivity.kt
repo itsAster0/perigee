@@ -90,14 +90,16 @@ class CardsModel(app: Application) : AndroidViewModel(app) {
 
     fun mount(): Session {
         val app = getApplication<Application>()
-        val nextFeed = Feed(loadCards(app))
         val existing = session
-        feed = nextFeed
         if (existing != null) {
+            val nextFeed = Feed(loadCards(app))
+            feed = nextFeed
             existing.remount(nextFeed::input)
             return existing
         }
-        val nextSession = Session.cards(app, nextFeed)
+        val nextSession = Session.cards(app, onFeedReady = { loaded ->
+            if (session != null) feed = loaded
+        })
         session = nextSession
         return nextSession
     }
@@ -255,10 +257,14 @@ class MainActivity : ComponentActivity() {
             "palette" -> {
                 val host = model.session?.host ?: return
                 val before = host.presented
+                val beforePalette = host.palettePresented
                 val nextDark = !lastDark
                 lastDark = nextDark
                 model.dark = nextDark
-                probe.expect(name, afterDraw = { host.presented > before })
+                probe.expect(
+                    name,
+                    afterDraw = { host.palettePresented > beforePalette || host.presented > before },
+                )
             }
             "dynamic" -> model.dynamic = !model.dynamic
             "font" -> {

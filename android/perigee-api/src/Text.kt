@@ -4,6 +4,9 @@ package dev.perigee.api
 public fun interface TextPort {
     /** Throws [TextUnavailableException] if the request's generation is gone. */
     public fun measure(request: TextRequest): TextMetrics
+
+    /** Measures several requests in one call. */
+    public fun measureBatch(requests: List<TextRequest>): List<TextMetrics> = requests.map(::measure)
 }
 
 public class TextUnavailableException(message: String) : Exception(message)

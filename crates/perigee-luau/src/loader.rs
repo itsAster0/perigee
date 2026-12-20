@@ -4,14 +4,14 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use mlua::{Error, Function, Lua, Table, Value};
 use perigee_sdk::Scripts;
 use perigee_types::error::FaultCode;
 use perigee_types::pack::Program;
 
-use crate::sandbox::{FaultError, Sandbox, evaluate};
+use crate::sandbox::{FaultError, Sandbox, compile_trusted, evaluate, evaluate_bytecode};
 
 /// A script that ships with the engine.
 #[derive(Clone, Copy, Debug)]
@@ -51,11 +51,25 @@ pub const RUNTIME: &[RuntimeModule] = runtime! {
     false "ui"
 };
 const INIT: &str = "@perigee/init";
+const INSPECT: &str = "@perigee/inspect";
 /// It gets the functions that Rust provides.
 const UI: &str = "@perigee/ui";
 
+fn runtime_index(name: &str) -> Option<usize> {
+    RUNTIME.iter().position(|module| module.name == name)
+}
+
 fn runtime(name: &str) -> Option<&'static RuntimeModule> {
-    RUNTIME.iter().find(|module| module.name == name)
+    runtime_index(name).map(|index| &RUNTIME[index])
+}
+
+fn runtime_bytecode(index: usize) -> &'static [u8] {
+    static CACHE: [OnceLock<Vec<u8>>; RUNTIME.len()] = [const { OnceLock::new() }; RUNTIME.len()];
+    CACHE[index].get_or_init(|| {
+        compile_trusted(RUNTIME[index].source).unwrap_or_else(|err| {
+            panic!("embedded {} failed to compile: {err}", RUNTIME[index].name)
+        })
+    })
 }
 
 /// Whose code is asking. It decides what there is to find.
@@ -85,9 +99,11 @@ pub struct Loader {
     sandbox: Rc<Sandbox>,
     scripts: Arc<Scripts>,
     host: Table,
+    debug: bool,
     declared: Rc<RefCell<BTreeSet<String>>>,
     pack: RefCell<BTreeMap<String, Arc<str>>>,
     modules: RefCell<BTreeMap<Module, State>>,
+    release_inspect_stub: RefCell<Option<Value>>,
 }
 
 impl Loader {
@@ -96,6 +112,7 @@ impl Loader {
         sandbox: Rc<Sandbox>,
         scripts: Arc<Scripts>,
         host: Table,
+        debug: bool,
         declared: Rc<RefCell<BTreeSet<String>>>,
     ) -> Result<Rc<Self>, Error> {
         for name in scripts.keys() {
@@ -107,10 +124,24 @@ impl Loader {
             sandbox,
             scripts,
             host,
+            debug,
             declared,
             pack: RefCell::default(),
             modules: RefCell::default(),
+            release_inspect_stub: RefCell::default(),
         }))
+    }
+
+    #[cfg(test)]
+    pub fn loaded_runtime_modules(&self) -> Vec<String> {
+        self.modules
+            .borrow()
+            .keys()
+            .filter_map(|module| match module {
+                Module::Runtime(name) => Some(name.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     pub fn init(self: &Rc<Self>, lua: &Lua) -> mlua::Result<Table> {
@@ -221,8 +252,26 @@ impl Loader {
         }
     }
 
+    fn release_inspect_stub(&self, lua: &Lua) -> mlua::Result<Value> {
+        if let Some(stub) = self.release_inspect_stub.borrow().as_ref() {
+            return Ok(stub.clone());
+        }
+        let table = lua.create_table_with_capacity(0, 2)?;
+        table.raw_set("enabled", false)?;
+        table.raw_set("snapshot", self.sandbox.function(|_, ()| Ok(Value::Nil))?)?;
+        table.set_readonly(true);
+        let value = Value::Table(table);
+        *self.release_inspect_stub.borrow_mut() = Some(value.clone());
+        Ok(value)
+    }
+
     /// Runs a module the first time something asks for it.
     fn load(self: &Rc<Self>, lua: &Lua, module: Module) -> mlua::Result<Value> {
+        // In release mode, never compile or execute `inspect.luau` even if an unedited
+        // runtime module imports it behind `host.debug` guards.
+        if !self.debug && matches!(&module, Module::Runtime(name) if name == INSPECT) {
+            return self.release_inspect_stub(lua);
+        }
         match self.modules.borrow().get(&module) {
             Some(State::Ready(value)) => return Ok(value.clone()),
             Some(State::Running) => {
@@ -231,11 +280,8 @@ impl Loader {
             }
             None => {}
         }
-        let source = self.source(&module);
-        let source =
-            source.ok_or_else(|| Error::runtime(format!("there is no file {}", module.name())))?;
         (self.modules.borrow_mut()).insert(module.clone(), State::Running);
-        let result = self.run(lua, &module, &source);
+        let result = self.run(lua, &module);
         let mut modules = self.modules.borrow_mut();
         match &result {
             Ok(value) => modules.insert(module, State::Ready(value.clone())),
@@ -245,7 +291,7 @@ impl Loader {
         result
     }
 
-    fn run(self: &Rc<Self>, lua: &Lua, module: &Module, source: &str) -> mlua::Result<Value> {
+    fn run(self: &Rc<Self>, lua: &Lua, module: &Module) -> mlua::Result<Value> {
         let (loader, from) = (Rc::downgrade(self), module.clone());
         let require = self.sandbox.function(move |lua, name: String| {
             let loader = loader.upgrade();
@@ -254,7 +300,19 @@ impl Loader {
         })?;
         let env = self.sandbox.environment(&[("require", &require)])?;
         let host = (*module == Module::Runtime(UI.to_owned())).then_some(&self.host);
-        let value = evaluate(lua, module.name(), source, env, host)?;
+        let value = match module {
+            Module::Runtime(name) => {
+                let index = runtime_index(name)
+                    .ok_or_else(|| Error::runtime(format!("there is no file {name}")))?;
+                evaluate_bytecode(lua, name, runtime_bytecode(index), env, host)?
+            }
+            Module::Plugin(_) | Module::Pack(_) => {
+                let source = self
+                    .source(module)
+                    .ok_or_else(|| Error::runtime(format!("there is no file {}", module.name())))?;
+                evaluate(lua, module.name(), &source, env, host)?
+            }
+        };
         match &value {
             Value::Nil => {
                 let name = module.name();

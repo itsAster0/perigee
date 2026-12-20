@@ -948,4 +948,71 @@ class NodeStoreTest {
         assertEquals(0L, padScope.attachment)
         assertNull(registry.acquire(lease, padScope.attachment, padScope.id, kindHash, String::class.java))
     }
+
+    @Test
+    fun pure_palette_change_applies_immediately_and_still_notifies_engine() {
+        val port = ComposeTextPort(noFonts)
+        val initial = surroundings(theme = 0, palette = palette, port = port)
+        val rig = Rig().start(initial)
+        rig.receive(snapshot(revision = 1, environment = 1))
+        rig.engine.sent.clear()
+
+        val night = palette.copy(surface = Color.Black, surfaceInk = Color.White, dark = true)
+        val darkSurroundings = surroundings(theme = 1, palette = night, port = port)
+        rig.renderer.offer(darkSurroundings)
+
+        // Applied immediately on UI thread before any engine batch arrives.
+        assertEquals(night, rig.store.palette)
+        assertEquals(1L, rig.renderer.paletteRevision)
+        assertEquals(0L, rig.renderer.palettePresented)
+        // Engine still receives the environment update asynchronously.
+        val envMessages = rig.engine.sent.filterIsInstance<ToEngine.Surroundings>()
+        assertEquals(1, envMessages.size)
+        assertEquals(2L, envMessages.single().revision)
+        assertEquals(1, envMessages.single().environment.themeRevision)
+
+        // Draw phase notes the local palette repaint off the draw pass.
+        rig.renderer.onDrawn(rig.store.revision, rig.renderer.paletteRevision)
+        assertEquals(0L, rig.renderer.palettePresented)
+        rig.main()
+        assertEquals(1L, rig.renderer.palettePresented)
+
+        // An in-flight batch for the older environment must not flash back to the old palette.
+        rig.receive(batch(say("inflight"), base = 1, revision = 2, environment = 1))
+        assertEquals("inflight", rig.text())
+        assertEquals(night, rig.store.palette)
+
+        // The engine's confirmation batch for the new environment settles cleanly.
+        rig.receive(batch(base = 2, revision = 3, environment = 2))
+        assertEquals(night, rig.store.palette)
+    }
+
+    @Test
+    fun non_palette_environment_change_does_not_take_local_palette_shortcut() {
+        val port = ComposeTextPort(noFonts)
+        val initial = surroundings(width = 400, theme = 0, palette = palette, port = port)
+        val rig = Rig().start(initial)
+        rig.receive(snapshot(revision = 1, environment = 1))
+        rig.engine.sent.clear()
+
+        val night = palette.copy(surface = Color.Black, surfaceInk = Color.White, dark = true)
+        // Both width and palette changed: must wait for engine layout batch.
+        val resizedNight = surroundings(width = 800, theme = 1, palette = night, port = port)
+        rig.renderer.offer(resizedNight)
+        assertEquals(palette, rig.store.palette)
+        assertEquals(0L, rig.renderer.paletteRevision)
+
+        // Both fontScale and palette changed: must wait for engine batch.
+        val scaledNight = initial.copy(
+            environment = initial.environment.copy(fontScale = 1.3f, themeRevision = 2),
+            palette = night,
+        )
+        rig.renderer.offer(scaledNight)
+        assertEquals(palette, rig.store.palette)
+        assertEquals(0L, rig.renderer.paletteRevision)
+
+        // Matching engine batch commits the new palette atomically.
+        rig.receive(batch(base = 1, revision = 2, environment = 3))
+        assertEquals(night, rig.store.palette)
+    }
 }

@@ -10,6 +10,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.createFontFamilyResolver
 import androidx.compose.ui.text.resolveDefaults
+import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -43,6 +44,7 @@ class TextEnvironment internal constructor(
     val metrics: Metrics,
     val fontRevision: Int,
     internal val selectionKey: String = "",
+    internal val port: ComposeTextPort? = null,
 ) {
     internal val defaultBodyStyle: TextStyle = styles.body.copy(textDirection = TextDirection.Content)
     internal val defaultTitleStyle: TextStyle = styles.title.copy(textDirection = TextDirection.Content)
@@ -61,6 +63,96 @@ class TextEnvironment internal constructor(
         this.selectionKey == selectionKey
 }
 
+internal data class TextLayoutKey(
+    val generation: Int,
+    val spans: List<TextSpan>,
+    val recipe: TextRecipe,
+    val ellipsis: Boolean,
+    val maxLines: Int?,
+    val rtl: Boolean,
+    val widthPx: Int,
+)
+
+internal data class NaturalTextKey(
+    val generation: Int,
+    val spans: List<TextSpan>,
+    val recipe: TextRecipe,
+    val ellipsis: Boolean,
+    val maxLines: Int?,
+    val rtl: Boolean,
+)
+
+/**
+ * Thread-safe bounded LRU cache handing shaped layouts from the engine thread to the Compose UI
+ * thread so texts are shaped once instead of twice.
+ */
+internal class TextLayoutCache<T>(maxEntries: Int = MAX_CACHED_LAYOUTS) {
+    internal class Entry<T>(
+        val value: T,
+        val width: Int,
+        val height: Int,
+        val lineCount: Int,
+        val hasVisualOverflow: Boolean,
+        val isLtrOrEmpty: Boolean,
+    ) {
+        fun fitsDefinite(constraints: Constraints): Boolean =
+            width in constraints.minWidth..constraints.maxWidth && height <= constraints.maxHeight
+
+        fun fitsNatural(constraints: Constraints, rtl: Boolean): Boolean {
+            if (lineCount != 1 || hasVisualOverflow) return false
+            if (width > constraints.maxWidth || height > constraints.maxHeight) return false
+            if (constraints.minWidth > width) return !rtl && isLtrOrEmpty
+            return true
+        }
+    }
+
+    private val lock = Any()
+    private val definite = lruMap<TextLayoutKey, Entry<T>>(maxEntries)
+    private val natural = lruMap<NaturalTextKey, Entry<T>>(maxEntries)
+
+    fun putDefinite(key: TextLayoutKey, entry: Entry<T>) {
+        synchronized(lock) { definite[key] = entry }
+    }
+
+    fun putNatural(key: NaturalTextKey, entry: Entry<T>) {
+        if (entry.lineCount != 1 || entry.hasVisualOverflow) return
+        synchronized(lock) { natural[key] = entry }
+    }
+
+    fun lookup(
+        generation: Int,
+        spans: List<TextSpan>,
+        recipe: TextRecipe,
+        ellipsis: Boolean,
+        maxLines: Int?,
+        rtl: Boolean,
+        constraints: Constraints,
+    ): T? {
+        if (constraints.hasFixedWidth) {
+            val definiteKey = TextLayoutKey(
+                generation, spans, recipe, ellipsis, maxLines, rtl, constraints.maxWidth,
+            )
+            val hit = synchronized(lock) { definite[definiteKey] }
+            if (hit != null && hit.fitsDefinite(constraints)) return hit.value
+        }
+        val naturalKey = NaturalTextKey(generation, spans, recipe, ellipsis, maxLines, rtl)
+        val nat = synchronized(lock) { natural[naturalKey] }
+        if (nat != null && nat.fitsNatural(constraints, rtl)) return nat.value
+        return null
+    }
+
+    val definiteSize: Int get() = synchronized(lock) { definite.size }
+    val naturalSize: Int get() = synchronized(lock) { natural.size }
+
+    private companion object {
+        const val MAX_CACHED_LAYOUTS = 512
+
+        fun <K, V> lruMap(maxEntries: Int) = object : LinkedHashMap<K, V>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>): Boolean = size > maxEntries
+        }
+    }
+}
+
 /**
  * Measures on the engine's thread with the same resources that drawing uses. One port belongs to
  * one engine and outlives its activities, so it holds nothing of theirs.
@@ -74,6 +166,7 @@ class ComposeTextPort internal constructor(internal val fonts: FontFamily.Resolv
     private var latest: TextEnvironment? = null
     private var generation = 0
     private val lock = Any()
+    internal val layoutCache = TextLayoutCache<TextLayoutResult>()
 
     /** The same inputs give the same environment, also after a rotation. */
     fun environment(
@@ -93,7 +186,7 @@ class ComposeTextPort internal constructor(internal val fonts: FontFamily.Resolv
         val fontRevision = (before?.fontRevision ?: 0) + if (before != null && before.typefaces != typefaces) 1 else 0
         generation += 1
         val made = TextEnvironment(
-            styles, density, fonts, typefaces, Metrics(generation, controls), fontRevision, selectionKey,
+            styles, density, fonts, typefaces, Metrics(generation, controls), fontRevision, selectionKey, this,
         )
         known.addLast(made)
         latest = made
@@ -115,8 +208,10 @@ class ComposeTextPort internal constructor(internal val fonts: FontFamily.Resolv
     // Not safe to share between threads, so each measuring thread gets its own.
     private val measurers = ThreadLocal<TextMeasurer>()
 
-    override fun measure(request: TextRequest): TextMetrics = traceSection("perigee.measure") {
-        val text = find(request.generation)
+    private fun measurerFor(density: Density, direction: LayoutDirection): TextMeasurer =
+        measurers.get() ?: TextMeasurer(fonts, density, direction, cacheSize = 0).also(measurers::set)
+
+    private fun measureWith(request: TextRequest, text: TextEnvironment, measurer: TextMeasurer): TextMetrics {
         val style = measureStyleFor(request.recipe, text)
         val spans = measureAnnotated(request.spans)
         val direction = if (request.rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
@@ -131,9 +226,7 @@ class ComposeTextPort internal constructor(internal val fonts: FontFamily.Resolv
             }
         }
         // The engine has its own cache, with a limit.
-        val measurer = measurers.get()
-            ?: TextMeasurer(fonts, text.density, direction, cacheSize = 0).also(measurers::set)
-        measurer.measure(
+        val result = measurer.measure(
             text = spans,
             style = style,
             overflow = overflow(request.ellipsis),
@@ -145,13 +238,121 @@ class ComposeTextPort internal constructor(internal val fonts: FontFamily.Resolv
             density = text.density,
             fontFamilyResolver = fonts,
             skipCache = true,
-        ).metrics()
+        )
+        cacheResult(request, result)
+        return result.metrics()
+    }
+
+    private fun cacheResult(request: TextRequest, result: TextLayoutResult) {
+        when (val width = request.width) {
+            is TextWidth.Definite -> layoutCache.putDefinite(
+                TextLayoutKey(
+                    request.generation, request.spans, request.recipe,
+                    request.ellipsis, request.maxLines, request.rtl, width.px,
+                ),
+                result.toCacheEntry(),
+            )
+            TextWidth.Max -> if (result.lineCount == 1 && !result.hasVisualOverflow) {
+                layoutCache.putNatural(
+                    NaturalTextKey(
+                        request.generation, request.spans, request.recipe,
+                        request.ellipsis, request.maxLines, request.rtl,
+                    ),
+                    result.toCacheEntry(),
+                )
+            }
+            TextWidth.Min -> Unit
+        }
+    }
+
+    override fun measure(request: TextRequest): TextMetrics = traceSection("perigee.measure") {
+        val text = find(request.generation)
+        val direction = if (request.rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+        measureWith(request, text, measurerFor(text.density, direction))
+    }
+
+    override fun measureBatch(requests: List<TextRequest>): List<TextMetrics> = measureBatchRequests(requests)
+
+    /** Measures a batch of requests in one pass, reusing the thread-local measurer and generation lookup. */
+    fun measureBatchRequests(requests: List<TextRequest>): List<TextMetrics> = traceSection("perigee.measureBatch") {
+        if (requests.isEmpty()) return emptyList()
+        var cachedGen = Int.MIN_VALUE
+        var cachedEnv: TextEnvironment? = null
+        var measurer = measurers.get()
+        ArrayList<TextMetrics>(requests.size).apply {
+            for (i in requests.indices) {
+                val request = requests[i]
+                val env = if (request.generation == cachedGen && cachedEnv != null) {
+                    cachedEnv
+                } else {
+                    find(request.generation).also {
+                        cachedGen = request.generation
+                        cachedEnv = it
+                    }
+                }
+                val activeMeasurer = measurer ?: measurerFor(
+                    env.density, if (request.rtl) LayoutDirection.Rtl else LayoutDirection.Ltr,
+                ).also { measurer = it }
+                add(measureWith(request, env, activeMeasurer))
+            }
+        }
+    }
+
+    internal fun lookupCachedLayout(
+        generation: Int,
+        spans: List<TextSpan>,
+        recipe: TextRecipe,
+        ellipsis: Boolean,
+        maxLines: Int?,
+        rtl: Boolean,
+        constraints: Constraints,
+    ): TextLayoutResult? = layoutCache.lookup(generation, spans, recipe, ellipsis, maxLines, rtl, constraints)
+
+    /** Returns a cached layout from the engine thread if valid for [constraints], or shapes on demand. */
+    internal fun resolveForDraw(
+        environment: TextEnvironment,
+        spans: List<TextSpan>,
+        recipe: TextRecipe,
+        ellipsis: Boolean,
+        maxLines: Int?,
+        rtl: Boolean,
+        constraints: Constraints,
+        annotated: AnnotatedString,
+        style: TextStyle,
+    ): TextLayoutResult {
+        lookupCachedLayout(
+            environment.metrics.generation, spans, recipe, ellipsis, maxLines, rtl, constraints,
+        )?.let { return it }
+        val direction = if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+        val measurer = measurerFor(environment.density, direction)
+        return measurer.measure(
+            text = annotated,
+            style = style,
+            overflow = overflow(ellipsis),
+            softWrap = true,
+            maxLines = maxLines ?: Int.MAX_VALUE,
+            placeholders = emptyList(),
+            constraints = constraints,
+            layoutDirection = direction,
+            density = environment.density,
+            fontFamilyResolver = fonts,
+            skipCache = true,
+        )
     }
 
     private companion object {
         const val KEPT = 16
     }
 }
+
+private fun TextLayoutResult.toCacheEntry() = TextLayoutCache.Entry(
+    value = this,
+    width = size.width,
+    height = size.height,
+    lineCount = lineCount,
+    hasVisualOverflow = hasVisualOverflow,
+    isLtrOrEmpty = layoutInput.text.isEmpty() || getParagraphDirection(0) == ResolvedTextDirection.Ltr,
+)
 
 private val EMPTY_ANNOTATED = AnnotatedString("")
 

@@ -660,3 +660,149 @@ fn pack_manifest_grants_roundtrip() {
     };
     assert_eq!(PackManifest::decode(&manifest.encode()), Ok(manifest));
 }
+
+#[test]
+fn text_batches_roundtrip_and_refuse_malformed() {
+    let key = Arc::new(MetricsKey {
+        density: Finite::new(2.625),
+        font_scale: Finite::new(1.0),
+        font_rev: 2,
+        generation: 5,
+        locale: "en-US".to_owned(),
+        rtl: false,
+        selection: 9,
+    });
+    let first = TextRequest {
+        content: Arc::new(TextContent {
+            spans: vec![MetricSpan {
+                text: "Hello".to_owned(),
+                size: None,
+                weight: None,
+                italic: false,
+            }],
+            style: TextStyle {
+                role: TextRole::Body,
+                control: None,
+                size: None,
+                weight: None,
+                tracking: None,
+                leading: None,
+                direction: TextDirection::Content,
+                ellipsis: true,
+            },
+            max_lines: None,
+            key: key.clone(),
+        }),
+        width: TextWidth::MaxContent,
+    };
+    let second = TextRequest {
+        content: Arc::new(TextContent {
+            spans: vec![MetricSpan {
+                text: "వార్త".to_owned(),
+                size: Some(Finite::new(16.0)),
+                weight: Some(700),
+                italic: true,
+            }],
+            style: TextStyle {
+                role: TextRole::Title,
+                control: Some("button.filled".into()),
+                size: Some(Finite::new(18.0)),
+                weight: Some(600),
+                tracking: Some(Finite::new(0.25)),
+                leading: Some(Finite::new(22.0)),
+                direction: TextDirection::Rtl,
+                ellipsis: false,
+            },
+            max_lines: Some(3),
+            key,
+        }),
+        width: TextWidth::Definite(240),
+    };
+
+    // Empty batches roundtrip cleanly.
+    let empty_reqs = TextRequest::encode_batch(&[]);
+    assert_eq!(TextRequest::decode_batch(&empty_reqs), Ok(vec![]));
+    let empty_metrics = TextMetrics::encode_batch(&[]);
+    assert_eq!(TextMetrics::decode_batch(&empty_metrics), Ok(vec![]));
+
+    // Multi-item batches roundtrip cleanly, and every truncation / trailing byte is refused.
+    let requests = vec![first, second];
+    let req_bytes = TextRequest::encode_batch(&requests);
+    assert_eq!(TextRequest::decode_batch(&req_bytes), Ok(requests));
+    for end in 0..req_bytes.len() {
+        assert_eq!(
+            TextRequest::decode_batch(&req_bytes[..end]),
+            Err(WireError::Truncated),
+            "request batch cut at {end}"
+        );
+    }
+    let trailing_req = [req_bytes.as_slice(), &[0]].concat();
+    assert_eq!(
+        TextRequest::decode_batch(&trailing_req),
+        Err(WireError::TrailingBytes)
+    );
+
+    let metrics = vec![
+        TextMetrics {
+            w_px: 40,
+            h_px: 20,
+            baselines: vec![15.0],
+            line_ends: vec![5],
+            lines: 1,
+            overflow: false,
+        },
+        TextMetrics {
+            w_px: 240,
+            h_px: 64,
+            baselines: vec![20.5, 52.5],
+            line_ends: vec![4, 8],
+            lines: 2,
+            overflow: true,
+        },
+    ];
+    let met_bytes = TextMetrics::encode_batch(&metrics);
+    assert_eq!(TextMetrics::decode_batch(&met_bytes), Ok(metrics));
+    for end in 0..met_bytes.len() {
+        assert_eq!(
+            TextMetrics::decode_batch(&met_bytes[..end]),
+            Err(WireError::Truncated),
+            "metrics batch cut at {end}"
+        );
+    }
+    let trailing_met = [met_bytes.as_slice(), &[0]].concat();
+    assert_eq!(
+        TextMetrics::decode_batch(&trailing_met),
+        Err(WireError::TrailingBytes)
+    );
+
+    // Protocol version mismatch and over-limit counts are refused.
+    let mut bad_ver = empty_reqs.clone();
+    bad_ver[0] += 1;
+    assert_eq!(
+        TextRequest::decode_batch(&bad_ver),
+        Err(WireError::Protocol {
+            expected: PROTOCOL_VERSION,
+            found: PROTOCOL_VERSION + 1,
+        })
+    );
+    let mut too_many = PROTOCOL_VERSION.to_le_bytes().to_vec();
+    too_many.extend(((MAX_TEXT_BATCH as u32) + 1).to_le_bytes());
+    assert_eq!(
+        TextRequest::decode_batch(&too_many),
+        Err(WireError::TooLarge)
+    );
+    assert_eq!(
+        TextMetrics::decode_batch(&too_many),
+        Err(WireError::TooLarge)
+    );
+    let mut truncated_count = PROTOCOL_VERSION.to_le_bytes().to_vec();
+    truncated_count.extend(10_u32.to_le_bytes());
+    assert_eq!(
+        TextRequest::decode_batch(&truncated_count),
+        Err(WireError::Truncated)
+    );
+    assert_eq!(
+        TextMetrics::decode_batch(&truncated_count),
+        Err(WireError::Truncated)
+    );
+}

@@ -190,10 +190,22 @@ impl Measurer<'_> {
             AvailableSpace::Definite(width) if filled => width,
             AvailableSpace::Definite(width) => {
                 let natural = self.text(node, &text.content, TextWidth::MaxContent);
+                if text.cap.is_none() && width >= 0.0 && (natural.width as f32) <= width {
+                    if self.fault.is_none() {
+                        text.last = Some((natural.width, natural));
+                    }
+                    return (natural.width as f32, natural);
+                }
                 width.min(text.natural(natural))
             }
             AvailableSpace::MaxContent => {
                 let natural = self.text(node, &text.content, TextWidth::MaxContent);
+                if text.cap.is_none() {
+                    if self.fault.is_none() {
+                        text.last = Some((natural.width, natural));
+                    }
+                    return (natural.width as f32, natural);
+                }
                 text.natural(natural)
             }
         };
@@ -220,7 +232,7 @@ fn whole(length: LengthPercentage) -> f32 {
     length.into_raw().value()
 }
 
-fn check(metrics: &TextMetrics) -> Result<Measured, MeasureError> {
+pub(crate) fn check(metrics: &TextMetrics) -> Result<Measured, MeasureError> {
     let fits = |px: i32| (0..=snap::MAX_PX as i32).contains(&px);
     if !fits(metrics.w_px)
         || !fits(metrics.h_px)

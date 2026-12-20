@@ -4,12 +4,35 @@
 
 local env = require("@perigee/env")
 local flow = require("@perigee/flow")
-local inspect = require("@perigee/inspect")
+local host = require("@perigee/ui")
 local nodes = require("@perigee/nodes")
 local owner = require("@perigee/owner")
 local signals = require("@perigee/signals")
-local streams = require("@perigee/streams")
-local tasks = require("@perigee/tasks")
+
+local inspect_mod: typeof(require("@perigee/inspect"))? = nil
+local streams_mod: typeof(require("@perigee/streams"))? = nil
+local tasks_mod: typeof(require("@perigee/tasks"))? = nil
+
+local function load_inspect(): typeof(require("@perigee/inspect"))
+	if not inspect_mod then
+		inspect_mod = require("@perigee/inspect")
+	end
+	return inspect_mod :: any
+end
+
+local function load_streams(): typeof(require("@perigee/streams"))
+	if not streams_mod then
+		streams_mod = require("@perigee/streams")
+	end
+	return streams_mod :: any
+end
+
+local function load_tasks(): typeof(require("@perigee/tasks"))
+	if not tasks_mod then
+		tasks_mod = require("@perigee/tasks")
+	end
+	return tasks_mod :: any
+end
 
 local root = owner.open()
 root.host = 0
@@ -72,13 +95,20 @@ local function again()
 end
 
 local function on_task_resolved(task_id: number, owner_id: number, ok: boolean, payload: any)
-	tasks.on_task_resolved(task_id, owner_id, ok, payload)
+	load_tasks().on_task_resolved(task_id, owner_id, ok, payload)
 	return finish()
 end
 
 local function on_stream_update(stream_id: number, owner_id: number, event_data: any)
-	streams.on_stream_update(stream_id, owner_id, event_data)
+	load_streams().on_stream_update(stream_id, owner_id, event_data)
 	return finish()
+end
+
+local function debug_inspect(): typeof(load_inspect().snapshot())
+	if not host.debug then
+		return nil
+	end
+	return load_inspect().snapshot()
 end
 
 local function dispose()
@@ -93,6 +123,6 @@ return {
 	again = again,
 	on_task_resolved = on_task_resolved,
 	on_stream_update = on_stream_update,
-	debug_inspect = inspect.snapshot,
+	debug_inspect = debug_inspect,
 	dispose = dispose,
 }

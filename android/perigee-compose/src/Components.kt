@@ -17,15 +17,27 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorProducer
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.MeasurePolicy
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsPropertyReceiver
+import androidx.compose.ui.semantics.getTextLayoutResult
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.style.TextAlign as ComposeTextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import dev.perigee.api.ColorPart
 import dev.perigee.api.ColorRole
 import dev.perigee.api.ColorValue
@@ -49,6 +61,7 @@ import dev.perigee.builtins.generated.ViewCodec
 import dev.perigee.builtins.generated.ViewProps
 import dev.perigee.compose.Children
 import dev.perigee.compose.ComponentBinding
+import dev.perigee.compose.ComposeTextPort
 import dev.perigee.compose.LocalTextEnvironment
 import dev.perigee.compose.LocalTheme
 import dev.perigee.compose.NodeScope
@@ -58,6 +71,8 @@ import dev.perigee.compose.TextEnvironment
 import dev.perigee.compose.ThemeScope
 import dev.perigee.compose.annotated
 import dev.perigee.compose.exactly
+import dev.perigee.compose.measureAnnotated
+import dev.perigee.compose.measureStyleFor
 import dev.perigee.compose.overflow
 import dev.perigee.compose.textStyleFor
 
@@ -168,6 +183,25 @@ internal class TextStyleCache(props: TextProps, environment: TextEnvironment) {
     }
 }
 
+internal class TextLayoutHolder {
+    var result: TextLayoutResult? = null
+}
+
+internal fun canUseCachedText(hasSpanColors: Boolean, align: TextAlign, port: ComposeTextPort?): Boolean =
+    !hasSpanColors && align == TextAlign.Start && port != null
+
+internal fun SemanticsPropertyReceiver.applyTextSemantics(
+    text: AnnotatedString,
+    layout: () -> TextLayoutResult?,
+) {
+    this.text = text
+    getTextLayoutResult { out ->
+        val current = layout() ?: return@getTextLayoutResult false
+        out.add(current)
+        true
+    }
+}
+
 internal object TextBinding : ComponentBinding<TextProps> {
     override val codec = TextCodec
     override val id = "@perigee/compose-text"
@@ -179,8 +213,6 @@ internal object TextBinding : ComponentBinding<TextProps> {
         val props = node.props
         val theme = LocalTheme.current
         val environment = LocalTextEnvironment.current()
-        val styleCache = remember { TextStyleCache(props, environment) }
-        val style = styleCache.get(props, environment)
         val spans = props.text.spans
         val hasSpanColors = remember(spans) {
             var colored = false
@@ -195,16 +227,59 @@ internal object TextBinding : ComponentBinding<TextProps> {
         val text = if (hasSpanColors) {
             annotated(spans, theme::resolve)
         } else {
-            remember(spans) {
-                if (spans.size == 1) {
-                    val only = spans[0]
-                    if (only.size == null && only.weight == null && !only.italic) {
-                        return@remember AnnotatedString(only.text)
-                    }
-                }
-                annotated(spans)
-            }
+            remember(spans) { measureAnnotated(spans) }
         }
+        val port = environment.port
+        if (canUseCachedText(hasSpanColors, props.align, port)) {
+            val activePort = port!!
+            val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            val recipe = remember(
+                props.role, props.size, props.weight, props.tracking, props.leading, props.direction,
+            ) { props.recipe() }
+            val style = remember(recipe, environment) { measureStyleFor(recipe, environment) }
+            val holder = remember { TextLayoutHolder() }
+            val measurePolicy = remember(
+                activePort, environment, spans, recipe, props.ellipsis, props.maxLines, rtl, text, style,
+            ) {
+                MeasurePolicy { _, constraints ->
+                    val layoutResult = activePort.resolveForDraw(
+                        environment = environment,
+                        spans = spans,
+                        recipe = recipe,
+                        ellipsis = props.ellipsis,
+                        maxLines = props.maxLines,
+                        rtl = rtl,
+                        constraints = constraints,
+                        annotated = text,
+                        style = style,
+                    )
+                    holder.result = layoutResult
+                    layout(
+                        constraints.constrainWidth(layoutResult.size.width),
+                        constraints.constrainHeight(layoutResult.size.height),
+                    ) {}
+                }
+            }
+            val colorValue = props.color ?: INK
+            val drawModifier = remember(measurePolicy, theme, colorValue) {
+                Modifier.drawBehind {
+                    val layoutResult = holder.result ?: return@drawBehind
+                    drawText(layoutResult, color = theme.resolve(colorValue))
+                }
+            }
+            val semanticsModifier = remember(text, holder) {
+                Modifier.semantics {
+                    applyTextSemantics(text) { holder.result }
+                }
+            }
+            Layout(
+                modifier = modifier.then(semanticsModifier).then(drawModifier),
+                measurePolicy = measurePolicy,
+            )
+            return
+        }
+        val styleCache = remember { TextStyleCache(props, environment) }
+        val style = styleCache.get(props, environment)
         BasicText(
             text = text,
             modifier = modifier,

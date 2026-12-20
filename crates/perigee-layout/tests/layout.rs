@@ -1047,3 +1047,93 @@ fn trim_memory_sheds_text_cache_on_moderate_and_critical_pressure() {
     stage.layout.trim_memory(MemoryPressure::Critical);
     assert_eq!(stage.layout.cache_use(), (0, 0));
 }
+
+#[test]
+fn single_line_definite_text_skips_redundant_definite_port_call() {
+    let mut stage = Stage::new(env(400, 400, 1.0));
+    let label = stage.build(|txn| {
+        let root = view(txn, SURFACE, &[(id::ALIGN, "start".into())]);
+        text(txn, root, "Short label", &[])
+    });
+    let requests = stage.port.take();
+    assert_eq!(
+        asked(&requests, "Short label"),
+        vec![TextWidth::MaxContent],
+        "single-line non-stretched text should not make a second Definite port call"
+    );
+    assert_eq!(stage.rect(label), (0, 0, 11 * 8, 20));
+}
+
+#[test]
+fn twenty_uncached_text_leaves_measure_in_one_batch() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use perigee_types::text::TextPort;
+
+    struct CountingPort {
+        inner: perigee_test::FakeMeasurer,
+        single_calls: AtomicUsize,
+        batch_calls: AtomicUsize,
+        batch_items: AtomicUsize,
+    }
+
+    impl TextPort for CountingPort {
+        fn measure(&self, request: &TextRequest) -> Result<TextMetrics, MeasureError> {
+            self.single_calls.fetch_add(1, Ordering::Relaxed);
+            self.inner.measure(request)
+        }
+
+        fn measure_batch(
+            &self,
+            requests: &[TextRequest],
+        ) -> Result<Vec<TextMetrics>, MeasureError> {
+            self.batch_calls.fetch_add(1, Ordering::Relaxed);
+            self.batch_items
+                .fetch_add(requests.len(), Ordering::Relaxed);
+            requests.iter().map(|r| self.inner.measure(r)).collect()
+        }
+    }
+
+    // Both stretched column texts and align-start single-line texts batch into a single call.
+    for align_start in [false, true] {
+        let mut stage = Stage::new(env(400, 4000, 1.0));
+        let port = CountingPort {
+            inner: perigee_test::FakeMeasurer::default(),
+            single_calls: AtomicUsize::new(0),
+            batch_calls: AtomicUsize::new(0),
+            batch_items: AtomicUsize::new(0),
+        };
+        let mut txn = stage.tree.begin();
+        let root_style = if align_start {
+            vec![(id::ALIGN, "start".into())]
+        } else {
+            vec![]
+        };
+        let root = view(&mut txn, SURFACE, &root_style);
+        for index in 0..20 {
+            text(&mut txn, root, &format!("Item {index}"), &[]);
+        }
+        let changes = txn.commit();
+        let places = stage
+            .layout
+            .apply(&changes, &stage.env, &port)
+            .expect("layout succeeds");
+        assert_eq!(places.len(), 21);
+        assert_eq!(
+            port.batch_calls.load(Ordering::Relaxed),
+            1,
+            "align_start={align_start}"
+        );
+        assert_eq!(
+            port.batch_items.load(Ordering::Relaxed),
+            20,
+            "align_start={align_start}"
+        );
+        assert_eq!(
+            port.single_calls.load(Ordering::Relaxed),
+            0,
+            "align_start={align_start}"
+        );
+        assert_eq!(stage.layout.stats().port_calls, 1);
+    }
+}

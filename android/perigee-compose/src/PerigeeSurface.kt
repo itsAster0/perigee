@@ -85,6 +85,9 @@ class SurfaceHost internal constructor(
     /** The last revision that was drawn since the current activity attached, or 0. */
     val presented: Long get() = renderer?.presented ?: 0
 
+    /** The last local palette revision that was drawn since the current activity attached, or 0. */
+    val palettePresented: Long get() = renderer?.palettePresented ?: 0
+
     /**
      * Whether any node on screen matches. It gets each node's properties, such as `ButtonProps`. Read
      * it in composition or a snapshot flow to follow changes.
@@ -395,6 +398,11 @@ fun ProvidePerigeeModalContext(
     context.Provide(content)
 }
 
+private class OfferRef {
+    var lease: SurfaceHost.SurfaceLease? = null
+    var surroundings: Surroundings? = null
+}
+
 /**
  * Shows a mounted screen and fills the space it gets. If there is nothing to show, it shows
  * [fallback], which must work without the engine.
@@ -408,15 +416,48 @@ fun PerigeeSurface(
 ) {
     var size by remember { mutableStateOf(IntSize.Zero) }
     val consumed = remember { MutableWindowInsets() }
-    Box(modifier.onConsumedWindowInsetsChanged { consumed.insets = it }.onSizeChanged { size = it }) {
+    val offerRef = remember { OfferRef() }
+    Box(
+        modifier
+            .onConsumedWindowInsetsChanged { consumed.insets = it }
+            .onSizeChanged { newSize ->
+                size = newSize
+                if (newSize.width > 0 && newSize.height > 0 && host.renderer == null) {
+                    val lease = offerRef.lease
+                    val base = offerRef.surroundings
+                    if (lease != null && base != null) {
+                        lease.offer(
+                            base.copy(
+                                environment = base.environment.copy(
+                                    width = newSize.width,
+                                    height = newSize.height,
+                                ),
+                            ),
+                        )
+                    }
+                }
+            },
+    ) {
         CompositionLocalProvider(LocalFontFamilyResolver provides host.textPort.fonts) {
             val surroundings = surroundings(
                 host.textPort, size, consumed, host.controls, host.themeClock, host.selectionKey,
             )
             val attempt = host.attempt
             val lease = remember(host, attempt) { host.attach() }
-            SideEffect { lease.offer(surroundings) }
-            DisposableEffect(lease) { onDispose(lease::end) }
+            SideEffect {
+                offerRef.lease = lease
+                offerRef.surroundings = surroundings
+                lease.offer(surroundings)
+            }
+            DisposableEffect(lease) {
+                onDispose {
+                    if (offerRef.lease === lease) {
+                        offerRef.lease = null
+                        offerRef.surroundings = null
+                    }
+                    lease.end()
+                }
+            }
         }
         host.problem?.let { fallback(it) } ?: host.renderer?.let { Screen(it, host) }
     }
@@ -437,7 +478,9 @@ private fun Screen(renderer: SurfaceRenderer, host: SurfaceHost) {
         Placed(store.roots, Modifier, revision = revision)
         // Its own layer, so that noting a frame draws nothing else again.
         Box(
-            Modifier.requiredSize(1.dp).graphicsLayer {}.drawBehind { renderer.onDrawn(store.revision) },
+            Modifier.requiredSize(1.dp).graphicsLayer {}.drawBehind {
+                renderer.onDrawn(store.revision, renderer.paletteRevision)
+            },
         )
     }
 }

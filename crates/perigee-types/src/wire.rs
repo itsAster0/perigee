@@ -31,6 +31,9 @@ pub const PROTOCOL_VERSION: u16 = 3;
 /// One encoded message.
 pub const MAX_MESSAGE: usize = 8 * 1024 * 1024;
 
+/// Maximum items in one batched text measurement message.
+pub const MAX_TEXT_BATCH: usize = 4096;
+
 /// The renderer connection that a message belongs to. Anything from a retired one is dropped.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Target {
@@ -724,6 +727,16 @@ impl Listed for u32 {
     const SMALLEST: usize = 4;
 }
 
+impl Listed for TextRequest {
+    const LIMIT: usize = MAX_TEXT_BATCH;
+    const SMALLEST: usize = 51;
+}
+
+impl Listed for TextMetrics {
+    const LIMIT: usize = MAX_TEXT_BATCH;
+    const SMALLEST: usize = 21;
+}
+
 impl<T: Wire + Listed> Wire for Vec<T> {
     fn write(&self, out: &mut Writer) {
         (self.len() as u32).write(out);
@@ -817,3 +830,35 @@ macro_rules! messages {
     )*};
 }
 messages!(ToRenderer ToEngine Env Value TextRequest TextMetrics);
+
+impl TextRequest {
+    pub fn encode_batch(requests: &[Self]) -> Vec<u8> {
+        let mut out = Writer::default();
+        PROTOCOL_VERSION.write(&mut out);
+        (requests.len() as u32).write(&mut out);
+        for request in requests {
+            request.write(&mut out);
+        }
+        out.0
+    }
+
+    pub fn decode_batch(bytes: &[u8]) -> Result<Vec<Self>> {
+        decode(PROTOCOL_VERSION, MAX_MESSAGE, bytes)
+    }
+}
+
+impl TextMetrics {
+    pub fn encode_batch(metrics: &[Self]) -> Vec<u8> {
+        let mut out = Writer::default();
+        PROTOCOL_VERSION.write(&mut out);
+        (metrics.len() as u32).write(&mut out);
+        for item in metrics {
+            item.write(&mut out);
+        }
+        out.0
+    }
+
+    pub fn decode_batch(bytes: &[u8]) -> Result<Vec<Self>> {
+        decode(PROTOCOL_VERSION, MAX_MESSAGE, bytes)
+    }
+}

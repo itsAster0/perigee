@@ -4,6 +4,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.CharBuffer
 import java.nio.charset.CharacterCodingException
+import java.nio.charset.CharsetDecoder
+import java.nio.charset.CharsetEncoder
 import java.nio.charset.CodingErrorAction
 
 public enum class Malformed {
@@ -26,7 +28,14 @@ public object Protocol {
     public fun encode(message: ToEngine): ByteArray = write { message(message) }
     public fun encode(environment: Environment): ByteArray = write { environment(environment) }
     public fun decodeTextRequest(bytes: ByteArray): TextRequest = read(bytes) { textRequest() }
+    public fun decodeTextRequests(bytes: ByteArray): List<TextRequest> =
+        read(bytes) { list(51, MAX_TEXT_BATCH) { textRequest() } }
     public fun encode(metrics: TextMetrics): ByteArray = write { metrics(metrics) }
+    public fun encodeTextMetricsBatch(metrics: List<TextMetrics>): ByteArray = write {
+        require(metrics.size <= MAX_TEXT_BATCH) { "text batch over its limit" }
+        i32(metrics.size)
+        metrics.forEach(::metrics)
+    }
 
     /** `null`, booleans, numbers, strings, lists, and maps with string keys. */
     public fun encodeData(value: Any?): ByteArray = write { data(value, 0) }
@@ -53,9 +62,22 @@ public object Protocol {
 private fun fail(reason: Malformed, message: String): Nothing = throw ProtocolException(reason, message)
 
 private const val MAX_TEXT = 64 * 1024
+private const val MAX_TEXT_BATCH = 4096
 private const val MAX_DATA_DEPTH = 32
 private const val MAX_DATA_ENTRIES = 10_000
 private const val MAX_DATA_BYTES = 2 * 1024 * 1024
+
+private val UTF8_DECODER: ThreadLocal<CharsetDecoder> = ThreadLocal.withInitial {
+    Charsets.UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+}
+
+private val UTF8_ENCODER: ThreadLocal<CharsetEncoder> = ThreadLocal.withInitial {
+    Charsets.UTF_8.newEncoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+}
 
 /** UTF-8 sorts by code point. Kotlin's strings sort by UTF-16 unit, which differs for emoji. */
 private val UTF8_BYTE_ORDER = Comparator<String> { a, b ->
@@ -122,13 +144,41 @@ private class Reader(val input: ByteBuffer) {
 
     fun string(limit: Int = MAX_TEXT): String {
         val length = count(1, limit)
+        if (length == 0) return ""
+        val position = input.position()
+        if (input.hasArray()) {
+            val array = input.array()
+            val offset = input.arrayOffset() + position
+            val end = offset + length
+            var ascii = true
+            var i = offset
+            while (i < end) {
+                if (array[i] < 0) {
+                    ascii = false
+                    break
+                }
+                i++
+            }
+            if (ascii) {
+                input.position(position + length)
+                return String(array, offset, length, Charsets.ISO_8859_1)
+            }
+            val bytes = ByteBuffer.wrap(array, offset, length)
+            val text = try {
+                UTF8_DECODER.get().reset().decode(bytes).toString()
+            } catch (_: CharacterCodingException) {
+                fail(Malformed.NotUtf8, "text is not UTF-8")
+            }
+            input.position(position + length)
+            return text
+        }
         val bytes = input.slice().limit(length) as ByteBuffer
         val text = try {
-            Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).decode(bytes).toString()
+            UTF8_DECODER.get().reset().decode(bytes).toString()
         } catch (_: CharacterCodingException) {
             fail(Malformed.NotUtf8, "text is not UTF-8")
         }
-        input.position(input.position() + length)
+        input.position(position + length)
         return text
     }
 
@@ -368,11 +418,30 @@ private class Writer {
     fun f64(value: Double) { require(value.isFinite()); room(8).putDouble(value) }
 
     fun string(text: String) {
+        val len = text.length
+        var ascii = true
+        for (i in 0 until len) {
+            if (text[i].code >= 0x80) {
+                ascii = false
+                break
+            }
+        }
+        if (ascii) {
+            require(len <= MAX_TEXT) { "text over its limit" }
+            i32(len)
+            if (len > 0) {
+                val buf = room(len)
+                val array = buf.array()
+                val start = buf.arrayOffset() + buf.position()
+                for (i in 0 until len) {
+                    array[start + i] = text[i].code.toByte()
+                }
+                buf.position(buf.position() + len)
+            }
+            return
+        }
         val bytes = try {
-            Charsets.UTF_8.newEncoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .encode(CharBuffer.wrap(text))
+            UTF8_ENCODER.get().reset().encode(CharBuffer.wrap(text))
         } catch (_: CharacterCodingException) {
             throw IllegalArgumentException("text contains invalid Unicode")
         }

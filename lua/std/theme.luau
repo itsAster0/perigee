@@ -3,10 +3,18 @@
 
 local component = require("@perigee/component")
 local host = require("@perigee/ui")
-local inspect = require("@perigee/inspect")
+local inspect: typeof(require("@perigee/inspect"))? = if host.debug
+	then require("@perigee/inspect")
+	else nil
 local nodes = require("@perigee/nodes")
 local owner = require("@perigee/owner")
 local signals = require("@perigee/signals")
+
+type LayerOrigin = {
+	read layer: number,
+	read layer_name: string,
+	read source_field: string,
+}
 
 local ROLES: { [string]: true } = { surface = true, accent = true, critical = true }
 local PARTS: { [string]: true } = { fill = true, ink = true }
@@ -147,7 +155,7 @@ end
 -- Later layers win, field by field. `padding` counts as its four sides.
 local function merge(...: any): any
 	local merged: { [any]: any } = {}
-	if not host.debug then
+	if not inspect then
 		for at = 1, select("#", ...) do
 			local layer = select(at, ...)
 			if layer ~= nil then
@@ -158,7 +166,7 @@ local function merge(...: any): any
 		end
 		return merged
 	end
-	local origins: { [string]: inspect.LayerOrigin } = {}
+	local origins: { [string]: LayerOrigin } = {}
 	local layer_offset = 0
 	for at = 1, select("#", ...) do
 		local layer = select(at, ...)

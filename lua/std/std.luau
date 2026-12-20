@@ -5,13 +5,9 @@ local builtins = require("@perigee/builtins")
 local component = require("@perigee/component")
 local environment = require("@perigee/env")
 local flow = require("@perigee/flow")
-local inspect = require("@perigee/inspect")
-local list = require("@perigee/list")
-local nav = require("@perigee/nav")
+local host = require("@perigee/ui")
 local owner = require("@perigee/owner")
 local signals = require("@perigee/signals")
-local streams = require("@perigee/streams")
-local tasks = require("@perigee/tasks")
 local theme = require("@perigee/theme")
 
 export type Node = component.Node
@@ -52,45 +48,306 @@ export type ScrollProps = builtins.ScrollProps
 -- What went wrong, without private details.
 export type Fault = { read code: string, read phase: string, read incident: string }
 
-export type Pending<T> = tasks.Pending<T>
-export type TaskHandle = tasks.TaskHandle
-export type StateStream<T> = streams.StateStream<T>
-export type OrderedOptions = streams.OrderedOptions
-export type OrderedStream = streams.OrderedStream
+export type Pending<T> = {
+	read kind: "pending",
+	read cancel: () -> (),
+	read _value: (() -> T)?,
+}
 
-export type RouteParams = nav.RouteParams
-export type StackEntry = nav.StackEntry
-export type SnapshotEntry = nav.SnapshotEntry
-export type StackSnapshot = nav.StackSnapshot
-export type PendingTransition = nav.PendingTransition
-export type StackConfig = nav.StackConfig
-export type Stack = nav.Stack
-export type TabDef = nav.TabDef
-export type TabsSnapshot = nav.TabsSnapshot
-export type TabsConfig = nav.TabsConfig
-export type Tabs = nav.Tabs
-export type SheetDetent = nav.SheetDetent
-export type SheetConfig = nav.SheetConfig
-export type Sheet = nav.Sheet
+export type TaskHandle = {
+	read cancel: () -> (),
+	read done: () -> boolean,
+}
 
-export type BoundaryMode = list.BoundaryMode
-export type PendingReplacement = list.PendingReplacement
-export type EditorState = list.EditorState
-export type EditStatus = list.EditStatus
-export type EditOutcome = list.EditOutcome
-export type RowKey = list.RowKey
-export type ListAnchor = list.ListAnchor
-export type CellSlot<T> = list.CellSlot<T>
-export type ViewportUpdate = list.ViewportUpdate
-export type VirtualListConfig<T> = list.VirtualListConfig<T>
-export type VirtualList<T> = list.VirtualList<T>
+export type StateStream<T> = {
+	read value: () -> T?,
+	read version: () -> number?,
+	read error: () -> Fault?,
+	read closed: () -> boolean,
+	read close: () -> (),
+}
 
-export type SignalInfo = inspect.SignalInfo
-export type BindingEdge = inspect.BindingEdge
-export type StyleFieldInfo = inspect.StyleFieldInfo
-export type ThemeScopeInfo = inspect.ThemeScopeInfo
-export type NodeInspect = inspect.NodeInspect
-export type DebugSnapshot = inspect.DebugSnapshot
+export type OrderedOptions = {
+	read on_error: ((Fault) -> ())?,
+	read on_close: ((Fault?) -> ())?,
+	read timeout_ms: number?,
+}
+
+export type OrderedStream = {
+	read closed: () -> boolean,
+	read close: () -> (),
+}
+
+export type RouteParams = { [string]: any }
+
+export type StackEntry = {
+	read instance_id: number,
+	read route: string,
+	read params: RouteParams?,
+	read can_dismiss: boolean,
+	read mounted: boolean,
+	read active: boolean,
+	read layout_deferred: boolean,
+}
+
+export type SnapshotEntry = {
+	read route: string,
+	read params: RouteParams?,
+}
+
+export type StackSnapshot = {
+	read version: number,
+	read entries: { SnapshotEntry },
+}
+
+export type PendingTransition = {
+	read token: string | number,
+	read from_instance_id: number,
+}
+
+export type StackConfig = {
+	read routes: { [string]: any },
+	read initial: string,
+	read initial_params: RouteParams?,
+	read max_mounted: number?,
+	read max_deep_links: number?,
+	read restore: any?,
+	read allow_route: ((route: string, params: RouteParams?) -> boolean)?,
+	read on_back_blocked: ((entry: StackEntry) -> ())?,
+	read on_evict: ((entry: StackEntry) -> ())?,
+	read on_deep_link_dropped: ((route: string, params: RouteParams?) -> ())?,
+}
+
+export type Stack = {
+	read push: (route: string, params: RouteParams?) -> number,
+	read pop: (force: boolean?) -> boolean,
+	read replace: (route: string, params: RouteParams?) -> number,
+	read reset: (route: string, params: RouteParams?) -> number,
+	read entries: () -> { StackEntry },
+	read top: () -> StackEntry,
+	read can_go_back: () -> boolean,
+	read can_dismiss: () -> boolean,
+	read mounted_entries: () -> { StackEntry },
+	read pending_transition: () -> PendingTransition?,
+	read is_ready: () -> boolean,
+	read pending_deep_links: () -> number,
+	read set_can_dismiss: (instance_id: number, allowed: boolean) -> boolean,
+	read on_entry_dispose: (instance_id: number, cleanup: () -> ()) -> boolean,
+	read begin_transition: (token: string | number) -> boolean,
+	read commit_transition: (token: string | number) -> boolean,
+	read cancel_transition: (token: string | number) -> boolean,
+	read enqueue_deep_link: (route: string, params: RouteParams?) -> (),
+	read mark_ready: () -> (),
+	read snapshot: () -> StackSnapshot,
+	read restore: (saved: any) -> boolean,
+}
+
+export type TabDef = {
+	read id: string,
+	read routes: { [string]: any },
+	read initial: string,
+	read initial_params: RouteParams?,
+	read max_mounted: number?,
+	read max_deep_links: number?,
+	read allow_route: ((route: string, params: RouteParams?) -> boolean)?,
+	read on_back_blocked: ((entry: StackEntry) -> ())?,
+	read on_evict: ((entry: StackEntry) -> ())?,
+	read on_deep_link_dropped: ((route: string, params: RouteParams?) -> ())?,
+}
+
+export type TabsSnapshot = {
+	read version: number,
+	read selected: string,
+	read stacks: { [string]: StackSnapshot },
+}
+
+export type TabsConfig = {
+	read tabs: { TabDef },
+	read initial: string?,
+	read restore: any?,
+}
+
+export type Tabs = {
+	read selected: () -> string,
+	read select: (id: string) -> (),
+	read stack: (id: string?) -> Stack,
+	read tab_ids: () -> { string },
+	read snapshot: () -> TabsSnapshot,
+	read restore: (saved: any) -> boolean,
+}
+
+export type SheetDetent = "small" | "medium" | "large" | number
+
+export type SheetConfig = {
+	read open: boolean?,
+	read detents: { SheetDetent }?,
+	read initial_detent: SheetDetent?,
+	read can_dismiss: boolean?,
+	read on_dismiss: (() -> ())?,
+	read on_back_blocked: (() -> ())?,
+}
+
+export type Sheet = {
+	read is_open: () -> boolean,
+	read open: (detent: SheetDetent?) -> (),
+	read close: () -> (),
+	read detents: () -> { SheetDetent },
+	read detent: () -> SheetDetent,
+	read set_detent: (detent: SheetDetent) -> (),
+	read can_dismiss: () -> boolean,
+	read set_can_dismiss: (allowed: boolean) -> (),
+	read request_dismiss: () -> boolean,
+	read begin_dismiss: (token: string | number) -> boolean,
+	read commit_dismiss: (token: string | number) -> boolean,
+	read cancel_dismiss: (token: string | number) -> boolean,
+}
+
+export type BoundaryMode = "strict" | "clamp_start" | "clamp_end"
+
+export type PendingReplacement = {
+	read base_seq: number,
+	read replacement: string,
+	read start_utf16: number,
+	read end_utf16: number,
+}
+
+export type EditorState = {
+	read text: string,
+	read seq: number,
+	read composing: boolean,
+	read pending: PendingReplacement?,
+	read editor_id: (string | number)?,
+}
+
+export type EditStatus = "applied" | "stale" | "deferred" | "invalid"
+
+export type EditOutcome = {
+	read status: EditStatus,
+	read text: string,
+	read seq: number,
+	read composing: boolean,
+	read pending: PendingReplacement?,
+	read editor_id: (string | number)?,
+	read reason: string?,
+}
+
+export type RowKey = string | number
+
+export type ListAnchor = {
+	read key: RowKey?,
+	read offset_px: number,
+}
+
+export type CellSlot<T> = {
+	read cell_id: number,
+	read key: RowKey,
+	read index: number,
+	read binding_gen: number,
+	read top_px: number,
+	read height_px: number,
+	read pinned: boolean,
+	read item: () -> T,
+	read local_state: { [string]: any },
+}
+
+export type ViewportUpdate = {
+	read viewport_top: number,
+	read viewport_height: number,
+	read velocity_px_per_s: number?,
+	read prep_ms: number?,
+	read margin_px: number?,
+	read width_px: number?,
+}
+
+export type VirtualListConfig<T> = {
+	read key: (item: T) -> RowKey,
+	read estimate_height_px: number?,
+	read estimate_height: ((item: T, metrics_gen: number) -> number)?,
+	read content_rev: ((item: T) -> number)?,
+	read estimate_row_bytes: ((item: T) -> number)?,
+	read width_px: number?,
+	read metrics_gen: number?,
+	read prep_ms: number?,
+	read margin_px: number?,
+	read max_rows: number?,
+	read max_bytes: number?,
+	read max_cache_entries: number?,
+}
+
+type ListView<T> = {
+	read style: Value<ListStyle>?,
+	read axis: ("vertical" | "horizontal")?,
+	read overscan: number?,
+	read render: (item: () -> T) -> Node,
+}
+
+export type VirtualList<T> = {
+	read render: (view: ListView<T>) -> Node,
+	read set_items: (items: { T }) -> (),
+	read update_viewport: (update: ViewportUpdate) -> (),
+	read set_measured_height: (
+		key: RowKey,
+		height_px: number,
+		width_px: number?,
+		content_rev: number?,
+		metrics_gen: number?
+	) -> boolean,
+	read invalidate_metrics: (new_metrics_gen: number, new_estimate_height_px: number?) -> (),
+	read set_focused_key: (key: RowKey?) -> (),
+	read mounted: () -> { CellSlot<T> },
+	read mounted_by_key: (key: RowKey) -> CellSlot<T>?,
+	read anchor: () -> ListAnchor,
+	read viewport_top: () -> number,
+	read total_height: () -> number,
+	read item_count: () -> number,
+	read window_gen: () -> number,
+	read cancelled_windows: () -> number,
+	read metrics_gen: () -> number,
+	read row_offset: (key: RowKey) -> number?,
+	read row_height: (key: RowKey) -> number?,
+	read on_cell_cleanup: (cell_id: number, fn: () -> ()) -> boolean,
+}
+
+export type SignalInfo = {
+	read id: number,
+	read kind: "signal" | "computed",
+	read where: string?,
+}
+
+export type BindingEdge = {
+	read prop: string,
+	read site: string?,
+	read signals: { SignalInfo },
+}
+
+export type StyleFieldInfo = {
+	read field: string,
+	read layer: number,
+	read layer_name: string,
+	read source_field: string,
+	read theme_role: string?,
+	read theme_part: string?,
+	read scope_source: string?,
+}
+
+export type ThemeScopeInfo = {
+	read depth: number,
+	read overridden_roles: { string },
+}
+
+export type NodeInspect = {
+	read id: number,
+	read component: string,
+	read bindings: { [string]: BindingEdge },
+	read styles: { [string]: StyleFieldInfo },
+	read theme_scope: ThemeScopeInfo,
+}
+
+export type DebugSnapshot = {
+	read nodes: { NodeInspect },
+	read node_count: number,
+	read signal_count: number,
+}
 
 export type Overrides = { read surface: Pair?, read accent: Pair?, read critical: Pair? }
 
@@ -108,6 +365,176 @@ export type CatchProps = {
 
 -- What a pack's entry module returns. `input` reads what the host shows on the screen.
 export type Screen<T> = (input: () -> T) -> Node
+
+-- Lazy loaders for heavier optional subsystems so simple screens never load them.
+local inspect_mod: typeof(require("@perigee/inspect"))? = nil
+local list_mod: typeof(require("@perigee/list"))? = nil
+local nav_mod: typeof(require("@perigee/nav"))? = nil
+local streams_mod: typeof(require("@perigee/streams"))? = nil
+local tasks_mod: typeof(require("@perigee/tasks"))? = nil
+
+local function load_inspect(): typeof(require("@perigee/inspect"))
+	if not inspect_mod then
+		inspect_mod = require("@perigee/inspect")
+	end
+	return inspect_mod :: any
+end
+
+local function load_list(): typeof(require("@perigee/list"))
+	if not list_mod then
+		list_mod = require("@perigee/list")
+	end
+	return list_mod :: any
+end
+
+local function load_nav(): typeof(require("@perigee/nav"))
+	if not nav_mod then
+		nav_mod = require("@perigee/nav")
+	end
+	return nav_mod :: any
+end
+
+local function load_streams(): typeof(require("@perigee/streams"))
+	if not streams_mod then
+		streams_mod = require("@perigee/streams")
+	end
+	return streams_mod :: any
+end
+
+local function load_tasks(): typeof(require("@perigee/tasks"))
+	if not tasks_mod then
+		tasks_mod = require("@perigee/tasks")
+	end
+	return tasks_mod :: any
+end
+
+local function has_module(name: string): boolean
+	return load_tasks().has_module(name)
+end
+
+local function has_grant(grant: string): boolean
+	return load_tasks().has_grant(grant)
+end
+
+local function call_sync(module: string, op: number, args: any, timeout_ms: number?): any
+	return load_tasks().call_sync(module, op, args, timeout_ms)
+end
+
+local function call_async(module: string, op: number, args: any, timeout_ms: number?): Pending<any>
+	return load_tasks().call_async(module, op, args, timeout_ms)
+end
+
+local function spawn(fn: () -> ()): TaskHandle
+	return load_tasks().spawn(fn)
+end
+
+local function await<T>(handle: Pending<T>): T
+	return load_tasks().await(handle)
+end
+
+local function subscribe_state(
+	module: string,
+	op: number,
+	args: any,
+	timeout_ms: number?
+): StateStream<any>
+	return load_streams().subscribe_state(module, op, args, timeout_ms)
+end
+
+local function subscribe_ordered<T>(
+	module: string,
+	op: number,
+	args: any,
+	on_item: (T) -> (),
+	options: OrderedOptions?
+): OrderedStream
+	return load_streams().subscribe_ordered(module, op, args, on_item, options)
+end
+
+local nav = table.freeze({
+	SNAPSHOT_VERSION = 1,
+	DEFAULT_MAX_MOUNTED = 5,
+	DEFAULT_MAX_DEEP_LINKS = 32,
+	create_stack = function(config: StackConfig): Stack
+		return load_nav().create_stack(config)
+	end,
+	create_tabs = function(config: TabsConfig): Tabs
+		return load_nav().create_tabs(config)
+	end,
+	create_sheet = function(config: SheetConfig?): Sheet
+		return load_nav().create_sheet(config)
+	end,
+})
+
+local utf16 = table.freeze({
+	len = function(s: string): number
+		return load_list().utf16.len(s)
+	end,
+	to_byte = function(s: string, utf16_offset: number, mode: BoundaryMode?): number
+		return load_list().utf16.to_byte(s, utf16_offset, mode)
+	end,
+	from_byte = function(s: string, byte_offset: number): number
+		return load_list().utf16.from_byte(s, byte_offset)
+	end,
+	editor_state = function(
+		text: string,
+		seq: number?,
+		composing: boolean?,
+		editor_id: (string | number)?
+	): EditorState
+		return load_list().utf16.editor_state(text, seq, composing, editor_id)
+	end,
+	begin_composition = function(state: EditorState): EditorState
+		return load_list().utf16.begin_composition(state)
+	end,
+	apply_native_edit = function(
+		state: EditorState,
+		next_text: string,
+		next_seq: number,
+		composing: boolean?
+	): EditorState
+		return load_list().utf16.apply_native_edit(state, next_text, next_seq, composing)
+	end,
+	commit_composition = function(
+		state: EditorState,
+		committed_text: string,
+		next_seq: number
+	): EditOutcome
+		return load_list().utf16.commit_composition(state, committed_text, next_seq)
+	end,
+	apply_edit = function(
+		current: string | EditorState,
+		seq: number,
+		base_seq: number,
+		replacement: string,
+		start_utf16: number,
+		end_utf16: number,
+		composing: boolean?
+	): EditOutcome
+		return load_list().utf16.apply_edit(
+			current,
+			seq,
+			base_seq,
+			replacement,
+			start_utf16,
+			end_utf16,
+			composing
+		)
+	end,
+})
+
+local virtual_list = table.freeze({
+	create = function<T>(config: VirtualListConfig<T>): VirtualList<T>
+		return load_list().virtual_list.create(config)
+	end,
+})
+
+local function debug_inspect(): DebugSnapshot?
+	if not host.debug then
+		return nil
+	end
+	return load_inspect().snapshot()
+end
 
 local function pair(role: string): Pair
 	local fill: Color = { kind = "color", role = role, part = "fill" }
@@ -128,18 +555,18 @@ return table.freeze({
 	untrack = signals.untrack,
 	on_cleanup = owner.on_cleanup,
 	env = environment.env,
-	has_module = tasks.has_module,
-	has_grant = tasks.has_grant,
-	call_sync = tasks.call_sync,
-	call_async = tasks.call_async,
-	spawn = tasks.spawn,
-	await = tasks.await,
-	subscribe_state = streams.subscribe_state,
-	subscribe_ordered = streams.subscribe_ordered,
+	has_module = has_module,
+	has_grant = has_grant,
+	call_sync = call_sync,
+	call_async = call_async,
+	spawn = spawn,
+	await = await,
+	subscribe_state = subscribe_state,
+	subscribe_ordered = subscribe_ordered,
 	nav = nav,
-	utf16 = list.utf16,
-	virtual_list = list.virtual_list,
-	debug_inspect = inspect.snapshot,
+	utf16 = utf16,
+	virtual_list = virtual_list,
+	debug_inspect = debug_inspect,
 
 	View = builtins.View,
 	Text = builtins.Text,

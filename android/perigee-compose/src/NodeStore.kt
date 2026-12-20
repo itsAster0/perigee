@@ -1,5 +1,9 @@
 package dev.perigee.compose
 
+import androidx.collection.LongObjectMap
+import androidx.collection.MutableLongObjectMap
+import androidx.collection.MutableLongSet
+import androidx.collection.emptyLongObjectMap
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -132,7 +136,7 @@ internal sealed class Refusal(message: String) : Exception(message) {
 /** The tree on screen. Used only on the main thread, except that Compose may read its states. */
 @Stable
 internal class NodeStore(private val components: List<ComponentBinding<*>>) {
-    private var nodes = HashMap<Long, Node>()
+    private var nodes = MutableLongObjectMap<Node>()
     var roots by mutableStateOf(emptyList<Node>())
         private set
 
@@ -148,13 +152,21 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
     operator fun get(id: Long): Node? = nodes[id]
     val size: Int get() = nodes.size
 
+    /** Applies a palette-only change immediately on the UI thread without touching the tree. */
+    fun applyPalette(next: HostPalette) {
+        if (palette == next) return
+        Snapshot.withMutableSnapshot {
+            palette = next
+        }
+    }
+
     /** Checks a whole message and prepares the result, without touching anything on screen. */
     fun stage(message: ToRenderer): Staged = when (message) {
         is ToRenderer.Batch -> {
             if (message.base != revision) throw Refusal.Gap("builds on ${message.base}, but $revision is here")
             Staged(nodes, isSnapshot = false).also { staged -> message.ops.forEach(staged::apply) }
         }
-        is ToRenderer.Snapshot -> Staged(emptyMap(), nodes, isSnapshot = true).also { it.fill(message.nodes) }
+        is ToRenderer.Snapshot -> Staged(emptyLongObjectMap(), nodes, isSnapshot = true).also { it.fill(message.nodes) }
     }.also { it.finish() }
 
     /** One node in preparation. */
@@ -169,22 +181,25 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
 
     /** Copies only what a message touches. */
     internal inner class Staged(
-        private val base: Map<Long, Node>,
+        private val base: LongObjectMap<Node>,
         /** Nodes that a snapshot may take over, so that scrolling and focus survive a repair. */
-        private val known: Map<Long, Node> = emptyMap(),
+        private val known: LongObjectMap<Node> = emptyLongObjectMap(),
         val isSnapshot: Boolean = base.isEmpty(),
     ) {
         val drafts = LinkedHashMap<Long, Draft>()
-        private var _removed: HashSet<Long>? = null
-        val removed: Set<Long> get() = _removed ?: emptySet()
+        private var _removed: MutableLongSet? = null
         val hasRemoved: Boolean get() = _removed?.isNotEmpty() == true
         private var top: MutableList<Long>? = if (isSnapshot) ArrayList() else null
         val rootIds: List<Long>? get() = top
 
+        inline fun forEachRemoved(block: (Long) -> Unit) {
+            _removed?.forEach(block)
+        }
+
         private fun isRemoved(id: Long): Boolean = _removed?.contains(id) == true
 
         private fun markRemoved(id: Long) {
-            (_removed ?: HashSet<Long>().also { _removed = it }).add(id)
+            (_removed ?: MutableLongSet().also { _removed = it }).add(id)
         }
 
         private fun unmarkRemoved(id: Long) {
@@ -216,7 +231,7 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
 
         private fun create(id: Long, kind: Int): Draft {
             val binding = components.getOrNull(kind - 1) ?: throw Refusal.Incompatible("unknown component #$kind")
-            if (id == SURFACE || id in drafts || (id in base && !isRemoved(id))) {
+            if (id == SURFACE || id in drafts || (base.containsKey(id) && !isRemoved(id))) {
                 throw Refusal.Gap("node $id is already there")
             }
             val node = known[id]?.takeIf { it.binding === binding }
@@ -345,7 +360,7 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
                 insert(draft, parent, children(parent).size)
             }
             if (known.isNotEmpty()) {
-                for (id in known.keys) {
+                known.forEachKey { id ->
                     if (id !in drafts) markRemoved(id)
                 }
             }
@@ -389,12 +404,12 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
         surroundings: Surroundings,
         link: Link,
     ): Changes = traceSection("perigee.apply:$revision") {
-        var created: HashMap<Long, Node>? = null
+        var created: MutableLongObjectMap<Node>? = null
         var connected: ArrayList<Node>? = null
         var disconnected: ArrayList<Node>? = null
         if (staged.hasRemoved) {
-            for (id in staged.removed) {
-                val old = nodes[id] ?: continue
+            staged.forEachRemoved { id ->
+                val old = nodes[id] ?: return@forEachRemoved
                 (disconnected ?: ArrayList<Node>().also { disconnected = it }).add(old)
             }
         }
@@ -414,14 +429,14 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
                     it.lastMeasureRev = draft.place.measureRev
                     it.measureSeq = 0L
                 }
-                (created ?: HashMap<Long, Node>().also { created = it })[draft.id] = node
+                (created ?: MutableLongObjectMap<Node>().also { created = it })[draft.id] = node
                 (connected ?: ArrayList<Node>().also { connected = it }).add(node)
             }
         }
-        fun node(id: Long): Node = created?.get(id) ?: nodes.getValue(id)
+        fun node(id: Long): Node = created?.get(id) ?: checkNotNull(nodes[id]) { "missing node $id" }
         Snapshot.withMutableSnapshot {
             for (draft in staged.drafts.values) {
-                val node = draft.node ?: created!!.getValue(draft.id)
+                val node = draft.node ?: checkNotNull(created?.get(draft.id)) { "missing created node ${draft.id}" }
                 val before = node.look
                 // Reconnect emitters when handlers change or a new attachment took over.
                 val emitter =
@@ -450,9 +465,9 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
         // From here on nothing can fail.
         var reset: ArrayList<Node>? = null
         if (staged.isSnapshot) {
-            val next = HashMap<Long, Node>((staged.drafts.size * 4) / 3 + 1)
+            val next = MutableLongObjectMap<Node>(staged.drafts.size)
             for (draft in staged.drafts.values) {
-                val node = draft.node ?: created!!.getValue(draft.id)
+                val node = draft.node ?: checkNotNull(created?.get(draft.id)) { "missing created node ${draft.id}" }
                 updateCommitted(node, draft, envRev, link) {
                     (reset ?: ArrayList<Node>().also { reset = it }).add(it)
                 }
@@ -461,13 +476,13 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
             nodes = next
         } else {
             for (draft in staged.drafts.values) {
-                val node = draft.node ?: created!!.getValue(draft.id)
+                val node = draft.node ?: checkNotNull(created?.get(draft.id)) { "missing created node ${draft.id}" }
                 updateCommitted(node, draft, envRev, link) {
                     (reset ?: ArrayList<Node>().also { reset = it }).add(it)
                 }
             }
             if (staged.hasRemoved) {
-                for (id in staged.removed) nodes.remove(id)
+                staged.forEachRemoved { id -> nodes.remove(id) }
             }
             created?.let(nodes::putAll)
         }
@@ -476,8 +491,8 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
 
     /** Empties the store and returns what was in it. */
     fun clear(): List<Node> {
-        val all = nodes.values.toList()
-        nodes = HashMap()
+        val all = ArrayList<Node>(nodes.size).apply { nodes.forEachValue { add(it) } }
+        nodes = MutableLongObjectMap()
         Snapshot.withMutableSnapshot {
             roots = emptyList()
             revision = 0
