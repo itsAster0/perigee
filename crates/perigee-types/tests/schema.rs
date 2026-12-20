@@ -570,3 +570,56 @@ fn handle_kind_validates_provider_and_resource_hash() {
         })
     ));
 }
+
+#[test]
+fn frame_when_evaluates_present_and_delimited_predicates() {
+    let present = FrameWhen::Present(PropId(1));
+    assert_eq!(present.prop(), PropId(1));
+    assert!(!present.is_active(None));
+    assert!(!present.is_active(Some(&PropValue::Bool(false))));
+    assert!(present.is_active(Some(&PropValue::Bool(true))));
+    assert!(!present.is_active(Some(&PropValue::Str("".into()))));
+    assert!(!present.is_active(Some(&PropValue::Str("   \t\n ".into()))));
+    assert!(present.is_active(Some(&PropValue::Str("Details".into()))));
+    assert!(present.is_active(Some(&PropValue::Str("|||".into()))));
+    assert!(!present.is_active(Some(&PropValue::Int(1))));
+
+    let delimited = FrameWhen::Delimited {
+        prop: PropId(2),
+        delimiters: vec!["|".into(), ",".into()],
+    };
+    assert_eq!(delimited.prop(), PropId(2));
+    assert!(!delimited.is_active(None));
+    assert!(!delimited.is_active(Some(&PropValue::Bool(true))));
+    for inactive in ["", "   ", "|||", " |  | ", " , , ", ",,"] {
+        assert!(
+            !delimited.is_active(Some(&PropValue::Str(inactive.into()))),
+            "expected `{inactive}` to be inactive"
+        );
+    }
+    for active in ["Cards", "One, Two", "|Valid|", "Cards|Settings", ",|,"] {
+        assert!(
+            delimited.is_active(Some(&PropValue::Str(active.into()))),
+            "expected `{active}` to be active"
+        );
+    }
+
+    // Custom delimiter priority and defensive handling of empty delimiter entries.
+    let custom = FrameWhen::Delimited {
+        prop: PropId(3),
+        delimiters: vec!["".into(), ";".into(), "/".into()],
+    };
+    assert!(!custom.is_active(Some(&PropValue::Str(";;;".into()))));
+    assert!(!custom.is_active(Some(&PropValue::Str(" / / ".into()))));
+    assert!(custom.is_active(Some(&PropValue::Str("/;/".into()))));
+    assert!(custom.is_active(Some(&PropValue::Str("Alpha / Beta".into()))));
+    assert!(custom.is_active(Some(&PropValue::Str("Solo".into()))));
+
+    // Empty delimiter list falls back to non-blank string.
+    let no_delims = FrameWhen::Delimited {
+        prop: PropId(4),
+        delimiters: vec![],
+    };
+    assert!(!no_delims.is_active(Some(&PropValue::Str("   ".into()))));
+    assert!(no_delims.is_active(Some(&PropValue::Str("|||".into()))));
+}

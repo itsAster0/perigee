@@ -8,7 +8,10 @@
   "measure": {
     "container": {
       "metric": "tabs.bar",
-      "when": "labels"
+      "when": {
+        "prop": "labels",
+        "delimiters": ["|", ","]
+      }
     }
   },
   "a11y": { "role": "none" },

@@ -5,6 +5,9 @@
   "rust": "perigee_builtins::Components",
   "android": {
     "package": "dev.perigee.builtins.generated",
-    "plugin": "dev.perigee.builtins.BuiltinsPlatformPlugin"
+    "providers": {
+      "@perigee/compose": "dev.perigee.builtins.BuiltinsPlatformPlugin",
+      "@perigee/view": "dev.perigee.view.ViewBuiltinsPlugin"
+    }
   }
 }

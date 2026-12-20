@@ -359,3 +359,216 @@ fn custom_framed_container_supports_choice_variants_and_unconditional_chrome() {
     // Silence unused mut warning on `panel` if needed.
     panel.fingerprint = 1;
 }
+
+#[test]
+fn custom_delimited_framed_container_uses_schema_predicate_without_metric_special_case() {
+    use perigee_layout::{CacheLimits, Layout};
+    use perigee_test::FakeMeasurer;
+    use perigee_types::schema::{
+        A11yRole, A11ySpec, ChildRule, ComponentSpec, ComponentTable, ContainerFrame, FrameWhen,
+        Kind, Measure, PropSpec, Version,
+    };
+    use perigee_types::shared::Group;
+    use perigee_types::{OwnerId, PropId, PxRect};
+    use perigee_ui::{Tree, UiLimits};
+
+    // Custom container with its own metric and delimiter priority (`;` then `/`).
+    let ribbon = ComponentSpec {
+        name: "@acme/ribbon".into(),
+        version: Version::new(1, 0),
+        fingerprint: 2,
+        groups: vec![Group::Container, Group::Item],
+        props: vec![
+            PropSpec::new(1, "items", Kind::Str).default(perigee_types::PropValue::Str("".into())),
+        ],
+        events: vec![],
+        children: ChildRule::Many,
+        measure: Measure::FramedContainer(ContainerFrame {
+            metric: "ribbon.strip".into(),
+            when: Some(FrameWhen::Delimited {
+                prop: PropId(1),
+                delimiters: vec![";".into(), "/".into()],
+            }),
+            by: None,
+        }),
+        a11y: A11ySpec {
+            role: A11yRole::None,
+            name_from: None,
+        },
+        platforms: vec![],
+        behaviors: vec![],
+        variants: None,
+        grants: vec![],
+    };
+
+    // Component using the literal metric name `tabs.bar` with `FrameWhen::Present` must NOT
+    // inherit delimited parsing from the metric name.
+    let plain_tabs_metric = ComponentSpec {
+        name: "@acme/plain-bar".into(),
+        version: Version::new(1, 0),
+        fingerprint: 3,
+        groups: vec![Group::Container, Group::Item],
+        props: vec![
+            PropSpec::new(1, "heading", Kind::Str)
+                .default(perigee_types::PropValue::Str("".into())),
+        ],
+        events: vec![],
+        children: ChildRule::Many,
+        measure: Measure::FramedContainer(ContainerFrame {
+            metric: "tabs.bar".into(),
+            when: Some(FrameWhen::Present(PropId(1))),
+            by: None,
+        }),
+        a11y: A11ySpec {
+            role: A11yRole::None,
+            name_from: None,
+        },
+        platforms: vec![],
+        behaviors: vec![],
+        variants: None,
+        grants: vec![],
+    };
+
+    let mut specs = perigee_builtins::components::components();
+    specs.push(ribbon);
+    specs.push(plain_tabs_metric);
+    let table = Arc::new(ComponentTable::new(specs).expect("unique"));
+    let ribbon_kind = table.find("@acme/ribbon").unwrap().0;
+    let plain_kind = table.find("@acme/plain-bar").unwrap().0;
+    let view_kind = table.find(view::NAME).unwrap().0;
+
+    let mut tree = Tree::new(
+        table.clone(),
+        UiLimits {
+            nodes: 100,
+            depth: 16,
+        },
+    );
+    let mut layout = Layout::new(
+        table,
+        CacheLimits {
+            entries: 64,
+            bytes: 1 << 16,
+        },
+    );
+
+    let mut metrics_map = BTreeMap::new();
+    metrics_map.insert(
+        "ribbon.strip".to_owned(),
+        ControlMetrics {
+            inset: Edges {
+                start: 0.0,
+                top: 44.0,
+                end: 0.0,
+                bottom: 0.0,
+            },
+            min_width: 0.0,
+            min_height: 44.0,
+        },
+    );
+    metrics_map.insert(
+        "tabs.bar".to_owned(),
+        ControlMetrics {
+            inset: Edges {
+                start: 0.0,
+                top: 0.0,
+                end: 0.0,
+                bottom: 80.0,
+            },
+            min_width: 0.0,
+            min_height: 80.0,
+        },
+    );
+    let env = Env {
+        viewport_px: (320, 480),
+        density: 1.0,
+        metrics: Arc::new(Metrics {
+            generation: 1,
+            controls: metrics_map,
+        }),
+        ..Env::default()
+    };
+    let port = FakeMeasurer::default();
+
+    let mut txn = tree.begin();
+    let r = txn.create(OwnerId(0), ribbon_kind).unwrap();
+    let body = txn.create(OwnerId(0), view_kind).unwrap();
+    txn.set(body, id::GROW, &n(1.0)).unwrap();
+    txn.insert(SURFACE, r, None).unwrap();
+    txn.insert(r, body, None).unwrap();
+    let changes = txn.commit();
+    layout.apply(&changes, &env, &port).unwrap();
+
+    let rect_of = |tree: &Tree, layout: &Layout, node_id| {
+        let mut snap = tree.snapshot();
+        layout.fill(&mut snap);
+        snap.iter().find(|rec| rec.id == node_id).unwrap().rect
+    };
+
+    // Empty default and delimiter-only strings reserve no ribbon inset.
+    assert_eq!(
+        rect_of(&tree, &layout, body),
+        PxRect {
+            x: 0,
+            y: 0,
+            w: 320,
+            h: 480
+        }
+    );
+    for inactive in [";;;", " / / ", "   ", ";  ;"] {
+        let mut txn = tree.begin();
+        txn.set(r, PropId(1), &inactive.into()).unwrap();
+        let changes = txn.commit();
+        layout.apply(&changes, &env, &port).unwrap();
+        assert_eq!(
+            rect_of(&tree, &layout, body),
+            PxRect {
+                x: 0,
+                y: 0,
+                w: 320,
+                h: 480
+            },
+            "ribbon items `{inactive}` must not reserve chrome"
+        );
+    }
+
+    // Valid delimited items reserve the 44dp top inset; `;` takes precedence over `/`.
+    for active in ["Home ; Feed", "One / Two", ";Solo;", "/;/"] {
+        let mut txn = tree.begin();
+        txn.set(r, PropId(1), &active.into()).unwrap();
+        let changes = txn.commit();
+        layout.apply(&changes, &env, &port).unwrap();
+        assert_eq!(
+            rect_of(&tree, &layout, body),
+            PxRect {
+                x: 0,
+                y: 44,
+                w: 320,
+                h: 436
+            },
+            "ribbon items `{active}` must reserve 44dp top chrome"
+        );
+    }
+
+    // Replace root with `@acme/plain-bar` (metric `tabs.bar`, `FrameWhen::Present`).
+    let mut txn = tree.begin();
+    txn.remove(r).unwrap();
+    let p = txn.create(OwnerId(0), plain_kind).unwrap();
+    let p_body = txn.create(OwnerId(0), view_kind).unwrap();
+    txn.set(p, PropId(1), &"|||".into()).unwrap();
+    txn.set(p_body, id::GROW, &n(1.0)).unwrap();
+    txn.insert(SURFACE, p, None).unwrap();
+    txn.insert(p, p_body, None).unwrap();
+    let changes = txn.commit();
+    layout.apply(&changes, &env, &port).unwrap();
+    assert_eq!(
+        rect_of(&tree, &layout, p_body),
+        PxRect {
+            x: 0,
+            y: 0,
+            w: 320,
+            h: 400
+        },
+        "`FrameWhen::Present` must treat `|||` as non-blank even when metric is `tabs.bar`"
+    );
+}

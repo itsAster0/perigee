@@ -5,6 +5,6 @@
   "rust": "example_chip::Chips",
   "android": {
     "package": "dev.example.chips.generated",
-    "plugin": "dev.example.chips.ChipPlugin"
+    "providers": { "@perigee/compose": "dev.example.chips.ChipPlugin" }
   }
 }

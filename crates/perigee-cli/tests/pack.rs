@@ -7,6 +7,7 @@ mod common;
 use std::fs;
 
 use common::{folder, generate, perigee, repository, write};
+use perigee_cli::dev::{DevSession, ReloadOutcome};
 use perigee_types::pack::{Candidate, PackManifest};
 
 const ENTRY: &str = r#"local ui = require("@perigee/std")
@@ -244,4 +245,199 @@ fn pack_manifest_grants_validate_and_round_trip() {
     );
     let err = build().expect_err("whitespace grant rejected");
     assert!(err.contains("invalid grant name"), "{err}");
+}
+
+/// An app for Android and iOS with the built-ins and `@acme/kit`: `Pin` and `Chip` anywhere,
+/// `Radar` on Android only.
+fn kit_app(test: &str) -> std::path::PathBuf {
+    let app = folder(test);
+    let builtins = repository()
+        .join("crates/perigee-builtins")
+        .canonicalize()
+        .expect("builtins");
+    write(
+        &app.join("plugins/kit/plugin.json"),
+        &serde_json::json!({
+            "id": "@acme/kit",
+            "version": "1.0",
+            "platforms": ["android", "ios"],
+            "rust": "acme_kit::Plugin",
+            "android": { "package": "acme.kit", "providers": { "@perigee/compose": "acme.kit.Plugin" } },
+        })
+        .to_string(),
+    );
+    for (name, luau, platforms) in [
+        ("pin", "Pin", serde_json::json!(["android", "ios"])),
+        ("chip", "Chip", serde_json::json!(["android", "ios"])),
+        ("radar", "Radar", serde_json::json!(["android"])),
+    ] {
+        write(
+            &app.join(format!("plugins/kit/schema/components/{name}.json")),
+            &serde_json::json!({
+                "component": format!("@acme/{name}"),
+                "luau": luau,
+                "version": "1.0",
+                "children": "none",
+                "measure": "container",
+                "a11y": { "role": "none" },
+                "platforms": platforms,
+            })
+            .to_string(),
+        );
+    }
+    generate("--plugin", &app.join("plugins/kit")).expect("kit plugin");
+    write(
+        &app.join("perigee.json"),
+        &serde_json::json!({
+            "id": "app",
+            "targets": {
+                "android": { "renderer": "@perigee/compose" },
+                "ios": { "renderer": "@perigee/uikit" }
+            },
+            "packs": ["pack"],
+            "plugins": [builtins, "plugins/kit"],
+        })
+        .to_string(),
+    );
+    write(
+        &app.join("pack/pack.json"),
+        r#"{ "id": "hello", "version": "1.0", "entry": "main.luau" }"#,
+    );
+    app
+}
+
+fn evaluate(app: &std::path::Path, main: &str) -> ReloadOutcome {
+    write(&app.join("pack/main.luau"), main);
+    generate("--app", app).expect("generate app");
+    DevSession::new(app.join("pack")).evaluate()
+}
+
+/// The components that a pack with this entry asks for.
+fn components(app: &std::path::Path, main: &str) -> Vec<String> {
+    let build = match evaluate(app, main) {
+        ReloadOutcome::Reload(build) => build,
+        ReloadOutcome::Rejected(why) => panic!("{}", why.message),
+    };
+    let candidate = Candidate::decode(&build.bundle).expect("a bundle");
+    let manifest = PackManifest::decode(&candidate.packs[0].manifest).expect("a manifest");
+    manifest.components.into_keys().collect()
+}
+
+#[test]
+fn a_pack_asks_only_for_the_components_it_uses() {
+    let app = kit_app("pack-components");
+    let direct = r#"--!strict
+local ui = require("@perigee/std")
+local kit = require("@acme/kit")
+local function screen(): ui.Node
+	return ui.View({ kit.Pin({}) })
+end
+return screen
+"#;
+    assert_eq!(components(&app, direct), ["@acme/pin", "@perigee/view"]);
+
+    // The standard library builds a virtual list from these.
+    let list = r#"--!strict
+local ui = require("@perigee/std")
+local rows = ui.virtual_list.create({
+	key = function(item: string)
+		return item
+	end,
+})
+return function()
+	return rows.render({
+		render = function(item)
+			return ui.Text({ text = item })
+		end,
+	})
+end
+"#;
+    assert_eq!(
+        components(&app, list),
+        ["@perigee/list", "@perigee/text", "@perigee/view"]
+    );
+}
+
+#[test]
+fn a_module_that_escapes_asks_for_every_component() {
+    let app = kit_app("pack-escapes");
+    // It must also run on Android only, because `Radar` does.
+    let config = fs::read_to_string(app.join("perigee.json")).expect("config");
+    let mut config: serde_json::Value = serde_json::from_str(&config).expect("JSON");
+    config["targets"]
+        .as_object_mut()
+        .expect("targets")
+        .remove("ios");
+    write(&app.join("perigee.json"), &config.to_string());
+    let all = ["@acme/chip", "@acme/pin", "@acme/radar"];
+    for entry in [
+        "local kit = require(\"@acme/kit\")\nlocal all = kit\nreturn all\n",
+        "local kit = require(\"@acme/kit\")\nlocal name = \"Pin\"\nreturn (kit :: any)[name]\n",
+        "return require(\"@acme/kit\")\n",
+        "return require(\"@acme/kit\").Pin\n",
+        "local kit = require(\"@acme/kit\").Pin\nreturn kit\n",
+        "local kit = require(\"@acme/kit\")\n\t.Pin\nreturn kit\n",
+    ] {
+        assert_eq!(components(&app, entry), all, "{entry}");
+    }
+}
+
+#[test]
+fn defining_components_by_name_asks_for_every_built_in() {
+    let app = kit_app("pack-define");
+    let entry = |name: &str| {
+        format!("local component = require(\"@perigee/component\")\nreturn component.{name}\n")
+    };
+    assert_eq!(components(&app, &entry("expand")), Vec::<String>::new());
+    let all = components(&app, &entry("define"));
+    assert!(all.contains(&"@perigee/slider".to_owned()), "{all:?}");
+}
+
+#[test]
+fn dev_checks_a_pack_against_every_target() {
+    let app = kit_app("pack-targets");
+    let main = |name: &str| {
+        format!(
+            "--!strict\nlocal kit = require(\"@acme/kit\")\nreturn function()\n\treturn kit.{name}({{}})\nend\n"
+        )
+    };
+    assert_eq!(components(&app, &main("Pin")), ["@acme/pin"]);
+    match evaluate(&app, &main("Radar")) {
+        ReloadOutcome::Rejected(why) => {
+            assert!(why.message.contains("@acme/radar"), "{}", why.message)
+        }
+        ReloadOutcome::Reload(_) => panic!("iOS has no radar"),
+    }
+}
+
+#[test]
+fn a_pack_builds_only_if_the_renderer_draws_its_components() {
+    let app = kit_app("pack-renderer");
+    let main = "--!strict\nlocal kit = require(\"@acme/kit\")\nreturn function()\n\treturn kit.Pin({})\nend\n";
+    write(&app.join("pack/main.luau"), main);
+    generate("--app", &app).expect("generate for Compose");
+    let pack = app.join("pack");
+    let out = app.join("hello.bundle");
+    let build = || {
+        perigee(&[
+            "pack",
+            "build",
+            pack.to_str().expect("UTF-8"),
+            "--out",
+            out.to_str().expect("UTF-8"),
+        ])
+    };
+    build().expect("Compose draws the pin");
+    fs::remove_file(&out).expect("remove the bundle");
+
+    let path = app.join("perigee.json");
+    let config = fs::read_to_string(&path).expect("config");
+    write(&path, &config.replace("@perigee/compose", "@perigee/view"));
+    let error = build().expect_err("no View draws the pin");
+    assert!(
+        error.contains("@acme/kit has no provider for @perigee/view")
+            && error.contains("pack/main.luau imports @acme/kit"),
+        "{error}"
+    );
+    assert!(!out.exists());
 }

@@ -51,7 +51,7 @@ def plugin_manifest() -> dict:
         "rust": "bench_ext::Ext",
         "android": {
             "package": "dev.bench.ext.generated",
-            "plugin": "dev.bench.ext.ExtPlugin",
+            "providers": {"@perigee/compose": "dev.bench.ext.ExtPlugin"},
         },
     }
 

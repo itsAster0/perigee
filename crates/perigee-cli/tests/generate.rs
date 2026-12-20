@@ -39,7 +39,7 @@ fn plugin(root: &Path, id: &str) {
         "version": "1.0",
         "platforms": ["android"],
         "rust": "acme::Plugin",
-        "android": { "package": "com.acme", "plugin": "com.acme.Plugin" },
+        "android": { "package": "com.acme", "providers": { "@perigee/compose": "com.acme.Plugin" } },
     });
     write(&root.join("plugin.json"), &manifest.to_string());
 }
@@ -91,6 +91,46 @@ fn generate_check_detects_drift() {
     let schema = root.join("schema/components/chip.json");
     write(&schema, &CHIP.replace("\"max\": 9", "\"max\": 8"));
     assert!(checked(&root).is_err(), "a changed descriptor is drift");
+}
+
+#[test]
+fn android_components_need_a_usable_provider() {
+    let root = chip("providers");
+    let manifest = |providers: serde_json::Value| {
+        let mut json = json!({
+            "id": "@acme/chips",
+            "version": "1.0",
+            "platforms": ["android"],
+            "rust": "acme::Plugin",
+            "android": { "package": "com.acme" },
+        });
+        if !providers.is_null() {
+            json["android"]["providers"] = providers;
+        }
+        write(&root.join("plugin.json"), &json.to_string());
+        generate("--plugin", &root)
+    };
+    for (providers, expected) in [
+        (json!(null), "lists Android but has no `providers`"),
+        (json!({}), "lists Android but has no `providers`"),
+        (json!({ "view": "com.acme.Plugin" }), "`view` isn't a name"),
+        (
+            json!({ "@perigee/view": "Plugin" }),
+            "`Plugin` isn't a class",
+        ),
+        (
+            json!({ "@perigee/view": "com.acme.Plugin()" }),
+            "isn't a class",
+        ),
+        (json!({ "@perigee/view": "com..Plugin" }), "isn't a class"),
+    ] {
+        let error = manifest(providers).expect_err(expected);
+        assert!(
+            error.contains("plugin.json") && error.contains(expected),
+            "{error}"
+        );
+    }
+    manifest(json!({ "@perigee/view": "com.acme.ViewPlugin" })).expect("a plugin for Views alone");
 }
 
 #[test]
@@ -1539,6 +1579,26 @@ fn module_grants_and_typed_handles_compile_validate_and_typecheck_across_plugins
                     "name": "open_other",
                     "mode": "sync",
                     "result": { "type": "handle", "provider": "@example/player", "resource": "audio" }
+                },
+                {
+                    "id": 4,
+                    "name": "open_later",
+                    "mode": "async",
+                    "result": { "type": "handle", "provider": "@example/player", "resource": "session" }
+                },
+                {
+                    "id": 5,
+                    "name": "sessions",
+                    "mode": "state",
+                    "result": { "list": { "type": "handle", "provider": "@example/player", "resource": "session" } }
+                },
+                {
+                    "id": 6,
+                    "name": "opened",
+                    "mode": "ordered",
+                    "result": { "record": {
+                        "session": { "type": "handle", "provider": "@example/player", "resource": "session" }
+                    } }
                 }
             ]
         })
@@ -1645,7 +1705,10 @@ mod video_mod;
 
 use std::collections::BTreeMap;
 use player_mod::{{ModuleValue, PlayerAdapter, PlayerModule, decode_handle, encode_handle}};
-use player_mod::player::{{OpenArgs, OpenResult, PlayArgs, PlayResult}};
+use player_mod::{{Pending, Stream}};
+use player_mod::player::{{
+    OpenArgs, OpenLaterResult, OpenResult, OpenedResult, PlayArgs, PlayResult, SessionsResult,
+}};
 use perigee_types::schema::Kind;
 use perigee_types::{{HandleRef, ModuleFault, Value, handle_kind_hash}};
 
@@ -1667,6 +1730,15 @@ impl PlayerModule for FakePlayer {{
             generation: 1,
             kind_hash: handle_kind_hash("@example/player", "audio"),
         }})
+    }}
+    fn open_later(&mut self, _cx: &mut perigee_sdk::Call<'_>, _args: ()) -> Result<Pending<OpenLaterResult>, ModuleFault> {{
+        Err(ModuleFault::internal("unused"))
+    }}
+    fn sessions(&mut self, _cx: &mut perigee_sdk::Call<'_>, _args: ()) -> Result<Stream<SessionsResult>, ModuleFault> {{
+        Err(ModuleFault::internal("unused"))
+    }}
+    fn opened(&mut self, _cx: &mut perigee_sdk::Call<'_>, _args: ()) -> Result<Stream<OpenedResult>, ModuleFault> {{
+        Err(ModuleFault::internal("unused"))
     }}
 }}
 
@@ -1713,6 +1785,19 @@ fn main() {{
 
     let bad_args = PlayArgs {{ session: wrong, backup: None }};
     assert!(bad_args.into_module_value().is_err());
+
+    // Async and stream results are encoded away from the adapter, so their types check the kind.
+    assert_eq!(OpenLaterResult(good).into_module_value().unwrap(), Value::Handle(good));
+    assert!(OpenLaterResult(wrong).into_module_value().is_err());
+    assert_eq!(OpenLaterResult::from_module_value(Value::Handle(good)).unwrap(), OpenLaterResult(good));
+    assert!(OpenLaterResult::from_module_value(Value::Handle(wrong)).is_err());
+    assert_eq!(
+        SessionsResult(vec![good]).into_module_value().unwrap(),
+        Value::List(vec![Value::Handle(good)]),
+    );
+    assert!(SessionsResult(vec![good, wrong]).into_module_value().is_err());
+    assert!(OpenedResult {{ session: good }}.into_module_value().is_ok());
+    assert!(OpenedResult {{ session: wrong }}.into_module_value().is_err());
 
     let _adapter = PlayerAdapter(FakePlayer);
 }}
@@ -2051,5 +2136,117 @@ fn swift_codegen_covers_types_keywords_handles_fingerprints_and_parses() {
                 String::from_utf8_lossy(&output.stderr),
             );
         }
+    }
+}
+
+#[test]
+fn container_frame_delimited_when_emits_schema_predicate_and_validates_inputs() {
+    let root = folder("framed-container-when");
+    plugin(&root, "@acme/bars");
+
+    let ribbon = |when: Value, extra_prop: Option<Value>| {
+        let mut props = vec![
+            json!({ "id": 1, "name": "items", "type": "string", "default": "" }),
+            json!({ "id": 2, "name": "enabled", "type": "bool", "default": false }),
+            json!({ "id": 3, "name": "paint_only", "type": "string", "default": "", "effect": "paint" }),
+        ];
+        if let Some(p) = extra_prop {
+            props.push(p);
+        }
+        json!({
+            "component": "@acme/ribbon",
+            "luau": "Ribbon",
+            "version": "1.0",
+            "style": ["container", "item"],
+            "children": "many",
+            "measure": {
+                "container": {
+                    "metric": "ribbon.strip",
+                    "when": when
+                }
+            },
+            "a11y": { "role": "none" },
+            "props": props
+        })
+        .to_string()
+    };
+
+    // Valid delimited `when` emits `FrameWhen::Delimited`.
+    let delimited = ribbon(json!({ "prop": "items", "delimiters": ["|", ","] }), None);
+    write(&root.join("schema/components/ribbon.json"), &delimited);
+    generate("--plugin", &root).expect("generate delimited ribbon");
+    checked(&root).expect("no drift");
+
+    let rust = files(&root.join("generated"))["rust/components.rs"].clone();
+    assert!(
+        rust.contains(
+            r#"Measure::FramedContainer(ContainerFrame { metric: "ribbon.strip".into(), when: Some(FrameWhen::Delimited { prop: PropId(1), delimiters: vec!["|".into(), ",".into()] }), by: None })"#
+        ),
+        "unexpected emitted measure:\n{rust}"
+    );
+    let (_, fp_rest) = rust.split_once("fingerprint: 0x").expect("fingerprint");
+    let fp_delimited = u64::from_str_radix(&fp_rest[..16], 16).expect("hex");
+
+    // Changing delimiters changes the fingerprint.
+    let reordered = ribbon(json!({ "prop": "items", "delimiters": [";", "/"] }), None);
+    write(&root.join("schema/components/ribbon.json"), &reordered);
+    generate("--plugin", &root).expect("generate reordered delimiters");
+    let rust2 = files(&root.join("generated"))["rust/components.rs"].clone();
+    let (_, fp_rest2) = rust2.split_once("fingerprint: 0x").expect("fingerprint");
+    let fp_reordered = u64::from_str_radix(&fp_rest2[..16], 16).expect("hex");
+    assert_ne!(fp_delimited, fp_reordered);
+
+    // String shorthand `when` emits `FrameWhen::Present`.
+    let present = ribbon(json!("items"), None);
+    write(&root.join("schema/components/ribbon.json"), &present);
+    generate("--plugin", &root).expect("generate present ribbon");
+    let rust3 = files(&root.join("generated"))["rust/components.rs"].clone();
+    assert!(
+        rust3.contains(
+            r#"Measure::FramedContainer(ContainerFrame { metric: "ribbon.strip".into(), when: Some(FrameWhen::Present(PropId(1))), by: None })"#
+        ),
+        "unexpected emitted present measure:\n{rust3}"
+    );
+
+    // Invalid `when` configurations are rejected with clear diagnostics.
+    let invalid_cases = [
+        (
+            json!({ "prop": "items", "delimiters": [] }),
+            "at least one delimiter",
+        ),
+        (
+            json!({ "prop": "items", "delimiters": [""] }),
+            "delimiter cannot be empty",
+        ),
+        (
+            json!({ "prop": "items", "delimiters": ["|", "|"] }),
+            "duplicate container frame delimiter",
+        ),
+        (
+            json!({ "prop": "enabled", "delimiters": ["|"] }),
+            "must be a string",
+        ),
+        (
+            json!({ "prop": "paint_only", "delimiters": ["|"] }),
+            "must have geometry effect",
+        ),
+        (
+            json!({ "prop": "items", "delimiters": ["|"], "extra": true }),
+            "unknown field",
+        ),
+        (json!(42), "must be a prop name or"),
+    ];
+    for (bad_when, expected) in invalid_cases {
+        let bad_root = folder("framed-container-invalid");
+        plugin(&bad_root, "@acme/bars");
+        write(
+            &bad_root.join("schema/components/ribbon.json"),
+            &ribbon(bad_when.clone(), None),
+        );
+        let err = generate("--plugin", &bad_root).expect_err(&format!("must reject {bad_when}"));
+        assert!(
+            err.contains(expected),
+            "expected `{expected}` for {bad_when}, got: {err}"
+        );
     }
 }

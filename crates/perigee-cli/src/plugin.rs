@@ -63,8 +63,9 @@ impl Manifest {
 pub struct Android {
     /// Of the generated Kotlin.
     pub package: String,
-    /// The class that registers the platform half.
-    pub plugin: String,
+    /// Renderer to the class that registers the plugin's controls with it.
+    #[serde(default)]
+    pub providers: BTreeMap<String, String>,
     #[serde(default)]
     pub permissions: Vec<String>,
     #[serde(default)]
@@ -76,6 +77,27 @@ pub struct Android {
     pub startup: Vec<String>,
 }
 
+impl Android {
+    fn validate(&self) -> Result<()> {
+        for (renderer, class) in &self.providers {
+            qualified(renderer)?;
+            let mut parts = class.split('.');
+            let valid = class.contains('.')
+                && parts.all(|part| {
+                    !part.starts_with(|c: char| c.is_ascii_digit())
+                        && !part.is_empty()
+                        && part.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                });
+            if !valid {
+                return Err(format!(
+                    "`{class}` isn't a class with its package, such as `acme.chip.ChipPlugin`"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Plugin {
     pub fn load(root: &Path) -> Result<Self> {
         let path = root.join("plugin.json");
@@ -85,6 +107,9 @@ impl Plugin {
         for req in &manifest.requirements {
             req.validate()
                 .map_err(|error| format!("{}: {error}", path.display()))?;
+        }
+        if let Some(android) = &manifest.android {
+            (android.validate()).map_err(|error| format!("{}: {error}", path.display()))?;
         }
         let platforms = manifest.platforms.clone();
         let mut plugin = Self {
@@ -100,10 +125,12 @@ impl Plugin {
         plugin.modules = plugin.load_modules()?;
         if !plugin.components.is_empty()
             && plugin.platforms.contains(&PlatformJson::Android)
-            && plugin.manifest.android.is_none()
+            && (plugin.manifest.android.as_ref()).is_none_or(|android| android.providers.is_empty())
         {
             let path = path.display();
-            return Err(format!("{path}: lists Android but has no `android` part"));
+            return Err(format!(
+                "{path}: lists Android but has no `providers` in its `android` part"
+            ));
         }
         if plugin.has_component_outputs() {
             for module in &plugin.modules {
@@ -127,6 +154,12 @@ impl Plugin {
 
     pub fn supports_platform(&self, target: PlatformJson) -> bool {
         self.platforms.is_empty() || self.platforms.contains(&target)
+    }
+
+    /// The class that registers the plugin's controls with an Android renderer.
+    pub fn android_provider(&self, renderer: &str) -> Option<&str> {
+        let android = self.manifest.android.as_ref()?;
+        android.providers.get(renderer).map(String::as_str)
     }
 
     /// True when component outputs should be emitted (any component plugin or legacy empty plugin).

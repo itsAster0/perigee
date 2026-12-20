@@ -144,14 +144,53 @@ pub struct Frame {
     pub by: Option<PropId>,
 }
 
+/// Predicate deciding when a container's native chrome inset applies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FrameWhen {
+    /// Active when a boolean prop is `true`, or when a string prop is non-blank.
+    Present(PropId),
+    /// Active when a string prop has at least one non-blank item when split by the first
+    /// matching delimiter in `delimiters` (in priority order), or as a single item if none appear.
+    Delimited { prop: PropId, delimiters: Vec<Name> },
+}
+
+impl FrameWhen {
+    /// The geometry prop evaluated by this predicate.
+    pub fn prop(&self) -> PropId {
+        match self {
+            Self::Present(id) | Self::Delimited { prop: id, .. } => *id,
+        }
+    }
+
+    /// Evaluates whether the container chrome inset is active for the prop's effective value.
+    pub fn is_active(&self, value: Option<&PropValue>) -> bool {
+        match (self, value) {
+            (Self::Present(_), Some(PropValue::Bool(flag))) => *flag,
+            (Self::Present(_), Some(PropValue::Str(text))) => !text.trim().is_empty(),
+            (Self::Delimited { delimiters, .. }, Some(PropValue::Str(text))) => {
+                match delimiters
+                    .iter()
+                    .find(|d| !d.is_empty() && text.contains(d.as_ref()))
+                {
+                    Some(delimiter) => text
+                        .split(delimiter.as_ref())
+                        .any(|part| !part.trim().is_empty()),
+                    None => !text.trim().is_empty(),
+                }
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Native chrome space that a container reserves around its children. The host measures it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ContainerFrame {
     /// Base metric name in `Metrics`, such as `screen.bar` or `tabs.bar`.
     pub metric: Name,
-    /// Optional geometry prop enabling the chrome: non-blank string or `true` bool.
+    /// Optional predicate on a geometry prop enabling the chrome.
     /// When `None`, the inset always applies.
-    pub when: Option<PropId>,
+    pub when: Option<FrameWhen>,
     /// Optional geometry bool or choice prop selecting a variant suffix:
     /// choice props use `<metric>.<choice>`, bool props use `<metric>.<prop_name>` when `true`
     /// and `<metric>` when `false`.

@@ -159,7 +159,7 @@ pub mod screen {
                 EventSpec { id: EventId(1), name: "on_back_blocked".into(), payload: vec![], positional: false },
             ],
             children: ChildRule::Many,
-            measure: Measure::FramedContainer(ContainerFrame { metric: "screen.bar".into(), when: Some(PropId(1)), by: Some(PropId(2)) }),
+            measure: Measure::FramedContainer(ContainerFrame { metric: "screen.bar".into(), when: Some(FrameWhen::Present(PropId(1))), by: Some(PropId(2)) }),
             a11y: A11ySpec { role: A11yRole::None, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["navigation".into(), "top_bar".into()],
@@ -361,7 +361,7 @@ pub mod tabs {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x7336067e609a8d69,
+            fingerprint: 0x4c4a488ab7d40451,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "selected", Kind::Str).paint().default(PropValue::Str("".into())),
@@ -371,7 +371,7 @@ pub mod tabs {
                 EventSpec { id: EventId(1), name: "on_select".into(), payload: vec![PropSpec::new(1, "tab", Kind::Str).required()], positional: false },
             ],
             children: ChildRule::Many,
-            measure: Measure::FramedContainer(ContainerFrame { metric: "tabs.bar".into(), when: Some(PropId(2)), by: None }),
+            measure: Measure::FramedContainer(ContainerFrame { metric: "tabs.bar".into(), when: Some(FrameWhen::Delimited { prop: PropId(2), delimiters: vec!["|".into(), ",".into()] }), by: None }),
             a11y: A11ySpec { role: A11yRole::None, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["navigation".into(), "tabs".into()],

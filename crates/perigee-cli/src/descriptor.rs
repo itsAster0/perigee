@@ -6,8 +6,8 @@ use std::fmt;
 
 use perigee_types::pack::{MAX_GRANT_NAME_BYTES, MAX_GRANTS, is_valid_grant_name};
 use perigee_types::schema::{
-    A11yRole, A11ySpec, ChildRule, ComponentSpec, ContainerFrame, Effect, EventSpec, Frame, Kind,
-    Measure, Name, Platform, PropSpec, RoleSource, TextRecipe, TextRole, Variants,
+    A11yRole, A11ySpec, ChildRule, ComponentSpec, ContainerFrame, Effect, EventSpec, Frame,
+    FrameWhen, Kind, Measure, Name, Platform, PropSpec, RoleSource, TextRecipe, TextRole, Variants,
 };
 use perigee_types::shared::{self, Group};
 use perigee_types::{
@@ -276,8 +276,43 @@ impl<'de> Deserialize<'de> for MeasureJson {
 #[serde(deny_unknown_fields)]
 struct ContainerFrameJson {
     metric: String,
-    when: Option<String>,
+    when: Option<FrameWhenJson>,
     by: Option<String>,
+}
+
+enum FrameWhenJson {
+    Prop(String),
+    Delimited {
+        prop: String,
+        delimiters: Vec<String>,
+    },
+}
+
+impl<'de> Deserialize<'de> for FrameWhenJson {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        use serde::de::Error;
+        let value = serde_json::Value::deserialize(deserializer)?;
+        match value {
+            serde_json::Value::String(name) => Ok(Self::Prop(name)),
+            serde_json::Value::Object(_) => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Delimited {
+                    prop: String,
+                    delimiters: Vec<String>,
+                }
+                let Delimited { prop, delimiters } =
+                    serde_json::from_value(value).map_err(D::Error::custom)?;
+                Ok(Self::Delimited { prop, delimiters })
+            }
+            _ => Err(D::Error::custom(
+                "container frame `when` must be a prop name or `{ prop, delimiters }`",
+            )),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -926,7 +961,7 @@ impl Find<'_> {
                     return Err("a container frame metric name cannot be empty".to_owned());
                 }
                 let when = match &frame.when {
-                    Some(name) => {
+                    Some(FrameWhenJson::Prop(name)) => {
                         let prop = self.prop(name, "string or boolean", |kind| {
                             matches!(kind, Kind::Str | Kind::Bool)
                         })?;
@@ -935,7 +970,39 @@ impl Find<'_> {
                                 "`{name}` controls container chrome and must have geometry effect"
                             ));
                         }
-                        Some(prop.id)
+                        Some(FrameWhen::Present(prop.id))
+                    }
+                    Some(FrameWhenJson::Delimited {
+                        prop: name,
+                        delimiters,
+                    }) => {
+                        let prop = self.prop(name, "string", |kind| matches!(kind, Kind::Str))?;
+                        if prop.effect != Effect::Geometry {
+                            return Err(format!(
+                                "`{name}` controls container chrome and must have geometry effect"
+                            ));
+                        }
+                        if delimiters.is_empty() {
+                            return Err(
+                                "delimited container frame requires at least one delimiter"
+                                    .to_owned(),
+                            );
+                        }
+                        let mut seen = BTreeSet::new();
+                        for delimiter in delimiters {
+                            if delimiter.is_empty() {
+                                return Err("container frame delimiter cannot be empty".to_owned());
+                            }
+                            if !seen.insert(delimiter.as_str()) {
+                                return Err(format!(
+                                    "duplicate container frame delimiter `{delimiter}`"
+                                ));
+                            }
+                        }
+                        Some(FrameWhen::Delimited {
+                            prop: prop.id,
+                            delimiters: delimiters.iter().cloned().map(Name::from).collect(),
+                        })
                     }
                     None => None,
                 };

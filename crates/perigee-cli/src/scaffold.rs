@@ -216,6 +216,10 @@ fn scaffold(
     let rel_from_app = slash_path(&relative_path(&target_abs, &perigee_root));
     let rel_from_bridge = slash_path(&relative_path(&target_abs.join("bridge"), &perigee_root));
     let rel_from_ios = slash_path(&relative_path(&target_abs.join("ios"), &perigee_root));
+    let rel_from_ios_bridge = slash_path(&relative_path(
+        &target_abs.join("ios/BoltFFI"),
+        &perigee_root,
+    ));
 
     let mut created: Vec<String> = Vec::new();
     let mut write_file = |rel: &str, content: String| -> Result<()> {
@@ -239,10 +243,7 @@ fn scaffold(
         "bridge/Cargo.toml",
         render_bridge_cargo_toml(&rel_from_bridge),
     )?;
-    write_file(
-        "bridge/boltffi.toml",
-        render_bridge_boltffi_toml(&rel_from_bridge),
-    )?;
+    write_file("bridge/boltffi.toml", render_bridge_boltffi_toml())?;
     write_file("bridge/src/lib.rs", render_bridge_lib_rs(names))?;
 
     if include_android {
@@ -262,6 +263,7 @@ fn scaffold(
             "android/src/MainActivity.kt",
             render_android_main_activity(names, renderer),
         )?;
+        write_file("android/src/Recovery.kt", render_android_recovery(names))?;
     }
 
     if include_ios {
@@ -279,11 +281,39 @@ fn scaffold(
             "ios/Sources/MainViewController.swift",
             render_ios_view_controller(names),
         )?;
+        write_file("ios/Sources/RecoveryView.swift", render_ios_recovery_view())?;
+        write_file(
+            "ios/BoltFFI/Package.swift",
+            render_ios_bridge_package(&join_rel(&rel_from_ios_bridge, "ios")),
+        )?;
+        write_file(
+            "ios/BoltFFI/.gitignore",
+            ".build/\n.swiftpm/\nPackage.resolved\n/Frameworks/\n/Sources/PerigeeBridge/\n"
+                .to_owned(),
+        )?;
+        write_file(
+            "ios/BoltFFI/FFI/include/module.modulemap",
+            "module PerigeeBridgeFFI {\n    header \"ffi.h\"\n    export *\n}\n".to_owned(),
+        )?;
+        write_file(
+            "ios/BoltFFI/FFI/include/ffi.h",
+            "#pragma once\n#include <perigee-bridge/perigee-bridge.h>\n".to_owned(),
+        )?;
+        write_file(
+            "ios/BoltFFI/FFI/discovery.c",
+            "#include \"include/ffi.h\"\n".to_owned(),
+        )?;
         let pbxproj_rel = format!("ios/{}.xcodeproj/project.pbxproj", names.pascal);
         write_file(
             &pbxproj_rel,
             render_ios_pbxproj(names, &rel_from_ios, &bundle_rel_from_ios),
         )?;
+        let adapter = "ios/BoltFFI/Sources/PerigeeBoltFFI/BoltFfiEngine.swift";
+        link_shared_file(
+            &perigee_root.join("ios/Sources/PerigeeBoltFFI/BoltFfiEngine.swift"),
+            &target_abs.join(adapter),
+        )?;
+        created.push(adapter.to_owned());
     }
 
     let generated = if perigee_root
@@ -293,6 +323,14 @@ fn scaffold(
         app::generate(&target_abs, None, Mode::Write)?;
         created.push(".perigee/".to_owned());
         created.push("lua/.luaurc".to_owned());
+        if include_android {
+            let registration = "android/src/Plugins.kt";
+            link_shared_file(
+                &target_abs.join(".perigee/android/Plugins.kt"),
+                &target_abs.join(registration),
+            )?;
+            created.push(registration.to_owned());
+        }
         true
     } else {
         false
@@ -322,6 +360,24 @@ fn scaffold(
     if include_ios {
         println!("  perigee run ios {}", target_dir.display());
     }
+    Ok(())
+}
+
+/// Makes a framework source visible inside the app's Swift package, which can't reach outside its
+/// own folder. A link keeps one copy of the source.
+fn link_shared_file(source: &Path, link: &Path) -> Result<()> {
+    let describe = |error: std::io::Error| format!("{}: {error}", link.display());
+    let folder = link
+        .parent()
+        .ok_or_else(|| format!("{}: no parent folder", link.display()))?;
+    fs::create_dir_all(folder).map_err(describe)?;
+    if fs::symlink_metadata(link).is_ok() {
+        fs::remove_file(link).map_err(describe)?;
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(relative_path(folder, source), link).map_err(describe)?;
+    #[cfg(not(unix))]
+    fs::copy(source, link).map_err(describe)?;
     Ok(())
 }
 
@@ -563,9 +619,7 @@ luau0-src = {{ path = "{luau0}" }}
     )
 }
 
-fn render_bridge_boltffi_toml(rel_from_bridge: &str) -> String {
-    let swift_out = join_rel(rel_from_bridge, "ios/Sources/PerigeeBoltFFI/generated");
-    let xcfw_out = join_rel(rel_from_bridge, "ios/Frameworks");
+fn render_bridge_boltffi_toml() -> String {
     format!(
         r#"[package]
 name = "perigee-bridge"
@@ -582,12 +636,12 @@ simulator_architectures = ["arm64"]
 [targets.apple.swift]
 module_name = "PerigeeBridge"
 ffi_module_name = "PerigeeBridgeFFI"
-output = "{swift_out}"
+output = "../ios/BoltFFI/Sources/PerigeeBridge"
 tools_version = "5.10"
 error_style = "throwing"
 
 [targets.apple.xcframework]
-output = "{xcfw_out}"
+output = "../ios/BoltFFI/Frameworks"
 name = "PerigeeBridge"
 
 [targets.apple.spm]
@@ -770,43 +824,56 @@ import android.content.pm.ApplicationInfo
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.view.Gravity
-import android.widget.LinearLayout
-import android.widget.TextView
+import android.util.Log
+import android.view.View
+import dev.perigee.api.MountEventKind
 import dev.perigee.api.PerigeeEngine
+import dev.perigee.api.PerigeeException
 import dev.perigee.boltffi.BoltFfiEngine
-import dev.perigee.boltffi.generated.perigeeEngine
+import dev.perigee.app.plugins
+import dev.perigee.builtins.generated.ButtonProps
 import dev.perigee.view.PerigeeViewHost
 import dev.perigee.view.PerigeeViewSurface
 import dev.perigee.view.ViewBuiltinsPlugin
 import dev.perigee.view.ViewPalette
 import dev.perigee.view.ViewPlatformRegistry
-import dev.perigee.view.ViewSurfaceProblem
 import dev.perigee.view.ViewTextPort
 import kotlin.concurrent.thread
 
+private const val TAG = "{pascal}"
 private const val BUNDLE_ASSET = "{bundle_name}"
+private const val CONFIRM_INTERVAL_MS = 100L
 
 class MainActivity : Activity() {{
     private val main = Handler(Looper.getMainLooper())
-    private lateinit var surface: PerigeeViewSurface
+    private var surface: PerigeeViewSurface? = null
     private var engine: PerigeeEngine? = null
     private var host: PerigeeViewHost? = null
 
+    /** Increases with every start and stop, so that a late start can't replace a newer one. */
+    private var run = 0
+
+    /** The problem the last retry was for. If it returns, another retry won't help. */
+    private var retriedCode: String? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {{
         super.onCreate(savedInstanceState)
-        val palette = ViewPalette.fromContext(this)
-        window.decorView.setBackgroundColor(palette.surface)
+        window.decorView.setBackgroundColor(ViewPalette.fromContext(this).surface)
+        start()
+    }}
 
-        surface = PerigeeViewSurface(this)
-        setContentView(surface)
+    private fun start() {{
+        val mine = ++run
+        val shown = PerigeeViewSurface(this)
+        surface = shown
+        setContentView(shown)
 
         val appContext = applicationContext
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         thread(name = "perigee-start") {{
             val result = runCatching {{
                 val registry = ViewPlatformRegistry(
-                    listOf(ViewBuiltinsPlugin()),
+                    plugins(),
                     design = ViewBuiltinsPlugin.DESIGN,
                 )
                 val textPort = ViewTextPort(appContext)
@@ -816,21 +883,20 @@ class MainActivity : Activity() {{
                     registry.controls,
                     registry.design,
                     registry.overrides,
-                ) {{ renderer, port, sink, hostCallback ->
-                    perigeeEngine(renderer, bundle, isDebuggable, port, sink, hostCallback)
-                }}
+                    bundle = bundle,
+                    debug = isDebuggable,
+                )
                 runCatching {{ started.loadBundle() }}.onFailure {{ started.close() }}.getOrThrow()
                 Triple(started, textPort, registry)
             }}
             main.post {{
-                val (started, textPort, registry) = result.getOrElse {{ error ->
-                    if (!isDestroyed && !isFinishing) {{
-                        setContentView(recoveryView(ViewSurfaceProblem("start", "$error")))
-                    }}
+                if (mine != run) {{
+                    result.onSuccess {{ (started) -> started.close() }}
                     return@post
                 }}
-                if (isDestroyed || isFinishing) {{
-                    started.close()
+                val (started, textPort, registry) = result.getOrElse {{ error ->
+                    val code = (error as? PerigeeException)?.code?.name?.lowercase() ?: "start"
+                    setContentView(recovery(code, "$error"))
                     return@post
                 }}
                 engine = started
@@ -839,35 +905,54 @@ class MainActivity : Activity() {{
                     textPort = textPort,
                     registry = registry,
                     surface = 1,
+                    onEvent = {{ event -> if (event.kind == MountEventKind.Healthy) retriedCode = null }},
                 )
                 host = createdHost
-                surface.bind(createdHost) {{ problem -> recoveryView(problem) }}
+                shown.bind(createdHost) {{ problem -> recovery(problem.code, problem.message) }}
+                confirmWhenUsable(createdHost)
             }}
         }}
     }}
 
-    override fun onDestroy() {{
-        surface.unbind()
+    /** What usable means is up to the app. Here somebody can press a button. */
+    private fun confirmWhenUsable(shown: PerigeeViewHost) {{
+        val failed = shown.problem != null && shown.mount == null
+        if (host !== shown || failed) return
+        if (shown.problem == null && shown.presented > 0L && shown.shows {{ it is ButtonProps }}) {{
+            shown.confirmHealthy()
+        }} else {{
+            main.postDelayed({{ confirmWhenUsable(shown) }}, CONFIRM_INTERVAL_MS)
+        }}
+    }}
+
+    private fun stop() {{
+        run++
+        surface?.unbind()
+        surface = null
         host?.dispose()
         host = null
         engine?.close()
         engine = null
-        super.onDestroy()
     }}
 
-    private fun recoveryView(problem: ViewSurfaceProblem) = LinearLayout(this).apply {{
-        orientation = LinearLayout.VERTICAL
-        gravity = Gravity.CENTER
-        addView(
-            TextView(this@MainActivity).apply {{
-                text = "This screen can't be shown right now (${{problem.code}})."
-                gravity = Gravity.CENTER
-            }},
-        )
+    private fun recovery(code: String, message: String): View {{
+        Log.w(TAG, "surface problem [$code]: $message")
+        val retry = {{
+            retriedCode = code
+            stop()
+            start()
+        }}
+        return recoveryView(this, code, retry.takeIf {{ retriedCode != code }})
+    }}
+
+    override fun onDestroy() {{
+        stop()
+        super.onDestroy()
     }}
 }}
 "#,
             pkg = names.package_id,
+            pascal = names.pascal,
             bundle_name = names.bundle_name,
         ),
         Renderer::Compose => format!(
@@ -877,48 +962,67 @@ import android.content.pm.ApplicationInfo
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import dev.perigee.api.MountEventKind
 import dev.perigee.api.PerigeeEngine
+import dev.perigee.api.PerigeeException
 import dev.perigee.boltffi.BoltFfiEngine
-import dev.perigee.boltffi.generated.perigeeEngine
 import dev.perigee.builtins.BuiltinsPlatformPlugin
+import dev.perigee.app.plugins
+import dev.perigee.builtins.generated.ButtonProps
 import dev.perigee.compose.ComposeTextPort
 import dev.perigee.compose.PerigeeSurface
 import dev.perigee.compose.PlatformRegistry
 import dev.perigee.compose.SurfaceHost
-import dev.perigee.compose.SurfaceProblem
 import kotlin.concurrent.thread
+import kotlinx.coroutines.flow.first
 
+private const val TAG = "{pascal}"
 private const val BUNDLE_ASSET = "{bundle_name}"
 
 class MainActivity : ComponentActivity() {{
     private val main = Handler(Looper.getMainLooper())
     private var engine: PerigeeEngine? = null
     private var host by mutableStateOf<SurfaceHost?>(null)
-    private var problem by mutableStateOf<SurfaceProblem?>(null)
+
+    /** Increases with every start and stop, so that a late start can't replace a newer one. */
+    private var run = 0
+
+    /** The problem the last retry was for. If it returns, another retry won't help. */
+    private var retriedCode: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {{
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        start()
+    }}
+
+    private fun start() {{
+        val mine = ++run
+        showSurface()
 
         val appContext = applicationContext
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         thread(name = "perigee-start") {{
             val result = runCatching {{
                 val registry = PlatformRegistry(
-                    listOf(BuiltinsPlatformPlugin()),
+                    plugins(),
                     design = BuiltinsPlatformPlugin.DESIGN,
                 )
                 val textPort = ComposeTextPort(appContext)
@@ -928,58 +1032,118 @@ class MainActivity : ComponentActivity() {{
                     registry.controls,
                     registry.design,
                     registry.overrides,
-                ) {{ renderer, port, sink, hostCallback ->
-                    perigeeEngine(renderer, bundle, isDebuggable, port, sink, hostCallback)
-                }}
+                    bundle = bundle,
+                    debug = isDebuggable,
+                )
                 runCatching {{ started.loadBundle() }}.onFailure {{ started.close() }}.getOrThrow()
                 Triple(started, textPort, registry)
             }}
             main.post {{
-                val (started, textPort, registry) = result.getOrElse {{ error ->
-                    problem = SurfaceProblem("start", "$error")
+                if (mine != run) {{
+                    result.onSuccess {{ (started) -> started.close() }}
                     return@post
                 }}
-                if (isDestroyed || isFinishing) {{
-                    started.close()
+                val (started, textPort, registry) = result.getOrElse {{ error ->
+                    val code = (error as? PerigeeException)?.code?.name?.lowercase() ?: "start"
+                    showRecovery(code, "$error")
                     return@post
                 }}
                 engine = started
-                host = SurfaceHost(started, textPort, registry)
+                host = SurfaceHost(
+                    started,
+                    textPort,
+                    registry,
+                    onEvent = {{ event -> if (event.kind == MountEventKind.Healthy) retriedCode = null }},
+                )
             }}
         }}
+    }}
 
-        setContent {{
-            MaterialTheme {{
-                Box(
-                    modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface),
-                    contentAlignment = Alignment.Center,
-                ) {{
-                    val currentProblem = problem
-                    val currentHost = host
-                    when {{
-                        currentProblem != null -> Text("Unable to start (${{currentProblem.code}})")
-                        currentHost != null -> PerigeeSurface(currentHost, Modifier.fillMaxSize()) {{
-                            problem = it
-                        }}
+    private fun showSurface() = setContent {{
+        MaterialTheme(if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {{
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {{
+                host?.let {{ shown ->
+                    PerigeeSurface(shown, Modifier.fillMaxSize()) {{ problem ->
+                        LaunchedEffect(problem) {{ showRecovery(problem.code, problem.message) }}
                     }}
+                    LaunchedEffect(shown) {{ confirmWhenUsable(shown) }}
                 }}
             }}
         }}
     }}
 
-    override fun onDestroy() {{
+    /** What usable means is up to the app. Here somebody can press a button. */
+    private suspend fun confirmWhenUsable(shown: SurfaceHost) {{
+        snapshotFlow {{ shown.presented > 0L && shown.shows {{ it is ButtonProps }} }}.first {{ it }}
+        shown.confirmHealthy()
+    }}
+
+    private fun showRecovery(code: String, message: String) {{
+        Log.w(TAG, "surface problem [$code]: $message")
+        val retry = {{
+            retriedCode = code
+            stop()
+            start()
+        }}
+        setContentView(recoveryView(this, code, retry.takeIf {{ retriedCode != code }}))
+    }}
+
+    private fun stop() {{
+        run++
         host?.dispose()
         host = null
         engine?.close()
         engine = null
+    }}
+
+    override fun onDestroy() {{
+        stop()
         super.onDestroy()
     }}
 }}
 "#,
             pkg = names.package_id,
+            pascal = names.pascal,
             bundle_name = names.bundle_name,
         ),
     }
+}
+
+fn render_android_recovery(names: &AppNames) -> String {
+    format!(
+        r#"package {pkg}
+
+import android.app.Activity
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+
+/**
+ * What the app shows when it has no screen. It uses nothing but the platform, so it works without
+ * the engine, its plugins and its theme.
+ */
+fun recoveryView(activity: Activity, code: String, retry: (() -> Unit)?): View = LinearLayout(activity).apply {{
+    orientation = LinearLayout.VERTICAL
+    gravity = Gravity.CENTER
+    val space = (24 * resources.displayMetrics.density).toInt()
+    setPadding(space, space, space, space)
+    addView(
+        TextView(activity).apply {{
+            text = "This screen can't be shown right now."
+            textSize = 18f
+            gravity = Gravity.CENTER
+            isAccessibilityHeading = true
+        }},
+    )
+    addView(TextView(activity).apply {{ text = "Code: $code"; gravity = Gravity.CENTER }})
+    if (retry != null) addView(Button(activity).apply {{ text = "Try again"; setOnClickListener {{ retry() }} }})
+    addView(Button(activity).apply {{ text = "Close"; setOnClickListener {{ activity.finish() }} }})
+}}
+"#,
+        pkg = names.package_id,
+    )
 }
 
 fn render_ios_info_plist(names: &AppNames) -> String {
@@ -1084,15 +1248,21 @@ import PerigeeBoltFFI
 import PerigeeUIKit
 import UIKit
 
+private struct MissingBundle: Error {{}}
+
 final class MainViewController: UIViewController {{
     private let surfaceContainer = UIView()
     private let statusLabel = UILabel()
+    private var recoveryView: RecoveryView?
     private var engine: BoltFfiEngine?
     private var host: SurfaceHost?
     private var textPort: TextKit2Port?
-    private var registry: UIKitPlatformRegistry?
     private var themeRevision: Int32 = 1
     private var metricsGeneration: Int32 = 1
+    /// Increases with every start and stop, so that a late start can't replace a newer one.
+    private var run = 0
+    /// The problem the last retry was for. If it returns, another retry won't help.
+    private var retriedCode: String?
 
     override func viewDidLoad() {{
         super.viewDidLoad()
@@ -1108,23 +1278,22 @@ final class MainViewController: UIViewController {{
             surfaceContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
 
-        statusLabel.text = "Starting Perigee engine…"
-        statusLabel.textAlignment = .center
-        statusLabel.numberOfLines = 0
+        statusLabel.text = "Starting…"
         statusLabel.textColor = .secondaryLabel
         statusLabel.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(statusLabel)
         NSLayoutConstraint.activate([
             statusLabel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             statusLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            statusLabel.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 24),
-            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -24),
         ])
 
-        registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self]) {{ (self: Self, _) in
-            self.themeRevision &+= 1
-            self.metricsGeneration &+= 1
-            self.offerSurroundings()
+        registerForTraitChanges(
+            [UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]
+        ) {{ (self: Self, _) in
+            self.paletteChanged()
+        }}
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {{ (self: Self, _) in
+            self.textSizeChanged()
         }}
 
         startEngine()
@@ -1140,70 +1309,191 @@ final class MainViewController: UIViewController {{
         engine?.close()
     }}
 
+    /// Colors only. Text measurements stay valid, so the engine keeps its layout.
+    private func paletteChanged() {{
+        themeRevision &+= 1
+        offerSurroundings()
+    }}
+
+    private func textSizeChanged() {{
+        metricsGeneration &+= 1
+        offerSurroundings()
+    }}
+
+    // MARK: - Start and stop
+
     private func startEngine() {{
-        guard let bundleURL = Bundle.main.url(forResource: "{name}", withExtension: "bundle") else {{
-            statusLabel.text = "Missing {bundle_name} in app resources."
-            return
-        }}
+        stopEngine()
+        hideRecovery()
+        statusLabel.isHidden = false
 
-        let initialTraits = traitCollection
+        let mine = run
+        let traits = traitCollection
+        let generation = metricsGeneration
         DispatchQueue.global(qos: .userInitiated).async {{ [weak self] in
-            do {{
-                let bundle = try Data(contentsOf: bundleURL)
-                let port = TextKit2Port(traitCollection: initialTraits, cacheCapacity: 1024)
-                port.update(traitCollection: initialTraits, generation: 1)
-                let registry = try UIKitPlatformRegistry(
-                    plugins: [BuiltinsUIKitPlugin()],
-                    design: BuiltinsUIKitPlugin.design
-                )
-                let engine = try BoltFfiEngine(
-                    bundle: bundle,
-                    debug: false,
-                    text: port,
-                    controls: registry.controls,
-                    design: registry.design
-                )
-                _ = try engine.loadBundle()
-
-                DispatchQueue.main.async {{
-                    guard let self else {{
-                        engine.close()
-                        return
-                    }}
-                    do {{
-                        self.textPort = port
-                        self.registry = registry
-                        self.engine = engine
-                        let host = try SurfaceHost(
-                            engine: engine,
-                            textPort: port,
-                            registry: registry,
-                            surface: 1,
-                            input: .object([:]),
-                            rootView: self.surfaceContainer
-                        )
-                        self.host = host
-                        self.statusLabel.isHidden = true
-                        self.offerSurroundings()
-                    }} catch {{
-                        self.statusLabel.text = "Failed to mount screen: \(error)"
-                        engine.close()
-                    }}
+            let result = Result {{ try Self.makeEngine(traits: traits, generation: generation) }}
+            DispatchQueue.main.async {{
+                guard let self, self.run == mine else {{
+                    if case let .success(started) = result {{ started.engine.close() }}
+                    return
                 }}
-            }} catch {{
-                DispatchQueue.main.async {{
-                    self?.statusLabel.text = "Failed to start Perigee: \(error)"
-                }}
+                self.finishStart(result)
             }}
         }}
     }}
+
+    private struct Started {{
+        let engine: BoltFfiEngine
+        let textPort: TextKit2Port
+        let registry: UIKitPlatformRegistry
+    }}
+
+    nonisolated private static func makeEngine(traits: UITraitCollection, generation: Int32) throws -> Started {{
+        guard let bundleURL = Bundle.main.url(forResource: "{name}", withExtension: "bundle") else {{
+            throw MissingBundle()
+        }}
+        let bundle = try Data(contentsOf: bundleURL)
+        let port = TextKit2Port(traitCollection: traits, cacheCapacity: 1024)
+        port.update(traitCollection: traits, generation: generation)
+        let registry = try UIKitPlatformRegistry(
+            plugins: [BuiltinsUIKitPlugin()],
+            design: BuiltinsUIKitPlugin.design
+        )
+        let engine = try BoltFfiEngine(
+            bundle: bundle,
+            debug: false,
+            text: port,
+            controls: registry.controls,
+            design: registry.design
+        )
+        do {{
+            _ = try engine.loadBundle()
+        }} catch {{
+            engine.close()
+            throw error
+        }}
+        return Started(engine: engine, textPort: port, registry: registry)
+    }}
+
+    private func finishStart(_ result: Result<Started, Error>) {{
+        do {{
+            let started = try result.get()
+            engine = started.engine
+            textPort = started.textPort
+            host = try SurfaceHost(
+                engine: started.engine,
+                textPort: started.textPort,
+                registry: started.registry,
+                surface: 1,
+                input: .object([:]),
+                rootView: surfaceContainer,
+                onProblem: {{ [weak self] problem in
+                    MainActor.assumeIsolated {{ self?.showRecovery(problem) }}
+                }},
+                // The host confirms the screen once a frame with a usable action was presented.
+                usableRoot: {{ root in
+                    MainActor.assumeIsolated {{ Self.hasUsableAction(in: root) }}
+                }},
+                onEvent: {{ [weak self] event in
+                    MainActor.assumeIsolated {{ self?.heard(event) }}
+                }}
+            )
+            statusLabel.isHidden = true
+            offerSurroundings()
+        }} catch {{
+            stopEngine()
+            let code = (error as? PerigeeAPI.PerigeeError)?.code.rawValue.lowercased()
+                ?? (error is MissingBundle ? "missing_bundle" : "start")
+            showRecovery(SurfaceProblem(code: code, message: "\(error)"))
+        }}
+    }}
+
+    private func stopEngine() {{
+        run += 1
+        host?.dispose()
+        host = nil
+        engine?.close()
+        engine = nil
+        textPort = nil
+    }}
+
+    private func heard(_ event: MountEvent) {{
+        switch event.kind {{
+        case .healthy:
+            retriedCode = nil
+        case .resumed:
+            guard let host, host.problem == nil, recoveryView != nil else {{ return }}
+            hideRecovery()
+            // The frame may have been presented while it was hidden.
+            if Self.hasUsableAction(in: surfaceContainer) {{ host.confirmHealthy() }}
+        default:
+            break
+        }}
+    }}
+
+    /// What usable means is up to the app. Here somebody can press a button.
+    private static func hasUsableAction(in view: UIView) -> Bool {{
+        guard !view.isHidden, view.alpha > 0.01 else {{ return false }}
+        if let control = view as? UIControl, control.isEnabled, !control.bounds.isEmpty {{ return true }}
+        return view.subviews.contains {{ hasUsableAction(in: $0) }}
+    }}
+
+    // MARK: - Recovery
+
+    private func showRecovery(_ problem: SurfaceProblem) {{
+        NSLog("Perigee surface problem [%@]: %@", problem.code, problem.message)
+        var actions: [RecoveryView.Action] = []
+        if retriedCode != problem.code {{
+            actions.append(.init(title: "Try again") {{ [weak self] in
+                self?.retriedCode = problem.code
+                self?.startEngine()
+            }})
+        }}
+        actions.append(.init(title: "Close") {{ [weak self] in self?.close() }})
+        present(RecoveryView(
+            heading: "This screen can't be shown right now.",
+            detail: "Code: \(problem.code)",
+            actions: actions
+        ))
+    }}
+
+    /// iOS apps don't quit themselves, so closing releases the engine and offers a fresh start.
+    private func close() {{
+        stopEngine()
+        retriedCode = nil
+        present(RecoveryView(
+            heading: "{display_name} is closed.",
+            detail: nil,
+            actions: [.init(title: "Open") {{ [weak self] in self?.startEngine() }}]
+        ))
+    }}
+
+    private func present(_ recovery: RecoveryView) {{
+        recoveryView?.removeFromSuperview()
+        statusLabel.isHidden = true
+        surfaceContainer.endEditing(true)
+        surfaceContainer.isHidden = true
+        recovery.frame = view.bounds
+        recovery.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(recovery)
+        recoveryView = recovery
+        UIAccessibility.post(notification: .screenChanged, argument: recovery.headingLabel)
+    }}
+
+    private func hideRecovery() {{
+        recoveryView?.removeFromSuperview()
+        recoveryView = nil
+        surfaceContainer.isHidden = false
+    }}
+
+    // MARK: - Surroundings
 
     private func offerSurroundings() {{
         guard let host, let textPort else {{ return }}
         let bounds = surfaceContainer.bounds
         guard bounds.width > 0 && bounds.height > 0 else {{ return }}
 
-        let scale = max(1.0, view.window?.screen.scale ?? UIScreen.main.scale)
+        let scale = max(1.0, view.window?.screen.scale ?? traitCollection.displayScale)
         let palette = UIKitPalette.from(traitCollection: traitCollection)
         view.backgroundColor = palette.surface
         textPort.update(traitCollection: traitCollection, generation: metricsGeneration)
@@ -1236,19 +1526,133 @@ final class MainViewController: UIViewController {{
             themeRevision: themeRevision,
             metrics: Metrics(generation: metricsGeneration, controls: controls)
         )
-        host.offer(UIKitSurroundings(environment: env, palette: palette, textPort: textPort))
+        host.offer(UIKitSurroundings(
+            environment: env,
+            palette: palette,
+            traitCollection: traitCollection,
+            textPort: textPort
+        ))
     }}
 }}
 "#,
         display_name = names.display_name,
         name = names.name,
-        bundle_name = names.bundle_name,
+    )
+}
+
+fn render_ios_recovery_view() -> String {
+    r#"import UIKit
+
+/// What the app shows when it has no screen. It uses nothing but UIKit, so it works without the
+/// engine, its plugins and its theme.
+final class RecoveryView: UIView {
+    struct Action {
+        let title: String
+        let run: () -> Void
+    }
+
+    let headingLabel = UILabel()
+
+    init(heading: String, detail: String?, actions: [Action]) {
+        super.init(frame: .zero)
+        backgroundColor = .systemBackground
+        accessibilityViewIsModal = true
+
+        headingLabel.text = heading
+        headingLabel.font = .preferredFont(forTextStyle: .headline)
+        headingLabel.accessibilityTraits = .header
+        let detailLabel = UILabel()
+        detailLabel.text = detail
+        detailLabel.font = .preferredFont(forTextStyle: .subheadline)
+        detailLabel.textColor = .secondaryLabel
+        detailLabel.isHidden = detail == nil
+
+        let stack = UIStackView(arrangedSubviews: [headingLabel, detailLabel])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 16
+        for label in [headingLabel, detailLabel] {
+            label.adjustsFontForContentSizeCategory = true
+            label.textAlignment = .center
+            label.numberOfLines = 0
+        }
+        for (index, action) in actions.enumerated() {
+            let button = UIButton(
+                configuration: index == 0 ? .filled() : .bordered(),
+                primaryAction: UIAction(title: action.title) { _ in action.run() }
+            )
+            stack.addArrangedSubview(button)
+        }
+
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: safeAreaLayoutGuide.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: safeAreaLayoutGuide.centerYAnchor),
+            stack.leadingAnchor.constraint(greaterThanOrEqualTo: safeAreaLayoutGuide.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: safeAreaLayoutGuide.trailingAnchor, constant: -24),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+}
+"#
+    .to_owned()
+}
+
+fn render_ios_bridge_package(framework_package: &str) -> String {
+    format!(
+        r#"// swift-tools-version: 5.10
+import PackageDescription
+
+// This app's own bridge. `perigee build` fills Frameworks and Sources/PerigeeBridge.
+let package = Package(
+    name: "PerigeeBoltFFI",
+    platforms: [
+        .iOS(.v17),
+    ],
+    products: [
+        .library(name: "PerigeeBoltFFI", targets: ["PerigeeBoltFFI"]),
+    ],
+    dependencies: [
+        .package(path: "{framework_package}"),
+    ],
+    targets: [
+        .binaryTarget(
+            name: "PerigeeBridgeBinary",
+            path: "Frameworks/PerigeeBridge.xcframework"
+        ),
+        .target(
+            name: "PerigeeBridgeFFI",
+            dependencies: ["PerigeeBridgeBinary"],
+            path: "FFI",
+            publicHeadersPath: "include",
+            linkerSettings: [
+                .linkedLibrary("c++"),
+            ]
+        ),
+        .target(
+            name: "PerigeeBridge",
+            dependencies: ["PerigeeBridgeFFI"],
+            path: "Sources/PerigeeBridge"
+        ),
+        .target(
+            name: "PerigeeBoltFFI",
+            dependencies: [
+                .product(name: "PerigeeAPI", package: "ios"),
+                "PerigeeBridge",
+            ],
+            path: "Sources/PerigeeBoltFFI"
+        ),
+    ]
+)
+"#
     )
 }
 
 fn render_ios_pbxproj(names: &AppNames, rel_from_ios: &str, bundle_rel_from_ios: &str) -> String {
     let ios_pkg = join_rel(rel_from_ios, "ios");
-    let boltffi_pkg = join_rel(rel_from_ios, "ios/BoltFFI");
     format!(
         r#"// !$*UTF8*$!
 {{
@@ -1261,6 +1665,7 @@ fn render_ios_pbxproj(names: &AppNames, rel_from_ios: &str, bundle_rel_from_ios:
 /* Begin PBXBuildFile section */
 		110000010000000000000001 /* AppDelegate.swift in Sources */ = {{isa = PBXBuildFile; fileRef = 110000020000000000000001 /* AppDelegate.swift */; }};
 		110000010000000000000002 /* MainViewController.swift in Sources */ = {{isa = PBXBuildFile; fileRef = 110000020000000000000002 /* MainViewController.swift */; }};
+		110000010000000000000004 /* RecoveryView.swift in Sources */ = {{isa = PBXBuildFile; fileRef = 110000020000000000000004 /* RecoveryView.swift */; }};
 		110000010000000000000003 /* {bundle_name} in Resources */ = {{isa = PBXBuildFile; fileRef = 110000020000000000000003 /* {bundle_name} */; }};
 		110000010000000000000010 /* PerigeeAPI in Frameworks */ = {{isa = PBXBuildFile; productRef = 110000090000000000000001 /* PerigeeAPI */; }};
 		110000010000000000000011 /* PerigeeUIKit in Frameworks */ = {{isa = PBXBuildFile; productRef = 110000090000000000000002 /* PerigeeUIKit */; }};
@@ -1270,6 +1675,7 @@ fn render_ios_pbxproj(names: &AppNames, rel_from_ios: &str, bundle_rel_from_ios:
 /* Begin PBXFileReference section */
 		110000020000000000000001 /* AppDelegate.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/AppDelegate.swift; sourceTree = "<group>"; }};
 		110000020000000000000002 /* MainViewController.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/MainViewController.swift; sourceTree = "<group>"; }};
+		110000020000000000000004 /* RecoveryView.swift */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/RecoveryView.swift; sourceTree = "<group>"; }};
 		110000020000000000000003 /* {bundle_name} */ = {{isa = PBXFileReference; lastKnownFileType = file; name = "{bundle_name}"; path = "{bundle_rel_from_ios}"; sourceTree = "<group>"; }};
 		110000020000000000000005 /* Info.plist */ = {{isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; }};
 		110000020000000000000006 /* {pascal}.app */ = {{isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "{pascal}.app"; sourceTree = BUILT_PRODUCTS_DIR; }};
@@ -1294,6 +1700,7 @@ fn render_ios_pbxproj(names: &AppNames, rel_from_ios: &str, bundle_rel_from_ios:
 			children = (
 				110000020000000000000001 /* AppDelegate.swift */,
 				110000020000000000000002 /* MainViewController.swift */,
+				110000020000000000000004 /* RecoveryView.swift */,
 				110000020000000000000003 /* {bundle_name} */,
 				110000020000000000000005 /* Info.plist */,
 				110000040000000000000002 /* Products */,
@@ -1353,7 +1760,7 @@ fn render_ios_pbxproj(names: &AppNames, rel_from_ios: &str, bundle_rel_from_ios:
 			mainGroup = 110000040000000000000001;
 			packageReferences = (
 				1100000A0000000000000001 /* XCLocalSwiftPackageReference "{ios_pkg}" */,
-				1100000A0000000000000002 /* XCLocalSwiftPackageReference "{boltffi_pkg}" */,
+				1100000A0000000000000002 /* XCLocalSwiftPackageReference "BoltFFI" */,
 			);
 			productRefGroup = 110000040000000000000002 /* Products */;
 			projectDirPath = "";
@@ -1382,6 +1789,7 @@ fn render_ios_pbxproj(names: &AppNames, rel_from_ios: &str, bundle_rel_from_ios:
 			files = (
 				110000010000000000000001 /* AppDelegate.swift in Sources */,
 				110000010000000000000002 /* MainViewController.swift in Sources */,
+				110000010000000000000004 /* RecoveryView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		}};
@@ -1414,6 +1822,7 @@ fn render_ios_pbxproj(names: &AppNames, rel_from_ios: &str, bundle_rel_from_ios:
 			isa = XCBuildConfiguration;
 			buildSettings = {{
 				CODE_SIGNING_ALLOWED = NO;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1431,6 +1840,7 @@ fn render_ios_pbxproj(names: &AppNames, rel_from_ios: &str, bundle_rel_from_ios:
 			isa = XCBuildConfiguration;
 			buildSettings = {{
 				CODE_SIGNING_ALLOWED = NO;
+				"EXCLUDED_ARCHS[sdk=iphonesimulator*]" = x86_64;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -1471,9 +1881,9 @@ fn render_ios_pbxproj(names: &AppNames, rel_from_ios: &str, bundle_rel_from_ios:
 			isa = XCLocalSwiftPackageReference;
 			relativePath = "{ios_pkg}";
 		}};
-		1100000A0000000000000002 /* XCLocalSwiftPackageReference "{boltffi_pkg}" */ = {{
+		1100000A0000000000000002 /* XCLocalSwiftPackageReference "BoltFFI" */ = {{
 			isa = XCLocalSwiftPackageReference;
-			relativePath = "{boltffi_pkg}";
+			relativePath = "BoltFFI";
 		}};
 /* End XCLocalSwiftPackageReference section */
 
@@ -1490,7 +1900,7 @@ fn render_ios_pbxproj(names: &AppNames, rel_from_ios: &str, bundle_rel_from_ios:
 		}};
 		110000090000000000000003 /* PerigeeBoltFFI */ = {{
 			isa = XCSwiftPackageProductDependency;
-			package = 1100000A0000000000000002 /* XCLocalSwiftPackageReference "{boltffi_pkg}" */;
+			package = 1100000A0000000000000002 /* XCLocalSwiftPackageReference "BoltFFI" */;
 			productName = PerigeeBoltFFI;
 		}};
 /* End XCSwiftPackageProductDependency section */
@@ -1503,6 +1913,5 @@ fn render_ios_pbxproj(names: &AppNames, rel_from_ios: &str, bundle_rel_from_ios:
         pascal = names.pascal,
         pkg = names.package_id,
         ios_pkg = ios_pkg,
-        boltffi_pkg = boltffi_pkg,
     )
 }

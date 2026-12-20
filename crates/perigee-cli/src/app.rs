@@ -18,6 +18,12 @@ use crate::plugin::{Android, Plugin};
 use crate::{Result, emit};
 
 const BUILTINS: &str = "@perigee/builtins";
+/// Android renderers that `Plugins.kt` can register with, and the interface their providers have.
+/// A host with another renderer registers its controls itself.
+const ANDROID_RENDERERS: &[(&str, &str)] = &[
+    ("@perigee/compose", "dev.perigee.compose.PerigeePlugin"),
+    ("@perigee/view", "dev.perigee.view.PerigeeViewPlugin"),
+];
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,6 +66,23 @@ struct AcceptedRequirementJson {
     name: String,
     #[serde(default)]
     value: Option<String>,
+}
+
+impl TargetJson {
+    /// Why this target can't ship a plugin, if it can't.
+    fn refuses(&self, plugin: &Plugin, platform: PlatformJson) -> Option<String> {
+        if !plugin.supports_platform(platform) {
+            return Some("doesn't support this target".to_owned());
+        }
+        let renderer = self.renderer.as_str();
+        let undrawn = platform == PlatformJson::Android
+            && ANDROID_RENDERERS
+                .iter()
+                .any(|(known, _)| *known == renderer)
+            && plugin.android_provider(renderer).is_none()
+            && (plugin.components.iter()).any(|component| component.supports_platform(platform));
+        undrawn.then(|| format!("has no provider for {renderer}"))
+    }
 }
 
 impl AcceptedRequirementJson {
@@ -273,15 +296,27 @@ impl App {
         Some((plugin, module))
     }
 
-    /// The plugin whose components a module offers.
+    /// The platforms that the app ships to.
+    pub(crate) fn platforms(&self) -> Vec<PlatformJson> {
+        (self.json.targets.keys())
+            .filter_map(|name| platform(name))
+            .collect()
+    }
+
+    /// True if every target can ship the plugin.
+    pub(crate) fn ships_everywhere(&self, plugin: &Plugin) -> bool {
+        self.json.targets.iter().all(|(name, target)| {
+            platform(name).is_none_or(|platform| target.refuses(plugin, platform).is_none())
+        })
+    }
+
+    /// The plugin whose components an import offers. A plugin's client modules offer none.
     pub fn provider(&self, module: &str) -> Option<&Plugin> {
         let runtime = RUNTIME.iter().any(|known| known.name == module);
         if runtime {
             return self.plugins.get(BUILTINS);
         }
-        self.plugins
-            .get(module)
-            .or_else(|| self.module(module).map(|(plugin, _)| plugin))
+        self.plugins.get(module)
     }
 
     /// With `out`, writes only there and leaves the packs alone.
@@ -290,12 +325,7 @@ impl App {
         let mut selected_plugins = BTreeSet::new();
         let mut selected_modules = BTreeSet::new();
         for (name, target) in &self.json.targets {
-            let platform = match name.as_str() {
-                "android" => PlatformJson::Android,
-                "ios" => PlatformJson::Ios,
-                "desktop" => PlatformJson::Desktop,
-                _ => return Err(format!("no target is called `{name}`")),
-            };
+            let platform = platform(name).ok_or_else(|| format!("no target is called `{name}`"))?;
             let selection = Selection::new(self, target, platform)
                 .map_err(|error| format!("{} for {name}: {error}", self.json.id))?;
             selected_plugins.extend(selection.plugins.keys().cloned());
@@ -368,6 +398,15 @@ impl App {
     }
 }
 
+fn platform(target: &str) -> Option<PlatformJson> {
+    match target {
+        "android" => Some(PlatformJson::Android),
+        "ios" => Some(PlatformJson::Ios),
+        "desktop" => Some(PlatformJson::Desktop),
+        _ => None,
+    }
+}
+
 fn config(selected: &BTreeSet<String>, modules: &str) -> String {
     let scopes = selected.iter().filter_map(|id| id.split('/').next());
     let scopes: BTreeSet<_> = scopes.chain(["@perigee"]).collect();
@@ -391,6 +430,17 @@ impl Pack {
             ));
         }
         let path = root.join(folder);
+        // The path is clean, but a link on the way can still lead elsewhere.
+        let real = |path: &Path| {
+            path.canonicalize()
+                .map_err(|error| format!("{}: {error}", path.display()))
+        };
+        if !real(&path)?.starts_with(real(root)?) {
+            return Err(format!(
+                "{}: a pack must be inside its app, but a link leads out of it",
+                folder.display()
+            ));
+        }
         let manifest_path = path.join("pack.json");
         let json: PackJson = parse(&manifest_path)?;
         validate_grants(&json.grants)
@@ -451,8 +501,11 @@ impl Pack {
                 let folder = file.parent().unwrap_or(Path::new(""));
                 let target = relative(folder, &name)
                     .ok_or_else(|| format!("{shown}: `{name}` leaves the pack or has no `./`"))?;
-                if !root.join(&target).exists() {
-                    return Err(format!("{shown}: `{name}` doesn't exist"));
+                // The path is clean, but a link on the way can still lead elsewhere.
+                let resolved = (root.join(&target).canonicalize())
+                    .map_err(|_| format!("{shown}: `{name}` doesn't exist"))?;
+                if !resolved.starts_with(&root_real) {
+                    return Err(format!("{shown}: `{name}` leaves the pack through a link"));
                 }
                 if seen.insert(target.clone()) {
                     next.push_back(target);
@@ -512,17 +565,19 @@ impl Selection {
         };
         let resolve = |name: &str| -> Result<String> {
             if let Some((plugin, module)) = app.module(name) {
-                if !plugin.supports_platform(platform) || !module.supports_platform(platform) {
+                if !module.supports_platform(platform) {
                     return Err(format!("{name} doesn't support this target"));
                 }
-                return Ok(plugin.id.clone());
+                return match target.refuses(plugin, platform) {
+                    Some(why) => Err(format!("{name} {why}")),
+                    None => Ok(plugin.id.clone()),
+                };
             }
-            match app.plugins.get(name) {
-                None => Err(format!("no plugin provides {name}")),
-                Some(plugin) if !plugin.supports_platform(platform) => {
-                    Err(format!("{name} doesn't support this target"))
-                }
-                Some(plugin) => Ok(plugin.id.clone()),
+            let plugin =
+                (app.plugins.get(name)).ok_or_else(|| format!("no plugin provides {name}"))?;
+            match target.refuses(plugin, platform) {
+                Some(why) => Err(format!("{name} {why}")),
+                None => Ok(plugin.id.clone()),
             }
         };
         let mut next = VecDeque::new();
@@ -750,7 +805,7 @@ impl Selection {
             selection["permissions"] = self.android_permissions(app);
             selection["resources"] = self.merged(app, |android| &android.resources);
             selection["startup"] = self.merged(app, |android| &android.startup);
-            self.write_android(app, outputs);
+            self.write_android(app, &target.renderer, outputs);
         }
         outputs.add(format!("{name}/selection.json"), pretty(&selection));
         Ok(())
@@ -795,14 +850,10 @@ impl Selection {
         out + "    ]\n}\n"
     }
 
-    fn write_android(&self, app: &App, outputs: &mut Outputs) {
-        let mut kotlin = format!("// {MARK}.\npackage dev.perigee.app\n\n");
-        kotlin += "import dev.perigee.compose.PerigeePlugin\n\n";
-        kotlin += "internal fun plugins(): List<PerigeePlugin> = listOf(\n";
+    fn write_android(&self, app: &App, renderer: &str, outputs: &mut Outputs) {
         let mut keep = format!("# {MARK}.\n");
         let mut permissions = BTreeSet::new();
         for (plugin, android) in self.android(app) {
-            kotlin += &format!("    {}(),\n", android.plugin);
             for rule in &android.keep {
                 keep += &format!("# {}\n{rule}\n", plugin.id);
             }
@@ -814,14 +865,25 @@ impl Selection {
                 permissions.insert(&req.name);
             }
         }
-        kotlin += ")\n";
         let mut manifest = format!("<!-- {MARK}. -->\n");
         manifest += "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n";
         for permission in permissions {
             manifest += &format!("    <uses-permission android:name=\"{permission}\" />\n");
         }
         manifest += "</manifest>\n";
-        outputs.add("android/Plugins.kt", kotlin);
+        let known = ANDROID_RENDERERS.iter().find(|(id, _)| *id == renderer);
+        if let Some((_, interface)) = known {
+            let name = interface.rsplit('.').next().unwrap_or_default();
+            let mut kotlin = format!("// {MARK}.\npackage dev.perigee.app\n\n");
+            kotlin += &format!("import {interface}\n\n");
+            kotlin += &format!("internal fun plugins(): List<{name}> = listOf(\n");
+            for class in (self.selected(app)).filter_map(|plugin| plugin.android_provider(renderer))
+            {
+                kotlin += &format!("    {class}(),\n");
+            }
+            kotlin += ")\n";
+            outputs.add("android/Plugins.kt", kotlin);
+        }
         outputs.add("android/keep-rules.pro", keep);
         outputs.add("android/AndroidManifest.xml", manifest);
     }

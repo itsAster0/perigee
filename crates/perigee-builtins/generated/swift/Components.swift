@@ -653,7 +653,7 @@ public struct TabsCodec: ComponentCodec {
 
     public let name: String = "@perigee/tabs"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 8301830102960475497
+    public let fingerprint: UInt64 = 5497286055785923665
     public let initial: TabsProps = TabsProps()
 
     public init() {}

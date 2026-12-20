@@ -817,7 +817,7 @@
           ],
           "component": "@perigee/tabs",
           "design": "@fixture/design",
-          "fingerprint": "7336067e609a8d69",
+          "fingerprint": "4c4a488ab7d40451",
           "id": "@perigee/tabs-fixture",
           "variants": []
         }
@@ -832,7 +832,7 @@
             ],
             "component": "@perigee/tabs",
             "design": "@fixture/design",
-            "fingerprint": "7336067e609a8d68",
+            "fingerprint": "4c4a488ab7d40450",
             "id": "@perigee/tabs-fixture",
             "variants": []
           },
@@ -845,7 +845,7 @@
             ],
             "component": "@perigee/tabs",
             "design": "@fixture/design",
-            "fingerprint": "7336067e609a8d69",
+            "fingerprint": "4c4a488ab7d40451",
             "id": "@perigee/tabs-fixture",
             "variants": []
           },
@@ -858,7 +858,7 @@
             ],
             "component": "@perigee/tabs",
             "design": "@fixture/design",
-            "fingerprint": "7336067e609a8d69",
+            "fingerprint": "4c4a488ab7d40451",
             "id": "@perigee/tabs-fixture",
             "variants": []
           },

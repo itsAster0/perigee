@@ -1219,7 +1219,7 @@ return table.freeze({
 	}) :: (SwitchProps) -> component.Node,
 	Tabs = component.define({
 		name = "@perigee/tabs",
-		fingerprint = "7336067e609a8d69",
+		fingerprint = "4c4a488ab7d40451",
 		children = "many",
 		props = {
 			selected = { 1 },

@@ -1127,17 +1127,9 @@ impl Controls<'_> {
     }
 
     fn container_frame(&self, props: &Props<'_>, frame: &ContainerFrame) -> Result<Edges<i32>> {
-        let active = match frame.when {
+        let active = match &frame.when {
             None => true,
-            Some(id) => match props.get(id) {
-                Some(PropValue::Bool(flag)) => *flag,
-                Some(PropValue::Str(text)) if frame.metric.as_ref() == "tabs.bar" => {
-                    let delimiter = if text.contains('|') { '|' } else { ',' };
-                    text.split(delimiter).any(|part| !part.trim().is_empty())
-                }
-                Some(PropValue::Str(text)) => !text.trim().is_empty(),
-                _ => false,
-            },
+            Some(when) => when.is_active(props.get(when.prop())),
         };
         if !active {
             return Ok(Edges::default());

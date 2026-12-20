@@ -342,7 +342,7 @@ public data class TabsProps(
 public object TabsCodec : ComponentCodec<TabsProps> {
     override val name: String = "@perigee/tabs"
     override val version: String = "1.0"
-    override val fingerprint: Long = 8301830102960475497L
+    override val fingerprint: Long = 5497286055785923665L
     override val initial: TabsProps = TabsProps()
     public const val ON_SELECT: Int = 1
 

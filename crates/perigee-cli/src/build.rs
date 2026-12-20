@@ -15,6 +15,10 @@ use crate::scaffold::Renderer;
 
 pub const NDK_VERSION: &str = "28.2.13676358";
 const DEFAULT_EMULATOR: &str = "emulator-5554";
+/// `boltffi.toml` picks the simulator architectures, so no option is needed for them.
+const BOLTFFI_PACK_APPLE: [&str; 4] = ["pack", "apple", "--release", "--deny-skipped"];
+/// The minimum that generated and sample projects declare. C++ in the bridge has to match it.
+const IOS_DEPLOYMENT_TARGET: &str = "17.0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BuildPlatform {
@@ -744,8 +748,9 @@ fn print_build_plan(plan: &BuildPlan) {
             && let Some(bridge) = &plan.bridge_dir
         {
             println!(
-                "  step {step}: (cd {} && boltffi pack apple --release --simulator-only)",
-                bridge.display()
+                "  step {step}: (cd {} && IPHONEOS_DEPLOYMENT_TARGET={IOS_DEPLOYMENT_TARGET} boltffi {})",
+                bridge.display(),
+                BOLTFFI_PACK_APPLE.join(" ")
             );
             step += 1;
         }
@@ -914,10 +919,20 @@ fn execute_ios_build(plan: &BuildPlan, ios: &IosTarget) -> Result<PathBuf> {
     {
         run_checked(
             Command::new("boltffi")
-                .args(["pack", "apple", "--release", "--simulator-only"])
-                .current_dir(bridge),
+                .args(BOLTFFI_PACK_APPLE)
+                .current_dir(bridge)
+                .env("IPHONEOS_DEPLOYMENT_TARGET", IOS_DEPLOYMENT_TARGET),
             "boltffi pack apple",
         )?;
+    } else {
+        let package = plan.app_dir.join("ios/BoltFFI");
+        let framework = package.join("Frameworks/PerigeeBridge.xcframework");
+        if package.join("Package.swift").is_file() && !framework.is_dir() {
+            return Err(format!(
+                "{} not found; run without --skip-bridge first",
+                framework.display()
+            ));
+        }
     }
 
     let destination = match booted_ios_simulator() {

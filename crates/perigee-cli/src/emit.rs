@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use perigee_types::schema::{
-    ChildRule, Effect, EventSpec, Kind, Measure, PropSpec, RoleSource, TextRecipe,
+    ChildRule, Effect, EventSpec, FrameWhen, Kind, Measure, PropSpec, RoleSource, TextRecipe,
 };
 use perigee_types::shared::{self, Field, Group, SHORTHANDS};
 use perigee_types::value::{Color, ColorPart, ColorRole, Length, PropValue, Space, Span};
@@ -272,13 +272,28 @@ fn rust_span(span: &Span) -> String {
     )
 }
 
+fn rust_frame_when(when: &Option<FrameWhen>) -> String {
+    match when {
+        None => "None".to_owned(),
+        Some(FrameWhen::Present(id)) => format!("Some(FrameWhen::Present(PropId({})))", id.0),
+        Some(FrameWhen::Delimited { prop, delimiters }) => {
+            let delimiters: Vec<_> = delimiters.iter().map(|d| format!("{d:?}.into()")).collect();
+            format!(
+                "Some(FrameWhen::Delimited {{ prop: PropId({}), delimiters: vec![{}] }})",
+                prop.0,
+                delimiters.join(", "),
+            )
+        }
+    }
+}
+
 fn rust_measure(measure: &Measure) -> String {
     match measure {
         Measure::Container => "Measure::Container".to_owned(),
         Measure::FramedContainer(frame) => format!(
             "Measure::FramedContainer(ContainerFrame {{ metric: {:?}.into(), when: {}, by: {} }})",
             frame.metric,
-            rust_id(frame.when),
+            rust_frame_when(&frame.when),
             rust_id(frame.by),
         ),
         Measure::Fixed(metric) => format!("Measure::Fixed({metric:?}.into())"),
@@ -1707,10 +1722,33 @@ fn rust_operation_types(out: &mut String, op: &ModuleOp) {
     let kind = op.result.as_ref().unwrap_or(&ModuleType::Null);
     if matches!(kind, ModuleType::Choice(_) | ModuleType::Record(_)) {
         rust_schema(out, &result, kind);
+    } else if op.spec.mode != OpMode::Sync && contains_handle_non_record(kind) {
+        rust_handle_reply(out, &result, kind);
     } else {
         let ty = rust_schema(out, &format!("{result}Item"), kind);
         line!(out, "    pub type {result} = {ty};");
     }
+}
+
+/// Async and stream values are encoded after the adapter returns, when only their type still knows
+/// the operation. A type of its own lets it check the resource kind, as sync results do.
+fn rust_handle_reply(out: &mut String, name: &str, kind: &ModuleType) {
+    let ty = rust_schema(out, &format!("{name}Item"), kind);
+    let decoded = rust_decode_expr(kind, "value");
+    let encoded = rust_encode_expr(kind, "self.0");
+    line!(
+        out,
+        "    #[derive(Clone, Debug, PartialEq)]\n    pub struct {name}(pub {ty});"
+    );
+    line!(out, "    impl ModuleValue for {name} {{");
+    line!(
+        out,
+        "        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {{\n            Ok(Self({decoded}))\n        }}"
+    );
+    line!(
+        out,
+        "        fn into_module_value(self) -> Result<Value, ModuleFault> {{\n            Ok({encoded})\n        }}\n    }}"
+    );
 }
 
 pub fn rust_modules(plugin: &Plugin) -> String {

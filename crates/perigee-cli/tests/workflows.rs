@@ -5,7 +5,7 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use common::{folder, perigee, repository, write};
@@ -401,4 +401,246 @@ fn doctor_runs_and_emits_valid_json() {
     assert_eq!(find("rustc")["status"], "ok");
     assert_eq!(find("cargo")["status"], "ok");
     assert_eq!(find("luau-analyze")["status"], "ok");
+}
+
+/// Creates an app against this repository and returns its folder.
+fn scaffold_app(root: &Path, name: &str, extra: &[&str]) -> PathBuf {
+    let dir = root.join(name);
+    let repo = repository();
+    let mut args = vec![
+        "new",
+        name,
+        "--dir",
+        dir.to_str().expect("UTF-8"),
+        "--perigee-root",
+        repo.to_str().expect("UTF-8"),
+    ];
+    args.extend_from_slice(extra);
+    run_ok(&args, None);
+    dir
+}
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// The Swift function that starts with `signature`, up to the next member.
+fn swift_member<'a>(source: &'a str, signature: &str) -> &'a str {
+    let start = source
+        .find(signature)
+        .unwrap_or_else(|| panic!("no `{signature}` in:\n{source}"));
+    let rest = &source[start..];
+    &rest[..rest.find("\n    }\n").expect("end of member")]
+}
+
+/// Every Apple output in `boltffi.toml`, resolved from the bridge folder.
+fn apple_outputs(app: &Path) -> Vec<PathBuf> {
+    let toml = read(&app.join("bridge/boltffi.toml"));
+    let mut section = "";
+    let mut found = Vec::new();
+    for line in toml.lines() {
+        if line.starts_with('[') {
+            section = line;
+        } else if section.starts_with("[targets.apple")
+            && let Some(value) = line.strip_prefix("output = ")
+        {
+            let mut path = app.join("bridge");
+            for part in value.trim_matches('"').split('/') {
+                if part == ".." {
+                    path.pop();
+                } else {
+                    path.push(part);
+                }
+            }
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[test]
+fn generated_ios_bridges_stay_inside_their_own_app() {
+    let root = folder("workflows_ios_paths");
+    for name in ["first-app", "second-app"] {
+        let app = scaffold_app(&root, name, &[]);
+        let outputs = apple_outputs(&app);
+        assert_eq!(outputs.len(), 3, "{outputs:?}");
+        for output in outputs {
+            assert!(
+                output.starts_with(&app),
+                "{} leaves the app",
+                output.display()
+            );
+        }
+
+        let package = app.join("ios/BoltFFI");
+        let manifest = read(&package.join("Package.swift"));
+        assert!(
+            manifest.contains("Frameworks/PerigeeBridge.xcframework"),
+            "{manifest}"
+        );
+        // The adapter stays shared. Only the generated bridge belongs to the app.
+        let adapter = package.join("Sources/PerigeeBoltFFI/BoltFfiEngine.swift");
+        assert_eq!(
+            read(&adapter),
+            read(&repository().join("ios/Sources/PerigeeBoltFFI/BoltFfiEngine.swift"))
+        );
+        assert!(package.join("FFI/include/module.modulemap").is_file());
+
+        let project = if name == "first-app" {
+            "ios/FirstApp.xcodeproj/project.pbxproj"
+        } else {
+            "ios/SecondApp.xcodeproj/project.pbxproj"
+        };
+        let project = read(&app.join(project));
+        assert!(project.contains("relativePath = \"BoltFFI\";"), "{project}");
+        assert!(!project.contains("ios/BoltFFI"), "{project}");
+    }
+
+    let android_only = scaffold_app(&root, "android-only", &["--no-ios"]);
+    assert!(!android_only.join("ios").exists());
+}
+
+#[test]
+fn generated_ios_host_recovers_confirms_and_repaints() {
+    let root = folder("workflows_ios_host");
+    let app = scaffold_app(&root, "host-app", &[]);
+    let controller = read(&app.join("ios/Sources/MainViewController.swift"));
+
+    let style = swift_member(&controller, "func paletteChanged()");
+    assert!(style.contains("themeRevision &+= 1"), "{style}");
+    assert!(!style.contains("metricsGeneration"), "{style}");
+    let metrics = swift_member(&controller, "func textSizeChanged()");
+    assert!(metrics.contains("metricsGeneration &+= 1"), "{metrics}");
+    assert!(!metrics.contains("themeRevision"), "{metrics}");
+    let offer = swift_member(&controller, "func offerSurroundings()");
+    assert!(
+        offer.contains("traitCollection: traitCollection,"),
+        "{offer}"
+    );
+
+    assert!(controller.contains("onProblem:"), "{controller}");
+    assert!(controller.contains("usableRoot:"), "{controller}");
+
+    let recovery = read(&app.join("ios/Sources/RecoveryView.swift"));
+    assert!(!recovery.contains("import Perigee"), "{recovery}");
+    assert!(controller.contains("\"Try again\""), "{controller}");
+    assert!(controller.contains("\"Close\""), "{controller}");
+    let project = read(&app.join("ios/HostApp.xcodeproj/project.pbxproj"));
+    assert!(
+        project.contains("RecoveryView.swift in Sources */,"),
+        "{project}"
+    );
+}
+
+#[test]
+fn generated_android_hosts_recover_and_confirm() {
+    let root = folder("workflows_android_host");
+    for renderer in ["view", "compose"] {
+        let app = scaffold_app(
+            &root,
+            &format!("{renderer}-host"),
+            &["--renderer", renderer, "--no-ios"],
+        );
+        let activity = read(&app.join("android/src/MainActivity.kt"));
+        assert!(activity.contains("confirmHealthy()"), "{activity}");
+        assert!(activity.contains("recoveryView("), "{activity}");
+        // A queued start has to run even after a stop, because it closes its own late engine.
+        assert!(
+            !activity.contains("removeCallbacksAndMessages"),
+            "{activity}"
+        );
+        // Registration follows perigee.json, so a new plugin needs no change here.
+        assert!(
+            activity.contains("import dev.perigee.app.plugins\n"),
+            "{activity}"
+        );
+        assert!(activity.contains("plugins(),"), "{activity}");
+        assert!(!activity.contains("Plugin()"), "{activity}");
+        let registration = read(&app.join("android/src/Plugins.kt"));
+        assert_eq!(registration, read(&app.join(".perigee/android/Plugins.kt")));
+        let interface = format!("import dev.perigee.{renderer}.");
+        assert!(registration.contains(&interface), "{registration}");
+        // Generated bridge types stay behind the adapter.
+        assert!(!activity.contains("boltffi.generated"), "{activity}");
+
+        let recovery = read(&app.join("android/src/Recovery.kt"));
+        assert!(recovery.contains("\"Try again\""), "{recovery}");
+        assert!(recovery.contains("\"Close\""), "{recovery}");
+        // Recovery must work when the engine, its plugins and Compose do not.
+        assert!(!recovery.contains("import dev.perigee"), "{recovery}");
+        assert!(!recovery.contains("import androidx"), "{recovery}");
+    }
+}
+
+/// Puts stand-ins for the native tools first on `PATH`. `boltffi` accepts only the options of
+/// `pack apple` in the pinned 0.32.1 and every call is logged.
+#[cfg(unix)]
+fn fake_native_tools(dir: &Path) -> (std::ffi::OsString, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let log = dir.join("calls.log");
+    let record = format!("echo \"${{0##*/}} $*\" >> '{}'\n", log.display());
+    let boltffi = format!(
+        "#!/bin/sh\n{record}test \"$1 $2\" = 'pack apple' || exit 2\nshift 2\n\
+         for arg in \"$@\"; do case \"$arg\" in --release|--deny-skipped) ;; *) exit 2 ;; esac; done\n\
+         test \"$IPHONEOS_DEPLOYMENT_TARGET\" = 17.0 || exit 3\n"
+    );
+    write(&dir.join("boltffi"), &boltffi);
+    write(&dir.join("xcodebuild"), &format!("#!/bin/sh\n{record}"));
+    write(&dir.join("xcrun"), "#!/bin/sh\nexit 1\n");
+    for tool in ["boltffi", "xcodebuild", "xcrun"] {
+        fs::set_permissions(dir.join(tool), fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let mut paths = vec![dir.to_path_buf()];
+    paths.extend(std::env::split_paths(
+        &std::env::var_os("PATH").unwrap_or_default(),
+    ));
+    (std::env::join_paths(paths).expect("PATH"), log)
+}
+
+#[cfg(unix)]
+#[test]
+fn ios_build_calls_boltffi_with_supported_options() {
+    let root = folder("workflows_ios_build");
+    let app = scaffold_app(&root, "build-app", &["--no-android"]);
+    let app_str = app.to_str().expect("UTF-8");
+
+    let plan = run_ok(&["build", app_str, "--platform", "ios", "--dry-run"], None);
+    assert!(
+        plan.contains(
+            "IPHONEOS_DEPLOYMENT_TARGET=17.0 boltffi pack apple --release --deny-skipped"
+        ),
+        "{plan}"
+    );
+    assert!(!plan.contains("--simulator-only"), "{plan}");
+
+    let (path, log) = fake_native_tools(&root.join("tools"));
+    let build = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_perigee"))
+            .args(["build", app_str, "--platform", "ios"])
+            .args(extra)
+            .env("PATH", &path)
+            .output()
+            .expect("run perigee")
+    };
+
+    // Another app's bridge must never stand in for one that was not built.
+    let skipped = build(&["--skip-bridge"]);
+    assert!(!skipped.status.success());
+    let message = String::from_utf8_lossy(&skipped.stderr).into_owned();
+    assert!(message.contains("without --skip-bridge"), "{message}");
+    assert!(!log.exists(), "{}", read(&log));
+
+    let built = build(&[]);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let calls = read(&log);
+    assert!(
+        calls.starts_with("boltffi pack apple --release --deny-skipped\nxcodebuild "),
+        "{calls}"
+    );
 }
