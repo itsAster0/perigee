@@ -4,7 +4,7 @@ Perigee is a standalone application framework built with Rust and Luau. Screens 
 features live in Lua packs. A Rust engine thread runs the VM, the UI tree and Taffy layout. Native
 renderers draw the result: Compose on Android now, UIKit on iOS later, maybe web.
 
-Status: **M0, M1 (`docs/milestones/m1-cards.md`), M1.5 (`docs/milestones/m1-extensions.md`), and M2 (`docs/milestones/m2-interaction.md`) are done. Ready for M3.** Results of the experiments are in `docs/spikes/`.
+Status: **M0, M1 (`docs/milestones/m1-cards.md`), M1.5 (`docs/milestones/m1-extensions.md`), and M2 (`docs/milestones/m2-interaction.md`) have implementations. Stabilization and interaction gates remain open before M3.** Results of the experiments are in `docs/spikes/`.
 
 ## Read first
 

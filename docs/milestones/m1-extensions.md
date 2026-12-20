@@ -72,7 +72,8 @@ Run `mise run check`, `mise run check-android`, `mise run check-completions`,
 - On the API 37 emulator (`emulator.py`), `ChipNativePlugin` verified `startups=1`,
   repeated foreground/background transitions, two orientation-change activity recreations
   with zero leaked listeners (`attached == detached + 1`, `active=1`, `listeners=1`) and
-  exact single delivery for all three app-private events.
+  one delivery per attachment through a non-exported receiver. Neither a launcher extra nor
+  a shell broadcast delivered the injected payload.
 - Verified across all suites: `mise run check` (including `m15_gate` 8/8, `perigee-core`
   84/84, `perigee-luau` 75/75, `perigee-cli` 43/43), `mise run check-completions` (8/8)
   and `mise run check-android` (73/73 Kotlin tests with `allWarningsAsErrors: true`).

@@ -1,6 +1,8 @@
 package dev.perigee.cards
 
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.MotionEvent
 import android.view.View
@@ -22,6 +24,7 @@ class Probe(private val view: View) {
 
     private var pending: Pending? = null
     private var touchUp = 0L
+    private val main = Handler.createAsync(Looper.getMainLooper())
 
     val pendingName: String? get() = pending?.name
 
@@ -30,7 +33,7 @@ class Probe(private val view: View) {
         view.viewTreeObserver.addOnPreDrawListener {
             pending?.let { p ->
                 if (p.beforeDraw()) {
-                    val committed = Runnable { finish(p) }
+                    val committed = Runnable { committed(p) }
                     if (Build.VERSION.SDK_INT >= 29) view.viewTreeObserver.registerFrameCommitCallback(committed)
                     else view.post { view.post(committed) }
                 }
@@ -69,10 +72,20 @@ class Probe(private val view: View) {
         pending = null
     }
 
-    private fun finish(p: Pending) {
-        if (p !== pending || !p.afterDraw()) return
+    /**
+     * The commit callback jumps the main queue, ahead of what the draw itself posted, such as the
+     * renderer's note that a revision was drawn. So look again behind it, with this frame's time.
+     */
+    private fun committed(p: Pending) {
+        val at = System.nanoTime()
+        if (!finish(p, at)) main.post { finish(p, at) }
+    }
+
+    private fun finish(p: Pending, at: Long): Boolean {
+        if (p !== pending || !p.afterDraw()) return false
         pending = null
-        Log.i(TAG, "${p.name} ${(System.nanoTime() - p.start) / 1000} us")
+        Log.i(TAG, "${p.name} ${(at - p.start) / 1000} us")
         p.done()
+        return true
     }
 }

@@ -1,10 +1,10 @@
 # Cards gate, 20 December 2026
 
-**Status: ready for M2 (hardware and manual TalkBack audit deferred).** Keep the interpreter and
+**Task 16 remains partially verified.** Keep the interpreter and
 current release profile. All 49 automated checks and matched Cards vs. reference release probes
 passed on the API 37 emulator. Physical hardware timings, API 28–34 emulator profiles (not
 installed locally), manual spoken TalkBack audio review and Perfetto/codegen comparisons remain
-deferred.
+deferred. The quick probes did not calibrate repair deadlines or rolling caps from release traces.
 
 ## Android checks
 

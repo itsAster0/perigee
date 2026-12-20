@@ -104,7 +104,7 @@ without adding them to the production graph. Check those edges separately.
 | `perigee-builtins` | `sdk`, `types` | Built-in component descriptors, validators and bundled asset provider | Core, pack implementation, VM, layout, FFI |
 | `perigee-ui` | `types` | Validated tree transactions, owner IDs, op production | `mlua`, Taffy, platforms |
 | `perigee-layout` | `types` | The persistent Taffy tree, measurement classes, snapping, cache | `mlua`, platforms. Taffy stays private |
-| `perigee-core` | `vm`, `sdk`, `types`, `pack`, `ui`, `layout` | The engine loop, mailboxes, grants, disposal, registries | Luau (it takes a `VmFactory`), Kotlin, Swift |
+| `perigee-core` | `vm`, `sdk`, `types`, `pack`, `ui`, `layout`, `rustix` | The engine loop, mailboxes, grants, disposal, registries | Luau (it takes a `VmFactory`), Kotlin, Swift |
 | `perigee-ffi` | `core`, `types`, `boltffi` | Thin exports, generated conversions, the only `unsafe` | App features, a global engine singleton |
 | `perigee-cli` | `core`, `luau`, `pack`, `types`, `builtins`, `sdk` | `generate`, `check`, `test`, later `dev` | App features |
 | `perigee-plugin-*` (later, optional) | `sdk`, `types` | First-party plugins such as channels, delta transfer and signing, built exactly like third-party ones | Every other Perigee crate |
@@ -145,7 +145,8 @@ Use one private scheduling turn for the default owner thread and deterministic t
 Process shutdown, revocation and expired deadlines promptly. Rotate fairly among ready
 contexts, preserve stream order and flush dirty bindings before layout. Never wait on an
 external job or renderer acknowledgement. Arm the wakeup and recheck readiness before sleeping
-until the next input or deadline. Check elapsed monotonic time within turns. Keep wall time
+until the next input or deadline. Limit each turn by the engine thread's CPU time, with a longer
+elapsed monotonic limit as a backstop. Both are host-configurable. Keep wall time
 for application timestamps. Revalidate sessions after resume.
 
 Use concrete types inside hot loops and dispatch once per operation or batch at extension
@@ -165,6 +166,7 @@ start with these configurable limits. Enforce the first applicable limit reached
 |---|---|---|
 | Host | 32 MiB total VM ceilings, up to two UI contexts and one headless | Defer or refuse creation before replacing a healthy mount |
 | Context | 12 MiB UI or 8 MiB headless heap | Record hard denial outside Luau and retire the affected context |
+| Script turn | `turn_ms` 250 ms of CPU time, `turn_elapsed_ms` 2,000 ms in all. At most 5,000 and 30,000 | Stop the script, which can't catch it, and retire the context |
 | Surface | 64 data messages or 256 KiB | Coalesce replaceable state, refuse ordered work before acceptance |
 | Engine | 1 MiB queued data, 16 separate control slots | Preserve persistent disposal and cancellation flags even when full |
 | Engine repair | One in flight per surface, 2 MiB shared wire buffers | Keep a dirty marker while waiting, route oversized repair to native recovery |
