@@ -14,7 +14,7 @@ use perigee_sdk::{
 use perigee_types::VersionRange;
 use perigee_types::pack::Candidate;
 
-/// `View`, `Text`, `Button` and `Scroll`.
+/// Built-in UI components registered through the public plugin API.
 pub struct Components;
 
 impl Plugin for Components {

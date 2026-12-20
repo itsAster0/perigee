@@ -1,0 +1,34 @@
+{
+  "component": "@perigee/slider",
+  "luau": "Slider",
+  "version": "1.0",
+  "doc": "A native continuous or stepped value slider.",
+  "style": ["item"],
+  "children": "none",
+  "measure": { "fixed": { "metric": "slider" } },
+  "a11y": { "role": "slider" },
+  "behaviors": ["accessible_name", "adjustable", "disabled", "focus", "keyboard"],
+  "props": [
+    { "id": 1, "name": "value", "type": "number", "default": 0, "effect": "paint" },
+    { "id": 2, "name": "min", "type": "number", "default": 0, "effect": "paint" },
+    { "id": 3, "name": "max", "type": "number", "default": 1, "effect": "paint" },
+    { "id": 4, "name": "step", "type": { "number": { "min": 0 } }, "effect": "paint", "doc": "Optional step interval between min and max." },
+    { "id": 5, "name": "disabled", "type": "bool", "default": false, "effect": "paint" }
+  ],
+  "events": [
+    {
+      "id": 1,
+      "name": "on_change",
+      "payload": [
+        { "id": 1, "name": "value", "type": "number", "required": true }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "on_commit",
+      "payload": [
+        { "id": 1, "name": "value", "type": "number", "required": true }
+      ]
+    }
+  ]
+}

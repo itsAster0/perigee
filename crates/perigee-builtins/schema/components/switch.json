@@ -1,0 +1,25 @@
+{
+  "component": "@perigee/switch",
+  "luau": "Switch",
+  "version": "1.0",
+  "doc": "A native on/off toggle switch.",
+  "style": ["item"],
+  "children": "none",
+  "measure": { "fixed": { "metric": "switch" } },
+  "a11y": { "role": "switch", "name_from": "label" },
+  "behaviors": ["accessible_name", "checked", "disabled", "focus", "keyboard", "toggle"],
+  "props": [
+    { "id": 1, "name": "checked", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 2, "name": "disabled", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 3, "name": "label", "type": "string", "effect": "paint", "doc": "Accessible name for the switch." }
+  ],
+  "events": [
+    {
+      "id": 1,
+      "name": "on_change",
+      "payload": [
+        { "id": 1, "name": "checked", "type": "bool", "required": true }
+      ]
+    }
+  ]
+}

@@ -41,7 +41,7 @@ private val AtEngineRects = MeasurePolicy { measurables, constraints ->
 internal fun exactly(width: Int, height: Int) = Constraints.fitPrioritizingWidth(width, width, height, height)
 
 @Composable
-private fun Draw(node: Node) {
+internal fun Draw(node: Node) {
     val shared = node.look.shared
     if (shared.scopes.isEmpty()) {
         Themed(node)

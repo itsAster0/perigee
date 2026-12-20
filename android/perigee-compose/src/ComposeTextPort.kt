@@ -36,9 +36,19 @@ class TextEnvironment internal constructor(
     internal val typefaces: List<Any>,
     val metrics: Metrics,
     val fontRevision: Int,
+    internal val selectionKey: String = "",
 ) {
-    internal fun matches(styles: TextStyles, density: Density, typefaces: List<Any>, controls: Map<String, ControlMetrics>) =
-        this.styles == styles && this.density == density && this.typefaces == typefaces && metrics.controls == controls
+    internal fun matches(
+        styles: TextStyles,
+        density: Density,
+        typefaces: List<Any>,
+        controls: Map<String, ControlMetrics>,
+        selectionKey: String,
+    ) = this.styles == styles &&
+        this.density == density &&
+        this.typefaces == typefaces &&
+        metrics.controls == controls &&
+        this.selectionKey == selectionKey
 }
 
 /**
@@ -59,8 +69,9 @@ class ComposeTextPort internal constructor(internal val fonts: FontFamily.Resolv
         density: Density,
         typefaces: List<Any>,
         controls: Map<String, ControlMetrics>,
+        selectionKey: String = "",
     ): TextEnvironment = synchronized(lock) {
-        known.find { it.matches(styles, density, typefaces, controls) }?.let { found ->
+        known.find { it.matches(styles, density, typefaces, controls, selectionKey) }?.let { found ->
             known.remove(found)
             known.addLast(found)
             return found
@@ -68,7 +79,9 @@ class ComposeTextPort internal constructor(internal val fonts: FontFamily.Resolv
         val before = known.lastOrNull()
         val fontRevision = (before?.fontRevision ?: 0) + if (before != null && before.typefaces != typefaces) 1 else 0
         generation += 1
-        val made = TextEnvironment(styles, density, fonts, typefaces, Metrics(generation, controls), fontRevision)
+        val made = TextEnvironment(
+            styles, density, fonts, typefaces, Metrics(generation, controls), fontRevision, selectionKey,
+        )
         known.addLast(made)
         if (known.size > KEPT) known.removeFirst()
         made

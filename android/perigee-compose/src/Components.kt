@@ -67,6 +67,15 @@ class BuiltinsPlatformPlugin : PerigeePlugin {
         registrar.component(TextBinding)
         registrar.component(MaterialButtonBinding)
         registrar.component(ScrollBinding)
+        registrar.component(SwitchBinding)
+        registrar.component(SliderBinding)
+        registrar.component(ImageBinding)
+        registrar.component(TextInputBinding)
+        registrar.component(ListBinding)
+        registrar.component(StackBinding)
+        registrar.component(ScreenBinding)
+        registrar.component(TabsBinding)
+        registrar.component(SheetBinding)
     }
 
     companion object {

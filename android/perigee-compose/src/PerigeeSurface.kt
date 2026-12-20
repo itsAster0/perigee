@@ -56,9 +56,14 @@ class SurfaceHost internal constructor(
         onEvent: (MountEvent) -> Unit = {},
     ) : this(engine, textPort, registry, surface, input, onEvent, ::postToMain)
 
-    private val components = registry.select(engine.components)
-    internal val controls: Map<String, ControlMetrics> =
-        components.flatMap { it.metrics.entries }.associate { it.key to it.value }
+    private val registry: PlatformRegistry = registry
+    private var components: List<ComponentBinding<*>> = registry.select(engine.components)
+    internal var controls by mutableStateOf(controlMetrics(components))
+        private set
+    internal var selectionKey by mutableStateOf(selectionKeyOf(components))
+        private set
+    private var lastSurroundings: Surroundings? = null
+    private var activeLease: SurfaceLease? = null
     private val repairAllowance = RepairAllowance()
     internal val themeClock = ThemeClock()
     private var input: Any? = input
@@ -114,22 +119,22 @@ class SurfaceHost internal constructor(
         }
     }
 
-    internal fun attach() = SurfaceLease(this)
+    internal fun attach() = SurfaceLease(this).also { activeLease = it }
 
     /** Belongs to one composition. A newer one takes over, and the older one then changes nothing. */
     internal class SurfaceLease(private val host: SurfaceHost) {
-        private var renderer: SurfaceRenderer? = null
+        private var ended = false
 
         fun offer(surroundings: Surroundings) {
+            if (ended || host.activeLease !== this) return
             if (surroundings.environment.width <= 0 || surroundings.environment.height <= 0) return
             if (host.disposed || host.problem != null && host.mount == null) return
-            val current = renderer ?: run {
+            host.lastSurroundings = surroundings
+            val current = host.renderer ?: run {
                 val mount = host.mount ?: host.start(surroundings) ?: return
-                host.renderer?.stop()
                 val made = SurfaceRenderer(
                     host.engine, mount, host.components, host.post, { host.problem = it }, host.repairAllowance,
                 )
-                renderer = made
                 host.renderer = made
                 made.offer(surroundings)
                 made.start()
@@ -139,10 +144,98 @@ class SurfaceHost internal constructor(
         }
 
         fun end() {
-            renderer?.stop()
-            if (host.renderer === renderer) host.renderer = null
-            renderer = null
+            if (ended) return
+            ended = true
+            if (host.activeLease === this) {
+                host.renderer?.stop()
+                host.renderer = null
+                host.activeLease = null
+            }
         }
+    }
+
+    /**
+     * Switches control providers for this surface from the retained [PlatformRegistry] catalog.
+     * Validates completeness and compatibility before touching the live surface, pauses new input,
+     * drains accepted edits, replaces the attachment on the same mount with fresh emitters and a
+     * fresh snapshot, and rolls back to the previous selection if takeover fails.
+     */
+    fun selectDesign(design: String? = null, overrides: Map<String, String> = emptyMap()) {
+        check(!disposed) { "surface host is disposed" }
+        val nextComponents = registry.resolve(engine.components, design, overrides)
+        if (nextComponents == components) return
+        val nextControls = controlMetrics(nextComponents)
+        val nextKey = selectionKeyOf(nextComponents)
+        val currentMount = mount
+        val prevRenderer = renderer
+        if (currentMount == null || prevRenderer == null) {
+            components = nextComponents
+            controls = nextControls
+            selectionKey = nextKey
+            return
+        }
+
+        val prevComponents = components
+        val prevControls = controls
+        val prevKey = selectionKey
+        val prevSurroundings = lastSurroundings
+
+        // Pause new input and drain accepted edits in order before replacing the attachment.
+        prevRenderer.pauseInput()
+        prevRenderer.drainAccepted()
+        prevRenderer.stop()
+
+        val nextSurroundings = prevSurroundings?.let { preparedSurroundings(it, nextControls, nextKey) }
+        components = nextComponents
+        controls = nextControls
+        selectionKey = nextKey
+        if (nextSurroundings != null) lastSurroundings = nextSurroundings
+
+        val rollback: (String) -> Unit = { reason ->
+            components = prevComponents
+            controls = prevControls
+            selectionKey = prevKey
+            if (prevSurroundings != null) lastSurroundings = prevSurroundings
+            val restored = SurfaceRenderer(
+                engine, currentMount, prevComponents, post, { problem = it }, repairAllowance,
+            )
+            renderer = restored
+            prevSurroundings?.let(restored::offer)
+            if (!restored.start()) {
+                renderer = null
+                problem = SurfaceProblem("renderer", reason)
+            }
+        }
+
+        val takeover = SurfaceRenderer(
+            engine, currentMount, nextComponents, post, { problem = it }, repairAllowance,
+            onTakeoverFailed = rollback,
+        )
+        renderer = takeover
+        nextSurroundings?.let(takeover::offer)
+        takeover.start()
+    }
+
+    private fun preparedSurroundings(
+        base: Surroundings,
+        nextControls: Map<String, ControlMetrics>,
+        nextKey: String,
+    ): Surroundings {
+        val text = textPort.environment(
+            base.text.styles, base.text.density, base.text.typefaces, nextControls, nextKey,
+        )
+        return base.copy(
+            environment = base.environment.copy(fontRevision = text.fontRevision, metrics = text.metrics),
+            text = text,
+        )
+    }
+
+    private companion object {
+        fun controlMetrics(components: List<ComponentBinding<*>>): Map<String, ControlMetrics> =
+            components.flatMap { it.metrics.entries }.associate { it.key to it.value }
+
+        fun selectionKeyOf(components: List<ComponentBinding<*>>): String =
+            components.joinToString(",") { it.id }
     }
 
     private fun start(surroundings: Surroundings): MountId? = try {
@@ -225,7 +318,9 @@ fun PerigeeSurface(
     val consumed = remember { MutableWindowInsets() }
     Box(modifier.onConsumedWindowInsetsChanged { consumed.insets = it }.onSizeChanged { size = it }) {
         CompositionLocalProvider(LocalFontFamilyResolver provides host.textPort.fonts) {
-            val surroundings = surroundings(host.textPort, size, consumed, host.controls, host.themeClock)
+            val surroundings = surroundings(
+                host.textPort, size, consumed, host.controls, host.themeClock, host.selectionKey,
+            )
             val attempt = host.attempt
             val lease = remember(host, attempt) { host.attach() }
             SideEffect { lease.offer(surroundings) }

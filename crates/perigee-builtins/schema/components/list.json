@@ -1,0 +1,28 @@
+{
+  "component": "@perigee/list",
+  "luau": "List",
+  "version": "1.0",
+  "doc": "A virtualized scrollable list. The platform owns scrolling.",
+  "style": ["container", "item", "decoration"],
+  "children": "many",
+  "measure": { "scroll": { "axis": "axis" } },
+  "a11y": { "role": "list" },
+  "behaviors": ["scroll", "virtualized"],
+  "props": [
+    { "id": 1, "name": "estimated_row_height", "type": { "number": { "min": 1, "max": 10000 } }, "default": 64, "effect": "paint" },
+    { "id": 2, "name": "anchor_key", "type": "string", "effect": "paint", "doc": "Stable key to keep anchored across updates." },
+    { "id": 3, "name": "overscan", "type": { "int": { "min": 0, "max": 100 } }, "default": 4, "effect": "paint" },
+    { "id": 4, "name": "axis", "type": { "choice": ["vertical", "horizontal"] }, "default": "vertical" }
+  ],
+  "events": [
+    {
+      "id": 1,
+      "name": "on_viewport",
+      "payload": [
+        { "id": 1, "name": "top_px", "type": "int", "required": true },
+        { "id": 2, "name": "height_px", "type": { "int": { "min": 0 } }, "required": true },
+        { "id": 3, "name": "velocity", "type": "number", "required": true }
+      ]
+    }
+  ]
+}

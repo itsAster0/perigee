@@ -78,6 +78,7 @@ class VectorsTest {
                 "binding_gen" to node.handlers.generation.toDouble(), "events" to node.handlers.events.toDouble(),
                 "rect" to listOf(rect.x, rect.y, rect.width, rect.height).map(Int::toDouble),
                 "content" to node.place.content?.let { listOf(it.width.toDouble(), it.height.toDouble()) },
+                "measure_rev" to node.place.measureRev?.toDouble(),
             )
             node.look.children.forEach { visit(it, node) }
         }

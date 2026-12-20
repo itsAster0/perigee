@@ -1,0 +1,24 @@
+{
+  "component": "@perigee/tabs",
+  "luau": "Tabs",
+  "version": "1.0",
+  "doc": "A native bottom navigation tab container.",
+  "style": ["container", "item", "decoration"],
+  "children": "many",
+  "measure": "container",
+  "a11y": { "role": "none" },
+  "behaviors": ["navigation", "tabs"],
+  "props": [
+    { "id": 1, "name": "selected", "type": "string", "default": "", "effect": "paint" },
+    { "id": 2, "name": "labels", "type": "string", "default": "", "effect": "paint", "doc": "Delimited tab labels shown in the navigation bar." }
+  ],
+  "events": [
+    {
+      "id": 1,
+      "name": "on_select",
+      "payload": [
+        { "id": 1, "name": "tab", "type": "string", "required": true }
+      ]
+    }
+  ]
+}

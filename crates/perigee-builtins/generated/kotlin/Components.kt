@@ -51,6 +51,109 @@ public object ButtonCodec : ComponentCodec<ButtonProps> {
     public fun onPress(): EventPayload = EventPayload.of(ON_PRESS)
 }
 
+public enum class ImageFit { Contain, Cover, Fill, None }
+
+/** A native image from an app asset or URI. */
+public data class ImageProps(
+    val source: String = "",
+    val fit: ImageFit = ImageFit.Contain,
+    val tint: ColorValue? = null,
+    val alt: String? = null,
+)
+
+public object ImageCodec : ComponentCodec<ImageProps> {
+    override val name: String = "@perigee/image"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 5958460393966648554L
+    override val initial: ImageProps = ImageProps()
+
+    override fun set(props: ImageProps, id: Int, value: PropValue): ImageProps = when (id) {
+        1 -> props.copy(source = value.string())
+        2 -> props.copy(fit = value.choice(ImageFit.entries))
+        3 -> props.copy(tint = value.color())
+        4 -> props.copy(alt = value.string())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: ImageProps, id: Int): ImageProps = when (id) {
+        1 -> props.copy(source = initial.source)
+        2 -> props.copy(fit = initial.fit)
+        3 -> props.copy(tint = initial.tint)
+        4 -> props.copy(alt = initial.alt)
+        else -> throw UnknownPropException(name, id)
+    }
+}
+
+public enum class ListAxis { Vertical, Horizontal }
+
+/** A virtualized scrollable list. The platform owns scrolling. */
+public data class ListProps(
+    val estimatedRowHeight: Double = 64.0,
+    val anchorKey: String? = null,
+    val overscan: Int = 4,
+    val axis: ListAxis = ListAxis.Vertical,
+)
+
+public object ListCodec : ComponentCodec<ListProps> {
+    override val name: String = "@perigee/list"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 2941229756773411526L
+    override val initial: ListProps = ListProps()
+    public const val ON_VIEWPORT: Int = 1
+
+    override fun set(props: ListProps, id: Int, value: PropValue): ListProps = when (id) {
+        1 -> props.copy(estimatedRowHeight = value.number())
+        2 -> props.copy(anchorKey = value.string())
+        3 -> props.copy(overscan = value.int())
+        4 -> props.copy(axis = value.choice(ListAxis.entries))
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: ListProps, id: Int): ListProps = when (id) {
+        1 -> props.copy(estimatedRowHeight = initial.estimatedRowHeight)
+        2 -> props.copy(anchorKey = initial.anchorKey)
+        3 -> props.copy(overscan = initial.overscan)
+        4 -> props.copy(axis = initial.axis)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onViewport(topPx: Int, heightPx: Int, velocity: Double): EventPayload = EventPayload.of(ON_VIEWPORT, 1 to topPx, 2 to heightPx, 3 to velocity)
+}
+
+/** A navigation screen with native top bar chrome. */
+public data class ScreenProps(
+    val title: String = "",
+    val largeTitle: Boolean = false,
+    val canDismiss: Boolean = true,
+    val routeId: String? = null,
+)
+
+public object ScreenCodec : ComponentCodec<ScreenProps> {
+    override val name: String = "@perigee/screen"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 8194087269769481633L
+    override val initial: ScreenProps = ScreenProps()
+    public const val ON_BACK_BLOCKED: Int = 1
+
+    override fun set(props: ScreenProps, id: Int, value: PropValue): ScreenProps = when (id) {
+        1 -> props.copy(title = value.string())
+        2 -> props.copy(largeTitle = value.bool())
+        3 -> props.copy(canDismiss = value.bool())
+        4 -> props.copy(routeId = value.string())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: ScreenProps, id: Int): ScreenProps = when (id) {
+        1 -> props.copy(title = initial.title)
+        2 -> props.copy(largeTitle = initial.largeTitle)
+        3 -> props.copy(canDismiss = initial.canDismiss)
+        4 -> props.copy(routeId = initial.routeId)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onBackBlocked(): EventPayload = EventPayload.of(ON_BACK_BLOCKED)
+}
+
 public enum class ScrollAxis { Vertical, Horizontal }
 
 /** Scrolls its children along one axis. The platform owns the offset. */
@@ -73,6 +176,174 @@ public object ScrollCodec : ComponentCodec<ScrollProps> {
         1 -> props.copy(axis = initial.axis)
         else -> throw UnknownPropException(name, id)
     }
+}
+
+public enum class SheetDetent { Medium, Large, Fit }
+
+/** A native modal bottom sheet with detents. */
+public data class SheetProps(
+    val open: Boolean = false,
+    val detent: SheetDetent = SheetDetent.Medium,
+    val canDismiss: Boolean = true,
+)
+
+public object SheetCodec : ComponentCodec<SheetProps> {
+    override val name: String = "@perigee/sheet"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 345819681270262473L
+    override val initial: SheetProps = SheetProps()
+    public const val ON_DISMISS: Int = 1
+    public const val ON_BACK_BLOCKED: Int = 2
+
+    override fun set(props: SheetProps, id: Int, value: PropValue): SheetProps = when (id) {
+        1 -> props.copy(open = value.bool())
+        2 -> props.copy(detent = value.choice(SheetDetent.entries))
+        3 -> props.copy(canDismiss = value.bool())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: SheetProps, id: Int): SheetProps = when (id) {
+        1 -> props.copy(open = initial.open)
+        2 -> props.copy(detent = initial.detent)
+        3 -> props.copy(canDismiss = initial.canDismiss)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onDismiss(): EventPayload = EventPayload.of(ON_DISMISS)
+
+    public fun onBackBlocked(): EventPayload = EventPayload.of(ON_BACK_BLOCKED)
+}
+
+/** A native continuous or stepped value slider. */
+public data class SliderProps(
+    val value: Double = 0.0,
+    val min: Double = 0.0,
+    val max: Double = 1.0,
+    val step: Double? = null,
+    val disabled: Boolean = false,
+)
+
+public object SliderCodec : ComponentCodec<SliderProps> {
+    override val name: String = "@perigee/slider"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 3176876573324466660L
+    override val initial: SliderProps = SliderProps()
+    public const val ON_CHANGE: Int = 1
+    public const val ON_COMMIT: Int = 2
+
+    override fun set(props: SliderProps, id: Int, value: PropValue): SliderProps = when (id) {
+        1 -> props.copy(value = value.number())
+        2 -> props.copy(min = value.number())
+        3 -> props.copy(max = value.number())
+        4 -> props.copy(step = value.number())
+        5 -> props.copy(disabled = value.bool())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: SliderProps, id: Int): SliderProps = when (id) {
+        1 -> props.copy(value = initial.value)
+        2 -> props.copy(min = initial.min)
+        3 -> props.copy(max = initial.max)
+        4 -> props.copy(step = initial.step)
+        5 -> props.copy(disabled = initial.disabled)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onChange(value: Double): EventPayload = EventPayload.of(ON_CHANGE, 1 to value)
+
+    public fun onCommit(value: Double): EventPayload = EventPayload.of(ON_COMMIT, 1 to value)
+}
+
+public enum class StackOnTransitionPhase { Begin, Commit, Cancel }
+
+/** A native navigation stack with predictive back support. */
+public data class StackProps(
+    val activeId: String? = null,
+    val canDismiss: Boolean = true,
+)
+
+public object StackCodec : ComponentCodec<StackProps> {
+    override val name: String = "@perigee/stack"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 6061205404505284445L
+    override val initial: StackProps = StackProps()
+    public const val ON_BACK_BLOCKED: Int = 1
+    public const val ON_TRANSITION: Int = 2
+
+    override fun set(props: StackProps, id: Int, value: PropValue): StackProps = when (id) {
+        1 -> props.copy(activeId = value.string())
+        2 -> props.copy(canDismiss = value.bool())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: StackProps, id: Int): StackProps = when (id) {
+        1 -> props.copy(activeId = initial.activeId)
+        2 -> props.copy(canDismiss = initial.canDismiss)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onBackBlocked(): EventPayload = EventPayload.of(ON_BACK_BLOCKED)
+
+    public fun onTransition(token: Int, phase: StackOnTransitionPhase): EventPayload = EventPayload.of(ON_TRANSITION, 1 to token, 2 to phase)
+}
+
+/** A native on/off toggle switch. */
+public data class SwitchProps(
+    val checked: Boolean = false,
+    val disabled: Boolean = false,
+    val label: String? = null,
+)
+
+public object SwitchCodec : ComponentCodec<SwitchProps> {
+    override val name: String = "@perigee/switch"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 5737317137957118336L
+    override val initial: SwitchProps = SwitchProps()
+    public const val ON_CHANGE: Int = 1
+
+    override fun set(props: SwitchProps, id: Int, value: PropValue): SwitchProps = when (id) {
+        1 -> props.copy(checked = value.bool())
+        2 -> props.copy(disabled = value.bool())
+        3 -> props.copy(label = value.string())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: SwitchProps, id: Int): SwitchProps = when (id) {
+        1 -> props.copy(checked = initial.checked)
+        2 -> props.copy(disabled = initial.disabled)
+        3 -> props.copy(label = initial.label)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onChange(checked: Boolean): EventPayload = EventPayload.of(ON_CHANGE, 1 to checked)
+}
+
+/** A native bottom navigation tab container. */
+public data class TabsProps(
+    val selected: String = "",
+    val labels: String = "",
+)
+
+public object TabsCodec : ComponentCodec<TabsProps> {
+    override val name: String = "@perigee/tabs"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 3173698960836437880L
+    override val initial: TabsProps = TabsProps()
+    public const val ON_SELECT: Int = 1
+
+    override fun set(props: TabsProps, id: Int, value: PropValue): TabsProps = when (id) {
+        1 -> props.copy(selected = value.string())
+        2 -> props.copy(labels = value.string())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: TabsProps, id: Int): TabsProps = when (id) {
+        1 -> props.copy(selected = initial.selected)
+        2 -> props.copy(labels = initial.labels)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onSelect(tab: String): EventPayload = EventPayload.of(ON_SELECT, 1 to tab)
 }
 
 public enum class TextRole { Body, Title }
@@ -131,6 +402,49 @@ public object TextCodec : ComponentCodec<TextProps> {
         11 -> props.copy(ellipsis = initial.ellipsis)
         else -> throw UnknownPropException(name, id)
     }
+}
+
+/** A native text editor that owns composition, cursor and selection. */
+public data class TextInputProps(
+    val value: String = "",
+    val placeholder: String? = null,
+    val disabled: Boolean = false,
+    val multiline: Boolean = false,
+    val secure: Boolean = false,
+    val editSeq: Int = 0,
+)
+
+public object TextInputCodec : ComponentCodec<TextInputProps> {
+    override val name: String = "@perigee/text-input"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 619947498371286645L
+    override val initial: TextInputProps = TextInputProps()
+    public const val ON_EDIT: Int = 1
+    public const val ON_SUBMIT: Int = 2
+
+    override fun set(props: TextInputProps, id: Int, value: PropValue): TextInputProps = when (id) {
+        1 -> props.copy(value = value.string())
+        2 -> props.copy(placeholder = value.string())
+        3 -> props.copy(disabled = value.bool())
+        4 -> props.copy(multiline = value.bool())
+        5 -> props.copy(secure = value.bool())
+        6 -> props.copy(editSeq = value.int())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: TextInputProps, id: Int): TextInputProps = when (id) {
+        1 -> props.copy(value = initial.value)
+        2 -> props.copy(placeholder = initial.placeholder)
+        3 -> props.copy(disabled = initial.disabled)
+        4 -> props.copy(multiline = initial.multiline)
+        5 -> props.copy(secure = initial.secure)
+        6 -> props.copy(editSeq = initial.editSeq)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onEdit(text: String, seq: Int, selectionStart: Int, selectionEnd: Int): EventPayload = EventPayload.of(ON_EDIT, 1 to text, 2 to seq, 3 to selectionStart, 4 to selectionEnd)
+
+    public fun onSubmit(text: String): EventPayload = EventPayload.of(ON_SUBMIT, 1 to text)
 }
 
 /** A box that lays out its children in a row or a column. */

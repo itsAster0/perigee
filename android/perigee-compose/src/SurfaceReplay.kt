@@ -26,6 +26,7 @@ data class RenderedNode(
     val binding: Binding,
     val rect: PxRect,
     val content: PxSize?,
+    val measureRev: Long? = null,
 )
 
 /**
@@ -87,6 +88,12 @@ class SurfaceReplay(
         node.look.emitter.emit(payload)
     }
 
+    /** Reports an island node's measured pixel dimensions through its [NodeScope]. */
+    fun reportSize(nodeId: Long, widthPx: Int, heightPx: Int) {
+        val node = checkNotNull(renderer.store[nodeId]) { "no node $nodeId" }
+        node.scope.reportSize(widthPx, heightPx)
+    }
+
     /** Marks the current revision as drawn and confirms health to the engine. */
     fun confirmHealthy() {
         renderer.drawn(renderer.store.revision)
@@ -125,6 +132,7 @@ class SurfaceReplay(
         binding = node.handlers,
         rect = node.place.rect,
         content = node.place.content,
+        measureRev = node.place.measureRev,
     )
 
     companion object {

@@ -1,0 +1,26 @@
+{
+  "component": "@perigee/stack",
+  "luau": "Stack",
+  "version": "1.0",
+  "doc": "A native navigation stack with predictive back support.",
+  "style": ["container", "item", "decoration"],
+  "children": "many",
+  "measure": "container",
+  "a11y": { "role": "none" },
+  "behaviors": ["navigation", "predictive_back"],
+  "props": [
+    { "id": 1, "name": "active_id", "type": "string", "effect": "paint" },
+    { "id": 2, "name": "can_dismiss", "type": "bool", "default": true, "effect": "paint" }
+  ],
+  "events": [
+    { "id": 1, "name": "on_back_blocked" },
+    {
+      "id": 2,
+      "name": "on_transition",
+      "payload": [
+        { "id": 1, "name": "token", "type": { "int": { "min": 0 } }, "required": true },
+        { "id": 2, "name": "phase", "type": { "choice": ["begin", "commit", "cancel"] }, "required": true }
+      ]
+    }
+  ]
+}

@@ -56,6 +56,13 @@ internal class ThemeClock {
     }
 }
 
+/** Default fixed control metrics for built-in M2 controls. */
+internal val DEFAULT_CONTROL_METRICS: Map<String, ControlMetrics> = mapOf(
+    "switch" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 52f, 32f),
+    "slider" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 120f, 48f),
+    "image" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 48f, 48f),
+)
+
 /** Follows everything in the host that a surface depends on. */
 @Composable
 internal fun surroundings(
@@ -64,6 +71,7 @@ internal fun surroundings(
     consumed: WindowInsets,
     controls: Map<String, ControlMetrics>,
     themeClock: ThemeClock,
+    selectionKey: String = "",
 ): Surroundings {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -80,8 +88,9 @@ internal fun surroundings(
             style.fontSynthesis ?: FontSynthesis.All,
         ).value
     }
-    val text = remember(port, styles, density, typefaces, controls) {
-        port.environment(styles, density, typefaces, controls)
+    val mergedControls = remember(controls) { DEFAULT_CONTROL_METRICS + controls }
+    val text = remember(port, styles, density, typefaces, mergedControls, selectionKey) {
+        port.environment(styles, density, typefaces, mergedControls, selectionKey)
     }
     val configuration = LocalConfiguration.current
     val contrast = remember(configuration) { contrast(context) }

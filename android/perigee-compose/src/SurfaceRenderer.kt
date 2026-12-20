@@ -16,6 +16,7 @@ import dev.perigee.api.ToRenderer
 /** Where events go. It belongs to one attachment for good, so an old one never gets a new address. */
 internal interface Link {
     fun send(node: Long, generation: Int, payload: EventPayload)
+    fun reportIsland(node: Long, envRev: Long, measureRev: Long, sequence: Long, widthPx: Int, heightPx: Int)
 }
 
 /** Why a surface shows the host's own screen instead. */
@@ -50,6 +51,7 @@ internal class SurfaceRenderer(
     private val post: (() -> Unit) -> Unit,
     private val onProblem: (SurfaceProblem) -> Unit,
     private val allowance: RepairAllowance = RepairAllowance(),
+    private var onTakeoverFailed: ((String) -> Unit)? = null,
 ) {
     var store by mutableStateOf(NodeStore(components))
         private set
@@ -66,6 +68,7 @@ internal class SurfaceRenderer(
         val store = this@SurfaceRenderer.store
         val staged = LinkedHashMap<Long, Surroundings>()
         var live = true
+        var paused = false
         var publishing = false
         var repairing = false
         /** The newest revision that arrived, published or not. */
@@ -76,13 +79,29 @@ internal class SurfaceRenderer(
         private val deferred = ArrayList<() -> Unit>()
 
         override fun send(node: Long, generation: Int, payload: EventPayload) {
-            if (!live) return
+            if (!live || paused) return
             val observed = store.revision
             val send = {
                 if (live) tell { attachment.event(node, generation, observed, ++sequence, payload) }
             }
             // A listener that answers a commit sees it whole, and the engine hears of it first.
             if (publishing) deferred += send else send()
+        }
+
+        override fun reportIsland(
+            node: Long, envRev: Long, measureRev: Long, sequence: Long, widthPx: Int, heightPx: Int,
+        ) {
+            if (!live || paused) return
+            if (widthPx !in 0..MAX_ISLAND_PX || heightPx !in 0..MAX_ISLAND_PX) return
+            val send = {
+                if (live) tell { attachment.islandReport(node, envRev, measureRev, sequence, widthPx, heightPx) }
+            }
+            if (publishing) deferred += send else send()
+        }
+
+        fun drainAccepted() {
+            if (!live) return
+            deferred.toList().also { deferred.clear() }.forEach { it() }
         }
 
         fun offer(surroundings: Surroundings) {
@@ -121,18 +140,26 @@ internal class SurfaceRenderer(
             publishing = true
             var gone = emptyList<Node>()
             try {
-                val changes = store.commit(prepared, message.revision, surroundings, this)
+                val changes = store.commit(prepared, message.revision, message.environment, surroundings, this)
                 gone = changes.disconnected
                 gone.forEach(Node::disconnect)
                 changes.reset.forEach(Node::reset)
                 changes.connected.forEach(Node::connect)
             } catch (error: Exception) {
                 // Some listeners may be connected and others not.
+                val rollback = onTakeoverFailed
+                if (rollback != null) {
+                    onTakeoverFailed = null
+                    stop(gone)
+                    rollback("$error")
+                    return
+                }
                 recover("$error", gone)
                 return
             } finally {
                 publishing = false
             }
+            onTakeoverFailed = null
             staged.keys.removeAll { it < message.environment }
             repairing = false
             tell { attachment.ack(message.revision) }
@@ -159,7 +186,7 @@ internal class SurfaceRenderer(
         }
     }
 
-    fun start() {
+    fun start(): Boolean {
         check(connection == null) { "already started" }
         store = NodeStore(components)
         presented = 0
@@ -179,10 +206,25 @@ internal class SurfaceRenderer(
             }
         } catch (error: PerigeeException) {
             connection = null
+            val rollback = onTakeoverFailed
+            if (rollback != null) {
+                onTakeoverFailed = null
+                rollback(error.message.orEmpty())
+                return false
+            }
             onProblem(SurfaceProblem(error.code.name.lowercase(), error.message.orEmpty()))
-            return
+            return false
         }
         newest?.let(next::offer)
+        return true
+    }
+
+    fun pauseInput() {
+        connection?.paused = true
+    }
+
+    fun drainAccepted() {
+        connection?.drainAccepted()
     }
 
     internal fun receiveForTest(message: ToRenderer) {
@@ -235,7 +277,13 @@ internal class SurfaceRenderer(
     }
 
     private fun fail(code: String, message: String) {
+        val rollback = onTakeoverFailed
+        onTakeoverFailed = null
         stop()
+        if (rollback != null) {
+            rollback(message)
+            return
+        }
         onProblem(SurfaceProblem(code, message))
     }
 

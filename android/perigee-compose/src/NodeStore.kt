@@ -40,7 +40,9 @@ internal data class Look(
 )
 
 /** Where a node is. Only layout reads it, so moving a node composes nothing. */
-internal data class Place(val rect: PxRect, val content: PxSize?)
+internal data class Place(val rect: PxRect, val content: PxSize?, val measureRev: Long? = null)
+
+internal const val MAX_ISLAND_PX: Int = 1_000_000
 
 @Stable
 internal class Node(val id: Long, val binding: ComponentBinding<*>, look: Look, place: Place) {
@@ -48,6 +50,10 @@ internal class Node(val id: Long, val binding: ComponentBinding<*>, look: Look, 
     var place by mutableStateOf(place)
     var parent: Long = SURFACE
     var handlers: Binding = Binding.None
+    var measureLink: Link? = null
+    var measureEnvRev: Long = 0L
+    var lastMeasureRev: Long? = place.measureRev
+    var measureSeq: Long = 0L
     private var connected = false
     val scope = NodeScope<Any>(this)
 
@@ -65,6 +71,7 @@ internal class Node(val id: Long, val binding: ComponentBinding<*>, look: Look, 
     fun disconnect() {
         if (!connected) return
         connected = false
+        measureLink = null
         listener.disconnect(scope)
     }
 }
@@ -78,6 +85,21 @@ class NodeScope<P : Any> internal constructor(internal val node: Node) {
     val props: P get() = node.look.props as P
     val shared: SharedProps get() = node.look.shared
     val emitter: Emitter get() = node.look.emitter
+
+    /** Engine-issued measurement revision for island nodes, or null for non-islands. */
+    val measureRev: Long? get() = node.place.measureRev
+
+    /**
+     * Reports the measured pixel size of an island node to the engine. Automatically captures the
+     * active attachment target, node ID, environment revision, measurement revision and sequence.
+     */
+    fun reportSize(widthPx: Int, heightPx: Int) {
+        val rev = node.place.measureRev ?: return
+        if (widthPx !in 0..MAX_ISLAND_PX || heightPx !in 0..MAX_ISLAND_PX) return
+        val link = node.measureLink ?: return
+        val seq = ++node.measureSeq
+        link.reportIsland(node.id, node.measureEnvRev, rev, seq, widthPx, heightPx)
+    }
 }
 
 internal const val SURFACE = 0L
@@ -250,7 +272,7 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
                     }
                     draft.handlers = op.binding
                 }
-                is Op.Place -> draft(op.id).place = Place(op.rect, op.content)
+                is Op.Place -> draft(op.id).place = Place(op.rect, op.content, op.measureRev)
             }
         }
 
@@ -259,7 +281,7 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
                 val draft = create(record.id, record.kind)
                 set(draft, record.props)
                 draft.handlers = record.binding
-                draft.place = Place(record.rect, record.content)
+                draft.place = Place(record.rect, record.content, record.measureRev)
                 val parent = record.parent ?: SURFACE
                 insert(draft, parent, children(parent).size)
             }
@@ -275,7 +297,13 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
     class Changes(val connected: List<Node>, val reset: List<Node>, val disconnected: List<Node>)
 
     /** Shows everything at once. If it throws, nothing has changed. */
-    fun commit(staged: Staged, revision: Long, surroundings: Surroundings, link: Link): Changes {
+    fun commit(
+        staged: Staged,
+        revision: Long,
+        envRev: Long,
+        surroundings: Surroundings,
+        link: Link,
+    ): Changes {
         val next = if (staged.isSnapshot) HashMap() else HashMap(nodes)
         val connected = ArrayList<Node>()
         val reset = ArrayList<Node>()
@@ -287,7 +315,13 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
             val node = draft.node ?: Node(
                 draft.id, draft.binding,
                 Look(draft.props, draft.shared, emptyList(), Emitter(link, draft.id, draft.handlers)), draft.place,
-            ).also { connected += it }
+            ).also {
+                it.measureLink = link
+                it.measureEnvRev = envRev
+                it.lastMeasureRev = draft.place.measureRev
+                it.measureSeq = 0L
+                connected += it
+            }
             next[draft.id] = node
         }
         fun node(id: Long) = next.getValue(id)
@@ -295,9 +329,10 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
             for (draft in staged.drafts.values) {
                 val node = node(draft.id)
                 val before = node.look
-                // A new renderer connection needs new emitters too, and gets a new store.
+                // Reconnect emitters when handlers change or a new attachment took over.
                 val emitter =
-                    if (draft.handlers == node.handlers) before.emitter else Emitter(link, draft.id, draft.handlers)
+                    if (draft.handlers == node.handlers && node.measureLink === link) before.emitter
+                    else Emitter(link, draft.id, draft.handlers)
                 val children = draft.children?.map(::node) ?: before.children
                 val look = Look(draft.props, draft.shared, children, emitter)
                 if (look != before) node.look = look
@@ -313,6 +348,12 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
         for (draft in staged.drafts.values) {
             val node = node(draft.id)
             node.parent = draft.parent ?: SURFACE
+            if (node.measureLink !== link || node.lastMeasureRev != draft.place.measureRev) {
+                node.measureLink = link
+                node.measureEnvRev = envRev
+                node.lastMeasureRev = draft.place.measureRev
+                node.measureSeq = 0L
+            }
             if (node.handlers.generation != draft.handlers.generation) {
                 if (draft.node != null) reset += node
                 node.handlers = draft.handlers

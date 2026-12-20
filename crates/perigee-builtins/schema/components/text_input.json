@@ -1,0 +1,38 @@
+{
+  "component": "@perigee/text-input",
+  "luau": "TextInput",
+  "version": "1.0",
+  "doc": "A native text editor that owns composition, cursor and selection.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": { "island": { "width": 200, "height": 48 } },
+  "a11y": { "role": "text_field" },
+  "behaviors": ["accessible_name", "disabled", "editable", "focus", "ime", "keyboard"],
+  "props": [
+    { "id": 1, "name": "value", "type": "string", "default": "" },
+    { "id": 2, "name": "placeholder", "type": "string", "effect": "paint" },
+    { "id": 3, "name": "disabled", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 4, "name": "multiline", "type": "bool", "default": false },
+    { "id": 5, "name": "secure", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 6, "name": "edit_seq", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Last edit sequence acknowledged by script; stale replacements are ignored." }
+  ],
+  "events": [
+    {
+      "id": 1,
+      "name": "on_edit",
+      "payload": [
+        { "id": 1, "name": "text", "type": "string", "required": true },
+        { "id": 2, "name": "seq", "type": { "int": { "min": 0 } }, "required": true },
+        { "id": 3, "name": "selection_start", "type": { "int": { "min": 0 } }, "required": true },
+        { "id": 4, "name": "selection_end", "type": { "int": { "min": 0 } }, "required": true }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "on_submit",
+      "payload": [
+        { "id": 1, "name": "text", "type": "string", "required": true }
+      ]
+    }
+  ]
+}

@@ -81,4 +81,78 @@ class PlatformRegistry(
         val control = requireNotNull(choice.control) { "nothing draws ${choice.name}" }
         requireNotNull(bindings[control]) { "$control draws ${choice.name} in the engine, but is missing here" }
     }
+
+    /**
+     * Resolves and validates a complete set of compatible bindings from the retained catalog for a
+     * live design switch before touching any live surface.
+     */
+    fun resolve(
+        components: List<ComponentChoice>,
+        design: String? = null,
+        overrides: Map<String, String> = emptyMap(),
+    ): List<ComponentBinding<*>> {
+        val knownComponents = components.mapTo(HashSet()) { it.name }
+        for ((component, provider) in overrides) {
+            require(component in knownComponents) { "$component: no control is called $provider" }
+        }
+        val baseline = select(components)
+        return components.zip(baseline).map { (choice, base) ->
+            val candidate = resolveOne(choice.name, design, overrides)
+            validateCompatibility(choice.name, base, candidate)
+            candidate
+        }
+    }
+
+    private fun resolveOne(
+        component: String,
+        design: String?,
+        overrides: Map<String, String>,
+    ): ComponentBinding<*> {
+        val overrideId = overrides[component]
+        if (overrideId != null) {
+            return requireNotNull(bindings[overrideId]) { "$component: no control is called $overrideId" }
+        }
+        val all = bindings.values.filter { it.codec.name == component }
+        val preferred = if (design != null) all.filter { it.design == design } else emptyList()
+        return when {
+            preferred.size == 1 -> preferred.single()
+            preferred.isEmpty() && all.size == 1 -> all.single()
+            all.isEmpty() -> throw IllegalArgumentException("$component: nothing draws it")
+            else -> {
+                val names = all.map { it.id }.sorted().joinToString(" and ")
+                throw IllegalArgumentException("$component: choose between $names")
+            }
+        }
+    }
+
+    private fun validateCompatibility(
+        component: String,
+        baseline: ComponentBinding<*>,
+        candidate: ComponentBinding<*>,
+    ) {
+        val gaps = ArrayList<String>()
+        if (candidate.codec.name != component) {
+            gaps += "draws a different component (${candidate.codec.name})"
+        } else {
+            if (candidate.codec.fingerprint != baseline.codec.fingerprint) {
+                gaps += "was built from a different descriptor"
+            }
+            for (behavior in baseline.behaviors) {
+                if (behavior !in candidate.behaviors) {
+                    gaps += "lacks the behavior `$behavior`"
+                }
+            }
+            for (variant in baseline.variants) {
+                if (variant !in candidate.variants) {
+                    gaps += "lacks the variant `$variant`"
+                }
+            }
+            for (metric in baseline.metrics.keys) {
+                if (metric !in candidate.metrics) {
+                    gaps += "is missing required metric `$metric`"
+                }
+            }
+        }
+        require(gaps.isEmpty()) { "$component: ${candidate.id} ${gaps.joinToString(", ")}" }
+    }
 }

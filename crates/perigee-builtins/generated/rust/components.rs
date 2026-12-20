@@ -12,7 +12,7 @@ pub const SCRIPT: &str = include_str!("../luau/builtins.luau");
 
 /// Every component of this plugin.
 pub fn components() -> Vec<ComponentSpec> {
-    vec![button::spec(), scroll::spec(), text::spec(), view::spec()]
+    vec![button::spec(), image::spec(), list::spec(), screen::spec(), scroll::spec(), sheet::spec(), slider::spec(), stack::spec(), switch::spec(), tabs::spec(), text::spec(), text_input::spec(), view::spec()]
 }
 
 /// The platform's own button.
@@ -51,6 +51,112 @@ pub mod button {
     }
 }
 
+/// A native image from an app asset or URI.
+pub mod image {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/image";
+    pub const SOURCE: PropId = PropId(1);
+    pub const FIT: PropId = PropId(2);
+    pub const TINT: PropId = PropId(3);
+    pub const ALT: PropId = PropId(4);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x52b0b428b69dbcea,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "source", Kind::Str).required(),
+                PropSpec::new(2, "fit", Kind::Choice(vec!["contain".into(), "cover".into(), "fill".into(), "none".into()])).paint().default(PropValue::Choice(0)),
+                PropSpec::new(3, "tint", Kind::Color).paint(),
+                PropSpec::new(4, "alt", Kind::Str).paint(),
+            ],
+            events: vec![
+            ],
+            children: ChildRule::None,
+            measure: Measure::Fixed("image".into()),
+            a11y: A11ySpec { role: A11yRole::Image, name_from: Some(PropId(4)) },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into()],
+            variants: None,
+        }
+    }
+}
+
+/// A virtualized scrollable list. The platform owns scrolling.
+pub mod list {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/list";
+    pub const ESTIMATED_ROW_HEIGHT: PropId = PropId(1);
+    pub const ANCHOR_KEY: PropId = PropId(2);
+    pub const OVERSCAN: PropId = PropId(3);
+    pub const AXIS: PropId = PropId(4);
+    pub const ON_VIEWPORT: EventId = EventId(1);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x28d158e16749aac6,
+            groups: vec![Group::Container, Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "estimated_row_height", Kind::Number { min: 1.0, max: 10000.0 }).paint().default(PropValue::Number(64.0)),
+                PropSpec::new(2, "anchor_key", Kind::Str).paint(),
+                PropSpec::new(3, "overscan", Kind::Int { min: 0, max: 100 }).paint().default(PropValue::Int(4)),
+                PropSpec::new(4, "axis", Kind::Choice(vec!["vertical".into(), "horizontal".into()])).default(PropValue::Choice(0)),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_viewport".into(), payload: vec![PropSpec::new(1, "top_px", Kind::Int { min: i32::MIN, max: i32::MAX }).required(), PropSpec::new(2, "height_px", Kind::Int { min: 0, max: i32::MAX }).required(), PropSpec::new(3, "velocity", Kind::Number { min: f64::MIN, max: f64::MAX }).required()], positional: false },
+            ],
+            children: ChildRule::Many,
+            measure: Measure::Scroll { axis: PropId(4) },
+            a11y: A11ySpec { role: A11yRole::List, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["scroll".into(), "virtualized".into()],
+            variants: None,
+        }
+    }
+}
+
+/// A navigation screen with native top bar chrome.
+pub mod screen {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/screen";
+    pub const TITLE: PropId = PropId(1);
+    pub const LARGE_TITLE: PropId = PropId(2);
+    pub const CAN_DISMISS: PropId = PropId(3);
+    pub const ROUTE_ID: PropId = PropId(4);
+    pub const ON_BACK_BLOCKED: EventId = EventId(1);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x71b73ef52d290da1,
+            groups: vec![Group::Container, Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "title", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(2, "large_title", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(3, "can_dismiss", Kind::Bool).paint().default(PropValue::Bool(true)),
+                PropSpec::new(4, "route_id", Kind::Str).paint(),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_back_blocked".into(), payload: vec![], positional: false },
+            ],
+            children: ChildRule::Many,
+            measure: Measure::Container,
+            a11y: A11ySpec { role: A11yRole::None, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["navigation".into(), "top_bar".into()],
+            variants: None,
+        }
+    }
+}
+
 /// Scrolls its children along one axis. The platform owns the offset.
 pub mod scroll {
     use super::*;
@@ -74,6 +180,182 @@ pub mod scroll {
             a11y: A11ySpec { role: A11yRole::None, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["scroll".into()],
+            variants: None,
+        }
+    }
+}
+
+/// A native modal bottom sheet with detents.
+pub mod sheet {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/sheet";
+    pub const OPEN: PropId = PropId(1);
+    pub const DETENT: PropId = PropId(2);
+    pub const CAN_DISMISS: PropId = PropId(3);
+    pub const ON_DISMISS: EventId = EventId(1);
+    pub const ON_BACK_BLOCKED: EventId = EventId(2);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x04cc992afa73eac9,
+            groups: vec![Group::Container, Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "open", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(2, "detent", Kind::Choice(vec!["medium".into(), "large".into(), "fit".into()])).paint().default(PropValue::Choice(0)),
+                PropSpec::new(3, "can_dismiss", Kind::Bool).paint().default(PropValue::Bool(true)),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_dismiss".into(), payload: vec![], positional: false },
+                EventSpec { id: EventId(2), name: "on_back_blocked".into(), payload: vec![], positional: false },
+            ],
+            children: ChildRule::Many,
+            measure: Measure::Container,
+            a11y: A11ySpec { role: A11yRole::None, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["modal".into(), "sheet".into()],
+            variants: None,
+        }
+    }
+}
+
+/// A native continuous or stepped value slider.
+pub mod slider {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/slider";
+    pub const VALUE: PropId = PropId(1);
+    pub const MIN: PropId = PropId(2);
+    pub const MAX: PropId = PropId(3);
+    pub const STEP: PropId = PropId(4);
+    pub const DISABLED: PropId = PropId(5);
+    pub const ON_CHANGE: EventId = EventId(1);
+    pub const ON_COMMIT: EventId = EventId(2);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x2c1688696043d9e4,
+            groups: vec![Group::Item],
+            props: vec![
+                PropSpec::new(1, "value", Kind::Number { min: f64::MIN, max: f64::MAX }).paint().default(PropValue::Number(0.0)),
+                PropSpec::new(2, "min", Kind::Number { min: f64::MIN, max: f64::MAX }).paint().default(PropValue::Number(0.0)),
+                PropSpec::new(3, "max", Kind::Number { min: f64::MIN, max: f64::MAX }).paint().default(PropValue::Number(1.0)),
+                PropSpec::new(4, "step", Kind::Number { min: 0.0, max: f64::MAX }).paint(),
+                PropSpec::new(5, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_change".into(), payload: vec![PropSpec::new(1, "value", Kind::Number { min: f64::MIN, max: f64::MAX }).required()], positional: false },
+                EventSpec { id: EventId(2), name: "on_commit".into(), payload: vec![PropSpec::new(1, "value", Kind::Number { min: f64::MIN, max: f64::MAX }).required()], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Fixed("slider".into()),
+            a11y: A11ySpec { role: A11yRole::Slider, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into(), "adjustable".into(), "disabled".into(), "focus".into(), "keyboard".into()],
+            variants: None,
+        }
+    }
+}
+
+/// A native navigation stack with predictive back support.
+pub mod stack {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/stack";
+    pub const ACTIVE_ID: PropId = PropId(1);
+    pub const CAN_DISMISS: PropId = PropId(2);
+    pub const ON_BACK_BLOCKED: EventId = EventId(1);
+    pub const ON_TRANSITION: EventId = EventId(2);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x541dba33a6371f5d,
+            groups: vec![Group::Container, Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "active_id", Kind::Str).paint(),
+                PropSpec::new(2, "can_dismiss", Kind::Bool).paint().default(PropValue::Bool(true)),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_back_blocked".into(), payload: vec![], positional: false },
+                EventSpec { id: EventId(2), name: "on_transition".into(), payload: vec![PropSpec::new(1, "token", Kind::Int { min: 0, max: i32::MAX }).required(), PropSpec::new(2, "phase", Kind::Choice(vec!["begin".into(), "commit".into(), "cancel".into()])).required()], positional: false },
+            ],
+            children: ChildRule::Many,
+            measure: Measure::Container,
+            a11y: A11ySpec { role: A11yRole::None, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["navigation".into(), "predictive_back".into()],
+            variants: None,
+        }
+    }
+}
+
+/// A native on/off toggle switch.
+pub mod switch {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/switch";
+    pub const CHECKED: PropId = PropId(1);
+    pub const DISABLED: PropId = PropId(2);
+    pub const LABEL: PropId = PropId(3);
+    pub const ON_CHANGE: EventId = EventId(1);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x4f9f0b8a13b1e180,
+            groups: vec![Group::Item],
+            props: vec![
+                PropSpec::new(1, "checked", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(2, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(3, "label", Kind::Str).paint(),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_change".into(), payload: vec![PropSpec::new(1, "checked", Kind::Bool).required()], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Fixed("switch".into()),
+            a11y: A11ySpec { role: A11yRole::Switch, name_from: Some(PropId(3)) },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into(), "checked".into(), "disabled".into(), "focus".into(), "keyboard".into(), "toggle".into()],
+            variants: None,
+        }
+    }
+}
+
+/// A native bottom navigation tab container.
+pub mod tabs {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/tabs";
+    pub const SELECTED: PropId = PropId(1);
+    pub const LABELS: PropId = PropId(2);
+    pub const ON_SELECT: EventId = EventId(1);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x2c0b3e63d0aea778,
+            groups: vec![Group::Container, Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "selected", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(2, "labels", Kind::Str).paint().default(PropValue::Str("".into())),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_select".into(), payload: vec![PropSpec::new(1, "tab", Kind::Str).required()], positional: false },
+            ],
+            children: ChildRule::Many,
+            measure: Measure::Container,
+            a11y: A11ySpec { role: A11yRole::None, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["navigation".into(), "tabs".into()],
             variants: None,
         }
     }
@@ -122,6 +404,48 @@ pub mod text {
             a11y: A11ySpec { role: A11yRole::Text, name_from: Some(PropId(1)) },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into()],
+            variants: None,
+        }
+    }
+}
+
+/// A native text editor that owns composition, cursor and selection.
+pub mod text_input {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/text-input";
+    pub const VALUE: PropId = PropId(1);
+    pub const PLACEHOLDER: PropId = PropId(2);
+    pub const DISABLED: PropId = PropId(3);
+    pub const MULTILINE: PropId = PropId(4);
+    pub const SECURE: PropId = PropId(5);
+    pub const EDIT_SEQ: PropId = PropId(6);
+    pub const ON_EDIT: EventId = EventId(1);
+    pub const ON_SUBMIT: EventId = EventId(2);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x089a7ef713d00675,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "value", Kind::Str).default(PropValue::Str("".into())),
+                PropSpec::new(2, "placeholder", Kind::Str).paint(),
+                PropSpec::new(3, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(4, "multiline", Kind::Bool).default(PropValue::Bool(false)),
+                PropSpec::new(5, "secure", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(6, "edit_seq", Kind::Int { min: 0, max: i32::MAX }).paint().default(PropValue::Int(0)),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_edit".into(), payload: vec![PropSpec::new(1, "text", Kind::Str).required(), PropSpec::new(2, "seq", Kind::Int { min: 0, max: i32::MAX }).required(), PropSpec::new(3, "selection_start", Kind::Int { min: 0, max: i32::MAX }).required(), PropSpec::new(4, "selection_end", Kind::Int { min: 0, max: i32::MAX }).required()], positional: false },
+                EventSpec { id: EventId(2), name: "on_submit".into(), payload: vec![PropSpec::new(1, "text", Kind::Str).required()], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Island(Some((200.0, 48.0))),
+            a11y: A11ySpec { role: A11yRole::TextField, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into(), "disabled".into(), "editable".into(), "focus".into(), "ime".into(), "keyboard".into()],
             variants: None,
         }
     }

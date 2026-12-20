@@ -1,0 +1,20 @@
+{
+  "component": "@perigee/sheet",
+  "luau": "Sheet",
+  "version": "1.0",
+  "doc": "A native modal bottom sheet with detents.",
+  "style": ["container", "item", "decoration"],
+  "children": "many",
+  "measure": "container",
+  "a11y": { "role": "none" },
+  "behaviors": ["modal", "sheet"],
+  "props": [
+    { "id": 1, "name": "open", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 2, "name": "detent", "type": { "choice": ["medium", "large", "fit"] }, "default": "medium", "effect": "paint" },
+    { "id": 3, "name": "can_dismiss", "type": "bool", "default": true, "effect": "paint" }
+  ],
+  "events": [
+    { "id": 1, "name": "on_dismiss" },
+    { "id": 2, "name": "on_back_blocked" }
+  ]
+}

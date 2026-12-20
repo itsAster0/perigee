@@ -238,6 +238,163 @@
       "accepted": [
         {
           "behaviors": [
+            "accessible_name"
+          ],
+          "component": "@perigee/image",
+          "design": "@fixture/design",
+          "fingerprint": "52b0b428b69dbcea",
+          "id": "@perigee/image-fixture",
+          "variants": []
+        }
+      ],
+      "component": "@perigee/image",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name"
+            ],
+            "component": "@perigee/image",
+            "design": "@fixture/design",
+            "fingerprint": "52b0b428b69dbceb",
+            "id": "@perigee/image-fixture",
+            "variants": []
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [],
+            "component": "@perigee/image",
+            "design": "@fixture/design",
+            "fingerprint": "52b0b428b69dbcea",
+            "id": "@perigee/image-fixture",
+            "variants": []
+          },
+          "why": "behavior accessible_name"
+        }
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "behaviors": [
+            "scroll",
+            "virtualized"
+          ],
+          "component": "@perigee/list",
+          "design": "@fixture/design",
+          "fingerprint": "28d158e16749aac6",
+          "id": "@perigee/list-fixture",
+          "variants": []
+        }
+      ],
+      "component": "@perigee/list",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "scroll",
+              "virtualized"
+            ],
+            "component": "@perigee/list",
+            "design": "@fixture/design",
+            "fingerprint": "28d158e16749aac7",
+            "id": "@perigee/list-fixture",
+            "variants": []
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "virtualized"
+            ],
+            "component": "@perigee/list",
+            "design": "@fixture/design",
+            "fingerprint": "28d158e16749aac6",
+            "id": "@perigee/list-fixture",
+            "variants": []
+          },
+          "why": "behavior scroll"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "scroll"
+            ],
+            "component": "@perigee/list",
+            "design": "@fixture/design",
+            "fingerprint": "28d158e16749aac6",
+            "id": "@perigee/list-fixture",
+            "variants": []
+          },
+          "why": "behavior virtualized"
+        }
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "behaviors": [
+            "navigation",
+            "top_bar"
+          ],
+          "component": "@perigee/screen",
+          "design": "@fixture/design",
+          "fingerprint": "71b73ef52d290da1",
+          "id": "@perigee/screen-fixture",
+          "variants": []
+        }
+      ],
+      "component": "@perigee/screen",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "navigation",
+              "top_bar"
+            ],
+            "component": "@perigee/screen",
+            "design": "@fixture/design",
+            "fingerprint": "71b73ef52d290da0",
+            "id": "@perigee/screen-fixture",
+            "variants": []
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "top_bar"
+            ],
+            "component": "@perigee/screen",
+            "design": "@fixture/design",
+            "fingerprint": "71b73ef52d290da1",
+            "id": "@perigee/screen-fixture",
+            "variants": []
+          },
+          "why": "behavior navigation"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "navigation"
+            ],
+            "component": "@perigee/screen",
+            "design": "@fixture/design",
+            "fingerprint": "71b73ef52d290da1",
+            "id": "@perigee/screen-fixture",
+            "variants": []
+          },
+          "why": "behavior top_bar"
+        }
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "behaviors": [
             "scroll"
           ],
           "component": "@perigee/scroll",
@@ -279,6 +436,440 @@
       "accepted": [
         {
           "behaviors": [
+            "modal",
+            "sheet"
+          ],
+          "component": "@perigee/sheet",
+          "design": "@fixture/design",
+          "fingerprint": "04cc992afa73eac9",
+          "id": "@perigee/sheet-fixture",
+          "variants": []
+        }
+      ],
+      "component": "@perigee/sheet",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "modal",
+              "sheet"
+            ],
+            "component": "@perigee/sheet",
+            "design": "@fixture/design",
+            "fingerprint": "04cc992afa73eac8",
+            "id": "@perigee/sheet-fixture",
+            "variants": []
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "sheet"
+            ],
+            "component": "@perigee/sheet",
+            "design": "@fixture/design",
+            "fingerprint": "04cc992afa73eac9",
+            "id": "@perigee/sheet-fixture",
+            "variants": []
+          },
+          "why": "behavior modal"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "modal"
+            ],
+            "component": "@perigee/sheet",
+            "design": "@fixture/design",
+            "fingerprint": "04cc992afa73eac9",
+            "id": "@perigee/sheet-fixture",
+            "variants": []
+          },
+          "why": "behavior sheet"
+        }
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "behaviors": [
+            "accessible_name",
+            "adjustable",
+            "disabled",
+            "focus",
+            "keyboard"
+          ],
+          "component": "@perigee/slider",
+          "design": "@fixture/design",
+          "fingerprint": "2c1688696043d9e4",
+          "id": "@perigee/slider-fixture",
+          "variants": []
+        }
+      ],
+      "component": "@perigee/slider",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "adjustable",
+              "disabled",
+              "focus",
+              "keyboard"
+            ],
+            "component": "@perigee/slider",
+            "design": "@fixture/design",
+            "fingerprint": "2c1688696043d9e5",
+            "id": "@perigee/slider-fixture",
+            "variants": []
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "adjustable",
+              "disabled",
+              "focus",
+              "keyboard"
+            ],
+            "component": "@perigee/slider",
+            "design": "@fixture/design",
+            "fingerprint": "2c1688696043d9e4",
+            "id": "@perigee/slider-fixture",
+            "variants": []
+          },
+          "why": "behavior accessible_name"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard"
+            ],
+            "component": "@perigee/slider",
+            "design": "@fixture/design",
+            "fingerprint": "2c1688696043d9e4",
+            "id": "@perigee/slider-fixture",
+            "variants": []
+          },
+          "why": "behavior adjustable"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "adjustable",
+              "focus",
+              "keyboard"
+            ],
+            "component": "@perigee/slider",
+            "design": "@fixture/design",
+            "fingerprint": "2c1688696043d9e4",
+            "id": "@perigee/slider-fixture",
+            "variants": []
+          },
+          "why": "behavior disabled"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "adjustable",
+              "disabled",
+              "keyboard"
+            ],
+            "component": "@perigee/slider",
+            "design": "@fixture/design",
+            "fingerprint": "2c1688696043d9e4",
+            "id": "@perigee/slider-fixture",
+            "variants": []
+          },
+          "why": "behavior focus"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "adjustable",
+              "disabled",
+              "focus"
+            ],
+            "component": "@perigee/slider",
+            "design": "@fixture/design",
+            "fingerprint": "2c1688696043d9e4",
+            "id": "@perigee/slider-fixture",
+            "variants": []
+          },
+          "why": "behavior keyboard"
+        }
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "behaviors": [
+            "navigation",
+            "predictive_back"
+          ],
+          "component": "@perigee/stack",
+          "design": "@fixture/design",
+          "fingerprint": "541dba33a6371f5d",
+          "id": "@perigee/stack-fixture",
+          "variants": []
+        }
+      ],
+      "component": "@perigee/stack",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "navigation",
+              "predictive_back"
+            ],
+            "component": "@perigee/stack",
+            "design": "@fixture/design",
+            "fingerprint": "541dba33a6371f5c",
+            "id": "@perigee/stack-fixture",
+            "variants": []
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "predictive_back"
+            ],
+            "component": "@perigee/stack",
+            "design": "@fixture/design",
+            "fingerprint": "541dba33a6371f5d",
+            "id": "@perigee/stack-fixture",
+            "variants": []
+          },
+          "why": "behavior navigation"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "navigation"
+            ],
+            "component": "@perigee/stack",
+            "design": "@fixture/design",
+            "fingerprint": "541dba33a6371f5d",
+            "id": "@perigee/stack-fixture",
+            "variants": []
+          },
+          "why": "behavior predictive_back"
+        }
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "behaviors": [
+            "accessible_name",
+            "checked",
+            "disabled",
+            "focus",
+            "keyboard",
+            "toggle"
+          ],
+          "component": "@perigee/switch",
+          "design": "@fixture/design",
+          "fingerprint": "4f9f0b8a13b1e180",
+          "id": "@perigee/switch-fixture",
+          "variants": []
+        }
+      ],
+      "component": "@perigee/switch",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "checked",
+              "disabled",
+              "focus",
+              "keyboard",
+              "toggle"
+            ],
+            "component": "@perigee/switch",
+            "design": "@fixture/design",
+            "fingerprint": "4f9f0b8a13b1e181",
+            "id": "@perigee/switch-fixture",
+            "variants": []
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "checked",
+              "disabled",
+              "focus",
+              "keyboard",
+              "toggle"
+            ],
+            "component": "@perigee/switch",
+            "design": "@fixture/design",
+            "fingerprint": "4f9f0b8a13b1e180",
+            "id": "@perigee/switch-fixture",
+            "variants": []
+          },
+          "why": "behavior accessible_name"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard",
+              "toggle"
+            ],
+            "component": "@perigee/switch",
+            "design": "@fixture/design",
+            "fingerprint": "4f9f0b8a13b1e180",
+            "id": "@perigee/switch-fixture",
+            "variants": []
+          },
+          "why": "behavior checked"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "checked",
+              "focus",
+              "keyboard",
+              "toggle"
+            ],
+            "component": "@perigee/switch",
+            "design": "@fixture/design",
+            "fingerprint": "4f9f0b8a13b1e180",
+            "id": "@perigee/switch-fixture",
+            "variants": []
+          },
+          "why": "behavior disabled"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "checked",
+              "disabled",
+              "keyboard",
+              "toggle"
+            ],
+            "component": "@perigee/switch",
+            "design": "@fixture/design",
+            "fingerprint": "4f9f0b8a13b1e180",
+            "id": "@perigee/switch-fixture",
+            "variants": []
+          },
+          "why": "behavior focus"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "checked",
+              "disabled",
+              "focus",
+              "toggle"
+            ],
+            "component": "@perigee/switch",
+            "design": "@fixture/design",
+            "fingerprint": "4f9f0b8a13b1e180",
+            "id": "@perigee/switch-fixture",
+            "variants": []
+          },
+          "why": "behavior keyboard"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "checked",
+              "disabled",
+              "focus",
+              "keyboard"
+            ],
+            "component": "@perigee/switch",
+            "design": "@fixture/design",
+            "fingerprint": "4f9f0b8a13b1e180",
+            "id": "@perigee/switch-fixture",
+            "variants": []
+          },
+          "why": "behavior toggle"
+        }
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "behaviors": [
+            "navigation",
+            "tabs"
+          ],
+          "component": "@perigee/tabs",
+          "design": "@fixture/design",
+          "fingerprint": "2c0b3e63d0aea778",
+          "id": "@perigee/tabs-fixture",
+          "variants": []
+        }
+      ],
+      "component": "@perigee/tabs",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "navigation",
+              "tabs"
+            ],
+            "component": "@perigee/tabs",
+            "design": "@fixture/design",
+            "fingerprint": "2c0b3e63d0aea779",
+            "id": "@perigee/tabs-fixture",
+            "variants": []
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "tabs"
+            ],
+            "component": "@perigee/tabs",
+            "design": "@fixture/design",
+            "fingerprint": "2c0b3e63d0aea778",
+            "id": "@perigee/tabs-fixture",
+            "variants": []
+          },
+          "why": "behavior navigation"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "navigation"
+            ],
+            "component": "@perigee/tabs",
+            "design": "@fixture/design",
+            "fingerprint": "2c0b3e63d0aea778",
+            "id": "@perigee/tabs-fixture",
+            "variants": []
+          },
+          "why": "behavior tabs"
+        }
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "behaviors": [
             "accessible_name"
           ],
           "component": "@perigee/text",
@@ -313,6 +904,148 @@
             "variants": []
           },
           "why": "behavior accessible_name"
+        }
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "behaviors": [
+            "accessible_name",
+            "disabled",
+            "editable",
+            "focus",
+            "ime",
+            "keyboard"
+          ],
+          "component": "@perigee/text-input",
+          "design": "@fixture/design",
+          "fingerprint": "089a7ef713d00675",
+          "id": "@perigee/text-input-fixture",
+          "variants": []
+        }
+      ],
+      "component": "@perigee/text-input",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "editable",
+              "focus",
+              "ime",
+              "keyboard"
+            ],
+            "component": "@perigee/text-input",
+            "design": "@fixture/design",
+            "fingerprint": "089a7ef713d00674",
+            "id": "@perigee/text-input-fixture",
+            "variants": []
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "disabled",
+              "editable",
+              "focus",
+              "ime",
+              "keyboard"
+            ],
+            "component": "@perigee/text-input",
+            "design": "@fixture/design",
+            "fingerprint": "089a7ef713d00675",
+            "id": "@perigee/text-input-fixture",
+            "variants": []
+          },
+          "why": "behavior accessible_name"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "editable",
+              "focus",
+              "ime",
+              "keyboard"
+            ],
+            "component": "@perigee/text-input",
+            "design": "@fixture/design",
+            "fingerprint": "089a7ef713d00675",
+            "id": "@perigee/text-input-fixture",
+            "variants": []
+          },
+          "why": "behavior disabled"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "ime",
+              "keyboard"
+            ],
+            "component": "@perigee/text-input",
+            "design": "@fixture/design",
+            "fingerprint": "089a7ef713d00675",
+            "id": "@perigee/text-input-fixture",
+            "variants": []
+          },
+          "why": "behavior editable"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "editable",
+              "ime",
+              "keyboard"
+            ],
+            "component": "@perigee/text-input",
+            "design": "@fixture/design",
+            "fingerprint": "089a7ef713d00675",
+            "id": "@perigee/text-input-fixture",
+            "variants": []
+          },
+          "why": "behavior focus"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "editable",
+              "focus",
+              "keyboard"
+            ],
+            "component": "@perigee/text-input",
+            "design": "@fixture/design",
+            "fingerprint": "089a7ef713d00675",
+            "id": "@perigee/text-input-fixture",
+            "variants": []
+          },
+          "why": "behavior ime"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "editable",
+              "focus",
+              "ime"
+            ],
+            "component": "@perigee/text-input",
+            "design": "@fixture/design",
+            "fingerprint": "089a7ef713d00675",
+            "id": "@perigee/text-input-fixture",
+            "variants": []
+          },
+          "why": "behavior keyboard"
         }
       ]
     },
