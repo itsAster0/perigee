@@ -7,10 +7,10 @@ use perigee_types::schema::{
 };
 use perigee_types::shared::{self, Field, Group, SHORTHANDS};
 use perigee_types::value::{Color, Length, PropValue, Span};
-use perigee_types::{PropId, shared::Shorthand};
+use perigee_types::{OpMode, PropId, StreamMode, shared::Shorthand};
 use serde_json::json;
 
-use crate::descriptor::Component;
+use crate::descriptor::{Component, Module, ModuleField, ModuleOp, ModuleType};
 use crate::outputs::MARK;
 use crate::plugin::Plugin;
 
@@ -814,4 +814,472 @@ pub fn provider_fixtures(plugin: &Plugin) -> String {
 
 pub fn pretty(value: &serde_json::Value) -> String {
     serde_json::to_string_pretty(value).expect("plain JSON") + "\n"
+}
+
+// Modules (Rust & Luau)
+
+fn pascal(name: &str) -> String {
+    let mut out = String::new();
+    for part in name.split(['_', '-']) {
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            out.push(first.to_ascii_uppercase());
+            out.extend(chars);
+        }
+    }
+    out
+}
+
+fn rust_ident(name: &str) -> String {
+    const KEYWORDS: &[&str] = &[
+        "abstract", "as", "async", "await", "become", "box", "break", "const", "continue", "do",
+        "dyn", "else", "enum", "extern", "false", "final", "fn", "for", "if", "impl", "in", "let",
+        "loop", "macro", "match", "mod", "move", "mut", "override", "priv", "pub", "ref", "return",
+        "static", "struct", "trait", "true", "try", "type", "typeof", "unsafe", "unsized", "use",
+        "virtual", "where", "while", "yield",
+    ];
+    if KEYWORDS.contains(&name) {
+        format!("r#{name}")
+    } else {
+        name.to_owned()
+    }
+}
+
+fn rust_module_ident(module: &Module) -> String {
+    module.short_name().replace('-', "_")
+}
+
+pub fn rust_modules(plugin: &Plugin) -> String {
+    let mut out = format!("//! {MARK}. Edit `schema/` instead.\n\n");
+    out += "#![allow(dead_code, unused_imports)]\n\n";
+    out += "use perigee_sdk::{Call, Module, PendingWork, Reply, Subscription};\n";
+    out += "use perigee_types::schema::Platform;\n";
+    out += "use perigee_types::{\n";
+    out += "    ModuleFault, ModuleLimits, ModuleOpSpec, ModuleSpec, OpId, OpMode, SessionGen, StreamMode,\n";
+    out += "    Value, Version,\n";
+    out += "};\n\n";
+    out += "/// Every module descriptor of this plugin.\n";
+    out += "pub fn modules() -> Vec<ModuleSpec> {\n    vec![";
+    let calls: Vec<_> = plugin
+        .modules
+        .iter()
+        .map(|module| format!("spec_{}()", rust_module_ident(module)))
+        .collect();
+    out += &calls.join(", ");
+    out += "]\n}\n";
+    for module in &plugin.modules {
+        rust_module(&mut out, module);
+    }
+    out
+}
+
+fn rust_module(out: &mut String, module: &Module) {
+    let spec = &module.spec;
+    let mod_ident = rust_module_ident(module);
+    let type_name = pascal(module.short_name());
+    let script = format!("../luau/{}.luau", module.short_name());
+
+    out.push('\n');
+    line!(out, "pub fn spec_{mod_ident}() -> ModuleSpec {{");
+    line!(out, "    {mod_ident}::spec()");
+    line!(out, "}}");
+
+    out.push('\n');
+    rust_doc(out, &spec.doc);
+    line!(out, "pub mod {mod_ident} {{");
+    line!(out, "    use super::*;\n");
+    line!(out, "    pub const NAME: &str = {:?};", spec.name);
+    line!(
+        out,
+        "    pub const SCRIPT: &str = include_str!({script:?});"
+    );
+    for op in &module.ops {
+        let upper = op.spec.name.to_uppercase();
+        line!(
+            out,
+            "    pub const OP_{upper}: OpId = OpId({});",
+            op.spec.id.0
+        );
+    }
+    line!(out, "\n    pub fn spec() -> ModuleSpec {{");
+    line!(out, "        ModuleSpec {{");
+    line!(out, "            name: NAME.into(),");
+    line!(
+        out,
+        "            version: Version::new({}, {}),",
+        spec.version.major,
+        spec.version.minor
+    );
+    line!(out, "            doc: {:?}.into(),", spec.doc);
+    let platforms: Vec<_> = spec
+        .platforms
+        .iter()
+        .map(|p| format!("Platform::{p:?}"))
+        .collect();
+    line!(
+        out,
+        "            platforms: vec![{}],",
+        platforms.join(", ")
+    );
+    line!(out, "            ops: vec![");
+    for op in &module.ops {
+        let mode = match op.spec.mode {
+            OpMode::Sync => "OpMode::Sync",
+            OpMode::Async => "OpMode::Async",
+            OpMode::Stream(StreamMode::State) => "OpMode::Stream(StreamMode::State)",
+            OpMode::Stream(StreamMode::Ordered) => "OpMode::Stream(StreamMode::Ordered)",
+        };
+        let mut expr = format!(
+            "ModuleOpSpec::new({}, {:?}, {mode})",
+            op.spec.id.0, op.spec.name
+        );
+        if !op.spec.doc.is_empty() {
+            write!(expr, ".doc({:?})", op.spec.doc).expect("write to a string");
+        }
+        for grant in &op.spec.grants {
+            write!(expr, ".grant({grant:?})").expect("write to a string");
+        }
+        if let Some(timeout_ms) = op.spec.timeout_ms {
+            write!(expr, ".timeout_ms({timeout_ms})").expect("write to a string");
+        }
+        line!(out, "                {expr},");
+    }
+    line!(out, "            ],");
+    line!(out, "            limits: ModuleLimits {{");
+    line!(
+        out,
+        "                max_arg_bytes: {},",
+        spec.limits.max_arg_bytes
+    );
+    line!(
+        out,
+        "                max_result_bytes: {},",
+        spec.limits.max_result_bytes
+    );
+    line!(
+        out,
+        "                max_queue_items: {},",
+        spec.limits.max_queue_items
+    );
+    line!(
+        out,
+        "                max_queue_bytes: {},",
+        spec.limits.max_queue_bytes
+    );
+    line!(
+        out,
+        "                default_timeout_ms: {},",
+        spec.limits.default_timeout_ms
+    );
+    line!(out, "            }},");
+    line!(out, "        }}");
+    line!(out, "    }}");
+    line!(out, "}}");
+
+    out.push('\n');
+    rust_doc(out, &spec.doc);
+    line!(out, "pub trait {type_name}Module {{");
+    for op in &module.ops {
+        if !op.spec.doc.is_empty() {
+            for part in op.spec.doc.lines() {
+                if part.is_empty() {
+                    line!(out, "    ///");
+                } else {
+                    line!(out, "    /// {part}");
+                }
+            }
+        }
+        let method = rust_ident(&op.spec.name);
+        let ret = match op.spec.mode {
+            OpMode::Sync => "Result<Value, ModuleFault>",
+            OpMode::Async => "Result<PendingWork, ModuleFault>",
+            OpMode::Stream(_) => "Result<Subscription, ModuleFault>",
+        };
+        line!(
+            out,
+            "    fn {method}(&mut self, cx: &mut Call<'_>, args: Value) -> {ret};"
+        );
+    }
+    line!(
+        out,
+        "\n    fn on_session_change(&mut self, _session: SessionGen) {{}}"
+    );
+    line!(out, "}}");
+
+    out.push('\n');
+    line!(out, "pub struct {type_name}Adapter<T>(pub T);");
+    out.push('\n');
+    line!(
+        out,
+        "impl<T: {type_name}Module> Module for {type_name}Adapter<T> {{"
+    );
+    if module.ops.is_empty() {
+        line!(
+            out,
+            "    fn call(&mut self, _cx: &mut Call<'_>, _op: OpId, _args: Value) -> Result<Reply, ModuleFault> {{"
+        );
+        line!(
+            out,
+            "        Err(ModuleFault::invalid_argument(\"unknown op\"))"
+        );
+        line!(out, "    }}");
+    } else {
+        line!(
+            out,
+            "    fn call(&mut self, cx: &mut Call<'_>, op: OpId, args: Value) -> Result<Reply, ModuleFault> {{"
+        );
+        line!(out, "        let (expected, reply) = match op {{");
+        for op in &module.ops {
+            let upper = op.spec.name.to_uppercase();
+            let method = rust_ident(&op.spec.name);
+            let (expected, wrapped) = match op.spec.mode {
+                OpMode::Sync => (
+                    "OpMode::Sync",
+                    format!("Reply::Ready(self.0.{method}(cx, args)?)"),
+                ),
+                OpMode::Async => (
+                    "OpMode::Async",
+                    format!("Reply::Pending(self.0.{method}(cx, args)?)"),
+                ),
+                OpMode::Stream(StreamMode::State) => (
+                    "OpMode::Stream(StreamMode::State)",
+                    format!("Reply::Stream(self.0.{method}(cx, args)?)"),
+                ),
+                OpMode::Stream(StreamMode::Ordered) => (
+                    "OpMode::Stream(StreamMode::Ordered)",
+                    format!("Reply::Stream(self.0.{method}(cx, args)?)"),
+                ),
+            };
+            line!(
+                out,
+                "            {mod_ident}::OP_{upper} => ({expected}, {wrapped}),"
+            );
+        }
+        line!(
+            out,
+            "            _ => return Err(ModuleFault::invalid_argument(\"unknown op\")),"
+        );
+        line!(out, "        }};");
+        line!(out, "        if !reply.matches_mode(expected) {{");
+        line!(
+            out,
+            "            return Err(ModuleFault::internal(\"reply mode mismatch\"));"
+        );
+        line!(out, "        }}");
+        line!(out, "        Ok(reply)");
+        line!(out, "    }}");
+    }
+    line!(
+        out,
+        "\n    fn on_session_change(&mut self, session: SessionGen) {{"
+    );
+    line!(out, "        self.0.on_session_change(session);");
+    line!(out, "    }}");
+    line!(out, "}}");
+}
+
+pub fn luau_module(module: &Module) -> String {
+    let mut out = format!("--!strict\n-- {MARK}. Edit `schema/` instead.\n\n");
+    out += "local std = require(\"@perigee/std\")\n\n";
+    out += "export type Fault = std.Fault\n";
+    out += "export type Pending<T> = std.Pending<T>\n";
+    out += "export type StateStream<T> = std.StateStream<T>\n";
+    out += "export type OrderedOptions = std.OrderedOptions\n";
+    out += "export type OrderedStream = std.OrderedStream\n";
+
+    for op in &module.ops {
+        let op_pascal = pascal(&op.spec.name);
+        if !op.args.is_empty() {
+            line!(out, "\nexport type {op_pascal}Args = {{");
+            for field in &op.args {
+                if !field.doc.is_empty() {
+                    luau_doc(&mut out, "\t", &field.doc);
+                }
+                luau_field(
+                    &mut out,
+                    &field.name,
+                    &luau_module_type(&field.kind),
+                    !field.required,
+                );
+            }
+            line!(out, "}}");
+        }
+        let result_type = op
+            .result
+            .as_ref()
+            .map_or_else(|| "nil".to_owned(), luau_module_type);
+        line!(out, "\nexport type {op_pascal}Result = {result_type}");
+    }
+
+    let type_name = pascal(module.short_name());
+    out.push('\n');
+    luau_doc(&mut out, "", &module.spec.doc);
+    line!(out, "export type {type_name} = {{");
+    for op in &module.ops {
+        if !op.spec.doc.is_empty() {
+            luau_doc(&mut out, "\t", &op.spec.doc);
+        }
+        if let Some(example) = &op.example
+            && !example.is_empty()
+        {
+            luau_doc(&mut out, "\t", &format!("Example: {example}"));
+        }
+        line!(out, "\tread {}: {},", op.spec.name, luau_op_signature(op));
+    }
+    line!(out, "}}");
+
+    let mod_name = &module.spec.name;
+    line!(out, "\nlocal client: {type_name} = {{");
+    for op in &module.ops {
+        let op_pascal = pascal(&op.spec.name);
+        let id = op.spec.id.0;
+        let args_param = luau_args_param(op);
+        let pass_args = if op.args.is_empty() { "nil" } else { "args" };
+        match op.spec.mode {
+            OpMode::Sync => {
+                let params = args_param.unwrap_or_default();
+                line!(
+                    out,
+                    "\t{} = function({params}): {op_pascal}Result",
+                    op.spec.name
+                );
+                line!(
+                    out,
+                    "\t\treturn std.call_sync({mod_name:?}, {id}, {pass_args})"
+                );
+                line!(out, "\tend,");
+            }
+            OpMode::Async => {
+                let params = args_param.unwrap_or_default();
+                line!(
+                    out,
+                    "\t{} = function({params}): Pending<{op_pascal}Result>",
+                    op.spec.name
+                );
+                line!(
+                    out,
+                    "\t\treturn std.call_async({mod_name:?}, {id}, {pass_args}) :: any"
+                );
+                line!(out, "\tend,");
+            }
+            OpMode::Stream(StreamMode::State) => {
+                let params = args_param.unwrap_or_default();
+                line!(
+                    out,
+                    "\t{} = function({params}): StateStream<{op_pascal}Result>",
+                    op.spec.name
+                );
+                line!(
+                    out,
+                    "\t\treturn std.subscribe_state({mod_name:?}, {id}, {pass_args})"
+                );
+                line!(out, "\tend,");
+            }
+            OpMode::Stream(StreamMode::Ordered) => {
+                let tail =
+                    format!("on_item: (item: {op_pascal}Result) -> (), options: OrderedOptions?");
+                let params = match args_param {
+                    Some(args) => format!("{args}, {tail}"),
+                    None => tail,
+                };
+                line!(
+                    out,
+                    "\t{} = function({params}): OrderedStream",
+                    op.spec.name
+                );
+                line!(
+                    out,
+                    "\t\treturn std.subscribe_ordered({mod_name:?}, {id}, {pass_args}, on_item, options)"
+                );
+                line!(out, "\tend,");
+            }
+        }
+    }
+    line!(out, "}}\n");
+    out += "return table.freeze(client)\n";
+    out
+}
+
+fn luau_args_param(op: &ModuleOp) -> Option<String> {
+    if op.args.is_empty() {
+        return None;
+    }
+    let op_pascal = pascal(&op.spec.name);
+    let optional = if op.args.iter().all(|field| !field.required) {
+        "?"
+    } else {
+        ""
+    };
+    Some(format!("args: {op_pascal}Args{optional}"))
+}
+
+fn luau_op_signature(op: &ModuleOp) -> String {
+    let op_pascal = pascal(&op.spec.name);
+    let args_param = luau_args_param(op);
+    match op.spec.mode {
+        OpMode::Sync => {
+            let params = args_param.unwrap_or_default();
+            format!("({params}) -> {op_pascal}Result")
+        }
+        OpMode::Async => {
+            let params = args_param.unwrap_or_default();
+            format!("({params}) -> Pending<{op_pascal}Result>")
+        }
+        OpMode::Stream(StreamMode::State) => {
+            let params = args_param.unwrap_or_default();
+            format!("({params}) -> StateStream<{op_pascal}Result>")
+        }
+        OpMode::Stream(StreamMode::Ordered) => {
+            let tail =
+                format!("on_item: (item: {op_pascal}Result) -> (), options: OrderedOptions?");
+            let params = match args_param {
+                Some(args) => format!("{args}, {tail}"),
+                None => tail,
+            };
+            format!("({params}) -> OrderedStream")
+        }
+    }
+}
+
+fn luau_module_type(kind: &ModuleType) -> String {
+    match kind {
+        ModuleType::Null => "nil".to_owned(),
+        ModuleType::Bool => "boolean".to_owned(),
+        ModuleType::Int | ModuleType::Number => "number".to_owned(),
+        ModuleType::String => "string".to_owned(),
+        ModuleType::Any => "any".to_owned(),
+        ModuleType::Choice(names) => names
+            .iter()
+            .map(|name| format!("{name:?}"))
+            .collect::<Vec<_>>()
+            .join(" | "),
+        ModuleType::List(inner) => format!("{{ {} }}", luau_module_type(inner)),
+        ModuleType::Map(inner) => format!("{{ [string]: {} }}", luau_module_type(inner)),
+        ModuleType::Optional(inner) => {
+            let rendered = luau_module_type(inner);
+            if rendered.contains(" | ") && !rendered.ends_with('>') {
+                format!("({rendered})?")
+            } else {
+                format!("{rendered}?")
+            }
+        }
+        ModuleType::Record(fields) => {
+            if fields.is_empty() {
+                return "{}".to_owned();
+            }
+            let rendered: Vec<_> = fields.iter().map(luau_inline_field).collect();
+            format!("{{ {} }}", rendered.join(", "))
+        }
+    }
+}
+
+fn luau_inline_field(field: &ModuleField) -> String {
+    let rendered = luau_module_type(&field.kind);
+    let optional = if field.required { "" } else { "?" };
+    let ty = if !field.required && rendered.contains(" | ") && !rendered.ends_with('>') {
+        format!("({rendered})")
+    } else {
+        rendered
+    };
+    format!("read {}: {ty}{optional}", field.name)
 }

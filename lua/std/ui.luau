@@ -2,6 +2,32 @@
 -- The only door to the engine. Rust passes its functions in, and nobody but the runtime may
 -- import this. Every change answers with nothing, or with a code and a message.
 
+export type FaultValue = {
+	read code: string,
+	read phase: string,
+	read incident: string,
+}
+
+export type ModuleOutcome = {
+	read kind: "ready" | "pending" | "stream",
+	read value: any,
+	read task: number?,
+	read stream: number?,
+	read mode: ("state" | "ordered")?,
+	read has_initial: boolean?,
+	read version: number?,
+}
+
+export type StreamEvent = {
+	read kind: "snapshot" | "patch" | "items" | "refresh_error" | "closed",
+	read version: number?,
+	read base: number?,
+	read value: any,
+	read count: number?,
+	read items: { any }?,
+	read fault: FaultValue?,
+}
+
 export type Host = {
 	-- Development builds also check for likely mistakes.
 	read debug: boolean,
@@ -9,6 +35,8 @@ export type Host = {
 	read component: (name: string, fingerprint: string) -> (number?, string?),
 	-- Where a function was written, or which line of the pack is running now.
 	read where: (fn: any?) -> string?,
+	-- Extracts a known fault code from a Rust error userdata, if any.
+	read error_code: (err: any) -> string?,
 
 	-- These work only while the engine is running a turn.
 	read open_owner: (parent: number) -> (number?, string?, string?),
@@ -30,6 +58,19 @@ export type Host = {
 	read warn: (message: string) -> (),
 	-- Asks for another turn after this one.
 	read request_turn: () -> (),
+
+	-- Module dispatch, tasks, and owner-bound subscriptions.
+	read has_module: (name: string) -> boolean,
+	read call_module: (
+		owner: number,
+		module: string,
+		op: number,
+		args: any,
+		timeout_ms: number?
+	) -> (ModuleOutcome?, string?, string?),
+	read cancel_task: (task: number) -> (),
+	read close_stream: (stream: number) -> (),
+	read request_stream_snapshot: (stream: number) -> (),
 }
 
 local host: Host = ...

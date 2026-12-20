@@ -68,3 +68,97 @@ fn bundle_holds_what_the_entry_reaches() {
     build().expect_err("a type error");
     assert_eq!(fs::read(&out).expect("the old bundle"), first);
 }
+
+#[test]
+fn bundle_manifest_records_required_and_optional_modules() {
+    let app = folder("pack-modules");
+    let builtins = repository()
+        .join("crates/perigee-builtins")
+        .canonicalize()
+        .expect("builtins");
+    write(
+        &app.join("plugins/echo/plugin.json"),
+        &serde_json::json!({
+            "id": "@acme/echo",
+            "version": "1.0",
+            "platforms": ["android", "ios"],
+            "rust": "acme_echo::Plugin",
+        })
+        .to_string(),
+    );
+    write(
+        &app.join("plugins/echo/schema/modules/echo.json"),
+        &serde_json::json!({
+            "module": "@acme/echo",
+            "version": "1.2",
+            "ops": [{ "id": 1, "name": "ping", "mode": "sync", "result": "string" }]
+        })
+        .to_string(),
+    );
+    write(
+        &app.join("plugins/sensors/plugin.json"),
+        &serde_json::json!({
+            "id": "@acme/sensors",
+            "version": "1.0",
+            "platforms": ["android"],
+            "rust": "acme_sensors::Plugin",
+        })
+        .to_string(),
+    );
+    write(
+        &app.join("plugins/sensors/schema/modules/sensors.json"),
+        &serde_json::json!({
+            "module": "@acme/sensors",
+            "version": "2.0",
+            "platforms": ["android"],
+            "ops": [{ "id": 1, "name": "steps", "mode": "sync", "result": "int" }]
+        })
+        .to_string(),
+    );
+    generate("--plugin", &app.join("plugins/echo")).expect("echo plugin");
+    generate("--plugin", &app.join("plugins/sensors")).expect("sensors plugin");
+
+    let config = serde_json::json!({
+        "id": "app",
+        "targets": {
+            "android": { "renderer": "@perigee/compose" },
+            "ios": { "renderer": "@perigee/swiftui" }
+        },
+        "packs": ["pack"],
+        "plugins": [builtins, "plugins/echo", "plugins/sensors"],
+    });
+    write(&app.join("perigee.json"), &config.to_string());
+    let pack = app.join("pack");
+    write(
+        &pack.join("pack.json"),
+        &serde_json::json!({
+            "id": "hello",
+            "version": "1.0",
+            "entry": "main.luau",
+            "modules": ["@acme/echo"],
+            "optional": { "@acme/sensors": "manual entry" }
+        })
+        .to_string(),
+    );
+    write(
+        &pack.join("main.luau"),
+        "--!strict\nlocal ui = require(\"@perigee/std\")\nlocal echo = require(\"@acme/echo\")\nreturn function() return ui.Text({ text = echo.ping() }) end\n",
+    );
+    generate("--app", &app).expect("generate app");
+
+    let out = app.join("assets/hello.bundle");
+    perigee(&[
+        "pack",
+        "build",
+        pack.to_str().expect("UTF-8"),
+        "--out",
+        out.to_str().expect("UTF-8"),
+    ])
+    .expect("build pack");
+
+    let candidate = Candidate::decode(&fs::read(&out).expect("bundle")).expect("decode");
+    let manifest = PackManifest::decode(&candidate.packs[0].manifest).expect("manifest");
+    assert!(manifest.modules.contains_key("@acme/echo"));
+    assert!(manifest.optional.contains_key("@acme/sensors"));
+    assert!(!manifest.modules.contains_key("@acme/sensors"));
+}

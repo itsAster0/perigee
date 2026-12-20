@@ -442,3 +442,417 @@ fn dot_slash_pack_path_computes_correct_luaurc_depth() {
     assert!(rc.contains("\"../.perigee/luau/perigee\""), "{rc}");
     assert!(!rc.contains("../../.perigee"), "{rc}");
 }
+
+#[test]
+fn android_only_plugin_builds_with_and_without_it_and_validates_dependencies() {
+    let app = App::new("android-only-lifecycle");
+    app.plugin(
+        "sensor",
+        "@acme/sensor",
+        json!({
+            "platforms": ["android"],
+            "requires_plugins": ["@acme/missing"],
+        }),
+    );
+    app.config(|json| {
+        json["plugins"]
+            .as_array_mut()
+            .expect("a list")
+            .push(json!("plugins/sensor"));
+    });
+
+    // Builds cleanly without selecting the Android-only plugin.
+    app.generate().expect("builds without android-only plugin");
+    assert_eq!(app.mentions("acme_sensor"), Vec::<String>::new());
+
+    // Selecting it fails with a missing dependency naming both plugins.
+    app.config(|json| {
+        json["plugins"]
+            .as_array_mut()
+            .expect("a list")
+            .push(json!("plugins/sensor"));
+        json["targets"]["android"]["include"] = json!({ "@acme/sensor": "device telemetry" });
+    });
+    let error = app.generate().expect_err("missing dependency");
+    assert!(error.contains("@acme/sensor"), "{error}");
+    assert!(error.contains("@acme/missing"), "{error}");
+
+    // Switching dependency to an existing plugin allows Android build while iOS omits it.
+    app.plugin(
+        "sensor",
+        "@acme/sensor",
+        json!({
+            "platforms": ["android"],
+            "requires_plugins": ["@acme/base"],
+        }),
+    );
+    app.generate().expect("builds with android-only plugin");
+    assert!(app.reasons("android").contains_key("@acme/sensor"));
+    assert!(app.reasons("android").contains_key("@acme/base"));
+    assert!(!app.reasons("ios").contains_key("@acme/sensor"));
+}
+
+#[test]
+fn unaccepted_and_conflicting_native_requirements_are_rejected() {
+    let app = App::new("native-reqs");
+    app.plugin(
+        "receiver-a",
+        "@acme/receiver-a",
+        json!({
+            "platforms": ["android"],
+            "requirements": [
+                {
+                    "platform": "android",
+                    "kind": "manifest_entry",
+                    "name": "acme.sync.mode",
+                    "value": "strict"
+                },
+                {
+                    "platform": "android",
+                    "kind": "receiver",
+                    "name": "com.acme.ACTION_SYNC",
+                    "value": "com.acme.ReceiverA"
+                }
+            ]
+        }),
+    );
+    app.plugin(
+        "receiver-b",
+        "@acme/receiver-b",
+        json!({
+            "platforms": ["android"],
+            "requirements": [
+                {
+                    "platform": "android",
+                    "kind": "receiver",
+                    "name": "com.acme.ACTION_SYNC",
+                    "value": "com.acme.ReceiverB"
+                }
+            ]
+        }),
+    );
+    app.plugin(
+        "manifest-conflict",
+        "@acme/manifest-conflict",
+        json!({
+            "platforms": ["android"],
+            "requirements": [
+                {
+                    "platform": "android",
+                    "kind": "manifest_entry",
+                    "name": "acme.sync.mode",
+                    "value": "relaxed"
+                }
+            ]
+        }),
+    );
+
+    // Unaccepted requirement fails naming plugin and requirement.
+    app.config(|json| {
+        let plugins = json["plugins"].as_array_mut().expect("plugins");
+        plugins.push(json!("plugins/receiver-a"));
+        plugins.push(json!("plugins/receiver-b"));
+        plugins.push(json!("plugins/manifest-conflict"));
+        json["targets"]["android"]["include"] = json!({ "@acme/receiver-a": "sync" });
+    });
+    let error = app.generate().expect_err("unaccepted requirement");
+    assert!(error.contains("@acme/receiver-a"), "{error}");
+    assert!(error.contains("manifest_entry"), "{error}");
+    assert!(error.contains("acme.sync.mode"), "{error}");
+
+    // Accepting requirements allows the build to succeed.
+    app.config(|json| {
+        let plugins = json["plugins"].as_array_mut().expect("plugins");
+        plugins.push(json!("plugins/receiver-a"));
+        plugins.push(json!("plugins/receiver-b"));
+        plugins.push(json!("plugins/manifest-conflict"));
+        json["targets"]["android"]["include"] = json!({ "@acme/receiver-a": "sync" });
+        json["targets"]["android"]["accept_requirements"] = json!([
+            { "kind": "manifest_entry", "name": "acme.sync.mode", "value": "strict" },
+            { "kind": "receiver", "name": "com.acme.ACTION_SYNC", "value": "com.acme.ReceiverA" }
+        ]);
+    });
+    app.generate().expect("accepted requirements succeed");
+    let selection = app.selection("android");
+    let reqs = selection["requirements"].as_array().expect("requirements");
+    assert_eq!(reqs.len(), 2);
+
+    // Conflicting receiver channel across two plugins fails naming both plugins.
+    app.config(|json| {
+        let plugins = json["plugins"].as_array_mut().expect("plugins");
+        plugins.push(json!("plugins/receiver-a"));
+        plugins.push(json!("plugins/receiver-b"));
+        json["targets"]["android"]["include"] = json!({
+            "@acme/receiver-a": "sync a",
+            "@acme/receiver-b": "sync b"
+        });
+    });
+    let error = app.generate().expect_err("conflicting receiver");
+    assert!(error.contains("@acme/receiver-a"), "{error}");
+    assert!(error.contains("@acme/receiver-b"), "{error}");
+    assert!(error.contains("com.acme.ACTION_SYNC"), "{error}");
+
+    // Conflicting manifest_entry value across two plugins fails naming both plugins.
+    app.config(|json| {
+        let plugins = json["plugins"].as_array_mut().expect("plugins");
+        plugins.push(json!("plugins/receiver-a"));
+        plugins.push(json!("plugins/manifest-conflict"));
+        json["targets"]["android"]["include"] = json!({
+            "@acme/receiver-a": "sync a",
+            "@acme/manifest-conflict": "sync c"
+        });
+    });
+    let error = app.generate().expect_err("conflicting manifest_entry");
+    assert!(error.contains("@acme/receiver-a"), "{error}");
+    assert!(error.contains("@acme/manifest-conflict"), "{error}");
+    assert!(error.contains("acme.sync.mode"), "{error}");
+}
+
+#[test]
+fn platform_specific_module_optional_falls_back_and_required_blocks() {
+    let app = App::new("module-platform");
+    app.plugin(
+        "builtins",
+        "@perigee/builtins",
+        json!({ "platforms": ["android", "ios", "desktop"] }),
+    );
+    app.plugin(
+        "sensors",
+        "@acme/sensors",
+        json!({ "platforms": ["android"] }),
+    );
+    let module = json!({
+        "module": "@acme/sensors",
+        "version": "1.0",
+        "platforms": ["android"],
+        "ops": [
+            { "id": 1, "name": "read_step", "mode": "sync", "result": "int" }
+        ]
+    });
+    app.file(
+        "plugins/sensors/schema/modules/sensors.json",
+        &module.to_string(),
+    );
+    app.config(|json| {
+        json["plugins"]
+            .as_array_mut()
+            .expect("plugins")
+            .push(json!("plugins/sensors"));
+        json["targets"]["desktop"] = json!({ "renderer": "@perigee/desktop" });
+    });
+
+    // Required module in pack.json fails on unsupported desktop/iOS targets.
+    app.pack("one", json!({ "modules": ["@acme/sensors"] }), "return nil");
+    let error = app
+        .generate()
+        .expect_err("required android module on desktop/ios");
+    assert!(error.contains("@acme/sensors"), "{error}");
+    assert!(error.contains("doesn't support this target"), "{error}");
+
+    // Optional module in pack.json succeeds: active on Android, omitted cleanly on iOS & desktop.
+    app.pack(
+        "one",
+        json!({ "optional": { "@acme/sensors": "falls back to manual count" } }),
+        "return require(\"@acme/sensors\")",
+    );
+    app.generate().expect("optional fallback succeeds");
+    assert!(app.reasons("android").contains_key("@acme/sensors"));
+    assert!(!app.reasons("ios").contains_key("@acme/sensors"));
+    assert!(!app.reasons("desktop").contains_key("@acme/sensors"));
+    assert_eq!(
+        app.selection("android")["modules"],
+        json!([{ "name": "@acme/sensors", "version": "1.0", "plugin": "@acme/sensors" }])
+    );
+    assert_eq!(app.selection("ios")["modules"], json!([]));
+    assert_eq!(app.selection("desktop")["modules"], json!([]));
+    assert_eq!(
+        app.selection("desktop")["missing"],
+        json!([{ "module": "@acme/sensors", "pack": "one", "fallback": "falls back to manual count" }])
+    );
+}
+
+#[test]
+fn generated_luau_module_typechecks_in_strict_mode_with_fake_swap() {
+    let app = App::new("module-strict-check");
+    let builtins = common::repository()
+        .join("crates/perigee-builtins")
+        .canonicalize()
+        .expect("builtins");
+    app.plugin(
+        "echo",
+        "@acme/echo",
+        json!({ "platforms": ["android", "ios"] }),
+    );
+    let module = json!({
+        "module": "@acme/echo",
+        "version": "1.0",
+        "ops": [
+            {
+                "id": 1,
+                "name": "ping",
+                "mode": "sync",
+                "args": { "message": "string" },
+                "result": "string"
+            },
+            {
+                "id": 2,
+                "name": "slow",
+                "mode": "async",
+                "args": { "message": "string" },
+                "result": "string"
+            },
+            {
+                "id": 3,
+                "name": "status",
+                "mode": "state",
+                "result": { "choice": ["idle", "busy"] }
+            },
+            {
+                "id": 4,
+                "name": "events",
+                "mode": "ordered",
+                "result": "string"
+            }
+        ]
+    });
+    app.file("plugins/echo/schema/modules/echo.json", &module.to_string());
+    generate("--plugin", &app.0.join("plugins/echo")).expect("generate echo plugin");
+    app.config(|json| {
+        json["plugins"] = json!([builtins, "plugins/echo"]);
+    });
+    let main_luau = r#"--!strict
+local ui = require("@perigee/std")
+local echo = require("@acme/echo")
+
+local function useService(service: echo.Echo): string
+	local reply = service.ping({ message = "hello" })
+	local task = service.slow({ message = reply })
+	local state = service.status()
+	local stream = service.events(function(item: string)
+		local _seen = item
+	end)
+	local _s = state.value()
+	stream.close()
+	task.cancel()
+	return reply
+end
+
+local fake: echo.Echo = {
+	ping = function(args: echo.PingArgs): echo.PingResult
+		return args.message
+	end,
+	slow = function(_args: echo.SlowArgs): echo.Pending<echo.SlowResult>
+		return {
+			kind = "pending" :: "pending",
+			cancel = function() end,
+		}
+	end,
+	status = function(): echo.StateStream<echo.StatusResult>
+		return {
+			value = function(): echo.StatusResult?
+				return "idle"
+			end,
+			version = function(): number?
+				return 1
+			end,
+			error = function(): echo.Fault?
+				return nil
+			end,
+			closed = function(): boolean
+				return false
+			end,
+			close = function() end,
+		}
+	end,
+	events = function(
+		on_item: (item: echo.EventsResult) -> (),
+		_options: echo.OrderedOptions?
+	): echo.OrderedStream
+		on_item("ok")
+		return {
+			closed = function(): boolean
+				return true
+			end,
+			close = function() end,
+		}
+	end,
+}
+
+return function()
+	local a = useService(echo)
+	local b = useService(fake)
+	return ui.Text({ text = a .. b })
+end
+"#;
+    app.pack("one", json!({}), main_luau);
+    app.generate().expect("generate app");
+    perigee(&["check", app.0.join("one").to_str().expect("UTF-8")]).expect("strict luau check");
+}
+
+#[test]
+fn portable_plugin_omits_android_only_module_on_other_targets() {
+    let app = App::new("mixed-modules");
+    app.plugin(
+        "kit",
+        "@acme/kit",
+        json!({ "platforms": ["android", "ios", "desktop"] }),
+    );
+    app.file(
+        "plugins/kit/schema/modules/portable.json",
+        &json!({
+            "module": "@acme/portable",
+            "version": "1.0",
+            "ops": [{ "id": 1, "name": "ping", "mode": "sync", "result": "string" }]
+        })
+        .to_string(),
+    );
+    app.file(
+        "plugins/kit/schema/modules/android-only.json",
+        &json!({
+            "module": "@acme/android-only",
+            "version": "1.0",
+            "platforms": ["android"],
+            "ops": [{ "id": 1, "name": "vibrate", "mode": "sync" }]
+        })
+        .to_string(),
+    );
+    app.config(|json| {
+        json["plugins"]
+            .as_array_mut()
+            .expect("plugins")
+            .push(json!("plugins/kit"));
+        json["targets"]["desktop"] = json!({ "renderer": "@perigee/desktop" });
+    });
+    app.pack(
+        "one",
+        json!({
+            "modules": ["@acme/portable"],
+            "optional": { "@acme/android-only": "no haptics" }
+        }),
+        "local p = require(\"@acme/portable\")\nlocal a = require(\"@acme/android-only\")\nreturn { p, a }",
+    );
+    app.generate().expect("mixed modules generate");
+    assert_eq!(
+        app.selection("android")["modules"],
+        json!([
+            { "name": "@acme/android-only", "version": "1.0", "plugin": "@acme/kit" },
+            { "name": "@acme/portable", "version": "1.0", "plugin": "@acme/kit" },
+        ])
+    );
+    assert_eq!(
+        app.selection("ios")["modules"],
+        json!([
+            { "name": "@acme/portable", "version": "1.0", "plugin": "@acme/kit" },
+        ])
+    );
+    assert_eq!(
+        app.selection("desktop")["modules"],
+        json!([
+            { "name": "@acme/portable", "version": "1.0", "plugin": "@acme/kit" },
+        ])
+    );
+    assert_eq!(
+        app.selection("ios")["missing"],
+        json!([{ "module": "@acme/android-only", "pack": "one", "fallback": "no haptics" }])
+    );
+}

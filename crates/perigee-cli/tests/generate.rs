@@ -497,3 +497,302 @@ fn multiline_docs_stay_valid_comments_in_all_languages() {
         "{kotlin}"
     );
 }
+
+const ECHO_MODULE: &str = r#"{
+  "module": "@acme/echo",
+  "version": "1.0",
+  "doc": "Echoes messages synchronously, asynchronously, or via streams.",
+  "platforms": ["android", "ios", "desktop"],
+  "limits": {
+    "max_arg_bytes": 16384,
+    "max_result_bytes": 65536,
+    "max_queue_items": 32,
+    "max_queue_bytes": 131072,
+    "default_timeout_ms": 5000
+  },
+  "ops": [
+    {
+      "id": 1,
+      "name": "ping",
+      "mode": "sync",
+      "doc": "Returns the message immediately.",
+      "example": "echo.ping({ message = \"hi\" })",
+      "args": {
+        "message": "string",
+        "times": { "type": "int", "optional": true, "doc": "Repeat count." }
+      },
+      "result": "string"
+    },
+    {
+      "id": 2,
+      "name": "slow",
+      "mode": "async",
+      "doc": "Echoes after work completes.",
+      "grants": ["echo.async"],
+      "timeout_ms": 2500,
+      "args": {
+        "message": { "type": "string", "required": true }
+      },
+      "result": { "record": { "echoed": "string", "len": "int" } }
+    },
+    {
+      "id": 3,
+      "name": "status",
+      "mode": "state",
+      "doc": "Observes the latest status snapshot.",
+      "result": { "choice": ["idle", "busy"] }
+    },
+    {
+      "id": 4,
+      "name": "events",
+      "mode": "ordered",
+      "doc": "Delivers every event in order.",
+      "args": {
+        "channel": "string"
+      },
+      "result": { "list": "string" }
+    }
+  ]
+}"#;
+
+fn module_plugin(root: &Path, id: &str) {
+    let manifest = json!({
+        "id": id,
+        "version": "1.0",
+        "rust": "acme_echo::Plugin",
+    });
+    write(&root.join("plugin.json"), &manifest.to_string());
+}
+
+fn echo_plugin(test: &str) -> std::path::PathBuf {
+    let root = folder(test);
+    module_plugin(&root, "@acme/echo");
+    write(&root.join("schema/modules/echo.json"), ECHO_MODULE);
+    root
+}
+
+#[test]
+fn external_plugin_is_up_to_date() {
+    checked(&repository().join("tests/external-plugin")).expect("no drift");
+}
+
+#[test]
+fn module_descriptor_generates_rust_dispatch_and_strict_luau() {
+    let root = echo_plugin("module-gen");
+    generate("--plugin", &root).expect("generate");
+    checked(&root).expect("no drift");
+
+    let generated = files(&root.join("generated"));
+    assert!(generated.contains_key("rust/modules.rs"));
+    assert!(generated.contains_key("luau/echo.luau"));
+    // Pure module plugin does not emit empty component outputs.
+    assert!(!generated.contains_key("rust/components.rs"));
+
+    let rust = &generated["rust/modules.rs"];
+    for needed in [
+        "pub fn spec_echo() -> ModuleSpec",
+        "pub mod echo",
+        "pub const NAME: &str = \"@acme/echo\";",
+        "pub const OP_PING: OpId = OpId(1);",
+        "pub const OP_SLOW: OpId = OpId(2);",
+        "pub const OP_STATUS: OpId = OpId(3);",
+        "pub const OP_EVENTS: OpId = OpId(4);",
+        "OpMode::Sync",
+        "OpMode::Async",
+        "OpMode::Stream(StreamMode::State)",
+        "OpMode::Stream(StreamMode::Ordered)",
+        ".grant(\"echo.async\")",
+        ".timeout_ms(2500)",
+        "max_arg_bytes: 16384",
+        "max_result_bytes: 65536",
+        "max_queue_items: 32",
+        "max_queue_bytes: 131072",
+        "default_timeout_ms: 5000",
+        "pub trait EchoModule",
+        "fn ping(&mut self, cx: &mut Call<'_>, args: Value) -> Result<Value, ModuleFault>;",
+        "fn slow(&mut self, cx: &mut Call<'_>, args: Value) -> Result<PendingWork, ModuleFault>;",
+        "fn status(&mut self, cx: &mut Call<'_>, args: Value) -> Result<Subscription, ModuleFault>;",
+        "fn events(&mut self, cx: &mut Call<'_>, args: Value) -> Result<Subscription, ModuleFault>;",
+        "pub struct EchoAdapter<T>(pub T);",
+        "impl<T: EchoModule> Module for EchoAdapter<T>",
+        "reply.matches_mode(expected)",
+    ] {
+        assert!(rust.contains(needed), "missing `{needed}` in:\n{rust}");
+    }
+
+    let luau = &generated["luau/echo.luau"];
+    for needed in [
+        "--!strict",
+        "export type PingArgs = {",
+        "read message: string,",
+        "read times: number?,",
+        "export type PingResult = string",
+        "export type SlowResult = { read echoed: string, read len: number }",
+        "export type StatusResult = \"idle\" | \"busy\"",
+        "export type EventsResult = { string }",
+        "export type Echo = {",
+        "read ping: (args: PingArgs) -> PingResult,",
+        "read slow: (args: SlowArgs) -> Pending<SlowResult>,",
+        "read status: () -> StateStream<StatusResult>,",
+        "read events: (args: EventsArgs, on_item: (item: EventsResult) -> (), options: OrderedOptions?) -> OrderedStream,",
+        "std.call_sync(\"@acme/echo\", 1, args)",
+        "std.call_async(\"@acme/echo\", 2, args)",
+        "std.subscribe_state(\"@acme/echo\", 3, nil)",
+        "std.subscribe_ordered(\"@acme/echo\", 4, args, on_item, options)",
+        "table.freeze(",
+    ] {
+        assert!(luau.contains(needed), "missing `{needed}` in:\n{luau}");
+    }
+
+    // Drift detection catches edits to generated module files.
+    let rust_path = root.join("generated/rust/modules.rs");
+    let original = fs::read_to_string(&rust_path).expect("modules.rs");
+    write(&rust_path, &format!("{original}\n"));
+    let error = checked(&root).expect_err("drifted modules.rs");
+    assert!(error.contains("modules.rs"), "{error}");
+    generate("--plugin", &root).expect("repair");
+    checked(&root).expect("repaired");
+}
+
+#[test]
+fn module_output_is_deterministic_and_docs_preserve_structure() {
+    let one = folder("mod-order-one");
+    let two = folder("mod-order-two");
+    module_plugin(&one, "@acme/suite");
+    module_plugin(&two, "@acme/suite");
+    let second = ECHO_MODULE.replace("@acme/echo", "@acme/beta");
+    write(&one.join("schema/modules/echo.json"), ECHO_MODULE);
+    write(&one.join("schema/modules/beta.json"), &second);
+    write(&two.join("schema/modules/zzz.json"), ECHO_MODULE);
+    write(&two.join("schema/modules/aaa.json"), &second);
+    generate("--plugin", &one).expect("one");
+    generate("--plugin", &two).expect("two");
+    assert_eq!(files(&one.join("generated")), files(&two.join("generated")));
+
+    // Changing only doc text preserves op constants, trait methods and Luau signatures.
+    let noted = ECHO_MODULE.replace(
+        "Returns the message immediately.",
+        "Updated documentation line.",
+    );
+    write(&one.join("schema/modules/echo.json"), &noted);
+    generate("--plugin", &one).expect("doc change");
+    let rust = &files(&one.join("generated"))["rust/modules.rs"];
+    assert!(rust.contains("pub const OP_PING: OpId = OpId(1);"));
+    assert!(rust.contains(
+        "fn ping(&mut self, cx: &mut Call<'_>, args: Value) -> Result<Value, ModuleFault>;"
+    ));
+    let luau = &files(&one.join("generated"))["luau/echo.luau"];
+    assert!(luau.contains("read ping: (args: PingArgs) -> PingResult,"));
+}
+
+#[test]
+fn invalid_module_descriptors_are_rejected_with_details() {
+    let root = echo_plugin("mod-invalid");
+    let cases = [
+        ("\"id\": 2,", "\"id\": 1,", "both use op ID 1"),
+        ("\"id\": 1,", "\"id\": 0,", "ID must be at least 1"),
+        (
+            "\"name\": \"slow\",",
+            "\"name\": \"ping\",",
+            "`ping` is used twice",
+        ),
+        (
+            "\"mode\": \"sync\",",
+            "\"mode\": \"bogus\",",
+            "invalid mode `bogus`",
+        ),
+        (
+            "\"max_arg_bytes\": 16384,",
+            "\"max_arg_bytes\": 0,",
+            "max_arg_bytes must be positive",
+        ),
+        (
+            "\"max_queue_items\": 32,",
+            "\"max_queue_items\": 0,",
+            "max_queue_items must be positive",
+        ),
+        (
+            "\"default_timeout_ms\": 5000",
+            "\"default_timeout_ms\": 0",
+            "default_timeout_ms must be positive",
+        ),
+        (
+            "\"timeout_ms\": 2500,",
+            "\"timeout_ms\": 0,",
+            "timeout_ms must be positive",
+        ),
+        ("\"@acme/echo\"", "\"@other/echo\"", "must be in @acme"),
+        (
+            "\"version\": \"1.0\"",
+            "\"version\": \"bad\"",
+            "is not a version",
+        ),
+    ];
+    for (from, to, expected) in cases {
+        let changed = ECHO_MODULE.replacen(from, to, 1);
+        assert_ne!(changed, ECHO_MODULE, "{from}");
+        write(&root.join("schema/modules/echo.json"), &changed);
+        let error = generate("--plugin", &root).expect_err(expected);
+        assert!(
+            error.contains(expected),
+            "expected `{expected}` in: {error}"
+        );
+        assert!(error.contains("echo.json"), "{error}");
+        assert!(!root.join("generated").exists(), "wrote output for {to}");
+    }
+}
+
+#[test]
+fn duplicate_modules_across_files_name_both_files() {
+    let root = echo_plugin("mod-twice");
+    write(&root.join("schema/modules/other.json"), ECHO_MODULE);
+    let error = generate("--plugin", &root).expect_err("duplicate module");
+    for part in ["echo.json", "other.json", "@acme/echo"] {
+        assert!(error.contains(part), "{error}");
+    }
+}
+
+#[test]
+fn multi_provider_scaling_generates_deterministically() {
+    for count in [0usize, 1, 10, 50] {
+        let one = folder(&format!("scale-{count}-a"));
+        let two = folder(&format!("scale-{count}-b"));
+        plugin(&one, "@acme/scale");
+        plugin(&two, "@acme/scale");
+        for i in 0..count {
+            let comp = CHIP
+                .replace("@acme/chip", &format!("@acme/comp-{i:02}"))
+                .replace("\"Chip\"", &format!("\"Comp{i:02}\""));
+            let module = ECHO_MODULE.replace("@acme/echo", &format!("@acme/mod-{i:02}"));
+            write(&one.join(format!("schema/components/c-{i:02}.json")), &comp);
+            write(&one.join(format!("schema/modules/m-{i:02}.json")), &module);
+            let rev = count - 1 - i;
+            write(
+                &two.join(format!("schema/components/z-{rev:02}.json")),
+                &comp,
+            );
+            write(
+                &two.join(format!("schema/modules/z-{rev:02}.json")),
+                &module,
+            );
+        }
+        generate("--plugin", &one).expect("generate one");
+        checked(&one).expect("check one");
+        generate("--plugin", &two).expect("generate two");
+        let gen_one = files(&one.join("generated"));
+        let gen_two = files(&two.join("generated"));
+        assert_eq!(gen_one, gen_two, "deterministic for count={count}");
+        if count == 0 {
+            assert!(!gen_one.contains_key("rust/modules.rs"));
+        } else {
+            assert!(gen_one.contains_key("rust/modules.rs"));
+            assert!(gen_one.contains_key("rust/components.rs"));
+            for i in 0..count {
+                assert!(
+                    gen_one.contains_key(&format!("luau/mod-{i:02}.luau")),
+                    "missing mod-{i:02}.luau"
+                );
+            }
+        }
+    }
+}

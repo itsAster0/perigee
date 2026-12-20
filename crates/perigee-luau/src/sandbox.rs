@@ -1,6 +1,7 @@
 //! One Luau state with a heap ceiling, a time budget and no way for scripts to hide a breach.
 
 use std::cell::Cell;
+use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -55,6 +56,27 @@ pub enum Breach {
     Panic,
 }
 
+/// An import or module access refused by pack declaration or host availability.
+#[derive(Debug)]
+pub struct DeniedError(pub String);
+
+impl fmt::Display for DeniedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DeniedError {}
+
+/// Returns whether `error` (or its wrapped cause) is a [`DeniedError`].
+pub fn is_denied(error: &Error) -> bool {
+    match error {
+        Error::ExternalError(cause) => cause.is::<DeniedError>(),
+        Error::CallbackError { cause, .. } | Error::WithContext { cause, .. } => is_denied(cause),
+        _ => false,
+    }
+}
+
 /// Why a call into the sandbox didn't finish.
 #[derive(Debug)]
 pub enum Stop {
@@ -68,6 +90,7 @@ impl Stop {
             Self::Breach(Breach::Heap) => FaultCode::Limit,
             Self::Breach(Breach::Time) => FaultCode::Deadline,
             Self::Breach(Breach::Panic) => FaultCode::Internal,
+            Self::Script(error) if is_denied(error) => FaultCode::Denied,
             Self::Script(_) => FaultCode::Script,
         }
     }

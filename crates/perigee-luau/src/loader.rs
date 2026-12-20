@@ -2,7 +2,7 @@
 //! already holds, or nowhere.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ use mlua::{Error, Function, Lua, Table, Value};
 use perigee_sdk::Scripts;
 use perigee_types::pack::Program;
 
-use crate::sandbox::{Sandbox, evaluate};
+use crate::sandbox::{DeniedError, Sandbox, evaluate};
 
 /// A script that ships with the engine.
 #[derive(Clone, Copy, Debug)]
@@ -41,6 +41,8 @@ pub const RUNTIME: &[RuntimeModule] = runtime! {
     false "owner"
     false "signals"
     true "std"
+    false "streams"
+    false "tasks"
     false "theme"
     false "ui"
 };
@@ -79,6 +81,7 @@ pub struct Loader {
     sandbox: Rc<Sandbox>,
     scripts: Arc<Scripts>,
     host: Table,
+    declared: Rc<RefCell<BTreeSet<String>>>,
     pack: RefCell<BTreeMap<String, Arc<str>>>,
     modules: RefCell<BTreeMap<Module, State>>,
 }
@@ -89,6 +92,7 @@ impl Loader {
         sandbox: Rc<Sandbox>,
         scripts: Arc<Scripts>,
         host: Table,
+        declared: Rc<RefCell<BTreeSet<String>>>,
     ) -> Result<Rc<Self>, Error> {
         for name in scripts.keys() {
             if runtime(name).is_some() {
@@ -99,6 +103,7 @@ impl Loader {
             sandbox,
             scripts,
             host,
+            declared,
             pack: RefCell::default(),
             modules: RefCell::default(),
         }))
@@ -114,6 +119,8 @@ impl Loader {
     /// Runs the entry module, which must return the function that builds the screen.
     pub fn entry(self: &Rc<Self>, lua: &Lua, program: &Program) -> mlua::Result<Function> {
         self.pack.replace(program.sources.clone());
+        self.declared
+            .replace(program.modules.iter().cloned().collect());
         let value = self.load(lua, Module::Pack(program.entry.clone()))?;
         value.as_function().cloned().ok_or_else(|| {
             let (entry, kind) = (&program.entry, value.type_name());
@@ -123,16 +130,54 @@ impl Loader {
         })
     }
 
+    fn host_has_module(&self, name: &str) -> mlua::Result<bool> {
+        let check: Option<Function> = self.host.raw_get("_is_host_module")?;
+        match check {
+            Some(function) => function.call(name),
+            None => Ok(false),
+        }
+    }
+
     fn resolve(&self, from: &Module, name: &str) -> mlua::Result<Module> {
         let refuse = |why: &str| Err(Error::runtime(format!("can't import `{name}`: {why}")));
+        let denied = |why: &str| {
+            Err(Error::external(DeniedError(format!(
+                "can't import `{name}`: {why}"
+            ))))
+        };
         if name.starts_with('@') {
             let inside = matches!(from, Module::Runtime(_));
-            return match runtime(name) {
-                Some(module) if module.public || inside => Ok(Module::Runtime(name.to_owned())),
-                Some(_) => refuse("it is private to the engine"),
-                None if self.scripts.contains_key(name) => Ok(Module::Plugin(name.to_owned())),
-                None => refuse("this app doesn't have it"),
-            };
+            if let Some(module) = runtime(name) {
+                return if module.public || inside {
+                    Ok(Module::Runtime(name.to_owned()))
+                } else {
+                    refuse("it is private to the engine")
+                };
+            }
+            if inside {
+                return if self.scripts.contains_key(name) {
+                    Ok(Module::Plugin(name.to_owned()))
+                } else {
+                    refuse("this app doesn't have it")
+                };
+            }
+            let declared = self.declared.borrow().contains(name);
+            if declared {
+                if !self.host_has_module(name)? {
+                    return denied("module is unavailable or not granted");
+                }
+                if self.scripts.contains_key(name) {
+                    return Ok(Module::Plugin(name.to_owned()));
+                }
+                return denied("module script is unavailable");
+            }
+            if self.host_has_module(name)? {
+                return denied("module is not declared by this pack");
+            }
+            if self.scripts.contains_key(name) {
+                return Ok(Module::Plugin(name.to_owned()));
+            }
+            return refuse("this app doesn't have it");
         }
         let Module::Pack(path) = from else {
             return refuse("only packs have files");

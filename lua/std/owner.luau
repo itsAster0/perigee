@@ -3,7 +3,7 @@
 
 local host = require("@perigee/ui")
 
-export type Phase = "setup" | "getter" | "effect" | "event"
+export type Phase = "setup" | "getter" | "effect" | "event" | "task" | "subscription"
 
 -- Anything that went wrong, in a form that can travel and be reported once.
 export type Failure = {
@@ -45,11 +45,12 @@ export type Scope = {
 	bound: { number },
 }
 
-export type Handler = { read call: (...any) -> (), read boundary: Boundary }
+export type Handler = { read call: (...any) -> (), read boundary: Boundary, read scope: Scope }
 
 -- What is running. `run` sets it and puts it back.
 local now = {
 	scope = nil :: Scope?,
+	task_scope = nil :: Scope?,
 	reader = nil :: Reader?,
 	-- Inside a calculation, which must not change anything.
 	pure = false,
@@ -94,6 +95,10 @@ local function to_failure(err: any, phase: Phase): Failure
 		return new_failure("script", phase, err, false)
 	elseif type(err) == "userdata" then
 		-- Only Rust makes these, so describing one runs no script.
+		local code = host.error_code(err)
+		if code then
+			return new_failure(code, phase, tostring(err), true)
+		end
 		return new_failure("script", phase, tostring(err), false)
 	end
 	-- A table could have a `__tostring` that fails or tells too much.
@@ -133,6 +138,7 @@ end
 
 export type Context = {
 	scope: Scope?,
+	task_scope: Scope?,
 	reader: Reader?,
 	pure: boolean?,
 	untracked: boolean?,
@@ -141,15 +147,18 @@ export type Context = {
 
 -- Returns `true` and the result, or `false` and the failure. Both can be nil or false.
 local function run(context: Context, fn: (...any) -> any, ...: any): (boolean, any)
-	local scope, reader, pure = now.scope, now.reader, now.pure
+	local scope, task_scope = now.scope, now.task_scope
+	local reader, pure = now.reader, now.pure
 	local phase, untracked = now.phase, now.untracked
-	now.scope, now.reader, now.pure = context.scope, context.reader, context.pure or false
+	now.scope, now.task_scope = context.scope, context.task_scope
+	now.reader, now.pure = context.reader, context.pure or false
 	now.phase, now.untracked = context.phase, context.untracked or false
 	local ok, result = protect(fn, ...)
 	if not ok then
 		result = to_failure(result, context.phase)
 	end
-	now.scope, now.reader, now.pure = scope, reader, pure
+	now.scope, now.task_scope = scope, task_scope
+	now.reader, now.pure = reader, pure
 	now.phase, now.untracked = phase, untracked
 	return ok, result
 end
@@ -185,6 +194,21 @@ local function current(what: string): Scope
 		return raise("invalid_argument", `{what} can't be used in a getter or computed`)
 	elseif not scope then
 		return raise("invalid_argument", `{what} needs a component, an effect or a branch around it`)
+	elseif scope.closed then
+		return raise("stale_handle", "this part of the screen is gone")
+	end
+	return scope
+end
+
+local function task_scope(what: string): Scope
+	local scope = now.scope or now.task_scope
+	if now.pure then
+		return raise("invalid_argument", `{what} can't be used in a getter or computed`)
+	elseif not scope then
+		return raise(
+			"invalid_argument",
+			`{what} needs a component, an effect, a branch or an event around it`
+		)
 	elseif scope.closed then
 		return raise("stale_handle", "this part of the screen is gone")
 	end
@@ -295,12 +319,14 @@ return {
 	handlers = handlers,
 	terminal = terminal,
 	new_failure = new_failure,
+	to_failure = to_failure,
 	raise = raise,
 	expect = expect,
 	report = report,
 	run = run,
 	open = open,
 	current = current,
+	task_scope = task_scope,
 	host_owner = host_owner,
 	unlink = unlink,
 	dispose = dispose,

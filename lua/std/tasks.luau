@@ -1,0 +1,405 @@
+--!strict
+-- Scoped module calls and owner-bound coroutine tasks.
+
+local host = require("@perigee/ui")
+local owner = require("@perigee/owner")
+local signals = require("@perigee/signals")
+
+type Scope = owner.Scope
+
+export type Pending<T> = {
+	read kind: "pending",
+	read cancel: () -> (),
+	read _value: (() -> T)?,
+}
+
+export type TaskHandle = {
+	read cancel: () -> (),
+	read done: () -> boolean,
+}
+
+type PendingRecord = {
+	task_id: number,
+	owner_id: number,
+	scope: Scope,
+	state: "pending" | "awaited" | "resolved" | "consumed" | "cancelled",
+	waiter: TaskRecord?,
+	token: number?,
+	ok: boolean?,
+	result: any,
+}
+
+type TaskRecord = {
+	scope: Scope,
+	thread: thread,
+	done: boolean,
+	cancelled: boolean,
+	active_token: number?,
+	active_pending: PendingRecord?,
+}
+
+local AWAIT_SENTINEL: any = table.freeze({})
+
+local next_token = 0
+local current_task: TaskRecord? = nil
+
+local pending_by_id: { [number]: PendingRecord } = {}
+local pending_by_handle: { [any]: PendingRecord } = setmetatable({}, { __mode = "k" }) :: any
+local pending_by_scope: { [Scope]: { [PendingRecord]: true } } = {}
+local tasks_by_scope: { [Scope]: { [TaskRecord]: true } } = {}
+
+local function validate_call_args(module: any, op: any, timeout_ms: any)
+	if type(module) ~= "string" then
+		owner.raise("invalid_argument", `module must be a string, received {type(module)}`)
+	end
+	if type(op) ~= "number" or op ~= op or op < 1 or op > 65535 or math.floor(op) ~= op then
+		owner.raise("invalid_argument", "op must be an integer between 1 and 65535")
+	end
+	if timeout_ms ~= nil then
+		if
+			type(timeout_ms) ~= "number"
+			or timeout_ms ~= timeout_ms
+			or timeout_ms < 1
+			or timeout_ms == math.huge
+			or math.floor(timeout_ms) ~= timeout_ms
+		then
+			owner.raise("invalid_argument", "timeout_ms must be a positive integer")
+		end
+	end
+end
+
+local function detach_pending(rec: PendingRecord)
+	local set = pending_by_scope[rec.scope]
+	if set then
+		set[rec] = nil
+	end
+end
+
+local function detach_task(task: TaskRecord)
+	local set = tasks_by_scope[task.scope]
+	if set then
+		set[task] = nil
+	end
+end
+
+local function cancel_pending(rec: PendingRecord)
+	if rec.state == "cancelled" or rec.state == "consumed" then
+		return
+	end
+	local state = rec.state
+	rec.state = "cancelled"
+	rec.waiter = nil
+	rec.token = nil
+	rec.result = nil
+	detach_pending(rec)
+	if state == "pending" or state == "awaited" then
+		if pending_by_id[rec.task_id] == rec then
+			pending_by_id[rec.task_id] = nil
+		end
+		host.cancel_task(rec.task_id)
+	end
+end
+
+local function attach_pending(scope: Scope, rec: PendingRecord)
+	local set = pending_by_scope[scope]
+	if not set then
+		set = {}
+		pending_by_scope[scope] = set
+		table.insert(scope.cleanups, function()
+			local active = pending_by_scope[scope]
+			pending_by_scope[scope] = nil
+			if active then
+				for item in active do
+					cancel_pending(item)
+				end
+			end
+		end)
+	end
+	set[rec] = true
+end
+
+local function cancel_task(task: TaskRecord)
+	if task.done then
+		return
+	end
+	task.done = true
+	task.cancelled = true
+	task.active_token = nil
+	local active_pending = task.active_pending
+	task.active_pending = nil
+	detach_task(task)
+	if active_pending then
+		cancel_pending(active_pending)
+	end
+	if coroutine.status(task.thread) == "suspended" then
+		coroutine.close(task.thread)
+	end
+end
+
+local function attach_task(scope: Scope, task: TaskRecord)
+	local set = tasks_by_scope[scope]
+	if not set then
+		set = {}
+		tasks_by_scope[scope] = set
+		table.insert(scope.cleanups, function()
+			local active = tasks_by_scope[scope]
+			tasks_by_scope[scope] = nil
+			if active then
+				for item in active do
+					cancel_task(item)
+				end
+			end
+		end)
+	end
+	set[task] = true
+end
+
+local function cleanup_wrong_outcome(outcome: host.ModuleOutcome)
+	if outcome.kind == "pending" and outcome.task then
+		host.cancel_task(outcome.task)
+	elseif outcome.kind == "stream" and outcome.stream then
+		host.close_stream(outcome.stream)
+	end
+end
+
+local function has_module(name: string): boolean
+	if type(name) ~= "string" then
+		owner.raise("invalid_argument", `has_module expects a string, received {type(name)}`)
+	end
+	return host.has_module(name)
+end
+
+local function call_sync(module: string, op: number, args: any, timeout_ms: number?): any
+	local scope = owner.task_scope("call_sync")
+	validate_call_args(module, op, timeout_ms)
+	local outcome, code, message =
+		host.call_module(owner.host_owner(scope), module, op, args, timeout_ms)
+	if not outcome then
+		return owner.raise(code or "internal", message or "refused")
+	end
+	if outcome.kind ~= "ready" then
+		cleanup_wrong_outcome(outcome)
+		return owner.raise("internal", `sync operation returned {outcome.kind}`)
+	end
+	return outcome.value
+end
+
+local function call_async(module: string, op: number, args: any, timeout_ms: number?): Pending<any>
+	local scope = owner.task_scope("call_async")
+	validate_call_args(module, op, timeout_ms)
+	local owner_id = owner.host_owner(scope)
+	local outcome, code, message = host.call_module(owner_id, module, op, args, timeout_ms)
+	if not outcome then
+		return owner.raise(code or "internal", message or "refused")
+	end
+	if outcome.kind ~= "pending" or not outcome.task then
+		cleanup_wrong_outcome(outcome)
+		return owner.raise("internal", `async operation returned {outcome.kind}`)
+	end
+	local rec: PendingRecord = {
+		task_id = outcome.task,
+		owner_id = owner_id,
+		scope = scope,
+		state = "pending",
+		waiter = nil,
+		token = nil,
+		ok = nil,
+		result = nil,
+	}
+	pending_by_id[rec.task_id] = rec
+	attach_pending(scope, rec)
+	local handle: Pending<any> = {
+		kind = "pending" :: "pending",
+		cancel = function()
+			cancel_pending(rec)
+		end,
+	}
+	table.freeze(handle)
+	pending_by_handle[handle] = rec
+	return handle
+end
+
+local function fault_to_failure(fault: any): owner.Failure
+	if type(fault) == "table" and type(fault.code) == "string" then
+		local incident = if type(fault.incident) == "string" then fault.incident else "0"
+		return owner.new_failure(fault.code, "task", `{fault.code} in task ({incident})`, true)
+	end
+	return owner.new_failure("internal", "task", "task failed", true)
+end
+
+local function deliver_await_result(ok: boolean, payload: any): any
+	if ok then
+		return payload
+	end
+	error(fault_to_failure(payload), 0)
+end
+
+local function await<T>(handle: Pending<T>): T
+	local task = current_task
+	if not task or not coroutine.isyieldable() then
+		return owner.raise("invalid_argument", "await can only be used inside spawn")
+	end
+	local rec = pending_by_handle[handle]
+	if not rec then
+		return owner.raise("invalid_argument", "await expects a pending handle")
+	end
+	if rec.state == "consumed" or rec.state == "awaited" then
+		return owner.raise("stale_handle", "this pending handle was already awaited")
+	end
+	if rec.state == "cancelled" or rec.scope.closed then
+		return owner.raise("cancelled", "this pending handle was cancelled")
+	end
+	if rec.state == "resolved" then
+		local ok = rec.ok == true
+		local result = rec.result
+		rec.state = "consumed"
+		rec.result = nil
+		detach_pending(rec)
+		return deliver_await_result(ok, result)
+	end
+	next_token += 1
+	local token = next_token
+	rec.state = "awaited"
+	rec.waiter = task
+	rec.token = token
+	task.active_token = token
+	task.active_pending = rec
+	local ok, payload = coroutine.yield(AWAIT_SENTINEL, token)
+	return deliver_await_result(ok, payload)
+end
+
+local function step_task(task: TaskRecord, ...: any)
+	if task.done or task.cancelled or task.scope.closed then
+		return
+	end
+	local now = owner.now
+	local prev_scope, prev_task_scope = now.scope, now.task_scope
+	local prev_reader, prev_pure = now.reader, now.pure
+	local prev_phase, prev_untracked = now.phase, now.untracked
+	local prev_task = current_task
+
+	now.scope = nil
+	now.task_scope = task.scope
+	now.reader = nil
+	now.pure = false
+	now.phase = "task"
+	now.untracked = true
+	current_task = task
+
+	local ok, first, second = coroutine.resume(task.thread, ...)
+
+	current_task = prev_task
+	now.scope, now.task_scope = prev_scope, prev_task_scope
+	now.reader, now.pure = prev_reader, prev_pure
+	now.phase, now.untracked = prev_phase, prev_untracked
+
+	if not ok then
+		task.done = true
+		task.active_token = nil
+		task.active_pending = nil
+		detach_task(task)
+		if not task.cancelled and not task.scope.closed then
+			task.scope.boundary.fail(owner.to_failure(first, "task"))
+		end
+		return
+	end
+
+	if coroutine.status(task.thread) == "dead" then
+		task.done = true
+		task.active_token = nil
+		task.active_pending = nil
+		detach_task(task)
+		return
+	end
+
+	-- Only yields originating from `await` are permitted inside a spawned task.
+	if not rawequal(first, AWAIT_SENTINEL) or second ~= task.active_token then
+		cancel_task(task)
+		if not task.scope.closed then
+			task.scope.boundary.fail(
+				owner.new_failure("script", "task", "can't yield directly inside a task; use await", true)
+			)
+		end
+	end
+end
+
+local function spawn(fn: () -> ()): TaskHandle
+	local scope = owner.task_scope("spawn")
+	if type(fn) ~= "function" then
+		owner.raise("invalid_argument", `spawn expects a function, received {type(fn)}`)
+	end
+	local task: TaskRecord = {
+		scope = scope,
+		thread = coroutine.create(fn),
+		done = false,
+		cancelled = false,
+		active_token = nil,
+		active_pending = nil,
+	}
+	attach_task(scope, task)
+	step_task(task)
+	return table.freeze({
+		cancel = function()
+			cancel_task(task)
+		end,
+		done = function(): boolean
+			return task.done
+		end,
+	})
+end
+
+local function on_task_resolved(task_id: number, owner_id: number, ok: boolean, payload: any)
+	local rec = pending_by_id[task_id]
+	if not rec then
+		return
+	end
+	pending_by_id[task_id] = nil
+	if rec.owner_id ~= owner_id or rec.scope.closed then
+		rec.state = "cancelled"
+		rec.waiter = nil
+		rec.token = nil
+		rec.result = nil
+		detach_pending(rec)
+		return
+	end
+	if rec.state == "pending" then
+		rec.state = "resolved"
+		rec.ok = ok
+		rec.result = payload
+		return
+	end
+	if rec.state ~= "awaited" then
+		detach_pending(rec)
+		return
+	end
+	local waiter = rec.waiter
+	local token = rec.token
+	rec.state = "consumed"
+	rec.waiter = nil
+	rec.token = nil
+	detach_pending(rec)
+	if
+		not waiter
+		or waiter.done
+		or waiter.cancelled
+		or waiter.scope.closed
+		or waiter.active_token ~= token
+		or coroutine.status(waiter.thread) ~= "suspended"
+	then
+		return
+	end
+	waiter.active_token = nil
+	waiter.active_pending = nil
+	signals.batch(function()
+		step_task(waiter, ok, payload)
+	end)
+end
+
+return {
+	has_module = has_module,
+	call_sync = call_sync,
+	call_async = call_async,
+	spawn = spawn,
+	await = await,
+	on_task_resolved = on_task_resolved,
+}

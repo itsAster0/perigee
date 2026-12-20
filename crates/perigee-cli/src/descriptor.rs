@@ -1,13 +1,17 @@
-//! Component descriptors, from JSON to a checked `ComponentSpec`.
+//! Component and module descriptors, from JSON to checked specs.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use perigee_types::schema::{
     A11yRole, A11ySpec, ChildRule, ComponentSpec, Effect, EventSpec, Frame, Kind, Measure, Name,
     Platform, PropSpec, RoleSource, TextRecipe, TextRole, Variants,
 };
 use perigee_types::shared::{self, Group};
-use perigee_types::{EventId, EventSet, PropId, Value};
+use perigee_types::{
+    EventId, EventSet, ModuleLimits, ModuleOpSpec, ModuleSpec, NativeRequirementKind, OpMode,
+    PropId, StreamMode, Value,
+};
 use serde::Deserialize;
 
 use crate::Result;
@@ -18,8 +22,72 @@ pub struct Component {
     pub luau: String,
     pub doc: String,
     pub spec: ComponentSpec,
+    /// CLI-level target platforms (`android`, `ios`, `desktop`). Empty means all platforms.
+    pub platforms: Vec<PlatformJson>,
     /// Notes for authors, keyed by prop or event name.
     pub docs: BTreeMap<String, String>,
+}
+
+impl Component {
+    pub fn supports_platform(&self, target: PlatformJson) -> bool {
+        self.platforms.is_empty() || self.platforms.contains(&target)
+    }
+}
+
+/// A parsed module descriptor, with typed argument/result schemas for codegen.
+pub struct Module {
+    pub spec: ModuleSpec,
+    /// CLI-level target platforms (`android`, `ios`, `desktop`). Empty means all platforms.
+    pub platforms: Vec<PlatformJson>,
+    pub ops: Vec<ModuleOp>,
+}
+
+impl Module {
+    /// `echo` in `@example/echo`.
+    pub fn short_name(&self) -> &str {
+        self.spec
+            .name
+            .split('/')
+            .next_back()
+            .unwrap_or(self.spec.name.as_ref())
+    }
+
+    pub fn supports_platform(&self, target: PlatformJson) -> bool {
+        self.platforms.is_empty() || self.platforms.contains(&target)
+    }
+}
+
+/// One operation in a module descriptor, carrying its `ModuleOpSpec` plus typed schemas.
+pub struct ModuleOp {
+    pub spec: ModuleOpSpec,
+    pub args: Vec<ModuleField>,
+    pub result: Option<ModuleType>,
+    pub example: Option<String>,
+}
+
+/// One named argument or record field in a module descriptor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModuleField {
+    pub name: String,
+    pub kind: ModuleType,
+    pub required: bool,
+    pub doc: String,
+}
+
+/// Plain-data schema type for module operation arguments and results.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModuleType {
+    Null,
+    Bool,
+    Int,
+    Number,
+    String,
+    Any,
+    Choice(Vec<String>),
+    List(Box<ModuleType>),
+    Map(Box<ModuleType>),
+    Optional(Box<ModuleType>),
+    Record(Vec<ModuleField>),
 }
 
 #[derive(Deserialize)]
@@ -54,18 +122,99 @@ enum Children {
     Many,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlatformJson {
     Android,
     Ios,
+    Desktop,
 }
 
-impl From<PlatformJson> for Platform {
-    fn from(platform: PlatformJson) -> Self {
-        match platform {
-            PlatformJson::Android => Self::Android,
-            PlatformJson::Ios => Self::Ios,
+impl PlatformJson {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Android => "android",
+            Self::Ios => "ios",
+            Self::Desktop => "desktop",
+        }
+    }
+
+    pub const fn runtime(self) -> Option<Platform> {
+        match self {
+            Self::Android => Some(Platform::Android),
+            Self::Ios => Some(Platform::Ios),
+            Self::Desktop => None,
+        }
+    }
+}
+
+impl fmt::Display for PlatformJson {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequirementKindJson {
+    Permission,
+    ManifestEntry,
+    Dependency,
+    Receiver,
+    Lifecycle,
+    UsageDescription,
+    Entitlement,
+}
+
+impl RequirementKindJson {
+    pub const fn name(self) -> &'static str {
+        self.to_native().name()
+    }
+
+    pub const fn to_native(self) -> NativeRequirementKind {
+        match self {
+            Self::Permission => NativeRequirementKind::Permission,
+            Self::ManifestEntry => NativeRequirementKind::ManifestEntry,
+            Self::Dependency => NativeRequirementKind::Dependency,
+            Self::Receiver => NativeRequirementKind::Receiver,
+            Self::Lifecycle => NativeRequirementKind::Lifecycle,
+            Self::UsageDescription => NativeRequirementKind::UsageDescription,
+            Self::Entitlement => NativeRequirementKind::Entitlement,
+        }
+    }
+}
+
+impl fmt::Display for RequirementKindJson {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// One platform build or wiring requirement declared in `plugin.json` or accepted in `perigee.json`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequirementJson {
+    pub platform: PlatformJson,
+    pub kind: RequirementKindJson,
+    pub name: String,
+    #[serde(default)]
+    pub value: Option<String>,
+}
+
+impl RequirementJson {
+    pub fn validate(&self) -> Result<()> {
+        if self.name.trim().is_empty() {
+            return Err(format!("requirement `{}` name cannot be empty", self.kind));
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for RequirementJson {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.value {
+            Some(value) => write!(f, "{} {} {}={value}", self.platform, self.kind, self.name),
+            None => write!(f, "{} {} {}", self.platform, self.kind, self.name),
         }
     }
 }
@@ -208,7 +357,7 @@ struct EventJson {
 }
 
 /// Fails with the reason alone. The caller knows the file.
-pub fn parse(text: &str, scope: &str, platforms: &[Platform]) -> Result<Component> {
+pub fn parse(text: &str, scope: &str, platforms: &[PlatformJson]) -> Result<Component> {
     let json: Descriptor = serde_json::from_str(text).map_err(|error| error.to_string())?;
     qualified(&json.component)?;
     if json.component.split('/').next() != Some(scope) {
@@ -267,19 +416,31 @@ pub fn parse(text: &str, scope: &str, platforms: &[Platform]) -> Result<Componen
             role: a11y_role(&json.a11y.role)?,
             name_from: find.optional(json.a11y.name_from.as_ref(), "text", is_text)?,
         },
-        platforms: match json.platforms {
-            Some(listed) => listed.into_iter().map(Platform::from).collect(),
-            None => platforms.to_vec(),
+        platforms: {
+            let cli_platforms = match &json.platforms {
+                Some(listed) => listed.as_slice(),
+                None => platforms,
+            };
+            if cli_platforms.is_empty() {
+                vec![Platform::Android, Platform::Ios]
+            } else {
+                cli_platforms.iter().filter_map(|p| p.runtime()).collect()
+            }
         },
         behaviors: json.behaviors.into_iter().map(Name::from).collect(),
         variants,
         props,
         events,
     };
+    let cli_platforms = match json.platforms {
+        Some(listed) => listed,
+        None => platforms.to_vec(),
+    };
     Ok(Component {
         luau: json.luau,
         doc: json.doc,
         spec,
+        platforms: cli_platforms,
         docs,
     })
 }
@@ -572,5 +733,274 @@ impl Find<'_> {
                 .map(|(from, to)| (from.clone().into(), to.clone().into()))
                 .collect(),
         })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModuleDescriptorJson {
+    module: String,
+    version: String,
+    #[serde(default)]
+    doc: String,
+    #[serde(default)]
+    platforms: Vec<PlatformJson>,
+    limits: Option<ModuleLimitsJson>,
+    #[serde(default)]
+    ops: Vec<ModuleOpJson>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModuleLimitsJson {
+    max_arg_bytes: Option<usize>,
+    max_result_bytes: Option<usize>,
+    max_queue_items: Option<usize>,
+    max_queue_bytes: Option<usize>,
+    default_timeout_ms: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModuleOpJson {
+    id: u16,
+    name: String,
+    mode: String,
+    #[serde(default)]
+    args: Option<BTreeMap<String, serde_json::Value>>,
+    #[serde(default)]
+    result: Option<serde_json::Value>,
+    #[serde(default)]
+    grants: Vec<String>,
+    timeout_ms: Option<u64>,
+    #[serde(default)]
+    doc: String,
+    #[serde(default)]
+    example: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModuleFieldObjJson {
+    #[serde(rename = "type")]
+    kind: serde_json::Value,
+    required: Option<bool>,
+    optional: Option<bool>,
+    #[serde(default)]
+    doc: String,
+}
+
+/// Parses and validates a versioned module descriptor JSON.
+pub fn parse_module(text: &str, scope: &str) -> Result<Module> {
+    let json: ModuleDescriptorJson =
+        serde_json::from_str(text).map_err(|error| error.to_string())?;
+    qualified(&json.module)?;
+    if json.module.split('/').next() != Some(scope) {
+        return Err(format!("`{}` must be in {scope}", json.module));
+    }
+    let version = json.version.parse()?;
+    let defaults = ModuleLimits::default();
+    let limits = match json.limits {
+        Some(raw) => ModuleLimits {
+            max_arg_bytes: raw.max_arg_bytes.unwrap_or(defaults.max_arg_bytes),
+            max_result_bytes: raw.max_result_bytes.unwrap_or(defaults.max_result_bytes),
+            max_queue_items: raw.max_queue_items.unwrap_or(defaults.max_queue_items),
+            max_queue_bytes: raw.max_queue_bytes.unwrap_or(defaults.max_queue_bytes),
+            default_timeout_ms: raw
+                .default_timeout_ms
+                .unwrap_or(defaults.default_timeout_ms),
+        },
+        None => defaults,
+    };
+    if let Err(reason) = limits.validate() {
+        return Err(format!("invalid limits: {reason}"));
+    }
+
+    let mut op_names = BTreeSet::new();
+    let mut op_ids: BTreeMap<u16, String> = BTreeMap::new();
+    let mut op_specs = Vec::with_capacity(json.ops.len());
+    let mut ops = Vec::with_capacity(json.ops.len());
+    for raw in json.ops {
+        if matches!(raw.name.as_str(), "self" | "super" | "crate") {
+            return Err(format!("op `{}` is a reserved Rust keyword", raw.name));
+        }
+        member(&raw.name, &mut op_names)?;
+        if raw.id == 0 {
+            return Err(format!("op `{}`: ID must be at least 1", raw.name));
+        }
+        if let Some(other) = op_ids.insert(raw.id, raw.name.clone()) {
+            return Err(format!(
+                "ops `{other}` and `{}` both use op ID {}",
+                raw.name, raw.id
+            ));
+        }
+        let mode = match raw.mode.as_str() {
+            "sync" => OpMode::Sync,
+            "async" => OpMode::Async,
+            "state" => OpMode::Stream(StreamMode::State),
+            "ordered" => OpMode::Stream(StreamMode::Ordered),
+            other => {
+                return Err(format!(
+                    "op `{}`: invalid mode `{other}` (expected sync, async, state, or ordered)",
+                    raw.name
+                ));
+            }
+        };
+        if raw.timeout_ms == Some(0) {
+            return Err(format!("op `{}`: timeout_ms must be positive", raw.name));
+        }
+        for grant in &raw.grants {
+            if grant.trim().is_empty() {
+                return Err(format!("op `{}`: grant name cannot be empty", raw.name));
+            }
+        }
+        let args = match raw.args {
+            Some(fields) => parse_module_fields(&fields)
+                .map_err(|error| format!("op `{}` args: {error}", raw.name))?,
+            None => Vec::new(),
+        };
+        let result = match raw.result {
+            Some(value) => Some(
+                parse_module_type(&value)
+                    .map_err(|error| format!("op `{}` result: {error}", raw.name))?,
+            ),
+            None => None,
+        };
+        let mut op_spec = ModuleOpSpec::new(raw.id, raw.name.clone(), mode);
+        if !raw.doc.is_empty() {
+            op_spec = op_spec.doc(raw.doc);
+        }
+        for grant in raw.grants {
+            op_spec = op_spec.grant(grant);
+        }
+        if let Some(timeout_ms) = raw.timeout_ms {
+            op_spec = op_spec.timeout_ms(timeout_ms);
+        }
+        op_specs.push(op_spec.clone());
+        ops.push(ModuleOp {
+            spec: op_spec,
+            args,
+            result,
+            example: raw.example,
+        });
+    }
+
+    let runtime_platforms = if json.platforms.is_empty() {
+        Vec::new()
+    } else {
+        json.platforms.iter().filter_map(|p| p.runtime()).collect()
+    };
+    let spec = ModuleSpec {
+        name: json.module.into(),
+        version,
+        doc: json.doc,
+        platforms: runtime_platforms,
+        ops: op_specs,
+        limits,
+    };
+    Ok(Module {
+        spec,
+        platforms: json.platforms,
+        ops,
+    })
+}
+
+fn parse_module_fields(fields: &BTreeMap<String, serde_json::Value>) -> Result<Vec<ModuleField>> {
+    let mut taken = BTreeSet::new();
+    let mut out = Vec::with_capacity(fields.len());
+    for (name, raw) in fields {
+        member(name, &mut taken)?;
+        let (mut kind, mut required, doc) = if let Some(obj) = raw.as_object()
+            && obj.contains_key("type")
+        {
+            let parsed: ModuleFieldObjJson = serde_json::from_value(raw.clone())
+                .map_err(|error| format!("field `{name}`: {error}"))?;
+            if let (Some(req), Some(opt)) = (parsed.required, parsed.optional)
+                && req == opt
+            {
+                return Err(format!(
+                    "field `{name}` sets conflicting `required` and `optional`"
+                ));
+            }
+            let required = match (parsed.required, parsed.optional) {
+                (Some(req), _) => req,
+                (None, Some(opt)) => !opt,
+                (None, None) => true,
+            };
+            let kind = parse_module_type(&parsed.kind)
+                .map_err(|error| format!("field `{name}`: {error}"))?;
+            (kind, required, parsed.doc)
+        } else {
+            let kind =
+                parse_module_type(raw).map_err(|error| format!("field `{name}`: {error}"))?;
+            (kind, true, String::new())
+        };
+        while let ModuleType::Optional(inner) = kind {
+            required = false;
+            kind = *inner;
+        }
+        out.push(ModuleField {
+            name: name.clone(),
+            kind,
+            required,
+            doc,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_module_type(value: &serde_json::Value) -> Result<ModuleType> {
+    match value {
+        serde_json::Value::String(name) => match name.as_str() {
+            "null" | "unit" | "void" => Ok(ModuleType::Null),
+            "bool" | "boolean" => Ok(ModuleType::Bool),
+            "int" => Ok(ModuleType::Int),
+            "number" => Ok(ModuleType::Number),
+            "string" | "bytes" => Ok(ModuleType::String),
+            "any" | "value" => Ok(ModuleType::Any),
+            other => Err(format!("unknown type `{other}`")),
+        },
+        serde_json::Value::Object(map) if map.len() == 1 => {
+            let (tag, inner) = map.iter().next().expect("checked length 1");
+            match tag.as_str() {
+                "list" | "array" => Ok(ModuleType::List(Box::new(parse_module_type(inner)?))),
+                "map" => Ok(ModuleType::Map(Box::new(parse_module_type(inner)?))),
+                "optional" => {
+                    let mut inner = parse_module_type(inner)?;
+                    while let ModuleType::Optional(nested) = inner {
+                        inner = *nested;
+                    }
+                    Ok(ModuleType::Optional(Box::new(inner)))
+                }
+                "choice" => {
+                    let items = inner
+                        .as_array()
+                        .ok_or_else(|| "choice must be a list of strings".to_owned())?;
+                    if items.is_empty() {
+                        return Err("a choice needs at least one name".to_owned());
+                    }
+                    let mut taken = BTreeSet::new();
+                    let mut names = Vec::with_capacity(items.len());
+                    for item in items {
+                        let name = item
+                            .as_str()
+                            .ok_or_else(|| "choice entries must be strings".to_owned())?;
+                        word(name, &mut taken)?;
+                        names.push(name.to_owned());
+                    }
+                    Ok(ModuleType::Choice(names))
+                }
+                "record" => {
+                    let obj = inner
+                        .as_object()
+                        .ok_or_else(|| "record must be an object of fields".to_owned())?;
+                    let ordered: BTreeMap<String, serde_json::Value> =
+                        obj.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+                    Ok(ModuleType::Record(parse_module_fields(&ordered)?))
+                }
+                other => Err(format!("unknown type form `{other}`")),
+            }
+        }
+        _ => Err("expected a type name or single-key type object".to_owned()),
     }
 }

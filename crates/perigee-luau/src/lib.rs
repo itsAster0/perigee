@@ -7,6 +7,8 @@ mod loader;
 mod sandbox;
 mod ui;
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use mlua::{Function, IntoLuaMulti, Lua, Table};
@@ -59,10 +61,16 @@ impl VmFactory for LuauFactory {
         }
         let sandbox = Rc::new(sandbox);
         let debug = config.debug;
+        let declared = Rc::new(RefCell::new(BTreeSet::new()));
         let (loader, init, functions) = sandbox
             .enter(|lua| {
                 let functions = ui::table(lua, &sandbox, config.components, debug)?;
-                let loader = Loader::new(sandbox.clone(), config.scripts, functions.clone())?;
+                let loader = Loader::new(
+                    sandbox.clone(),
+                    config.scripts,
+                    functions.clone(),
+                    declared.clone(),
+                )?;
                 let init = loader.init(lua)?;
                 Ok((loader, init, functions))
             })
@@ -70,6 +78,7 @@ impl VmFactory for LuauFactory {
         Ok(Box::new(LuauVm {
             init,
             functions,
+            declared,
             debug,
             loader,
             sandbox,
@@ -89,6 +98,7 @@ enum State {
 struct LuauVm {
     init: Table,
     functions: Table,
+    declared: Rc<RefCell<BTreeSet<String>>>,
     debug: bool,
     loader: Rc<Loader>,
     sandbox: Rc<Sandbox>,
@@ -115,16 +125,24 @@ impl LuauVm {
         let mut ended = None;
         let result = self.sandbox.enter(|lua| {
             let gate = self.sandbox.gate();
-            ui::with_host(lua, &self.functions, &gate, self.debug, host, || {
-                let entry: Function = self.init.raw_get(entry)?;
-                let ending: Ending = entry.call(arguments(self, lua)?)?;
-                if let (Some(code), Some(phase), Some(message), safe) = ending {
-                    let keep = self.debug || safe == Some(true);
-                    let (fault, diagnostic) = ui::fault(&code, &phase, &message, keep)?;
-                    ended = Some(VmFault { fault, diagnostic });
-                }
-                Ok(())
-            })
+            ui::with_host(
+                lua,
+                &self.functions,
+                &gate,
+                self.debug,
+                &self.declared,
+                host,
+                || {
+                    let entry: Function = self.init.raw_get(entry)?;
+                    let ending: Ending = entry.call(arguments(self, lua)?)?;
+                    if let (Some(code), Some(phase), Some(message), safe) = ending {
+                        let keep = self.debug || safe == Some(true);
+                        let (fault, diagnostic) = ui::fault(&code, &phase, &message, keep)?;
+                        ended = Some(VmFault { fault, diagnostic });
+                    }
+                    Ok(())
+                },
+            )
         });
         // A breach wins over whatever the script reported.
         let fault = match result {
@@ -176,6 +194,26 @@ impl ScriptVm for LuauVm {
                 convert::write(lua, &convert::environment(env))
             }),
             ScriptInput::Again => self.run(Phase::Setup, "again", host, |_, _| Ok(())),
+            ScriptInput::TaskResolved {
+                task,
+                owner,
+                result,
+            } => self.run(
+                Phase::Task,
+                "on_task_resolved",
+                host,
+                |_, lua| match result {
+                    Ok(value) => Ok((task.0, owner.0, true, convert::write(lua, value)?)),
+                    Err(fault) => Ok((task.0, owner.0, false, ui::fault_table(lua, *fault)?)),
+                },
+            ),
+            ScriptInput::StreamUpdate {
+                stream,
+                owner,
+                event,
+            } => self.run(Phase::Subscription, "on_stream_update", host, |_, lua| {
+                Ok((stream.0, owner.0, ui::stream_event_table(lua, event)?))
+            }),
         }
     }
 

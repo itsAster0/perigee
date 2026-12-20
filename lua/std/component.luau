@@ -271,7 +271,7 @@ local function define(descriptor: Descriptor): any
 			if call then
 				local all = owner.handlers[id] or {}
 				owner.handlers[id] = all
-				all[number] = { call = call, boundary = scope.boundary }
+				all[number] = { call = call, boundary = scope.boundary, scope = scope }
 				bound += bit32.lshift(1, number - 1)
 			end
 		end

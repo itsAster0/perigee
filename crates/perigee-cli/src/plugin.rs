@@ -1,13 +1,13 @@
-//! A plugin's manifest, its components and the files generated from them.
+//! A plugin's manifest, its components, its modules and the files generated from them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use perigee_types::schema::{Platform, Version};
+use perigee_types::schema::Version;
 use serde::Deserialize;
 
-use crate::descriptor::{self, Component, PlatformJson, qualified};
+use crate::descriptor::{self, Component, Module, PlatformJson, RequirementJson, qualified};
 use crate::outputs::{Mode, Outputs, read};
 use crate::{Result, emit};
 
@@ -16,9 +16,11 @@ pub struct Plugin {
     /// Also the name of its Luau module.
     pub id: String,
     pub version: Version,
-    pub platforms: Vec<Platform>,
+    /// Empty means portable across all platforms.
+    pub platforms: Vec<PlatformJson>,
     pub manifest: Manifest,
     pub components: Vec<Component>,
+    pub modules: Vec<Module>,
 }
 
 #[derive(Deserialize)]
@@ -26,13 +28,34 @@ pub struct Plugin {
 pub struct Manifest {
     id: String,
     version: String,
+    #[serde(default)]
     platforms: Vec<PlatformJson>,
     /// The value that registers the plugin, as a Rust path.
     pub rust: String,
     /// Other plugins that this one can't work without.
     #[serde(default)]
     pub requires: Vec<String>,
+    /// Alias for `requires`: required plugin IDs.
+    #[serde(default)]
+    pub requires_plugins: Vec<String>,
+    /// Platform build or wiring requirements that the host must accept.
+    #[serde(default)]
+    pub requirements: Vec<RequirementJson>,
     pub android: Option<Android>,
+}
+
+impl Manifest {
+    /// Every plugin ID required by this plugin (`requires` and `requires_plugins`, deduplicated).
+    pub fn required_plugins(&self) -> Vec<&str> {
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for id in self.requires.iter().chain(&self.requires_plugins) {
+            if seen.insert(id.as_str()) {
+                out.push(id.as_str());
+            }
+        }
+        out
+    }
 }
 
 #[derive(Deserialize)]
@@ -59,22 +82,41 @@ impl Plugin {
         let manifest: Manifest = serde_json::from_str(&read(&path)?)
             .map_err(|error| format!("{}: {error}", path.display()))?;
         qualified(&manifest.id).map_err(|error| format!("{}: {error}", path.display()))?;
-        let platforms: Vec<_> = (manifest.platforms.iter().copied())
-            .map(Platform::from)
-            .collect();
-        if platforms.contains(&Platform::Android) && manifest.android.is_none() {
-            let path = path.display();
-            return Err(format!("{path}: lists Android but has no `android` part"));
+        for req in &manifest.requirements {
+            req.validate()
+                .map_err(|error| format!("{}: {error}", path.display()))?;
         }
+        let platforms = manifest.platforms.clone();
         let mut plugin = Self {
             root: root.to_owned(),
             id: manifest.id.clone(),
             version: manifest.version.parse()?,
             components: Vec::new(),
+            modules: Vec::new(),
             platforms,
             manifest,
         };
         plugin.components = plugin.load_components()?;
+        plugin.modules = plugin.load_modules()?;
+        if !plugin.components.is_empty()
+            && plugin.platforms.contains(&PlatformJson::Android)
+            && plugin.manifest.android.is_none()
+        {
+            let path = path.display();
+            return Err(format!("{path}: lists Android but has no `android` part"));
+        }
+        if plugin.has_component_outputs() {
+            for module in &plugin.modules {
+                if module.short_name() == plugin.short_name() {
+                    return Err(format!(
+                        "{}: module `{}` shares Luau name `{}` with plugin components",
+                        path.display(),
+                        module.spec.name,
+                        plugin.short_name()
+                    ));
+                }
+            }
+        }
         Ok(plugin)
     }
 
@@ -83,15 +125,23 @@ impl Plugin {
         self.id.split('/').next_back().unwrap_or_default()
     }
 
+    pub fn supports_platform(&self, target: PlatformJson) -> bool {
+        self.platforms.is_empty() || self.platforms.contains(&target)
+    }
+
+    /// True when component outputs should be emitted (any component plugin or legacy empty plugin).
+    pub fn has_component_outputs(&self) -> bool {
+        !self.components.is_empty() || self.modules.is_empty()
+    }
+
     fn scope(&self) -> &str {
         self.id.split('/').next().unwrap_or_default()
     }
 
-    fn load_components(&self) -> Result<Vec<Component>> {
-        let folder = self.root.join("schema/components");
+    fn json_files(folder: &Path) -> Result<Vec<PathBuf>> {
         let mut files = Vec::new();
         if folder.exists() {
-            let entries = fs::read_dir(&folder).map_err(|error| error.to_string())?;
+            let entries = fs::read_dir(folder).map_err(|error| error.to_string())?;
             for entry in entries {
                 let entry = entry.map_err(|error| error.to_string())?;
                 let path = entry.path();
@@ -101,6 +151,11 @@ impl Plugin {
             }
         }
         files.sort();
+        Ok(files)
+    }
+
+    fn load_components(&self) -> Result<Vec<Component>> {
+        let files = Self::json_files(&self.root.join("schema/components"))?;
         let mut names: BTreeMap<String, PathBuf> = BTreeMap::new();
         let mut components = Vec::new();
         for file in files {
@@ -118,13 +173,50 @@ impl Plugin {
         Ok(components)
     }
 
+    fn load_modules(&self) -> Result<Vec<Module>> {
+        let files = Self::json_files(&self.root.join("schema/modules"))?;
+        let mut names: BTreeMap<String, PathBuf> = BTreeMap::new();
+        let mut rust_names: BTreeMap<String, PathBuf> = BTreeMap::new();
+        let mut modules = Vec::new();
+        for file in files {
+            let module = descriptor::parse_module(&read(&file)?, self.scope())
+                .map_err(|error| format!("{}: {error}", file.display()))?;
+            let qualified_name = module.spec.name.to_string();
+            if let Some(other) = names.insert(qualified_name.clone(), file.clone()) {
+                let (one, two) = (other.display(), file.display());
+                return Err(format!("{one} and {two} both define `{qualified_name}`"));
+            }
+            let rust_ident = module.short_name().replace('-', "_");
+            if let Some(other) = rust_names.insert(rust_ident.clone(), file.clone()) {
+                let (one, two) = (other.display(), file.display());
+                return Err(format!(
+                    "{one} and {two} both map to Rust module `{rust_ident}`"
+                ));
+            }
+            modules.push(module);
+        }
+        modules.sort_by(|a, b| a.spec.name.cmp(&b.spec.name));
+        Ok(modules)
+    }
+
     fn outputs(&self) -> Outputs {
         let mut outputs = Outputs::default();
-        outputs.add("rust/components.rs", emit::rust(self));
-        outputs.add(format!("luau/{}.luau", self.short_name()), emit::luau(self));
-        outputs.add("fixtures/providers.json", emit::provider_fixtures(self));
-        if let Some(android) = &self.manifest.android {
-            outputs.add("kotlin/Components.kt", emit::kotlin(self, &android.package));
+        if self.has_component_outputs() {
+            outputs.add("rust/components.rs", emit::rust(self));
+            outputs.add(format!("luau/{}.luau", self.short_name()), emit::luau(self));
+            outputs.add("fixtures/providers.json", emit::provider_fixtures(self));
+            if let Some(android) = &self.manifest.android {
+                outputs.add("kotlin/Components.kt", emit::kotlin(self, &android.package));
+            }
+        }
+        if !self.modules.is_empty() {
+            outputs.add("rust/modules.rs", emit::rust_modules(self));
+            for module in &self.modules {
+                outputs.add(
+                    format!("luau/{}.luau", module.short_name()),
+                    emit::luau_module(module),
+                );
+            }
         }
         outputs
     }

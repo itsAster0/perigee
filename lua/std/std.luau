@@ -7,6 +7,8 @@ local environment = require("@perigee/env")
 local flow = require("@perigee/flow")
 local owner = require("@perigee/owner")
 local signals = require("@perigee/signals")
+local streams = require("@perigee/streams")
+local tasks = require("@perigee/tasks")
 local theme = require("@perigee/theme")
 
 export type Node = component.Node
@@ -28,6 +30,12 @@ export type ScrollProps = builtins.ScrollProps
 
 -- What went wrong, without private details.
 export type Fault = { read code: string, read phase: string, read incident: string }
+
+export type Pending<T> = tasks.Pending<T>
+export type TaskHandle = tasks.TaskHandle
+export type StateStream<T> = streams.StateStream<T>
+export type OrderedOptions = streams.OrderedOptions
+export type OrderedStream = streams.OrderedStream
 
 export type Overrides = { read surface: Pair?, read accent: Pair?, read critical: Pair? }
 
@@ -65,6 +73,13 @@ return table.freeze({
 	untrack = signals.untrack,
 	on_cleanup = owner.on_cleanup,
 	env = environment.env,
+	has_module = tasks.has_module,
+	call_sync = tasks.call_sync,
+	call_async = tasks.call_async,
+	spawn = tasks.spawn,
+	await = tasks.await,
+	subscribe_state = streams.subscribe_state,
+	subscribe_ordered = streams.subscribe_ordered,
 
 	View = builtins.View,
 	Text = builtins.Text,

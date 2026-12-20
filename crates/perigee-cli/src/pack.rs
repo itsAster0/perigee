@@ -34,7 +34,7 @@ fn bundle(app: &App, path: &Path) -> Result<Vec<u8>> {
     // shortcut: asks for every component of a plugin, so a pack can need one that it never uses.
     // Read the uses from the sources if that ever keeps a pack from an older app.
     let components = (pack.imports.keys())
-        .filter(|module| !pack.json.optional.contains_key(*module))
+        .filter(|module| !pack.json.optional.contains_key(module))
         .filter_map(|module| app.provider(module))
         .flat_map(|plugin| &plugin.components)
         .map(|component| &component.spec)
@@ -45,6 +45,39 @@ fn bundle(app: &App, path: &Path) -> Result<Vec<u8>> {
             )
         })
         .collect();
+    let mut modules = BTreeMap::new();
+    let mut optional = BTreeMap::new();
+    for name in pack.json.modules.names() {
+        if let Some((_, module)) = app.module(name) {
+            modules.insert(
+                module.spec.name.to_string(),
+                VersionRange::compatible(module.spec.version),
+            );
+        }
+    }
+    for name in pack.imports.keys() {
+        if let Some((_, module)) = app.module(name) {
+            let entry = (
+                module.spec.name.to_string(),
+                VersionRange::compatible(module.spec.version),
+            );
+            if pack.json.optional.contains_key(name) && !pack.json.modules.contains(name) {
+                optional.insert(entry.0, entry.1);
+            } else {
+                modules.insert(entry.0, entry.1);
+            }
+        }
+    }
+    for name in pack.json.optional.names() {
+        if !modules.contains_key(name)
+            && let Some((_, module)) = app.module(name)
+        {
+            optional.insert(
+                module.spec.name.to_string(),
+                VersionRange::compatible(module.spec.version),
+            );
+        }
+    }
     let manifest = PackManifest {
         id: id.clone(),
         version: version.parse()?,
@@ -54,8 +87,8 @@ fn bundle(app: &App, path: &Path) -> Result<Vec<u8>> {
         sdk: VersionRange::compatible(SDK_VERSION),
         std: VersionRange::compatible(STD_VERSION),
         components,
-        modules: BTreeMap::new(),
-        optional: BTreeMap::new(),
+        modules,
+        optional,
         files: vec![],
     };
     let files = (pack.sources.iter())

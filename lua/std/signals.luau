@@ -255,6 +255,7 @@ local function batch(fn: () -> ())
 	end
 	local context: owner.Context = {
 		scope = now.scope,
+		task_scope = now.task_scope,
 		reader = now.reader,
 		pure = now.pure,
 		untracked = now.untracked,
@@ -270,7 +271,13 @@ local function untrack<T>(read: () -> T): T
 	if type(read) ~= "function" then
 		owner.raise("invalid_argument", `untrack expects a function, received {type(read)}`)
 	end
-	local context: owner.Context = { scope = now.scope, pure = now.pure, untracked = true, phase = now.phase }
+	local context: owner.Context = {
+		scope = now.scope,
+		task_scope = now.task_scope,
+		pure = now.pure,
+		untracked = true,
+		phase = now.phase,
+	}
 	local ok, result = owner.run(context, read)
 	if not ok then
 		error(result, 0)

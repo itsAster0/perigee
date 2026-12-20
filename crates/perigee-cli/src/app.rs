@@ -4,11 +4,11 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Component as PathPart, Path, PathBuf};
 
 use perigee_luau::RUNTIME;
-use perigee_types::schema::{ComponentTable, Platform};
+use perigee_types::schema::ComponentTable;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::descriptor::PlatformJson;
+use crate::descriptor::{Module, PlatformJson, RequirementJson, RequirementKindJson};
 use crate::emit::pretty;
 use crate::imports::imports;
 use crate::outputs::{MARK, Mode, Outputs, apply_single, read};
@@ -25,6 +25,9 @@ pub struct AppJson {
     packs: Vec<PathBuf>,
     /// Available, not selected. A plugin ships only if something needs it.
     plugins: Vec<PathBuf>,
+    /// App-wide accepted native requirements.
+    #[serde(default)]
+    accept_requirements: Vec<RequirementJson>,
     /// The Cargo package that tests the packs without a device.
     pub tests: Option<String>,
 }
@@ -42,6 +45,96 @@ struct TargetJson {
     /// Permissions the host agrees to ask for.
     #[serde(default)]
     permissions: BTreeSet<String>,
+    /// Native requirements the host explicitly accepts for this target.
+    #[serde(default)]
+    accept_requirements: Vec<AcceptedRequirementJson>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AcceptedRequirementJson {
+    platform: Option<PlatformJson>,
+    kind: RequirementKindJson,
+    name: String,
+    #[serde(default)]
+    value: Option<String>,
+}
+
+impl AcceptedRequirementJson {
+    fn resolve(&self, default_platform: PlatformJson) -> Result<RequirementJson> {
+        let req = RequirementJson {
+            platform: self.platform.unwrap_or(default_platform),
+            kind: self.kind,
+            name: self.name.clone(),
+            value: self.value.clone(),
+        };
+        req.validate()?;
+        Ok(req)
+    }
+}
+
+/// Required modules declared in `pack.json`, as either a list of names or a name->detail map.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum PackModulesJson {
+    List(Vec<String>),
+    Map(BTreeMap<String, String>),
+}
+
+impl Default for PackModulesJson {
+    fn default() -> Self {
+        Self::List(Vec::new())
+    }
+}
+
+impl PackModulesJson {
+    pub fn names(&self) -> Vec<&str> {
+        match self {
+            Self::List(list) => list.iter().map(String::as_str).collect(),
+            Self::Map(map) => map.keys().map(String::as_str).collect(),
+        }
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        match self {
+            Self::List(list) => list.iter().any(|item| item == name),
+            Self::Map(map) => map.contains_key(name),
+        }
+    }
+}
+
+/// Optional imports declared in `pack.json`, as either a name->fallback map or a list of names.
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum PackOptionalJson {
+    Map(BTreeMap<String, String>),
+    List(Vec<String>),
+}
+
+impl Default for PackOptionalJson {
+    fn default() -> Self {
+        Self::Map(BTreeMap::new())
+    }
+}
+
+impl PackOptionalJson {
+    pub fn get(&self, name: &str) -> Option<&str> {
+        match self {
+            Self::Map(map) => map.get(name).map(String::as_str),
+            Self::List(list) => list.iter().any(|item| item == name).then_some(""),
+        }
+    }
+
+    pub fn contains_key(&self, name: &str) -> bool {
+        self.get(name).is_some()
+    }
+
+    pub fn names(&self) -> Vec<&str> {
+        match self {
+            Self::Map(map) => map.keys().map(String::as_str).collect(),
+            Self::List(list) => list.iter().map(String::as_str).collect(),
+        }
+    }
 }
 
 /// The parts of a pack that decide what the app has to ship.
@@ -51,9 +144,12 @@ pub struct PackJson {
     /// Only a pack that gets built needs one.
     pub version: Option<String>,
     pub entry: String,
+    /// Modules the pack requires to activate.
+    #[serde(default)]
+    pub modules: PackModulesJson,
     /// Imports the pack can do without, and what it does then.
     #[serde(default)]
-    pub optional: BTreeMap<String, String>,
+    pub optional: PackOptionalJson,
 }
 
 pub struct App {
@@ -61,6 +157,8 @@ pub struct App {
     pub json: AppJson,
     packs: Vec<Pack>,
     pub plugins: BTreeMap<String, Plugin>,
+    /// Qualified module name to the plugin ID that owns it.
+    module_owners: BTreeMap<String, String>,
 }
 
 pub struct Pack {
@@ -75,11 +173,33 @@ pub struct Pack {
 impl App {
     pub fn load(root: &Path) -> Result<Self> {
         let json: AppJson = parse(&root.join("perigee.json"))?;
+        for req in &json.accept_requirements {
+            req.validate()
+                .map_err(|error| format!("{}: {error}", root.join("perigee.json").display()))?;
+        }
         let mut plugins = BTreeMap::new();
         for path in &json.plugins {
             let plugin = Plugin::load(&root.join(path))?;
             if let Some(other) = plugins.insert(plugin.id.clone(), plugin) {
                 return Err(format!("two plugins are called {}", other.id));
+            }
+        }
+        let mut module_owners: BTreeMap<String, String> = BTreeMap::new();
+        for plugin in plugins.values() {
+            for module in &plugin.modules {
+                let name = module.spec.name.to_string();
+                if let Some(other) = module_owners.insert(name.clone(), plugin.id.clone()) {
+                    return Err(format!(
+                        "{other} and {} both define module {name}",
+                        plugin.id
+                    ));
+                }
+                if plugins.contains_key(&name) && name != plugin.id {
+                    return Err(format!(
+                        "{name} and {} both claim import name {name}",
+                        plugin.id
+                    ));
+                }
             }
         }
         let packs: Vec<_> = (json.packs.iter())
@@ -90,6 +210,7 @@ impl App {
             json,
             packs,
             plugins,
+            module_owners,
         })
     }
 
@@ -113,41 +234,77 @@ impl App {
             .ok_or_else(|| format!("{} isn't in one of the app's packs", path.display()))
     }
 
+    /// The plugin and module descriptor for a qualified module name, if any plugin defines it.
+    pub fn module(&self, name: &str) -> Option<(&Plugin, &Module)> {
+        let owner = self.module_owners.get(name)?;
+        let plugin = self.plugins.get(owner)?;
+        let module = plugin
+            .modules
+            .iter()
+            .find(|module| module.spec.name.as_ref() == name)?;
+        Some((plugin, module))
+    }
+
     /// The plugin whose components a module offers.
     pub fn provider(&self, module: &str) -> Option<&Plugin> {
         let runtime = RUNTIME.iter().any(|known| known.name == module);
-        (self.plugins).get(if runtime { BUILTINS } else { module })
+        if runtime {
+            return self.plugins.get(BUILTINS);
+        }
+        self.plugins
+            .get(module)
+            .or_else(|| self.module(module).map(|(plugin, _)| plugin))
     }
 
     /// With `out`, writes only there and leaves the packs alone.
     pub fn generate(&self, out: Option<&Path>, mode: Mode) -> Result<()> {
         let mut outputs = Outputs::default();
-        let mut modules = BTreeSet::new();
+        let mut selected_plugins = BTreeSet::new();
+        let mut selected_modules = BTreeSet::new();
         for (name, target) in &self.json.targets {
             let platform = match name.as_str() {
-                "android" => Platform::from(PlatformJson::Android),
-                "ios" => Platform::from(PlatformJson::Ios),
+                "android" => PlatformJson::Android,
+                "ios" => PlatformJson::Ios,
+                "desktop" => PlatformJson::Desktop,
                 _ => return Err(format!("no target is called `{name}`")),
             };
             let selection = Selection::new(self, target, platform)
                 .map_err(|error| format!("{} for {name}: {error}", self.json.id))?;
-            modules.extend(selection.plugins.keys().cloned());
+            selected_plugins.extend(selection.plugins.keys().cloned());
+            selected_modules.extend(selection.modules.keys().cloned());
             selection.write(self, name, target, platform, &mut outputs)?;
         }
-        self.write_modules(&modules, &mut outputs);
+        let all_imports: BTreeSet<String> = selected_plugins
+            .iter()
+            .chain(&selected_modules)
+            .cloned()
+            .collect();
+        self.write_modules(
+            &selected_plugins,
+            &selected_modules,
+            &all_imports,
+            &mut outputs,
+        );
         let default = self.root.join(".perigee");
         outputs.apply(out.unwrap_or(&default), mode)?;
         if out.is_none() {
             for pack in &self.packs {
                 let path = self.root.join(&pack.folder).join(".luaurc");
-                apply_single(&path, &self.pack_config(pack, &modules), mode)?;
+                apply_single(&path, &self.pack_config(pack, &all_imports), mode)?;
             }
         }
         Ok(())
     }
 
     /// The same modules under the same names for the editor, the checker and the tests.
-    fn write_modules(&self, selected: &BTreeSet<String>, outputs: &mut Outputs) {
+    fn write_modules(
+        &self,
+        selected_plugins: &BTreeSet<String>,
+        selected_modules: &BTreeSet<String>,
+        all_imports: &BTreeSet<String>,
+        outputs: &mut Outputs,
+    ) {
+        // Dynamically copies every std module registered in `perigee_luau::RUNTIME`.
         for module in RUNTIME {
             let name = module.name.trim_start_matches('@');
             let source = module.source.replacen(
@@ -157,11 +314,20 @@ impl App {
             );
             outputs.add(format!("luau/{name}.luau"), source);
         }
-        for id in selected {
-            let path = format!("luau/{}.luau", id.trim_start_matches('@'));
-            outputs.add(path, emit::luau(&self.plugins[id]));
+        for id in selected_plugins {
+            let plugin = &self.plugins[id];
+            if plugin.has_component_outputs() {
+                let path = format!("luau/{}.luau", id.trim_start_matches('@'));
+                outputs.add(path, emit::luau(plugin));
+            }
+            for module in &plugin.modules {
+                if selected_modules.contains(module.spec.name.as_ref()) {
+                    let path = format!("luau/{}.luau", module.spec.name.trim_start_matches('@'));
+                    outputs.add(path, emit::luau_module(module));
+                }
+            }
         }
-        outputs.add("luau/.luaurc", config(selected, "."));
+        outputs.add("luau/.luaurc", config(all_imports, "."));
     }
 
     fn pack_config(&self, pack: &Pack, selected: &BTreeSet<String>) -> String {
@@ -297,28 +463,48 @@ fn normal(path: &Path) -> PathBuf {
 struct Selection {
     /// Plugin to every reason it is there.
     plugins: BTreeMap<String, BTreeSet<String>>,
+    /// Active module name to the plugin that owns it on this target.
+    modules: BTreeMap<String, String>,
     /// Optional imports that this target can't serve, with the pack and what it does instead.
     missing: Vec<(String, String, String)>,
+    /// Accepted native requirements on this target, mapped to declaring plugins.
+    requirements: BTreeMap<RequirementJson, BTreeSet<String>>,
 }
 
 impl Selection {
-    fn new(app: &App, target: &TargetJson, platform: Platform) -> Result<Self> {
+    fn new(app: &App, target: &TargetJson, platform: PlatformJson) -> Result<Self> {
         let mut selection = Self {
             plugins: BTreeMap::new(),
+            modules: BTreeMap::new(),
             missing: Vec::new(),
+            requirements: BTreeMap::new(),
         };
-        let usable = |id: &str| match app.plugins.get(id) {
-            None => Err(format!("no plugin provides {id}")),
-            Some(plugin) if !plugin.platforms.contains(&platform) => {
-                Err(format!("{id} doesn't support this target"))
+        let resolve = |name: &str| -> Result<String> {
+            if let Some((plugin, module)) = app.module(name) {
+                if !plugin.supports_platform(platform) || !module.supports_platform(platform) {
+                    return Err(format!("{name} doesn't support this target"));
+                }
+                return Ok(plugin.id.clone());
             }
-            Some(_) => Ok(()),
+            match app.plugins.get(name) {
+                None => Err(format!("no plugin provides {name}")),
+                Some(plugin) if !plugin.supports_platform(platform) => {
+                    Err(format!("{name} doesn't support this target"))
+                }
+                Some(plugin) => Ok(plugin.id.clone()),
+            }
         };
         let mut next = VecDeque::new();
         for (id, reason) in &target.include {
             next.push_back((id.clone(), format!("the host includes it: {reason}")));
         }
         for pack in &app.packs {
+            for module in pack.json.modules.names() {
+                next.push_back((
+                    module.to_owned(),
+                    format!("pack `{}` requires module {module}", pack.json.id),
+                ));
+            }
             for (module, files) in &pack.imports {
                 let runtime = RUNTIME.iter().find(|known| known.name == module);
                 if runtime.is_some_and(|known| !known.public) {
@@ -326,11 +512,13 @@ impl Selection {
                     return Err(format!("{} can't import {module}", files.join(", ")));
                 }
                 let id = if runtime.is_some() { BUILTINS } else { module };
-                if let (Err(_), Some(fallback)) = (usable(id), pack.json.optional.get(module)) {
+                if !pack.json.modules.contains(module)
+                    && let (Err(_), Some(fallback)) = (resolve(id), pack.json.optional.get(module))
+                {
                     let pack = pack.json.id.clone();
                     selection
                         .missing
-                        .push((module.clone(), pack, fallback.clone()));
+                        .push((module.clone(), pack, fallback.to_owned()));
                     continue;
                 }
                 for file in files {
@@ -338,26 +526,107 @@ impl Selection {
                 }
             }
         }
-        while let Some((id, reason)) = next.pop_front() {
-            usable(&id).map_err(|error| format!("{error}, but {reason}"))?;
-            let reasons = selection.plugins.entry(id.clone()).or_default();
+        while let Some((requested, reason)) = next.pop_front() {
+            let plugin_id =
+                resolve(&requested).map_err(|error| format!("{error}, but {reason}"))?;
+            let reasons = selection.plugins.entry(plugin_id.clone()).or_default();
             let first = reasons.is_empty();
             reasons.insert(reason);
             if first {
-                for required in &app.plugins[&id].manifest.requires {
-                    next.push_back((required.clone(), format!("{id} requires it")));
+                for required in app.plugins[&plugin_id].manifest.required_plugins() {
+                    next.push_back((required.to_owned(), format!("{plugin_id} requires it")));
                 }
             }
         }
-        for plugin in selection.android(app) {
-            for permission in &plugin.1.permissions {
-                if !target.permissions.contains(permission) {
-                    let id = &plugin.0.id;
-                    return Err(format!(
-                        "{id} needs {permission}. Add it to `permissions` in perigee.json to agree"
-                    ));
+        for id in selection.plugins.keys() {
+            let plugin = &app.plugins[id];
+            for module in &plugin.modules {
+                if module.supports_platform(platform) {
+                    selection
+                        .modules
+                        .insert(module.spec.name.to_string(), plugin.id.clone());
                 }
             }
+        }
+
+        let mut accepted = BTreeSet::new();
+        for req in &app.json.accept_requirements {
+            if req.platform == platform {
+                accepted.insert(req.clone());
+            }
+        }
+        for raw in &target.accept_requirements {
+            let req = raw.resolve(platform)?;
+            if req.platform == platform {
+                accepted.insert(req);
+            }
+        }
+
+        if platform == PlatformJson::Android {
+            for (plugin, android) in selection.android(app) {
+                for permission in &android.permissions {
+                    let as_req = RequirementJson {
+                        platform: PlatformJson::Android,
+                        kind: RequirementKindJson::Permission,
+                        name: permission.clone(),
+                        value: None,
+                    };
+                    if !target.permissions.contains(permission) && !accepted.contains(&as_req) {
+                        let id = &plugin.id;
+                        return Err(format!(
+                            "{id} needs {permission}. Add it to `permissions` in perigee.json to agree"
+                        ));
+                    }
+                }
+            }
+        }
+
+        // Validate declared native requirements for this target platform: conflicts first, then consent.
+        type Key = (PlatformJson, RequirementKindJson, String);
+        let mut seen: BTreeMap<Key, (String, Option<String>)> = BTreeMap::new();
+        let mut platform_reqs: Vec<(&str, &RequirementJson)> = Vec::new();
+        for id in selection.plugins.keys() {
+            let plugin = &app.plugins[id];
+            for req in &plugin.manifest.requirements {
+                if req.platform != platform {
+                    continue;
+                }
+                let key = (req.platform, req.kind, req.name.clone());
+                if let Some((other_plugin, other_value)) = seen.get(&key) {
+                    if req.kind == RequirementKindJson::Receiver {
+                        if other_plugin != &plugin.id || other_value != &req.value {
+                            return Err(format!(
+                                "{other_plugin} and {} conflict on {} {} {}",
+                                plugin.id, req.platform, req.kind, req.name
+                            ));
+                        }
+                    } else if other_value != &req.value {
+                        return Err(format!(
+                            "{other_plugin} and {} conflict on {} {} {} ({other_value:?} vs {:?})",
+                            plugin.id, req.platform, req.kind, req.name, req.value
+                        ));
+                    }
+                } else {
+                    seen.insert(key, (plugin.id.clone(), req.value.clone()));
+                }
+                platform_reqs.push((&plugin.id, req));
+            }
+        }
+        for (plugin_id, req) in platform_reqs {
+            let permission_accepted = platform == PlatformJson::Android
+                && req.kind == RequirementKindJson::Permission
+                && req.value.is_none()
+                && target.permissions.contains(&req.name);
+            if !accepted.contains(req) && !permission_accepted {
+                return Err(format!(
+                    "{plugin_id} requires {req}. Add it to `accept_requirements` in perigee.json to agree"
+                ));
+            }
+            selection
+                .requirements
+                .entry(req.clone())
+                .or_default()
+                .insert(plugin_id.to_owned());
         }
         Ok(selection)
     }
@@ -376,7 +645,7 @@ impl Selection {
         app: &App,
         name: &str,
         target: &TargetJson,
-        platform: Platform,
+        platform: PlatformJson,
         outputs: &mut Outputs,
     ) -> Result<()> {
         let mut names = BTreeSet::new();
@@ -385,7 +654,7 @@ impl Selection {
             if !names.insert(component.spec.name.as_ref()) {
                 return Err(format!("two plugins define {}", component.spec.name));
             }
-            if component.spec.platforms.contains(&platform) {
+            if component.supports_platform(platform) {
                 here.push(component.spec.clone());
             }
         }
@@ -410,6 +679,26 @@ impl Selection {
                 "fingerprint": format!("{:016x}", spec.fingerprint),
             })
         });
+        let modules = self.modules.iter().map(|(mod_name, plugin_id)| {
+            let (_, module) = app.module(mod_name).expect("selected module exists");
+            json!({
+                "name": mod_name,
+                "version": module.spec.version.to_string(),
+                "plugin": plugin_id,
+            })
+        });
+        let requirements = self.requirements.iter().map(|(req, plugins)| {
+            let mut item = json!({
+                "platform": req.platform.name(),
+                "kind": req.kind.name(),
+                "name": req.name,
+                "plugins": plugins,
+            });
+            if let Some(value) = &req.value {
+                item["value"] = json!(value);
+            }
+            item
+        });
         let missing = self.missing.iter().map(|(module, pack, fallback)| {
             json!({ "module": module, "pack": pack, "fallback": fallback })
         });
@@ -421,17 +710,38 @@ impl Selection {
             "controls": target.controls,
             "plugins": plugins.collect::<Vec<_>>(),
             "components": components.collect::<Vec<_>>(),
+            "modules": modules.collect::<Vec<_>>(),
+            "requirements": requirements.collect::<Vec<_>>(),
             "missing": missing.collect::<Vec<_>>(),
         });
         outputs.add(format!("{name}/plugins.rs"), self.rust(app));
         if name == "android" {
-            selection["permissions"] = self.merged(app, |android| &android.permissions);
+            selection["permissions"] = self.android_permissions(app);
             selection["resources"] = self.merged(app, |android| &android.resources);
             selection["startup"] = self.merged(app, |android| &android.startup);
             self.write_android(app, outputs);
         }
         outputs.add(format!("{name}/selection.json"), pretty(&selection));
         Ok(())
+    }
+
+    fn android_permissions(&self, app: &App) -> serde_json::Value {
+        let mut found: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for (plugin, android) in self.android(app) {
+            for entry in &android.permissions {
+                found.entry(entry).or_default().insert(&plugin.id);
+            }
+        }
+        for (req, plugins) in &self.requirements {
+            if req.platform == PlatformJson::Android && req.kind == RequirementKindJson::Permission
+            {
+                let owners = found.entry(&req.name).or_default();
+                for plugin in plugins {
+                    owners.insert(plugin);
+                }
+            }
+        }
+        json!(found)
     }
 
     /// Each entry with the plugins that brought it.
@@ -465,7 +775,13 @@ impl Selection {
             for rule in &android.keep {
                 keep += &format!("# {}\n{rule}\n", plugin.id);
             }
-            permissions.extend(&android.permissions);
+            permissions.extend(android.permissions.iter().map(String::as_str));
+        }
+        for req in self.requirements.keys() {
+            if req.platform == PlatformJson::Android && req.kind == RequirementKindJson::Permission
+            {
+                permissions.insert(&req.name);
+            }
         }
         kotlin += ")\n";
         let mut manifest = format!("<!-- {MARK}. -->\n");

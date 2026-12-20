@@ -1,16 +1,20 @@
 //! The functions behind `@perigee/ui`. `lua/std/ui.luau` lists their types.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use mlua::{Error, Function, Lua, Table, Value as LuaValue};
 use perigee_types::error::{FaultCode, Phase};
 use perigee_types::schema::ComponentTable;
-use perigee_types::{ComponentId, EventSet, Fault, NodeId, OwnerId, PropId};
-use perigee_vm::{Host, HostError};
+use perigee_types::{
+    ComponentId, EventSet, Fault, NodeId, OpId, OwnerId, PropId, StreamId, TaskId,
+};
+use perigee_vm::{Host, HostError, ModuleCallOutcome, StreamEvent};
 
 use crate::convert;
-use crate::sandbox::{Gate, Sandbox};
+use crate::sandbox::{Gate, Sandbox, is_denied};
 
 /// Nothing, or the code and message of a refusal.
 type Answer = (Option<&'static str>, Option<String>);
@@ -54,6 +58,15 @@ pub fn table(
         })?,
     )?;
     table.raw_set("where", sandbox.function(location)?)?;
+    table.raw_set(
+        "error_code",
+        sandbox.function(|_, value: LuaValue| {
+            Ok(match value {
+                LuaValue::Error(error) if is_denied(&error) => Some(FaultCode::Denied.name()),
+                _ => None,
+            })
+        })?,
+    )?;
     Ok(table)
 }
 
@@ -101,6 +114,7 @@ pub fn with_host(
     table: &Table,
     gate: &Gate,
     debug: bool,
+    declared: &Rc<RefCell<BTreeSet<String>>>,
     host: &mut dyn Host,
     work: impl FnOnce() -> mlua::Result<()>,
 ) -> mlua::Result<()> {
@@ -171,9 +185,171 @@ pub fn with_host(
         );
         provide!("warn", |host, message => String| host.warn(&message));
         provide!("request_turn", |host, () => ()| host.request_turn());
+        {
+            let gate = gate.clone();
+            let declared = declared.clone();
+            let function = scope.create_function(move |_, name: String| {
+                gate.serve(|| {
+                    let host = host.borrow();
+                    Ok(declared.borrow().contains(&name) && host.has_module(&name))
+                })
+            })?;
+            table.raw_set("has_module", function)?;
+        }
+        {
+            let gate = gate.clone();
+            let function = scope.create_function(move |_, name: String| {
+                gate.serve(|| Ok(host.borrow().has_module(&name)))
+            })?;
+            table.raw_set("_is_host_module", function)?;
+        }
+        {
+            let gate = gate.clone();
+            let declared = declared.clone();
+            let function = scope.create_function(
+                move |lua,
+                      (owner, module, op, args, timeout_ms): (
+                    u64,
+                    String,
+                    u16,
+                    LuaValue,
+                    Option<u64>,
+                )| {
+                    gate.serve(|| {
+                        if !declared.borrow().contains(&module) {
+                            return Ok((
+                                None,
+                                Some(FaultCode::Denied.name()),
+                                Some(format!("{module}: module is not declared by this pack")),
+                            ));
+                        }
+                        let args = match convert::read(&args) {
+                            Ok(value) => value,
+                            Err(why) => {
+                                return Ok((
+                                    None,
+                                    Some(FaultCode::InvalidArgument.name()),
+                                    Some(format!("{module} · args · {why}")),
+                                ));
+                            }
+                        };
+                        let outcome = {
+                            let mut host = host.borrow_mut();
+                            host.call_module(OwnerId(owner), &module, OpId(op), args, timeout_ms)
+                        };
+                        match outcome {
+                            Ok(outcome) => Ok((Some(outcome_table(lua, &outcome)?), None, None)),
+                            Err(error) => Ok((None, Some(error.code.name()), Some(error.message))),
+                        }
+                    })
+                },
+            )?;
+            table.raw_set("call_module", function)?;
+        }
+        provide!("cancel_task", |host, task => u64| host.cancel_task(TaskId(task)));
+        provide!("close_stream", |host, stream => u64| host.close_stream(StreamId(stream)));
+        provide!("request_stream_snapshot", |host, stream => u64| {
+            host.request_stream_snapshot(StreamId(stream))
+        });
         table.set_readonly(true);
         work()
     })
+}
+
+fn outcome_table(lua: &Lua, outcome: &ModuleCallOutcome) -> mlua::Result<Table> {
+    let table = match outcome {
+        ModuleCallOutcome::Ready(value) => {
+            let out = lua.create_table_with_capacity(0, 2)?;
+            out.raw_set("kind", "ready")?;
+            out.raw_set("value", convert::write(lua, value)?)?;
+            out
+        }
+        ModuleCallOutcome::Pending(task) => {
+            let out = lua.create_table_with_capacity(0, 2)?;
+            out.raw_set("kind", "pending")?;
+            out.raw_set("task", task.0)?;
+            out
+        }
+        ModuleCallOutcome::Stream { id, mode, initial } => {
+            let out = lua.create_table_with_capacity(0, 5)?;
+            out.raw_set("kind", "stream")?;
+            out.raw_set("stream", id.0)?;
+            out.raw_set("mode", mode.name())?;
+            if let Some((version, value)) = initial {
+                out.raw_set("has_initial", true)?;
+                out.raw_set("version", *version)?;
+                out.raw_set("value", convert::write(lua, value)?)?;
+            } else {
+                out.raw_set("has_initial", false)?;
+            }
+            out
+        }
+    };
+    table.set_readonly(true);
+    Ok(table)
+}
+
+/// Safe public fault shape matching `@perigee/std`'s `Fault`.
+pub fn fault_table(lua: &Lua, fault: Fault) -> mlua::Result<LuaValue> {
+    let out = lua.create_table_with_capacity(0, 3)?;
+    out.raw_set("code", fault.code.name())?;
+    out.raw_set("phase", fault.phase.name())?;
+    out.raw_set("incident", format!("{:016x}", fault.incident))?;
+    out.set_readonly(true);
+    Ok(LuaValue::Table(out))
+}
+
+/// Converts a [`StreamEvent`] into a frozen table for `lua/std/streams.luau`.
+pub fn stream_event_table(lua: &Lua, event: &StreamEvent) -> mlua::Result<Table> {
+    let out = match event {
+        StreamEvent::Snapshot { version, value } => {
+            let table = lua.create_table_with_capacity(0, 3)?;
+            table.raw_set("kind", "snapshot")?;
+            table.raw_set("version", *version)?;
+            table.raw_set("value", convert::write(lua, value)?)?;
+            table
+        }
+        StreamEvent::Patch {
+            base,
+            version,
+            value,
+        } => {
+            let table = lua.create_table_with_capacity(0, 4)?;
+            table.raw_set("kind", "patch")?;
+            table.raw_set("base", *base)?;
+            table.raw_set("version", *version)?;
+            table.raw_set("value", convert::write(lua, value)?)?;
+            table
+        }
+        StreamEvent::Items(items) => {
+            let table = lua.create_table_with_capacity(0, 3)?;
+            let list = lua.create_table_with_capacity(items.len(), 0)?;
+            for (at, item) in items.iter().enumerate() {
+                list.raw_set(at + 1, convert::write(lua, item)?)?;
+            }
+            list.set_readonly(true);
+            table.raw_set("kind", "items")?;
+            table.raw_set("count", items.len())?;
+            table.raw_set("items", list)?;
+            table
+        }
+        StreamEvent::RefreshError(fault) => {
+            let table = lua.create_table_with_capacity(0, 2)?;
+            table.raw_set("kind", "refresh_error")?;
+            table.raw_set("fault", fault_table(lua, *fault)?)?;
+            table
+        }
+        StreamEvent::Closed(fault) => {
+            let table = lua.create_table_with_capacity(0, 2)?;
+            table.raw_set("kind", "closed")?;
+            if let Some(fault) = fault {
+                table.raw_set("fault", fault_table(lua, *fault)?)?;
+            }
+            table
+        }
+    };
+    out.set_readonly(true);
+    Ok(out)
 }
 
 /// A failure as the runtime describes it.

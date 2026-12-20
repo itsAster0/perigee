@@ -7,6 +7,8 @@ local flow = require("@perigee/flow")
 local nodes = require("@perigee/nodes")
 local owner = require("@perigee/owner")
 local signals = require("@perigee/signals")
+local streams = require("@perigee/streams")
+local tasks = require("@perigee/tasks")
 
 local root = owner.open()
 root.host = 0
@@ -40,7 +42,8 @@ local function event(node: number, id: number, payload: any)
 	local handlers = owner.handlers[node]
 	local handler = handlers and handlers[id]
 	if handler then
-		local ok, failure = owner.run({ phase = "event" }, handler.call, payload)
+		local ok, failure =
+			owner.run({ task_scope = handler.scope, phase = "event" }, handler.call, payload)
 		if not ok then
 			handler.boundary.fail(failure)
 		end
@@ -67,6 +70,16 @@ local function again()
 	return finish()
 end
 
+local function on_task_resolved(task_id: number, owner_id: number, ok: boolean, payload: any)
+	tasks.on_task_resolved(task_id, owner_id, ok, payload)
+	return finish()
+end
+
+local function on_stream_update(stream_id: number, owner_id: number, event_data: any)
+	streams.on_stream_update(stream_id, owner_id, event_data)
+	return finish()
+end
+
 local function dispose()
 	owner.close(root)
 end
@@ -77,5 +90,7 @@ return {
 	input = input,
 	env = update_env,
 	again = again,
+	on_task_resolved = on_task_resolved,
+	on_stream_update = on_stream_update,
 	dispose = dispose,
 }
