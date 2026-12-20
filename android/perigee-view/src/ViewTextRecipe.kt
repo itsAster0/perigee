@@ -41,18 +41,22 @@ data class ViewTextStyles(
     val body: ViewTextRoleStyle = ViewTextRoleStyle(14f, 20f, 0.25f, 400),
     val title: ViewTextRoleStyle = ViewTextRoleStyle(22f, 28f, 0f, 400),
     val label: ViewTextRoleStyle = ViewTextRoleStyle(14f, 20f, 0.1f, 500),
+    val display: ViewTextRoleStyle = ViewTextRoleStyle(36f, 44f, 0f, 400),
+    val headline: ViewTextRoleStyle = ViewTextRoleStyle(24f, 32f, 0f, 400),
 ) {
     /** Returns a copy enabling OpenType tabular numerals (`tnum`) across all text roles. */
     fun withTabularNumerals(): ViewTextStyles = copy(
         body = body.copy(fontFeatureSettings = appendFeature(body.fontFeatureSettings, "tnum")),
         title = title.copy(fontFeatureSettings = appendFeature(title.fontFeatureSettings, "tnum")),
         label = label.copy(fontFeatureSettings = appendFeature(label.fontFeatureSettings, "tnum")),
+        display = display.copy(fontFeatureSettings = appendFeature(display.fontFeatureSettings, "tnum")),
+        headline = headline.copy(fontFeatureSettings = appendFeature(headline.fontFeatureSettings, "tnum")),
     )
 
     companion object {
         val Default: ViewTextStyles = ViewTextStyles()
 
-        private fun appendFeature(existing: String?, feature: String): String {
+        internal fun appendFeature(existing: String?, feature: String): String {
             if (existing.isNullOrBlank()) return feature
             if (existing.split(',').any { it.trim() == feature }) return existing
             return "$existing, $feature"
@@ -104,6 +108,8 @@ fun resolveTextStyle(recipe: TextRecipe, styles: ViewTextStyles): ResolvedTextSt
         TypeRole.Body -> styles.body
         TypeRole.Title -> styles.title
         TypeRole.Label -> styles.label
+        TypeRole.Display -> styles.display
+        TypeRole.Headline -> styles.headline
     }
     val fontSizeSp = recipe.size?.toFloat() ?: role.fontSizeSp
     val lineHeightSp = recipe.leading?.toFloat() ?: if (recipe.size == null) role.lineHeightSp else null
@@ -295,6 +301,9 @@ internal fun TextProps.toTextRecipe(): TextRecipe = TextRecipe(
     role = when (role) {
         TextRole.Body -> TypeRole.Body
         TextRole.Title -> TypeRole.Title
+        TextRole.Label -> TypeRole.Label
+        TextRole.Display -> TypeRole.Display
+        TextRole.Headline -> TypeRole.Headline
     },
     size = size,
     weight = weight,

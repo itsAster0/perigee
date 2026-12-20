@@ -10,6 +10,19 @@ public enum ButtonVariant: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case plain = 3
 }
 
+public enum ButtonSize: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case xsmall = 0
+    case small = 1
+    case medium = 2
+    case large = 3
+    case xlarge = 4
+}
+
+public enum ButtonShape: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case round = 0
+    case square = 1
+}
+
 public enum ButtonEvents {
     public static let onPress: UInt8 = 1
 }
@@ -21,17 +34,33 @@ public struct ButtonProps: Equatable, Hashable, Sendable {
     public var disabled: Bool
     /// The action deletes or can't be undone. Any variant can be destructive.
     public var destructive: Bool
+    /// Material 3 Expressive button size scale.
+    public var size: ButtonSize
+    /// Resting shape: round (pill) or square (rounded corner scale).
+    public var shape: ButtonShape
+    /// Optional leading vector icon name.
+    public var icon: String
+    /// Toggle checked state with expressive shape and color morph.
+    public var checked: Bool
 
     public init(
         label: String = "",
         variant: ButtonVariant = ButtonVariant.filled,
         disabled: Bool = false,
-        destructive: Bool = false
+        destructive: Bool = false,
+        size: ButtonSize = ButtonSize.small,
+        shape: ButtonShape = ButtonShape.round,
+        icon: String = "",
+        checked: Bool = false
     ) {
         self.label = label
         self.variant = variant
         self.disabled = disabled
         self.destructive = destructive
+        self.size = size
+        self.shape = shape
+        self.icon = icon
+        self.checked = checked
     }
 }
 
@@ -40,7 +69,7 @@ public struct ButtonCodec: ComponentCodec {
 
     public let name: String = "@perigee/button"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 3001077725552608299
+    public let fingerprint: UInt64 = 3133571379717165871
     public let initial: ButtonProps = ButtonProps()
 
     public init() {}
@@ -52,6 +81,10 @@ public struct ButtonCodec: ComponentCodec {
         case 2: copy.variant = try value.choiceValue(ButtonVariant.allCases)
         case 3: copy.disabled = try value.boolValue()
         case 4: copy.destructive = try value.boolValue()
+        case 5: copy.size = try value.choiceValue(ButtonSize.allCases)
+        case 6: copy.shape = try value.choiceValue(ButtonShape.allCases)
+        case 7: copy.icon = try value.stringValue()
+        case 8: copy.checked = try value.boolValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -64,6 +97,10 @@ public struct ButtonCodec: ComponentCodec {
         case 2: copy.variant = initial.variant
         case 3: copy.disabled = initial.disabled
         case 4: copy.destructive = initial.destructive
+        case 5: copy.size = initial.size
+        case 6: copy.shape = initial.shape
+        case 7: copy.icon = initial.icon
+        case 8: copy.checked = initial.checked
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -643,6 +680,7 @@ public enum ListAxis: UInt16, CaseIterable, Equatable, Hashable, Sendable {
 
 public enum ListEvents {
     public static let onViewport: UInt8 = 1
+    public static let onRefresh: UInt8 = 2
 }
 
 /// A virtualized scrollable list. The platform owns scrolling.
@@ -661,6 +699,8 @@ public struct ListProps: Equatable, Hashable, Sendable {
     public var viewportTop: Double
     /// Advance for jumps and anchor corrections. Native scroll feedback keeps the revision.
     public var scrollRevision: Int32
+    /// Shows a native pull-to-refresh indicator while true.
+    public var refreshing: Bool
 
     public init(
         estimatedRowHeight: Double = 64.0,
@@ -670,7 +710,8 @@ public struct ListProps: Equatable, Hashable, Sendable {
         contentExtent: Double? = nil,
         windowOffset: Double = 0.0,
         viewportTop: Double = 0.0,
-        scrollRevision: Int32 = 0
+        scrollRevision: Int32 = 0,
+        refreshing: Bool = false
     ) {
         self.estimatedRowHeight = estimatedRowHeight
         self.anchorKey = anchorKey
@@ -680,6 +721,7 @@ public struct ListProps: Equatable, Hashable, Sendable {
         self.windowOffset = windowOffset
         self.viewportTop = viewportTop
         self.scrollRevision = scrollRevision
+        self.refreshing = refreshing
     }
 }
 
@@ -688,7 +730,7 @@ public struct ListCodec: ComponentCodec {
 
     public let name: String = "@perigee/list"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 4987245452061519181
+    public let fingerprint: UInt64 = 6966640607249525814
     public let initial: ListProps = ListProps()
 
     public init() {}
@@ -704,6 +746,7 @@ public struct ListCodec: ComponentCodec {
         case 6: copy.windowOffset = try value.numberValue()
         case 7: copy.viewportTop = try value.numberValue()
         case 8: copy.scrollRevision = try value.intValue()
+        case 9: copy.refreshing = try value.boolValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -720,6 +763,7 @@ public struct ListCodec: ComponentCodec {
         case 6: copy.windowOffset = initial.windowOffset
         case 7: copy.viewportTop = initial.viewportTop
         case 8: copy.scrollRevision = initial.scrollRevision
+        case 9: copy.refreshing = initial.refreshing
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -736,6 +780,10 @@ public struct ListCodec: ComponentCodec {
         if let _value = scrollRevision { _fields[6] = .whole(_value) }
         if let _value = crossPx { _fields[7] = .whole(_value) }
         return EventPayload.unchecked(event: ListEvents.onViewport, fields: _fields)
+    }
+
+    public static func onRefresh() -> EventPayload {
+        EventPayload.unchecked(event: ListEvents.onRefresh)
     }
 }
 
@@ -1170,17 +1218,21 @@ public struct ScreenProps: Equatable, Hashable, Sendable {
     public var largeTitle: Bool
     public var canDismiss: Bool
     public var routeId: String?
+    /// Optional secondary line rendered beneath the screen title.
+    public var subtitle: String
 
     public init(
         title: String = "",
         largeTitle: Bool = false,
         canDismiss: Bool = true,
-        routeId: String? = nil
+        routeId: String? = nil,
+        subtitle: String = ""
     ) {
         self.title = title
         self.largeTitle = largeTitle
         self.canDismiss = canDismiss
         self.routeId = routeId
+        self.subtitle = subtitle
     }
 }
 
@@ -1189,7 +1241,7 @@ public struct ScreenCodec: ComponentCodec {
 
     public let name: String = "@perigee/screen"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 6553543988372485173
+    public let fingerprint: UInt64 = 916094666649952135
     public let initial: ScreenProps = ScreenProps()
 
     public init() {}
@@ -1201,6 +1253,7 @@ public struct ScreenCodec: ComponentCodec {
         case 2: copy.largeTitle = try value.boolValue()
         case 3: copy.canDismiss = try value.boolValue()
         case 4: copy.routeId = try value.stringValue()
+        case 5: copy.subtitle = try value.stringValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1213,6 +1266,7 @@ public struct ScreenCodec: ComponentCodec {
         case 2: copy.largeTitle = initial.largeTitle
         case 3: copy.canDismiss = initial.canDismiss
         case 4: copy.routeId = initial.routeId
+        case 5: copy.subtitle = initial.subtitle
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1228,14 +1282,22 @@ public enum ScrollAxis: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case horizontal = 1
 }
 
+public enum ScrollEvents {
+    public static let onRefresh: UInt8 = 1
+}
+
 /// Scrolls its children along one axis. The platform owns the offset.
 public struct ScrollProps: Equatable, Hashable, Sendable {
     public var axis: ScrollAxis
+    /// Shows a native pull-to-refresh indicator while true.
+    public var refreshing: Bool
 
     public init(
-        axis: ScrollAxis = ScrollAxis.vertical
+        axis: ScrollAxis = ScrollAxis.vertical,
+        refreshing: Bool = false
     ) {
         self.axis = axis
+        self.refreshing = refreshing
     }
 }
 
@@ -1244,7 +1306,7 @@ public struct ScrollCodec: ComponentCodec {
 
     public let name: String = "@perigee/scroll"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 3072758187249471162
+    public let fingerprint: UInt64 = 5995348264887148487
     public let initial: ScrollProps = ScrollProps()
 
     public init() {}
@@ -1253,6 +1315,7 @@ public struct ScrollCodec: ComponentCodec {
         var copy = props
         switch id {
         case 1: copy.axis = try value.choiceValue(ScrollAxis.allCases)
+        case 2: copy.refreshing = try value.boolValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1262,9 +1325,14 @@ public struct ScrollCodec: ComponentCodec {
         var copy = props
         switch id {
         case 1: copy.axis = initial.axis
+        case 2: copy.refreshing = initial.refreshing
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
+    }
+
+    public static func onRefresh() -> EventPayload {
+        EventPayload.unchecked(event: ScrollEvents.onRefresh)
     }
 }
 
@@ -1932,6 +2000,9 @@ public struct TabsCodec: ComponentCodec {
 public enum TextRole: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case body = 0
     case title = 1
+    case label = 2
+    case display = 3
+    case headline = 4
 }
 
 public enum TextAlign: UInt16, CaseIterable, Equatable, Hashable, Sendable {
@@ -1966,6 +2037,10 @@ public struct TextProps: Equatable, Hashable, Sendable {
     public var maxLines: Int32?
     /// Ends cut text with an ellipsis.
     public var ellipsis: Bool
+    /// Applies the Material 3 Expressive emphasized weight.
+    public var emphasized: Bool
+    /// Uses fixed-width tabular numerals (`tnum`) for aligned counters and clocks.
+    public var tabularNums: Bool
 
     public init(
         text: RichText = RichText(""),
@@ -1978,7 +2053,9 @@ public struct TextProps: Equatable, Hashable, Sendable {
         align: TextAlign = TextAlign.start,
         direction: TextDirection = TextDirection.content,
         maxLines: Int32? = nil,
-        ellipsis: Bool = true
+        ellipsis: Bool = true,
+        emphasized: Bool = false,
+        tabularNums: Bool = false
     ) {
         self.text = text
         self.role = role
@@ -1991,6 +2068,8 @@ public struct TextProps: Equatable, Hashable, Sendable {
         self.direction = direction
         self.maxLines = maxLines
         self.ellipsis = ellipsis
+        self.emphasized = emphasized
+        self.tabularNums = tabularNums
     }
 }
 
@@ -1999,7 +2078,7 @@ public struct TextCodec: ComponentCodec {
 
     public let name: String = "@perigee/text"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 4942802951804326576
+    public let fingerprint: UInt64 = 8779941231639703247
     public let initial: TextProps = TextProps()
 
     public init() {}
@@ -2018,6 +2097,8 @@ public struct TextCodec: ComponentCodec {
         case 9: copy.direction = try value.choiceValue(TextDirection.allCases)
         case 10: copy.maxLines = try value.intValue()
         case 11: copy.ellipsis = try value.boolValue()
+        case 12: copy.emphasized = try value.boolValue()
+        case 13: copy.tabularNums = try value.boolValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2037,6 +2118,8 @@ public struct TextCodec: ComponentCodec {
         case 9: copy.direction = initial.direction
         case 10: copy.maxLines = initial.maxLines
         case 11: copy.ellipsis = initial.ellipsis
+        case 12: copy.emphasized = initial.emphasized
+        case 13: copy.tabularNums = initial.tabularNums
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2057,6 +2140,12 @@ public struct TextInputProps: Equatable, Hashable, Sendable {
     public var secure: Bool
     /// Last edit sequence acknowledged by script; stale replacements are ignored.
     public var editSeq: Int32
+    /// Optional field label displayed above/within the text field.
+    public var label: String
+    /// Optional error message; highlights the field in critical color when non-empty.
+    public var error: String
+    /// Optional leading vector icon name.
+    public var leadingIcon: String
 
     public init(
         value: String = "",
@@ -2064,7 +2153,10 @@ public struct TextInputProps: Equatable, Hashable, Sendable {
         disabled: Bool = false,
         multiline: Bool = false,
         secure: Bool = false,
-        editSeq: Int32 = 0
+        editSeq: Int32 = 0,
+        label: String = "",
+        error: String = "",
+        leadingIcon: String = ""
     ) {
         self.value = value
         self.placeholder = placeholder
@@ -2072,6 +2164,9 @@ public struct TextInputProps: Equatable, Hashable, Sendable {
         self.multiline = multiline
         self.secure = secure
         self.editSeq = editSeq
+        self.label = label
+        self.error = error
+        self.leadingIcon = leadingIcon
     }
 }
 
@@ -2080,7 +2175,7 @@ public struct TextInputCodec: ComponentCodec {
 
     public let name: String = "@perigee/text-input"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 619947498371286645
+    public let fingerprint: UInt64 = 4984170875971942203
     public let initial: TextInputProps = TextInputProps()
 
     public init() {}
@@ -2094,6 +2189,9 @@ public struct TextInputCodec: ComponentCodec {
         case 4: copy.multiline = try value.boolValue()
         case 5: copy.secure = try value.boolValue()
         case 6: copy.editSeq = try value.intValue()
+        case 7: copy.label = try value.stringValue()
+        case 8: copy.error = try value.stringValue()
+        case 9: copy.leadingIcon = try value.stringValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2108,6 +2206,9 @@ public struct TextInputCodec: ComponentCodec {
         case 4: copy.multiline = initial.multiline
         case 5: copy.secure = initial.secure
         case 6: copy.editSeq = initial.editSeq
+        case 7: copy.label = initial.label
+        case 8: copy.error = initial.error
+        case 9: copy.leadingIcon = initial.leadingIcon
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy

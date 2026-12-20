@@ -22,6 +22,8 @@ import dev.perigee.api.Edges
 import dev.perigee.api.ShapeKind
 import dev.perigee.builtins.generated.ButtonCodec
 import dev.perigee.builtins.generated.ButtonProps
+import dev.perigee.builtins.generated.ButtonShape
+import dev.perigee.builtins.generated.ButtonSize
 import dev.perigee.builtins.generated.ButtonVariant
 import dev.perigee.builtins.generated.SliderCodec
 import dev.perigee.builtins.generated.SliderProps
@@ -293,6 +295,8 @@ class Material3ButtonView(context: Context) : View(context) {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val iconPath = Path()
     private val rectF = RectF()
     private var lastRippleColor: Int = 0
     private var lastRippleRadius: Float = -1f
@@ -417,13 +421,33 @@ class Material3ButtonView(context: Context) : View(context) {
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        val colors = resolveButtonColors(props, themeScope)
+        val baseColors = resolveButtonColors(props, themeScope)
+        val tokens = Material3ColorTokens.resolve(themeScope)
+        val colors = if (props.checked && !props.destructive) {
+            when (props.variant) {
+                ButtonVariant.Tonal, ButtonVariant.Outlined, ButtonVariant.Plain ->
+                    ViewButtonColors(fill = tokens.primary, ink = tokens.onPrimary, border = null)
+                ButtonVariant.Filled -> baseColors
+            }
+        } else {
+            baseColors
+        }
         val disabledAlpha = if (props.disabled) 0.38f else 1f
-        // Material 3 Expressive pill shape that morphs toward 12dp rounded rect on press.
-        val visualH = (40f * hostDensity).coerceAtMost(h)
+        val (targetHeightDp, squareCornerDp, pressedCornerDp, iconSizeDp, sizeFontSp) = when (props.size) {
+            ButtonSize.Xsmall -> arrayOf(32f, 12f, 8f, 18f, 14f)
+            ButtonSize.Small -> arrayOf(40f, 12f, 8f, 20f, 14f)
+            ButtonSize.Medium -> arrayOf(56f, 16f, 12f, 24f, 16f)
+            ButtonSize.Large -> arrayOf(96f, 28f, 16f, 32f, 24f)
+            ButtonSize.Xlarge -> arrayOf(136f, 28f, 16f, 40f, 32f)
+        }
+        val visualH = (targetHeightDp * hostDensity).coerceAtMost(h)
         val top = (h - visualH) / 2f
         val bottom = top + visualH
-        val radius = computeExpressiveButtonCornerRadiusPx(visualH, hostDensity, pressMorphProgress)
+        // Expressive shape: Round (pill) <-> Square (corner scale) morph on `checked` toggle + press morph.
+        val isSquareResting = (props.shape == ButtonShape.Square) xor props.checked
+        val restRadius = if (isSquareResting) (squareCornerDp * hostDensity).coerceAtMost(visualH * 0.5f) else visualH * 0.5f
+        val pressedRadius = (pressedCornerDp * hostDensity).coerceAtMost(restRadius)
+        val radius = restRadius + (pressedRadius - restRadius) * pressMorphProgress.coerceIn(0f, 1f)
 
         if (colors.fill != 0) {
             fillPaint.color = argbWithAlpha(colors.fill, if (props.disabled) 0.12f else 1f)
@@ -453,12 +477,28 @@ class Material3ButtonView(context: Context) : View(context) {
 
         val env = textEnv
         val style = resolveTextStyle(props.variant.textRecipe(), env?.styles ?: Material3ViewPlugin.TEXT_STYLES)
-        labelPaint.textSize = spToPx(style.fontSizeSp, hostDensity, env?.fontScale ?: 1f, env?.displayMetrics)
+        val fontSp = if (props.size == ButtonSize.Small || props.size == ButtonSize.Xsmall) style.fontSizeSp else sizeFontSp
+        labelPaint.textSize = spToPx(fontSp, hostDensity, env?.fontScale ?: 1f, env?.displayMetrics)
         labelPaint.typeface = resolvedLabelTypeface(env, style.fontWeight)
         labelPaint.color = argbWithAlpha(colors.ink, disabledAlpha)
         val fm = labelPaint.fontMetrics
         val baseline = h / 2f - (fm.ascent + fm.descent) / 2f
-        canvas.drawText(props.label, w / 2f, baseline, labelPaint)
+        if (props.icon.isNotEmpty()) {
+            val iconPx = (iconSizeDp * hostDensity).coerceAtMost(visualH * 0.58f)
+            val gap = 8f * hostDensity
+            val textW = labelPaint.measureText(props.label)
+            val totalW = iconPx + gap + textW
+            val startX = (w - totalW) * 0.5f
+            ViewVectorIcons.draw(
+                canvas, props.icon, startX + iconPx * 0.5f, h * 0.5f, iconPx,
+                argbWithAlpha(colors.ink, disabledAlpha), props.checked, iconPaint, labelPaint, iconPath, rectF,
+            )
+            labelPaint.textAlign = Paint.Align.LEFT
+            canvas.drawText(props.label, startX + iconPx + gap, baseline, labelPaint)
+            labelPaint.textAlign = Paint.Align.CENTER
+        } else {
+            canvas.drawText(props.label, w / 2f, baseline, labelPaint)
+        }
     }
 }
 

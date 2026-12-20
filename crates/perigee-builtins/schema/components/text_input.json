@@ -14,7 +14,10 @@
     { "id": 3, "name": "disabled", "type": "bool", "default": false, "effect": "paint" },
     { "id": 4, "name": "multiline", "type": "bool", "default": false },
     { "id": 5, "name": "secure", "type": "bool", "default": false, "effect": "paint" },
-    { "id": 6, "name": "edit_seq", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Last edit sequence acknowledged by script; stale replacements are ignored." }
+    { "id": 6, "name": "edit_seq", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Last edit sequence acknowledged by script; stale replacements are ignored." },
+    { "id": 7, "name": "label", "type": "string", "default": "", "effect": "paint", "doc": "Optional field label displayed above/within the text field." },
+    { "id": 8, "name": "error", "type": "string", "default": "", "effect": "paint", "doc": "Optional error message; highlights the field in critical color when non-empty." },
+    { "id": 9, "name": "leading_icon", "type": "string", "default": "", "effect": "paint", "doc": "Optional leading vector icon name." }
   ],
   "events": [
     {

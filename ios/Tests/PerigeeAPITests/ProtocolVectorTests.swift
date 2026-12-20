@@ -665,6 +665,8 @@ final class ProtocolVectorTests: XCTestCase {
         case .body: "body"
         case .title: "title"
         case .label: "label"
+        case .display: "display"
+        case .headline: "headline"
         }
         let dirName: String = switch r.style.direction {
         case .content: "content"

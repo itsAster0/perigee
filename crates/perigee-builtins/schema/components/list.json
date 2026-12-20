@@ -16,7 +16,8 @@
     { "id": 5, "name": "content_extent", "type": { "number": { "min": 0 } }, "effect": "paint", "doc": "Full logical scroll length including unmounted rows." },
     { "id": 6, "name": "window_offset", "type": { "number": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Logical origin of the mounted child rectangles." },
     { "id": 7, "name": "viewport_top", "type": { "number": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Logical offset to restore on mount or a new scroll revision." },
-    { "id": 8, "name": "scroll_revision", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Advance for jumps and anchor corrections. Native scroll feedback keeps the revision." }
+    { "id": 8, "name": "scroll_revision", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Advance for jumps and anchor corrections. Native scroll feedback keeps the revision." },
+    { "id": 9, "name": "refreshing", "type": "bool", "default": false, "effect": "paint", "doc": "Shows a native pull-to-refresh indicator while true." }
   ],
   "events": [
     {
@@ -31,6 +32,7 @@
         { "id": 6, "name": "scroll_revision", "type": { "int": { "min": 0 } } },
         { "id": 7, "name": "cross_px", "type": { "int": { "min": 0 } } }
       ]
-    }
+    },
+    { "id": 2, "name": "on_refresh" }
   ]
 }

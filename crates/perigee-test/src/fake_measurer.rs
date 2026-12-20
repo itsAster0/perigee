@@ -60,6 +60,8 @@ fn measure(content: &TextContent, width: TextWidth) -> TextMetrics {
         TextRole::Body => 16.0,
         TextRole::Title => 22.0,
         TextRole::Label => 14.0,
+        TextRole::Display => 36.0,
+        TextRole::Headline => 24.0,
     };
     let size = style.size.map_or(role_size, |size| size.get());
     let mut largest = size;

@@ -1186,6 +1186,8 @@ impl Controls<'_> {
             RoleSource::Prop(id) => match name(id) {
                 "title" => TextRole::Title,
                 "label" => TextRole::Label,
+                "display" => TextRole::Display,
+                "headline" => TextRole::Headline,
                 _ => TextRole::Body,
             },
         };

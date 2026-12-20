@@ -1400,6 +1400,15 @@ class ViewRendererTest {
         assertEquals(0f, material3ElevationTintAlpha(-1.0, dark = true))
         assertTrue(material3ElevationTintAlpha(1.0, dark = false) > 0f)
         assertTrue(material3ElevationTintAlpha(6.0, dark = true) > material3ElevationTintAlpha(1.0, dark = true))
+
+        // Full 5-role M3 typography scale (display, headline, title, body, label) resolves through ViewTextRecipe.
+        assertEquals(36f, resolveTextStyle(TextRecipe(TypeRole.Display), ViewTextStyles.Default).fontSizeSp)
+        assertEquals(24f, resolveTextStyle(TextRecipe(TypeRole.Headline), ViewTextStyles.Default).fontSizeSp)
+        assertEquals(22f, resolveTextStyle(TextRecipe(TypeRole.Title), ViewTextStyles.Default).fontSizeSp)
+        assertEquals(14f, resolveTextStyle(TextRecipe(TypeRole.Body), ViewTextStyles.Default).fontSizeSp)
+        assertEquals(14f, resolveTextStyle(TextRecipe(TypeRole.Label), ViewTextStyles.Default).fontSizeSp)
+        assertEquals("tnum", ViewTextStyles.Default.withTabularNumerals().display.fontFeatureSettings)
+        assertEquals("tnum", ViewTextStyles.Default.withTabularNumerals().headline.fontFeatureSettings)
         assertEquals(dev.perigee.builtins.generated.CheckboxOnChangeChecked.On, nextCheckboxState(dev.perigee.builtins.generated.CheckboxChecked.Off))
         assertEquals(dev.perigee.builtins.generated.CheckboxOnChangeChecked.Off, nextCheckboxState(dev.perigee.builtins.generated.CheckboxChecked.On))
         assertEquals(dev.perigee.builtins.generated.CheckboxOnChangeChecked.On, nextCheckboxState(dev.perigee.builtins.generated.CheckboxChecked.Mixed))

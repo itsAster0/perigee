@@ -440,7 +440,7 @@ wire_enums! {
         7 => Bind { id, binding_gen, events },
         8 => Place { id, rect, content, measure_rev },
     }
-    TextRole, "text role" { 1 => Body, 2 => Title, 3 => Label, }
+    TextRole, "text role" { 1 => Body, 2 => Title, 3 => Label, 4 => Display, 5 => Headline, }
     TextDirection, "direction" { 0 => Content, 1 => Ltr, 2 => Rtl, }
     TextWidth, "width" { 0 => Definite(width), 1 => MinContent, 2 => MaxContent, }
     ControlKind, "control" { 1 => Attach, 2 => Detach, 3 => Resync, 4 => ConfirmHealthy, }

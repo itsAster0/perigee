@@ -18,7 +18,8 @@
     { "id": 1, "name": "title", "type": "string", "default": "" },
     { "id": 2, "name": "large_title", "type": "bool", "default": false },
     { "id": 3, "name": "can_dismiss", "type": "bool", "default": true, "effect": "paint" },
-    { "id": 4, "name": "route_id", "type": "string", "effect": "paint" }
+    { "id": 4, "name": "route_id", "type": "string", "effect": "paint" },
+    { "id": 5, "name": "subtitle", "type": "string", "default": "", "effect": "paint", "doc": "Optional secondary line rendered beneath the screen title." }
   ],
   "events": [
     { "id": 1, "name": "on_back_blocked" }

@@ -18,6 +18,8 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.animation.LinearInterpolator
+import dev.perigee.api.ColorPart
+import dev.perigee.api.ColorRole
 import dev.perigee.api.ControlMetrics
 import dev.perigee.api.Edges
 import dev.perigee.api.TextRecipe
@@ -499,6 +501,7 @@ class Material3ScreenView(context: Context) : PerigeeCanvasGroup(context) {
     private val barBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val subtitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
 
     fun bindMaterial3Screen(node: ViewNodeScope<ScreenProps>) {
         props = node.props
@@ -535,13 +538,23 @@ class Material3ScreenView(context: Context) : PerigeeCanvasGroup(context) {
         val maxW = (width - padStart * 2f).coerceAtLeast(0f)
         val drawn = TextUtils.ellipsize(props.title, titlePaint, maxW, TextUtils.TruncateAt.END).toString()
         val fm = titlePaint.fontMetrics
+        val hasSubtitle = props.subtitle.isNotBlank()
         val baseline = if (props.largeTitle) {
-            barPx - 24f * hostDensity
+            barPx - (if (hasSubtitle) 38f else 24f) * hostDensity
         } else {
-            barPx / 2f - (fm.ascent + fm.descent) / 2f
+            barPx / 2f - (fm.ascent + fm.descent) / 2f - (if (hasSubtitle) 8f * hostDensity else 0f)
         }
         val x = if (rtlMirror) width - padStart - titlePaint.measureText(drawn) else padStart
         canvas.drawText(drawn, x, baseline, titlePaint)
+        if (hasSubtitle) {
+            subtitlePaint.color = tokens.onSurfaceVariant
+            subtitlePaint.textSize = 13f * hostDensity
+            subtitlePaint.typeface = resolvedLabelTypeface(textEnv, 400)
+            val drawnSub = TextUtils.ellipsize(props.subtitle, subtitlePaint, maxW, TextUtils.TruncateAt.END).toString()
+            val subY = baseline + 18f * hostDensity
+            val subX = if (rtlMirror) width - padStart - subtitlePaint.measureText(drawnSub) else padStart
+            canvas.drawText(drawnSub, subX, subY, subtitlePaint)
+        }
     }
 }
 
@@ -576,8 +589,12 @@ class Material3TextInputView(context: Context) : PerigeeTextInputView(context) {
     private val containerDrawable = GradientDrawable().apply {
         shape = GradientDrawable.RECTANGLE
     }
+    private val metaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val iconPath = Path()
+    private val iconRect = RectF()
     private var fieldFocused: Boolean = false
-    private var initializedStyle: Boolean = false
+    private var textEnv: ViewTextEnvironment? = null
 
     init {
         background = containerDrawable
@@ -585,11 +602,14 @@ class Material3TextInputView(context: Context) : PerigeeTextInputView(context) {
 
     override fun bindTextInput(node: ViewNodeScope<TextInputProps>) {
         super.bindTextInput(node)
-        val padH = (16f * hostDensity).roundToInt()
-        val padV = (12f * hostDensity).roundToInt()
-        if (!initializedStyle || paddingLeft != padH || paddingTop != padV) {
-            setPadding(padH, padV, padH, padV)
-            initializedStyle = true
+        textEnv = node.textEnvironment
+        val leadIcon = props.leadingIcon.isNotEmpty()
+        val padStart = ((if (leadIcon) 44f else 16f) * hostDensity).roundToInt()
+        val padEnd = (16f * hostDensity).roundToInt()
+        val padTop = ((if (props.label.isNotEmpty()) 18f else 12f) * hostDensity).roundToInt()
+        val padBottom = ((if (props.error.isNotEmpty()) 18f else 12f) * hostDensity).roundToInt()
+        if (paddingLeft != padStart || paddingTop != padTop || paddingRight != padEnd || paddingBottom != padBottom) {
+            setPadding(padStart, padTop, padEnd, padBottom)
         }
         applyPaletteColors()
     }
@@ -606,15 +626,59 @@ class Material3TextInputView(context: Context) : PerigeeTextInputView(context) {
     override fun applyPaletteColors() {
         val tokens = Material3ColorTokens.resolve(themeScope)
         val fade = if (props.disabled) 0.38f else 1f
+        val hasError = props.error.isNotEmpty()
         setTextColor(argbWithAlpha(tokens.onSurface, fade))
         setHintTextColor(argbWithAlpha(tokens.onSurfaceVariant, if (props.disabled) 0.45f else 0.85f))
 
         containerDrawable.cornerRadius = Material3ShapeScale.MEDIUM_DP * hostDensity
         val fillColor = if (fieldFocused) tokens.surfaceContainerLow else tokens.surfaceContainerLowest
         containerDrawable.setColor(argbWithAlpha(fillColor, if (props.disabled) 0.5f else 1f))
-        val strokePx = ((if (fieldFocused && !props.disabled) 2f else 1f) * hostDensity).roundToInt().coerceAtLeast(1)
-        val strokeColor = if (fieldFocused && !props.disabled) tokens.primary else argbWithAlpha(tokens.outline, fade * 0.85f)
+        val strokePx = ((if ((fieldFocused || hasError) && !props.disabled) 2f else 1f) * hostDensity).roundToInt().coerceAtLeast(1)
+        val strokeColor = when {
+            hasError && !props.disabled -> themeScope.resolve(ColorRole.Critical, ColorPart.Fill)
+            fieldFocused && !props.disabled -> tokens.primary
+            else -> argbWithAlpha(tokens.outline, fade * 0.85f)
+        }
         containerDrawable.setStroke(strokePx, strokeColor)
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val tokens = Material3ColorTokens.resolve(themeScope)
+        val fade = if (props.disabled) 0.38f else 1f
+        val hasError = props.error.isNotEmpty()
+        val errorColor = themeScope.resolve(ColorRole.Critical, ColorPart.Fill)
+        if (props.leadingIcon.isNotEmpty()) {
+            val iconColor = argbWithAlpha(if (hasError) errorColor else tokens.onSurfaceVariant, fade)
+            ViewVectorIcons.draw(
+                canvas, props.leadingIcon, scrollX + 22f * hostDensity, h * 0.5f, 18f * hostDensity,
+                iconColor, false, iconPaint, metaPaint, iconPath, iconRect,
+            )
+        }
+        if (props.label.isNotEmpty()) {
+            metaPaint.textSize = 11f * hostDensity
+            metaPaint.typeface = resolvedLabelTypeface(textEnv, 500)
+            metaPaint.color = argbWithAlpha(
+                when {
+                    hasError -> errorColor
+                    fieldFocused -> tokens.primary
+                    else -> tokens.onSurfaceVariant
+                },
+                fade,
+            )
+            val lx = scrollX + (if (props.leadingIcon.isNotEmpty()) 44f else 16f) * hostDensity
+            canvas.drawText(props.label, lx, 13f * hostDensity, metaPaint)
+        }
+        if (hasError) {
+            metaPaint.textSize = 11f * hostDensity
+            metaPaint.typeface = resolvedLabelTypeface(textEnv, 500)
+            metaPaint.color = argbWithAlpha(errorColor, fade)
+            val ex = scrollX + 16f * hostDensity
+            canvas.drawText(props.error, ex, h - 4f * hostDensity, metaPaint)
+        }
     }
 }
 

@@ -103,7 +103,13 @@ internal fun surroundings(
     val typography = MaterialTheme.typography
     val scheme = MaterialTheme.colorScheme
     val styles = remember(typography) {
-        TextStyles(typography.bodyMedium, typography.titleLarge, typography.labelLarge)
+        TextStyles(
+            body = typography.bodyMedium,
+            title = typography.titleLarge,
+            label = typography.labelLarge,
+            display = typography.displaySmall,
+            headline = typography.headlineSmall,
+        )
     }
     val typefaces = with(styles) { listOf(body, title, label) }.map { style ->
         // Reading the state brings this back when a font finishes loading.

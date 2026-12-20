@@ -16,6 +16,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.sp
 import dev.perigee.api.ControlMetrics
 import dev.perigee.api.Flow
 import dev.perigee.api.Metrics
@@ -30,7 +31,13 @@ import dev.perigee.api.TypeRole
 import kotlin.math.ceil
 
 @Immutable
-data class TextStyles(val body: TextStyle, val title: TextStyle, val label: TextStyle)
+data class TextStyles(
+    val body: TextStyle,
+    val title: TextStyle,
+    val label: TextStyle,
+    val display: TextStyle = title.copy(fontSize = 36.sp, lineHeight = 44.sp),
+    val headline: TextStyle = title.copy(fontSize = 24.sp, lineHeight = 32.sp),
+)
 
 /** Everything that text depends on. It never changes, so any thread may measure with it. */
 @Immutable
@@ -49,6 +56,8 @@ class TextEnvironment internal constructor(
     internal val defaultBodyStyle: TextStyle = styles.body.copy(textDirection = TextDirection.Content)
     internal val defaultTitleStyle: TextStyle = styles.title.copy(textDirection = TextDirection.Content)
     internal val defaultLabelStyle: TextStyle = styles.label.copy(textDirection = TextDirection.Content)
+    internal val defaultDisplayStyle: TextStyle = styles.display.copy(textDirection = TextDirection.Content)
+    internal val defaultHeadlineStyle: TextStyle = styles.headline.copy(textDirection = TextDirection.Content)
 
     internal fun matches(
         styles: TextStyles,
@@ -375,6 +384,8 @@ internal fun measureStyleFor(recipe: TextRecipe, text: TextEnvironment): TextSty
             TypeRole.Body -> text.defaultBodyStyle
             TypeRole.Title -> text.defaultTitleStyle
             TypeRole.Label -> text.defaultLabelStyle
+            TypeRole.Display -> text.defaultDisplayStyle
+            TypeRole.Headline -> text.defaultHeadlineStyle
         }
     }
     return textStyleFor(recipe, text)

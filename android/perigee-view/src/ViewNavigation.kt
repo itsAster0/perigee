@@ -418,6 +418,7 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
     private var backHandler: ViewStackBackHandler? = null
     private val backDispatcher = AndroidViewBackDispatcher(this)
     private var predictiveProgress: Float = 0f
+    private var transitionAnimator: android.animation.ValueAnimator? = null
 
     fun bindStack(node: ViewNodeScope<StackProps>, controller: ViewStackBackController) {
         boundNode = node
@@ -427,14 +428,39 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
         val props = node.props
         val children = node.children
         val active = activeViewStackChild(children, props.activeId)
+        val prevIndex = activeChildIndex
         activeChildIndex = if (active == null) -1 else children.indexOf(active)
         applySharedStyle(node.shared, node.theme, node.density)
         applyViewAccessibility(this, resolveAccessibilityMetadata(node.shared, density = node.density))
         syncActiveVisibility()
+        if (prevIndex >= 0 && activeChildIndex >= 0 && prevIndex != activeChildIndex) {
+            animateActiveTransition(forward = activeChildIndex > prevIndex)
+        }
         handler.sync(node, backDispatcher, attached = isAttachedToWindow)
     }
 
+    private fun animateActiveTransition(forward: Boolean) {
+        transitionAnimator?.cancel()
+        transitionAnimator = null
+        if (!isAttachedToWindow || !canRunViewAnimators() || activeChildIndex !in 0 until childCount) return
+        val target = getChildAt(activeChildIndex)
+        val shiftPx = (if (forward) 16f else -16f) * hostDensity * (if (rtlMirror) -1f else 1f)
+        val spring = Material3MotionScheme.ExpressiveFastSpatial
+        transitionAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = spring.settledDurationMs().coerceAtMost(280L)
+            interpolator = spring.toInterpolator()
+            addUpdateListener { anim ->
+                val t = (anim.animatedValue as Float).coerceIn(0f, 1f)
+                target.alpha = 0.2f + 0.8f * t
+                target.translationX = shiftPx * (1f - t)
+            }
+            start()
+        }
+    }
+
     internal fun unbindBack() {
+        transitionAnimator?.cancel()
+        transitionAnimator = null
         backHandler?.detach(boundNode?.emitter)
         backHandler = null
         boundNode = null
@@ -450,6 +476,8 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
     }
 
     override fun onDetachedFromWindow() {
+        transitionAnimator?.cancel()
+        transitionAnimator = null
         backHandler?.detach(boundNode?.emitter)
         super.onDetachedFromWindow()
     }
@@ -576,6 +604,7 @@ class PerigeeScreenView(context: Context) : PerigeeCanvasGroup(context) {
     private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.create(Typeface.DEFAULT, 500, false)
     }
+    private val subtitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
 
     fun bindScreen(node: ViewNodeScope<ScreenProps>) {
         props = node.props
@@ -599,17 +628,26 @@ class PerigeeScreenView(context: Context) : PerigeeCanvasGroup(context) {
         dividerPaint.color = argbWithAlpha(theme.palette.outline, 0.3f)
         canvas.drawRect(0f, barPx - hostDensity, width.toFloat(), barPx, dividerPaint)
 
-        titlePaint.color = theme.resolve(ColorRole.Surface, ColorPart.Ink)
+        val ink = theme.resolve(ColorRole.Surface, ColorPart.Ink)
+        titlePaint.color = ink
         titlePaint.textSize = (if (props.largeTitle) 28f else 20f) * hostDensity
         val padStart = 16f * hostDensity
         val fm = titlePaint.fontMetrics
+        val hasSubtitle = props.subtitle.isNotBlank()
         val baseline = if (props.largeTitle) {
-            barPx - 20f * hostDensity
+            barPx - (if (hasSubtitle) 36f else 20f) * hostDensity
         } else {
-            barPx / 2f - (fm.ascent + fm.descent) / 2f
+            barPx / 2f - (fm.ascent + fm.descent) / 2f - (if (hasSubtitle) 8f * hostDensity else 0f)
         }
         val x = if (rtlMirror) width - padStart - titlePaint.measureText(props.title) else padStart
         canvas.drawText(props.title, x, baseline, titlePaint)
+        if (hasSubtitle) {
+            subtitlePaint.color = argbWithAlpha(ink, 0.7f)
+            subtitlePaint.textSize = 13f * hostDensity
+            val subY = baseline + 18f * hostDensity
+            val subX = if (rtlMirror) width - padStart - subtitlePaint.measureText(props.subtitle) else padStart
+            canvas.drawText(props.subtitle, subX, subY, subtitlePaint)
+        }
     }
 }
 

@@ -23,6 +23,8 @@ fun textStyleFor(recipe: TextRecipe, text: TextEnvironment): TextStyle {
         TypeRole.Body -> text.styles.body
         TypeRole.Title -> text.styles.title
         TypeRole.Label -> text.styles.label
+        TypeRole.Display -> text.styles.display
+        TypeRole.Headline -> text.styles.headline
     }
     return role.copy(
         fontSize = recipe.size.sp(role.fontSize),

@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import dev.perigee.api.ColorPart
 import dev.perigee.api.ColorRole
 import dev.perigee.api.ControlMetrics
@@ -368,16 +369,30 @@ internal object ScreenBinding : ComponentBinding<ScreenProps> {
                 .align(Alignment.TopStart)
                 .fillMaxWidth()
                 .height(barHeight.dp)
+            val titleContent: @Composable () -> Unit = {
+                if (props.subtitle.isBlank()) {
+                    Text(props.title)
+                } else {
+                    androidx.compose.foundation.layout.Column {
+                        Text(props.title)
+                        Text(
+                            text = props.subtitle,
+                            color = ink.copy(alpha = 0.72f),
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
+            }
             if (props.largeTitle) {
                 LargeTopAppBar(
-                    title = { Text(props.title) },
+                    title = titleContent,
                     modifier = barModifier,
                     windowInsets = WindowInsets(0, 0, 0, 0),
                     colors = colors,
                 )
             } else {
                 TopAppBar(
-                    title = { Text(props.title) },
+                    title = titleContent,
                     modifier = barModifier,
                     windowInsets = WindowInsets(0, 0, 0, 0),
                     colors = colors,

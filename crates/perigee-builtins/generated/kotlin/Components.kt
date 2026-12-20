@@ -17,18 +17,26 @@ import dev.perigee.api.UnknownPropException
 
 public enum class ButtonVariant { Filled, Tonal, Outlined, Plain }
 
+public enum class ButtonSize { Xsmall, Small, Medium, Large, Xlarge }
+
+public enum class ButtonShape { Round, Square }
+
 /** The platform's own button. */
 public data class ButtonProps(
     val label: String = "",
     val variant: ButtonVariant = ButtonVariant.Filled,
     val disabled: Boolean = false,
     val destructive: Boolean = false,
+    val size: ButtonSize = ButtonSize.Small,
+    val shape: ButtonShape = ButtonShape.Round,
+    val icon: String = "",
+    val checked: Boolean = false,
 )
 
 public object ButtonCodec : ComponentCodec<ButtonProps> {
     override val name: String = "@perigee/button"
     override val version: String = "1.0"
-    override val fingerprint: Long = 3001077725552608299L
+    override val fingerprint: Long = 3133571379717165871L
     override val initial: ButtonProps = ButtonProps()
     public const val ON_PRESS: Int = 1
 
@@ -37,6 +45,10 @@ public object ButtonCodec : ComponentCodec<ButtonProps> {
         2 -> props.copy(variant = value.choice(ButtonVariant.entries))
         3 -> props.copy(disabled = value.bool())
         4 -> props.copy(destructive = value.bool())
+        5 -> props.copy(size = value.choice(ButtonSize.entries))
+        6 -> props.copy(shape = value.choice(ButtonShape.entries))
+        7 -> props.copy(icon = value.string())
+        8 -> props.copy(checked = value.bool())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -45,6 +57,10 @@ public object ButtonCodec : ComponentCodec<ButtonProps> {
         2 -> props.copy(variant = initial.variant)
         3 -> props.copy(disabled = initial.disabled)
         4 -> props.copy(destructive = initial.destructive)
+        5 -> props.copy(size = initial.size)
+        6 -> props.copy(shape = initial.shape)
+        7 -> props.copy(icon = initial.icon)
+        8 -> props.copy(checked = initial.checked)
         else -> throw UnknownPropException(name, id)
     }
 
@@ -354,14 +370,16 @@ public data class ListProps(
     val windowOffset: Double = 0.0,
     val viewportTop: Double = 0.0,
     val scrollRevision: Int = 0,
+    val refreshing: Boolean = false,
 )
 
 public object ListCodec : ComponentCodec<ListProps> {
     override val name: String = "@perigee/list"
     override val version: String = "1.0"
-    override val fingerprint: Long = 4987245452061519181L
+    override val fingerprint: Long = 6966640607249525814L
     override val initial: ListProps = ListProps()
     public const val ON_VIEWPORT: Int = 1
+    public const val ON_REFRESH: Int = 2
 
     override fun set(props: ListProps, id: Int, value: PropValue): ListProps = when (id) {
         1 -> props.copy(estimatedRowHeight = value.number())
@@ -372,6 +390,7 @@ public object ListCodec : ComponentCodec<ListProps> {
         6 -> props.copy(windowOffset = value.number())
         7 -> props.copy(viewportTop = value.number())
         8 -> props.copy(scrollRevision = value.int())
+        9 -> props.copy(refreshing = value.bool())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -384,10 +403,13 @@ public object ListCodec : ComponentCodec<ListProps> {
         6 -> props.copy(windowOffset = initial.windowOffset)
         7 -> props.copy(viewportTop = initial.viewportTop)
         8 -> props.copy(scrollRevision = initial.scrollRevision)
+        9 -> props.copy(refreshing = initial.refreshing)
         else -> throw UnknownPropException(name, id)
     }
 
     public fun onViewport(topPx: Int, heightPx: Int, velocity: Double, density: Double? = null, overscan: Int? = null, scrollRevision: Int? = null, crossPx: Int? = null): EventPayload = EventPayload.of(ON_VIEWPORT, 1 to topPx, 2 to heightPx, 3 to velocity, 4 to density, 5 to overscan, 6 to scrollRevision, 7 to crossPx)
+
+    public fun onRefresh(): EventPayload = EventPayload.of(ON_REFRESH)
 }
 
 /** An expressive morphing loading indicator with optional tonal container. */
@@ -613,12 +635,13 @@ public data class ScreenProps(
     val largeTitle: Boolean = false,
     val canDismiss: Boolean = true,
     val routeId: String? = null,
+    val subtitle: String = "",
 )
 
 public object ScreenCodec : ComponentCodec<ScreenProps> {
     override val name: String = "@perigee/screen"
     override val version: String = "1.0"
-    override val fingerprint: Long = 6553543988372485173L
+    override val fingerprint: Long = 916094666649952135L
     override val initial: ScreenProps = ScreenProps()
     public const val ON_BACK_BLOCKED: Int = 1
 
@@ -627,6 +650,7 @@ public object ScreenCodec : ComponentCodec<ScreenProps> {
         2 -> props.copy(largeTitle = value.bool())
         3 -> props.copy(canDismiss = value.bool())
         4 -> props.copy(routeId = value.string())
+        5 -> props.copy(subtitle = value.string())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -635,6 +659,7 @@ public object ScreenCodec : ComponentCodec<ScreenProps> {
         2 -> props.copy(largeTitle = initial.largeTitle)
         3 -> props.copy(canDismiss = initial.canDismiss)
         4 -> props.copy(routeId = initial.routeId)
+        5 -> props.copy(subtitle = initial.subtitle)
         else -> throw UnknownPropException(name, id)
     }
 
@@ -646,23 +671,29 @@ public enum class ScrollAxis { Vertical, Horizontal }
 /** Scrolls its children along one axis. The platform owns the offset. */
 public data class ScrollProps(
     val axis: ScrollAxis = ScrollAxis.Vertical,
+    val refreshing: Boolean = false,
 )
 
 public object ScrollCodec : ComponentCodec<ScrollProps> {
     override val name: String = "@perigee/scroll"
     override val version: String = "1.0"
-    override val fingerprint: Long = 3072758187249471162L
+    override val fingerprint: Long = 5995348264887148487L
     override val initial: ScrollProps = ScrollProps()
+    public const val ON_REFRESH: Int = 1
 
     override fun set(props: ScrollProps, id: Int, value: PropValue): ScrollProps = when (id) {
         1 -> props.copy(axis = value.choice(ScrollAxis.entries))
+        2 -> props.copy(refreshing = value.bool())
         else -> throw UnknownPropException(name, id)
     }
 
     override fun reset(props: ScrollProps, id: Int): ScrollProps = when (id) {
         1 -> props.copy(axis = initial.axis)
+        2 -> props.copy(refreshing = initial.refreshing)
         else -> throw UnknownPropException(name, id)
     }
+
+    public fun onRefresh(): EventPayload = EventPayload.of(ON_REFRESH)
 }
 
 /** A native pill search field with leading search icon and clear action. */
@@ -1001,7 +1032,7 @@ public object TabsCodec : ComponentCodec<TabsProps> {
     public fun onSelect(tab: String): EventPayload = EventPayload.of(ON_SELECT, 1 to tab)
 }
 
-public enum class TextRole { Body, Title }
+public enum class TextRole { Body, Title, Label, Display, Headline }
 
 public enum class TextAlign { Start, Center, End, Justify }
 
@@ -1020,12 +1051,14 @@ public data class TextProps(
     val direction: TextDirection = TextDirection.Content,
     val maxLines: Int? = null,
     val ellipsis: Boolean = true,
+    val emphasized: Boolean = false,
+    val tabularNums: Boolean = false,
 )
 
 public object TextCodec : ComponentCodec<TextProps> {
     override val name: String = "@perigee/text"
     override val version: String = "1.0"
-    override val fingerprint: Long = 4942802951804326576L
+    override val fingerprint: Long = 8779941231639703247L
     override val initial: TextProps = TextProps()
 
     override fun set(props: TextProps, id: Int, value: PropValue): TextProps = when (id) {
@@ -1040,6 +1073,8 @@ public object TextCodec : ComponentCodec<TextProps> {
         9 -> props.copy(direction = value.choice(TextDirection.entries))
         10 -> props.copy(maxLines = value.int())
         11 -> props.copy(ellipsis = value.bool())
+        12 -> props.copy(emphasized = value.bool())
+        13 -> props.copy(tabularNums = value.bool())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1055,6 +1090,8 @@ public object TextCodec : ComponentCodec<TextProps> {
         9 -> props.copy(direction = initial.direction)
         10 -> props.copy(maxLines = initial.maxLines)
         11 -> props.copy(ellipsis = initial.ellipsis)
+        12 -> props.copy(emphasized = initial.emphasized)
+        13 -> props.copy(tabularNums = initial.tabularNums)
         else -> throw UnknownPropException(name, id)
     }
 }
@@ -1067,12 +1104,15 @@ public data class TextInputProps(
     val multiline: Boolean = false,
     val secure: Boolean = false,
     val editSeq: Int = 0,
+    val label: String = "",
+    val error: String = "",
+    val leadingIcon: String = "",
 )
 
 public object TextInputCodec : ComponentCodec<TextInputProps> {
     override val name: String = "@perigee/text-input"
     override val version: String = "1.0"
-    override val fingerprint: Long = 619947498371286645L
+    override val fingerprint: Long = 4984170875971942203L
     override val initial: TextInputProps = TextInputProps()
     public const val ON_EDIT: Int = 1
     public const val ON_SUBMIT: Int = 2
@@ -1084,6 +1124,9 @@ public object TextInputCodec : ComponentCodec<TextInputProps> {
         4 -> props.copy(multiline = value.bool())
         5 -> props.copy(secure = value.bool())
         6 -> props.copy(editSeq = value.int())
+        7 -> props.copy(label = value.string())
+        8 -> props.copy(error = value.string())
+        9 -> props.copy(leadingIcon = value.string())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1094,6 +1137,9 @@ public object TextInputCodec : ComponentCodec<TextInputProps> {
         4 -> props.copy(multiline = initial.multiline)
         5 -> props.copy(secure = initial.secure)
         6 -> props.copy(editSeq = initial.editSeq)
+        7 -> props.copy(label = initial.label)
+        8 -> props.copy(error = initial.error)
+        9 -> props.copy(leadingIcon = initial.leadingIcon)
         else -> throw UnknownPropException(name, id)
     }
 

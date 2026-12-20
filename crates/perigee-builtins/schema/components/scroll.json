@@ -9,6 +9,10 @@
   "a11y": { "role": "none" },
   "behaviors": ["scroll"],
   "props": [
-    { "id": 1, "name": "axis", "type": { "choice": ["vertical", "horizontal"] }, "default": "vertical" }
+    { "id": 1, "name": "axis", "type": { "choice": ["vertical", "horizontal"] }, "default": "vertical" },
+    { "id": 2, "name": "refreshing", "type": "bool", "default": false, "effect": "paint", "doc": "Shows a native pull-to-refresh indicator while true." }
+  ],
+  "events": [
+    { "id": 1, "name": "on_refresh" }
   ]
 }

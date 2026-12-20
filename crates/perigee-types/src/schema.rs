@@ -127,6 +127,8 @@ pub enum TextRole {
     Title = 2,
     /// The platform's own label style inside controls.
     Label = 3,
+    Display = 4,
+    Headline = 5,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

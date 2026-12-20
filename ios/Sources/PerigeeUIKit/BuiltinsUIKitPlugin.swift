@@ -217,10 +217,26 @@ public final class ViewUIKitBinding: UIKitComponentBinding {
 
 public extension TextProps {
     var textStyle: PerigeeAPI.TextStyle {
-        PerigeeAPI.TextStyle(
-            role: role == .title ? .title : .body,
+        let mappedRole: PerigeeAPI.TextRole
+        switch role {
+        case .body: mappedRole = .body
+        case .title: mappedRole = .title
+        case .label: mappedRole = .label
+        case .display: mappedRole = .display
+        case .headline: mappedRole = .headline
+        }
+        let resolvedWeight: UInt16?
+        if let weight {
+            resolvedWeight = UInt16(clamping: weight)
+        } else if emphasized {
+            resolvedWeight = 600
+        } else {
+            resolvedWeight = nil
+        }
+        return PerigeeAPI.TextStyle(
+            role: mappedRole,
             size: size,
-            weight: weight.map { UInt16(clamping: $0) },
+            weight: resolvedWeight,
             tracking: tracking,
             leading: leading,
             direction: {
@@ -352,7 +368,7 @@ public final class TextUIKitBinding: UIKitComponentBinding {
             widthPx: scope.rect.width
         )
         var traits: UIAccessibilityTraits = [.staticText]
-        if scope.props.role == .title {
+        if scope.props.role == .title || scope.props.role == .display || scope.props.role == .headline {
             traits.insert(.header)
         }
         SharedViewStyle.applyAccessibility(
@@ -375,6 +391,12 @@ public final class TextUIKitBinding: UIKitComponentBinding {
 private final class PerigeeButtonTitleView: UIView {
     var text: String = "" {
         didSet { if text != oldValue { setNeedsDisplay() } }
+    }
+    var iconName: String = "" {
+        didSet { if iconName != oldValue { setNeedsDisplay() } }
+    }
+    var iconFilled: Bool = false {
+        didSet { if iconFilled != oldValue { setNeedsDisplay() } }
     }
     var textColor: UIColor = .label {
         didSet { if textColor != oldValue { setNeedsDisplay() } }
@@ -420,6 +442,40 @@ private final class PerigeeButtonTitleView: UIView {
             context: nil
         )
         let drawY = floor((bounds.height - measured.height) * 0.5)
+        if !iconName.isEmpty,
+           let iconImg = PerigeeIcons.uiImage(named: iconName, filled: iconFilled, pointSize: 15)?
+               .withTintColor(textColor, renderingMode: .alwaysOriginal)
+        {
+            let iconSide: CGFloat = min(18, bounds.height * 0.6)
+            let gap: CGFloat = 6
+            let totalW = min(bounds.width, iconSide + gap + ceil(measured.width))
+            let startX = max(0, floor((bounds.width - totalW) * 0.5))
+            let iconRect = CGRect(
+                x: startX,
+                y: floor((bounds.height - iconSide) * 0.5),
+                width: iconSide,
+                height: iconSide
+            )
+            iconImg.draw(in: iconRect)
+            let leftParagraph = NSMutableParagraphStyle()
+            leftParagraph.alignment = .left
+            leftParagraph.lineBreakMode = .byTruncatingTail
+            var leftAttrs = attrs
+            leftAttrs[.paragraphStyle] = leftParagraph
+            let textRect = CGRect(
+                x: startX + iconSide + gap,
+                y: max(0, drawY),
+                width: max(0, bounds.width - (startX + iconSide + gap)),
+                height: ceil(min(bounds.height, measured.height))
+            )
+            nsText.draw(
+                with: textRect,
+                options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine],
+                attributes: leftAttrs,
+                context: nil
+            )
+            return
+        }
         let drawRect = CGRect(
             x: 0,
             y: max(0, drawY),
@@ -518,7 +574,11 @@ public final class PerigeeButtonView: UIButton {
         if isRetro {
             let bg: UIColor
             let fg: UIColor
-            switch props.variant {
+            if props.checked && !props.destructive && props.variant != .filled {
+            return ResolvedColors(background: fill, foreground: ink, stroke: nil, glassTint: nil)
+        }
+
+        switch props.variant {
             case .filled, .tonal:
                 bg = fill
                 fg = ink
@@ -531,6 +591,10 @@ public final class PerigeeButtonView: UIButton {
             }
             let stroke: UIColor? = props.variant == .plain ? nil : theme.palette.surfaceInk
             return ResolvedColors(background: bg, foreground: fg, stroke: stroke, glassTint: nil)
+        }
+
+        if props.checked && !props.destructive && props.variant != .filled {
+            return ResolvedColors(background: fill, foreground: ink, stroke: nil, glassTint: nil)
         }
 
         switch props.variant {
@@ -616,7 +680,10 @@ public final class PerigeeButtonView: UIButton {
         }
 
         let colors = resolveColors(props: props, theme: theme)
-        let cornerRadius: CGFloat = isRetro ? 2 : 12
+        let isSquareResting = (props.shape == .square) != props.checked
+        let cornerRadius: CGFloat = isRetro ? 2 : (isSquareResting ? 12 : 20)
+        buttonTitleView.iconName = props.icon
+        buttonTitleView.iconFilled = props.checked
         let borderWidth: CGFloat = isRetro
             ? (props.variant == .plain ? 0 : 2)
             : (props.variant == .outlined ? 1 : 0)
@@ -730,7 +797,34 @@ public final class ButtonUIKitBinding: UIKitComponentBinding {
     }
 }
 
-// MARK: - 4. Scroll (UIScrollView with contentSize from Taffy Place.content)
+// MARK: - 4. Scroll (UIScrollView with contentSize from Taffy Place.content & UIRefreshControl)
+
+public final class PerigeeScrollView: UIScrollView {
+    private var refreshHandler: (() -> Void)?
+
+    func configureRefresh(enabled: Bool, refreshing: Bool, onRefresh: @escaping () -> Void) {
+        refreshHandler = enabled ? onRefresh : nil
+        if enabled {
+            if refreshControl == nil {
+                let control = UIRefreshControl()
+                control.addAction(UIAction { [weak self] _ in
+                    self?.refreshHandler?()
+                }, for: .valueChanged)
+                refreshControl = control
+            }
+            if refreshing {
+                if refreshControl?.isRefreshing == false {
+                    refreshControl?.beginRefreshing()
+                }
+            } else if refreshControl?.isRefreshing == true {
+                refreshControl?.endRefreshing()
+            }
+        } else if refreshControl != nil {
+            refreshControl?.endRefreshing()
+            refreshControl = nil
+        }
+    }
+}
 
 public final class ScrollUIKitBinding: UIKitComponentBinding {
     public let codec = ScrollCodec.shared
@@ -744,14 +838,14 @@ public final class ScrollUIKitBinding: UIKitComponentBinding {
     }
 
     public func makeView(scope: UIKitNodeScope<ScrollProps>) -> UIView {
-        let scroll = UIScrollView()
+        let scroll = PerigeeScrollView()
         scroll.alwaysBounceVertical = scope.props.axis == .vertical
         scroll.alwaysBounceHorizontal = scope.props.axis == .horizontal
         return scroll
     }
 
     public func updateView(_ view: UIView, scope: UIKitNodeScope<ScrollProps>) {
-        guard let scroll = view as? UIScrollView else { return }
+        guard let scroll = view as? PerigeeScrollView else { return }
         let scale = scope.surroundings?.scale ?? 1.0
         scroll.alwaysBounceVertical = scope.props.axis == .vertical
         scroll.alwaysBounceHorizontal = scope.props.axis == .horizontal
@@ -766,6 +860,11 @@ public final class ScrollUIKitBinding: UIKitComponentBinding {
                 height: CGFloat(scope.rect.height) / scale
             )
         }
+        scroll.configureRefresh(
+            enabled: scope.props.axis == .vertical && scope.emitter.handles(ScrollEvents.onRefresh),
+            refreshing: scope.props.refreshing,
+            onRefresh: { scope.emitter.emit(ScrollCodec.onRefresh()) }
+        )
         SharedViewStyle.applyAccessibility(to: scroll, shared: scope.shared, node: scope.node)
     }
 
@@ -1092,14 +1191,31 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
         }
 
         isEnabled = !props.disabled
-        if placeholder != props.placeholder {
-            placeholder = props.placeholder
+        let effectivePlaceholder = props.placeholder ?? (props.label.isEmpty ? nil : props.label)
+        if placeholder != effectivePlaceholder {
+            placeholder = effectivePlaceholder
         }
         if isSecureTextEntry != props.secure {
             isSecureTextEntry = props.secure
         }
         textColor = theme.resolve(.surface, .ink)
         tintColor = theme.resolve(.accent, .fill)
+        if !props.leadingIcon.isEmpty, let img = PerigeeIcons.uiImage(named: props.leadingIcon, filled: false, pointSize: 16) {
+            let iv = UIImageView(image: img)
+            iv.contentMode = .center
+            iv.tintColor = props.error.isEmpty ? theme.palette.outline : theme.resolve(.critical, .fill)
+            iv.frame = CGRect(x: 0, y: 0, width: 28, height: 24)
+            leftView = iv
+            leftViewMode = .always
+        } else {
+            leftView = nil
+            leftViewMode = .never
+        }
+        if !props.error.isEmpty {
+            layer.borderColor = theme.resolve(.critical, .fill).cgColor
+            layer.borderWidth = 1.5
+            layer.cornerRadius = 8
+        }
 
         applyProgrammatic(value: props.value, editSeq: props.editSeq)
 
@@ -1109,7 +1225,7 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
             to: self,
             shared: scope.shared,
             node: scope.node,
-            defaultLabel: props.placeholder,
+            defaultLabel: props.label.isEmpty ? props.placeholder : props.label,
             defaultTraits: traits
         )
 
@@ -1383,6 +1499,24 @@ public final class PerigeeListView: UIScrollView, UIScrollViewDelegate {
         self.scale = scope.surroundings?.scale ?? 1.0
         alwaysBounceVertical = props.axis == .vertical
         alwaysBounceHorizontal = props.axis == .horizontal
+        let refreshEnabled = props.axis == .vertical && scope.emitter.handles(ListEvents.onRefresh)
+        if refreshEnabled {
+            if refreshControl == nil {
+                let control = UIRefreshControl()
+                control.addAction(UIAction { [weak self] _ in
+                    self?.emitter?.emit(ListCodec.onRefresh())
+                }, for: .valueChanged)
+                refreshControl = control
+            }
+            if props.refreshing {
+                if refreshControl?.isRefreshing == false { refreshControl?.beginRefreshing() }
+            } else if refreshControl?.isRefreshing == true {
+                refreshControl?.endRefreshing()
+            }
+        } else if refreshControl != nil {
+            refreshControl?.endRefreshing()
+            refreshControl = nil
+        }
 
         let viewportW = CGFloat(scope.rect.width) / scale
         let viewportH = CGFloat(scope.rect.height) / scale

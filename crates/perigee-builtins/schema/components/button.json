@@ -19,7 +19,11 @@
     { "id": 1, "name": "label", "type": "string", "required": true },
     { "id": 2, "name": "variant", "type": { "choice": ["filled", "tonal", "outlined", "plain"] }, "default": "filled" },
     { "id": 3, "name": "disabled", "type": "bool", "default": false, "effect": "paint" },
-    { "id": 4, "name": "destructive", "type": "bool", "default": false, "effect": "paint", "doc": "The action deletes or can't be undone. Any variant can be destructive." }
+    { "id": 4, "name": "destructive", "type": "bool", "default": false, "effect": "paint", "doc": "The action deletes or can't be undone. Any variant can be destructive." },
+    { "id": 5, "name": "size", "type": { "choice": ["xsmall", "small", "medium", "large", "xlarge"] }, "default": "small", "effect": "paint", "doc": "Material 3 Expressive button size scale." },
+    { "id": 6, "name": "shape", "type": { "choice": ["round", "square"] }, "default": "round", "effect": "paint", "doc": "Resting shape: round (pill) or square (rounded corner scale)." },
+    { "id": 7, "name": "icon", "type": "string", "default": "", "effect": "paint", "doc": "Optional leading vector icon name." },
+    { "id": 8, "name": "checked", "type": "bool", "default": false, "effect": "paint", "doc": "Toggle checked state with expressive shape and color morph." }
   ],
   "events": [
     { "id": 1, "name": "on_press" }

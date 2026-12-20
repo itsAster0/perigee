@@ -11,7 +11,7 @@ public fun interface TextPort {
 
 public class TextUnavailableException(message: String) : Exception(message)
 
-public enum class TypeRole { Body, Title, Label }
+public enum class TypeRole { Body, Title, Label, Display, Headline }
 
 public enum class Flow { Content, Ltr, Rtl }
 

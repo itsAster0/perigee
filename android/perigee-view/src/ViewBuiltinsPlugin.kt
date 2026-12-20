@@ -1,8 +1,10 @@
 package dev.perigee.view
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.text.Layout
 import android.text.StaticLayout
@@ -13,6 +15,7 @@ import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.animation.LinearInterpolator
 import android.widget.OverScroller
 import dev.perigee.api.ColorPart
 import dev.perigee.api.ColorRole
@@ -24,6 +27,7 @@ import dev.perigee.api.TextRecipe
 import dev.perigee.api.TypeRole
 import dev.perigee.builtins.generated.ButtonCodec
 import dev.perigee.builtins.generated.ButtonProps
+import dev.perigee.builtins.generated.ButtonShape
 import dev.perigee.builtins.generated.ButtonVariant
 import dev.perigee.builtins.generated.ScrollAxis
 import dev.perigee.builtins.generated.ScrollCodec
@@ -33,6 +37,7 @@ import dev.perigee.builtins.generated.TextProps
 import dev.perigee.builtins.generated.ViewCodec
 import dev.perigee.builtins.generated.ViewProps
 import kotlin.math.abs
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -232,6 +237,8 @@ class PerigeeTextView(context: Context) : View(context) {
             props.direction != nextProps.direction ||
             props.maxLines != nextProps.maxLines ||
             props.ellipsis != nextProps.ellipsis ||
+            props.emphasized != nextProps.emphasized ||
+            props.tabularNums != nextProps.tabularNums ||
             textEnv !== nextEnv ||
             hostRtl != nextRtl
 
@@ -304,7 +311,7 @@ class PerigeeTextView(context: Context) : View(context) {
         val recipe = props.toTextRecipe()
         val spans = props.text.spans
 
-        if (!cachedSpansColored) {
+        if (!cachedSpansColored && !props.emphasized && !props.tabularNums) {
             val shaped = env.port?.resolveForDraw(
                 environment = env,
                 spans = spans,
@@ -323,8 +330,20 @@ class PerigeeTextView(context: Context) : View(context) {
             }
         }
 
-        // Colored spans need ForegroundColorSpan applied with active theme colours.
-        val resolved = resolveTextStyle(recipe, env.styles)
+        // Colored spans, emphasized weight, or tabular numerals build a dedicated StaticLayout.
+        val baseResolved = resolveTextStyle(recipe, env.styles)
+        val resolved = baseResolved.copy(
+            fontWeight = if (props.emphasized && props.weight == null) {
+                (baseResolved.fontWeight + 150).coerceIn(500, 800)
+            } else {
+                baseResolved.fontWeight
+            },
+            fontFeatureSettings = if (props.tabularNums) {
+                ViewTextStyles.appendFeature(baseResolved.fontFeatureSettings, "tnum")
+            } else {
+                baseResolved.fontFeatureSettings
+            },
+        )
         val paint = buildTextPaint(
             resolved = resolved,
             density = env.density,
@@ -399,6 +418,8 @@ class PerigeeButtonView(context: Context) : View(context) {
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val iconPath = Path()
     private val rectF = RectF()
 
     init {
@@ -469,14 +490,21 @@ class PerigeeButtonView(context: Context) : View(context) {
             pressedVisual -> 0.82f
             else -> 1f
         }
-        val radius = (h / 2f).coerceAtMost(20f * hostDensity)
+        val radius = if (props.shape == ButtonShape.Square && !props.checked) {
+            (12f * hostDensity).coerceAtMost(h / 2f)
+        } else {
+            (h / 2f).coerceAtMost(20f * hostDensity)
+        }
 
-        if (colors.fill != 0) {
-            fillPaint.color = argbWithAlpha(colors.fill, fade)
+        val resolvedFill = if (props.checked && colors.fill == 0) themeScope.resolve(ColorRole.Accent, ColorPart.Fill) else colors.fill
+        val resolvedInk = if (props.checked && colors.fill == 0) themeScope.resolve(ColorRole.Accent, ColorPart.Ink) else colors.ink
+
+        if (resolvedFill != 0) {
+            fillPaint.color = argbWithAlpha(resolvedFill, fade)
             rectF.set(0f, 0f, w, h)
             canvas.drawRoundRect(rectF, radius, radius, fillPaint)
         } else if (pressedVisual && !props.disabled) {
-            fillPaint.color = argbWithAlpha(colors.ink, 0.12f)
+            fillPaint.color = argbWithAlpha(resolvedInk, 0.12f)
             rectF.set(0f, 0f, w, h)
             canvas.drawRoundRect(rectF, radius, radius, fillPaint)
         }
@@ -500,10 +528,25 @@ class PerigeeButtonView(context: Context) : View(context) {
         val style = resolveTextStyle(props.variant.textRecipe(), env?.styles ?: ViewTextStyles.Default)
         val textSizePx = spToPx(style.fontSizeSp, hostDensity, env?.fontScale ?: 1f, env?.displayMetrics)
         labelPaint.textSize = textSizePx
-        labelPaint.color = argbWithAlpha(colors.ink, fade)
+        labelPaint.color = argbWithAlpha(resolvedInk, fade)
         val fm = labelPaint.fontMetrics
         val baseline = h / 2f - (fm.ascent + fm.descent) / 2f
-        canvas.drawText(props.label, w / 2f, baseline, labelPaint)
+        if (props.icon.isNotEmpty()) {
+            val iconSize = (18f * hostDensity).coerceAtMost(h * 0.55f)
+            val gap = 6f * hostDensity
+            val textW = labelPaint.measureText(props.label)
+            val totalW = iconSize + gap + textW
+            val startX = (w - totalW) * 0.5f
+            ViewVectorIcons.draw(
+                canvas, props.icon, startX + iconSize * 0.5f, h * 0.5f, iconSize,
+                argbWithAlpha(resolvedInk, fade), props.checked, iconPaint, labelPaint, iconPath, rectF,
+            )
+            labelPaint.textAlign = Paint.Align.LEFT
+            canvas.drawText(props.label, startX + iconSize + gap, baseline, labelPaint)
+            labelPaint.textAlign = Paint.Align.CENTER
+        } else {
+            canvas.drawText(props.label, w / 2f, baseline, labelPaint)
+        }
     }
 }
 
@@ -559,6 +602,20 @@ open class PerigeeScrollView(
     private var hostDensity: Float = 1f
     private val decoration = BoxDecorationPainter()
 
+    // Pull-to-refresh state (vertical axis only when `on_refresh` is bound or `refreshing = true`).
+    private var isRefreshing: Boolean = false
+    private var onRefreshCallback: (() -> Unit)? = null
+    private var pullOffsetPx: Float = 0f
+    private var pullingToRefresh: Boolean = false
+    private var refreshSpinnerAngle: Float = 0f
+    private var refreshAnimator: ValueAnimator? = null
+    private val refreshBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val refreshArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val refreshArcRect = RectF()
+
     init {
         setWillNotDraw(false)
         clipChildren = true
@@ -574,10 +631,60 @@ open class PerigeeScrollView(
         contentWidthPx = nextW
         contentHeightPx = nextH
         applyContainerShared(node.shared, node.theme, node.density)
+        configureRefresh(
+            refreshing = node.props.refreshing,
+            onRefresh = if (node.emitter.handles(ScrollCodec.ON_REFRESH)) {
+                { node.emit(ScrollCodec.onRefresh()) }
+            } else {
+                null
+            },
+        )
         if (extentChanged) {
             requestLayout()
             clampScrollOffset()
         }
+    }
+
+    protected fun configureRefresh(refreshing: Boolean, onRefresh: (() -> Unit)?) {
+        val wasRefreshing = isRefreshing
+        isRefreshing = refreshing
+        onRefreshCallback = onRefresh
+        if (refreshing && !wasRefreshing) {
+            startRefreshSpinner()
+        } else if (!refreshing && wasRefreshing) {
+            stopRefreshSpinner()
+            pullOffsetPx = 0f
+            invalidate()
+        }
+    }
+
+    private fun startRefreshSpinner() {
+        if (refreshAnimator != null || !isAttachedToWindow || !canRunViewAnimators()) return
+        refreshAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
+            duration = 950L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener { anim ->
+                refreshSpinnerAngle = anim.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    private fun stopRefreshSpinner() {
+        refreshAnimator?.cancel()
+        refreshAnimator = null
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (isRefreshing) startRefreshSpinner()
+    }
+
+    override fun onDetachedFromWindow() {
+        stopRefreshSpinner()
+        super.onDetachedFromWindow()
     }
 
     protected fun applyContainerShared(shared: SharedProps, theme: ViewTheme, density: Float) {
@@ -641,7 +748,8 @@ open class PerigeeScrollView(
                 val shouldScroll = if (scrollAxis == ScrollAxis.Horizontal) {
                     dx > touchSlop && dx > dy && maxScrollX() > 0
                 } else {
-                    dy > touchSlop && dy > dx && maxScrollY() > 0
+                    val canPullRefresh = onRefreshCallback != null && scrollY == 0 && (ev.y - lastTouchY) > touchSlop
+                    dy > touchSlop && dy > dx && (maxScrollY() > 0 || canPullRefresh)
                 }
                 if (shouldScroll) {
                     dragging = true
@@ -666,10 +774,19 @@ open class PerigeeScrollView(
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                val dx = (lastTouchX - event.x).roundToInt()
-                val dy = (lastTouchY - event.y).roundToInt()
+                val rawDx = lastTouchX - event.x
+                val rawDy = lastTouchY - event.y
                 lastTouchX = event.x
                 lastTouchY = event.y
+                if (scrollAxis == ScrollAxis.Vertical && onRefreshCallback != null && scrollY == 0 && (rawDy < 0f || pullingToRefresh)) {
+                    val maxPull = 88f * hostDensity
+                    pullOffsetPx = (pullOffsetPx - rawDy * 0.5f).coerceIn(0f, maxPull)
+                    pullingToRefresh = pullOffsetPx > 0f
+                    invalidate()
+                    if (pullingToRefresh) return true
+                }
+                val dx = rawDx.roundToInt()
+                val dy = rawDy.roundToInt()
                 val nextX = if (scrollAxis == ScrollAxis.Horizontal) (scrollX + dx).coerceIn(0, maxScrollX()) else 0
                 val nextY = if (scrollAxis == ScrollAxis.Vertical) (scrollY + dy).coerceIn(0, maxScrollY()) else 0
                 scrollTo(nextX, nextY)
@@ -677,6 +794,16 @@ open class PerigeeScrollView(
                 return true
             }
             MotionEvent.ACTION_UP -> {
+                if (pullingToRefresh) {
+                    val trigger = pullOffsetPx >= 60f * hostDensity && !isRefreshing
+                    pullingToRefresh = false
+                    pullOffsetPx = 0f
+                    if (trigger) onRefreshCallback?.invoke()
+                    recycleVelocityTracker()
+                    dragging = false
+                    invalidate()
+                    return true
+                }
                 tracker.computeCurrentVelocity(1000, maxFlingVelocity.toFloat())
                 val vx = if (scrollAxis == ScrollAxis.Horizontal) (-tracker.xVelocity).roundToInt() else 0
                 val vy = if (scrollAxis == ScrollAxis.Vertical) (-tracker.yVelocity).roundToInt() else 0
@@ -691,9 +818,12 @@ open class PerigeeScrollView(
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
+                pullingToRefresh = false
+                pullOffsetPx = 0f
                 recycleVelocityTracker()
                 dragging = false
                 onScrollPositionChanged(moving = false)
+                invalidate()
                 return true
             }
         }
@@ -749,6 +879,9 @@ open class PerigeeScrollView(
             canvas.clipRect(sx, sy, sx + viewport.width.toFloat(), sy + viewport.height.toFloat())
         }
         super.dispatchDraw(canvas)
+        if ((isRefreshing || pullOffsetPx > 2f * hostDensity) && scrollAxis == ScrollAxis.Vertical) {
+            drawRefreshIndicator(canvas, sx, sy, viewport.width.toFloat())
+        }
         canvas.restoreToCount(save)
         val theme = themeScope
         if (theme != null && sharedProps.borderWidth > 0.0) {
@@ -757,6 +890,24 @@ open class PerigeeScrollView(
             decoration.drawBorder(canvas, viewport.width.toFloat(), viewport.height.toFloat(), sharedProps, theme, hostDensity)
             canvas.restoreToCount(borderSave)
         }
+    }
+
+    private fun drawRefreshIndicator(canvas: Canvas, sx: Float, sy: Float, viewportW: Float) {
+        val theme = themeScope ?: return
+        val tokens = Material3ColorTokens.resolve(theme)
+        val radius = 20f * hostDensity
+        val progress = if (isRefreshing) 1f else (pullOffsetPx / (60f * hostDensity)).coerceIn(0f, 1f)
+        val cx = sx + viewportW * 0.5f
+        val cy = sy + if (isRefreshing) 30f * hostDensity else min(pullOffsetPx * 0.65f, 44f * hostDensity)
+        refreshBgPaint.color = tokens.surfaceContainerHigh
+        canvas.drawCircle(cx, cy, radius, refreshBgPaint)
+        refreshArcPaint.color = tokens.primary
+        refreshArcPaint.strokeWidth = 2.6f * hostDensity
+        val arcR = 9f * hostDensity
+        refreshArcRect.set(cx - arcR, cy - arcR, cx + arcR, cy + arcR)
+        val startAngle = if (isRefreshing) refreshSpinnerAngle else -90f + progress * 120f
+        val sweepAngle = if (isRefreshing) 240f else (30f + progress * 240f)
+        canvas.drawArc(refreshArcRect, startAngle, sweepAngle, false, refreshArcPaint)
     }
 }
 

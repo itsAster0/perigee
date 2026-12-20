@@ -1736,5 +1736,97 @@ final class ControlsIntegrationTests: XCTestCase {
         XCTAssertEqual(engine.sent.filter { if case let .event(e) = $0, e.node == 6, e.event == PickerEvents.onChange { return true }; return false }.count, 1)
         XCTAssertEqual(engine.sent.filter { if case let .event(e) = $0, e.node == 7, e.event == NavRailEvents.onSelect { return true }; return false }.count, 1)
     }
+
+    @MainActor
+    func testPullToRefreshScreenSubtitleButtonExpressivePropsAndFiveTextRoles() throws {
+        let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()], design: BuiltinsUIKitPlugin.design)
+        let components = [
+            ComponentChoice(name: "@perigee/screen", control: "@perigee/uikit-screen"),
+            ComponentChoice(name: "@perigee/scroll", control: "@perigee/uikit-scroll"),
+            ComponentChoice(name: "@perigee/button", control: "@perigee/uikit-button"),
+            ComponentChoice(name: "@perigee/text", control: "@perigee/uikit-text"),
+            ComponentChoice(name: "@perigee/text-input", control: "@perigee/uikit-text-input"),
+        ]
+        let engine = FakeEngine(components: components)
+        let replay = try SurfaceReplay(engine: engine, registry: registry)
+        replay.attach(
+            environment: makeEnvironment(density: 2.0, themeRevision: 1),
+            palette: .defaultLight,
+            textPort: TextKit2Port()
+        )
+        let target = Target(surface: 1, mountGeneration: 1, attachment: 1)
+
+        replay.deliver(.snapshot(Snapshot(
+            target: target,
+            revision: 1,
+            environment: 1,
+            nodes: [
+                NodeRecord(
+                    id: 1, kind: 1, parent: nil,
+                    props: [1: .string("Courses"), 5: .string("Fall 2026")],
+                    binding: .none,
+                    rect: PxRect(left: 0, top: 0, width: 800, height: 1400),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 2, kind: 2, parent: 1,
+                    props: [1: .choice(ScrollAxis.vertical.rawValue), 2: .bool(true)],
+                    binding: Binding(generation: 1, events: eventMask(ScrollEvents.onRefresh)),
+                    rect: PxRect(left: 0, top: 100, width: 800, height: 1200),
+                    content: PxSize(width: 800, height: 2400)
+                ),
+                NodeRecord(
+                    id: 3, kind: 3, parent: 2,
+                    props: [
+                        1: .string("Starred"),
+                        2: .choice(ButtonVariant.tonal.rawValue),
+                        5: .choice(ButtonSize.medium.rawValue),
+                        6: .choice(ButtonShape.square.rawValue),
+                        7: .string("star"),
+                        8: .bool(true),
+                    ],
+                    binding: Binding(generation: 1, events: eventMask(ButtonEvents.onPress)),
+                    rect: PxRect(left: 16, top: 16, width: 220, height: 112),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 4, kind: 4, parent: 2,
+                    props: [
+                        1: .string("92.5%"),
+                        2: .choice(TextRole.display.rawValue),
+                        12: .bool(true),
+                        13: .bool(true),
+                    ],
+                    binding: .none,
+                    rect: PxRect(left: 16, top: 140, width: 320, height: 96),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 5, kind: 5, parent: 2,
+                    props: [
+                        1: .string(""),
+                        7: .string("Email"),
+                        8: .string("Invalid address"),
+                        9: .string("mail"),
+                    ],
+                    binding: .none,
+                    rect: PxRect(left: 16, top: 260, width: 400, height: 96),
+                    content: nil
+                ),
+            ]
+        )))
+
+        let screen = try XCTUnwrap(replay.node(1)?.view as? PerigeeScreenView)
+        XCTAssertNotNil(screen.navigationBar.topItem?.titleView)
+
+        let scroll = try XCTUnwrap(replay.node(2)?.view as? PerigeeScrollView)
+        let rc = try XCTUnwrap(scroll.refreshControl)
+        rc.sendActions(for: .valueChanged)
+        XCTAssertEqual(engine.sent.filter { if case let .event(e) = $0, e.node == 2, e.event == ScrollEvents.onRefresh { return true }; return false }.count, 1)
+
+        let input = try XCTUnwrap(replay.node(5)?.view as? PerigeeTextInputView)
+        XCTAssertNotNil(input.leftView)
+        XCTAssertGreaterThan(input.layer.borderWidth, 0)
+    }
 }
 #endif

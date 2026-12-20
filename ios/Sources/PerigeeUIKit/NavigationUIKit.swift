@@ -161,6 +161,7 @@ public final class PerigeeStackView: UIView, UIGestureRecognizerDelegate, Perige
     private var gestureToken: Int32?
     private var gestureActiveView: UIView?
     private var gestureUnderlayView: UIView?
+    private weak var lastAnimatedActiveView: UIView?
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -286,6 +287,18 @@ public final class PerigeeStackView: UIView, UIGestureRecognizerDelegate, Perige
         }
         if let activeView, activeView.superview === contentContainer {
             contentContainer.bringSubviewToFront(activeView)
+        }
+        if let activeView, activeView !== lastAnimatedActiveView {
+            let hadPrevious = lastAnimatedActiveView != nil
+            lastAnimatedActiveView = activeView
+            if hadPrevious && gestureToken == nil && window != nil && !UIAccessibility.isReduceMotionEnabled {
+                activeView.alpha = 0.25
+                activeView.transform = CGAffineTransform(translationX: 14, y: 0)
+                UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                    activeView.alpha = 1
+                    activeView.transform = .identity
+                }
+            }
         }
     }
 
@@ -535,6 +548,25 @@ public final class PerigeeScreenView: UIView {
         self.isRTL = node.surroundings?.environment.rtl ?? false
 
         navItem.title = props.title
+        if !props.subtitle.isEmpty && !props.title.isEmpty {
+            let stack = UIStackView()
+            stack.axis = .vertical
+            stack.alignment = .center
+            stack.spacing = 1
+            let tLabel = UILabel()
+            tLabel.text = props.title
+            tLabel.font = UIFont.systemFont(ofSize: 16, weight: .semibold)
+            tLabel.textColor = theme.resolve(.surface, .ink)
+            let sLabel = UILabel()
+            sLabel.text = props.subtitle
+            sLabel.font = UIFont.systemFont(ofSize: 12, weight: .regular)
+            sLabel.textColor = theme.resolve(.surface, .ink).withAlphaComponent(0.7)
+            stack.addArrangedSubview(tLabel)
+            stack.addArrangedSubview(sLabel)
+            navItem.titleView = stack
+        } else {
+            navItem.titleView = nil
+        }
         navigationBar.prefersLargeTitles = props.largeTitle
         navigationBar.isHidden = props.title.isEmpty
         barBackdrop.isHidden = props.title.isEmpty

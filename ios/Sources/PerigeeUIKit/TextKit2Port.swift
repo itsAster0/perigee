@@ -791,6 +791,8 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         case .body: textStyle = .body
         case .title: textStyle = .title2
         case .label: textStyle = .callout
+        case .display: textStyle = .largeTitle
+        case .headline: textStyle = .title1
         }
 
         let preferred = UIFont.preferredFont(forTextStyle: textStyle, compatibleWith: traits)
@@ -805,7 +807,8 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         if let weight {
             font = UIFont.systemFont(ofSize: pointSize, weight: uiFontWeight(from: weight))
         } else if size != nil {
-            font = UIFont.systemFont(ofSize: pointSize, weight: role == .title ? .semibold : .regular)
+            let defaultWeight: UIFont.Weight = (role == .title || role == .headline || role == .display) ? .semibold : .regular
+            font = UIFont.systemFont(ofSize: pointSize, weight: defaultWeight)
         } else {
             font = preferred
         }

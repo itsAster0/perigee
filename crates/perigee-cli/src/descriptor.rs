@@ -910,6 +910,8 @@ fn text_role(name: &str) -> Result<TextRole> {
         "body" => TextRole::Body,
         "title" => TextRole::Title,
         "label" => TextRole::Label,
+        "display" => TextRole::Display,
+        "headline" => TextRole::Headline,
         _ => return Err(format!("no text role is called `{name}`")),
     })
 }

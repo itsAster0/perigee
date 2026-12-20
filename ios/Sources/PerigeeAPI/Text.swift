@@ -16,6 +16,8 @@ public enum TextRole: UInt8, CaseIterable, Equatable, Hashable, Sendable {
     case body = 1
     case title = 2
     case label = 3
+    case display = 4
+    case headline = 5
 }
 
 /// Base writing direction for text measurement and drawing.

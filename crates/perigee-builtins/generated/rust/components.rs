@@ -24,19 +24,27 @@ pub mod button {
     pub const VARIANT: PropId = PropId(2);
     pub const DISABLED: PropId = PropId(3);
     pub const DESTRUCTIVE: PropId = PropId(4);
+    pub const SIZE: PropId = PropId(5);
+    pub const SHAPE: PropId = PropId(6);
+    pub const ICON: PropId = PropId(7);
+    pub const CHECKED: PropId = PropId(8);
     pub const ON_PRESS: EventId = EventId(1);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x29a5f84a7ee6842b,
+            fingerprint: 0x2b7cae91465f532f,
             groups: vec![Group::Item],
             props: vec![
                 PropSpec::new(1, "label", Kind::Str).required(),
                 PropSpec::new(2, "variant", Kind::Choice(vec!["filled".into(), "tonal".into(), "outlined".into(), "plain".into()])).default(PropValue::Choice(0)),
                 PropSpec::new(3, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(4, "destructive", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(5, "size", Kind::Choice(vec!["xsmall".into(), "small".into(), "medium".into(), "large".into(), "xlarge".into()])).paint().default(PropValue::Choice(1)),
+                PropSpec::new(6, "shape", Kind::Choice(vec!["round".into(), "square".into()])).paint().default(PropValue::Choice(0)),
+                PropSpec::new(7, "icon", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(8, "checked", Kind::Bool).paint().default(PropValue::Bool(false)),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_press".into(), payload: vec![], positional: false },
@@ -363,13 +371,15 @@ pub mod list {
     pub const WINDOW_OFFSET: PropId = PropId(6);
     pub const VIEWPORT_TOP: PropId = PropId(7);
     pub const SCROLL_REVISION: PropId = PropId(8);
+    pub const REFRESHING: PropId = PropId(9);
     pub const ON_VIEWPORT: EventId = EventId(1);
+    pub const ON_REFRESH: EventId = EventId(2);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x45364150a9cf2d4d,
+            fingerprint: 0x60ae7ab8b0eb6c36,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "estimated_row_height", Kind::Number { min: 1.0, max: 10000.0 }).paint().default(PropValue::Number(64.0)),
@@ -380,9 +390,11 @@ pub mod list {
                 PropSpec::new(6, "window_offset", Kind::Number { min: 0.0, max: f64::MAX }).paint().default(PropValue::Number(0.0)),
                 PropSpec::new(7, "viewport_top", Kind::Number { min: 0.0, max: f64::MAX }).paint().default(PropValue::Number(0.0)),
                 PropSpec::new(8, "scroll_revision", Kind::Int { min: 0, max: i32::MAX }).paint().default(PropValue::Int(0)),
+                PropSpec::new(9, "refreshing", Kind::Bool).paint().default(PropValue::Bool(false)),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_viewport".into(), payload: vec![PropSpec::new(1, "top_px", Kind::Int { min: i32::MIN, max: i32::MAX }).required(), PropSpec::new(2, "height_px", Kind::Int { min: 0, max: i32::MAX }).required(), PropSpec::new(3, "velocity", Kind::Number { min: f64::MIN, max: f64::MAX }).required(), PropSpec::new(4, "density", Kind::Number { min: 0.001, max: f64::MAX }), PropSpec::new(5, "overscan", Kind::Int { min: 0, max: 100 }), PropSpec::new(6, "scroll_revision", Kind::Int { min: 0, max: i32::MAX }), PropSpec::new(7, "cross_px", Kind::Int { min: 0, max: i32::MAX })], positional: false },
+                EventSpec { id: EventId(2), name: "on_refresh".into(), payload: vec![], positional: false },
             ],
             children: ChildRule::Many,
             measure: Measure::Scroll { axis: PropId(4) },
@@ -632,19 +644,21 @@ pub mod screen {
     pub const LARGE_TITLE: PropId = PropId(2);
     pub const CAN_DISMISS: PropId = PropId(3);
     pub const ROUTE_ID: PropId = PropId(4);
+    pub const SUBTITLE: PropId = PropId(5);
     pub const ON_BACK_BLOCKED: EventId = EventId(1);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x5af2dd8906d6b435,
+            fingerprint: 0x0cb69f3ee24cdf87,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "title", Kind::Str).default(PropValue::Str("".into())),
                 PropSpec::new(2, "large_title", Kind::Bool).default(PropValue::Bool(false)),
                 PropSpec::new(3, "can_dismiss", Kind::Bool).paint().default(PropValue::Bool(true)),
                 PropSpec::new(4, "route_id", Kind::Str).paint(),
+                PropSpec::new(5, "subtitle", Kind::Str).paint().default(PropValue::Str("".into())),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_back_blocked".into(), payload: vec![], positional: false },
@@ -666,17 +680,21 @@ pub mod scroll {
 
     pub const NAME: &str = "@perigee/scroll";
     pub const AXIS: PropId = PropId(1);
+    pub const REFRESHING: PropId = PropId(2);
+    pub const ON_REFRESH: EventId = EventId(1);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x2aa4a14a87ad8eba,
+            fingerprint: 0x5333c17b715a5fc7,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "axis", Kind::Choice(vec!["vertical".into(), "horizontal".into()])).default(PropValue::Choice(0)),
+                PropSpec::new(2, "refreshing", Kind::Bool).paint().default(PropValue::Bool(false)),
             ],
             events: vec![
+                EventSpec { id: EventId(1), name: "on_refresh".into(), payload: vec![], positional: false },
             ],
             children: ChildRule::Many,
             measure: Measure::Scroll { axis: PropId(1) },
@@ -1054,16 +1072,18 @@ pub mod text {
     pub const DIRECTION: PropId = PropId(9);
     pub const MAX_LINES: PropId = PropId(10);
     pub const ELLIPSIS: PropId = PropId(11);
+    pub const EMPHASIZED: PropId = PropId(12);
+    pub const TABULAR_NUMS: PropId = PropId(13);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x44985d18b90c92b0,
+            fingerprint: 0x79d89e0834b0aecf,
             groups: vec![Group::Item],
             props: vec![
                 PropSpec::new(1, "text", Kind::Text).required(),
-                PropSpec::new(2, "role", Kind::Choice(vec!["body".into(), "title".into()])).default(PropValue::Choice(0)),
+                PropSpec::new(2, "role", Kind::Choice(vec!["body".into(), "title".into(), "label".into(), "display".into(), "headline".into()])).default(PropValue::Choice(0)),
                 PropSpec::new(3, "size", Kind::Number { min: 1.0, max: 1000.0 }),
                 PropSpec::new(4, "weight", Kind::Int { min: 100, max: 900 }),
                 PropSpec::new(5, "tracking", Kind::Number { min: -100.0, max: 100.0 }),
@@ -1073,6 +1093,8 @@ pub mod text {
                 PropSpec::new(9, "direction", Kind::Choice(vec!["content".into(), "ltr".into(), "rtl".into()])).default(PropValue::Choice(0)),
                 PropSpec::new(10, "max_lines", Kind::Int { min: 1, max: 100000 }),
                 PropSpec::new(11, "ellipsis", Kind::Bool).default(PropValue::Bool(true)),
+                PropSpec::new(12, "emphasized", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(13, "tabular_nums", Kind::Bool).paint().default(PropValue::Bool(false)),
             ],
             events: vec![
             ],
@@ -1098,6 +1120,9 @@ pub mod text_input {
     pub const MULTILINE: PropId = PropId(4);
     pub const SECURE: PropId = PropId(5);
     pub const EDIT_SEQ: PropId = PropId(6);
+    pub const LABEL: PropId = PropId(7);
+    pub const ERROR: PropId = PropId(8);
+    pub const LEADING_ICON: PropId = PropId(9);
     pub const ON_EDIT: EventId = EventId(1);
     pub const ON_SUBMIT: EventId = EventId(2);
 
@@ -1105,7 +1130,7 @@ pub mod text_input {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x089a7ef713d00675,
+            fingerprint: 0x452b55012227b73b,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "value", Kind::Str).default(PropValue::Str("".into())),
@@ -1114,6 +1139,9 @@ pub mod text_input {
                 PropSpec::new(4, "multiline", Kind::Bool).default(PropValue::Bool(false)),
                 PropSpec::new(5, "secure", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(6, "edit_seq", Kind::Int { min: 0, max: i32::MAX }).paint().default(PropValue::Int(0)),
+                PropSpec::new(7, "label", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(8, "error", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(9, "leading_icon", Kind::Str).paint().default(PropValue::Str("".into())),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_edit".into(), payload: vec![PropSpec::new(1, "text", Kind::Str).required(), PropSpec::new(2, "seq", Kind::Int { min: 0, max: i32::MAX }).required(), PropSpec::new(3, "selection_start", Kind::Int { min: 0, max: i32::MAX }).required(), PropSpec::new(4, "selection_end", Kind::Int { min: 0, max: i32::MAX }).required()], positional: false },

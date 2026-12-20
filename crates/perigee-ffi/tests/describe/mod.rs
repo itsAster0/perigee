@@ -312,6 +312,8 @@ pub fn text(request: &TextRequest) -> Json {
             TextRole::Body => "body",
             TextRole::Title => "title",
             TextRole::Label => "label",
+            TextRole::Display => "display",
+            TextRole::Headline => "headline",
         },
         "control": style.control.as_deref(),
         "size": number(style.size),

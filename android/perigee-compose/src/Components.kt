@@ -141,6 +141,9 @@ internal fun TextProps.recipe() = TextRecipe(
     role = when (role) {
         TextRole.Body -> TypeRole.Body
         TextRole.Title -> TypeRole.Title
+        TextRole.Label -> TypeRole.Label
+        TextRole.Display -> TypeRole.Display
+        TextRole.Headline -> TypeRole.Headline
     },
     size = size,
     weight = weight,
@@ -155,8 +158,16 @@ internal fun TextProps.recipe() = TextRecipe(
 
 private val INK = ColorValue.Role(ColorRole.Surface, ColorPart.Ink)
 
-internal fun textStyleForProps(props: TextProps, environment: TextEnvironment): TextStyle =
-    textStyleFor(props.recipe(), environment).copy(
+internal fun textStyleForProps(props: TextProps, environment: TextEnvironment): TextStyle {
+    val base = textStyleFor(props.recipe(), environment)
+    val fontWeight = if (props.emphasized && props.weight == null) {
+        androidx.compose.ui.text.font.FontWeight(((base.fontWeight?.weight ?: 400) + 150).coerceIn(500, 800))
+    } else {
+        base.fontWeight
+    }
+    return base.copy(
+        fontWeight = fontWeight,
+        fontFeatureSettings = if (props.tabularNums) "tnum" else base.fontFeatureSettings,
         textAlign = when (props.align) {
             TextAlign.Start -> ComposeTextAlign.Start
             TextAlign.Center -> ComposeTextAlign.Center
@@ -164,6 +175,7 @@ internal fun textStyleForProps(props: TextProps, environment: TextEnvironment): 
             TextAlign.Justify -> ComposeTextAlign.Justify
         },
     )
+}
 
 internal class TextStyleCache(props: TextProps, environment: TextEnvironment) {
     private var role: TextRole = props.role
@@ -173,6 +185,8 @@ internal class TextStyleCache(props: TextProps, environment: TextEnvironment) {
     private var leading: Double? = props.leading
     private var direction: TextDirection = props.direction
     private var align: TextAlign = props.align
+    private var emphasized: Boolean = props.emphasized
+    private var tabularNums: Boolean = props.tabularNums
     private var environment: TextEnvironment = environment
     private var style: TextStyle = textStyleForProps(props, environment)
 
@@ -184,6 +198,8 @@ internal class TextStyleCache(props: TextProps, environment: TextEnvironment) {
             leading != props.leading ||
             direction != props.direction ||
             align != props.align ||
+            emphasized != props.emphasized ||
+            tabularNums != props.tabularNums ||
             this.environment !== environment
         ) {
             role = props.role
@@ -193,6 +209,8 @@ internal class TextStyleCache(props: TextProps, environment: TextEnvironment) {
             leading = props.leading
             direction = props.direction
             align = props.align
+            emphasized = props.emphasized
+            tabularNums = props.tabularNums
             this.environment = environment
             style = textStyleForProps(props, environment)
         }
@@ -247,7 +265,7 @@ internal object TextBinding : ComponentBinding<TextProps> {
             remember(spans) { measureAnnotated(spans) }
         }
         val port = environment.port
-        if (canUseCachedText(hasSpanColors, props.align, port)) {
+        if (canUseCachedText(hasSpanColors, props.align, port) && !props.emphasized && !props.tabularNums) {
             val activePort = port!!
             val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
             val recipe = remember(
@@ -370,6 +388,9 @@ internal fun look(props: ButtonProps, theme: ThemeScope): ButtonLook {
     val fill = theme.resolve(role, ColorPart.Fill)
     val ink = theme.resolve(role, ColorPart.Ink)
     val palette = theme.palette
+    if (props.checked && !props.destructive && props.variant != ButtonVariant.Filled) {
+        return ButtonLook(fill, ink, null)
+    }
     return when (props.variant) {
         ButtonVariant.Filled -> ButtonLook(fill, ink, null)
         ButtonVariant.Tonal -> when {

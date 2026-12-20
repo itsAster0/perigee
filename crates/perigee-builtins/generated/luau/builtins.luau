@@ -47,6 +47,14 @@ export type ButtonProps = {
 	read disabled: component.Value<boolean>?,
 	-- The action deletes or can't be undone. Any variant can be destructive.
 	read destructive: component.Value<boolean>?,
+	-- Material 3 Expressive button size scale.
+	read size: component.Value<"xsmall" | "small" | "medium" | "large" | "xlarge">?,
+	-- Resting shape: round (pill) or square (rounded corner scale).
+	read shape: component.Value<"round" | "square">?,
+	-- Optional leading vector icon name.
+	read icon: component.Value<string>?,
+	-- Toggle checked state with expressive shape and color morph.
+	read checked: component.Value<boolean>?,
 	read on_press: (() -> ())?,
 	read style: component.Value<ButtonStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -516,7 +524,10 @@ export type ListProps = {
 	read viewport_top: component.Value<number>?,
 	-- Advance for jumps and anchor corrections. Native scroll feedback keeps the revision.
 	read scroll_revision: component.Value<number>?,
+	-- Shows a native pull-to-refresh indicator while true.
+	read refreshing: component.Value<boolean>?,
 	read on_viewport: (({ read top_px: (number), read height_px: (number), read velocity: (number), read density: (number)?, read overscan: (number)?, read scroll_revision: (number)?, read cross_px: (number)? }) -> ())?,
+	read on_refresh: (() -> ())?,
 	read style: component.Value<ListStyle>?,
 	read a11y: component.Value<A11y>?,
 	read [number]: component.Node,
@@ -881,6 +892,8 @@ export type ScreenProps = {
 	read large_title: component.Value<boolean>?,
 	read can_dismiss: component.Value<boolean>?,
 	read route_id: component.Value<string>?,
+	-- Optional secondary line rendered beneath the screen title.
+	read subtitle: component.Value<string>?,
 	read on_back_blocked: (() -> ())?,
 	read style: component.Value<ScreenStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -938,6 +951,9 @@ export type ScrollStyle = {
 -- Scrolls its children along one axis. The platform owns the offset.
 export type ScrollProps = {
 	read axis: component.Value<"vertical" | "horizontal">?,
+	-- Shows a native pull-to-refresh indicator while true.
+	read refreshing: component.Value<boolean>?,
+	read on_refresh: (() -> ())?,
 	read style: component.Value<ScrollStyle>?,
 	read a11y: component.Value<A11y>?,
 	read [number]: component.Node,
@@ -1430,7 +1446,7 @@ export type TextStyle = {
 export type TextProps = {
 	read text: component.Value<string | { component.Span }>,
 	-- The platform's own style for this kind of text.
-	read role: component.Value<"body" | "title">?,
+	read role: component.Value<"body" | "title" | "label" | "display" | "headline">?,
 	-- Replaces the role's size. Still follows the user's text size.
 	read size: component.Value<number>?,
 	read weight: component.Value<number>?,
@@ -1445,6 +1461,10 @@ export type TextProps = {
 	read max_lines: component.Value<number>?,
 	-- Ends cut text with an ellipsis.
 	read ellipsis: component.Value<boolean>?,
+	-- Applies the Material 3 Expressive emphasized weight.
+	read emphasized: component.Value<boolean>?,
+	-- Uses fixed-width tabular numerals (`tnum`) for aligned counters and clocks.
+	read tabular_nums: component.Value<boolean>?,
 	read style: component.Value<TextStyle>?,
 	read a11y: component.Value<A11y>?,
 }
@@ -1492,6 +1512,12 @@ export type TextInputProps = {
 	read secure: component.Value<boolean>?,
 	-- Last edit sequence acknowledged by script; stale replacements are ignored.
 	read edit_seq: component.Value<number>?,
+	-- Optional field label displayed above/within the text field.
+	read label: component.Value<string>?,
+	-- Optional error message; highlights the field in critical color when non-empty.
+	read error: component.Value<string>?,
+	-- Optional leading vector icon name.
+	read leading_icon: component.Value<string>?,
 	read on_edit: (({ read text: (string), read seq: (number), read selection_start: (number), read selection_end: (number) }) -> ())?,
 	read on_submit: (({ read text: (string) }) -> ())?,
 	read style: component.Value<TextInputStyle>?,
@@ -1680,13 +1706,17 @@ table.freeze(_style_2)
 return table.freeze({
 	Button = component.define({
 		name = "@perigee/button",
-		fingerprint = "29a5f84a7ee6842b",
+		fingerprint = "2b7cae91465f532f",
 		children = "none",
 		props = {
 			label = { 1 },
 			variant = { 2 },
 			disabled = { 3 },
 			destructive = { 4 },
+			size = { 5 },
+			shape = { 6 },
+			icon = { 7 },
+			checked = { 8 },
 		},
 		required = { "label" },
 		style = _style_0,
@@ -1817,7 +1847,7 @@ return table.freeze({
 	}) :: (ImageProps) -> component.Node,
 	List = component.define({
 		name = "@perigee/list",
-		fingerprint = "45364150a9cf2d4d",
+		fingerprint = "60ae7ab8b0eb6c36",
 		children = "many",
 		props = {
 			estimated_row_height = { 1 },
@@ -1828,11 +1858,12 @@ return table.freeze({
 			window_offset = { 6 },
 			viewport_top = { 7 },
 			scroll_revision = { 8 },
+			refreshing = { 9 },
 		},
 		required = {  },
 		style = _style_2,
 		a11y = _a11y,
-		events = { on_viewport = 1 },
+		events = { on_viewport = 1, on_refresh = 2 },
 	}) :: (ListProps) -> component.Node,
 	LoadingIndicator = component.define({
 		name = "@perigee/loading-indicator",
@@ -1930,13 +1961,14 @@ return table.freeze({
 	}) :: (RadioProps) -> component.Node,
 	Screen = component.define({
 		name = "@perigee/screen",
-		fingerprint = "5af2dd8906d6b435",
+		fingerprint = "0cb69f3ee24cdf87",
 		children = "many",
 		props = {
 			title = { 1 },
 			large_title = { 2 },
 			can_dismiss = { 3 },
 			route_id = { 4 },
+			subtitle = { 5 },
 		},
 		required = {  },
 		style = _style_2,
@@ -1945,15 +1977,16 @@ return table.freeze({
 	}) :: (ScreenProps) -> component.Node,
 	Scroll = component.define({
 		name = "@perigee/scroll",
-		fingerprint = "2aa4a14a87ad8eba",
+		fingerprint = "5333c17b715a5fc7",
 		children = "many",
 		props = {
 			axis = { 1 },
+			refreshing = { 2 },
 		},
 		required = {  },
 		style = _style_2,
 		a11y = _a11y,
-		events = {  },
+		events = { on_refresh = 1 },
 	}) :: (ScrollProps) -> component.Node,
 	SearchBar = component.define({
 		name = "@perigee/search-bar",
@@ -2093,7 +2126,7 @@ return table.freeze({
 	}) :: (TabsProps) -> component.Node,
 	Text = component.define({
 		name = "@perigee/text",
-		fingerprint = "44985d18b90c92b0",
+		fingerprint = "79d89e0834b0aecf",
 		children = "none",
 		props = {
 			text = { 1 },
@@ -2107,6 +2140,8 @@ return table.freeze({
 			direction = { 9 },
 			max_lines = { 10 },
 			ellipsis = { 11 },
+			emphasized = { 12 },
+			tabular_nums = { 13 },
 		},
 		required = { "text" },
 		style = _style_0,
@@ -2115,7 +2150,7 @@ return table.freeze({
 	}) :: (TextProps) -> component.Node,
 	TextInput = component.define({
 		name = "@perigee/text-input",
-		fingerprint = "089a7ef713d00675",
+		fingerprint = "452b55012227b73b",
 		children = "none",
 		props = {
 			value = { 1 },
@@ -2124,6 +2159,9 @@ return table.freeze({
 			multiline = { 4 },
 			secure = { 5 },
 			edit_seq = { 6 },
+			label = { 7 },
+			error = { 8 },
+			leading_icon = { 9 },
 		},
 		required = {  },
 		style = _style_1,

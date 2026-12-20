@@ -637,7 +637,7 @@ open class PerigeeTextInputView(context: Context) : EditText(context) {
         applyPaletteColors()
         val a11y = resolveAccessibilityMetadata(
             shared = node.shared,
-            defaultLabel = props.placeholder,
+            defaultLabel = props.label.ifEmpty { props.placeholder },
             defaultRoleClassName = "android.widget.EditText",
             interactive = true,
             enabled = !props.disabled,
@@ -809,6 +809,14 @@ class PerigeeListView(context: Context) : PerigeeScrollView(context, PerigeeList
         listContent.windowOriginPx = window.originPx
 
         applyContainerShared(node.shared, node.theme, node.density)
+        configureRefresh(
+            refreshing = props.refreshing,
+            onRefresh = if (node.emitter.handles(ListCodec.ON_REFRESH)) {
+                { node.emit(ListCodec.onRefresh()) }
+            } else {
+                null
+            },
+        )
         if (changed) {
             requestLayout()
             listContent.requestLayout()
