@@ -16,4 +16,4 @@ settings:
       version: 26
 
 dependencies:
-  - //android/perigee-api: exported
+  - ../perigee-api: exported

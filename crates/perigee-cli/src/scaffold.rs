@@ -37,6 +37,13 @@ impl Renderer {
             Self::Compose => "@perigee/compose",
         }
     }
+
+    fn android_module(self) -> &'static str {
+        match self {
+            Self::View => "perigee-view",
+            Self::Compose => "perigee-compose",
+        }
+    }
 }
 
 pub struct NewOptions {
@@ -212,6 +219,7 @@ fn scaffold(
     fs::create_dir_all(target_dir).map_err(|error| format!("{}: {error}", target_dir.display()))?;
     let target_abs = resolve_path(target_dir)?;
     let perigee_root = resolve_perigee_root(&target_abs, explicit_root)?;
+    let embedded_perigee = perigee_root != target_abs && perigee_root.starts_with(&target_abs);
 
     let rel_from_app = slash_path(&relative_path(&target_abs, &perigee_root));
     let rel_from_bridge = slash_path(&relative_path(&target_abs.join("bridge"), &perigee_root));
@@ -239,17 +247,34 @@ fn scaffold(
     write_file("lua/pack.json", render_pack_json(names))?;
     write_file("lua/main.luau", render_main_luau(names))?;
 
+    let kotlin_output = if include_android && embedded_perigee {
+        "../android/boltffi/src/generated"
+    } else {
+        "../build/kotlin-bindings"
+    };
     write_file(
         "bridge/Cargo.toml",
         render_bridge_cargo_toml(&rel_from_bridge),
     )?;
-    write_file("bridge/boltffi.toml", render_bridge_boltffi_toml())?;
+    write_file(
+        "bridge/boltffi.toml",
+        render_bridge_boltffi_toml(kotlin_output),
+    )?;
     write_file("bridge/src/lib.rs", render_bridge_lib_rs(names))?;
 
     if include_android {
+        let embedded_rel = embedded_perigee.then_some(rel_from_app.as_str());
+        if let Some(rel) = embedded_rel {
+            write_file("project.yaml", render_project_yaml(rel, renderer))?;
+            write_file(
+                "android/boltffi/module.yaml",
+                render_android_boltffi_module_yaml(rel),
+            )?;
+            write_file("android/boltffi/.gitignore", "/src/generated/\n".to_owned())?;
+        }
         write_file(
             "android/module.yaml",
-            render_android_module_yaml(names, renderer),
+            render_android_module_yaml(names, renderer, embedded_rel),
         )?;
         write_file(
             "android/proguard-rules.pro",
@@ -311,6 +336,15 @@ fn scaffold(
         let adapter = "ios/BoltFFI/Sources/PerigeeBoltFFI/BoltFfiEngine.swift";
         link_shared_file(
             &perigee_root.join("ios/Sources/PerigeeBoltFFI/BoltFfiEngine.swift"),
+            &target_abs.join(adapter),
+        )?;
+        created.push(adapter.to_owned());
+    }
+
+    if include_android && embedded_perigee {
+        let adapter = "android/boltffi/src/BoltFfiEngine.kt";
+        link_shared_file(
+            &perigee_root.join("android/perigee-boltffi/src/BoltFfiEngine.kt"),
             &target_abs.join(adapter),
         )?;
         created.push(adapter.to_owned());
@@ -619,7 +653,7 @@ luau0-src = {{ path = "{luau0}" }}
     )
 }
 
-fn render_bridge_boltffi_toml() -> String {
+fn render_bridge_boltffi_toml(kotlin_output: &str) -> String {
     format!(
         r#"[package]
 name = "perigee-bridge"
@@ -656,7 +690,7 @@ architectures = ["arm64"]
 
 [targets.android.kotlin]
 package = "dev.perigee.boltffi.generated"
-output = "../build/kotlin-bindings"
+output = "{kotlin_output}"
 library_name = "perigee_bridge"
 desktop_loader = "none"
 
@@ -725,7 +759,55 @@ pub fn perigee_engine(
     )
 }
 
-fn render_android_module_yaml(names: &AppNames, renderer: Renderer) -> String {
+fn render_project_yaml(rel_from_app: &str, renderer: Renderer) -> String {
+    let renderer_module = renderer.android_module();
+    format!(
+        r#"modules:
+  - {rel_from_app}/android/perigee-api
+  - {rel_from_app}/android/{renderer_module}
+  - android/boltffi
+  - android
+"#
+    )
+}
+
+fn render_android_boltffi_module_yaml(rel_from_app: &str) -> String {
+    format!(
+        r#"product:
+  type: kmp/lib
+  platforms: [android]
+
+settings:
+  android:
+    namespace: dev.perigee.boltffi
+    minSdk: 28
+  kotlin:
+    allWarningsAsErrors: true
+  jvm:
+    jdk:
+      version: 26
+
+dependencies:
+  - //{rel_from_app}/android/perigee-api: exported
+"#
+    )
+}
+
+fn render_android_module_yaml(
+    names: &AppNames,
+    renderer: Renderer,
+    embedded_perigee: Option<&str>,
+) -> String {
+    let (boltffi_dep, renderer_dep) = match embedded_perigee {
+        Some(rel) => (
+            "//android/boltffi".to_owned(),
+            format!("//{rel}/android/{}", renderer.android_module()),
+        ),
+        None => (
+            "//android/perigee-boltffi".to_owned(),
+            format!("//android/{}", renderer.android_module()),
+        ),
+    };
     match renderer {
         Renderer::View => format!(
             r#"product: android/app
@@ -745,8 +827,8 @@ settings:
       version: 26
 
 dependencies:
-  - //android/perigee-boltffi
-  - //android/perigee-view
+  - {boltffi_dep}
+  - {renderer_dep}
 "#,
             pkg = names.package_id,
         ),
@@ -768,8 +850,8 @@ settings:
       version: 26
 
 dependencies:
-  - //android/perigee-boltffi
-  - //android/perigee-compose
+  - {boltffi_dep}
+  - {renderer_dep}
   - androidx.activity:activity-compose:1.13.0
 "#,
             pkg = names.package_id,

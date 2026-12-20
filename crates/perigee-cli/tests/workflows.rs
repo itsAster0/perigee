@@ -644,3 +644,83 @@ fn ios_build_calls_boltffi_with_supported_options() {
         "{calls}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn init_with_embedded_perigee_scaffolds_isolated_android_project() {
+    let root = folder("workflows_embedded_perigee");
+    let app = root.join("my-app");
+    let embedded = app.join("perigee");
+    let repo = repository();
+
+    fs::create_dir_all(embedded.join("android/perigee-boltffi/src")).expect("android dir");
+    fs::create_dir_all(embedded.join("ios/Sources/PerigeeBoltFFI")).expect("ios dir");
+    std::os::unix::fs::symlink(repo.join("crates"), embedded.join("crates")).expect("crates link");
+    std::os::unix::fs::symlink(repo.join("lua"), embedded.join("lua")).expect("lua link");
+    fs::copy(
+        repo.join("android/perigee-boltffi/src/BoltFfiEngine.kt"),
+        embedded.join("android/perigee-boltffi/src/BoltFfiEngine.kt"),
+    )
+    .expect("copy BoltFfiEngine.kt");
+    fs::copy(
+        repo.join("ios/Sources/PerigeeBoltFFI/BoltFfiEngine.swift"),
+        embedded.join("ios/Sources/PerigeeBoltFFI/BoltFfiEngine.swift"),
+    )
+    .expect("copy BoltFfiEngine.swift");
+
+    let app_str = app.to_str().expect("UTF-8 app");
+    run_ok(
+        &[
+            "init",
+            "--dir",
+            app_str,
+            "--name",
+            "my-app",
+            "--perigee-root",
+            embedded.to_str().expect("UTF-8 embedded"),
+        ],
+        None,
+    );
+
+    let project_yaml = read(&app.join("project.yaml"));
+    assert!(
+        project_yaml.contains("- perigee/android/perigee-api"),
+        "{project_yaml}"
+    );
+    assert!(
+        project_yaml.contains("- perigee/android/perigee-view"),
+        "{project_yaml}"
+    );
+    assert!(project_yaml.contains("- android/boltffi"), "{project_yaml}");
+    assert!(project_yaml.contains("- android\n"), "{project_yaml}");
+
+    let boltffi_yaml = read(&app.join("android/boltffi/module.yaml"));
+    assert!(
+        boltffi_yaml.contains("- //perigee/android/perigee-api: exported"),
+        "{boltffi_yaml}"
+    );
+    assert!(app.join("android/boltffi/src/BoltFfiEngine.kt").exists());
+    assert!(
+        read(&app.join("android/boltffi/.gitignore")).contains("/src/generated/"),
+        "boltffi .gitignore"
+    );
+
+    let app_yaml = read(&app.join("android/module.yaml"));
+    assert!(app_yaml.contains("- //android/boltffi"), "{app_yaml}");
+    assert!(
+        app_yaml.contains("- //perigee/android/perigee-view"),
+        "{app_yaml}"
+    );
+
+    let boltffi_toml = read(&app.join("bridge/boltffi.toml"));
+    assert!(
+        boltffi_toml.contains(r#"output = "../android/boltffi/src/generated""#),
+        "{boltffi_toml}"
+    );
+
+    let plan = run_ok(
+        &["build", app_str, "--platform", "android", "--dry-run"],
+        None,
+    );
+    assert!(plan.contains("kotlin build -m android -v debug"), "{plan}");
+}
