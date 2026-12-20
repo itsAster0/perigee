@@ -68,6 +68,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         self.windowScene = windowScene
         let window = UIWindow(windowScene: windowScene)
         let vc = makeCardsViewController()
+        if let saved = session.stateRestorationActivity { vc.restoreSceneActivity(saved) }
         self.cardsVC = vc
         window.rootViewController = UINavigationController(rootViewController: vc)
         window.makeKeyAndVisible()
@@ -78,6 +79,10 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             vc.handleCommandURL(context.url)
         }
         #endif
+    }
+
+    func stateRestorationActivity(for scene: UIScene) -> NSUserActivity? {
+        cardsVC?.sceneActivity()
     }
 
     func sceneDidBecomeActive(_ scene: UIScene) {

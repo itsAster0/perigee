@@ -552,6 +552,41 @@ final class CardsViewControllerTests: XCTestCase {
         #endif
     }
 
+    func testSceneDisconnectKeepsOtherEngineAndRestoresOnlyPreferences() throws {
+        let dispatcher = BackgroundEventDispatcher(label: "dev.perigee.cards.test.scenes")
+        defer { dispatcher.close() }
+        let integration = try NativeIntegrationHost.create(platform: "ios", dispatcher: dispatcher)
+        let native = UIKitNativeHost(host: integration)
+        native.applicationDidFinishLaunching()
+        let first = FakeEngine()
+        let second = FakeEngine()
+        let a = makeController(engine: first, nativeHost: native)
+        let b = makeController(engine: second, nativeHost: native)
+        let wa = makeHostWindow(with: a)
+        let wb = makeHostWindow(with: b)
+        defer { wa.isHidden = true; wb.isHidden = true }
+        a.toggleDesign()
+        a.setDarkMode(true)
+        let saved = a.sceneActivity()
+        XCTAssertEqual(Set(saved.userInfo?.keys.compactMap { $0 as? String } ?? []), ["design", "dark"])
+        native.applicationDidReceiveMemoryWarning()
+        XCTAssertEqual(first.memoryPressures, [.critical])
+        XCTAssertEqual(second.memoryPressures, [.critical])
+        a.handleSceneDidDisconnect()
+        native.applicationDidReceiveMemoryWarning()
+        XCTAssertTrue(first.closed)
+        XCTAssertFalse(second.closed)
+        XCTAssertEqual(first.memoryPressures, [.critical])
+        XCTAssertEqual(second.memoryPressures, [.critical, .critical])
+        XCTAssertEqual(b.host?.activeDesign, BuiltinsUIKitPlugin.design)
+        let restored = makeController(engine: FakeEngine(), nativeHost: native)
+        restored.restoreSceneActivity(saved)
+        let wc = makeHostWindow(with: restored)
+        defer { wc.isHidden = true }
+        XCTAssertEqual(restored.host?.activeDesign, RetroUIKitPlugin.design)
+        XCTAssertEqual(restored.sceneActivity().userInfo?["dark"] as? Bool, true)
+    }
+
     func testSceneLifecycleMemoryPressureAndFocus() throws {
         let dispatcher = BackgroundEventDispatcher(label: "dev.perigee.cards.test.lifecycle")
         defer { dispatcher.close() }

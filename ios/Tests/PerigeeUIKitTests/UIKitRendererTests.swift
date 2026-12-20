@@ -354,8 +354,9 @@ final class UIKitRendererTests: XCTestCase {
             XCTAssertTrue(button.glassBackdrop.effect is UIGlassEffect)
         }
 
-        // 2. Screen Liquid Glass bar chrome
+        // 2. Screen Liquid Glass bar chrome & container accessibility
         let screen = try XCTUnwrap(replay.node(2)?.view as? PerigeeScreenView)
+        XCTAssertFalse(screen.isAccessibilityElement, "Screen containers must not hide child accessibility elements")
         if #available(iOS 26, *) {
             XCTAssertTrue(screen.barBackdrop.effect is UIGlassEffect)
         }
@@ -380,6 +381,65 @@ final class UIKitRendererTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(islandReports.count, 1)
         XCTAssertEqual(islandReports.first?.node, 5)
         XCTAssertEqual(islandReports.first?.measureRev, 9)
+    }
+
+    func testPressableContainerAccessibilitySemantics() throws {
+        let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()])
+        let engine = FakeEngine(components: [
+            ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view"),
+            ComponentChoice(name: "@perigee/text", control: "@perigee/uikit-text"),
+            ComponentChoice(name: "@perigee/button", control: "@perigee/uikit-button"),
+        ])
+        let replay = try SurfaceReplay(engine: engine, registry: registry)
+        replay.attach(environment: sampleEnvironment(density: 1.0), palette: .defaultLight)
+
+        let target = Target(surface: 1, mountGeneration: 1, attachment: 1)
+        replay.deliver(.snapshot(Snapshot(
+            target: target,
+            revision: 1,
+            environment: 1,
+            nodes: [
+                NodeRecord(
+                    id: 1, kind: 1, parent: nil,
+                    props: [:],
+                    binding: Binding(generation: 1, events: 1),
+                    rect: PxRect(left: 0, top: 0, width: 320, height: 80), content: nil
+                ),
+                NodeRecord(
+                    id: 2, kind: 2, parent: 1,
+                    props: [1: .string("Morning shuttle 1")],
+                    binding: Binding(generation: 1, events: 0),
+                    rect: PxRect(left: 12, top: 12, width: 296, height: 24), content: nil
+                ),
+                NodeRecord(
+                    id: 3, kind: 2, parent: 1,
+                    props: [1: .string("Seats are limited.")],
+                    binding: Binding(generation: 1, events: 0),
+                    rect: PxRect(left: 12, top: 40, width: 296, height: 24), content: nil
+                ),
+                NodeRecord(
+                    id: 4, kind: 1, parent: nil,
+                    props: [:],
+                    binding: Binding(generation: 1, events: 1),
+                    rect: PxRect(left: 0, top: 90, width: 320, height: 60), content: nil
+                ),
+                NodeRecord(
+                    id: 5, kind: 3, parent: 4,
+                    props: [1: .string("Nested")],
+                    binding: Binding(generation: 1, events: 1),
+                    rect: PxRect(left: 12, top: 8, width: 100, height: 44), content: nil
+                ),
+            ]
+        )))
+
+        let card = try XCTUnwrap(replay.node(1)?.view as? PerigeeContainerView)
+        XCTAssertTrue(card.isAccessibilityElement)
+        XCTAssertTrue(card.accessibilityTraits.contains(.button))
+        XCTAssertEqual(card.accessibilityLabel, "Morning shuttle 1, Seats are limited.")
+        XCTAssertTrue(card.accessibilityActivate())
+
+        let wrapper = try XCTUnwrap(replay.node(4)?.view as? PerigeeContainerView)
+        XCTAssertFalse(wrapper.isAccessibilityElement, "Pressable container with interactive child must not swallow it")
     }
 }
 #endif

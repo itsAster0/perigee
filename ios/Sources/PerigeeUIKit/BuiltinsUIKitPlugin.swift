@@ -34,6 +34,9 @@ public final class BuiltinsUIKitPlugin: UIKitPerigeePlugin {
 
 public final class PerigeeContainerView: UIView {
     private var tapRecognizer: UITapGestureRecognizer?
+    var handlesPressAccessibility: Bool = false
+    var accessibilityRoleIsNone: Bool = false
+    var hasExplicitAccessibilityState: Bool = false
     var onTap: (() -> Void)? {
         didSet {
             if onTap != nil && tapRecognizer == nil {
@@ -45,6 +48,91 @@ public final class PerigeeContainerView: UIView {
                 tapRecognizer = nil
             }
         }
+    }
+
+    public override var isAccessibilityElement: Bool {
+        get {
+            if accessibilityElementsHidden || isHidden || alpha <= 0.01 {
+                return false
+            }
+            if hasExplicitAccessibilityState {
+                return super.isAccessibilityElement
+            }
+            if handlesPressAccessibility && !accessibilityRoleIsNone {
+                return !Self.hasInteractiveDescendant(in: subviews)
+                    && ((super.accessibilityLabel?.isEmpty == false) || derivedAccessibilityLabel() != nil)
+            }
+            return super.isAccessibilityElement
+        }
+        set {
+            super.isAccessibilityElement = newValue
+        }
+    }
+
+    public override var accessibilityLabel: String? {
+        get {
+            if let explicit = super.accessibilityLabel, !explicit.isEmpty {
+                return explicit
+            }
+            if handlesPressAccessibility && !accessibilityRoleIsNone {
+                return derivedAccessibilityLabel()
+            }
+            return nil
+        }
+        set {
+            super.accessibilityLabel = newValue
+        }
+    }
+
+    public override func accessibilityActivate() -> Bool {
+        guard isUserInteractionEnabled, let onTap else { return false }
+        onTap()
+        return true
+    }
+
+    private func derivedAccessibilityLabel() -> String? {
+        var parts: [String] = []
+        Self.collectAccessibleText(in: subviews, into: &parts)
+        return parts.isEmpty ? nil : parts.joined(separator: ", ")
+    }
+
+    private static func collectAccessibleText(in views: [UIView], into parts: inout [String]) {
+        for sub in views {
+            guard !sub.isHidden, sub.alpha > 0.01, !sub.accessibilityElementsHidden else { continue }
+            if let textView = sub as? PerigeeTextView {
+                if let label = textView.accessibilityLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !label.isEmpty
+                {
+                    parts.append(label)
+                }
+                continue
+            }
+            if sub.isAccessibilityElement {
+                if let label = sub.accessibilityLabel?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !label.isEmpty
+                {
+                    parts.append(label)
+                }
+                continue
+            }
+            collectAccessibleText(in: sub.subviews, into: &parts)
+        }
+    }
+
+    private static func hasInteractiveDescendant(in views: [UIView]) -> Bool {
+        for sub in views {
+            guard !sub.isHidden, sub.alpha > 0.01, !sub.accessibilityElementsHidden else { continue }
+            if sub is UIControl { return true }
+            if let container = sub as? PerigeeContainerView, container.handlesPressAccessibility { return true }
+            if sub.isAccessibilityElement {
+                let traits = sub.accessibilityTraits
+                if traits.contains(.button) || traits.contains(.link) || traits.contains(.adjustable) {
+                    return true
+                }
+            }
+            if hasInteractiveDescendant(in: sub.subviews) { return true }
+        }
+        return false
     }
 
     @objc private func handleTap() {
@@ -70,12 +158,24 @@ public final class ViewUIKitBinding: UIKitComponentBinding {
     public func updateView(_ view: UIView, scope: UIKitNodeScope<ViewProps>) {
         guard let container = view as? PerigeeContainerView else { return }
         let emitter = scope.emitter
-        let pressable = emitter.handles(ViewEvents.onPress) && !scope.props.disabled
+        let handlesPress = emitter.handles(ViewEvents.onPress)
+        let pressable = handlesPress && !scope.props.disabled
         container.isUserInteractionEnabled = !scope.props.disabled
         container.onTap = pressable ? { emitter.emit(ViewCodec.onPress()) } : nil
+        container.handlesPressAccessibility = handlesPress
+        container.accessibilityRoleIsNone = scope.shared.role == .none
+        container.hasExplicitAccessibilityState = scope.shared.hidden
+            || scope.shared.label != nil
+            || scope.shared.role != .auto
+        if scope.shared.label == nil {
+            container.accessibilityLabel = nil
+        }
+        if !container.hasExplicitAccessibilityState {
+            container.isAccessibilityElement = false
+        }
 
         var defaultTraits: UIAccessibilityTraits = []
-        if emitter.handles(ViewEvents.onPress) {
+        if handlesPress {
             defaultTraits.insert(.button)
         }
         if scope.props.disabled {
@@ -254,6 +354,69 @@ public final class TextUIKitBinding: UIKitComponentBinding {
 
 // MARK: - 3. Button (Paint-only palette updates + Liquid Glass on iOS 26+ + 44pt min hit target)
 
+private final class PerigeeButtonTitleView: UIView {
+    var text: String = "" {
+        didSet { if text != oldValue { setNeedsDisplay() } }
+    }
+    var textColor: UIColor = .label {
+        didSet { if textColor != oldValue { setNeedsDisplay() } }
+    }
+    private let retro: Bool
+
+    init(retro: Bool) {
+        self.retro = retro
+        super.init(frame: .zero)
+        isOpaque = false
+        backgroundColor = .clear
+        contentMode = .redraw
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard !text.isEmpty, bounds.width > 0, bounds.height > 0 else { return }
+        let font: UIFont = retro
+            ? UIFontMetrics(forTextStyle: .callout).scaledFont(
+                for: UIFont.monospacedSystemFont(ofSize: 15, weight: .bold),
+                compatibleWith: traitCollection
+            )
+            : UIFont.preferredFont(forTextStyle: .callout, compatibleWith: traitCollection)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineBreakMode = .byTruncatingTail
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: textColor,
+            .paragraphStyle: paragraph,
+        ]
+        let nsText = text as NSString
+        let measured = nsText.boundingRect(
+            with: CGSize(width: bounds.width, height: bounds.height),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: attrs,
+            context: nil
+        )
+        let drawY = floor((bounds.height - measured.height) * 0.5)
+        let drawRect = CGRect(
+            x: 0,
+            y: max(0, drawY),
+            width: bounds.width,
+            height: ceil(min(bounds.height, measured.height))
+        )
+        nsText.draw(
+            with: drawRect,
+            options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine],
+            attributes: attrs,
+            context: nil
+        )
+    }
+}
+
 public final class PerigeeButtonView: UIButton {
     public static let minHitTargetPt: CGFloat = 44.0
 
@@ -263,10 +426,10 @@ public final class PerigeeButtonView: UIButton {
     public private(set) var resolvedBackgroundColor: UIColor = .clear
     public private(set) var resolvedForegroundColor: UIColor = .label
     public private(set) var resolvedStrokeColor: UIColor?
-    public var titleText: String? { buttonTitleLabel.text }
+    public var titleText: String? { buttonTitleView.text.isEmpty ? nil : buttonTitleView.text }
 
     private let chromeLayer = CALayer()
-    private let buttonTitleLabel = UILabel()
+    private let buttonTitleView: PerigeeButtonTitleView
     private var pressHandler: (() -> Void)?
     private let isRetro: Bool
     private var currentProps = ButtonProps()
@@ -276,18 +439,13 @@ public final class PerigeeButtonView: UIButton {
     public init(retro: Bool = false) {
         self.isRetro = retro
         self.glassBackdrop = UIVisualEffectView(effect: nil)
+        self.buttonTitleView = PerigeeButtonTitleView(retro: retro)
         super.init(frame: .zero)
         layer.insertSublayer(chromeLayer, at: 0)
         glassBackdrop.isUserInteractionEnabled = false
         glassBackdrop.isHidden = true
         insertSubview(glassBackdrop, at: 0)
-        buttonTitleLabel.textAlignment = .center
-        buttonTitleLabel.lineBreakMode = .byTruncatingTail
-        buttonTitleLabel.isUserInteractionEnabled = false
-        buttonTitleLabel.font = retro
-            ? UIFont.monospacedSystemFont(ofSize: 15, weight: .bold)
-            : UIFont.preferredFont(forTextStyle: .callout)
-        addSubview(buttonTitleLabel)
+        addSubview(buttonTitleView)
         addTarget(self, action: #selector(handleTouchUpInside), for: .touchUpInside)
     }
 
@@ -311,7 +469,7 @@ public final class PerigeeButtonView: UIButton {
         CATransaction.commit()
         glassBackdrop.frame = bounds
         let insetX: CGFloat = min(isRetro ? 10 : 8, bounds.width / 4)
-        buttonTitleLabel.frame = bounds.insetBy(dx: insetX, dy: 2)
+        buttonTitleView.frame = bounds.insetBy(dx: insetX, dy: 2)
     }
 
     public func resetDiagnostics() {
@@ -395,7 +553,7 @@ public final class PerigeeButtonView: UIButton {
         CATransaction.setDisableActions(true)
         chromeLayer.opacity = opacity
         CATransaction.commit()
-        buttonTitleLabel.alpha = CGFloat(opacity)
+        buttonTitleView.alpha = CGFloat(opacity)
     }
 
     private func applyPaintColors(_ colors: ResolvedColors, props: ButtonProps) {
@@ -409,7 +567,7 @@ public final class PerigeeButtonView: UIButton {
         chromeLayer.borderColor = colors.stroke?.cgColor
         CATransaction.commit()
 
-        buttonTitleLabel.textColor = colors.foreground
+        buttonTitleView.textColor = colors.foreground
         applyInteractiveOpacity(disabled: props.disabled)
 
         if !isRetro && props.variant == .tonal, let glassTint = colors.glassTint {
@@ -462,8 +620,8 @@ public final class PerigeeButtonView: UIButton {
             backdropConfiguredForTonal = false
         }
 
-        if buttonTitleLabel.text != props.label {
-            buttonTitleLabel.text = props.label
+        if buttonTitleView.text != props.label {
+            buttonTitleView.text = props.label
         }
         applyPaintColors(colors, props: props)
 

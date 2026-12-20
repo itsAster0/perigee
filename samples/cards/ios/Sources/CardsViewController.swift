@@ -140,7 +140,7 @@ private final class CardsResourceBox: @unchecked Sendable {
             let release: @Sendable () -> Void = {
                 boxedHost?.value.dispose()
                 if let engine = boxedEngine?.value {
-                    boxedNative?.attachEngine(nil)
+                    boxedNative?.detachEngine(engine)
                     engine.close()
                 }
             }
@@ -177,6 +177,26 @@ final class CardsViewController: UIViewController {
     private let autoStart: Bool
 
     private var darkOverride: Bool?
+    private var preferredDesign = BuiltinsUIKitPlugin.design
+    private static let activityType = "dev.perigee.cards.scene"
+
+    // Persist presentation preferences only. Never restore commands or VM state.
+    func sceneActivity() -> NSUserActivity {
+        let activity = NSUserActivity(activityType: Self.activityType)
+        var info: [String: Any] = ["design": host?.activeDesign ?? preferredDesign]
+        if let darkOverride { info["dark"] = darkOverride }
+        activity.userInfo = info
+        activity.isEligibleForHandoff = false
+        return activity
+    }
+
+    func restoreSceneActivity(_ activity: NSUserActivity) {
+        guard !isViewLoaded, activity.activityType == Self.activityType else { return }
+        if activity.userInfo?["design"] as? String == RetroUIKitPlugin.design {
+            preferredDesign = RetroUIKitPlugin.design
+        }
+        darkOverride = activity.userInfo?["dark"] as? Bool
+    }
     private(set) var themeRevision: Int32 = 1
     private(set) var metricsGeneration: Int32 = 1
     private var pendingLocalMetricsBump = false
@@ -319,7 +339,7 @@ final class CardsViewController: UIViewController {
         captureFocusedActionLabel()
         view.endEditing(true)
         textPort?.trimCache()
-        engine?.memoryPressure(.moderate)
+        try? engine?.memoryPressure(.moderate)
     }
 
     func handleSceneDidDisconnect() {
@@ -332,7 +352,7 @@ final class CardsViewController: UIViewController {
     func handleMemoryWarning(forwardCriticalToEngine: Bool = true) {
         textPort?.trimCache()
         if forwardCriticalToEngine {
-            engine?.memoryPressure(.critical)
+            try? engine?.memoryPressure(.critical)
         }
     }
 
@@ -346,7 +366,7 @@ final class CardsViewController: UIViewController {
 
         startupGeneration &+= 1
         let generation = startupGeneration
-        let context = CardsEngineStartContext(traits: effectiveTraitCollection(), design: BuiltinsUIKitPlugin.design)
+        let context = CardsEngineStartContext(traits: effectiveTraitCollection(), design: preferredDesign)
         let factory = engineFactory
 
         guard let startQueue else {
@@ -401,7 +421,7 @@ final class CardsViewController: UIViewController {
                 self.drainDebugCommandsIfReady()
                 #endif
             } catch {
-                self.nativeHost?.attachEngine(nil)
+                self.nativeHost?.detachEngine(started.engine)
                 started.engine.close()
                 self.engine = nil
                 self.textPort = nil
@@ -417,7 +437,7 @@ final class CardsViewController: UIViewController {
         host?.dispose()
         host = nil
         if let currentEngine = engine {
-            nativeHost?.attachEngine(nil)
+            nativeHost?.detachEngine(currentEngine)
             currentEngine.close()
             engine = nil
         }
@@ -472,10 +492,23 @@ final class CardsViewController: UIViewController {
         let effectiveTraits = effectiveTraitCollection()
         let palette = activePalette(for: effectiveTraits)
         view.backgroundColor = palette.surface
+        navigationController?.view.backgroundColor = palette.surface
+        view.window?.backgroundColor = palette.surface
+        let navAppearance = UINavigationBarAppearance()
+        navAppearance.configureWithOpaqueBackground()
+        navAppearance.backgroundColor = palette.surface
+        navAppearance.shadowColor = .clear
+        navAppearance.titleTextAttributes = [.foregroundColor: palette.surfaceInk]
+        navigationItem.standardAppearance = navAppearance
+        navigationItem.scrollEdgeAppearance = navAppearance
+        navigationItem.compactAppearance = navAppearance
         let style: UIUserInterfaceStyle = darkOverride.map { $0 ? .dark : .light } ?? .unspecified
         if overrideUserInterfaceStyle != style { overrideUserInterfaceStyle = style }
         if navigationController?.overrideUserInterfaceStyle != style {
             navigationController?.overrideUserInterfaceStyle = style
+        }
+        if let window = view.window, window.overrideUserInterfaceStyle != style {
+            window.overrideUserInterfaceStyle = style
         }
 
         textPort.update(traitCollection: effectiveTraits, generation: metricsGeneration)
@@ -536,7 +569,7 @@ final class CardsViewController: UIViewController {
         syncHostDesignAndMetrics()
         if host.currentMetricsGeneration == nil { offerSurroundings() }
         let changed = !threw && host.activeDesign != previousDesign
-        if !changed { needsFocusRestoreAfterDesignSwitch = false }
+        if changed { preferredDesign = nextDesign } else { needsFocusRestoreAfterDesignSwitch = false }
         return changed
     }
 
@@ -793,8 +826,16 @@ final class CardsViewController: UIViewController {
             let bundleURL = Bundle.main.url(forResource: "cards", withExtension: "bundle"),
             let dataURL = Bundle.main.url(forResource: "cards", withExtension: "json")
         else { throw StartupError.missingResources }
-        let bundle = try Data(contentsOf: bundleURL)
-        let cardsInput = try loadCardsInput(from: dataURL)
+        var bundle = try Data(contentsOf: bundleURL)
+        var cardsInput: PerigeeData? = try loadCardsInput(from: dataURL)
+        #if DEBUG
+        // UI tests mount their own pack on the same engine and renderer.
+        if let encoded = ProcessInfo.processInfo.environment["PERIGEE_UITEST_BUNDLE"] {
+            guard let fixture = Data(base64Encoded: encoded) else { throw StartupError.missingResources }
+            bundle = fixture
+            cardsInput = nil
+        }
+        #endif
         let port = TextKit2Port(traitCollection: context.traits, cacheCapacity: 1024)
         port.update(traitCollection: context.traits, generation: 1)
         let registry = try UIKitPlatformRegistry(

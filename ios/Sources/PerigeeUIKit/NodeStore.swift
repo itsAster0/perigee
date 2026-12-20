@@ -227,7 +227,8 @@ public enum SharedViewStyle {
         shared: SharedProps,
         node: UIKitNode,
         defaultLabel: String? = nil,
-        defaultTraits: UIAccessibilityTraits = []
+        defaultTraits: UIAccessibilityTraits = [],
+        isContainer: Bool = false
     ) {
         if shared.hidden {
             view.isAccessibilityElement = false
@@ -280,8 +281,10 @@ public enum SharedViewStyle {
         }
 
         if shared.role != .none && (effectiveLabel != nil || !traits.isEmpty) {
-            if !(view is PerigeeContainerView) || shared.label != nil || shared.role != .auto {
+            if (!isContainer && !(view is PerigeeContainerView)) || shared.label != nil || shared.role != .auto {
                 view.isAccessibilityElement = true
+            } else if isContainer {
+                view.isAccessibilityElement = false
             }
         }
         view.accessibilityTraits = traits

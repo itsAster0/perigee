@@ -1,0 +1,8 @@
+{
+  "id": "cards-ui-tests",
+  "targets": {
+    "ios": { "renderer": "@perigee/uikit" }
+  },
+  "packs": ["Navigation"],
+  "plugins": ["../../../../crates/perigee-builtins"]
+}

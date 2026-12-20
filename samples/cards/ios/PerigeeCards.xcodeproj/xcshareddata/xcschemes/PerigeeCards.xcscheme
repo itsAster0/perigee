@@ -34,6 +34,20 @@
                ReferencedContainer = "container:PerigeeCards.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
+         <BuildActionEntry
+            buildForTesting = "YES"
+            buildForRunning = "NO"
+            buildForProfiling = "NO"
+            buildForArchiving = "NO"
+            buildForAnalyzing = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "110000050000000000000003"
+               BuildableName = "PerigeeCardsUITests.xctest"
+               BlueprintName = "PerigeeCardsUITests"
+               ReferencedContainer = "container:PerigeeCards.xcodeproj">
+            </BuildableReference>
+         </BuildActionEntry>
       </BuildActionEntries>
    </BuildAction>
    <TestAction
@@ -49,6 +63,16 @@
                BlueprintIdentifier = "110000050000000000000002"
                BuildableName = "PerigeeCardsTests.xctest"
                BlueprintName = "PerigeeCardsTests"
+               ReferencedContainer = "container:PerigeeCards.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
+         <TestableReference
+            skipped = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "110000050000000000000003"
+               BuildableName = "PerigeeCardsUITests.xctest"
+               BlueprintName = "PerigeeCardsUITests"
                ReferencedContainer = "container:PerigeeCards.xcodeproj">
             </BuildableReference>
          </TestableReference>

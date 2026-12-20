@@ -204,7 +204,7 @@ public final class PerigeeStackView: UIView, UIGestureRecognizerDelegate, Perige
         }
         contentContainer.frame = bounds
         swipeBackGestureRecognizer.edges = isRTL ? .right : .left
-        SharedViewStyle.applyAccessibility(to: self, shared: shared, node: node)
+        SharedViewStyle.applyAccessibility(to: self, shared: shared, node: node, isContainer: true)
     }
 
     func didSyncChildren(for node: UIKitNode) {
@@ -550,7 +550,8 @@ public final class PerigeeScreenView: UIView {
             to: self,
             shared: shared,
             node: node,
-            defaultLabel: props.title.isEmpty ? nil : props.title
+            defaultLabel: props.title.isEmpty ? nil : props.title,
+            isContainer: true
         )
         contentContainer.frame = bounds
         setNeedsLayout()
@@ -744,7 +745,7 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
         tabBar.semanticContentAttribute = isRTL ? .forceRightToLeft : .forceLeftToRight
         tabBar.isHidden = items.isEmpty
         applyTabAppearance(theme: theme)
-        SharedViewStyle.applyAccessibility(to: self, shared: shared, node: node)
+        SharedViewStyle.applyAccessibility(to: self, shared: shared, node: node, isContainer: true)
         contentContainer.frame = bounds
         setNeedsLayout()
     }
@@ -871,8 +872,14 @@ public final class TabsUIKitBinding: UIKitComponentBinding {
 internal final class PerigeeSheetViewController: UIViewController {
     private weak var hostedContent: UIView?
 
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.accessibilityViewIsModal = true
+    }
+
     func attachContent(_ content: UIView) {
         loadViewIfNeeded()
+        view.accessibilityViewIsModal = true
         hostedContent = content
         if content.superview !== view {
             content.removeFromSuperview()
@@ -916,6 +923,8 @@ public final class PerigeeSheetView: UIView, UISheetPresentationControllerDelega
     private var reducedMotion: Bool = false
     private var isSharedHidden: Bool = false
     private weak var presentingController: UIViewController?
+    private weak var isolatedPresenterView: UIView?
+    private var previousPresenterAccessibilityHidden: Bool = false
     private var controllersPendingDismiss: [UIViewController] = []
     private var dismissedByUserWhileOpen: Bool = false
     private var isTornDown: Bool = false
@@ -962,7 +971,7 @@ public final class PerigeeSheetView: UIView, UISheetPresentationControllerDelega
         self.isSharedHidden = shared.hidden
         self.isTornDown = false
 
-        SharedViewStyle.applyAccessibility(to: self, shared: shared, node: node)
+        SharedViewStyle.applyAccessibility(to: self, shared: shared, node: node, isContainer: true)
         syncPresentation()
     }
 
@@ -1055,6 +1064,7 @@ public final class PerigeeSheetView: UIView, UISheetPresentationControllerDelega
 
                 presentedController = sheetVC
                 presentingController = presenter
+                isolatePresenterAccessibility(for: presenter)
                 isHidden = true
                 isUserInteractionEnabled = false
                 let animated = UIView.areAnimationsEnabled && !reducedMotion
@@ -1119,11 +1129,31 @@ public final class PerigeeSheetView: UIView, UISheetPresentationControllerDelega
         contentContainer.frame = bounds
     }
 
+    private func isolatePresenterAccessibility(for presenter: UIViewController) {
+        restorePresenterAccessibility()
+        let hostView = (presenter.navigationController ?? presenter).view
+        guard let hostView else { return }
+        isolatedPresenterView = hostView
+        previousPresenterAccessibilityHidden = hostView.accessibilityElementsHidden
+        hostView.accessibilityElementsHidden = true
+    }
+
+    private func restorePresenterAccessibility() {
+        guard let hostView = isolatedPresenterView else { return }
+        hostView.accessibilityElementsHidden = previousPresenterAccessibilityHidden
+        isolatedPresenterView = nil
+        previousPresenterAccessibilityHidden = false
+    }
+
     private func dismissProgrammatically(reSyncAfter: Bool) {
-        guard let sheetVC = presentedController else { return }
+        guard let sheetVC = presentedController else {
+            restorePresenterAccessibility()
+            return
+        }
         let presenter = sheetVC.presentingViewController ?? presentingController
         presentedController = nil
         presentingController = nil
+        restorePresenterAccessibility()
         sheetVC.presentationController?.delegate = nil
         reattachContentContainer()
 
@@ -1224,6 +1254,7 @@ public final class PerigeeSheetView: UIView, UISheetPresentationControllerDelega
         }
         presentedController = nil
         presentingController = nil
+        restorePresenterAccessibility()
         reattachContentContainer()
         dismissedByUserWhileOpen = true
         emitter?.emit(SheetCodec.onDismiss())
