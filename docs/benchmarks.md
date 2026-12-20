@@ -123,6 +123,8 @@ library is AndroidX's `libandroidx.graphics.path.so` with 10,096 bytes.
   the spread.
 - **Ignore the median tap time.** It moved by 14 ms between identical builds, because it depends on
   where the taps fall within a frame. p95 moved by 7 ms, inside the one-frame threshold.
+- The Compose app itself ran slower in the later [Cards comparison](milestones/m1-cards.md#release-comparison):
+  scroll p95 49 ms instead of 20 ms. Compare only targets measured in the same run.
 - Cold start medians differ by 7 ms but single launches vary by up to 146 ms. A delta near the
   100 ms threshold needs more than ten launches.
 - Memory after mounting varies by about 10 MiB but doesn't grow with more mounts.

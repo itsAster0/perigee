@@ -34,36 +34,49 @@ Launch `dev.perigee.cards.checks/.DiagnosticsActivity` on `emulator-5554` and re
 ## Release comparison
 
 Follow [the benchmark procedure](../benchmarks.md) with `reference cards`.
-API 37 arm64, 1080 × 2400, 420 dpi, font scale 1, 60 Hz (`--quick` matched run on busy host;
-timings are provisional).
+API 37 arm64, 1080 × 2400, 420 dpi, font scale 1, 60 Hz. Full run after the stabilization fixes.
+**Timings are provisional:** other builds and tests ran on the computer during part of the scroll to
+memory run. Launches, mounts and sizes were measured before that. Repeat on an idle computer.
 
 | Measure | Compose | Cards |
 |---|---:|---:|
-| First display median (`--quick`, n=2) | 219.5 ms | 210.5 ms |
-| Fully drawn + synthetic press usable median | 220.0 ms | 370.0 ms |
-| First in-host mount / later median (n=3) | 39.3 / 54.3 ms | 174.8 / 123.7 ms |
-| Scroll p50 / p95 / p99 | 25.3 / 47.2 / 57.9 ms | 25.9 / 48.3 / 58.1 ms |
-| Scroll missed deadlines | 11.6% | 10.6% |
-| Tap median (n=99, 1 overtaken) | 27.1 ms | 33.1 ms |
-| `update-edit` / `reorder` / `bulk` median | 20.6 / 21.7 / 46.8 ms | 28.8 / 61.6 / 62.1 ms |
-| `palette` / `font` median (n=4) | 20.0 / 46.9 ms | 58.4 / 104.0 ms |
-| Java alloc per `none` / `edit` / `reorder` / `bulk` | 0 / 13 KB / 56 KB / 1.36 MB | 0 / 895 KB / 1.20 MB / 3.78 MB |
-| Idle CPU over 10 s | 0 ms | 0 ms |
-| PSS empty host / settled / after run | 18.9 / 35.9 / 48.6 MiB | 19.9 / 52.2 / 63.3 MiB |
-| PSS after 20 mounts / sampled peak RSS | 35.3 / 169.1 MiB | 44.6 / 181.8 MiB |
-| APK bytes | 1,535,046 | 5,377,239 |
-| Estimated download bytes | 750,558 | 2,322,677 |
-| DEX bytes | 1,377,184 | 1,574,088 |
+| First display median (n=10) | 235.5 ms | 233.5 ms |
+| Usable median (n=10) | 237.5 ms | 367.0 ms |
+| First in-host mount / later median (n=10) | 90.5 / 50.2 ms | 128.5 / 130.0 ms |
+| Scroll p50 / p95 / p99 | 24.9 / 49.4 / 61.6 ms | 25.3 / 48.3 / 61.6 ms |
+| Scroll missed deadlines, pooled | 11.9% | 12.1% |
+| Tap median / p95 | 28.7 / 44.6 ms | 33.0 / 52.4 ms |
+| `edit` median / p95 | 17.8 / 43.4 ms | 32.5 / 48.9 ms |
+| `reorder` median / p95 | 19.1 / 51.1 ms | 62.8 / 95.6 ms |
+| `bulk` median / p95 | 42.0 / 61.6 ms | 68.7 / 93.1 ms |
+| `palette` / `font` median (n=20) | 28.6 / 52.3 ms | 48.1 / 68.7 ms |
+| Java alloc per `edit` / `reorder` / `bulk` | 13 KB / 57 KB / 1.36 MB | 892 KB / 1.20 MB / 3.78 MB |
+| Idle CPU over 60 s | 20 ms | 20 ms |
+| PSS empty host / settled / after run | 19.1 / 36.0 / 54.2 MiB | 23.3 / 57.4 / 69.1 MiB |
+| PSS after 20, 40 and 60 mounts | 42.7, 36.4, 37.5 MiB | 42.7, 48.9, 49.0 MiB |
+| Sampled peak RSS | 177.2 MiB | 191.9 MiB |
+| APK bytes | 1,535,046 | 6,356,183 |
+| Estimated download bytes | 750,558 | 2,771,681 |
+| DEX bytes | 1,377,184 | 2,266,540 |
 
-Cards includes a stripped 3,625,448-byte arm64 `libperigee_bridge.so` and a 4,069-byte pack.
-Empty-host PSS overhead is +1.0 MiB and 20 warm mounts settled at 44.6 MiB without growth.
-`Session.update()` currently re-encodes the full 200-card feed map on every edit, which accounts
-for the 895 KB Java allocation per edit and is a straightforward M2 delta-input optimization.
-Both apps confirm a synthetic press at the usable marker. Repeat on physical hardware before
-drawing performance conclusions.
+Against the [review thresholds](../superpowers/plans/2026-12-18-m1-cards.md#cards-performance-targets):
 
-Deferred to hardware / M2 optimization passes: full 10-launch / 1,000-tap hardware runs,
-Perfetto traces, codegen vs. interpreter comparison, keyed vs. broad selector micro-benchmarks,
+- **Over, to investigate:** later mounts (+79.8 ms, limit +50) and settled PSS (+21.4 MiB, limit +16).
+- **Borderline:** usable launch. This run gave +129.5 ms. An earlier full run the same day gave
+  +93.5 ms. The limit is +100.
+- **Inconclusive:** scrolling. Cards matches Compose, but both have an overrun p95 of 3 to 5 ms and
+  miss about 12% of deadlines. The first reference run missed 1 to 3%, so conditions were worse.
+- **Within:** tap p95, idle CPU, peak RSS and download (+1.93 MiB).
+- **Not measured:** engine work and native apply for one edited row.
+
+The stripped arm64 `libperigee_bridge.so` is 3,865,208 bytes, 240 KB more than before M2
+stabilization. DEX grew by 692 KB. `Session.update()` still encodes the full 200-card feed on every
+edit, which allocates 892 KB of Java memory. Sending only the change is the next optimization.
+
+Earlier Cards timings for launch, mounts, palette and font could include one extra frame. The probe
+could check a frame before the renderer had noted it as drawn. That is fixed here.
+
+Deferred: physical hardware, Perfetto traces, codegen vs. interpreter, keyed vs. broad selectors,
 split download breakdown and cache/GC tuning.
 
 ## Headless lifetime checks
