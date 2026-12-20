@@ -1,14 +1,20 @@
 # M4 Retained View & iOS Renderers Gate
 
-Milestone 4 delivers two retained native renderers side by side against the same Protocol v3
+**Stabilization pending.** The measurements below describe the initial implementation.
+Repeat them after renderer or toolchain changes. Simulator results cannot establish
+device performance, archive thinning or compatibility with older OS versions.
+
+Milestone 4 implements two retained native renderers side by side against the same Protocol v3
 Renderer SDK: `android/perigee-view` (zero Compose, zero Material) and `ios/PerigeeUIKit`
 (UIKit + TextKit 2 + Liquid Glass on iOS 26+), along with Swift component codec codegen in
 `perigee-cli`, transport-independent packages, and real Rust BoltFFI adapters tested on both
 `emulator-5554` and the iOS simulator.
 
-Run `mise run check`, `mise run check-android`, `mise run check-completions`, `mise run check-ios`,
-`mise run cards-view-build`, and `xcodebuild test` across `ios/`, `ios/BoltFFI/`, and
-`ios/BoltFFI-Tracker/`.
+Run `mise run check`, `mise run check-android`, `mise run check-completions` and
+`mise run cards-view-build`. On macOS, `mise run check-ios` checks the portable API.
+With an iOS simulator booted, `mise run check-ios-simulator` tests UIKit, the Cards host
+and both real adapters. `mise run check-ios-release` checks the simulator link map, dead stripping,
+dSYM UUID and symbol lookup. `mise run ios-cards` builds and opens Cards.
 
 ## Retained Android View renderer (`android/perigee-view`)
 
@@ -62,7 +68,7 @@ Run `mise run check`, `mise run check-android`, `mise run check-completions`, `m
   (Tracker) linking real `aarch64-apple-ios-sim` Rust XCFrameworks (`PerigeeBridge.xcframework`
   and `PerigeeTrackerBridge.xcframework`) while keeping `ios/Package.swift` free of BoltFFI.
 
-## Verification
+## Initial verification
 
 - `mise run check`: PASS (all Rust workspace crates, `arch.rs`, `cargo deny`, `perigee-cli` 61/61,
   `perigee generate --check`, `tests/external-plugin` 22/22, `samples/tracker/plugin` 6/6, strict
@@ -89,3 +95,28 @@ Run `mise run check`, `mise run check-android`, `mise run check-completions`, `m
     round-trip, 0 palette relayouts, live `selectDesign("retro")`, VoiceOver audit).
   - `ios/BoltFFI-Tracker` (real Rust `Tracker` + `@tracker/repo` + `PerigeeUIKit`): PASS (1/1 —
     live mount, named grants, runtime revocation, live `selectDesign("retro")`).
+
+## Stabilization checks
+
+- The Android View host switched between Android, Material 3 and Retro on one mount.
+  The optional Material 3 plugin draws four controls using platform primitives.
+  With 200 cards idle, each palette change produced zero layout requests. All three
+  audits found 202 clickable controls, none undersized or unnamed.
+- On iOS 27.3 the simulator suites exercised RTL, design metrics, text, IME, viewport
+  updates, Back, sheet presentation, adapter shutdown and Cards recovery. Multi-step
+  sheet tests use a synchronous presenter. Cards recovery tests use a fake engine.
+- The release simulator check resolved a synthetic address to the Cards controller
+  source line using the matching dSYM. This checks symbol lookup, not crash capture.
+- Run `mise exec -- uv run --no-project samples/bench/ios/run_bench.py` for the native
+  UIKit and SwiftUI reference workloads. Results are in `build/bench-ios/report.md`.
+
+## Open verification
+
+- Run iOS 17 fallbacks as well as recent system materials. Verify VoiceOver focus,
+  contrast, motion, transparency and non-colour cues through real user interactions.
+- Check restoration after termination and independent recovery across live scenes.
+  Repeat the full interaction script on Tracker, including typing across a design switch.
+- Compare Perigee with the native references under matched release conditions.
+  Verify a full crash report and thinned archives separately.
+- Exercise interactive sheet dismissal and edge swipes in a hosted app. Repeat the
+  full Cards transport failure suite with the Tracker adapter.
