@@ -114,8 +114,14 @@ class PlatformRegistry(
         }
         val all = bindings.values.filter { it.codec.name == component }
         val preferred = if (design != null) all.filter { it.design == design } else emptyList()
+        val defaultFallback = if (preferred.isEmpty() && design != null && this.design != null && this.design != design) {
+            all.filter { it.design == this.design }
+        } else {
+            emptyList()
+        }
         return when {
             preferred.size == 1 -> preferred.single()
+            preferred.isEmpty() && defaultFallback.size == 1 -> defaultFallback.single()
             preferred.isEmpty() && all.size == 1 -> all.single()
             all.isEmpty() -> throw IllegalArgumentException("$component: nothing draws it")
             else -> {

@@ -834,23 +834,23 @@ internal class ViewSheetBackHandler(
 }
 
 /** Retained View for `@perigee/sheet` rendering a modal scrim and detented bottom sheet surface. */
-class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
-    private var props: SheetProps = SheetCodec.initial
+open class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
+    protected var props: SheetProps = SheetCodec.initial
     private var boundNode: ViewNodeScope<SheetProps>? = null
     private val backDispatcher = AndroidViewBackDispatcher(this)
     private val backHandler = ViewSheetBackHandler(::applyPredictiveProgress)
     private var predictiveProgress: Float = 0f
 
-    private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    protected val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = 0x7A000000
     }
-    private val sheetPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val sheetRect = RectF()
-    private val handleRect = RectF()
+    protected val sheetPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    protected val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    protected val sheetRect = RectF()
+    protected val handleRect = RectF()
 
-    fun bindSheet(node: ViewNodeScope<SheetProps>) {
+    open fun bindSheet(node: ViewNodeScope<SheetProps>) {
         val detentChanged = props.detent != node.props.detent || props.open != node.props.open
         boundNode = node
         props = node.props
@@ -863,8 +863,10 @@ class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
         }
     }
 
+    protected open fun contentHandleReserveDp(): Float = 20f
+
     override fun layoutManagedChildren(parentWidth: Int) {
-        val contentOffsetY = if (height > 0) (sheetTopPx() + 20f * hostDensity).roundToInt() else 0
+        val contentOffsetY = if (height > 0) (sheetTopPx() + contentHandleReserveDp() * hostDensity).roundToInt() else 0
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             val lp = child.layoutParams as? LayoutParams ?: continue
@@ -899,7 +901,7 @@ class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
         }
     }
 
-    private fun sheetTopPx(): Float {
+    protected fun sheetTopPx(): Float {
         val h = height.toFloat()
         val baseTop = when (props.detent) {
             SheetDetent.Large -> h * 0.12f

@@ -323,6 +323,12 @@ public final class UIKitPlatformRegistry {
         if preferred.count == 1 {
             return preferred[0]
         }
+        if preferred.isEmpty, let requested = design, let fallbackDesign = self.design, fallbackDesign != requested {
+            let fallback = all.filter { $0.design == fallbackDesign }
+            if fallback.count == 1 {
+                return fallback[0]
+            }
+        }
         if preferred.isEmpty && all.count == 1 {
             return all[0]
         }

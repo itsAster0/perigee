@@ -1,5 +1,6 @@
 package dev.perigee.view
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
@@ -12,6 +13,8 @@ import android.graphics.drawable.RippleDrawable
 import android.text.TextPaint
 import android.view.MotionEvent
 import android.view.View
+import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import dev.perigee.api.ColorPart
 import dev.perigee.api.ColorRole
 import dev.perigee.api.ControlMetrics
@@ -29,9 +32,10 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Optional Material 3 View design (`design = "material3"`) built strictly on Android platform
- * primitives (`View`, `RippleDrawable`, `GradientDrawable`, `Canvas`, `Path`) and the public
- * [PerigeeViewPlugin] SDK with zero Compose, zero `androidx.*`, and zero Material dependencies.
+ * Optional Material 3 Expressive View design (`design = "material3"`) built strictly on Android
+ * platform primitives (`View`, `RippleDrawable`, `GradientDrawable`, `ValueAnimator`, `Canvas`,
+ * `Path`) and the public [PerigeeViewPlugin] SDK with zero Compose, zero `androidx.*`, and zero
+ * Material dependencies.
  *
  * Coexists cleanly alongside [ViewBuiltinsPlugin] (`"android-view"`) and [RetroViewPlugin]
  * (`"retro"`) in the same [ViewPlatformRegistry] for live `selectDesign` switching.
@@ -44,6 +48,12 @@ class Material3ViewPlugin : PerigeeViewPlugin {
         registrar.component(Material3ButtonBinding)
         registrar.component(Material3SwitchBinding)
         registrar.component(Material3SliderBinding)
+        registrar.component(Material3TabsBinding)
+        registrar.component(Material3ScreenBinding)
+        registrar.component(Material3TextInputBinding)
+        registrar.component(Material3SheetBinding)
+        registrar.component(Material3SegmentedBinding)
+        registrar.component(Material3ProgressBinding)
     }
 
     companion object {
@@ -52,6 +62,18 @@ class Material3ViewPlugin : PerigeeViewPlugin {
         const val BUTTON: String = "@perigee/m3-button"
         const val SWITCH: String = "@perigee/m3-switch"
         const val SLIDER: String = "@perigee/m3-slider"
+        const val TABS: String = "@perigee/m3-tabs"
+        const val SCREEN: String = "@perigee/m3-screen"
+        const val TEXT_INPUT: String = "@perigee/m3-text-input"
+        const val SHEET: String = "@perigee/m3-sheet"
+        const val SEGMENTED: String = "@perigee/m3-segmented"
+        const val PROGRESS: String = "@perigee/m3-progress"
+
+        /** Material 3 Expressive shape corner scale in dp. */
+        const val CORNER_SMALL_DP: Float = 8f
+        const val CORNER_MEDIUM_DP: Float = 12f
+        const val CORNER_LARGE_DP: Float = 16f
+        const val CORNER_EXTRA_LARGE_DP: Float = 28f
 
         /** Material 3 baseline typography scale (BodyMedium / TitleLarge / LabelLarge). */
         val TEXT_STYLES: ViewTextStyles = ViewTextStyles(
@@ -59,6 +81,16 @@ class Material3ViewPlugin : PerigeeViewPlugin {
             title = ViewTextRoleStyle(22f, 28f, 0f, 400),
             label = ViewTextRoleStyle(14f, 20f, 0.1f, 500),
         )
+
+        /** Material 3 Expressive emphasized typography scale with stronger title and label weights. */
+        val EXPRESSIVE_TEXT_STYLES: ViewTextStyles = ViewTextStyles(
+            body = ViewTextRoleStyle(15f, 22f, 0.2f, 450),
+            title = ViewTextRoleStyle(24f, 30f, -0.1f, 600),
+            label = ViewTextRoleStyle(14f, 20f, 0.1f, 600),
+        )
+
+        /** Material 3 Expressive typography scale with OpenType tabular numerals (`tnum`) enabled. */
+        val TABULAR_EXPRESSIVE_TEXT_STYLES: ViewTextStyles = EXPRESSIVE_TEXT_STYLES.withTabularNumerals()
     }
 }
 
@@ -150,13 +182,15 @@ internal object Material3SurfaceBinding : ViewComponentBinding<ViewProps> {
 
 // --- Material 3 Button (`@perigee/button`) ---
 
-/** Material 3 full-pill button (Filled / Tonal / Outlined / Text) with native platform ripple. */
+/** Material 3 Expressive full-pill button with shape-morphing press corner radius and native ripple. */
 class Material3ButtonView(context: Context) : View(context) {
     private var props: ButtonProps = ButtonCodec.initial
     private var themeScope: ViewTheme = ViewTheme.root { ViewPalette.Material3Light }
     private var textEnv: ViewTextEnvironment? = null
     private var hostDensity: Float = 1f
     private var pressedVisual: Boolean = false
+    private var pressMorphProgress: Float = 0f
+    private var morphAnimator: ValueAnimator? = null
     private var onPressCallback: (() -> Unit)? = null
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -240,17 +274,43 @@ class Material3ButtonView(context: Context) : View(context) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     pressedVisual = true
+                    animatePressMorph(1f)
                     invalidate()
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (pressedVisual) {
                         pressedVisual = false
+                        animatePressMorph(0f)
                         invalidate()
                     }
                 }
             }
         }
         return super.onTouchEvent(event)
+    }
+
+    private fun animatePressMorph(target: Float) {
+        morphAnimator?.cancel()
+        morphAnimator = null
+        if (!isAttachedToWindow || !canRunViewAnimators()) {
+            pressMorphProgress = target
+            return
+        }
+        morphAnimator = ValueAnimator.ofFloat(pressMorphProgress, target).apply {
+            duration = if (target > 0.5f) 140L else 220L
+            interpolator = if (target > 0.5f) DecelerateInterpolator(1.5f) else OvershootInterpolator(1.15f)
+            addUpdateListener { animator ->
+                pressMorphProgress = (animator.animatedValue as Float).coerceIn(0f, 1f)
+                invalidate()
+            }
+            start()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        morphAnimator?.cancel()
+        morphAnimator = null
+        super.onDetachedFromWindow()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -260,11 +320,11 @@ class Material3ButtonView(context: Context) : View(context) {
 
         val colors = resolveButtonColors(props, themeScope)
         val disabledAlpha = if (props.disabled) 0.38f else 1f
-        // Material 3 full-pill shape (40dp visual pill centered inside >= 48dp touch box).
+        // Material 3 Expressive pill shape that morphs toward 12dp rounded rect on press.
         val visualH = (40f * hostDensity).coerceAtMost(h)
         val top = (h - visualH) / 2f
         val bottom = top + visualH
-        val radius = visualH / 2f
+        val radius = computeExpressiveButtonCornerRadiusPx(visualH, hostDensity, pressMorphProgress)
 
         if (colors.fill != 0) {
             fillPaint.color = argbWithAlpha(colors.fill, if (props.disabled) 0.12f else 1f)
@@ -340,6 +400,9 @@ class Material3SwitchView(context: Context) : View(context) {
     private var themeScope: ViewTheme = ViewTheme.root { ViewPalette.Material3Light }
     private var hostDensity: Float = 1f
     private var pressedVisual: Boolean = false
+    private var thumbProgress: Float = 0f
+    private var hasBoundOnce: Boolean = false
+    private var thumbAnimator: ValueAnimator? = null
     private var toggleCallback: (() -> Unit)? = null
 
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -359,6 +422,7 @@ class Material3SwitchView(context: Context) : View(context) {
     }
 
     fun bindMaterial3Switch(node: ViewNodeScope<SwitchProps>) {
+        val prevChecked = props.checked
         props = node.props
         themeScope = node.theme
         hostDensity = node.density
@@ -368,6 +432,24 @@ class Material3SwitchView(context: Context) : View(context) {
         setOnClickListener {
             if (!props.disabled) toggleCallback?.invoke()
         }
+        val target = if (props.checked) 1f else 0f
+        if (!hasBoundOnce || prevChecked == props.checked || !isAttachedToWindow || !canRunViewAnimators()) {
+            thumbAnimator?.cancel()
+            thumbAnimator = null
+            thumbProgress = target
+        } else {
+            thumbAnimator?.cancel()
+            thumbAnimator = ValueAnimator.ofFloat(thumbProgress, target).apply {
+                duration = 200L
+                interpolator = OvershootInterpolator(0.9f)
+                addUpdateListener { animator ->
+                    thumbProgress = (animator.animatedValue as Float).coerceIn(0f, 1f)
+                    invalidate()
+                }
+                start()
+            }
+        }
+        hasBoundOnce = true
         applyViewAccessibility(
             this,
             resolveAccessibilityMetadata(
@@ -407,6 +489,12 @@ class Material3SwitchView(context: Context) : View(context) {
         return super.onTouchEvent(event)
     }
 
+    override fun onDetachedFromWindow() {
+        thumbAnimator?.cancel()
+        thumbAnimator = null
+        super.onDetachedFromWindow()
+    }
+
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat()
         val h = height.toFloat()
@@ -441,13 +529,11 @@ class Material3SwitchView(context: Context) : View(context) {
         }
 
         // Material 3 thumb diameters: 28dp pressed, 24dp checked, 16dp unchecked.
-        val thumbDiameter = when {
-            pressedVisual && !props.disabled -> 28f * hostDensity
-            props.checked -> 24f * hostDensity
-            else -> 16f * hostDensity
-        }.coerceAtMost(trackH - 2f * hostDensity)
+        val restDiameter = (16f + 8f * thumbProgress) * hostDensity
+        val thumbDiameter = (if (pressedVisual && !props.disabled) 28f * hostDensity else restDiameter)
+            .coerceAtMost(trackH - 2f * hostDensity)
         val thumbRadius = thumbDiameter / 2f
-        val thumbCx = if (props.checked) left + trackW - radius else left + radius
+        val thumbCx = left + radius + thumbProgress * (trackW - trackH).coerceAtLeast(0f)
         val thumbCy = top + radius
 
         thumbPaint.color = argbWithAlpha(if (props.checked) accentInk else outline, fade)

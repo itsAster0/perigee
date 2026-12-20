@@ -43,6 +43,8 @@ class CardsViewHostTest {
         ComponentChoice("@perigee/screen", ViewBuiltinsPlugin.SCREEN),
         ComponentChoice("@perigee/tabs", ViewBuiltinsPlugin.TABS),
         ComponentChoice("@perigee/sheet", ViewBuiltinsPlugin.SHEET),
+        ComponentChoice("@perigee/segmented", ViewBuiltinsPlugin.SEGMENTED),
+        ComponentChoice("@perigee/progress", ViewBuiltinsPlugin.PROGRESS),
     )
 
     @Test
@@ -71,6 +73,12 @@ class CardsViewHostTest {
         assertEquals(Material3ViewPlugin.BUTTON, material3["@perigee/button"])
         assertEquals(Material3ViewPlugin.SWITCH, material3["@perigee/switch"])
         assertEquals(Material3ViewPlugin.SLIDER, material3["@perigee/slider"])
+        assertEquals(Material3ViewPlugin.TABS, material3["@perigee/tabs"])
+        assertEquals(Material3ViewPlugin.SCREEN, material3["@perigee/screen"])
+        assertEquals(Material3ViewPlugin.TEXT_INPUT, material3["@perigee/text-input"])
+        assertEquals(Material3ViewPlugin.SHEET, material3["@perigee/sheet"])
+        assertEquals(Material3ViewPlugin.SEGMENTED, material3["@perigee/segmented"])
+        assertEquals(Material3ViewPlugin.PROGRESS, material3["@perigee/progress"])
         assertEquals(ViewBuiltinsPlugin.TEXT, material3["@perigee/text"])
         assertEquals(ViewBuiltinsPlugin.SCROLL, material3["@perigee/scroll"])
 

@@ -33,6 +33,7 @@ data class ViewTextRoleStyle(
     val letterSpacingSp: Float = 0f,
     val fontWeight: Int = 400,
     val typeface: Typeface? = null,
+    val fontFeatureSettings: String? = null,
 )
 
 /** Role styles shared between text measurement on the engine thread and drawing on the UI thread. */
@@ -41,8 +42,21 @@ data class ViewTextStyles(
     val title: ViewTextRoleStyle = ViewTextRoleStyle(22f, 28f, 0f, 400),
     val label: ViewTextRoleStyle = ViewTextRoleStyle(14f, 20f, 0.1f, 500),
 ) {
+    /** Returns a copy enabling OpenType tabular numerals (`tnum`) across all text roles. */
+    fun withTabularNumerals(): ViewTextStyles = copy(
+        body = body.copy(fontFeatureSettings = appendFeature(body.fontFeatureSettings, "tnum")),
+        title = title.copy(fontFeatureSettings = appendFeature(title.fontFeatureSettings, "tnum")),
+        label = label.copy(fontFeatureSettings = appendFeature(label.fontFeatureSettings, "tnum")),
+    )
+
     companion object {
         val Default: ViewTextStyles = ViewTextStyles()
+
+        private fun appendFeature(existing: String?, feature: String): String {
+            if (existing.isNullOrBlank()) return feature
+            if (existing.split(',').any { it.trim() == feature }) return existing
+            return "$existing, $feature"
+        }
     }
 }
 
@@ -54,6 +68,7 @@ data class ResolvedTextStyle(
     val fontWeight: Int,
     val direction: Flow,
     val typeface: Typeface?,
+    val fontFeatureSettings: String? = null,
 )
 
 /** Everything text measurement depends on. Immutable so engine and UI threads can share it safely. */
@@ -101,6 +116,7 @@ fun resolveTextStyle(recipe: TextRecipe, styles: ViewTextStyles): ResolvedTextSt
         fontWeight = fontWeight,
         direction = recipe.direction,
         typeface = role.typeface,
+        fontFeatureSettings = role.fontFeatureSettings,
     )
 }
 
@@ -136,6 +152,9 @@ internal fun buildTextPaint(
     this.color = color
     val baseFamily = resolved.typeface ?: Typeface.DEFAULT
     this.typeface = Typeface.create(baseFamily, resolved.fontWeight, false)
+    if (!resolved.fontFeatureSettings.isNullOrBlank()) {
+        this.fontFeatureSettings = resolved.fontFeatureSettings
+    }
     if (resolved.letterSpacingSp != 0f) {
         val letterPx = spToPx(resolved.letterSpacingSp, density, fontScale, displayMetrics)
         this.letterSpacing = letterPx / textSizePx

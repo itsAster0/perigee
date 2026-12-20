@@ -1255,4 +1255,71 @@ class ViewRendererTest {
             ),
         )
     }
+
+    @Test
+    fun material3_expressive_controls_and_segmented_progress_helpers_behave_deterministically() {
+        // Segmented option parsing & selection indexing.
+        assertEquals(listOf("Day", "Week", "Month"), parseSegmentedOptions("Day | Week | Month"))
+        assertEquals(listOf("A", "B"), parseSegmentedOptions("A, B"))
+        assertEquals(emptyList(), parseSegmentedOptions("   "))
+        assertEquals(1, resolvedSegmentedIndex(listOf("Day", "Week", "Month"), "Week"))
+        assertEquals(-1, resolvedSegmentedIndex(listOf("Day", "Week"), "Missing"))
+
+        // Progress clamping & default accessible label.
+        assertEquals(0f, clampProgressFraction(-0.5))
+        assertEquals(1f, clampProgressFraction(2.0))
+        assertEquals(0f, clampProgressFraction(Double.NaN))
+        assertEquals(0.42f, clampProgressFraction(0.42))
+        assertEquals("Loading", defaultProgressLabel(dev.perigee.builtins.generated.ProgressProps()))
+        assertEquals("75%", defaultProgressLabel(dev.perigee.builtins.generated.ProgressProps(value = 0.75)))
+
+        // Expressive button corner radius morphs smoothly from full pill (20dp) -> 12dp rounded rect on press.
+        assertEquals(40f, computeExpressiveButtonCornerRadiusPx(80f, 2f, 0f))
+        assertEquals(24f, computeExpressiveButtonCornerRadiusPx(80f, 2f, 1f))
+        assertEquals(32f, computeExpressiveButtonCornerRadiusPx(80f, 2f, 0.5f))
+
+        // Connected segment corners: outer ends full pill, inner connected edges 6dp, active segment full pill.
+        val leading = computeConnectedSegmentRadii(index = 0, count = 3, isSelected = false, outerRadiusPx = 20f, innerRadiusPx = 6f, rtl = false)
+        assertEquals(20f, leading[0])
+        assertEquals(6f, leading[2])
+        val middle = computeConnectedSegmentRadii(index = 1, count = 3, isSelected = false, outerRadiusPx = 20f, innerRadiusPx = 6f, rtl = false)
+        assertEquals(6f, middle[0])
+        assertEquals(6f, middle[2])
+        val activeMiddle = computeConnectedSegmentRadii(index = 1, count = 3, isSelected = true, outerRadiusPx = 20f, innerRadiusPx = 6f, rtl = false)
+        assertEquals(20f, activeMiddle[0])
+        assertEquals(20f, activeMiddle[2])
+
+        // Expressive typography + tabular numerals (`tnum`) feature propagation.
+        assertEquals(600, Material3ViewPlugin.EXPRESSIVE_TEXT_STYLES.title.fontWeight)
+        assertEquals("tnum", Material3ViewPlugin.TABULAR_EXPRESSIVE_TEXT_STYLES.body.fontFeatureSettings)
+        val resolved = resolveTextStyle(
+            TextRecipe(TypeRole.Body),
+            Material3ViewPlugin.TABULAR_EXPRESSIVE_TEXT_STYLES,
+        )
+        assertEquals("tnum", resolved.fontFeatureSettings)
+
+        // Full 15-control registry swaps cleanly to Material 3 Expressive and back.
+        val registry = ViewPlatformRegistry(
+            plugins = listOf(ViewBuiltinsPlugin(), Material3ViewPlugin(), RetroViewPlugin()),
+            design = ViewBuiltinsPlugin.DESIGN,
+        )
+        val choices = registry.controls
+            .filter { it.design == ViewBuiltinsPlugin.DESIGN }
+            .sortedBy { it.component }
+            .map { ComponentChoice(it.component, it.id) }
+        assertEquals(15, choices.size)
+
+        val m3 = registry.resolve(choices, design = Material3ViewPlugin.DESIGN).associate { it.codec.name to it.id }
+        assertEquals(Material3ViewPlugin.VIEW, m3["@perigee/view"])
+        assertEquals(Material3ViewPlugin.BUTTON, m3["@perigee/button"])
+        assertEquals(Material3ViewPlugin.SWITCH, m3["@perigee/switch"])
+        assertEquals(Material3ViewPlugin.SLIDER, m3["@perigee/slider"])
+        assertEquals(Material3ViewPlugin.TABS, m3["@perigee/tabs"])
+        assertEquals(Material3ViewPlugin.SCREEN, m3["@perigee/screen"])
+        assertEquals(Material3ViewPlugin.TEXT_INPUT, m3["@perigee/text-input"])
+        assertEquals(Material3ViewPlugin.SHEET, m3["@perigee/sheet"])
+        assertEquals(Material3ViewPlugin.SEGMENTED, m3["@perigee/segmented"])
+        assertEquals(Material3ViewPlugin.PROGRESS, m3["@perigee/progress"])
+        assertEquals(ViewBuiltinsPlugin.TEXT, m3["@perigee/text"])
+    }
 }

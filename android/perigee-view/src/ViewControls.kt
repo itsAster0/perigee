@@ -558,12 +558,13 @@ internal class ViewTextInputSizeReporter {
 }
 
 /** Native Android [EditText] with composing-span IME guard, `editSeq` guard, and island `reportSize`. */
-class PerigeeTextInputView(context: Context) : EditText(context) {
+open class PerigeeTextInputView(context: Context) : EditText(context) {
     val editorState: ViewTextInputEditorState = ViewTextInputEditorState()
     private val sizeReporter = ViewTextInputSizeReporter()
     private var boundNode: ViewNodeScope<TextInputProps>? = null
-    private var props: TextInputProps = TextInputCodec.initial
-    private var themeScope: ViewTheme = ViewTheme.root { ViewPalette.Light }
+    protected var props: TextInputProps = TextInputCodec.initial
+    protected var themeScope: ViewTheme = ViewTheme.root { ViewPalette.Light }
+    protected var hostDensity: Float = 1f
     private var syncing: Boolean = false
 
     init {
@@ -610,11 +611,12 @@ class PerigeeTextInputView(context: Context) : EditText(context) {
         }
     }
 
-    fun bindTextInput(node: ViewNodeScope<TextInputProps>) {
+    open fun bindTextInput(node: ViewNodeScope<TextInputProps>) {
         boundNode = node
         val prev = props
         props = node.props
         themeScope = node.theme
+        hostDensity = node.density
 
         isEnabled = !props.disabled
         if (hint?.toString() != props.placeholder) {
@@ -644,7 +646,7 @@ class PerigeeTextInputView(context: Context) : EditText(context) {
         applyViewAccessibility(this, a11y)
     }
 
-    fun refreshPalette(theme: ViewTheme) {
+    open fun refreshPalette(theme: ViewTheme) {
         themeScope = theme
         applyPaletteColors()
         invalidate()
@@ -669,7 +671,7 @@ class PerigeeTextInputView(context: Context) : EditText(context) {
         }
     }
 
-    private fun applyPaletteColors() {
+    protected open fun applyPaletteColors() {
         val ink = themeScope.resolve(ColorRole.Surface, ColorPart.Ink)
         setTextColor(ink)
         setHintTextColor(argbWithAlpha(ink, 0.6f))
