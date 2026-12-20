@@ -361,7 +361,19 @@ export type DebugSnapshot = {
 	read signal_count: number,
 }
 
-export type Overrides = { read surface: Pair?, read accent: Pair?, read critical: Pair? }
+export type Overrides = {
+	read surface: Pair?,
+	read accent: Pair?,
+	read critical: Pair?,
+	read secondary: Pair?,
+	read tertiary: Pair?,
+	read surface_lowest: Pair?,
+	read surface_low: Pair?,
+	read surface_container: Pair?,
+	read surface_high: Pair?,
+	read surface_highest: Pair?,
+	read outline: Pair?,
+}
 
 export type ThemeProps = { read override: Value<Overrides>, read render: () -> Node }
 export type ShowProps = { read when: () -> boolean, read render: () -> Node }
@@ -609,9 +621,37 @@ return table.freeze({
 	surface = pair("surface"),
 	accent = pair("accent"),
 	critical = pair("critical"),
+	secondary = pair("secondary"),
+	tertiary = pair("tertiary"),
+	surface_lowest = pair("surface_lowest"),
+	surface_low = pair("surface_low"),
+	surface_container = pair("surface_container"),
+	surface_high = pair("surface_high"),
+	surface_highest = pair("surface_highest"),
+	outline = pair("outline"),
 	xs = space("xs"),
 	sm = space("sm"),
 	md = space("md"),
 	lg = space("lg"),
 	xl = space("xl"),
+	shape = table.freeze({
+		none = 0,
+		xs = 4,
+		sm = 8,
+		md = 12,
+		lg = 16,
+		lg_increased = 20,
+		xl = 28,
+		xl_increased = 32,
+		xxl = 48,
+		full = 999,
+	}),
+	elevation = table.freeze({
+		level0 = 0,
+		level1 = 1,
+		level2 = 3,
+		level3 = 6,
+		level4 = 8,
+		level5 = 12,
+	}),
 })

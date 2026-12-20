@@ -401,7 +401,19 @@ wire_structs! {
 
 wire_enums! {
     Contrast, "contrast" { 0 => Standard, 1 => Medium, 2 => High, }
-    ColorRole, "color role" { 1 => Surface, 2 => Accent, 3 => Critical, }
+    ColorRole, "color role" {
+        1 => Surface,
+        2 => Accent,
+        3 => Critical,
+        4 => Secondary,
+        5 => Tertiary,
+        6 => SurfaceLowest,
+        7 => SurfaceLow,
+        8 => SurfaceContainer,
+        9 => SurfaceHigh,
+        10 => SurfaceHighest,
+        11 => Outline,
+    }
     ColorPart, "color part" { 1 => Fill, 2 => Ink, }
     Color, "color" { 1 => Role(role, part), 2 => Literal(palette), }
     Space, "space" { 1 => Xs, 2 => Sm, 3 => Md, 4 => Lg, 5 => Xl, }

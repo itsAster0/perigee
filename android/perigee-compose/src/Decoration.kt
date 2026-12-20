@@ -1,12 +1,16 @@
 package dev.perigee.compose
 
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -29,15 +33,68 @@ import dev.perigee.api.ColorRole
 import dev.perigee.api.ColorValue
 import dev.perigee.api.Live
 import dev.perigee.api.RoleOverride
+import dev.perigee.api.ShapeKind
 import dev.perigee.api.SharedProps
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+private fun composeOrganicPath(shape: ShapeKind, size: Size, inset: Float = 0f): Path? {
+    val (lobes, innerRatio, smooth) = when (shape) {
+        ShapeKind.Cookie9 -> Triple(9, 0.84, 0.65)
+        ShapeKind.Cookie7 -> Triple(7, 0.78, 0.68)
+        ShapeKind.Sunny -> Triple(8, 0.80, 0.30)
+        ShapeKind.Clover4 -> Triple(4, 0.66, 0.75)
+        ShapeKind.SoftBurst -> Triple(10, 0.78, 0.35)
+        ShapeKind.Rect, ShapeKind.Pill -> return null
+    }
+    val w = (size.width - inset * 2f).coerceAtLeast(1f)
+    val h = (size.height - inset * 2f).coerceAtLeast(1f)
+    val cx = size.width * 0.5f
+    val cy = size.height * 0.5f
+    val outer = 0.5
+    val inner = outer * innerRatio
+    val mid = (outer + inner) * 0.5
+    val amp = (outer - inner) * 0.5
+    val path = Path()
+    val samples = 72
+    for (i in 0 until samples) {
+        val theta = (2.0 * PI * i) / samples
+        val wave = cos(lobes * theta)
+        val shaped = if (smooth >= 0.5) {
+            wave
+        } else {
+            val sharp = if (wave >= 0.0) Math.pow(wave, 0.72) else -Math.pow(-wave, 0.72)
+            wave * smooth * 2.0 + sharp * (1.0 - smooth * 2.0)
+        }
+        val r = mid + amp * shaped
+        val x = cx + (r * cos(theta)).toFloat() * w
+        val y = cy + (r * sin(theta)).toFloat() * h
+        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+    }
+    path.close()
+    return path
+}
+
+private fun composeContainerShape(props: SharedProps): Shape = when (props.shape) {
+    ShapeKind.Rect -> RoundedCornerShape(props.radius.dp)
+    ShapeKind.Pill -> RoundedCornerShape(percent = 50)
+    else -> GenericShape { size, _ ->
+        composeOrganicPath(props.shape, size)?.let { addPath(it) }
+    }
+}
 
 /** What any component can have, whoever draws it. */
 internal fun Modifier.shared(props: SharedProps, theme: ThemeScope): Modifier {
     if (props === NONE || props == NONE) return this
     var result = this
+    val containerShape = composeContainerShape(props)
+    if (props.elevation > 0.0) result = result.shadow(props.elevation.dp, containerShape)
     if (props.opacity < 1.0) result = result.graphicsLayer { alpha = props.opacity.toFloat() }
     if (props.background != null || props.borderWidth > 0) result = result.drawBehind { decorate(props, theme) }
-    if (props.clip) result = result.clip(RoundedCornerShape(props.radius.dp))
+    if (props.clip || (props.shape != ShapeKind.Rect && props.shape != ShapeKind.Pill)) {
+        result = result.clip(containerShape)
+    }
     return result.accessible(props)
 }
 
@@ -64,7 +121,22 @@ internal fun borderGeometry(size: Size, border: Float, radius: Float): BorderGeo
 
 /** Colours are looked up here, while drawing, so a new palette composes and measures nothing. */
 private fun DrawScope.decorate(props: SharedProps, theme: ThemeScope) {
-    val radius = props.radius.dp.toPx().coerceAtMost(size.minDimension / 2f).coerceAtLeast(0f)
+    val organic = composeOrganicPath(props.shape, size)
+    if (organic != null) {
+        props.background?.let { drawPath(organic, theme.resolve(it)) }
+        val border = props.borderWidth.dp.roundToPx().toFloat()
+        if (border > 0f) {
+            val strokePath = composeOrganicPath(props.shape, size, inset = border * 0.5f) ?: organic
+            val color = props.borderColor ?: ColorValue.Role(ColorRole.Surface, ColorPart.Ink)
+            drawPath(strokePath, theme.resolve(color), style = Stroke(border.coerceAtMost(size.minDimension)))
+        }
+        return
+    }
+    val radius = if (props.shape == ShapeKind.Pill) {
+        size.minDimension / 2f
+    } else {
+        props.radius.dp.toPx().coerceAtMost(size.minDimension / 2f).coerceAtLeast(0f)
+    }
     props.background?.let { drawRoundRect(theme.resolve(it), cornerRadius = CornerRadius(radius)) }
     val border = props.borderWidth.dp.roundToPx().toFloat()
     borderGeometry(size, border, radius)?.let { geometry ->

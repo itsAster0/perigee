@@ -37,6 +37,38 @@ data class HostPalette(
         ColorRole.Surface -> if (part == ColorPart.Fill) surface else surfaceInk
         ColorRole.Accent -> if (part == ColorPart.Fill) accent else accentInk
         ColorRole.Critical -> if (part == ColorPart.Fill) critical else criticalInk
+        ColorRole.Secondary -> if (part == ColorPart.Fill) tonal else tonalInk
+        ColorRole.Tertiary -> if (part == ColorPart.Fill) {
+            if (dark) Color(0xFF633B48) else Color(0xFFFFD8E4)
+        } else {
+            if (dark) Color(0xFFFFD8E4) else Color(0xFF633B48)
+        }
+        ColorRole.SurfaceLowest -> if (part == ColorPart.Fill) {
+            if (dark) Color(0xFF0F0D13) else Color(0xFFFFFFFF)
+        } else {
+            surfaceInk
+        }
+        ColorRole.SurfaceLow -> if (part == ColorPart.Fill) {
+            if (dark) Color(0xFF1D1B20) else Color(0xFFF7F2FA)
+        } else {
+            surfaceInk
+        }
+        ColorRole.SurfaceContainer -> if (part == ColorPart.Fill) {
+            if (dark) Color(0xFF211F26) else Color(0xFFF3EDF7)
+        } else {
+            surfaceInk
+        }
+        ColorRole.SurfaceHigh -> if (part == ColorPart.Fill) {
+            if (dark) Color(0xFF2B2930) else Color(0xFFECE6F0)
+        } else {
+            surfaceInk
+        }
+        ColorRole.SurfaceHighest -> if (part == ColorPart.Fill) {
+            if (dark) Color(0xFF36343B) else Color(0xFFE6E0E9)
+        } else {
+            surfaceInk
+        }
+        ColorRole.Outline -> if (part == ColorPart.Fill) outline else outline.copy(alpha = 0.42f)
     }
 }
 

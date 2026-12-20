@@ -82,6 +82,8 @@ export type FabStyle = {
 	read radius: number?,
 	read opacity: number?,
 	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
 }
 
 -- A floating action button in small, medium, large, or extended form.
@@ -142,6 +144,8 @@ export type FloatingToolbarStyle = {
 	read radius: number?,
 	read opacity: number?,
 	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
 }
 
 -- A floating pill toolbar container for contextual actions.
@@ -186,6 +190,8 @@ export type ImageStyle = {
 	read radius: number?,
 	read opacity: number?,
 	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
 }
 
 -- A native image from an app asset or URI.
@@ -243,6 +249,8 @@ export type ListStyle = {
 	read radius: number?,
 	read opacity: number?,
 	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
 }
 
 -- A virtualized scrollable list. The platform owns scrolling.
@@ -297,6 +305,8 @@ export type LoadingIndicatorStyle = {
 	read radius: number?,
 	read opacity: number?,
 	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
 }
 
 -- An expressive morphing loading indicator with optional tonal container.
@@ -340,6 +350,8 @@ export type ProgressStyle = {
 	read radius: number?,
 	read opacity: number?,
 	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
 }
 
 -- A native determinate or indeterminate linear or circular progress indicator.
@@ -400,6 +412,8 @@ export type ScreenStyle = {
 	read radius: number?,
 	read opacity: number?,
 	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
 }
 
 -- A navigation screen with native top bar chrome.
@@ -458,6 +472,8 @@ export type ScrollStyle = {
 	read radius: number?,
 	read opacity: number?,
 	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
 }
 
 -- Scrolls its children along one axis. The platform owns the offset.
@@ -498,6 +514,8 @@ export type SegmentedStyle = {
 	read radius: number?,
 	read opacity: number?,
 	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
 }
 
 -- A native segmented or connected single-choice control.
@@ -558,6 +576,8 @@ export type SheetStyle = {
 	read radius: number?,
 	read opacity: number?,
 	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
 }
 
 -- A native modal bottom sheet with detents.
@@ -642,6 +662,8 @@ export type SplitButtonStyle = {
 	read radius: number?,
 	read opacity: number?,
 	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
 }
 
 -- A connected primary action button paired with a trailing menu toggle button.
@@ -703,6 +725,8 @@ export type StackStyle = {
 	read radius: number?,
 	read opacity: number?,
 	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
 }
 
 -- A native navigation stack with predictive back support.
@@ -799,6 +823,8 @@ export type TabsStyle = {
 	read radius: number?,
 	read opacity: number?,
 	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
 }
 
 -- A native bottom navigation tab container.
@@ -891,6 +917,8 @@ export type TextInputStyle = {
 	read radius: number?,
 	read opacity: number?,
 	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
 }
 
 -- A native text editor that owns composition, cursor and selection.
@@ -952,6 +980,8 @@ export type ViewStyle = {
 	read radius: number?,
 	read opacity: number?,
 	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
 }
 
 -- A box that lays out its children in a row or a column.
@@ -1056,6 +1086,8 @@ return table.freeze({
 			radius = { 33284 },
 			opacity = { 33285 },
 			clip = { 33286 },
+			elevation = { 33287 },
+			shape = { 33288 },
 		},
 		a11y = {
 			label = { 36865 },
@@ -1123,6 +1155,8 @@ return table.freeze({
 			radius = { 33284 },
 			opacity = { 33285 },
 			clip = { 33286 },
+			elevation = { 33287 },
+			shape = { 33288 },
 		},
 		a11y = {
 			label = { 36865 },
@@ -1177,6 +1211,8 @@ return table.freeze({
 			radius = { 33284 },
 			opacity = { 33285 },
 			clip = { 33286 },
+			elevation = { 33287 },
+			shape = { 33288 },
 		},
 		a11y = {
 			label = { 36865 },
@@ -1249,6 +1285,8 @@ return table.freeze({
 			radius = { 33284 },
 			opacity = { 33285 },
 			clip = { 33286 },
+			elevation = { 33287 },
+			shape = { 33288 },
 		},
 		a11y = {
 			label = { 36865 },
@@ -1302,6 +1340,8 @@ return table.freeze({
 			radius = { 33284 },
 			opacity = { 33285 },
 			clip = { 33286 },
+			elevation = { 33287 },
+			shape = { 33288 },
 		},
 		a11y = {
 			label = { 36865 },
@@ -1357,6 +1397,8 @@ return table.freeze({
 			radius = { 33284 },
 			opacity = { 33285 },
 			clip = { 33286 },
+			elevation = { 33287 },
+			shape = { 33288 },
 		},
 		a11y = {
 			label = { 36865 },
@@ -1425,6 +1467,8 @@ return table.freeze({
 			radius = { 33284 },
 			opacity = { 33285 },
 			clip = { 33286 },
+			elevation = { 33287 },
+			shape = { 33288 },
 		},
 		a11y = {
 			label = { 36865 },
@@ -1490,6 +1534,8 @@ return table.freeze({
 			radius = { 33284 },
 			opacity = { 33285 },
 			clip = { 33286 },
+			elevation = { 33287 },
+			shape = { 33288 },
 		},
 		a11y = {
 			label = { 36865 },
@@ -1544,6 +1590,8 @@ return table.freeze({
 			radius = { 33284 },
 			opacity = { 33285 },
 			clip = { 33286 },
+			elevation = { 33287 },
+			shape = { 33288 },
 		},
 		a11y = {
 			label = { 36865 },
@@ -1611,6 +1659,8 @@ return table.freeze({
 			radius = { 33284 },
 			opacity = { 33285 },
 			clip = { 33286 },
+			elevation = { 33287 },
+			shape = { 33288 },
 		},
 		a11y = {
 			label = { 36865 },
@@ -1715,6 +1765,8 @@ return table.freeze({
 			radius = { 33284 },
 			opacity = { 33285 },
 			clip = { 33286 },
+			elevation = { 33287 },
+			shape = { 33288 },
 		},
 		a11y = {
 			label = { 36865 },
@@ -1782,6 +1834,8 @@ return table.freeze({
 			radius = { 33284 },
 			opacity = { 33285 },
 			clip = { 33286 },
+			elevation = { 33287 },
+			shape = { 33288 },
 		},
 		a11y = {
 			label = { 36865 },
@@ -1895,6 +1949,8 @@ return table.freeze({
 			radius = { 33284 },
 			opacity = { 33285 },
 			clip = { 33286 },
+			elevation = { 33287 },
+			shape = { 33288 },
 		},
 		a11y = {
 			label = { 36865 },
@@ -2006,6 +2062,8 @@ return table.freeze({
 			radius = { 33284 },
 			opacity = { 33285 },
 			clip = { 33286 },
+			elevation = { 33287 },
+			shape = { 33288 },
 		},
 		a11y = {
 			label = { 36865 },
@@ -2071,6 +2129,8 @@ return table.freeze({
 			radius = { 33284 },
 			opacity = { 33285 },
 			clip = { 33286 },
+			elevation = { 33287 },
+			shape = { 33288 },
 		},
 		a11y = {
 			label = { 36865 },

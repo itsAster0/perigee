@@ -55,6 +55,32 @@ public struct UIKitPalette: Equatable {
         case .surface: return part == .fill ? surface : surfaceInk
         case .accent: return part == .fill ? accent : accentInk
         case .critical: return part == .fill ? critical : criticalInk
+        case .secondary: return part == .fill ? tonal : tonalInk
+        case .tertiary:
+            let fill = dark
+                ? UIColor(red: 0x63 / 255.0, green: 0x3B / 255.0, blue: 0x48 / 255.0, alpha: 1)
+                : UIColor(red: 0xFF / 255.0, green: 0xD8 / 255.0, blue: 0xE4 / 255.0, alpha: 1)
+            let ink = dark
+                ? UIColor(red: 0xFF / 255.0, green: 0xD8 / 255.0, blue: 0xE4 / 255.0, alpha: 1)
+                : UIColor(red: 0x63 / 255.0, green: 0x3B / 255.0, blue: 0x48 / 255.0, alpha: 1)
+            return part == .fill ? fill : ink
+        case .surfaceLowest:
+            guard part == .fill else { return surfaceInk }
+            return dark ? UIColor(white: 0.06, alpha: 1) : .white
+        case .surfaceLow:
+            guard part == .fill else { return surfaceInk }
+            return dark ? UIColor(white: 0.11, alpha: 1) : UIColor(white: 0.97, alpha: 1)
+        case .surfaceContainer:
+            guard part == .fill else { return surfaceInk }
+            return dark ? UIColor(white: 0.14, alpha: 1) : UIColor(white: 0.95, alpha: 1)
+        case .surfaceHigh:
+            guard part == .fill else { return surfaceInk }
+            return dark ? UIColor(white: 0.18, alpha: 1) : UIColor(white: 0.92, alpha: 1)
+        case .surfaceHighest:
+            guard part == .fill else { return surfaceInk }
+            return dark ? UIColor(white: 0.22, alpha: 1) : UIColor(white: 0.89, alpha: 1)
+        case .outline:
+            return part == .fill ? outline : outline.withAlphaComponent(0.42)
         }
     }
 

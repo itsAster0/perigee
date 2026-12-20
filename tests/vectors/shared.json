@@ -216,6 +216,18 @@
     "name": "clip"
   },
   {
+    "group": "decoration",
+    "id": 33287,
+    "kind": "number",
+    "name": "elevation"
+  },
+  {
+    "group": "decoration",
+    "id": 33288,
+    "kind": "one of its choices",
+    "name": "shape"
+  },
+  {
     "group": "a11y",
     "id": 36865,
     "kind": "string",

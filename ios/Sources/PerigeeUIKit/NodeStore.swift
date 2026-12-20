@@ -194,6 +194,48 @@ public enum SharedViewStyle {
         return min(CGFloat(requested), half)
     }
 
+    public static func organicShapePath(for shape: ShapeKind, in bounds: CGRect) -> CGPath? {
+        let params: (lobes: Int, innerRatio: Double, smooth: Double)
+        switch shape {
+        case .cookie9: params = (9, 0.84, 0.65)
+        case .cookie7: params = (7, 0.78, 0.68)
+        case .sunny: params = (8, 0.80, 0.30)
+        case .clover4: params = (4, 0.66, 0.75)
+        case .softBurst: params = (10, 0.78, 0.35)
+        case .rect, .pill: return nil
+        }
+        guard bounds.width > 0, bounds.height > 0 else { return nil }
+        let cx = bounds.midX
+        let cy = bounds.midY
+        let outer = 0.5
+        let inner = outer * params.innerRatio
+        let mid = (outer + inner) * 0.5
+        let amp = (outer - inner) * 0.5
+        let path = CGMutablePath()
+        let samples = 72
+        for i in 0..<samples {
+            let theta = (2.0 * Double.pi * Double(i)) / Double(samples)
+            let wave = cos(Double(params.lobes) * theta)
+            let shaped: Double
+            if params.smooth >= 0.5 {
+                shaped = wave
+            } else {
+                let sharp = wave >= 0 ? pow(wave, 0.72) : -pow(-wave, 0.72)
+                shaped = wave * params.smooth * 2.0 + sharp * (1.0 - params.smooth * 2.0)
+            }
+            let r = mid + amp * shaped
+            let x = cx + CGFloat(r * cos(theta)) * bounds.width
+            let y = cy + CGFloat(r * sin(theta)) * bounds.height
+            if i == 0 {
+                path.move(to: CGPoint(x: x, y: y))
+            } else {
+                path.addLine(to: CGPoint(x: x, y: y))
+            }
+        }
+        path.closeSubpath()
+        return path
+    }
+
     public static func applyDecoration(
         to view: UIView,
         shared: SharedProps,
@@ -205,15 +247,40 @@ public enum SharedViewStyle {
         } else if view is PerigeeContainerView {
             view.backgroundColor = .clear
         }
-        view.layer.borderWidth = CGFloat(shared.borderWidth)
-        if let borderColor = shared.borderColor {
-            view.layer.borderColor = theme.resolve(borderColor).cgColor
-        } else {
+        if let organic = Self.organicShapePath(for: shared.shape, in: view.bounds) {
+            let mask = (view.layer.mask as? CAShapeLayer) ?? CAShapeLayer()
+            mask.frame = view.bounds
+            mask.path = organic
+            view.layer.mask = mask
+            view.layer.cornerRadius = 0
+            view.layer.borderWidth = 0
             view.layer.borderColor = nil
+        } else {
+            if view.layer.mask is CAShapeLayer {
+                view.layer.mask = nil
+            }
+            view.layer.borderWidth = CGFloat(shared.borderWidth)
+            if let borderColor = shared.borderColor {
+                view.layer.borderColor = theme.resolve(borderColor).cgColor
+            } else {
+                view.layer.borderColor = nil
+            }
+            let requestedRadius = shared.shape == .pill ? Double.infinity : shared.radius
+            view.layer.cornerRadius = Self.clampedCornerRadius(requestedRadius, boundsSize: view.bounds.size)
         }
-        view.layer.cornerRadius = Self.clampedCornerRadius(shared.radius, boundsSize: view.bounds.size)
         view.alpha = CGFloat(max(0.0, min(1.0, shared.opacity)))
-        view.clipsToBounds = shared.clip || shared.radius > 0 || (view is UIScrollView) || (view is UIImageView)
+        let hasElevation = shared.elevation > 0
+        let hasShapeClip = shared.shape != .rect
+        view.clipsToBounds = shared.clip || hasShapeClip || (shared.radius > 0 && !hasElevation) || (view is UIScrollView) || (view is UIImageView)
+        if hasElevation {
+            let elev = CGFloat(min(24.0, shared.elevation))
+            view.layer.shadowColor = UIColor.black.cgColor
+            view.layer.shadowOpacity = theme.palette.dark ? 0.36 : 0.14
+            view.layer.shadowRadius = max(2, elev * 1.4)
+            view.layer.shadowOffset = CGSize(width: 0, height: max(1, elev * 0.5))
+        } else if !(view is PerigeeFloatingToolbarView) && !(view is PerigeeFabView) {
+            view.layer.shadowOpacity = 0
+        }
         view.isHidden = shared.hidden
         _ = scale
     }

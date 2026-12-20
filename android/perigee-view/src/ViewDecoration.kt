@@ -16,6 +16,7 @@ import dev.perigee.api.ColorValue
 import dev.perigee.api.Live
 import dev.perigee.api.PxRect
 import dev.perigee.api.RoleOverride
+import dev.perigee.api.ShapeKind
 import dev.perigee.api.SharedProps
 import kotlin.math.ceil
 import kotlin.math.min
@@ -230,6 +231,12 @@ internal class BoxDecorationPainter {
     private val rectF = RectF()
     private val clipPath = Path()
 
+    private fun resolvedRadiusPx(width: Float, height: Float, shared: SharedProps, density: Float): Float {
+        val half = min(width, height) / 2f
+        if (shared.shape == ShapeKind.Pill) return half
+        return (shared.radius.toFloat() * density).coerceAtMost(half).coerceAtLeast(0f)
+    }
+
     fun drawBackground(
         canvas: Canvas,
         width: Float,
@@ -240,8 +247,12 @@ internal class BoxDecorationPainter {
     ) {
         val bg = shared.background ?: return
         if (width <= 0f || height <= 0f) return
-        val radiusPx = (shared.radius.toFloat() * density).coerceAtMost(min(width, height) / 2f).coerceAtLeast(0f)
         fillPaint.color = theme.resolve(bg)
+        if (Material3ExpressiveShapes.buildOrganicShapePath(shared.shape, 0f, 0f, width, height, clipPath)) {
+            canvas.drawPath(clipPath, fillPaint)
+            return
+        }
+        val radiusPx = resolvedRadiusPx(width, height, shared, density)
         rectF.set(0f, 0f, width, height)
         if (radiusPx > 0f) {
             canvas.drawRoundRect(rectF, radiusPx, radiusPx, fillPaint)
@@ -260,10 +271,24 @@ internal class BoxDecorationPainter {
     ) {
         if (shared.borderWidth <= 0.0 || width <= 0f || height <= 0f) return
         val borderPx = (shared.borderWidth.toFloat() * density).roundToInt().toFloat()
-        val radiusPx = (shared.radius.toFloat() * density).coerceAtLeast(0f)
-        val geometry = computeBorderGeometry(width, height, borderPx, radiusPx) ?: return
         val color = shared.borderColor ?: ColorValue.Role(ColorRole.Surface, ColorPart.Ink)
         strokePaint.color = theme.resolve(color)
+        val inset = borderPx * 0.5f
+        if (Material3ExpressiveShapes.buildOrganicShapePath(
+                shared.shape,
+                inset,
+                inset,
+                (width - borderPx).coerceAtLeast(1f),
+                (height - borderPx).coerceAtLeast(1f),
+                clipPath,
+            )
+        ) {
+            strokePaint.strokeWidth = borderPx.coerceAtMost(min(width, height))
+            canvas.drawPath(clipPath, strokePaint)
+            return
+        }
+        val radiusPx = resolvedRadiusPx(width, height, shared, density)
+        val geometry = computeBorderGeometry(width, height, borderPx, radiusPx) ?: return
         strokePaint.strokeWidth = geometry.strokeWidth
         rectF.set(geometry.left, geometry.top, geometry.right, geometry.bottom)
         if (geometry.cornerRadius > 0f) {
@@ -274,8 +299,13 @@ internal class BoxDecorationPainter {
     }
 
     fun applyClip(canvas: Canvas, width: Float, height: Float, shared: SharedProps, density: Float): Boolean {
-        if (!shared.clip || width <= 0f || height <= 0f) return false
-        val radiusPx = (shared.radius.toFloat() * density).coerceAtMost(min(width, height) / 2f).coerceAtLeast(0f)
+        val needsOrganicClip = shared.shape != ShapeKind.Rect && shared.shape != ShapeKind.Pill
+        if ((!shared.clip && !needsOrganicClip) || width <= 0f || height <= 0f) return false
+        if (Material3ExpressiveShapes.buildOrganicShapePath(shared.shape, 0f, 0f, width, height, clipPath)) {
+            canvas.clipPath(clipPath)
+            return true
+        }
+        val radiusPx = resolvedRadiusPx(width, height, shared, density)
         if (radiusPx <= 0f) {
             canvas.clipRect(0f, 0f, width, height)
         } else {
@@ -447,6 +477,8 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
         hostDensity = density
         val targetAlpha = shared.opacity.toFloat().coerceIn(0f, 1f)
         if (alpha != targetAlpha) alpha = targetAlpha
+        val targetElevation = (shared.elevation.toFloat() * density).coerceAtLeast(0f)
+        if (elevation != targetElevation) elevation = targetElevation
         invalidate()
     }
 
@@ -463,7 +495,8 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
     }
 
     override fun dispatchDraw(canvas: Canvas) {
-        val save = if (sharedProps.clip) {
+        val shouldClip = sharedProps.clip || (sharedProps.shape != ShapeKind.Rect && sharedProps.shape != ShapeKind.Pill)
+        val save = if (shouldClip) {
             canvas.save().also {
                 decoration.applyClip(canvas, width.toFloat(), height.toFloat(), sharedProps, hostDensity)
             }

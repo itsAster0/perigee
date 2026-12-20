@@ -16,7 +16,19 @@ type LayerOrigin = {
 	read source_field: string,
 }
 
-local ROLES: { [string]: true } = { surface = true, accent = true, critical = true }
+local ROLES: { [string]: true } = {
+	surface = true,
+	accent = true,
+	critical = true,
+	secondary = true,
+	tertiary = true,
+	surface_lowest = true,
+	surface_low = true,
+	surface_container = true,
+	surface_high = true,
+	surface_highest = true,
+	outline = true,
+}
 local PARTS: { [string]: true } = { fill = true, ink = true }
 local PAIR_KEYS: { [string]: true } = { fill = true, ink = true }
 local ROLE_KEYS: { [string]: true } = { kind = true, role = true, part = true }

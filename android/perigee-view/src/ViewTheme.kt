@@ -38,6 +38,37 @@ data class ViewPalette(
         ColorRole.Surface -> if (part == ColorPart.Fill) surface else surfaceInk
         ColorRole.Accent -> if (part == ColorPart.Fill) accent else accentInk
         ColorRole.Critical -> if (part == ColorPart.Fill) critical else criticalInk
+        ColorRole.Secondary -> if (part == ColorPart.Fill) tonal else tonalInk
+        ColorRole.Tertiary -> {
+            val defaults = if (dark) Material3ColorTokens.ExpressiveDark else Material3ColorTokens.ExpressiveLight
+            if (part == ColorPart.Fill) defaults.tertiaryContainer else defaults.onTertiaryContainer
+        }
+        ColorRole.SurfaceLowest -> if (part == ColorPart.Fill) {
+            if (dark) blendArgb(surface, 0xFF000000.toInt(), 0.22f) else 0xFFFFFFFF.toInt()
+        } else {
+            surfaceInk
+        }
+        ColorRole.SurfaceLow -> if (part == ColorPart.Fill) {
+            blendArgb(surface, if (dark) 0xFFFFFFFF.toInt() else accent, if (dark) 0.04f else 0.03f)
+        } else {
+            surfaceInk
+        }
+        ColorRole.SurfaceContainer -> if (part == ColorPart.Fill) {
+            blendArgb(surface, if (dark) 0xFFFFFFFF.toInt() else accent, if (dark) 0.07f else 0.05f)
+        } else {
+            surfaceInk
+        }
+        ColorRole.SurfaceHigh -> if (part == ColorPart.Fill) {
+            blendArgb(surface, if (dark) 0xFFFFFFFF.toInt() else accent, if (dark) 0.11f else 0.08f)
+        } else {
+            surfaceInk
+        }
+        ColorRole.SurfaceHighest -> if (part == ColorPart.Fill) {
+            blendArgb(surface, if (dark) 0xFFFFFFFF.toInt() else accent, if (dark) 0.15f else 0.11f)
+        } else {
+            surfaceInk
+        }
+        ColorRole.Outline -> if (part == ColorPart.Fill) outline else argbWithAlpha(outline, 0.42f)
     }
 
     companion object {

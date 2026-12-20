@@ -6,6 +6,8 @@ public enum class Checked { None, Off, On, Mixed }
 
 public enum class Live { Off, Polite, Assertive }
 
+public enum class ShapeKind { Rect, Pill, Cookie9, Cookie7, Sunny, Clover4, SoftBurst }
+
 /** What every component accepts besides its own properties. Layout's part stays in the engine. */
 public data class SharedProps(
     val background: ColorValue? = null,
@@ -14,6 +16,8 @@ public data class SharedProps(
     val radius: Double = 0.0,
     val opacity: Double = 1.0,
     val clip: Boolean = false,
+    val elevation: Double = 0.0,
+    val shape: ShapeKind = ShapeKind.Rect,
     val label: String? = null,
     val value: String? = null,
     val role: RoleOverride = RoleOverride.Auto,
@@ -31,6 +35,8 @@ public data class SharedProps(
         0x8204 -> copy(radius = value.number())
         0x8205 -> copy(opacity = value.number())
         0x8206 -> copy(clip = value.bool())
+        0x8207 -> copy(elevation = value.number())
+        0x8208 -> copy(shape = value.choice(ShapeKind.entries))
         0x9001 -> copy(label = value.string())
         0x9002 -> copy(value = value.string())
         0x9003 -> copy(role = value.choice(RoleOverride.entries))
@@ -51,6 +57,8 @@ public data class SharedProps(
         0x8204 -> copy(radius = 0.0)
         0x8205 -> copy(opacity = 1.0)
         0x8206 -> copy(clip = false)
+        0x8207 -> copy(elevation = 0.0)
+        0x8208 -> copy(shape = ShapeKind.Rect)
         0x9001 -> copy(label = null)
         0x9002 -> copy(value = null)
         0x9003 -> copy(role = RoleOverride.Auto)

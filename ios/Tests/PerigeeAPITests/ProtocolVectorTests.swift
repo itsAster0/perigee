@@ -508,14 +508,26 @@ final class ProtocolVectorTests: XCTestCase {
         ]
     }
 
+    private func describe(role: ColorRole) -> String {
+        switch role {
+        case .surface: return "surface"
+        case .accent: return "accent"
+        case .critical: return "critical"
+        case .secondary: return "secondary"
+        case .tertiary: return "tertiary"
+        case .surfaceLowest: return "surface_lowest"
+        case .surfaceLow: return "surface_low"
+        case .surfaceContainer: return "surface_container"
+        case .surfaceHigh: return "surface_high"
+        case .surfaceHighest: return "surface_highest"
+        case .outline: return "outline"
+        }
+    }
+
     private func describe(color: ColorValue) -> [String: Any] {
         switch color {
         case let .role(role, part):
-            let roleName: String = switch role {
-            case .surface: "surface"
-            case .accent: "accent"
-            case .critical: "critical"
-            }
+            let roleName = describe(role: role)
             let partName: String = (part == .fill) ? "fill" : "ink"
             return ["role": roleName, "part": partName]
         case let .literal(light, dark, lightContrast, darkContrast):
@@ -565,11 +577,7 @@ final class ProtocolVectorTests: XCTestCase {
             return ["scopes": scopes.map { scope -> [String: Any] in
                 var dict: [String: Any] = [:]
                 for (role, pair) in scope {
-                    let key: String = switch role {
-                    case .surface: "surface"
-                    case .accent: "accent"
-                    case .critical: "critical"
-                    }
+                    let key = describe(role: role)
                     dict[key] = ["fill": describe(color: pair.fill), "ink": describe(color: pair.ink)]
                 }
                 return dict

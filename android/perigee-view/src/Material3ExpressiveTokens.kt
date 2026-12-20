@@ -319,15 +319,53 @@ object Material3ExpressiveShapes {
     const val ACTIVE_INDICATOR_SCALE: Float = 38f / 48f
 
     /** Normalized `(x, y)` boundary point loop (`length == SAMPLE_COUNT * 2`). */
+    val SoftBurstPoints: FloatArray = sampleStarLobe(lobes = 10, innerRadius = 0.78f, smoothness = 0.35f)
+    val Cookie9Points: FloatArray = sampleStarLobe(lobes = 9, innerRadius = 0.84f, smoothness = 0.65f)
+    val Cookie7Points: FloatArray = sampleStarLobe(lobes = 7, innerRadius = 0.78f, smoothness = 0.68f)
+    val SunnyPoints: FloatArray = sampleStarLobe(lobes = 8, innerRadius = 0.80f, smoothness = 0.30f)
+    val Clover4Points: FloatArray = sampleStarLobe(lobes = 4, innerRadius = 0.66f, smoothness = 0.75f)
+
     val IndeterminateSequence: List<FloatArray> = listOf(
-        sampleStarLobe(lobes = 10, innerRadius = 0.78f, smoothness = 0.35f), // SoftBurst
-        sampleStarLobe(lobes = 9, innerRadius = 0.84f, smoothness = 0.65f),  // Cookie9Sided
+        SoftBurstPoints, // SoftBurst
+        Cookie9Points,   // Cookie9Sided
         sampleRoundedPolygon(sides = 5, cornerRoundness = 0.36f, rotationRad = -PI / 2.0), // Pentagon
         sampleStadium(aspectX = 1.0f, aspectY = 0.62f, rotationRad = -PI / 4.0), // Pill
-        sampleStarLobe(lobes = 8, innerRadius = 0.80f, smoothness = 0.30f),  // Sunny
+        SunnyPoints,     // Sunny
         sampleStarLobe(lobes = 4, innerRadius = 0.76f, smoothness = 0.68f),  // Cookie4Sided
         sampleEllipse(rx = 0.50f, ry = 0.32f, rotationRad = -PI / 4.0),      // Oval
     )
+
+    /**
+     * Populates [outPath] with an expressive organic polygon for [shape] inscribed in `[left, top, width, height]`.
+     * Returns `true` when [shape] is an organic polygon (`Cookie9`, `Cookie7`, `Sunny`, `Clover4`, `SoftBurst`).
+     */
+    fun buildOrganicShapePath(
+        shape: dev.perigee.api.ShapeKind,
+        left: Float,
+        top: Float,
+        width: Float,
+        height: Float,
+        outPath: Path,
+    ): Boolean {
+        val pts = when (shape) {
+            dev.perigee.api.ShapeKind.Cookie9 -> Cookie9Points
+            dev.perigee.api.ShapeKind.Cookie7 -> Cookie7Points
+            dev.perigee.api.ShapeKind.Sunny -> SunnyPoints
+            dev.perigee.api.ShapeKind.Clover4 -> Clover4Points
+            dev.perigee.api.ShapeKind.SoftBurst -> SoftBurstPoints
+            dev.perigee.api.ShapeKind.Rect, dev.perigee.api.ShapeKind.Pill -> return false
+        }
+        val cx = left + width * 0.5f
+        val cy = top + height * 0.5f
+        outPath.reset()
+        for (i in 0 until SAMPLE_COUNT) {
+            val x = cx + pts[i * 2] * width
+            val y = cy + pts[i * 2 + 1] * height
+            if (i == 0) outPath.moveTo(x, y) else outPath.lineTo(x, y)
+        }
+        outPath.close()
+        return true
+    }
 
     /** Builds a morphed closed [Path] between two shapes in [IndeterminateSequence] into [outPath]. */
     fun buildMorphedPath(

@@ -25,6 +25,17 @@ public enum Live: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case assertive = 2
 }
 
+/// Expressive container shape carried on shared decoration props.
+public enum ShapeKind: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case rect = 0
+    case pill = 1
+    case cookie9 = 2
+    case cookie7 = 3
+    case sunny = 4
+    case clover4 = 5
+    case softBurst = 6
+}
+
 /// Shared prop IDs matching `tests/vectors/shared.json`.
 public enum SharedPropID {
     /// Smaller IDs belong to the component itself.
@@ -37,6 +48,8 @@ public enum SharedPropID {
     public static let radius: UInt16 = 0x8204
     public static let opacity: UInt16 = 0x8205
     public static let clip: UInt16 = 0x8206
+    public static let elevation: UInt16 = 0x8207
+    public static let shape: UInt16 = 0x8208
 
     // Accessibility
     public static let label: UInt16 = 0x9001
@@ -65,6 +78,8 @@ public struct SharedProps: Equatable, Hashable, Sendable {
     public var radius: Double
     public var opacity: Double
     public var clip: Bool
+    public var elevation: Double
+    public var shape: ShapeKind
     public var label: String?
     public var value: String?
     public var role: RoleOverride
@@ -84,6 +99,8 @@ public struct SharedProps: Equatable, Hashable, Sendable {
         radius: Double = 0.0,
         opacity: Double = 1.0,
         clip: Bool = false,
+        elevation: Double = 0.0,
+        shape: ShapeKind = .rect,
         label: String? = nil,
         value: String? = nil,
         role: RoleOverride = .auto,
@@ -100,6 +117,8 @@ public struct SharedProps: Equatable, Hashable, Sendable {
         self.radius = radius
         self.opacity = opacity
         self.clip = clip
+        self.elevation = elevation
+        self.shape = shape
         self.label = label
         self.value = value
         self.role = role
@@ -126,6 +145,10 @@ public struct SharedProps: Equatable, Hashable, Sendable {
             copy.opacity = try value.numberValue()
         case SharedPropID.clip:
             copy.clip = try value.boolValue()
+        case SharedPropID.elevation:
+            copy.elevation = try value.numberValue()
+        case SharedPropID.shape:
+            copy.shape = try value.choiceValue(ShapeKind.allCases)
         case SharedPropID.label:
             copy.label = try value.stringValue()
         case SharedPropID.value:
@@ -168,6 +191,10 @@ public struct SharedProps: Equatable, Hashable, Sendable {
             copy.opacity = 1.0
         case SharedPropID.clip:
             copy.clip = false
+        case SharedPropID.elevation:
+            copy.elevation = 0.0
+        case SharedPropID.shape:
+            copy.shape = .rect
         case SharedPropID.label:
             copy.label = nil
         case SharedPropID.value:

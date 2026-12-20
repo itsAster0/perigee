@@ -63,7 +63,19 @@ public sealed interface PropValue {
     private fun wrong(expected: String): Nothing = throw SchemaException("expected $expected, got $this")
 }
 
-public enum class ColorRole { Surface, Accent, Critical }
+public enum class ColorRole {
+    Surface,
+    Accent,
+    Critical,
+    Secondary,
+    Tertiary,
+    SurfaceLowest,
+    SurfaceLow,
+    SurfaceContainer,
+    SurfaceHigh,
+    SurfaceHighest,
+    Outline,
+}
 
 /** A background, or what is readable on it. */
 public enum class ColorPart { Fill, Ink }

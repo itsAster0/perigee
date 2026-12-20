@@ -205,6 +205,8 @@ fields! {
         RADIUS = 0x8204 "radius" paint(number(0.0, HUGE, 0.0));
         OPACITY = 0x8205 "opacity" paint(number(0.0, 1.0, 1.0));
         CLIP = 0x8206 "clip" paint(flag);
+        ELEVATION = 0x8207 "elevation" paint(number(0.0, 24.0, 0.0));
+        SHAPE = 0x8208 "shape" paint(choice(&["rect", "pill", "cookie9", "cookie7", "sunny", "clover4", "soft_burst"]));
     }
     A11y {
         A11Y_LABEL = 0x9001 "label" text;
