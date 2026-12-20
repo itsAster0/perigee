@@ -288,6 +288,15 @@ internal class BoxDecorationPainter {
     }
 }
 
+internal fun shouldMeasureChild(
+    needsNativeMeasure: Boolean,
+    layoutRequested: Boolean,
+    measuredWidth: Int,
+    measuredHeight: Int,
+    targetWidth: Int,
+    targetHeight: Int,
+): Boolean = needsNativeMeasure || layoutRequested || measuredWidth != targetWidth || measuredHeight != targetHeight
+
 /**
  * High-performance retained [ViewGroup] that places every child directly at its Taffy-resolved
  * pixel [PxRect] (`child.layout(left, top, right, bottom)`), skipping measure passes whenever
@@ -347,8 +356,18 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
             val lp = child.layoutParams as? LayoutParams ?: continue
             val cw = lp.rect.width.coerceAtLeast(0)
             val ch = lp.rect.height.coerceAtLeast(0)
-            // Skip redundant child.measure() when exact Taffy dimensions already match.
-            if (lp.needsNativeMeasure || child.measuredWidth != cw || child.measuredHeight != ch) {
+            // Skip redundant child.measure() only when exact Taffy dimensions match and the child
+            // has not requested layout (otherwise PFLAG_LAYOUT_REQUIRED stays unset and
+            // child.layout() short-circuits, leaving newly inserted descendants at 0,0-0,0).
+            if (shouldMeasureChild(
+                    needsNativeMeasure = lp.needsNativeMeasure,
+                    layoutRequested = child.isLayoutRequested,
+                    measuredWidth = child.measuredWidth,
+                    measuredHeight = child.measuredHeight,
+                    targetWidth = cw,
+                    targetHeight = ch,
+                )
+            ) {
                 child.measure(
                     MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec(ch, MeasureSpec.EXACTLY),

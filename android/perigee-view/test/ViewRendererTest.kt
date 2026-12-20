@@ -1207,4 +1207,52 @@ class ViewRendererTest {
         lease.end()
         host.dispose()
     }
+
+    @Test
+    fun canvas_group_measures_dirty_child_even_when_dimensions_are_unchanged() {
+        // Unchanged clean child skips redundant measure.
+        assertFalse(
+            shouldMeasureChild(
+                needsNativeMeasure = false,
+                layoutRequested = false,
+                measuredWidth = 360,
+                measuredHeight = 640,
+                targetWidth = 360,
+                targetHeight = 640,
+            ),
+        )
+        // Dirty child (e.g. ui.Show/ui.For inserted descendants inside a fixed-size container) MUST measure
+        // so Android sets PFLAG_LAYOUT_REQUIRED and runs onLayout() for new descendants.
+        assertTrue(
+            shouldMeasureChild(
+                needsNativeMeasure = false,
+                layoutRequested = true,
+                measuredWidth = 360,
+                measuredHeight = 640,
+                targetWidth = 360,
+                targetHeight = 640,
+            ),
+        )
+        // Size change or native-measured child also measures.
+        assertTrue(
+            shouldMeasureChild(
+                needsNativeMeasure = false,
+                layoutRequested = false,
+                measuredWidth = 360,
+                measuredHeight = 600,
+                targetWidth = 360,
+                targetHeight = 640,
+            ),
+        )
+        assertTrue(
+            shouldMeasureChild(
+                needsNativeMeasure = true,
+                layoutRequested = false,
+                measuredWidth = 360,
+                measuredHeight = 640,
+                targetWidth = 360,
+                targetHeight = 640,
+            ),
+        )
+    }
 }
