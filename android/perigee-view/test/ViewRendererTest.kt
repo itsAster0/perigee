@@ -1321,5 +1321,10 @@ class ViewRendererTest {
         assertEquals(Material3ViewPlugin.SEGMENTED, m3["@perigee/segmented"])
         assertEquals(Material3ViewPlugin.PROGRESS, m3["@perigee/progress"])
         assertEquals(ViewBuiltinsPlugin.TEXT, m3["@perigee/text"])
+
+        // Tabs content clip bounds keep child pixels strictly above the bottom tab bar (and safe-area reserve).
+        assertEquals(1440f, tabsContentClipBottomPx(viewHeightPx = 1600, barReservePx = 160f, hasTabs = true))
+        assertEquals(1600f, tabsContentClipBottomPx(viewHeightPx = 1600, barReservePx = 160f, hasTabs = false))
+        assertEquals(0f, tabsContentClipBottomPx(viewHeightPx = 100, barReservePx = 160f, hasTabs = true))
     }
 }

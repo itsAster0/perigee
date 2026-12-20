@@ -107,6 +107,10 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
     private val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val indicatorRect = RectF()
 
+    init {
+        clipChildren = true
+    }
+
     fun bindMaterial3Tabs(node: ViewNodeScope<TabsProps>) {
         val nextProps = node.props
         val nextTabs = parseViewTabLabels(nextProps.labels)
@@ -200,13 +204,21 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
     }
 
     override fun dispatchDraw(canvas: Canvas) {
+        val safeBottom = bottomSafeAreaPx()
+        val barPx = VIEW_TAB_BAR_HEIGHT_DP * hostDensity
+        val barTop = tabsContentClipBottomPx(height, barPx + safeBottom, tabs.isNotEmpty())
+        val save = if (tabs.isNotEmpty() && width > 0 && height > 0) {
+            canvas.save().also { canvas.clipRect(0f, 0f, width.toFloat(), barTop) }
+        } else {
+            -1
+        }
         super.dispatchDraw(canvas)
+        if (save >= 0) {
+            canvas.restoreToCount(save)
+        }
         val theme = themeScope
         if (tabs.isEmpty() || theme == null || width <= 0 || height <= 0) return
 
-        val safeBottom = bottomSafeAreaPx()
-        val barPx = VIEW_TAB_BAR_HEIGHT_DP * hostDensity
-        val barTop = height - barPx - safeBottom
         val contentCenterY = barTop + barPx / 2f
 
         // Elevated tonal container bar extending behind gesture navigation insets.

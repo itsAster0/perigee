@@ -642,6 +642,9 @@ internal fun parseViewTabLabels(labels: String): List<String> {
     return labels.split(delimiter).map(String::trim).filter(String::isNotEmpty)
 }
 
+internal fun tabsContentClipBottomPx(viewHeightPx: Int, barReservePx: Float, hasTabs: Boolean): Float =
+    if (hasTabs) (viewHeightPx.toFloat() - barReservePx).coerceAtLeast(0f) else viewHeightPx.toFloat()
+
 /** Retained View for `@perigee/tabs` drawing a native bottom tab bar and emitting `onSelect`. */
 class PerigeeTabsView(context: Context) : PerigeeCanvasGroup(context) {
     private var props: TabsProps = TabsCodec.initial
@@ -653,6 +656,10 @@ class PerigeeTabsView(context: Context) : PerigeeCanvasGroup(context) {
     private val indicatorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val indicatorRect = RectF()
+
+    init {
+        clipChildren = true
+    }
 
     fun bindTabs(node: ViewNodeScope<TabsProps>) {
         props = node.props
@@ -679,12 +686,20 @@ class PerigeeTabsView(context: Context) : PerigeeCanvasGroup(context) {
     }
 
     override fun dispatchDraw(canvas: Canvas) {
+        val barPx = VIEW_TAB_BAR_HEIGHT_DP * hostDensity
+        val barTop = tabsContentClipBottomPx(height, barPx, tabs.isNotEmpty())
+        val save = if (tabs.isNotEmpty() && width > 0 && height > 0) {
+            canvas.save().also { canvas.clipRect(0f, 0f, width.toFloat(), barTop) }
+        } else {
+            -1
+        }
         super.dispatchDraw(canvas)
+        if (save >= 0) {
+            canvas.restoreToCount(save)
+        }
         val theme = themeScope
         if (tabs.isEmpty() || theme == null || width <= 0 || height <= 0) return
 
-        val barPx = VIEW_TAB_BAR_HEIGHT_DP * hostDensity
-        val barTop = height - barPx
         barPaint.color = theme.resolve(ColorRole.Surface, ColorPart.Fill)
         canvas.drawRect(0f, barTop, width.toFloat(), height.toFloat(), barPaint)
 
