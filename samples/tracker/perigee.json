@@ -1,0 +1,10 @@
+{
+  "id": "tracker",
+  "targets": {
+    "android": {
+      "renderer": "@perigee/compose"
+    }
+  },
+  "packs": ["lua"],
+  "plugins": ["../../crates/perigee-builtins", "plugin"]
+}

@@ -1,0 +1,29 @@
+[package]
+name = "perigee-bridge"
+crate = "perigee-bridge"
+
+[targets.apple]
+enabled = false
+
+[targets.android]
+output = "../../../build/tracker/android"
+min_sdk = 28
+ndk_version = "28.2.13676358"
+architectures = ["arm64"]
+
+[targets.android.kotlin]
+package = "dev.perigee.boltffi.generated"
+output = "../../../build/tracker/fixture-bindings"
+library_name = "perigee_bridge"
+desktop_loader = "none"
+
+[targets.android.pack]
+output = "../tracker-android/jniLibs"
+
+[targets.android.link]
+export_c_symbols = false
+extra_args = ["-Wl,--build-id=sha1", "-Wl,-z,defs", "-lc++_static", "-lc++abi"]
+
+[targets.android.debug_symbols]
+enabled = true
+output = "../../../build/tracker/symbols"

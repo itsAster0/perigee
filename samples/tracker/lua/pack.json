@@ -1,0 +1,7 @@
+{
+  "id": "@tracker/app",
+  "version": "0.1",
+  "entry": "main.luau",
+  "modules": ["@tracker/repo"],
+  "grants": ["tracker.read", "tracker.write"]
+}

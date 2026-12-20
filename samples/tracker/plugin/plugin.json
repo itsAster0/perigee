@@ -1,0 +1,5 @@
+{
+  "id": "@tracker/repo",
+  "version": "0.1",
+  "rust": "tracker_repo::TrackerRepoPlugin"
+}

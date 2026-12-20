@@ -1,0 +1,153 @@
+{
+  "module": "@tracker/repo",
+  "version": "0.1",
+  "doc": "Account-scoped course and attendance repository with offline caching, idempotent writes, and reconciliation.",
+  "grants": ["tracker.read"],
+  "ops": [
+    {
+      "id": 1,
+      "name": "open_session",
+      "mode": "sync",
+      "doc": "Opens a sealed repository session handle bound to an account.",
+      "args": {
+        "account_id": "string"
+      },
+      "result": {
+        "type": "handle",
+        "provider": "@tracker/repo",
+        "resource": "session"
+      }
+    },
+    {
+      "id": 2,
+      "name": "courses",
+      "mode": "state",
+      "doc": "Subscribes to the live course attendance snapshot for a session.",
+      "args": {
+        "session": {
+          "type": "handle",
+          "provider": "@tracker/repo",
+          "resource": "session"
+        }
+      },
+      "result": {
+        "record": {
+          "query_gen": "int",
+          "account": "string",
+          "status": {
+            "choice": ["ready", "stale", "offline"]
+          },
+          "total_courses": "int",
+          "below_target": "int",
+          "courses": {
+            "list": {
+              "record": {
+                "id": "string",
+                "code": "string",
+                "title": "string",
+                "attended": "int",
+                "held": "int",
+                "percent": "int",
+                "note": "string",
+                "version": "int"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "refresh",
+      "mode": "async",
+      "doc": "Refreshes course attendance records or transitions to stale cached state when offline.",
+      "args": {
+        "session": {
+          "type": "handle",
+          "provider": "@tracker/repo",
+          "resource": "session"
+        },
+        "simulate_offline": {
+          "optional": "bool"
+        }
+      },
+      "result": {
+        "record": {
+          "query_gen": "int",
+          "status": {
+            "choice": ["refreshed", "offline_cached"]
+          }
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "mark_attendance",
+      "mode": "async",
+      "doc": "Records attendance deltas or a course note using an idempotent operation ID.",
+      "grants": ["tracker.write"],
+      "args": {
+        "session": {
+          "type": "handle",
+          "provider": "@tracker/repo",
+          "resource": "session"
+        },
+        "course_id": "string",
+        "delta_attended": "int",
+        "delta_held": "int",
+        "op_id": "string",
+        "note": {
+          "optional": "string"
+        },
+        "simulate_unknown": {
+          "optional": "bool"
+        }
+      },
+      "result": {
+        "record": {
+          "op_id": "string",
+          "outcome": {
+            "choice": ["confirmed", "rejected", "unknown"]
+          },
+          "version": "int"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "name": "reconcile_write",
+      "mode": "async",
+      "doc": "Reconciles the authoritative state of an uncertain write by operation ID.",
+      "args": {
+        "session": {
+          "type": "handle",
+          "provider": "@tracker/repo",
+          "resource": "session"
+        },
+        "op_id": "string"
+      },
+      "result": {
+        "record": {
+          "op_id": "string",
+          "outcome": {
+            "choice": ["not_sent", "confirmed", "rejected", "unknown"]
+          }
+        }
+      }
+    },
+    {
+      "id": 6,
+      "name": "close_session",
+      "mode": "sync",
+      "doc": "Closes a repository session handle and releases its live streams.",
+      "args": {
+        "session": {
+          "type": "handle",
+          "provider": "@tracker/repo",
+          "resource": "session"
+        }
+      },
+      "result": "bool"
+    }
+  ]
+}

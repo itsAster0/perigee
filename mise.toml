@@ -42,6 +42,16 @@ cargo clippy --manifest-path tests/external-plugin/Cargo.toml --all-targets --lo
 cargo test --manifest-path tests/external-plugin/Cargo.toml --locked
 cargo fmt --manifest-path tests/extension-host/bridge/Cargo.toml --check
 cargo clippy --manifest-path tests/extension-host/bridge/Cargo.toml --all-targets --locked -- -D warnings
+perigee generate --plugin samples/tracker/plugin --check
+perigee generate --app samples/tracker
+perigee check samples/tracker/lua
+cargo fmt --manifest-path samples/tracker/plugin/Cargo.toml --check
+cargo clippy --manifest-path samples/tracker/plugin/Cargo.toml --all-targets --locked -- -D warnings
+cargo test --manifest-path samples/tracker/plugin/Cargo.toml --locked
+cargo fmt --manifest-path samples/tracker/bridge/Cargo.toml --check
+cargo clippy --manifest-path samples/tracker/bridge/Cargo.toml --all-targets --locked -- -D warnings
+tracker_features="$(cargo tree --locked --manifest-path samples/tracker/bridge/Cargo.toml -e normal -f '{p} {f}')"
+if echo "$tracker_features" | grep -q dev-tools; then echo "tracker bridge enables dev-tools"; exit 1; fi
 # The runtime itself, including the parts that no pack may import.
 luau-analyze --mode=strict tests/luau-tools/.perigee/luau/*/*.luau
 """
@@ -56,6 +66,8 @@ perigee generate --plugin tests/external-plugin
 perigee generate --app tests/extension-host
 perigee generate --app tests/luau-tools
 perigee generate --app samples/cards
+perigee generate --plugin samples/tracker/plugin
+perigee generate --app samples/tracker
 """
 
 [tasks.check-completions]
@@ -99,7 +111,7 @@ cp samples/cards/android/assets/* tests/text-corpus/corpus.json samples/cards/ch
 
 [tasks.check-android]
 description = "Compile and test the Kotlin modules. Needs the Android SDK and NDK"
-depends = ["bindings", "cards-assets", "extension-assets"]
+depends = ["bindings", "cards-assets", "extension-assets", "tracker-assets"]
 run = "kotlin test"
 
 [tasks.reference-build]
@@ -152,4 +164,33 @@ run = """
 set -eu
 diff -r android/perigee-boltffi/src/generated/dev build/chip/fixture-bindings/dev
 uv run --no-project tests/extension-host/build.py
+"""
+
+[tasks.tracker-assets]
+description = "Build the Course & Attendance Tracker bundle into its Android assets"
+run = """
+set -eu
+mkdir -p samples/tracker/tracker-android/assets
+cargo run --quiet --locked -p perigee-cli -- generate --app samples/tracker
+cargo run --quiet --locked -p perigee-cli -- pack build samples/tracker/lua --out samples/tracker/tracker-android/assets/tracker.bundle
+"""
+
+[tasks.tracker-bridge]
+description = "Build the Tracker release arm64 library and verify BoltFFI bindings"
+dir = "samples/tracker/bridge"
+run = """
+set -eu
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+export CXX_aarch64_linux_android="$(echo "$ANDROID_HOME"/ndk/28.2.13676358/toolchains/llvm/prebuilt/*/bin)/aarch64-linux-android28-clang++"
+export CXXSTDLIB_aarch64_linux_android=c++_static
+boltffi pack android --release --deny-skipped
+"""
+
+[tasks.tracker-build]
+description = "Build the Tracker Android APK with verified native bindings and assets"
+depends = ["bindings", "tracker-assets", "tracker-bridge"]
+run = """
+set -eu
+diff -r android/perigee-boltffi/src/generated/dev build/tracker/fixture-bindings/dev
+kotlin build -m tracker-android -v debug
 """
