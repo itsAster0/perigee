@@ -11,13 +11,12 @@
 
 local ui = require("@perigee/std")
 
-export type TodoItem = {
-	read id: string,
-	read title: string,
-	read rev: number,
-}
+-- The fixture stores task numbers and formats titles only for mounted rows.
+-- Negative numbers are urgent tasks inserted before the original records.
+type TodoItem = number
 
 local TOTAL_INITIAL_ITEMS = 10000
+local LIST_HEIGHT = 480
 
 local brand_accent: ui.Pair = {
 	fill = { kind = "color", light = "#0B57D0", dark = "#A8C7FA" },
@@ -34,13 +33,9 @@ local accent_card_style: ui.ViewStyle = {
 }
 
 local function build_initial_todos(): { TodoItem }
-	local list: { TodoItem } = {}
+	local list: { TodoItem } = table.create(TOTAL_INITIAL_ITEMS, 0)
 	for i = 1, TOTAL_INITIAL_ITEMS do
-		list[i] = table.freeze({
-			id = `todo-{i}`,
-			title = `Task #{i}`,
-			rev = 1,
-		})
+		list[i] = i
 	end
 	return list
 end
@@ -86,18 +81,19 @@ local function TodoApp(): ui.Node
 	local items = build_initial_todos()
 	local vlist = ui.virtual_list.create({
 		key = function(item: TodoItem): ui.RowKey
-			return item.id
+			return item
 		end,
-		estimate_height_px = 48,
-		content_rev = function(item: TodoItem): number
-			return item.rev
+		-- Every pair spans 96 logical units, alternating short and tall rows.
+		estimate_height = function(item: TodoItem, generation: number): number
+			local base = if generation == 1 then 48 else 60
+			return if item < 0 then base elseif item % 2 == 1 then base - 8 else base + 8
 		end,
 		width_px = 360,
 		metrics_gen = 1,
 		max_rows = 24,
 	})
 	vlist.set_items(items)
-	vlist.update_viewport({ viewport_top = 0, viewport_height = 480 })
+	vlist.update_viewport({ viewport_top = 0, viewport_height = LIST_HEIGHT })
 
 	local list_log, set_list_log = ui.signal("list:init")
 	local saved_cell_id: number? = nil
@@ -133,7 +129,9 @@ local function TodoApp(): ui.Node
 				recycled_gen = slot.binding_gen
 			end
 		end
-		return `count={vlist.item_count()};mounted={#mounted};anchor={tostring(anchor.key)}@{anchor.offset_px};vtop={vlist.viewport_top()};mgen={vlist.metrics_gen()};pinned={if pinned_ok then "yes" else "no"};rgen={recycled_gen}>{saved_cell_gen};log={list_log()}`
+		local key = anchor.key
+		local id = if type(key) == "number" and key < 0 then `todo-new-{-key}` else `todo-{key}`
+		return `count={vlist.item_count()};mounted={#mounted};anchor={id}@{anchor.offset_px};vtop={vlist.viewport_top()};mgen={vlist.metrics_gen()};pinned={if pinned_ok then "yes" else "no"};rgen={recycled_gen}>{saved_cell_gen};log={list_log()}`
 	end)
 
 	local editor_summary = ui.computed(function(): string
@@ -146,8 +144,18 @@ local function TodoApp(): ui.Node
 	return ui.Theme({
 		override = { accent = brand_accent },
 		render = function(): ui.Node
-			return ui.View({
+			return ui.Scroll({
 				style = { padding = ui.md, gap = ui.sm },
+				vlist.render({
+					style = { height = LIST_HEIGHT },
+					overscan = 2,
+					render = function(item: () -> TodoItem): ui.Node
+						return ui.Text({ text = function(): string
+							local id = item()
+							return if id < 0 then `Urgent #{-id}` else `Task #{id}`
+						end })
+					end,
+				}),
 				ui.Text({ text = nav_summary }),
 				ui.Text({ text = list_summary }),
 				ui.Text({ text = editor_summary }),
@@ -262,7 +270,7 @@ local function TodoApp(): ui.Node
 					on_press = function()
 						vlist.update_viewport({
 							viewport_top = 240000,
-							viewport_height = 480,
+							viewport_height = LIST_HEIGHT,
 							velocity_px_per_s = 1200,
 						})
 						local first = vlist.mounted()[1]
@@ -278,13 +286,9 @@ local function TodoApp(): ui.Node
 					on_press = function()
 						local before_anchor = vlist.anchor()
 						local before_vtop = vlist.viewport_top()
-						local prepended: { TodoItem } = {}
+						local prepended: { TodoItem } = table.create(#items + 5, 0)
 						for i = 1, 5 do
-							prepended[i] = table.freeze({
-								id = `todo-new-{i}`,
-								title = `Urgent #{i}`,
-								rev = 1,
-							})
+							prepended[i] = -(#items - TOTAL_INITIAL_ITEMS + i)
 						end
 						for i = 1, #items do
 							prepended[i + 5] = items[i]
@@ -306,7 +310,7 @@ local function TodoApp(): ui.Node
 						vlist.set_focused_key(anchor.key)
 						vlist.update_viewport({
 							viewport_top = 360000,
-							viewport_height = 480,
+							viewport_height = LIST_HEIGHT,
 							velocity_px_per_s = 2000,
 						})
 						set_list_log("focused_and_scrolled")

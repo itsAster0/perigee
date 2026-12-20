@@ -1,0 +1,662 @@
+package dev.example.chiphost
+
+import dev.perigee.api.PerigeeException
+import dev.perigee.boltffi.BoltFfiEngine
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
+
+/** Narrow seam between the debug WebSocket dev client and the BoltFFI engine. */
+internal interface DevTarget {
+    fun reloadCandidate(candidate: ByteArray): String
+    fun inspect(surface: Int): String
+}
+
+/** Connects [DevClient] to [BoltFfiEngine]'s debug-only reload and inspector exports. */
+internal class BoltFfiDevTarget(private val engine: BoltFfiEngine) : DevTarget {
+    override fun reloadCandidate(candidate: ByteArray): String = engine.reloadCandidate(candidate)
+    override fun inspect(surface: Int): String = engine.inspect(surface)
+}
+
+/** Latest status reported by [DevClient]. */
+internal sealed interface DevStatus {
+    data object Connecting : DevStatus
+    data object Connected : DevStatus
+    data class Fresh(val hash: String, val revision: Long?) : DevStatus
+    data class Stale(val phase: String, val message: String, val lastValidHash: String?) : DevStatus
+    data class Disconnected(val reason: String) : DevStatus
+}
+
+/**
+ * Debug-only Android client that speaks the `perigee dev` RFC 6455 WebSocket protocol.
+ *
+ * Lives exclusively in the extension-host debug fixture so release apps never link dev transport
+ * code or network permissions.
+ */
+internal class DevClient(
+    private val host: String,
+    private val port: Int,
+    private val target: DevTarget,
+    private val surface: Int = 1,
+    private val initialHash: String? = null,
+    private val connectTimeoutMs: Int = 5_000,
+    private val onStatus: (DevStatus) -> Unit = {},
+) : AutoCloseable {
+    private val started = AtomicBoolean(false)
+    private val closed = AtomicBoolean(false)
+    private val activeConnection = AtomicReference<WsConnection?>(null)
+    private val stopped = CountDownLatch(1)
+    private var lastAppliedHash: String? = initialHash
+    private var stale: Boolean = false
+
+    fun start() {
+        if (!started.compareAndSet(false, true)) return
+        thread(name = "perigee-dev-client", isDaemon = true) {
+            try {
+                runLoop()
+            } finally {
+                stopped.countDown()
+            }
+        }
+    }
+
+    private fun runLoop() {
+        if (closed.get()) return
+        onStatus(DevStatus.Connecting)
+        val connection = try {
+            WsConnection.connect(host, port, connectTimeoutMs)
+        } catch (error: Exception) {
+            onStatus(DevStatus.Disconnected(error.message ?: error.javaClass.simpleName))
+            return
+        }
+        activeConnection.set(connection)
+        if (closed.get()) {
+            connection.closeQuietly()
+            activeConnection.compareAndSet(connection, null)
+            onStatus(DevStatus.Disconnected("closed"))
+            return
+        }
+        onStatus(DevStatus.Connected)
+        try {
+            connection.sendText("""{"kind":"host_hello"}""")
+            while (!closed.get()) {
+                val frame = connection.readMessage()
+                when (frame) {
+                    is WsFrame.Text -> handleText(connection, frame.text)
+                    is WsFrame.Binary -> applyCandidate(frame.bytes, revision = null)
+                    is WsFrame.Close -> {
+                        runCatching { connection.sendClose(1000, "") }
+                        break
+                    }
+                    is WsFrame.Ping -> connection.sendPong(frame.payload)
+                    is WsFrame.Pong -> Unit
+                }
+            }
+            onStatus(DevStatus.Disconnected("closed"))
+        } catch (error: Exception) {
+            val reason = if (closed.get()) "closed" else (error.message ?: error.javaClass.simpleName)
+            onStatus(DevStatus.Disconnected(reason))
+        } finally {
+            activeConnection.compareAndSet(connection, null)
+            connection.closeQuietly()
+        }
+    }
+
+    private fun handleText(connection: WsConnection, text: String) {
+        val parsed = try {
+            DevJson.parse(text)
+        } catch (error: Exception) {
+            onStatus(DevStatus.Stale("protocol", error.message ?: "invalid JSON", null))
+            return
+        }
+        @Suppress("UNCHECKED_CAST")
+        val obj = parsed as? Map<String, Any?> ?: return
+        when (obj["kind"] as? String) {
+            "reload" -> {
+                val encoded = obj["bundle_base64"] as? String ?: return
+                val revision = (obj["revision"] as? Number)?.toLong()
+                val eventHash = obj["hash"] as? String
+                if (!stale && eventHash != null && eventHash == lastAppliedHash) {
+                    return
+                }
+                val bytes = try {
+                    Base64.getDecoder().decode(encoded)
+                } catch (error: IllegalArgumentException) {
+                    stale = true
+                    onStatus(DevStatus.Stale("decode", error.message ?: "invalid base64", lastAppliedHash))
+                    return
+                }
+                applyCandidate(bytes, revision)
+            }
+            "rejected" -> {
+                stale = true
+                val phase = (obj["phase"] as? String).orEmpty().ifEmpty { "rejected" }
+                val message = (obj["message"] as? String).orEmpty()
+                val lastValidHash = obj["last_valid_hash"] as? String
+                onStatus(DevStatus.Stale(phase, message, lastValidHash))
+            }
+            "inspect_request" -> {
+                val id = (obj["id"] as? String).orEmpty()
+                respondToInspect(connection, id)
+            }
+            "host_ack", "inspect_ack", "status", "error" -> Unit
+        }
+    }
+
+    private fun applyCandidate(bytes: ByteArray, revision: Long?) {
+        try {
+            val hash = target.reloadCandidate(bytes)
+            lastAppliedHash = hash
+            stale = false
+            onStatus(DevStatus.Fresh(hash, revision))
+        } catch (error: PerigeeException) {
+            stale = true
+            onStatus(DevStatus.Stale(error.code.name.lowercase(), error.message.orEmpty(), lastAppliedHash))
+        } catch (error: Exception) {
+            stale = true
+            onStatus(DevStatus.Stale("reload", error.message ?: error.javaClass.simpleName, lastAppliedHash))
+        }
+    }
+
+    private fun respondToInspect(connection: WsConnection, reqId: String) {
+        val payloadJson = try {
+            val raw = target.inspect(surface).trim()
+            if (raw.startsWith("{") && raw.endsWith("}")) {
+                // Verify JSON well-formedness before embedding directly as payload object.
+                DevJson.parse(raw)
+                raw
+            } else {
+                """{"error":${DevJson.quote("invalid inspection payload")},"code":"invalid"}"""
+            }
+        } catch (error: PerigeeException) {
+            """{"error":${DevJson.quote(error.message.orEmpty())},"code":${DevJson.quote(error.code.name.lowercase())}}"""
+        } catch (error: Exception) {
+            val msg = error.message ?: error.javaClass.simpleName
+            """{"error":${DevJson.quote(msg)},"code":"error"}"""
+        }
+        val response = """{"kind":"inspect_response","id":${DevJson.quote(reqId)},"payload":$payloadJson}"""
+        connection.sendText(response)
+    }
+
+    /** Sends an asynchronous shutdown signal; safe to invoke from the Android main thread. */
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        val conn = activeConnection.getAndSet(null)
+        conn?.closeQuietly()
+        if (!started.get()) stopped.countDown()
+    }
+
+    /** Waits for the background reader thread to finish. Intended for tests. */
+    internal fun awaitStopped(timeoutMs: Long = 2_000): Boolean =
+        stopped.await(timeoutMs, TimeUnit.MILLISECONDS)
+}
+
+internal sealed interface WsFrame {
+    data class Text(val text: String) : WsFrame
+    data class Binary(val bytes: ByteArray) : WsFrame
+    data class Ping(val payload: ByteArray) : WsFrame
+    data class Pong(val payload: ByteArray) : WsFrame
+    data class Close(val code: Int?, val reason: String) : WsFrame
+}
+
+/** Minimal zero-dependency RFC 6455 client connection over a plain TCP socket. */
+internal class WsConnection private constructor(
+    private val socket: Socket,
+    private val input: BufferedInputStream,
+    private val output: BufferedOutputStream,
+) {
+    private val writeLock = Any()
+    private val rng = SecureRandom()
+
+    fun sendText(text: String) {
+        writeFrame(OPCODE_TEXT, text.toByteArray(Charsets.UTF_8))
+    }
+
+    fun sendPong(payload: ByteArray) {
+        writeFrame(OPCODE_PONG, payload)
+    }
+
+    fun sendClose(code: Int?, reason: String) {
+        val payload = if (code == null) {
+            ByteArray(0)
+        } else {
+            val reasonBytes = reason.toByteArray(Charsets.UTF_8)
+            ByteArray(2 + reasonBytes.size).also { out ->
+                out[0] = ((code ushr 8) and 0xFF).toByte()
+                out[1] = (code and 0xFF).toByte()
+                reasonBytes.copyInto(out, 2)
+            }
+        }
+        writeFrame(OPCODE_CLOSE, payload)
+    }
+
+    fun readMessage(): WsFrame {
+        var pendingOpcode = -1
+        val assembled = ByteArrayOutputStream()
+        while (true) {
+            val raw = readRawFrame(input)
+            when (raw.opcode) {
+                OPCODE_CLOSE -> {
+                    val close = decodeClose(raw.payload)
+                    if (pendingOpcode < 0) return close
+                    runCatching { sendClose(1000, "") }
+                    throw IOException("closed mid-message")
+                }
+                OPCODE_PING -> {
+                    val ping = WsFrame.Ping(raw.payload)
+                    if (pendingOpcode < 0) return ping
+                    sendPong(raw.payload)
+                }
+                OPCODE_PONG -> {
+                    if (pendingOpcode < 0) return WsFrame.Pong(raw.payload)
+                }
+                OPCODE_TEXT, OPCODE_BINARY -> {
+                    if (pendingOpcode >= 0) {
+                        throw IOException("new data frame before previous fragmented message finished")
+                    }
+                    if (raw.fin) return finishData(raw.opcode, raw.payload)
+                    pendingOpcode = raw.opcode
+                    assembled.reset()
+                    assembled.write(raw.payload)
+                }
+                OPCODE_CONT -> {
+                    if (pendingOpcode < 0) throw IOException("unexpected continuation frame")
+                    if (assembled.size() + raw.payload.size > MAX_WS_FRAME_BYTES) {
+                        throw IOException("fragmented message exceeds limit")
+                    }
+                    assembled.write(raw.payload)
+                    if (raw.fin) return finishData(pendingOpcode, assembled.toByteArray())
+                }
+                else -> throw IOException("unknown WebSocket opcode 0x${raw.opcode.toString(16)}")
+            }
+        }
+    }
+
+    private fun writeFrame(opcode: Int, payload: ByteArray) {
+        val mask = ByteArray(4).also(rng::nextBytes)
+        synchronized(writeLock) {
+            writeRawFrame(output, opcode, payload, mask)
+        }
+    }
+
+    fun closeQuietly() {
+        runCatching { socket.close() }
+    }
+
+    companion object {
+        private const val WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        private const val MAX_HTTP_HEADER_BYTES = 16 * 1024
+        private const val MAX_WS_FRAME_BYTES = 16 * 1024 * 1024
+        private const val MAX_CONTROL_PAYLOAD = 125
+
+        private const val OPCODE_CONT = 0x0
+        private const val OPCODE_TEXT = 0x1
+        private const val OPCODE_BINARY = 0x2
+        private const val OPCODE_CLOSE = 0x8
+        private const val OPCODE_PING = 0x9
+        private const val OPCODE_PONG = 0xA
+
+        fun connect(host: String, port: Int, connectTimeoutMs: Int): WsConnection {
+            val socket = Socket()
+            try {
+                socket.connect(InetSocketAddress(host, port), connectTimeoutMs)
+                socket.tcpNoDelay = true
+                val input = BufferedInputStream(socket.getInputStream())
+                val output = BufferedOutputStream(socket.getOutputStream())
+
+                val keyBytes = ByteArray(16).also(SecureRandom()::nextBytes)
+                val key = Base64.getEncoder().encodeToString(keyBytes)
+                val expectedAccept = websocketAccept(key)
+                // Omit Origin header: perigee dev rejects browser Origins.
+                val request = buildString {
+                    append("GET / HTTP/1.1\r\n")
+                    append("Host: ").append(host).append(':').append(port).append("\r\n")
+                    append("Upgrade: websocket\r\n")
+                    append("Connection: Upgrade\r\n")
+                    append("Sec-WebSocket-Key: ").append(key).append("\r\n")
+                    append("Sec-WebSocket-Version: 13\r\n\r\n")
+                }
+                output.write(request.toByteArray(Charsets.US_ASCII))
+                output.flush()
+
+                val lines = readHttpHeaders(input)
+                val status = lines.firstOrNull().orEmpty()
+                if (!status.startsWith("HTTP/1.") || !status.contains(" 101 ")) {
+                    throw IOException("expected HTTP 101, got `$status`")
+                }
+                val headers = HashMap<String, String>()
+                for (i in 1 until lines.size) {
+                    val colon = lines[i].indexOf(':')
+                    if (colon > 0) {
+                        val name = lines[i].substring(0, colon).trim().lowercase()
+                        val value = lines[i].substring(colon + 1).trim()
+                        headers[name] = value
+                    }
+                }
+                val upgradeOk = headers["upgrade"]?.equals("websocket", ignoreCase = true) == true
+                val connectionOk = headers["connection"]
+                    ?.split(',')
+                    ?.any { it.trim().equals("upgrade", ignoreCase = true) } == true
+                val accept = headers["sec-websocket-accept"]
+                if (!upgradeOk || !connectionOk || accept != expectedAccept) {
+                    throw IOException("invalid WebSocket handshake response")
+                }
+                return WsConnection(socket, input, output)
+            } catch (error: Exception) {
+                runCatching { socket.close() }
+                throw error
+            }
+        }
+
+        internal fun websocketAccept(key: String): String {
+            val digest = MessageDigest.getInstance("SHA-1")
+                .digest((key.trim() + WS_GUID).toByteArray(Charsets.US_ASCII))
+            return Base64.getEncoder().encodeToString(digest)
+        }
+
+        private fun readHttpHeaders(input: InputStream): List<String> {
+            val lines = ArrayList<String>()
+            val lineBuf = ByteArrayOutputStream()
+            var total = 0
+            while (true) {
+                val b = input.read()
+                if (b < 0) throw EOFException("connection closed during HTTP handshake")
+                total += 1
+                if (total > MAX_HTTP_HEADER_BYTES) {
+                    throw IOException("HTTP handshake headers exceed limit")
+                }
+                if (b == '\n'.code) {
+                    val raw = lineBuf.toByteArray()
+                    lineBuf.reset()
+                    val end = if (raw.isNotEmpty() && raw[raw.size - 1] == '\r'.code.toByte()) raw.size - 1 else raw.size
+                    if (end == 0) return lines
+                    lines += String(raw, 0, end, Charsets.US_ASCII)
+                } else {
+                    lineBuf.write(b)
+                }
+            }
+        }
+
+        private data class RawFrame(val fin: Boolean, val opcode: Int, val payload: ByteArray)
+
+        private fun readRawFrame(input: InputStream): RawFrame {
+            val head = ByteArray(2)
+            readFully(input, head)
+            val b0 = head[0].toInt() and 0xFF
+            val b1 = head[1].toInt() and 0xFF
+            val fin = (b0 and 0x80) != 0
+            if ((b0 and 0x70) != 0) throw IOException("non-zero RSV bits in WebSocket frame")
+            val opcode = b0 and 0x0F
+            val masked = (b1 and 0x80) != 0
+            if (masked) throw IOException("server frame must not be masked")
+            val lenCode = b1 and 0x7F
+            val payloadLen: Int = when (lenCode) {
+                in 0..125 -> lenCode
+                126 -> {
+                    val ext = ByteArray(2)
+                    readFully(input, ext)
+                    ((ext[0].toInt() and 0xFF) shl 8) or (ext[1].toInt() and 0xFF)
+                }
+                127 -> {
+                    val ext = ByteArray(8)
+                    readFully(input, ext)
+                    var len = 0L
+                    for (byte in ext) {
+                        len = (len shl 8) or (byte.toLong() and 0xFFL)
+                    }
+                    if (len < 0L || len > MAX_WS_FRAME_BYTES.toLong()) {
+                        throw IOException("WebSocket frame exceeds limit")
+                    }
+                    len.toInt()
+                }
+                else -> throw IOException("invalid length code")
+            }
+            val isControl = (opcode and 0x08) != 0
+            if (isControl && (!fin || payloadLen > MAX_CONTROL_PAYLOAD)) {
+                throw IOException("invalid WebSocket control frame")
+            }
+            if (payloadLen > MAX_WS_FRAME_BYTES) {
+                throw IOException("WebSocket frame exceeds limit")
+            }
+            val payload = ByteArray(payloadLen)
+            readFully(input, payload)
+            return RawFrame(fin, opcode, payload)
+        }
+
+        private fun writeRawFrame(output: OutputStream, opcode: Int, payload: ByteArray, mask: ByteArray) {
+            val len = payload.size
+            output.write(0x80 or (opcode and 0x0F))
+            when {
+                len <= 125 -> output.write(0x80 or len)
+                len <= 0xFFFF -> {
+                    output.write(0x80 or 126)
+                    output.write((len ushr 8) and 0xFF)
+                    output.write(len and 0xFF)
+                }
+                else -> {
+                    output.write(0x80 or 127)
+                    val wide = len.toLong()
+                    for (shift in 56 downTo 0 step 8) {
+                        output.write(((wide ushr shift) and 0xFFL).toInt())
+                    }
+                }
+            }
+            output.write(mask)
+            val masked = ByteArray(len) { i -> (payload[i].toInt() xor mask[i and 3].toInt()).toByte() }
+            output.write(masked)
+            output.flush()
+        }
+
+        private fun decodeClose(payload: ByteArray): WsFrame.Close {
+            if (payload.isEmpty()) return WsFrame.Close(null, "")
+            if (payload.size < 2) throw IOException("truncated close payload")
+            val code = ((payload[0].toInt() and 0xFF) shl 8) or (payload[1].toInt() and 0xFF)
+            val reason = String(payload, 2, payload.size - 2, Charsets.UTF_8)
+            return WsFrame.Close(code, reason)
+        }
+
+        private fun finishData(opcode: Int, payload: ByteArray): WsFrame = when (opcode) {
+            OPCODE_TEXT -> WsFrame.Text(String(payload, Charsets.UTF_8))
+            OPCODE_BINARY -> WsFrame.Binary(payload)
+            else -> throw IOException("unexpected data opcode $opcode")
+        }
+
+        private fun readFully(input: InputStream, dest: ByteArray) {
+            var offset = 0
+            while (offset < dest.size) {
+                val read = input.read(dest, offset, dest.size - offset)
+                if (read < 0) throw EOFException("unexpected EOF reading WebSocket frame")
+                offset += read
+            }
+        }
+    }
+}
+
+/** Minimal strict JSON parser & string escaper for debug dev-server messages. */
+internal object DevJson {
+    private const val MAX_DEPTH = 64
+
+    fun parse(text: String): Any? {
+        val parser = Parser(text)
+        val value = parser.parseValue(0)
+        parser.skipWhitespace()
+        require(parser.atEnd) { "trailing JSON characters at ${parser.pos}" }
+        return value
+    }
+
+    fun quote(text: String): String = buildString(text.length + 2) {
+        append('"')
+        for (ch in text) {
+            when (ch) {
+                '"' -> append("\\\"")
+                '\\' -> append("\\\\")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> if (ch.code < 0x20) {
+                    append("\\u%04x".format(ch.code))
+                } else {
+                    append(ch)
+                }
+            }
+        }
+        append('"')
+    }
+
+    private class Parser(private val text: String) {
+        var pos: Int = 0
+            private set
+
+        val atEnd: Boolean get() = pos >= text.length
+
+        fun skipWhitespace() {
+            while (pos < text.length && text[pos].let { it == ' ' || it == '\t' || it == '\r' || it == '\n' }) {
+                pos++
+            }
+        }
+
+        fun parseValue(depth: Int): Any? {
+            require(depth <= MAX_DEPTH) { "JSON nesting exceeds $MAX_DEPTH" }
+            skipWhitespace()
+            require(!atEnd) { "unexpected end of JSON" }
+            return when (text[pos]) {
+                '{' -> parseObject(depth + 1)
+                '[' -> parseArray(depth + 1)
+                '"' -> parseString()
+                't' -> parseLiteral("true", true)
+                'f' -> parseLiteral("false", false)
+                'n' -> parseLiteral("null", null)
+                '-', in '0'..'9' -> parseNumber()
+                else -> throw IllegalArgumentException("unexpected JSON token '${text[pos]}' at $pos")
+            }
+        }
+
+        private fun parseObject(depth: Int): Map<String, Any?> {
+            expect('{')
+            val map = LinkedHashMap<String, Any?>()
+            skipWhitespace()
+            if (peek('}')) {
+                pos++
+                return map
+            }
+            while (true) {
+                skipWhitespace()
+                val key = parseString()
+                skipWhitespace()
+                expect(':')
+                map[key] = parseValue(depth)
+                skipWhitespace()
+                when {
+                    peek(',') -> pos++
+                    peek('}') -> {
+                        pos++
+                        return map
+                    }
+                    else -> throw IllegalArgumentException("expected ',' or '}' at $pos")
+                }
+            }
+        }
+
+        private fun parseArray(depth: Int): List<Any?> {
+            expect('[')
+            val list = ArrayList<Any?>()
+            skipWhitespace()
+            if (peek(']')) {
+                pos++
+                return list
+            }
+            while (true) {
+                list += parseValue(depth)
+                skipWhitespace()
+                when {
+                    peek(',') -> pos++
+                    peek(']') -> {
+                        pos++
+                        return list
+                    }
+                    else -> throw IllegalArgumentException("expected ',' or ']' at $pos")
+                }
+            }
+        }
+
+        private fun parseString(): String {
+            expect('"')
+            val out = StringBuilder()
+            while (pos < text.length) {
+                val ch = text[pos++]
+                when {
+                    ch == '"' -> return out.toString()
+                    ch == '\\' -> {
+                        require(pos < text.length) { "unterminated escape at $pos" }
+                        when (val esc = text[pos++]) {
+                            '"', '\\', '/' -> out.append(esc)
+                            'b' -> out.append('\b')
+                            'f' -> out.append('\u000C')
+                            'n' -> out.append('\n')
+                            'r' -> out.append('\r')
+                            't' -> out.append('\t')
+                            'u' -> {
+                                require(pos + 4 <= text.length) { "truncated unicode escape at $pos" }
+                                out.append(text.substring(pos, pos + 4).toInt(16).toChar())
+                                pos += 4
+                            }
+                            else -> throw IllegalArgumentException("invalid escape '\\$esc' at $pos")
+                        }
+                    }
+                    ch.code < 0x20 -> throw IllegalArgumentException("unescaped control char at $pos")
+                    else -> out.append(ch)
+                }
+            }
+            throw IllegalArgumentException("unterminated JSON string")
+        }
+
+        private fun parseLiteral(expected: String, value: Any?): Any? {
+            require(text.startsWith(expected, pos)) { "expected '$expected' at $pos" }
+            pos += expected.length
+            return value
+        }
+
+        private fun parseNumber(): Number {
+            val start = pos
+            if (peek('-')) pos++
+            var isFloat = false
+            while (pos < text.length && text[pos] in '0'..'9') pos++
+            if (peek('.')) {
+                isFloat = true
+                pos++
+                while (pos < text.length && text[pos] in '0'..'9') pos++
+            }
+            if (peek('e') || peek('E')) {
+                isFloat = true
+                pos++
+                if (peek('+') || peek('-')) pos++
+                while (pos < text.length && text[pos] in '0'..'9') pos++
+            }
+            val raw = text.substring(start, pos)
+            return if (isFloat) raw.toDouble() else raw.toLongOrNull() ?: raw.toBigInteger()
+        }
+
+        private fun peek(ch: Char): Boolean = pos < text.length && text[pos] == ch
+
+        private fun expect(ch: Char) {
+            require(peek(ch)) { "expected '$ch' at $pos" }
+            pos++
+        }
+    }
+}

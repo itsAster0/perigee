@@ -23,6 +23,9 @@ cargo test --workspace --exclude cards-headless --locked
 # One crate at a time: in a workspace build, one crate can borrow features another one enabled.
 for crate in crates/*; do cargo check --quiet --locked -p "$(basename "$crate")"; done
 cargo deny --log-level error check bans licenses sources
+# Hot reload and inspection must stay out of the bridge that ships.
+features="$(cargo tree --locked -p perigee-bridge -e normal -f '{p} {f}')"
+if echo "$features" | grep -q dev-tools; then echo "perigee-bridge enables dev-tools"; exit 1; fi
 perigee() { cargo run --quiet --locked -p perigee-cli -- "$@"; }
 perigee generate --plugin crates/perigee-builtins --check
 perigee generate --app tests/luau-tools
@@ -33,6 +36,7 @@ perigee test samples/cards/diagnostics
 perigee generate --plugin tests/external-plugin --check
 perigee generate --app tests/extension-host
 perigee check tests/extension-host/lua
+perigee check tests/extension-host/todo
 cargo fmt --manifest-path tests/external-plugin/Cargo.toml --check
 cargo clippy --manifest-path tests/external-plugin/Cargo.toml --all-targets --locked -- -D warnings
 cargo test --manifest-path tests/external-plugin/Cargo.toml --locked
@@ -135,6 +139,7 @@ set -eu
 mkdir -p tests/extension-host/chip-host/assets
 cargo run --quiet --locked -p perigee-cli -- generate --app tests/extension-host
 cargo run --quiet --locked -p perigee-cli -- pack build tests/extension-host/lua --out tests/extension-host/chip-host/assets/chip.bundle
+cargo run --quiet --locked -p perigee-cli -- pack build tests/extension-host/todo --out tests/extension-host/chip-host/assets/todo.bundle
 """
 
 [tasks.extension-build]

@@ -13,7 +13,7 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 example-chip = { path = "../../external-plugin" }
 perigee-builtins = { path = "../../../crates/perigee-builtins" }
 perigee-core = { path = "../../../crates/perigee-core" }
-perigee-ffi = { path = "../../../crates/perigee-ffi" }
+perigee-ffi = { path = "../../../crates/perigee-ffi", features = ["dev-tools"] }
 perigee-luau = { path = "../../../crates/perigee-luau" }
 [profile.release]
 opt-level = 3

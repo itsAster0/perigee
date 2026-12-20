@@ -575,6 +575,7 @@ private class GateEngine(var choices: List<ComponentChoice>) : PerigeeEngine {
 
     override fun loadBundle(targeting: Map<String, String>) = ""
     override fun mount(surface: Int, environment: Environment, input: Any?, headless: Boolean) = MountId(surface, 1)
+    override fun prepareDesign(mount: MountId, design: String?, overrides: Map<String, String>) = Unit
     override fun updateInput(mount: MountId, value: Any?) = Unit
     override fun dispose(mount: MountId) = Unit
     override fun addListener(listener: MountListener) = Unit

@@ -23,10 +23,11 @@ def build():
     apk, = TASK.glob("*-debug.apk")
     with zipfile.ZipFile(apk) as archive, tempfile.TemporaryDirectory() as temp:
         names = set(archive.namelist())
-        if "lib/arm64-v8a/libperigee_bridge.so" not in names or "assets/chip.bundle" not in names:
+        if "lib/arm64-v8a/libperigee_bridge.so" not in names or not {"assets/chip.bundle", "assets/todo.bundle"} <= names:
             return False
         library = archive.extract("lib/arm64-v8a/libperigee_bridge.so", temp)
-        return (archive.read("assets/chip.bundle") == (HOST / "assets/chip.bundle").read_bytes()
+        return (all(archive.read(name) == (HOST / name).read_bytes()
+                    for name in ("assets/chip.bundle", "assets/todo.bundle"))
                 and build_id(library) == build_id(HOST / "jniLibs/arm64-v8a/libperigee_bridge.so"))
 
 

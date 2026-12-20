@@ -1,6 +1,9 @@
 package dev.example.chiphost
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
@@ -22,6 +25,7 @@ import kotlin.concurrent.thread
 class MainActivity : ComponentActivity() {
     private var host by mutableStateOf<SurfaceHost?>(null)
     private var engine: BoltFfiEngine? = null
+    private var devClient: DevClient? = null
     private var status by mutableStateOf("Loading")
     private var eventSubscription: ChipListenerSubscription? = null
 
@@ -38,8 +42,9 @@ class MainActivity : ComponentActivity() {
             true
         })
         ChipHostNative.logState("attach")
-        if (savedInstanceState == null) {
-            deliverChipEvent(intent)
+        if (intent.getBooleanExtra("failFirst", false)) {
+            sendBroadcast(Intent(this, ChipReceiver::class.java)
+                .putExtra("chipEvent", "ping-${ChipHostNative.plugin.attachCount}"))
         }
         setContent {
             MaterialTheme {
@@ -53,32 +58,42 @@ class MainActivity : ComponentActivity() {
             }
         }
         val checks = ChipChecks(window.decorView)
+        val asset = if (intent.getBooleanExtra("todo", false)) "todo.bundle" else "chip.bundle"
         val testing = intent.getBooleanExtra("failFirst", false)
+        val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        // Only the debug host can opt in via run-as. Launcher extras are untrusted.
+        val devMarker = java.io.File(cacheDir, "perigee-dev")
         val providers = plugins().map { if (testing && it.id == "@example/chips") checks.wrap(it) else it }
         val registry = PlatformRegistry(providers, design = "@perigee/material")
         val text = ComposeTextPort(applicationContext)
         thread(name = "chip-start") {
+            val devRequested = isDebuggable && devMarker.isDirectory
             val result = runCatching {
-                val bundle = assets.open("chip.bundle").use { it.readBytes() }
+                val bundle = assets.open(asset).use { it.readBytes() }
                 val started = BoltFfiEngine(if (testing) checks.observe(text) else text, registry.controls, registry.design, registry.overrides) {
-                    renderer, port, sink, callbacks -> perigeeEngine(renderer, bundle, true, port, sink, callbacks)
+                    renderer, port, sink, callbacks -> perigeeEngine(renderer, bundle, isDebuggable, port, sink, callbacks)
                 }
-                runCatching { started.loadBundle() }.onFailure { started.close() }.getOrThrow()
-                started
+                val loadedHash = runCatching { started.loadBundle() }.onFailure { started.close() }.getOrThrow()
+                started to loadedHash
             }
             runOnUiThread {
-                val started = result.getOrElse { status = it.toString(); return@runOnUiThread }
+                val (started, loadedHash) = result.getOrElse { status = it.toString(); return@runOnUiThread }
                 if (isDestroyed || isFinishing) return@runOnUiThread started.close()
                 engine = started
                 val linked = if (testing) FailFirst(started) else started
                 host = SurfaceHost(linked, text, registry)
+                if (devRequested) {
+                    devClient = DevClient(
+                        host = "127.0.0.1",
+                        port = 8089,
+                        target = BoltFfiDevTarget(started),
+                        surface = 1,
+                        initialHash = loadedHash,
+                        onStatus = { devStatus -> Log.i("PerigeeDev", devStatus.toString()) },
+                    ).also { it.start() }
+                }
             }
         }
-    }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        deliverChipEvent(intent)
     }
 
     override fun onStart() {
@@ -98,19 +113,19 @@ class MainActivity : ComponentActivity() {
         eventSubscription = null
         ChipHostNative.bridge.onActivityDestroyed(this)
         ChipHostNative.logState("detach")
+        devClient?.close()
+        devClient = null
         host?.dispose()
         engine?.close()
         super.onDestroy()
     }
 
-    private fun deliverChipEvent(intent: Intent?) {
-        val payload = intent?.getStringExtra(EXTRA_CHIP_EVENT) ?: return
-        intent.removeExtra(EXTRA_CHIP_EVENT)
-        ChipHostNative.bridge.deliver(ChipNativePlugin.EVENT_CHANNEL, Value.Str(payload))
-    }
+}
 
-    companion object {
-        const val EXTRA_CHIP_EVENT: String = "chipEvent"
+class ChipReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val payload = intent.getStringExtra("chipEvent") ?: return
+        ChipHostNative.bridge.deliver(ChipNativePlugin.EVENT_CHANNEL, Value.Str(payload))
     }
 }
 

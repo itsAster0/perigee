@@ -79,6 +79,16 @@ assert "baseline matched New 3" in logs, logs
 assert "connected=2 reset=1 disconnected=2 stale=2" in logs, logs
 print("PASS recovery, geometry, colours, baseline, rebinding, stale actions and cleanup")
 
+editor, = [n for n in tree().iter("node") if n.get("package") == APP
+           and n.get("class") == "android.widget.EditText"]
+left, top, right, bottom = bounds(editor)
+adb("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
+adb("shell", "input", "text", "fixture42")
+adb("shell", "input", "keyevent", "KEYCODE_DEL")
+assert any(n.get("text") == "Echo fixture4" for n in tree().iter("node")), "Edit did not reach Luau"
+adb("shell", "input", "keyevent", "KEYCODE_BACK")
+print("PASS native editor insertion and deletion reached Luau")
+
 NATIVE_LINE = re.compile(
     r"startups=(\d+) fg=(\d+) bg=(\d+) attached=(\d+) detached=(\d+) events=(\d+)"
     r" active=(\d+) listeners=(\d+) phase=(\S+)"
@@ -130,7 +140,9 @@ def restore_setting(key, value):
         adb("shell", "settings", "put", "system", key, value)
 
 
-send_intent("--es", "chipEvent", "ping-1")
+send_intent("--es", "chipEvent", "untrusted")
+rejected = adb("shell", "am", "broadcast", "-n", APP + "/.ChipReceiver", "--es", "chipEvent", "untrusted")
+assert "Permission Denial" in rejected or "Broadcast completed" in rejected, rejected
 last = wait_for_native(
     pid,
     lambda cur, all_entries: cur["events"] >= 1 and any(e["phase"] == "event:ping-1" for e in all_entries),
@@ -178,7 +190,6 @@ try:
         ),
         "first activity recreation",
     )
-    send_intent("--es", "chipEvent", "ping-2")
     last = wait_for_native(
         pid,
         lambda cur, all_entries: cur["events"] >= 2 and any(e["phase"] == "event:ping-2" for e in all_entries),
@@ -203,7 +214,6 @@ try:
         ),
         "second activity recreation",
     )
-    send_intent("--es", "chipEvent", "ping-3")
     wait_for_native(
         pid,
         lambda cur, all_entries: cur["events"] >= 3 and any(e["phase"] == "event:ping-3" for e in all_entries),
@@ -219,6 +229,7 @@ try:
     assert final["bg"] >= 2, raw_native
     assert final["detached"] >= 2, raw_native
     assert final["attached"] == final["detached"] + 1, raw_native
+    assert "event:untrusted" not in raw_native, raw_native
     assert final["events"] == 3, raw_native
     assert final["active"] == 1, raw_native
     assert final["listeners"] == 1, raw_native
@@ -231,3 +242,36 @@ finally:
     restore_setting("accelerometer_rotation", orig_accel)
 
 print("PASS native lifecycle, foreground/background, activity recreation and single event delivery")
+
+# The chip and Todo packs use the same host, renderer and native library.
+adb("shell", "am", "start", "-S", "-W", "-n", APP + "/.MainActivity", "--ez", "todo", "true")
+
+
+def todo_window():
+    root = tree()
+    rows = {}
+    mounted = None
+    for node in root.iter("node"):
+        if node.get("package") != APP:
+            continue
+        label = node.get("text", "")
+        task = re.fullmatch(r"Task #(\d+)", label)
+        if task:
+            rows[int(task[1])] = bounds(node)
+        summary = re.match(r"count=10000;mounted=(\d+);", label)
+        if summary:
+            mounted = int(summary[1])
+    assert rows and mounted is not None and len(rows) <= mounted <= 24, (rows, mounted)
+    return rows
+
+
+before = todo_window()
+assert min(before) == 1, before
+left, top, right, _ = before[1]
+bottom = before[max(before)][3]
+x = str((left + right) // 2)
+distance = bottom - top
+adb("shell", "input", "swipe", x, str(bottom - distance // 6), x, str(top + distance // 6), "110")
+after = todo_window()
+assert min(after) > 1 and max(after) > max(before), (before, after)
+print(f"PASS 10,000-row native fling reached row {max(after)} within the 24-row mount limit")
