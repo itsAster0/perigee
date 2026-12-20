@@ -2,7 +2,7 @@
 
 Perigee is an application framework built with Rust and Luau. Screens and UI logic live in strict
 Luau packs, a dedicated Rust engine thread runs the VM, UI tree, and Taffy layout, and native
-renderers draw the result—Jetpack Compose on Android today, with SwiftUI on iOS planned.
+renderers draw the result—Jetpack Compose on Android today, with UIKit on iOS planned.
 
 > **Status: early development (not ready for production use).**
 >
@@ -11,7 +11,7 @@ renderers draw the result—Jetpack Compose on Android today, with SwiftUI on iO
 >   component proof (`tests/external-plugin` + `tests/extension-host`).
 > - **Open / planned:** Remaining M1 gate measurements (TalkBack walkthrough, full benchmark
 >   matrix), M1.5 Rust modules/workers/subscriptions/native lifecycle, M2 Android navigation and
->   virtualized lists, M3 grants and real app integration, and M4 iOS SwiftUI.
+>   virtualized lists, M3 grants and real app integration, and M4 iOS UIKit.
 
 ## How it works
 
@@ -26,7 +26,7 @@ Rust engine thread (perigee-core)
         │  revisioned binary batches ▲ events, env, acks, sync text measure
 perigee-ffi + native adapter (BoltFFI, isolated behind Perigee interfaces)
         │
-Native renderer (android/perigee-compose; SwiftUI later)
+Native renderer (android/perigee-compose; UIKit later)
 ```
 
 - **Off the UI thread:** Lua execution, tree updates, Taffy layout, and text queries run on the

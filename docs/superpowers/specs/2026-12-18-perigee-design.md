@@ -2,7 +2,7 @@
 
 Perigee is a standalone, performance-first application framework for new projects. Its Rust
 engine runs strict Luau screens, lays them out with Taffy and draws them through platform
-renderers. Start with Compose on Android and SwiftUI on iOS.
+renderers. Start with Compose on Android and UIKit on iOS.
 
 *Perigee is the moon's closest point to Earth ("Lua" means moon): Lua as close to native as it gets.*
 
@@ -21,7 +21,7 @@ experimental abstractions when evidence warrants it. Honor documented support wi
 we offer them.
 
 - Screens are written once in Luau and look and feel native on each platform: Material 3 on
-  Android, SwiftUI with Liquid Glass on iOS 26.
+  Android, UIKit with Liquid Glass on iOS 26.
 - The engine knows a small, fixed set of general building blocks. Anything app-specific is a Lua
   component, or a native component the app registers.
 - UI can be updated without a store release, because it's script loaded from packs.
@@ -48,7 +48,7 @@ the engine.
 - The engine runs headless on a desktop for tests: the same Lua produces the same ops and rects
   with a fake measurer.
 - A renderer-neutral engine: ops, events, measurement and environment are plain data, with no
-  Compose or SwiftUI concepts. Platform specifics live only in the renderers and hosts.
+  Compose, UIKit or SwiftUI concepts. Platform specifics live only in the renderers and hosts.
 - A VM factory and a replaceable bundle provider keep runtime and delivery choices in the app.
   Add narrower delivery interfaces once real implementations establish the need.
 
@@ -75,8 +75,8 @@ the engine.
 
 - Luau through `mlua` with sandboxing, budgets and the interpreter by default. Rust
   edition 2024, Taffy for layout, BoltFFI as the first transport for Kotlin and Swift.
-- Android: Compose, minSdk 28. iOS (milestone 4): SwiftUI, iOS 17 minimum, Liquid Glass behind
-  `if #available(iOS 26, *)`.
+- Android: Compose, minSdk 28. iOS (milestone 4): UIKit + TextKit 2, iOS 17 minimum, Liquid
+  Glass (`UIGlassEffect` / `UIGlassContainerEffect`) behind `if #available(iOS 26, *)`.
 - Toolchains through `mise`. Use the Kotlin Toolchain without project Gradle files on Android
   and a Swift package plus an Xcode sample app on iOS.
 - MIT license.
@@ -140,7 +140,7 @@ perigee-ffi + native adapters (initially BoltFFI)
         │
 Perigee engine and callback interfaces
         │
-Android: perigee-compose        iOS: PerigeeSwiftUI
+Android: perigee-compose        iOS: PerigeeUIKit
 ```
 
 ### Repository
@@ -162,7 +162,7 @@ crates/perigee-test     fakes and harnesses (dev-dependency only)
 <plugin>/generated/     typed Luau modules, Rust validators and platform codecs
 lua/std/                @perigee/std runtime: signals, owners, components, Show/For/Catch
 android/                perigee-api contracts, perigee-boltffi adapter and perigee-compose renderer
-ios/                    PerigeeSwiftUI package (milestone 4)
+ios/                    PerigeeUIKit package (milestone 4)
 samples/cards/          the milestone app: lua/, android/, and bridge/ (its composition root)
 ```
 
@@ -355,9 +355,10 @@ return Preview
   current logical scope. See the [two-card example](../../research/reports/Styling%20and%20theming%20for%20Perigee.md#one-card-can-follow-two-themes).
 - Native resolves paint locally, including press, focus, disabled feedback and motion. Use
   Material 3 dynamic colour on eligible Android 12+ hosts when enabled, with light and dark
-  fallbacks. Resolve SwiftUI colours per scene. Keep materials such as iOS 26 glass on suitable
-  controls and navigation with ordinary native fallbacks. Map `body` to Material `bodyMedium`
-  and SwiftUI `.body`. Apps choose brands, presets, custom typography and saved preferences.
+  fallbacks. Resolve UIKit dynamic colours per scene trait collection. Keep materials such as
+  iOS 26 `UIGlassEffect` and `UIGlassContainerEffect` on suitable controls and navigation with
+  ordinary native fallbacks. Map `body` to Material `bodyMedium` and UIKit
+  `UIFont.TextStyle.body`. Apps choose brands, presets, custom typography and saved preferences.
 - Check light, dark and higher-contrast palettes after compositing. Target 4.5:1 for regular
   text and 3:1 for qualifying large text and essential control cues, subject to the
   [contrast criteria and exceptions](../../research/reports/Styling%20and%20theming%20for%20Perigee.md#native-defaults-protect-interaction-and-accessibility).
@@ -541,10 +542,13 @@ and IME sessions is outside this contract. See [renderer compatibility](../../AR
   recompose. A single custom `Layout` per parent places children at their rects with fixed
   constraints. The text measurer and the renderer share one function that turns a text spec into a
   `TextStyle`.
-- **iOS (SwiftUI, milestone 4):** one `@Observable` object per node. A custom `Layout` (the SwiftUI
-  protocol) places subviews at their rects. The text measurer (TextKit) and the renderer share one
-  function that turns a text spec into font attributes. If SwiftUI `Text` disagrees with TextKit in
-  the parity test, positioned text draws with TextKit through a representable view.
+- **iOS (UIKit, milestone 4):** one view/layer node per UI node placed directly at its Taffy
+  rect, avoiding a second declarative layout graph. The text measurer and the renderer share
+  one TextKit 2 (`NSTextLayoutManager`) typography recipe and reuse off-thread layouts for
+  drawing, avoiding colour-only relayout passes and supporting exact line height from iOS 17.
+  Controls use native UIKit primitives (`UIButton.Configuration`, `UIScrollView`, iOS 26
+  `UIGlassEffect`/`UIGlassContainerEffect`), with `UIHostingController` available for
+  SwiftUI-only islands.
 - Embedded native surfaces (maps, video, web views) follow the same tree for clipping, z-order, focus
   and modals. Test one under a sheet before promising general embedding.
 - In M3, a component may bind an opaque controller owned by a module. Commands and results
@@ -755,7 +759,7 @@ Not planned yet. These are the known questions, so nothing in the engine closes 
   work. Prove controller binding, rotation and owner cleanup with an external plugin.
   Build one real app screen, beyond the samples, on Perigee.
   Require release traces and an accessibility walkthrough.
-- **M4 · iOS.** SwiftUI host, navigation, text parity, VoiceOver and sample and pilot screens
+- **M4 · iOS.** UIKit host, navigation, TextKit 2 parity, VoiceOver and sample and pilot screens
   on the simulator. Build the renderer without the Swift adapter and run the common transport
   suite against the real adapter. Test app and scene delegate forwarding, plugin build requirements
   and fallback when an Android-only capability is absent.

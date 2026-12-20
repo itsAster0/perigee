@@ -773,7 +773,7 @@ through its Perigee API. Switching transports should change only the adapters an
     of transport bindings. *Plugins can ship unchanged across transports.*
 35. **Renderers depend on Perigee interfaces.** Only the Kotlin and Swift adapters import generated
     FFI bindings. They translate commands, callbacks, errors and ownership in both directions.
-    *Compose and SwiftUI can run against a fake engine without a native library.*
+    *Compose and UIKit can run against a fake engine without a native library.*
 36. **Every adapter passes the same conformance suite.** Replay shared protocol vectors and
     lifecycle scenarios through each implementation. *A replacement must preserve observable
     behavior, including failures and teardown.*
