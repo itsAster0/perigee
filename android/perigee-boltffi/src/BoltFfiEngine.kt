@@ -51,8 +51,11 @@ internal interface NativeHandle : AutoCloseable {
     fun components(): List<PerigeeComponent>
     fun mount(surface: UInt, headless: Boolean, environment: ByteArray, input: ByteArray?): PerigeeMount
     fun receive(message: ByteArray)
+    fun prepareDesign(mount: PerigeeMount, design: String?, overrides: List<PerigeeEntry>)
     fun updateInput(mount: PerigeeMount, value: ByteArray)
     fun dispose(mount: PerigeeMount)
+    fun reloadCandidate(candidate: ByteArray): String
+    fun inspect(surface: UInt): String
     fun stop()
     fun join()
 }
@@ -63,8 +66,12 @@ private class GeneratedHandle(private val native: NativeEngine) : NativeHandle {
     override fun mount(surface: UInt, headless: Boolean, environment: ByteArray, input: ByteArray?) =
         native.mount(surface, headless, environment, input)
     override fun receive(message: ByteArray) = native.receive(message)
+    override fun prepareDesign(mount: PerigeeMount, design: String?, overrides: List<PerigeeEntry>) =
+        native.prepareDesign(mount, design, overrides)
     override fun updateInput(mount: PerigeeMount, value: ByteArray) = native.updateInput(mount, value)
     override fun dispose(mount: PerigeeMount) = native.dispose(mount)
+    override fun reloadCandidate(candidate: ByteArray) = native.reloadCandidate(candidate)
+    override fun inspect(surface: UInt) = native.inspect(surface)
     override fun stop() = native.stop()
     override fun join() = native.join()
     override fun close() = native.close()
@@ -130,12 +137,21 @@ class BoltFfiEngine internal constructor(
         return call { it.mount(surface.toUInt(), headless, Protocol.encode(environment), data) }.api()
     }
 
+    override fun prepareDesign(mount: MountId, design: String?, overrides: Map<String, String>) =
+        call { it.prepareDesign(mount.generated(), design, entries(overrides)) }
+
     override fun updateInput(mount: MountId, value: Any?) {
         val data = Protocol.encodeData(value)
         call { it.updateInput(mount.generated(), data) }
     }
 
     override fun dispose(mount: MountId) = call { it.dispose(mount.generated()) }
+
+    /** Debug-only hot reload of an encoded candidate bundle. Returns the accepted bundle hash. */
+    fun reloadCandidate(candidate: ByteArray): String = call { it.reloadCandidate(candidate) }
+
+    /** Debug-only structural inspection of a live surface encoded as safe JSON. */
+    fun inspect(surface: Int = 1): String = call { it.inspect(surface.toUInt()) }
 
     private fun send(message: ToEngine) {
         val bytes = Protocol.encode(message)

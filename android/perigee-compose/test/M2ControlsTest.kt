@@ -2,9 +2,23 @@ package dev.perigee.compose
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.AlignmentLine
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import dev.perigee.api.Binding
 import dev.perigee.api.ColorPart
 import dev.perigee.api.ColorRole
@@ -25,6 +39,7 @@ import dev.perigee.api.ToRenderer
 import dev.perigee.builtins.BackOutcome
 import dev.perigee.builtins.BuiltinsPlatformPlugin
 import dev.perigee.builtins.FoundationButtonPlugin
+import dev.perigee.builtins.SliderBinding
 import dev.perigee.builtins.StackBackController
 import dev.perigee.builtins.TextInputBinding
 import dev.perigee.builtins.TextInputEditorState
@@ -32,6 +47,9 @@ import dev.perigee.builtins.ViewportThrottle
 import dev.perigee.builtins.activeStackChild
 import dev.perigee.builtins.contentScaleFor
 import dev.perigee.builtins.effectiveStackCanDismiss
+import dev.perigee.builtins.measureTextInput
+import dev.perigee.builtins.textInputKeyboardOptions
+import dev.perigee.builtins.textInputMeasureConstraints
 import dev.perigee.builtins.generated.ImageCodec
 import dev.perigee.builtins.generated.ImageFit
 import dev.perigee.builtins.generated.ImageProps
@@ -63,7 +81,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -516,21 +536,21 @@ class M2ControlsTest {
         assertEquals(220, islandReports[0].widthPx)
         assertEquals(96, islandReports[0].heightPx)
 
-        // Verify TextInputBinding.reset clears local state when handler generation bumps.
-        val editorNode = Node(
+        // Verify a separate standalone TextInput node with the same id is NOT reset by replay's batch.
+        val standaloneNode = Node(
             id = 9,
             binding = TextInputBinding,
             look = Look(TextInputProps(value = "Initial", editSeq = 3), dev.perigee.api.SharedProps(), emptyList(), stackEmitter),
             place = Place(PxRect(0, 0, 200, 48), null, measureRev = 11L),
         )
         @Suppress("UNCHECKED_CAST")
-        val inputScope = editorNode.scope as NodeScope<TextInputProps>
-        TextInputBinding.connect(inputScope)
-        val editorState = TextInputBinding.stateFor(inputScope)
-        editorState.onUserValueChange(TextFieldValue("dirty draft", TextRange(11)))
-        assertEquals("dirty draft", editorState.fieldValue.text)
+        val standaloneScope = standaloneNode.scope as NodeScope<TextInputProps>
+        TextInputBinding.connect(standaloneScope)
+        val standaloneState = TextInputBinding.stateFor(standaloneScope)
+        standaloneState.onUserValueChange(TextFieldValue("dirty draft", TextRange(11)))
+        assertEquals("dirty draft", standaloneState.fieldValue.text)
 
-        // Batch rebinding node 9 triggers TextInputBinding.reset(node) via SurfaceReplay.
+        // Batch rebinding node 9 on replay resets replay's node 9 without touching standaloneNode.
         replay.deliver(
             ToRenderer.Batch(
                 target = target,
@@ -543,9 +563,392 @@ class M2ControlsTest {
                 ),
             ),
         )
-        assertEquals("Rebound", editorState.fieldValue.text)
-        assertEquals(0, editorState.localSeq)
+        assertEquals("dirty draft", standaloneState.fieldValue.text)
+        TextInputBinding.disconnect(standaloneScope)
+        assertFalse(TextInputBinding.hasStateFor(standaloneScope))
 
         replay.detach()
+    }
+
+    @Test
+    fun two_simultaneous_surfaces_with_same_node_id_isolate_textInput_and_slider_state() {
+        val registry = PlatformRegistry(
+            listOf(BuiltinsPlatformPlugin()),
+            design = BuiltinsPlatformPlugin.DESIGN,
+        )
+        val choices = allBuiltinChoices(registry)
+        val components = registry.select(choices)
+        fun kindOf(component: String): Int = choices.indexOfFirst { it.name == component } + 1
+
+        val engine = FakeEngine(choices)
+        val surfaceA = SurfaceRenderer(engine, MountId(1, 1), components, {}, {})
+        val surfaceB = SurfaceRenderer(engine, MountId(2, 1), components, {}, {})
+        surfaceA.offer(surroundings())
+        surfaceB.offer(surroundings())
+        assertTrue(surfaceA.start())
+        assertTrue(surfaceB.start())
+
+        val targetA = engine.listeners[0].first
+        val targetB = engine.listeners[1].first
+
+        fun snapshotFor(target: Target, initialText: String, sliderValue: Double) = ToRenderer.Snapshot(
+            target = target,
+            revision = 1,
+            environment = 1,
+            nodes = listOf(
+                NodeRecord(
+                    id = 1,
+                    kind = kindOf("@perigee/view"),
+                    parent = null,
+                    props = emptyMap(),
+                    binding = Binding.None,
+                    rect = M2_RECT,
+                    content = null,
+                ),
+                NodeRecord(
+                    id = 7,
+                    kind = kindOf("@perigee/slider"),
+                    parent = 1,
+                    props = mapOf(
+                        1 to PropValue.Number(sliderValue),
+                        2 to PropValue.Number(0.0),
+                        3 to PropValue.Number(10.0),
+                    ),
+                    binding = Binding(1, eventMask(SliderCodec.ON_CHANGE, SliderCodec.ON_COMMIT)),
+                    rect = PxRect(0, 0, 120, 48),
+                    content = null,
+                ),
+                NodeRecord(
+                    id = 9,
+                    kind = kindOf("@perigee/text-input"),
+                    parent = 1,
+                    props = mapOf(
+                        1 to PropValue.Str(initialText),
+                        4 to PropValue.Bool(true),
+                        6 to PropValue.Whole(1),
+                    ),
+                    binding = Binding(1, eventMask(TextInputCodec.ON_EDIT, TextInputCodec.ON_SUBMIT)),
+                    rect = PxRect(0, 60, 200, 48),
+                    content = null,
+                    measureRev = 11L,
+                ),
+            ),
+        )
+
+        surfaceA.receiveForTest(snapshotFor(targetA, initialText = "Alpha", sliderValue = 2.0))
+        surfaceB.receiveForTest(snapshotFor(targetB, initialText = "Beta", sliderValue = 8.0))
+
+        @Suppress("UNCHECKED_CAST")
+        val sliderA = surfaceA.store[7]!!.scope as NodeScope<SliderProps>
+        @Suppress("UNCHECKED_CAST")
+        val sliderB = surfaceB.store[7]!!.scope as NodeScope<SliderProps>
+        @Suppress("UNCHECKED_CAST")
+        val inputA = surfaceA.store[9]!!.scope as NodeScope<TextInputProps>
+        @Suppress("UNCHECKED_CAST")
+        val inputB = surfaceB.store[9]!!.scope as NodeScope<TextInputProps>
+
+        assertEquals(7L, sliderA.id)
+        assertEquals(7L, sliderB.id)
+        assertNotSame(sliderA, sliderB)
+        assertEquals(9L, inputA.id)
+        assertEquals(9L, inputB.id)
+        assertNotSame(inputA, inputB)
+
+        val editorA = TextInputBinding.stateFor(inputA)
+        val editorB = TextInputBinding.stateFor(inputB)
+        assertNotSame(editorA, editorB)
+        assertEquals("Alpha", editorA.fieldValue.text)
+        assertEquals("Beta", editorB.fieldValue.text)
+
+        val reporterA = TextInputBinding.sizeReporterFor(inputA)
+        val reporterB = TextInputBinding.sizeReporterFor(inputB)
+        assertNotSame(reporterA, reporterB)
+
+        // Independent user drafts do not bleed across surfaces.
+        editorA.onUserValueChange(TextFieldValue("Alpha draft", TextRange(11)))
+        editorB.onUserValueChange(TextFieldValue("Beta draft", TextRange(10)))
+        assertEquals("Alpha draft", editorA.fieldValue.text)
+        assertEquals("Beta draft", editorB.fieldValue.text)
+
+        // Reporting the same size on surface A does not suppress surface B's report.
+        engine.sent.clear()
+        assertTrue(reporterA.report(inputA, inputA.measureRev, 200, 120))
+        assertTrue(reporterB.report(inputB, inputB.measureRev, 200, 120))
+        val reports = engine.sent.filterIsInstance<ToEngine.IslandReport>()
+        assertEquals(listOf(targetA, targetB), reports.map { it.target })
+
+        // Rebinding node 7 and node 9 on surface A resets ONLY surface A.
+        surfaceA.receiveForTest(
+            ToRenderer.Batch(
+                target = targetA,
+                base = 1,
+                revision = 2,
+                environment = 1,
+                ops = listOf(
+                    Op.Bind(7, Binding(2, eventMask(SliderCodec.ON_CHANGE, SliderCodec.ON_COMMIT))),
+                    Op.Set(9, mapOf(1 to PropValue.Str("Alpha reset"), 6 to PropValue.Whole(0))),
+                    Op.Bind(9, Binding(2, eventMask(TextInputCodec.ON_EDIT, TextInputCodec.ON_SUBMIT))),
+                ),
+            ),
+        )
+        assertEquals(1, SliderBinding.resetEpochFor(sliderA))
+        assertEquals(0, SliderBinding.resetEpochFor(sliderB))
+        assertEquals("Alpha reset", editorA.fieldValue.text)
+        assertEquals(0, editorA.localSeq)
+        assertNull(reporterA.lastReportedSize)
+        assertEquals("Beta draft", editorB.fieldValue.text)
+        assertEquals(2, editorB.localSeq)
+        assertEquals(IntSize(200, 120), reporterB.lastReportedSize)
+
+        // Stopping surface A disconnects only surface A; surface B keeps its state intact.
+        surfaceA.stop()
+        assertFalse(SliderBinding.hasStateFor(sliderA))
+        assertFalse(TextInputBinding.hasStateFor(inputA))
+        assertTrue(SliderBinding.hasStateFor(sliderB))
+        assertTrue(TextInputBinding.hasStateFor(inputB))
+        assertEquals(0, SliderBinding.resetEpochFor(sliderB))
+        assertEquals("Beta draft", TextInputBinding.stateFor(inputB).fieldValue.text)
+
+        // Rebinding surface B after surface A detached still resets surface B cleanly.
+        surfaceB.receiveForTest(
+            ToRenderer.Batch(
+                target = targetB,
+                base = 1,
+                revision = 2,
+                environment = 1,
+                ops = listOf(
+                    Op.Bind(7, Binding(2, eventMask(SliderCodec.ON_CHANGE, SliderCodec.ON_COMMIT))),
+                    Op.Set(9, mapOf(1 to PropValue.Str("Beta reset"), 6 to PropValue.Whole(0))),
+                    Op.Bind(9, Binding(2, eventMask(TextInputCodec.ON_EDIT, TextInputCodec.ON_SUBMIT))),
+                ),
+            ),
+        )
+        assertEquals(1, SliderBinding.resetEpochFor(sliderB))
+        assertEquals("Beta reset", editorB.fieldValue.text)
+
+        surfaceB.stop()
+        assertFalse(SliderBinding.hasStateFor(sliderB))
+        assertFalse(TextInputBinding.hasStateFor(inputB))
+    }
+
+    @Test
+    fun textInput_secure_keyboard_options_configure_password_ime() {
+        val plainSingle = textInputKeyboardOptions(TextInputProps(multiline = false, secure = false))
+        assertEquals(ImeAction.Done, plainSingle.imeAction)
+        assertNotEquals(KeyboardType.Password, plainSingle.keyboardType)
+        assertNotEquals(false, plainSingle.autoCorrectEnabled)
+
+        val plainMulti = textInputKeyboardOptions(TextInputProps(multiline = true, secure = false))
+        assertEquals(ImeAction.Default, plainMulti.imeAction)
+        assertNotEquals(KeyboardType.Password, plainMulti.keyboardType)
+
+        val secureSingle = textInputKeyboardOptions(TextInputProps(multiline = false, secure = true))
+        assertEquals(KeyboardType.Password, secureSingle.keyboardType)
+        assertEquals(false, secureSingle.autoCorrectEnabled)
+        assertEquals(KeyboardCapitalization.None, secureSingle.capitalization)
+        assertEquals(ImeAction.Done, secureSingle.imeAction)
+
+        val secureMulti = textInputKeyboardOptions(TextInputProps(multiline = true, secure = true))
+        assertEquals(KeyboardType.Password, secureMulti.keyboardType)
+        assertEquals(false, secureMulti.autoCorrectEnabled)
+        assertEquals(KeyboardCapitalization.None, secureMulti.capitalization)
+        assertEquals(ImeAction.Default, secureMulti.imeAction)
+    }
+
+    @Test
+    fun textInput_natural_multiline_sizing_ignores_imposed_estimate_and_reports_on_measureRev_change() {
+        val exact = exactly(200, 48)
+        val relaxed = textInputMeasureConstraints(exact)
+        assertEquals(200, relaxed.minWidth)
+        assertEquals(200, relaxed.maxWidth)
+        assertEquals(0, relaxed.minHeight)
+        assertEquals(Constraints.Infinity, relaxed.maxHeight)
+
+        val registry = PlatformRegistry(
+            listOf(BuiltinsPlatformPlugin()),
+            design = BuiltinsPlatformPlugin.DESIGN,
+        )
+        val choices = allBuiltinChoices(registry)
+        val components = registry.select(choices)
+        fun kindOf(component: String): Int = choices.indexOfFirst { it.name == component } + 1
+
+        val engine = FakeEngine(choices)
+        val renderer = SurfaceRenderer(engine, MountId(1, 1), components, {}, {})
+        renderer.offer(surroundings())
+        assertTrue(renderer.start())
+        val target = engine.listeners.single().first
+
+        renderer.receiveForTest(
+            ToRenderer.Snapshot(
+                target = target,
+                revision = 1,
+                environment = 1,
+                nodes = listOf(
+                    NodeRecord(
+                        id = 1,
+                        kind = kindOf("@perigee/view"),
+                        parent = null,
+                        props = emptyMap(),
+                        binding = Binding.None,
+                        rect = M2_RECT,
+                        content = null,
+                    ),
+                    NodeRecord(
+                        id = 9,
+                        kind = kindOf("@perigee/text-input"),
+                        parent = 1,
+                        props = mapOf(
+                            1 to PropValue.Str("Line 1\nLine 2\nLine 3"),
+                            4 to PropValue.Bool(true),
+                            6 to PropValue.Whole(1),
+                        ),
+                        binding = Binding(1, eventMask(TextInputCodec.ON_EDIT, TextInputCodec.ON_SUBMIT)),
+                        rect = PxRect(0, 0, 200, 48),
+                        content = null,
+                        measureRev = 11L,
+                    ),
+                ),
+            ),
+        )
+        engine.sent.clear()
+
+        @Suppress("UNCHECKED_CAST")
+        val inputScope = renderer.store[9]!!.scope as NodeScope<TextInputProps>
+        val reporter = TextInputBinding.sizeReporterFor(inputScope)
+        val measureScope = FakeMeasureScope()
+
+        var naturalHeight = 132
+        var lastChildConstraints: Constraints? = null
+        val fakeField = object : Measurable {
+            override val parentData: Any? = null
+            override fun measure(constraints: Constraints): Placeable {
+                lastChildConstraints = constraints
+                val measuredWidth = constraints.constrainWidth(200)
+                val measuredHeight = constraints.constrainHeight(naturalHeight)
+                return FakePlaceable(measuredWidth, measuredHeight)
+            }
+            override fun minIntrinsicWidth(height: Int) = 200
+            override fun maxIntrinsicWidth(height: Int) = 200
+            override fun minIntrinsicHeight(width: Int) = naturalHeight
+            override fun maxIntrinsicHeight(width: Int) = naturalHeight
+        }
+
+        // Initial exact placement imposes the 200x48 engine estimate; measureTextInput must
+        // measure natural height (132) instead of echoing 48, while keeping outer layout 200x48.
+        val initialResult = measureScope.measureTextInput(inputScope, reporter, fakeField, exactly(200, 48))
+        assertEquals(200, initialResult.width)
+        assertEquals(48, initialResult.height)
+        assertEquals(Constraints(200, 200, 0, Constraints.Infinity), lastChildConstraints)
+        assertEquals(
+            listOf<ToEngine>(
+                ToEngine.IslandReport(target, node = 9, environment = 1, measureRev = 11L, sequence = 1L, widthPx = 200, heightPx = 132),
+            ),
+            engine.sent,
+        )
+        engine.sent.clear()
+
+        // Engine adopts 200x132 under the same measureRev: no duplicate report.
+        renderer.receiveForTest(
+            ToRenderer.Batch(
+                target = target,
+                base = 1,
+                revision = 2,
+                environment = 1,
+                ops = listOf(Op.Place(9, PxRect(0, 0, 200, 132), null, measureRev = 11L)),
+            ),
+        )
+        engine.sent.clear()
+        val settledResult = measureScope.measureTextInput(inputScope, reporter, fakeField, exactly(200, 132))
+        assertEquals(200, settledResult.width)
+        assertEquals(132, settledResult.height)
+        assertEquals(emptyList(), engine.sent.filterIsInstance<ToEngine.IslandReport>())
+
+        // Multiline edit grows natural height while exact placement is still 200x132.
+        naturalHeight = 180
+        val grownResult = measureScope.measureTextInput(inputScope, reporter, fakeField, exactly(200, 132))
+        assertEquals(200, grownResult.width)
+        assertEquals(132, grownResult.height)
+        assertEquals(
+            listOf<ToEngine>(
+                ToEngine.IslandReport(target, node = 9, environment = 1, measureRev = 11L, sequence = 2L, widthPx = 200, heightPx = 180),
+            ),
+            engine.sent,
+        )
+        engine.sent.clear()
+
+        // Deleting lines shrinks natural height back down despite taller exact placement 200x180.
+        naturalHeight = 56
+        measureScope.measureTextInput(inputScope, reporter, fakeField, exactly(200, 180))
+        assertEquals(
+            listOf<ToEngine>(
+                ToEngine.IslandReport(target, node = 9, environment = 1, measureRev = 11L, sequence = 3L, widthPx = 200, heightPx = 56),
+            ),
+            engine.sent,
+        )
+        engine.sent.clear()
+
+        // Measure revision bump with unchanged natural size (200x56) MUST emit a fresh report.
+        renderer.receiveForTest(
+            ToRenderer.Batch(
+                target = target,
+                base = 2,
+                revision = 3,
+                environment = 1,
+                ops = listOf(Op.Place(9, PxRect(0, 0, 200, 56), null, measureRev = 12L)),
+            ),
+        )
+        engine.sent.clear()
+        measureScope.measureTextInput(inputScope, reporter, fakeField, exactly(200, 56))
+        assertEquals(
+            listOf<ToEngine>(
+                ToEngine.IslandReport(target, node = 9, environment = 1, measureRev = 12L, sequence = 1L, widthPx = 200, heightPx = 56),
+            ),
+            engine.sent,
+        )
+        engine.sent.clear()
+
+        // Repeating the same (measureRev, size) does not duplicate the fresh report.
+        measureScope.measureTextInput(inputScope, reporter, fakeField, exactly(200, 56))
+        assertEquals(emptyList(), engine.sent.filterIsInstance<ToEngine.IslandReport>())
+
+        // Non-positive dimensions or null measureRev are ignored.
+        naturalHeight = 0
+        measureScope.measureTextInput(inputScope, reporter, fakeField, exactly(200, 56))
+        assertEquals(emptyList(), engine.sent.filterIsInstance<ToEngine.IslandReport>())
+
+        renderer.stop()
+    }
+}
+
+private class FakePlaceable(width: Int, height: Int) : Placeable() {
+    init {
+        measuredSize = IntSize(width, height)
+    }
+
+    override fun get(alignmentLine: AlignmentLine): Int = AlignmentLine.Unspecified
+
+    override fun placeAt(
+        position: IntOffset,
+        zIndex: Float,
+        layerBlock: (androidx.compose.ui.graphics.GraphicsLayerScope.() -> Unit)?,
+    ) = Unit
+}
+
+private class FakeMeasureScope : MeasureScope {
+    override val density: Float = 1f
+    override val fontScale: Float = 1f
+    override val layoutDirection: LayoutDirection = LayoutDirection.Ltr
+
+    override fun layout(
+        width: Int,
+        height: Int,
+        alignmentLines: Map<AlignmentLine, Int>,
+        rulers: (androidx.compose.ui.layout.RulerScope.() -> Unit)?,
+        placementBlock: Placeable.PlacementScope.() -> Unit,
+    ): MeasureResult = object : MeasureResult {
+        override val width: Int = width
+        override val height: Int = height
+        override val alignmentLines: Map<AlignmentLine, Int> = alignmentLines
+        override fun placeChildren() = Unit
     }
 }

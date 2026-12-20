@@ -61,6 +61,9 @@ internal val DEFAULT_CONTROL_METRICS: Map<String, ControlMetrics> = mapOf(
     "switch" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 52f, 32f),
     "slider" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 120f, 48f),
     "image" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 48f, 48f),
+    "screen.bar" to ControlMetrics(Edges(0f, 64f, 0f, 0f), 0f, 64f),
+    "screen.bar.large_title" to ControlMetrics(Edges(0f, 152f, 0f, 0f), 0f, 152f),
+    "tabs.bar" to ControlMetrics(Edges(0f, 0f, 0f, 80f), 0f, 80f),
 )
 
 /** Follows everything in the host that a surface depends on. */

@@ -8,6 +8,7 @@ import dev.perigee.api.ComponentChoice
 import dev.perigee.api.ComponentCodec
 import dev.perigee.api.ControlMetrics
 import dev.perigee.api.Edges
+import dev.perigee.api.ControlKind
 import dev.perigee.api.ErrorCode
 import dev.perigee.api.EventPayload
 import dev.perigee.api.MessageListener
@@ -45,6 +46,7 @@ private class AltPadBinding(
     val journal: MutableList<String> = ArrayList(),
 ) : ComponentBinding<PadProps> {
     var onConnect: (NodeScope<PadProps>) -> Unit = {}
+    var onDisconnect: (NodeScope<PadProps>) -> Unit = {}
 
     @Composable
     override fun Render(node: NodeScope<PadProps>, modifier: Modifier) = Unit
@@ -59,6 +61,7 @@ private class AltPadBinding(
     }
 
     override fun disconnect(node: NodeScope<PadProps>) {
+        onDisconnect(node)
         journal += "disconnect $id ${node.id}"
     }
 }
@@ -82,6 +85,43 @@ private object StaleFingerprintCodec : ComponentCodec<PadProps> {
 }
 
 class M2FeaturesTest {
+    @Test
+    fun an_environment_for_a_retired_link_leaves_recovery_to_the_engine() {
+        val rig = Rig().start()
+        rig.engine.onSend = { message ->
+            if (message is ToEngine.Surroundings) throw PerigeeException(ErrorCode.Retired, "retired")
+        }
+        rig.renderer.offer(surroundings(width = 500))
+        assertEquals(emptyList(), rig.problems)
+        rig.engine.onSend = {}
+        rig.renderer.recover("lost")
+        assertEquals(2, rig.engine.listeners.size)
+        assertEquals(emptyList(), rig.problems)
+    }
+
+    @Test
+    fun cleanup_after_a_failed_publish_names_the_last_good_frame() {
+        val rig = Rig().start()
+        fun snapshot(revision: Long, vararg pads: Long) = ToRenderer.Snapshot(
+            Target(1, 1, 1), revision, environment = 1,
+            nodes = listOf(NodeRecord(1, VIEW, null, emptyMap(), Binding.None, RECT, null)) +
+                pads.map { NodeRecord(it, PAD, 1, emptyMap(), Binding(1, 1), RECT, null) },
+        )
+        rig.renderer.receiveForTest(snapshot(1, 2))
+        rig.engine.sent.clear()
+        rig.pad.onConnect = { pad ->
+            pad.emitter.emit(EventPayload.of(1))
+            error("broken")
+        }
+        rig.pad.onDisconnect = { if (it.id == 2L) it.emitter.emit(EventPayload.of(1)) }
+        rig.renderer.receiveForTest(snapshot(2, 2, 3))
+        // An event also acknowledges its frame, so none may name the broken one.
+        val events = rig.engine.sent.filterIsInstance<ToEngine.Event>()
+        assertTrue(events.isNotEmpty(), "the cleanup event goes out")
+        assertEquals(setOf(2L to 1L), events.map { it.node to it.observed }.toSet())
+        assertEquals(2, rig.engine.listeners.size, "and the renderer starts over")
+    }
+
     @Test
     fun nodeScope_reportSize_captures_identities_sequences_and_bounds() {
         val rig = Rig()
@@ -255,6 +295,7 @@ class M2FeaturesTest {
         // Valid live switch: overrides @test/pad to @test/round-pad (same ControlMetrics sizes!)
         // and button to @perigee/foundation-button on the SAME mount.
         engine.sent.clear()
+        primaryPad.onDisconnect = { it.emitter.emit(EventPayload.of(1)) }
         host.selectDesign(
             design = "@perigee/material",
             overrides = mapOf(
@@ -263,6 +304,10 @@ class M2FeaturesTest {
             ),
         )
         assertEquals(initialMount, host.mount, "switch keeps the same mount")
+        val cleanup = engine.sent.indexOfFirst { it is ToEngine.Event && it.target.attachment == 1L }
+        val detached = engine.sent.indexOfFirst { it is ToEngine.Control && it.kind == ControlKind.Detach }
+        assertTrue(cleanup in 0 until detached, "a control's cleanup event goes out before the detach")
+        assertEquals(1, (engine.sent[cleanup] as ToEngine.Event).observed)
         assertEquals(firstAttachmentCount + 1, engine.listeners.size, "attachment replaced once")
 
         // New attachment must offer a distinct Metrics.generation even when sizes match.
@@ -337,6 +382,15 @@ class M2FeaturesTest {
         )
         assertSame(primaryPad, host.renderer!!.store[2]!!.binding)
 
+        engine.inputError = PerigeeException(ErrorCode.Full, "queue full")
+        assertEquals(ErrorCode.Full, assertFailsWith<PerigeeException> { host.updateInput("new") }.code)
+        // The mount can end before its `Failed` event reaches the main thread.
+        for (code in listOf(ErrorCode.NoMount, ErrorCode.Stopped)) {
+            engine.inputError = PerigeeException(code, "ended")
+            host.updateInput("for the retry")
+        }
+        engine.inputError = null
+
         // Switch to crashing provider: attach succeeds (attachment #2), then takeover snapshot crashes in connect().
         host.selectDesign(design = "@perigee/material", overrides = mapOf("@test/pad" to "@test/crash-pad"))
         assertEquals(2, engine.listeners.size)
@@ -350,6 +404,7 @@ class M2FeaturesTest {
             ),
         )
 
+        assertEquals(listOf(crashingPad.id, primaryPad.id), engine.prepared.map { it["@test/pad"] })
         // Rollback must have restored primaryPad on a fresh attachment (#3) with zero problem!
         assertNull(host.problem, "successful rollback avoids native fallback problem")
         assertEquals(3, engine.listeners.size)
@@ -364,6 +419,17 @@ class M2FeaturesTest {
         )
         assertSame(primaryPad, host.renderer!!.store[2]!!.binding)
         assertNull(host.problem)
+
+        engine.onSend = { message ->
+            if (message is ToEngine.Surroundings && message.target.attachment == 4L) {
+                throw PerigeeException(ErrorCode.Invalid, "environment refused")
+            }
+        }
+        host.selectDesign(design = "@perigee/material", overrides = mapOf("@test/pad" to crashingPad.id))
+        assertEquals(5, engine.listeners.size)
+        assertEquals(primaryPad.id, engine.prepared.last()["@test/pad"])
+        assertNull(host.problem)
+        engine.onSend = {}
 
         // Also test immediate attach failure rollback -> native recovery if rollback attach also fails.
         var failAttach = true

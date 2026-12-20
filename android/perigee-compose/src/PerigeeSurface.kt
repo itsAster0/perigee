@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import dev.perigee.api.ControlMetrics
+import dev.perigee.api.ErrorCode
 import dev.perigee.api.MountEvent
 import dev.perigee.api.MountEventKind
 import dev.perigee.api.MountId
@@ -57,6 +58,7 @@ class SurfaceHost internal constructor(
     ) : this(engine, textPort, registry, surface, input, onEvent, ::postToMain)
 
     private val registry: PlatformRegistry = registry
+    private var activeDesign = registry.design
     private var components: List<ComponentBinding<*>> = registry.select(engine.components)
     internal var controls by mutableStateOf(controlMetrics(components))
         private set
@@ -168,6 +170,18 @@ class SurfaceHost internal constructor(
         val nextKey = selectionKeyOf(nextComponents)
         val currentMount = mount
         val prevRenderer = renderer
+        val prevDesign = activeDesign
+        val prevSurroundings = lastSurroundings
+        val nextSurroundings = prevSurroundings?.let { preparedSurroundings(it, nextControls, nextKey) }
+        prevRenderer?.pauseInput()
+        try {
+            prevRenderer?.drainAccepted()
+            currentMount?.let { prepare(it, design, nextComponents) }
+        } catch (error: Exception) {
+            prevRenderer?.resumeInput()
+            throw error
+        }
+        activeDesign = design
         if (currentMount == null || prevRenderer == null) {
             components = nextComponents
             controls = nextControls
@@ -178,24 +192,26 @@ class SurfaceHost internal constructor(
         val prevComponents = components
         val prevControls = controls
         val prevKey = selectionKey
-        val prevSurroundings = lastSurroundings
-
-        // Pause new input and drain accepted edits in order before replacing the attachment.
-        prevRenderer.pauseInput()
-        prevRenderer.drainAccepted()
         prevRenderer.stop()
 
-        val nextSurroundings = prevSurroundings?.let { preparedSurroundings(it, nextControls, nextKey) }
         components = nextComponents
         controls = nextControls
         selectionKey = nextKey
         if (nextSurroundings != null) lastSurroundings = nextSurroundings
 
-        val rollback: (String) -> Unit = { reason ->
+        val rollback: (String) -> Unit = rollback@{ reason ->
+            activeDesign = prevDesign
             components = prevComponents
             controls = prevControls
             selectionKey = prevKey
             if (prevSurroundings != null) lastSurroundings = prevSurroundings
+            try {
+                prepare(currentMount, prevDesign, prevComponents)
+            } catch (error: PerigeeException) {
+                renderer = null
+                problem = SurfaceProblem(error.code.name.lowercase(), error.message.orEmpty())
+                return@rollback
+            }
             val restored = SurfaceRenderer(
                 engine, currentMount, prevComponents, post, { problem = it }, repairAllowance,
             )
@@ -214,6 +230,10 @@ class SurfaceHost internal constructor(
         renderer = takeover
         nextSurroundings?.let(takeover::offer)
         takeover.start()
+    }
+
+    private fun prepare(mount: MountId, design: String?, bindings: List<ComponentBinding<*>>) {
+        engine.prepareDesign(mount, design, bindings.associate { it.codec.name to it.id })
     }
 
     private fun preparedSurroundings(
@@ -240,7 +260,15 @@ class SurfaceHost internal constructor(
 
     private fun start(surroundings: Surroundings): MountId? = try {
         repairAllowance.reset()
-        engine.mount(surface, surroundings.environment, input).also { mount = it }
+        engine.mount(surface, surroundings.environment, input).also { created ->
+            try {
+                if (components != registry.select(engine.components)) prepare(created, activeDesign, components)
+                mount = created
+            } catch (error: PerigeeException) {
+                end(created)
+                throw error
+            }
+        }
     } catch (error: PerigeeException) {
         problem = SurfaceProblem(error.code.name.lowercase(), error.message.orEmpty())
         null
@@ -248,13 +276,13 @@ class SurfaceHost internal constructor(
 
     /** New data for the scripts. They see the newest only. */
     fun updateInput(value: Any?) {
-        input = value
-        val mount = mount ?: return
         try {
-            engine.updateInput(mount, value)
-        } catch (_: PerigeeException) {
-            // It just ended. The next mount starts with this value.
+            mount?.let { engine.updateInput(it, value) }
+        } catch (error: PerigeeException) {
+            // The mount ended first. `heard` reports that soon, and a retry starts with this value.
+            if (error.code != ErrorCode.NoMount && error.code != ErrorCode.Stopped) throw error
         }
+        input = value
     }
 
     /** Call it once a usable screen is visible: not a spinner, nor an error. */

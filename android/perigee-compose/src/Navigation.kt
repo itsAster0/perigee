@@ -5,9 +5,10 @@ import android.content.ContextWrapper
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.OnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.ModalBottomSheet
@@ -25,10 +26,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import dev.perigee.api.ColorPart
 import dev.perigee.api.ColorRole
+import dev.perigee.api.ControlMetrics
+import dev.perigee.api.Edges
 import dev.perigee.builtins.generated.ScreenCodec
 import dev.perigee.builtins.generated.ScreenProps
 import dev.perigee.builtins.generated.SheetCodec
@@ -47,7 +52,8 @@ import dev.perigee.compose.LocalTextEnvironment
 import dev.perigee.compose.LocalTheme
 import dev.perigee.compose.Node
 import dev.perigee.compose.NodeScope
-import java.util.concurrent.ConcurrentHashMap
+import java.util.Collections
+import java.util.WeakHashMap
 
 /** Result of handling a back gesture on a navigation stack. */
 internal sealed interface BackOutcome {
@@ -65,9 +71,11 @@ internal class StackBackController {
     private var nextToken: Int = 1
     var activeToken: Int? = null
         private set
+    private var activeEmitter: Emitter? = null
 
     fun handleBack(canDismiss: Boolean, emitter: Emitter): BackOutcome {
         if (!canDismiss) {
+            cancelPredictiveBack(emitter)
             emitter.emit(StackCodec.onBackBlocked())
             return BackOutcome.Blocked
         }
@@ -75,17 +83,23 @@ internal class StackBackController {
             emitter.emit(StackCodec.onTransition(it, StackOnTransitionPhase.Begin))
         }
         activeToken = null
+        activeEmitter = null
         emitter.emit(StackCodec.onTransition(token, StackOnTransitionPhase.Commit))
         return BackOutcome.Committed(token)
     }
 
     fun beginPredictiveBack(canDismiss: Boolean, emitter: Emitter): Int? {
         if (!canDismiss) {
+            cancelPredictiveBack(emitter)
             emitter.emit(StackCodec.onBackBlocked())
             return null
         }
+        if (activeToken != null) {
+            cancelPredictiveBack(emitter)
+        }
         val token = allocateToken()
         activeToken = token
+        activeEmitter = emitter
         emitter.emit(StackCodec.onTransition(token, StackOnTransitionPhase.Begin))
         return token
     }
@@ -93,19 +107,24 @@ internal class StackBackController {
     fun commitPredictiveBack(emitter: Emitter): Int? {
         val token = activeToken ?: return null
         activeToken = null
+        activeEmitter = null
         emitter.emit(StackCodec.onTransition(token, StackOnTransitionPhase.Commit))
         return token
     }
 
-    fun cancelPredictiveBack(emitter: Emitter): Int? {
+    fun cancelPredictiveBack(emitter: Emitter? = null): Int? {
         val token = activeToken ?: return null
+        val target = emitter ?: activeEmitter
         activeToken = null
-        emitter.emit(StackCodec.onTransition(token, StackOnTransitionPhase.Cancel))
+        activeEmitter = null
+        target?.emit(StackCodec.onTransition(token, StackOnTransitionPhase.Cancel))
         return token
     }
 
-    fun reset() {
+    fun reset(emitter: Emitter? = null) {
+        cancelPredictiveBack(emitter)
         activeToken = null
+        activeEmitter = null
     }
 
     private fun allocateToken(): Int = nextToken++
@@ -162,7 +181,10 @@ private fun SystemBackHandler(
     callback.isEnabled = enabled
     DisposableEffect(owner, callback) {
         owner.onBackPressedDispatcher.addCallback(callback)
-        onDispose { callback.remove() }
+        onDispose {
+            callback.remove()
+            currentOnCancel?.invoke()
+        }
     }
 }
 
@@ -172,36 +194,59 @@ internal object StackBinding : ComponentBinding<StackProps> {
     override val design = BuiltinsPlatformPlugin.DESIGN
     override val behaviors = listOf("navigation", "predictive_back")
 
-    private val controllers = ConcurrentHashMap<Long, StackBackController>()
+    private val controllers = Collections.synchronizedMap(
+        WeakHashMap<NodeScope<StackProps>, StackBackController>(),
+    )
 
-    internal fun controllerFor(id: Long): StackBackController =
-        controllers.computeIfAbsent(id) { StackBackController() }
+    internal fun controllerFor(node: NodeScope<StackProps>): StackBackController =
+        synchronized(controllers) {
+            controllers.getOrPut(node) { StackBackController() }
+        }
+
+    override fun connect(node: NodeScope<StackProps>) {
+        val controller = controllerFor(node)
+        val pending = node.props.pendingToken
+        if (pending > 0 && controller.activeToken == null) {
+            node.emitter.emit(StackCodec.onTransition(pending, StackOnTransitionPhase.Cancel))
+        }
+    }
 
     override fun reset(node: NodeScope<StackProps>) {
-        controllers[node.id]?.reset()
+        val controller = synchronized(controllers) { controllers[node] }
+        controller?.reset(node.emitter)
     }
 
     override fun disconnect(node: NodeScope<StackProps>) {
-        controllers.remove(node.id)
+        val controller = synchronized(controllers) { controllers.remove(node) }
+        controller?.cancelPredictiveBack(node.emitter)
     }
 
     @Composable
     override fun Render(node: NodeScope<StackProps>, modifier: Modifier) {
         val props = node.props
         val emitter = node.emitter
+        val currentEmitter by rememberUpdatedState(emitter)
         val children = node.node.look.children
         val active = activeStackChild(children, props.activeId)
         val canDismiss = effectiveStackCanDismiss(props, active)
-        val controller = controllerFor(node.id)
+        val controller = controllerFor(node)
         val handlesBack = emitter.handles(StackCodec.ON_BACK_BLOCKED) ||
             emitter.handles(StackCodec.ON_TRANSITION) ||
             (active?.look?.emitter?.handles(ScreenCodec.ON_BACK_BLOCKED) == true)
+        val canPredictBack = handlesBack && children.size > 1 && canDismiss
+
+        DisposableEffect(node, canPredictBack) {
+            if (!canPredictBack) {
+                controller.cancelPredictiveBack(currentEmitter)
+            }
+            onDispose {}
+        }
 
         SystemBackHandler(
             enabled = handlesBack && (children.size > 1 || !canDismiss),
             onBackStarted = {
                 if (canDismiss) {
-                    controller.beginPredictiveBack(true, emitter)
+                    controller.beginPredictiveBack(true, currentEmitter)
                 }
             },
             onBack = {
@@ -212,13 +257,13 @@ internal object StackBinding : ComponentBinding<StackProps> {
                             screen.look.emitter.emit(ScreenCodec.onBackBlocked())
                         }
                     }
-                    controller.handleBack(false, emitter)
+                    controller.handleBack(false, currentEmitter)
                 } else {
-                    controller.handleBack(true, emitter)
+                    controller.handleBack(true, currentEmitter)
                 }
             },
             onBackCancelled = {
-                controller.cancelPredictiveBack(emitter)
+                controller.cancelPredictiveBack(currentEmitter)
             },
         )
 
@@ -230,18 +275,54 @@ internal object StackBinding : ComponentBinding<StackProps> {
     }
 }
 
+internal const val TOP_BAR_HEIGHT_DP: Float = 64f
+internal const val LARGE_TOP_BAR_HEIGHT_DP: Float = 152f
+internal const val TAB_BAR_HEIGHT_DP: Float = 80f
+
+internal val SCREEN_TOP_BAR_METRICS = ControlMetrics(
+    inset = Edges(0f, TOP_BAR_HEIGHT_DP, 0f, 0f),
+    minWidth = 0f,
+    minHeight = TOP_BAR_HEIGHT_DP,
+)
+
+internal val SCREEN_LARGE_TOP_BAR_METRICS = ControlMetrics(
+    inset = Edges(0f, LARGE_TOP_BAR_HEIGHT_DP, 0f, 0f),
+    minWidth = 0f,
+    minHeight = LARGE_TOP_BAR_HEIGHT_DP,
+)
+
+internal val TABS_BAR_METRICS = ControlMetrics(
+    inset = Edges(0f, 0f, 0f, TAB_BAR_HEIGHT_DP),
+    minWidth = 0f,
+    minHeight = TAB_BAR_HEIGHT_DP,
+)
+
+internal fun screenBarHeightDp(props: ScreenProps): Float = when {
+    props.title.isBlank() -> 0f
+    props.largeTitle -> LARGE_TOP_BAR_HEIGHT_DP
+    else -> TOP_BAR_HEIGHT_DP
+}
+
+internal fun tabsBarHeightDp(props: TabsProps): Float =
+    if (parseTabLabels(props.labels).isEmpty()) 0f else TAB_BAR_HEIGHT_DP
+
 internal object ScreenBinding : ComponentBinding<ScreenProps> {
     override val codec = ScreenCodec
     override val id = "@perigee/material-screen"
     override val design = BuiltinsPlatformPlugin.DESIGN
     override val behaviors = listOf("navigation", "top_bar")
+    override val metrics = mapOf(
+        "screen.bar" to SCREEN_TOP_BAR_METRICS,
+        "screen.bar.large_title" to SCREEN_LARGE_TOP_BAR_METRICS,
+    )
 
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     override fun Render(node: NodeScope<ScreenProps>, modifier: Modifier) {
         val props = node.props
         val theme = LocalTheme.current
-        if (props.title.isEmpty()) {
+        val barHeight = screenBarHeightDp(props)
+        if (barHeight <= 0f) {
             Children(node, modifier)
             return
         }
@@ -251,19 +332,28 @@ internal object ScreenBinding : ComponentBinding<ScreenProps> {
             containerColor = surface,
             titleContentColor = ink,
         )
-        Column(modifier) {
+        Box(modifier) {
+            // Children already carry Rust-resolved rects offset below the top bar chrome.
+            Children(node, Modifier.fillMaxSize())
+            val barModifier = Modifier
+                .align(Alignment.TopStart)
+                .fillMaxWidth()
+                .height(barHeight.dp)
             if (props.largeTitle) {
                 LargeTopAppBar(
                     title = { Text(props.title) },
+                    modifier = barModifier,
+                    windowInsets = WindowInsets(0, 0, 0, 0),
                     colors = colors,
                 )
             } else {
                 TopAppBar(
                     title = { Text(props.title) },
+                    modifier = barModifier,
+                    windowInsets = WindowInsets(0, 0, 0, 0),
                     colors = colors,
                 )
             }
-            Children(node, Modifier.weight(1f).fillMaxWidth())
         }
     }
 }
@@ -279,6 +369,7 @@ internal object TabsBinding : ComponentBinding<TabsProps> {
     override val id = "@perigee/material-tabs"
     override val design = BuiltinsPlatformPlugin.DESIGN
     override val behaviors = listOf("navigation", "tabs")
+    override val metrics = mapOf("tabs.bar" to TABS_BAR_METRICS)
 
     @Composable
     override fun Render(node: NodeScope<TabsProps>, modifier: Modifier) {
@@ -286,33 +377,42 @@ internal object TabsBinding : ComponentBinding<TabsProps> {
         val emitter = node.emitter
         val theme = LocalTheme.current
         val tabs = remember(props.labels) { parseTabLabels(props.labels) }
+        if (tabs.isEmpty()) {
+            Children(node, modifier)
+            return
+        }
         val surface = theme.resolve(ColorRole.Surface, ColorPart.Fill)
         val ink = theme.resolve(ColorRole.Surface, ColorPart.Ink)
         val accent = theme.resolve(ColorRole.Accent, ColorPart.Fill)
         val accentInk = theme.resolve(ColorRole.Accent, ColorPart.Ink)
 
-        Column(modifier) {
-            Box(Modifier.weight(1f).fillMaxWidth()) {
-                Children(node, Modifier.fillMaxSize())
-            }
-            if (tabs.isNotEmpty()) {
-                NavigationBar(containerColor = surface, contentColor = ink) {
-                    for (tab in tabs) {
-                        val isSelected = tab == props.selected
-                        NavigationBarItem(
-                            selected = isSelected,
-                            onClick = { emitter.emit(TabsCodec.onSelect(tab)) },
-                            icon = {},
-                            label = { Text(tab) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedTextColor = accent,
-                                unselectedTextColor = ink,
-                                indicatorColor = accent.copy(alpha = 0.16f),
-                                selectedIconColor = accentInk,
-                                unselectedIconColor = ink,
-                            ),
-                        )
-                    }
+        Box(modifier) {
+            // Children already carry Rust-resolved rects sized above the bottom navigation bar.
+            Children(node, Modifier.fillMaxSize())
+            NavigationBar(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .height(TAB_BAR_HEIGHT_DP.dp),
+                containerColor = surface,
+                contentColor = ink,
+                windowInsets = WindowInsets(0, 0, 0, 0),
+            ) {
+                for (tab in tabs) {
+                    val isSelected = tab == props.selected
+                    NavigationBarItem(
+                        selected = isSelected,
+                        onClick = { emitter.emit(TabsCodec.onSelect(tab)) },
+                        icon = {},
+                        label = { Text(tab) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedTextColor = accent,
+                            unselectedTextColor = ink,
+                            indicatorColor = accent.copy(alpha = 0.16f),
+                            selectedIconColor = accentInk,
+                            unselectedIconColor = ink,
+                        ),
+                    )
                 }
             }
         }

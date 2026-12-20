@@ -28,18 +28,31 @@ class BoltFfiEngineTest {
     private class FakeNative(
         private val onComponents: () -> List<PerigeeComponent> = { emptyList() },
         private val onStop: () -> Unit = {},
+        private val onReloadCandidate: (ByteArray) -> String = { "0".repeat(64) },
+        private val onInspect: (UInt) -> String = { """{"surface":1,"reload_state":"fresh"}""" },
     ) : NativeHandle {
         var stopped = false
         var joined = false
         var closed = false
+        var lastReloadBytes: ByteArray? = null
+        var lastInspectedSurface: UInt? = null
 
         override fun loadBundle(targeting: List<PerigeeEntry>) = "hash"
         override fun components() = onComponents()
         override fun mount(surface: UInt, headless: Boolean, environment: ByteArray, input: ByteArray?) =
             PerigeeMount(surface, 1u)
         override fun receive(message: ByteArray) = Unit
+        override fun prepareDesign(mount: PerigeeMount, design: String?, overrides: List<PerigeeEntry>) = Unit
         override fun updateInput(mount: PerigeeMount, value: ByteArray) = Unit
         override fun dispose(mount: PerigeeMount) = Unit
+        override fun reloadCandidate(candidate: ByteArray): String {
+            lastReloadBytes = candidate
+            return onReloadCandidate(candidate)
+        }
+        override fun inspect(surface: UInt): String {
+            lastInspectedSurface = surface
+            return onInspect(surface)
+        }
         override fun stop() {
             stopped = true
             onStop()
@@ -122,5 +135,41 @@ class BoltFfiEngineTest {
         // Delivery without a route succeeds silently.
         capturedSink!!.deliver(dev.perigee.boltffi.generated.PerigeeTarget(PerigeeMount(1u, 1u), 99u), byteArrayOf())
         engine.close()
+    }
+
+    @Test
+    fun reload_candidate_and_inspect_delegate_and_translate_errors() {
+        val native = FakeNative(
+            onReloadCandidate = { bytes ->
+                if (bytes.isEmpty()) throw PerigeeError(PerigeeErrorCode.MALFORMED, "empty candidate")
+                "a".repeat(64)
+            },
+            onInspect = { surface ->
+                if (surface == 99u) throw PerigeeError(PerigeeErrorCode.NO_MOUNT, "no surface")
+                """{"surface":$surface,"reload_state":"fresh"}"""
+            },
+        )
+        val engine = BoltFfiEngine(
+            unusedText, emptyList(),
+            openHandle = { _, _, _, _ -> native },
+            spawnClose = { it() },
+        )
+
+        val candidate = byteArrayOf(1, 2, 3, 4)
+        assertEquals("a".repeat(64), engine.reloadCandidate(candidate))
+        assertTrue(candidate.contentEquals(native.lastReloadBytes))
+
+        val badReload = assertFailsWith<PerigeeException> { engine.reloadCandidate(byteArrayOf()) }
+        assertEquals(ErrorCode.Malformed, badReload.code)
+
+        assertEquals("""{"surface":1,"reload_state":"fresh"}""", engine.inspect(1))
+        assertEquals(1u, native.lastInspectedSurface)
+
+        val missing = assertFailsWith<PerigeeException> { engine.inspect(99) }
+        assertEquals(ErrorCode.NoMount, missing.code)
+
+        engine.close()
+        assertEquals(ErrorCode.Stopped, assertFailsWith<PerigeeException> { engine.reloadCandidate(candidate) }.code)
+        assertEquals(ErrorCode.Stopped, assertFailsWith<PerigeeException> { engine.inspect(1) }.code)
     }
 }

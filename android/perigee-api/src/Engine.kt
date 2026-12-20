@@ -64,6 +64,9 @@ public interface PerigeeEngine : AutoCloseable {
     /** [input] is plain data: see [Protocol.encodeData]. */
     public fun mount(surface: Int, environment: Environment, input: Any? = null, headless: Boolean = false): MountId
 
+    /** Preserve accepted events and apply these providers with the next attachment. */
+    public fun prepareDesign(mount: MountId, design: String?, overrides: Map<String, String>)
+
     /** Replaces the last value that the scripts haven't seen. */
     public fun updateInput(mount: MountId, value: Any?)
 

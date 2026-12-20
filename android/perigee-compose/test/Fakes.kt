@@ -51,6 +51,7 @@ class PadBinding(val journal: MutableList<String> = ArrayList()) : ComponentBind
     override val design = "@test/design"
     override val behaviors = emptyList<String>()
     var onConnect: (NodeScope<PadProps>) -> Unit = {}
+    var onDisconnect: (NodeScope<PadProps>) -> Unit = {}
 
     @Composable
     override fun Render(node: NodeScope<PadProps>, modifier: Modifier) = Unit
@@ -59,7 +60,10 @@ class PadBinding(val journal: MutableList<String> = ArrayList()) : ComponentBind
         journal += "connect ${node.id}"
     }
     override fun reset(node: NodeScope<PadProps>) { journal += "reset ${node.id}" }
-    override fun disconnect(node: NodeScope<PadProps>) { journal += "disconnect ${node.id}" }
+    override fun disconnect(node: NodeScope<PadProps>) {
+        onDisconnect(node)
+        journal += "disconnect ${node.id}"
+    }
 }
 
 class TestPlugin(private vararg val bindings: ComponentBinding<*>) : PerigeePlugin {
@@ -126,7 +130,14 @@ class FakeEngine(override val components: List<ComponentChoice> = emptyList()) :
 
     override fun loadBundle(targeting: Map<String, String>) = ""
     override fun mount(surface: Int, environment: Environment, input: Any?, headless: Boolean) = MountId(surface, 1)
-    override fun updateInput(mount: MountId, value: Any?) = Unit
+    val prepared = mutableListOf<Map<String, String>>()
+    var inputError: PerigeeException? = null
+    override fun prepareDesign(mount: MountId, design: String?, overrides: Map<String, String>) {
+        prepared += overrides
+    }
+    override fun updateInput(mount: MountId, value: Any?) {
+        inputError?.let { throw it }
+    }
     override fun dispose(mount: MountId) = Unit
     override fun addListener(listener: MountListener) = Unit
     override fun removeListener(listener: MountListener) = Unit

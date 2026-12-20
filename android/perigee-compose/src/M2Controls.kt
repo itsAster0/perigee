@@ -4,14 +4,12 @@ import android.content.Context
 import android.graphics.drawable.BitmapDrawable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.requiredSize
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -24,17 +22,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -43,11 +48,16 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import dev.perigee.api.ColorPart
 import dev.perigee.api.ColorRole
 import dev.perigee.api.ControlMetrics
@@ -67,11 +77,14 @@ import dev.perigee.builtins.generated.TextInputProps
 import dev.perigee.compose.ComponentBinding
 import dev.perigee.compose.Draw
 import dev.perigee.compose.LocalTheme
+import dev.perigee.compose.Node
 import dev.perigee.compose.NodeScope
+import dev.perigee.compose.exactly
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.first
 
 private val SWITCH_METRICS = ControlMetrics(Edges(0f, 0f, 0f, 0f), 52f, 32f)
 private val SLIDER_METRICS = ControlMetrics(Edges(0f, 0f, 0f, 0f), 120f, 48f)
@@ -135,16 +148,25 @@ internal object SliderBinding : ComponentBinding<SliderProps> {
     override val behaviors = listOf("accessible_name", "adjustable", "disabled", "focus", "keyboard")
     override val metrics = mapOf("slider" to SLIDER_METRICS)
 
-    private val resetCounts = ConcurrentHashMap<Long, androidx.compose.runtime.MutableIntState>()
+    private val resetCounts = ConcurrentHashMap<NodeScope<SliderProps>, androidx.compose.runtime.MutableIntState>()
 
-    private fun resetStateFor(id: Long) = resetCounts.computeIfAbsent(id) { mutableIntStateOf(0) }
+    private fun resetStateFor(node: NodeScope<SliderProps>) =
+        resetCounts.computeIfAbsent(node) { mutableIntStateOf(0) }
+
+    internal fun resetEpochFor(node: NodeScope<SliderProps>): Int = resetCounts[node]?.intValue ?: 0
+
+    internal fun hasStateFor(node: NodeScope<SliderProps>): Boolean = resetCounts.containsKey(node)
+
+    override fun connect(node: NodeScope<SliderProps>) {
+        resetCounts.putIfAbsent(node, mutableIntStateOf(0))
+    }
 
     override fun reset(node: NodeScope<SliderProps>) {
-        resetStateFor(node.id).intValue += 1
+        resetStateFor(node).intValue += 1
     }
 
     override fun disconnect(node: NodeScope<SliderProps>) {
-        resetCounts.remove(node.id)
+        resetCounts.remove(node)
     }
 
     @Composable
@@ -152,10 +174,10 @@ internal object SliderBinding : ComponentBinding<SliderProps> {
         val props = node.props
         val emitter = node.emitter
         val theme = LocalTheme.current
-        val resetEpoch = resetStateFor(node.id).intValue
+        val resetEpoch = resetStateFor(node).intValue
         val range = sliderRange(props.min, props.max)
         val steps = sliderSteps(props.min, props.max, props.step)
-        var dragging by remember(node.id, resetEpoch) { mutableStateOf<Float?>(null) }
+        var dragging by remember(node, resetEpoch) { mutableStateOf<Float?>(null) }
         val displayed = (dragging ?: props.value.toFloat()).coerceIn(range.start, range.endInclusive)
         val accent = theme.resolve(ColorRole.Accent, ColorPart.Fill)
         val surface = theme.resolve(ColorRole.Surface, ColorPart.Fill)
@@ -362,30 +384,116 @@ internal class TextInputEditorState(initialText: String = "", initialSeq: Int = 
     }
 }
 
+internal fun textInputKeyboardOptions(props: TextInputProps): KeyboardOptions {
+    val imeAction = if (props.multiline) ImeAction.Default else ImeAction.Done
+    return if (props.secure) {
+        KeyboardOptions(
+            capitalization = KeyboardCapitalization.None,
+            autoCorrectEnabled = false,
+            keyboardType = KeyboardType.Password,
+            imeAction = imeAction,
+        )
+    } else {
+        KeyboardOptions(imeAction = imeAction)
+    }
+}
+
+/**
+ * Relaxes exact height constraints imposed by engine placement so [OutlinedTextField] measures
+ * its natural single-line or wrapped multiline height instead of echoing the engine's estimate.
+ */
+internal fun textInputMeasureConstraints(constraints: Constraints): Constraints =
+    Constraints(
+        minWidth = constraints.minWidth,
+        maxWidth = constraints.maxWidth,
+        minHeight = 0,
+        maxHeight = Constraints.Infinity,
+    )
+
+/**
+ * Deduplicates island size reports for one [TextInputBinding] node instance by `(measureRev, size)`
+ * so natural-size changes and fresh [NodeScope.measureRev] values both emit a fresh report.
+ */
+internal class TextInputSizeReporter {
+    var lastReportedRev: Long? = null
+        private set
+
+    var lastReportedSize: IntSize? = null
+        private set
+
+    fun report(node: NodeScope<TextInputProps>, rev: Long?, widthPx: Int, heightPx: Int): Boolean {
+        if (rev == null || widthPx <= 0 || heightPx <= 0) return false
+        val size = IntSize(widthPx, heightPx)
+        if (lastReportedRev == rev && lastReportedSize == size) {
+            return false
+        }
+        lastReportedRev = rev
+        lastReportedSize = size
+        node.reportSize(widthPx, heightPx)
+        return true
+    }
+
+    fun reset() {
+        lastReportedRev = null
+        lastReportedSize = null
+    }
+}
+
+internal fun MeasureScope.measureTextInput(
+    node: NodeScope<TextInputProps>,
+    sizeReporter: TextInputSizeReporter,
+    measurable: Measurable,
+    constraints: Constraints,
+): MeasureResult {
+    // Reading measureRev inside measure registers the snapshot dependency so engine
+    // re-measure invalidations re-run this pass even when the placed rect is unchanged.
+    val rev = node.measureRev
+    val placeable = measurable.measure(textInputMeasureConstraints(constraints))
+    sizeReporter.report(node, rev, placeable.width, placeable.height)
+    val layoutWidth = constraints.constrainWidth(placeable.width)
+    val layoutHeight = constraints.constrainHeight(placeable.height)
+    return layout(layoutWidth, layoutHeight) {
+        placeable.placeRelative(0, 0)
+    }
+}
+
 internal object TextInputBinding : ComponentBinding<TextInputProps> {
     override val codec = TextInputCodec
     override val id = "@perigee/material-text-input"
     override val design = BuiltinsPlatformPlugin.DESIGN
     override val behaviors = listOf("accessible_name", "disabled", "editable", "focus", "ime", "keyboard")
 
-    private val editors = ConcurrentHashMap<Long, TextInputEditorState>()
-    private val reportedSizes = ConcurrentHashMap<Long, Pair<Long?, IntSize>>()
+    private class NodeState(
+        val editor: TextInputEditorState,
+        val sizeReporter: TextInputSizeReporter = TextInputSizeReporter(),
+    )
+
+    private val states = ConcurrentHashMap<NodeScope<TextInputProps>, NodeState>()
+
+    private fun nodeStateFor(node: NodeScope<TextInputProps>): NodeState =
+        states.computeIfAbsent(node) { NodeState(TextInputEditorState(node.props.value, node.props.editSeq)) }
 
     internal fun stateFor(node: NodeScope<TextInputProps>): TextInputEditorState =
-        editors.computeIfAbsent(node.id) { TextInputEditorState(node.props.value, node.props.editSeq) }
+        nodeStateFor(node).editor
+
+    internal fun sizeReporterFor(node: NodeScope<TextInputProps>): TextInputSizeReporter =
+        nodeStateFor(node).sizeReporter
+
+    internal fun hasStateFor(node: NodeScope<TextInputProps>): Boolean =
+        states.containsKey(node)
 
     override fun connect(node: NodeScope<TextInputProps>) {
-        editors.putIfAbsent(node.id, TextInputEditorState(node.props.value, node.props.editSeq))
+        states.putIfAbsent(node, NodeState(TextInputEditorState(node.props.value, node.props.editSeq)))
     }
 
     override fun reset(node: NodeScope<TextInputProps>) {
-        stateFor(node).reset(node.props.value, node.props.editSeq)
-        reportedSizes.remove(node.id)
+        val state = nodeStateFor(node)
+        state.editor.reset(node.props.value, node.props.editSeq)
+        state.sizeReporter.reset()
     }
 
     override fun disconnect(node: NodeScope<TextInputProps>) {
-        editors.remove(node.id)
-        reportedSizes.remove(node.id)
+        states.remove(node)
     }
 
     @Composable
@@ -393,24 +501,21 @@ internal object TextInputBinding : ComponentBinding<TextInputProps> {
         val props = node.props
         val emitter = node.emitter
         val theme = LocalTheme.current
-        val editor = stateFor(node)
+        val nodeState = nodeStateFor(node)
+        val editor = nodeState.editor
+        val sizeReporter = nodeState.sizeReporter
 
-        LaunchedEffect(node.id, props.value, props.editSeq) {
+        LaunchedEffect(node, editor, props.value, props.editSeq) {
             editor.applyProgrammatic(props.value, props.editSeq)
         }
 
         val ink = theme.resolve(ColorRole.Surface, ColorPart.Ink)
         val accent = theme.resolve(ColorRole.Accent, ColorPart.Fill)
-        val measured = modifier.onSizeChanged { size ->
-            if (size.width > 0 && size.height > 0) {
-                val rev = node.measureRev
-                val prev = reportedSizes[node.id]
-                if (prev == null || prev.first != rev || prev.second != size) {
-                    reportedSizes[node.id] = rev to size
-                    node.reportSize(size.width, size.height)
-                }
+        val measured = modifier
+            .clipToBounds()
+            .layout { measurable, constraints ->
+                measureTextInput(node, sizeReporter, measurable, constraints)
             }
-        }
 
         OutlinedTextField(
             value = editor.fieldValue,
@@ -433,9 +538,7 @@ internal object TextInputBinding : ComponentBinding<TextInputProps> {
                 { Text(hint, color = ink.copy(alpha = 0.6f)) }
             },
             visualTransformation = if (props.secure) PasswordVisualTransformation() else VisualTransformation.None,
-            keyboardOptions = KeyboardOptions(
-                imeAction = if (props.multiline) ImeAction.Default else ImeAction.Done,
-            ),
+            keyboardOptions = textInputKeyboardOptions(props),
             keyboardActions = KeyboardActions(
                 onDone = { emitter.emit(TextInputCodec.onSubmit(editor.fieldValue.text)) },
             ),
@@ -469,12 +572,16 @@ internal class ViewportThrottle(private val minDeltaPx: Int = 8) {
         val rowHeight = estimatedRowHeightPx.coerceAtLeast(1.0)
         val topPx = (firstVisibleIndex.coerceAtLeast(0) * rowHeight).roundToInt() +
             firstVisibleOffsetPx.coerceAtLeast(0)
+        return sampleOffset(topPx, viewportHeightPx, nowMs, moving = true)
+    }
+
+    fun sampleOffset(topPx: Int, viewportHeightPx: Int, nowMs: Long, moving: Boolean): ViewportSample? {
         val heightPx = viewportHeightPx.coerceAtLeast(0)
         val prevTop = lastTopPx
         val prevHeight = lastHeightPx
         val prevTime = lastTimeMs
-        if (prevTop != null && prevHeight == heightPx && abs(topPx - prevTop) < minDeltaPx) {
-            return null
+        if (prevTop != null && prevHeight == heightPx) {
+            if (topPx == prevTop || moving && abs(topPx - prevTop) < minDeltaPx) return null
         }
         val velocity = if (prevTop != null && prevTime != null && nowMs > prevTime) {
             (topPx - prevTop).toDouble() * 1000.0 / (nowMs - prevTime).toDouble()
@@ -494,6 +601,22 @@ internal class ViewportThrottle(private val minDeltaPx: Int = 8) {
     }
 }
 
+/** Only this conversion uses density. Child rectangles already contain physical pixels. */
+internal data class ListWindow(val extentPx: Int?, val originPx: Int, val topPx: Int) {
+    fun position(localPx: Int): Int = originPx + localPx
+
+    companion object {
+        // Compose's measured dimensions must fit in 24 bits. Individual rows are measured
+        // separately so the full extent never has to fit inside a packed Constraints value.
+        const val MAX_EXTENT = (1 shl 24) - 1
+
+        fun from(props: ListProps, density: Float): ListWindow {
+            fun px(value: Double) = (value * density).roundToInt().coerceIn(0, MAX_EXTENT)
+            return ListWindow(props.contentExtent?.let(::px), px(props.windowOffset), px(props.viewportTop))
+        }
+    }
+}
+
 internal object ListBinding : ComponentBinding<ListProps> {
     override val codec = ListCodec
     override val id = "@perigee/compose-list"
@@ -505,57 +628,72 @@ internal object ListBinding : ComponentBinding<ListProps> {
         val props = node.props
         val emitter = node.emitter
         val children = node.node.look.children
-        val density = LocalDensity.current
-        val listState = rememberLazyListState()
-        val throttle = remember(node.id) { ViewportThrottle() }
+        val density = LocalDensity.current.density
+        val window = ListWindow.from(props, density)
+        val horizontal = props.axis == ListAxis.Horizontal
+        val state = rememberScrollState(window.topPx)
+        val scroll = if (horizontal) Modifier.horizontalScroll(state) else Modifier.verticalScroll(state)
 
-        LaunchedEffect(node.id, listState, props.axis, props.estimatedRowHeight, emitter) {
-            if (!emitter.handles(ListCodec.ON_VIEWPORT)) return@LaunchedEffect
-            snapshotFlow {
-                val viewport = listState.layoutInfo.viewportSize
-                val extent = if (props.axis == ListAxis.Horizontal) viewport.width else viewport.height
-                Triple(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, extent)
-            }.collect { (index, offset, extent) ->
-                val estimatedPx = props.estimatedRowHeight * density.density.toDouble()
-                val sample = throttle.sample(
-                    firstVisibleIndex = index,
-                    firstVisibleOffsetPx = offset,
-                    estimatedRowHeightPx = estimatedPx,
-                    viewportHeightPx = extent,
-                    nowMs = System.currentTimeMillis(),
-                )
-                if (sample != null) {
-                    emitter.emit(ListCodec.onViewport(sample.topPx, sample.heightPx, sample.velocity))
+        // Luau already selects a bounded set of children, including any distant focused row.
+        // Scrolling this full extent keeps a fling independent of window replacement.
+        Layout(
+            content = { for (child in children) key(child.id) { Draw(child) } },
+            modifier = modifier.then(scroll),
+        ) { measurables, constraints ->
+            val content = node.node.place.content
+            val fallback = if (horizontal) content?.width else content?.height
+            val extent = window.extentPx ?: (fallback ?: 0).coerceIn(0, ListWindow.MAX_EXTENT)
+            val width = if (horizontal) extent else constraints.maxWidth
+            val height = if (horizontal) constraints.maxHeight else extent
+            val rows = measurables.map { measurable ->
+                val rect = (measurable.layoutId as Node).place.rect
+                measurable.measure(exactly(rect.width, rect.height)) to rect
+            }
+            layout(width, height) {
+                for ((row, rect) in rows) {
+                    if (horizontal) row.placeRelative(window.position(rect.x), rect.y)
+                    else row.placeRelative(rect.x, window.position(rect.y))
                 }
             }
         }
 
-        when (props.axis) {
-            ListAxis.Vertical -> LazyColumn(state = listState, modifier = modifier) {
-                items(children, key = { it.id }) { child ->
-                    val rect = child.place.rect
-                    Box(
-                        Modifier.requiredSize(
-                            width = with(density) { rect.width.toDp() },
-                            height = with(density) { rect.height.toDp() },
-                        ),
-                    ) {
-                        Draw(child)
-                    }
-                }
+        // An ordinary window response echoes the last viewport. Only an explicit jump or
+        // anchor correction advances the revision and may move the live native scroll state.
+        val revision = props.scrollRevision
+        val overscan = props.overscan
+        var appliedRevision by remember(node.id, state, horizontal, density) { mutableIntStateOf(-1) }
+        LaunchedEffect(node.id, state, horizontal, density, revision, emitter, overscan) {
+            if (window.extentPx != null && appliedRevision != revision) {
+                // A prepend at the end may put the corrected offset past the old scroll limit.
+                snapshotFlow {
+                    val extent = ListWindow.from(node.props, density).extentPx
+                    extent == null || state.viewportSize > 0 &&
+                        state.maxValue == (extent - state.viewportSize).coerceAtLeast(0)
+                }.first { it }
+                // Apply the adjustment without cancelling an in-progress native fling.
+                state.dispatchRawDelta((window.topPx - state.value).toFloat())
+                appliedRevision = revision
             }
-            ListAxis.Horizontal -> LazyRow(state = listState, modifier = modifier) {
-                items(children, key = { it.id }) { child ->
-                    val rect = child.place.rect
-                    Box(
-                        Modifier.requiredSize(
-                            width = with(density) { rect.width.toDp() },
-                            height = with(density) { rect.height.toDp() },
-                        ),
-                    ) {
-                        Draw(child)
-                    }
-                }
+            if (!emitter.handles(ListCodec.ON_VIEWPORT)) return@LaunchedEffect
+            val throttle = ViewportThrottle()
+            var lastCross = 0
+            snapshotFlow {
+                val rect = node.node.place.rect
+                val cross = if (horizontal) rect.height else rect.width
+                Triple(state.value, state.viewportSize, cross) to state.isScrollInProgress
+            }.collect { (viewport, moving) ->
+                val (top, size, cross) = viewport
+                if (size <= 0 || cross <= 0) return@collect
+                if (cross != lastCross) throttle.reset()
+                lastCross = cross
+                val sample = throttle.sampleOffset(top, size, System.nanoTime() / 1_000_000, moving)
+                    ?: return@collect
+                emitter.emit(
+                    ListCodec.onViewport(
+                        sample.topPx, sample.heightPx, sample.velocity, density.toDouble(),
+                        overscan, revision, cross,
+                    ),
+                )
             }
         }
     }

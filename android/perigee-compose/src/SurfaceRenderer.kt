@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.perigee.api.Attachment
+import dev.perigee.api.ErrorCode
 import dev.perigee.api.EventPayload
 import dev.perigee.api.MountId
 import dev.perigee.api.PerigeeEngine
@@ -68,11 +69,14 @@ internal class SurfaceRenderer(
         val store = this@SurfaceRenderer.store
         val staged = LinkedHashMap<Long, Surroundings>()
         var live = true
+        var ending = false
         var paused = false
         var publishing = false
         var repairing = false
         /** The newest revision that arrived, published or not. */
         var seen = 0L
+        /** The newest revision published whole. */
+        private var good = 0L
         /** The newest revision already scheduled from the draw phase. */
         var noted = 0L
         private var sequence = 0L
@@ -80,7 +84,8 @@ internal class SurfaceRenderer(
 
         override fun send(node: Long, generation: Int, payload: EventPayload) {
             if (!live || paused) return
-            val observed = store.revision
+            // The store is empty by the time a control cleans up.
+            val observed = if (ending) good else store.revision
             val send = {
                 if (live) tell { attachment.event(node, generation, observed, ++sequence, payload) }
             }
@@ -109,7 +114,14 @@ internal class SurfaceRenderer(
             staged[revision] = surroundings
             // The engine answers with the newest. If it answers with one that is gone, ask again.
             while (staged.size > MAX_STAGED) staged.remove(staged.keys.first())
-            tell { attachment.environment(revision, surroundings.environment) }
+            try {
+                attachment.environment(revision, surroundings.environment)
+            } catch (error: PerigeeException) {
+                // `RendererLost` or `Failed` is on its way. Failing here would block that recovery.
+                val ended = error.code == ErrorCode.Retired || error.code == ErrorCode.NoMount
+                if (ended && onTakeoverFailed == null) return
+                fail(error.code.name.lowercase(), error.message.orEmpty())
+            }
         }
 
         fun receive(message: ToRenderer) {
@@ -160,6 +172,7 @@ internal class SurfaceRenderer(
                 publishing = false
             }
             onTakeoverFailed = null
+            good = message.revision
             staged.keys.removeAll { it < message.environment }
             repairing = false
             tell { attachment.ack(message.revision) }
@@ -172,11 +185,17 @@ internal class SurfaceRenderer(
         }
 
         fun end(gone: List<Node>) {
-            if (!live) return
+            if (!live || ending) return
+            ending = true
+            // Cancellations, such as an interrupted back gesture's, go out before the detach, also
+            // when a design switch paused input. The engine finishes what it accepted before that.
+            paused = false
+            // After a failed publish. What listeners said about that frame must not acknowledge it.
+            publishing = false
+            deferred.clear()
+            for (node in gone + store.clear()) runCatching { node.disconnect() }
             live = false
             tell { attachment.detach() }
-            // Each gets its chance, whatever the others do.
-            for (node in gone + store.clear()) runCatching { node.disconnect() }
         }
 
         private inline fun tell(call: () -> Unit) = try {
@@ -216,11 +235,15 @@ internal class SurfaceRenderer(
             return false
         }
         newest?.let(next::offer)
-        return true
+        return next.live
     }
 
     fun pauseInput() {
         connection?.paused = true
+    }
+
+    fun resumeInput() {
+        connection?.paused = false
     }
 
     fun drainAccepted() {
