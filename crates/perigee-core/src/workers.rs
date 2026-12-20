@@ -16,7 +16,7 @@ use perigee_types::{
 };
 use perigee_vm::HostError;
 
-use crate::engine::{Account, PluginBudgets};
+use crate::engine::{Account, PluginAccounts, PluginBudgets};
 use crate::observer::Observers;
 use crate::queue::weight;
 use crate::tick::Wakeup;
@@ -170,10 +170,17 @@ impl DeliverySlot {
     ) -> Result<Value, ModuleFault> {
         match self.validate_result(result) {
             Ok(value) => {
-                // The work is done and may have had effects, so it can't be refused any more.
-                if let Some(reservation) = room.as_mut() {
-                    reservation.charge(weight(&value));
+                let Some(reservation) = room.as_mut() else {
+                    return Ok(value);
+                };
+                let size = weight(&value);
+                if size <= reservation.amount() {
+                    reservation.charge(size);
+                    return Ok(value);
                 }
+                // The work is done and may have had effects, so it can't be refused any more.
+                let value = without_spare(value);
+                reservation.charge(weight(&value));
                 Ok(value)
             }
             Err(fault) => {
@@ -308,6 +315,57 @@ impl DeliverySlot {
     }
 }
 
+/// Most that a result within `limits` can retain, apart from spare capacity.
+const fn most_retained(limits: ModuleLimits) -> usize {
+    let limits = limits.result_value_limits();
+    let entry = size_of::<Value>() + size_of::<String>();
+    limits
+        .max_entries
+        .saturating_mul(entry)
+        .saturating_add(limits.max_bytes)
+}
+
+/// What one call reserves for its result before it starts.
+///
+/// `max_result_bytes` counts text only, and a list of numbers has none. So this asks for the
+/// largest result there can be, but for no more than a fair share of a small budget: one per slot
+/// of the plugin, and two per worker of the host, since deferred calls hold no worker.
+fn result_room(
+    limits: ModuleLimits,
+    arg_bytes: usize,
+    plugin: &PluginAccounts,
+    host_bytes: &Pool,
+    workers: &Pool,
+) -> usize {
+    let own = plugin.pending_bytes.limit() / plugin.slots.limit().max(1);
+    let shared = host_bytes.limit() / workers.limit().saturating_mul(2).max(1);
+    most_retained(limits)
+        .min(own.min(shared).saturating_sub(arg_bytes))
+        .max(limits.max_result_bytes)
+}
+
+fn without_spare(value: Value) -> Value {
+    match value {
+        Value::Str(mut text) => {
+            text.shrink_to_fit();
+            Value::Str(text)
+        }
+        Value::List(items) => {
+            let mut items: Vec<Value> = items.into_iter().map(without_spare).collect();
+            items.shrink_to_fit();
+            Value::List(items)
+        }
+        Value::Record(fields) => {
+            let fields = fields.into_iter().map(|(mut name, value)| {
+                name.shrink_to_fit();
+                (name, without_spare(value))
+            });
+            Value::Record(fields.collect())
+        }
+        plain @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::Handle(_)) => plain,
+    }
+}
+
 struct QueuedJob {
     plugin: String,
     job: WorkerJob,
@@ -319,10 +377,67 @@ struct QueuedJob {
 #[derive(Default)]
 struct WorkerQueue {
     jobs: VecDeque<QueuedJob>,
+    /// Threads that will look for a job, including those still starting. Each takes just one.
     idle_threads: usize,
     live_threads: usize,
     next_thread_id: usize,
     shutdown: bool,
+}
+
+/// What the pool shares with its threads.
+struct Threads {
+    queue: Mutex<WorkerQueue>,
+    ready: Condvar,
+    most: usize,
+    active: AtomicUsize,
+    panicked: AtomicUsize,
+    budgets: Arc<PluginBudgets>,
+    observers: Arc<Observers>,
+    clock: Arc<dyn Clock>,
+}
+
+impl Threads {
+    /// Starts threads until each waiting job has one or the pool is full. Fails only if no thread
+    /// is left to run the jobs.
+    fn cover(self: &Arc<Self>, queue: &mut WorkerQueue) -> Result<(), ()> {
+        while queue.jobs.len() > queue.idle_threads && queue.live_threads < self.most {
+            queue.next_thread_id = queue.next_thread_id.saturating_add(1);
+            let threads = self.clone();
+            let spawned = thread::Builder::new()
+                .name(format!("perigee-worker-{}", queue.next_thread_id))
+                .spawn(move || threads.run());
+            if spawned.is_err() {
+                // Threads that are still alive get to the jobs later.
+                return if queue.live_threads == 0 {
+                    Err(())
+                } else {
+                    Ok(())
+                };
+            }
+            queue.idle_threads += 1;
+            queue.live_threads += 1;
+            self.active.fetch_add(1, Ordering::AcqRel);
+        }
+        Ok(())
+    }
+
+    /// Takes a thread that panicked out of the count and replaces it if jobs are waiting. This
+    /// comes before its slot is released, so that a new job never counts on it.
+    fn replace_panicked(self: &Arc<Self>) {
+        let stranded = {
+            let mut queue = lock(&self.queue);
+            queue.live_threads = queue.live_threads.saturating_sub(1);
+            match self.cover(&mut queue) {
+                Ok(()) => VecDeque::new(),
+                Err(()) => std::mem::take(&mut queue.jobs),
+            }
+        };
+        for job in stranded {
+            job.cancel.cancel();
+            let fault = ModuleFault::unavailable("failed to spawn worker thread");
+            let _ = job.slot.deliver(Err(fault));
+        }
+    }
 }
 
 /// Shared bounded worker pool and deferred execution coordinator for one engine.
@@ -331,13 +446,9 @@ pub(crate) struct WorkerPool {
     budgets: Arc<PluginBudgets>,
     active_jobs: Arc<AtomicUsize>,
     active_deferred: Arc<AtomicUsize>,
-    active_threads: Arc<AtomicUsize>,
-    panicked_workers: Arc<AtomicUsize>,
     completions: Arc<Mutex<VecDeque<TaskCompletion>>>,
     wakeup: Arc<Wakeup>,
-    observers: Arc<Observers>,
-    clock: Arc<dyn Clock>,
-    queue: Arc<(Mutex<WorkerQueue>, Condvar)>,
+    threads: Arc<Threads>,
 }
 
 impl WorkerPool {
@@ -348,19 +459,29 @@ impl WorkerPool {
         clock: Arc<dyn Clock>,
     ) -> Self {
         let worker_slots = budgets.worker_slots().clone();
+        let threads = Arc::new(Threads {
+            queue: Mutex::default(),
+            ready: Condvar::new(),
+            most: worker_slots.limit(),
+            active: AtomicUsize::new(0),
+            panicked: AtomicUsize::new(0),
+            budgets: budgets.clone(),
+            observers,
+            clock,
+        });
         Self {
             worker_slots,
             budgets,
             active_jobs: Arc::new(AtomicUsize::new(0)),
             active_deferred: Arc::new(AtomicUsize::new(0)),
-            active_threads: Arc::new(AtomicUsize::new(0)),
-            panicked_workers: Arc::new(AtomicUsize::new(0)),
             completions: Arc::default(),
             wakeup,
-            observers,
-            clock,
-            queue: Arc::new((Mutex::default(), Condvar::new())),
+            threads,
         }
+    }
+
+    pub fn budgets(&self) -> &Arc<PluginBudgets> {
+        &self.budgets
     }
 
     pub fn submit(&self, request: SubmitRequest) -> Result<Arc<DeliverySlot>, HostError> {
@@ -396,9 +517,16 @@ impl WorkerPool {
             .pending_bytes
             .reserve(request.arg_bytes)
             .map_err(|_| HostError::new(FaultCode::Limit, "worker pending byte budget full"))?;
+        let result_bytes = result_room(
+            request.limits,
+            request.arg_bytes,
+            accounts,
+            self.budgets.pending_bytes(),
+            &self.worker_slots,
+        );
         let result_room = accounts
             .pending_bytes
-            .reserve(request.limits.max_result_bytes)
+            .reserve(result_bytes)
             .map_err(|_| HostError::new(FaultCode::Limit, "worker result byte budget full"))?;
 
         match request.work {
@@ -473,12 +601,13 @@ impl WorkerPool {
                     Err(_) => {
                         slot.refuse_staging();
                         drop(lock(&exit_holder).take());
-                        self.panicked_workers.fetch_add(1, Ordering::AcqRel);
+                        self.threads.panicked.fetch_add(1, Ordering::AcqRel);
                         self.budgets.retire(request.plugin);
                         let fault_msg = safe_panic_message(Phase::Task);
                         let (fault, _) =
                             Fault::new_redacted(FaultCode::Internal, Phase::Task, fault_msg);
-                        self.observers.emit_fault(fault, self.clock.monotonic_ms());
+                        let now = self.threads.clock.monotonic_ms();
+                        self.threads.observers.emit_fault(fault, now);
                         Err(HostError::new(FaultCode::Internal, fault_msg))
                     }
                 }
@@ -487,55 +616,26 @@ impl WorkerPool {
     }
 
     fn enqueue_worker(&self, queued: QueuedJob) -> Result<(), HostError> {
-        let mut q = lock(&self.queue.0);
-        if q.shutdown {
+        let mut queue = lock(&self.threads.queue);
+        if queue.shutdown {
             return Err(HostError::new(
                 FaultCode::Unavailable,
                 "worker pool has shut down",
             ));
         }
-        q.jobs.push_back(queued);
-        if q.idle_threads == 0 && q.live_threads < self.worker_slots.limit() {
-            q.next_thread_id = q.next_thread_id.saturating_add(1);
-            let thread_num = q.next_thread_id;
-            let queue = self.queue.clone();
-            let active_threads = self.active_threads.clone();
-            let panicked_workers = self.panicked_workers.clone();
-            let budgets = self.budgets.clone();
-            let observers = self.observers.clone();
-            let clock = self.clock.clone();
-
-            let spawn = thread::Builder::new()
-                .name(format!("perigee-worker-{thread_num}"))
-                .spawn(move || {
-                    worker_thread_loop(
-                        queue,
-                        active_threads,
-                        panicked_workers,
-                        budgets,
-                        observers,
-                        clock,
-                    );
-                });
-            match spawn {
-                Ok(_) => {
-                    q.live_threads += 1;
-                    self.active_threads.fetch_add(1, Ordering::AcqRel);
-                }
-                Err(_) if q.live_threads == 0 => {
-                    // Roll back the queued job (drops ExitGuard & reservations).
-                    let _ = q.jobs.pop_back();
-                    return Err(HostError::new(
-                        FaultCode::Unavailable,
-                        "failed to spawn worker thread",
-                    ));
-                }
-                Err(_) => {
-                    // Existing live workers will pick up the queued job.
-                }
-            }
+        queue.jobs.push_back(queued);
+        if self.threads.cover(&mut queue).is_err() {
+            // Take the job back. Dropping it returns its reservations.
+            let refused = queue.jobs.pop_back();
+            drop(queue);
+            drop(refused);
+            return Err(HostError::new(
+                FaultCode::Unavailable,
+                "failed to spawn worker thread",
+            ));
         }
-        self.queue.1.notify_one();
+        drop(queue);
+        self.threads.ready.notify_one();
         Ok(())
     }
 
@@ -566,8 +666,8 @@ impl WorkerPool {
             pending_bytes: self.budgets.pending_bytes().into(),
             active_jobs: self.active_jobs.load(Ordering::Acquire),
             active_deferred: self.active_deferred.load(Ordering::Acquire),
-            active_threads: self.active_threads.load(Ordering::Acquire),
-            panicked_workers: self.panicked_workers.load(Ordering::Acquire),
+            active_threads: self.threads.active.load(Ordering::Acquire),
+            panicked_workers: self.threads.panicked.load(Ordering::Acquire),
             retired_plugins: self.budgets.retired_count(),
         }
     }
@@ -576,10 +676,10 @@ impl WorkerPool {
     /// may outlive the engine if they ignore cancellation. Never join them on the engine.
     pub fn shutdown(&self) {
         let jobs = {
-            let mut q = lock(&self.queue.0);
-            q.shutdown = true;
-            self.queue.1.notify_all();
-            std::mem::take(&mut q.jobs)
+            let mut queue = lock(&self.threads.queue);
+            queue.shutdown = true;
+            self.threads.ready.notify_all();
+            std::mem::take(&mut queue.jobs)
         };
         for pending in jobs {
             pending.slot.retire();
@@ -595,61 +695,56 @@ impl Drop for WorkerPool {
     }
 }
 
-fn worker_thread_loop(
-    queue: Arc<(Mutex<WorkerQueue>, Condvar)>,
-    active_threads: Arc<AtomicUsize>,
-    panicked_workers: Arc<AtomicUsize>,
-    budgets: Arc<PluginBudgets>,
-    observers: Arc<Observers>,
-    clock: Arc<dyn Clock>,
-) {
-    loop {
-        let item = {
-            let mut q = lock(&queue.0);
-            q.idle_threads += 1;
-            while q.jobs.is_empty() && !q.shutdown {
-                q = queue.1.wait(q).unwrap_or_else(PoisonError::into_inner);
-            }
-            q.idle_threads -= 1;
-            if let Some(item) = q.jobs.pop_front() {
-                item
-            } else {
-                q.live_threads = q.live_threads.saturating_sub(1);
-                active_threads.fetch_sub(1, Ordering::AcqRel);
-                return;
-            }
-        };
-
-        let QueuedJob {
-            plugin,
-            job,
-            cancel,
-            slot,
-            exit_guard,
-        } = item;
-
-        let outcome = catch_unwind(AssertUnwindSafe(|| job(cancel)));
-        match outcome {
-            Ok(result) => {
-                let _ = slot.deliver(result);
-                drop(exit_guard);
-            }
-            Err(_) => {
-                // Never inspect or forward panic payload strings (may hold private data).
-                panicked_workers.fetch_add(1, Ordering::AcqRel);
-                budgets.retire(plugin);
-                let fault_msg = safe_panic_message(Phase::Task);
-                let (fault, _) = Fault::new_redacted(FaultCode::Internal, Phase::Task, fault_msg);
-                observers.emit_fault(fault, clock.monotonic_ms());
-                let _ = slot.deliver(Err(ModuleFault::internal(fault_msg)));
-                drop(exit_guard);
-                // Retire this OS thread so potentially corrupted thread-local state is never reused.
-                let mut q = lock(&queue.0);
-                q.live_threads = q.live_threads.saturating_sub(1);
-                active_threads.fetch_sub(1, Ordering::AcqRel);
-                return;
+impl Threads {
+    fn run(self: Arc<Self>) {
+        while let Some(job) = self.next_job() {
+            let QueuedJob {
+                plugin,
+                job,
+                cancel,
+                slot,
+                exit_guard,
+            } = job;
+            match catch_unwind(AssertUnwindSafe(|| job(cancel))) {
+                Ok(result) => {
+                    let _ = slot.deliver(result);
+                    drop(exit_guard);
+                    lock(&self.queue).idle_threads += 1;
+                }
+                Err(_) => {
+                    // Never inspect or forward panic payload strings (may hold private data).
+                    self.panicked.fetch_add(1, Ordering::AcqRel);
+                    self.budgets.retire(plugin);
+                    self.replace_panicked();
+                    let message = safe_panic_message(Phase::Task);
+                    let (fault, _) = Fault::new_redacted(FaultCode::Internal, Phase::Task, message);
+                    self.observers.emit_fault(fault, self.clock.monotonic_ms());
+                    let _ = slot.deliver(Err(ModuleFault::internal(message)));
+                    drop(exit_guard);
+                    // Never reuse this thread, since its thread-local state may be corrupted.
+                    break;
+                }
             }
         }
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    /// Waits for a job. Returns `None` once the pool has shut down. The thread counts as idle when
+    /// it calls this, and no longer when it returns.
+    fn next_job(&self) -> Option<QueuedJob> {
+        let mut queue = lock(&self.queue);
+        while queue.jobs.is_empty() && !queue.shutdown {
+            queue = self
+                .ready
+                .wait(queue)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        queue.idle_threads -= 1;
+        let job = queue.jobs.pop_front();
+        if job.is_none() {
+            queue.live_threads -= 1;
+        }
+        job
     }
 }
 

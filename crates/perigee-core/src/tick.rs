@@ -136,12 +136,19 @@ impl Manual {
         next
     }
 
-    /// Turns until there is nothing left to do at the current time.
+    /// How long `settle` waits for slow observers.
+    const OBSERVER_WAIT: Duration = Duration::from_secs(1);
+
+    /// Turns until there is nothing left to do at the current time, then lets the observers catch
+    /// up for a bounded time.
     pub fn settle(&mut self) -> Next {
         loop {
             match self.turn() {
                 Next::Ready => {}
-                next => return next,
+                next => {
+                    self.core.flush_observers(Self::OBSERVER_WAIT);
+                    return next;
+                }
             }
         }
     }

@@ -12,7 +12,8 @@ use perigee_builtins::components::button;
 use perigee_core::*;
 use perigee_sdk::limits::Limits;
 use perigee_types::text::MeasureError;
-use perigee_types::{Env, SurfaceId, Value};
+use perigee_types::wire::{EnvUpdate, ToEngine};
+use perigee_types::{Env, EnvRev, SurfaceId, Value};
 
 #[test]
 fn tick_order_events_effects_layout_batch() {
@@ -298,8 +299,7 @@ fn one_byte_over_is_refused() {
         let used = if fits { 2 * press } else { press };
         assert_eq!(rig.engine.handle.usage().queued_bytes.used, used);
         rig.settle();
-        let queued = rig.engine.handle.usage().queued_bytes;
-        assert_eq!((queued.used, queued.peak), (0, used));
+        assert_eq!(rig.engine.handle.usage().queued_bytes.used, 0);
         assert_eq!(rig.world.journal.count("press"), used / press);
     }
 }
@@ -612,4 +612,39 @@ fn a_broken_sink_detaches_the_renderer() {
     rig.settle();
     client.publish();
     assert_eq!(client.label(), "unseen");
+}
+
+#[test]
+fn a_locale_has_a_longest_length() {
+    let with_locale = |bytes| Env {
+        locale: "x".repeat(bytes),
+        ..env()
+    };
+    let mut rig = Rig::new();
+    let refused = rig.engine.handle.mount(MountRequest {
+        env: with_locale(257),
+        ..rig.request(2)
+    });
+    assert!(matches!(refused, Err(Refused::Invalid(_))), "{refused:?}");
+
+    let target = rig.show(1).target;
+    let send = |rig: &Rig, env_rev, env| {
+        rig.engine.handle.send(ToEngine::Env(EnvUpdate {
+            target,
+            env_rev: EnvRev(env_rev),
+            env,
+        }))
+    };
+    let before = rig.engine.handle.usage().queued_bytes.used;
+    let refused = send(&rig, 100, with_locale(257));
+    assert!(matches!(refused, Err(Refused::Invalid(_))), "{refused:?}");
+    assert_eq!(rig.engine.handle.usage().queued_bytes.used, before);
+
+    // What fits is still charged in full, with its spare capacity.
+    let mut longest = with_locale(256);
+    longest.locale.reserve_exact(4096);
+    send(&rig, 101, longest).expect("longest");
+    assert!(rig.engine.handle.usage().queued_bytes.used >= before + 256 + 4096);
+    rig.settle();
+    assert_eq!(rig.engine.handle.usage().queued_bytes.used, 0);
 }

@@ -13,6 +13,7 @@ use perigee_types::{
 };
 use perigee_vm::HostError;
 
+use crate::engine::PluginBudgets;
 use crate::handles::HandleTable;
 use crate::queue::weight;
 
@@ -130,6 +131,58 @@ pub(crate) struct PreparedCall {
     pub required_grants: Vec<String>,
 }
 
+/// A module within one context. After a panic its state can't be trusted, so it is dropped and
+/// never entered again. Another context still opens an instance of its own.
+enum Instance {
+    Open(Box<dyn Module>),
+    Retired,
+}
+
+/// Why an instance returned nothing.
+enum Stopped {
+    /// It panicked just now.
+    Panicked,
+    /// It panicked earlier.
+    Retired,
+}
+
+impl Stopped {
+    fn into_error(self, phase: Phase) -> HostError {
+        match self {
+            Self::Panicked => HostError::new(FaultCode::Internal, safe_panic_message(phase)),
+            Self::Retired => HostError::new(FaultCode::Unavailable, "module retired after panic"),
+        }
+    }
+}
+
+impl Instance {
+    /// Every entry into plugin code goes through here.
+    fn enter<R>(&mut self, call: impl FnOnce(&mut dyn Module) -> R) -> Result<R, Stopped> {
+        let Self::Open(module) = self else {
+            return Err(Stopped::Retired);
+        };
+        if let Ok(result) = catch_unwind(AssertUnwindSafe(|| call(&mut **module))) {
+            return Ok(result);
+        }
+        self.retire();
+        Err(Stopped::Panicked)
+    }
+
+    /// Dropping the module also releases whatever it still holds.
+    fn retire(&mut self) {
+        let suspect = std::mem::replace(self, Self::Retired);
+        if catch_unwind(AssertUnwindSafe(|| drop(suspect))).is_err() {
+            tracing::error!("a retired module panicked when it was dropped");
+        }
+    }
+
+    fn notify(&mut self, what: &'static str, call: impl FnOnce(&mut dyn Module)) {
+        if let Err(Stopped::Panicked) = self.enter(call) {
+            tracing::error!("a module panicked in {what}");
+        }
+    }
+}
+
 /// Holds the module instances opened for a single execution context.
 ///
 /// Module instances are never shared across contexts or packs.
@@ -137,17 +190,42 @@ pub(crate) struct ModuleHost {
     scope: ContextScope,
     declared: BTreeSet<String>,
     registry: Arc<Registry>,
-    instances: BTreeMap<String, Box<dyn Module>>,
+    /// Knows the plugins that a worker panic retired for the whole engine.
+    budgets: Arc<PluginBudgets>,
+    instances: BTreeMap<String, Instance>,
 }
 
 impl ModuleHost {
-    pub fn new(scope: ContextScope, declared: Vec<String>, registry: Arc<Registry>) -> Self {
+    pub fn new(
+        scope: ContextScope,
+        declared: Vec<String>,
+        registry: Arc<Registry>,
+        budgets: Arc<PluginBudgets>,
+    ) -> Self {
         Self {
             scope,
             declared: declared.into_iter().collect(),
             registry,
+            budgets,
             instances: BTreeMap::new(),
         }
+    }
+
+    fn is_banned(&self, module: &str) -> bool {
+        let plugin = self.registry.module_owner(module);
+        plugin.is_some_and(|plugin| self.budgets.is_retired(plugin))
+    }
+
+    /// Drops every instance whose plugin was retired since the last entry. Comes before each
+    /// callback, so that none of them reaches a banned module.
+    fn drop_banned(&mut self) {
+        let mut instances = std::mem::take(&mut self.instances);
+        for (module, instance) in &mut instances {
+            if self.is_banned(module) {
+                instance.retire();
+            }
+        }
+        self.instances = instances;
     }
 
     pub fn scope(&self) -> &ContextScope {
@@ -184,17 +262,21 @@ impl ModuleHost {
         if !self.scope.has_all_grants(&factory.spec().grants) {
             return Err(HostError::new(FaultCode::Denied, "module grant denied"));
         }
+        let retired = matches!(self.instances.get(module_name), Some(Instance::Retired));
+        if retired || self.is_banned(module_name) {
+            return Err(Stopped::Retired.into_error(Phase::Task));
+        }
         Ok(())
     }
 
     /// Updates the context's session generation and notifies all opened module instances.
     pub fn on_session_change(&mut self, session: SessionGen) {
         self.scope.session = session;
+        self.drop_banned();
         for instance in self.instances.values_mut() {
-            let notify = AssertUnwindSafe(|| instance.on_session_change(session));
-            if catch_unwind(notify).is_err() {
-                tracing::error!("a module panicked in on_session_change");
-            }
+            instance.notify("on_session_change", |module| {
+                module.on_session_change(session);
+            });
         }
     }
 
@@ -202,12 +284,12 @@ impl ModuleHost {
     pub fn on_grants_changed(&mut self, epoch: GrantEpoch, grants: BTreeSet<String>) {
         self.scope.grant_epoch = epoch;
         self.scope.grants = grants;
+        self.drop_banned();
         let active = &self.scope.grants;
         for instance in self.instances.values_mut() {
-            let notify = AssertUnwindSafe(|| instance.on_grants_changed(epoch, active));
-            if catch_unwind(notify).is_err() {
-                tracing::error!("a module panicked in on_grants_changed");
-            }
+            instance.notify("on_grants_changed", |module| {
+                module.on_grants_changed(epoch, active);
+            });
         }
     }
 
@@ -220,42 +302,32 @@ impl ModuleHost {
         node: NodeId,
         lease: LeaseId,
     ) -> Result<(), HostError> {
+        self.drop_banned();
         let instance = self.instances.get_mut(provider).ok_or_else(|| {
             HostError::new(FaultCode::Unavailable, "handle provider is not active")
         })?;
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
-            instance.authorize_lease(handle, attachment, node, lease)
-        }));
-        match outcome {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(fault)) => Err(HostError::new(fault.code, fault.detail)),
-            Err(_) => Err(HostError::new(
-                FaultCode::Internal,
-                safe_panic_message(Phase::Renderer),
-            )),
-        }
+        instance
+            .enter(|module| module.authorize_lease(handle, attachment, node, lease))
+            .map_err(|stopped| stopped.into_error(Phase::Renderer))?
+            .map_err(|fault| HostError::new(fault.code, fault.detail))
     }
 
     /// Notifies the owning module instance that a native attachment lease has been revoked.
     pub fn revoke_lease(&mut self, provider: &str, handle: HandleRef, lease: LeaseId) {
+        self.drop_banned();
         let Some(instance) = self.instances.get_mut(provider) else {
             return;
         };
-        let call = AssertUnwindSafe(|| instance.revoke_lease(handle, lease));
-        if catch_unwind(call).is_err() {
-            tracing::error!("a module panicked in revoke_lease");
-        }
+        instance.notify("revoke_lease", |module| module.revoke_lease(handle, lease));
     }
 
     /// Releases the underlying resource for a retired handle exactly once.
     pub fn release_handle(&mut self, provider: &str, handle: HandleRef) {
+        self.drop_banned();
         let Some(instance) = self.instances.get_mut(provider) else {
             return;
         };
-        let call = AssertUnwindSafe(|| instance.release_handle(handle));
-        if catch_unwind(call).is_err() {
-            tracing::error!("a module panicked in release_handle");
-        }
+        instance.notify("release_handle", |module| module.release_handle(handle));
     }
 
     /// Enforces declared imports, grants, arguments & results and checks `Reply` vs `OpMode`.
@@ -309,6 +381,11 @@ impl ModuleHost {
         let session_scoped = !required_grants.is_empty();
         let grant_epoch = self.scope.grant_epoch;
 
+        self.drop_banned();
+        if self.is_banned(module_name) {
+            return Err(Stopped::Retired.into_error(phase_for_mode(op_spec.mode)));
+        }
+
         // Lazily open one instance per context.
         if !self.instances.contains_key(module_name) {
             let mut open_scope = self.scope.clone();
@@ -318,13 +395,13 @@ impl ModuleHost {
                 Ok(Ok(instance)) => instance,
                 Ok(Err(fault)) => return Err(HostError::new(fault.code, fault.detail)),
                 Err(_) => {
-                    return Err(HostError::new(
-                        FaultCode::Internal,
-                        safe_panic_message(phase_for_mode(op_spec.mode)),
-                    ));
+                    self.instances
+                        .insert(module_name.to_owned(), Instance::Retired);
+                    return Err(Stopped::Panicked.into_error(phase_for_mode(op_spec.mode)));
                 }
             };
-            self.instances.insert(module_name.to_owned(), instance);
+            self.instances
+                .insert(module_name.to_owned(), Instance::Open(instance));
         }
 
         let mut call_scope = self.scope.clone();
@@ -340,19 +417,10 @@ impl ModuleHost {
             handles: &mut registrar,
         };
         let instance = self.instances.get_mut(module_name).expect("inserted above");
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
-            instance.call(&mut call_cx, op_id, args)
-        }));
-        let reply = match outcome {
-            Ok(Ok(reply)) => reply,
-            Ok(Err(fault)) => return Err(HostError::new(fault.code, fault.detail)),
-            Err(_) => {
-                return Err(HostError::new(
-                    FaultCode::Internal,
-                    safe_panic_message(phase_for_mode(op_spec.mode)),
-                ));
-            }
-        };
+        let reply = instance
+            .enter(|module| module.call(&mut call_cx, op_id, args))
+            .map_err(|stopped| stopped.into_error(phase_for_mode(op_spec.mode)))?
+            .map_err(|fault| HostError::new(fault.code, fault.detail))?;
 
         if !reply.matches_mode(op_spec.mode) {
             return Err(HostError::new(

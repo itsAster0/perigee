@@ -2,6 +2,7 @@
 //! patch base-version verification, ordered overflow handling and exactly-once cancellation.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::ops::Bound;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -95,6 +96,9 @@ impl StreamRoom {
         Ok(())
     }
 }
+
+/// Updates that one [`StreamTable::drain`] hands out. The rest stay in their own bounded buffers.
+const EVENTS_PER_DRAIN: usize = 8;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -249,70 +253,54 @@ impl StreamChannel {
         Ok(size)
     }
 
-    fn drain(&self) -> DrainResult {
+    /// Takes the next update. Its bytes stay charged until the returned rooms drop.
+    fn pop(&self) -> Popped {
         let mut buffer = lock(&self.buffer);
-        let mut result = DrainResult::default();
+        let mut popped = Popped::default();
         match &mut *buffer {
             StreamBuffer::State(state) => {
-                if state.needs_snapshot_resync {
-                    state.needs_snapshot_resync = false;
-                    result.request_snapshot = true;
-                }
+                popped.request_snapshot = std::mem::take(&mut state.needs_snapshot_resync);
                 if let Some((version, value)) = state.pending_snapshot.take() {
-                    state.snapshot_room = None;
+                    popped.rooms.extend(state.snapshot_room.take());
                     state.known_version = Some(version);
-                    result
-                        .events
-                        .push(DrainedEvent::State(StreamEvent::Snapshot {
-                            version,
-                            value,
-                        }));
+                    popped.event =
+                        Some(PoppedEvent::State(StreamEvent::Snapshot { version, value }));
+                    return popped;
                 }
-                while let Some((base, version, value, _room)) = state.pending_patches.pop_front() {
+                if let Some((base, version, value, room)) = state.pending_patches.pop_front() {
                     if state.known_version == Some(base) {
                         state.known_version = Some(version);
-                        result.events.push(DrainedEvent::State(StreamEvent::Patch {
+                        popped.rooms.push(room);
+                        popped.event = Some(PoppedEvent::State(StreamEvent::Patch {
                             base,
                             version,
                             value,
                         }));
-                    } else {
-                        state.pending_patches.clear();
-                        self.snapshot_requested.store(true, Ordering::Release);
-                        result.request_snapshot = true;
-                        break;
+                        return popped;
                     }
+                    state.pending_patches.clear();
+                    self.snapshot_requested.store(true, Ordering::Release);
+                    popped.request_snapshot = true;
                 }
                 if let Some(fault) = state.pending_refresh_error.take() {
-                    result.events.push(DrainedEvent::RefreshError(fault));
-                }
-                if let Some(closed) = state.producer_closed.take() {
-                    result.events.push(DrainedEvent::ProducerClosed(closed));
-                    result.producer_ended = true;
+                    popped.event = Some(PoppedEvent::RefreshError(fault));
+                } else if let Some(closed) = state.producer_closed.take() {
+                    popped.event = Some(PoppedEvent::ProducerClosed(closed));
                 }
             }
             StreamBuffer::Ordered(ordered) => {
                 if !ordered.items.is_empty() {
-                    let values: Vec<Value> = ordered
-                        .items
-                        .drain(..)
-                        .map(|(value, _room)| value)
-                        .collect();
-                    result
-                        .events
-                        .push(DrainedEvent::State(StreamEvent::Items(values)));
-                }
-                if ordered.overflowed {
-                    ordered.overflowed = false;
-                    result.events.push(DrainedEvent::Overflow);
-                    result.overflowed = true;
+                    let (values, rooms) = ordered.items.drain(..).unzip();
+                    popped.rooms = rooms;
+                    popped.event = Some(PoppedEvent::State(StreamEvent::Items(values)));
+                } else if std::mem::take(&mut ordered.overflowed) {
+                    popped.event = Some(PoppedEvent::Overflow);
                 } else if let Some(closed) = ordered.producer_closed.take() {
-                    result.events.push(DrainedEvent::ProducerClosed(closed));
-                    result.producer_ended = true;
+                    popped.event = Some(PoppedEvent::ProducerClosed(closed));
                 }
             }
         }
-        result
+        popped
     }
 }
 
@@ -332,6 +320,9 @@ impl StreamSink for StreamChannel {
                 // bounded slot before replacing the snapshot reservation.
                 let had_patches = !state.pending_patches.is_empty();
                 state.pending_patches.clear();
+                let waiting = (state.snapshot_room.as_ref()).map_or(0, |room| room.plugin.amount());
+                // The script is still reading an earlier update of this stream.
+                let delivering = self.bytes.used() > waiting;
                 let reserved = match state.snapshot_room.as_mut() {
                     Some(room) => room.resize(size),
                     None => StreamRoom::reserve(&self.bytes, &self.hub_bytes, size).map(|room| {
@@ -339,7 +330,8 @@ impl StreamSink for StreamChannel {
                     }),
                 };
                 if reserved.is_err() {
-                    if had_patches {
+                    // Room comes back by itself after that delivery, so ask for the state again.
+                    if had_patches || delivering {
                         state.needs_snapshot_resync = true;
                         self.snapshot_requested.store(true, Ordering::Release);
                         drop(buffer);
@@ -487,7 +479,7 @@ impl StreamSink for StreamChannel {
     }
 }
 
-enum DrainedEvent {
+enum PoppedEvent {
     State(StreamEvent),
     RefreshError(ModuleFault),
     ProducerClosed(Option<ModuleFault>),
@@ -495,11 +487,10 @@ enum DrainedEvent {
 }
 
 #[derive(Default)]
-struct DrainResult {
-    events: Vec<DrainedEvent>,
+struct Popped {
+    event: Option<PoppedEvent>,
+    rooms: Vec<StreamRoom>,
     request_snapshot: bool,
-    producer_ended: bool,
-    overflowed: bool,
 }
 
 /// Metadata returned when a subscription opens cleanly.
@@ -514,6 +505,8 @@ pub(crate) struct ReadyStreamEvent {
     pub stream: StreamId,
     pub owner: OwnerId,
     pub event: StreamEvent,
+    /// Keeps the update charged until the script has consumed it.
+    _rooms: Vec<StreamRoom>,
 }
 
 struct ActiveGuard {
@@ -588,6 +581,8 @@ pub(crate) struct StreamTable {
     context: ContextGen,
     next_id: u64,
     streams: BTreeMap<StreamId, StreamEntry>,
+    /// The stream that was served last. The one after it is next.
+    served: StreamId,
 }
 
 impl StreamTable {
@@ -596,6 +591,7 @@ impl StreamTable {
             context,
             next_id: 0,
             streams: BTreeMap::new(),
+            served: StreamId(0),
         }
     }
 
@@ -741,6 +737,7 @@ impl StreamTable {
                         stream: id,
                         owner: entry.owner,
                         event: StreamEvent::Closed(Some(fault)),
+                        _rooms: Vec::new(),
                     });
                 }
             }
@@ -779,8 +776,7 @@ impl StreamTable {
             .any(|entry| entry.channel.has_pending())
     }
 
-    /// Drains all buffered updates across live subscriptions, validating `(ContextGen, OwnerId,
-    /// StreamId, SessionGen)` and active grants before exposing any event to the VM.
+    /// Takes up to [`EVENTS_PER_DRAIN`] updates. See [`Self::next_ready`].
     pub fn drain(
         &mut self,
         current_session: SessionGen,
@@ -790,10 +786,39 @@ impl StreamTable {
         observers: &Observers,
         now_ms: u64,
     ) -> Vec<ReadyStreamEvent> {
-        let ids: Vec<StreamId> = self.streams.keys().copied().collect();
-        let mut ready = Vec::new();
-        let mut remove = Vec::new();
+        std::iter::from_fn(|| {
+            self.next_ready(
+                current_session,
+                active_grants,
+                &owner_alive,
+                hub,
+                observers,
+                now_ms,
+            )
+        })
+        .take(EVENTS_PER_DRAIN)
+        .collect()
+    }
 
+    /// Takes the next update, one stream after the other. Validates `(ContextGen, OwnerId,
+    /// StreamId, SessionGen)` and active grants before exposing it to the VM.
+    ///
+    /// A closed stream stays in the table until its last update is taken, so that a revocation
+    /// still finds it. Visits each stream at most once.
+    pub fn next_ready(
+        &mut self,
+        current_session: SessionGen,
+        active_grants: &BTreeSet<String>,
+        owner_alive: impl Fn(OwnerId) -> bool,
+        hub: &StreamHub,
+        observers: &Observers,
+        now_ms: u64,
+    ) -> Option<ReadyStreamEvent> {
+        let after = (Bound::Excluded(self.served), Bound::Unbounded);
+        let ids: Vec<StreamId> = (self.streams.range(after))
+            .chain(self.streams.range(..=self.served))
+            .map(|(id, _)| *id)
+            .collect();
         for id in ids {
             let Some(entry) = self.streams.get_mut(&id) else {
                 continue;
@@ -808,70 +833,52 @@ impl StreamTable {
                 && owner_alive(entry.owner)
                 && (!entry.session_scoped || entry.session == current_session);
             if !valid {
-                entry.cancel_once();
-                remove.push(id);
+                self.close_stream(id);
                 continue;
             }
-            let drained = entry.channel.drain();
-            if drained.request_snapshot && !drained.overflowed && !drained.producer_ended {
+            let popped = entry.channel.pop();
+            let ended = matches!(
+                popped.event,
+                Some(PoppedEvent::ProducerClosed(_) | PoppedEvent::Overflow)
+            );
+            if popped.request_snapshot && !ended {
                 entry.request_snapshot();
             }
-            for event in drained.events {
-                match event {
-                    DrainedEvent::State(stream_event) => {
-                        ready.push(ReadyStreamEvent {
-                            stream: id,
-                            owner: entry.owner,
-                            event: stream_event,
-                        });
-                    }
-                    DrainedEvent::RefreshError(mf) => {
-                        let (fault, _) = Fault::from_module(mf, Phase::Subscription);
-                        observers.emit_fault(fault, now_ms);
-                        ready.push(ReadyStreamEvent {
-                            stream: id,
-                            owner: entry.owner,
-                            event: StreamEvent::RefreshError(fault),
-                        });
-                    }
-                    DrainedEvent::ProducerClosed(opt_mf) => {
-                        let fault = opt_mf.map(|mf| {
-                            let (fault, _) = Fault::from_module(mf, Phase::Subscription);
-                            observers.emit_fault(fault, now_ms);
-                            fault
-                        });
-                        entry.producer_ended = true;
-                        ready.push(ReadyStreamEvent {
-                            stream: id,
-                            owner: entry.owner,
-                            event: StreamEvent::Closed(fault),
-                        });
-                    }
-                    DrainedEvent::Overflow => {
-                        hub.overflowed_streams.fetch_add(1, Ordering::Relaxed);
-                        entry.cancel_once();
-                        let (fault, _) = Fault::from_module(
-                            ModuleFault::limit("ordered stream queue overflowed"),
-                            Phase::Subscription,
-                        );
-                        observers.emit_fault(fault, now_ms);
-                        ready.push(ReadyStreamEvent {
-                            stream: id,
-                            owner: entry.owner,
-                            event: StreamEvent::Closed(Some(fault)),
-                        });
-                    }
+            let Some(event) = popped.event else {
+                continue;
+            };
+            let report = |mf: ModuleFault| {
+                let (fault, _) = Fault::from_module(mf, Phase::Subscription);
+                observers.emit_fault(fault, now_ms);
+                fault
+            };
+            let event = match event {
+                PoppedEvent::State(event) => event,
+                PoppedEvent::RefreshError(mf) => StreamEvent::RefreshError(report(mf)),
+                PoppedEvent::ProducerClosed(mf) => {
+                    entry.producer_ended = true;
+                    StreamEvent::Closed(mf.map(report))
                 }
+                PoppedEvent::Overflow => {
+                    hub.overflowed_streams.fetch_add(1, Ordering::Relaxed);
+                    entry.cancel_once();
+                    let mf = ModuleFault::limit("ordered stream queue overflowed");
+                    StreamEvent::Closed(Some(report(mf)))
+                }
+            };
+            let ready = ReadyStreamEvent {
+                stream: id,
+                owner: entry.owner,
+                event,
+                _rooms: popped.rooms,
+            };
+            self.served = id;
+            if ended {
+                self.streams.remove(&id);
             }
-            if drained.producer_ended || drained.overflowed {
-                remove.push(id);
-            }
+            return Some(ready);
         }
-
-        for id in remove {
-            self.streams.remove(&id);
-        }
-        ready
+        None
     }
 
     pub fn len(&self) -> usize {

@@ -1,6 +1,6 @@
 //! One mount: its scripts, its tree, its layout and what its renderer has.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
@@ -9,9 +9,11 @@ use perigee_layout::{
 };
 use perigee_pack::BundleSnapshot;
 use perigee_sdk::limits::{Pool, Reservation};
-use perigee_sdk::{CancelFlag, ContextKind, ContextScope, DesignSelection, LifecycleEvent, Reply};
+use perigee_sdk::{
+    CancelFlag, ContextKind, ContextScope, DesignSelection, GrantSet, LifecycleEvent, Reply,
+};
 use perigee_types::error::{Diagnostic, FaultCode, Phase};
-use perigee_types::schema::{ComponentTable, EventSpec, Kind};
+use perigee_types::schema::{ComponentSpec, ComponentTable, EventSpec, Kind};
 use perigee_types::text::MetricsKey;
 use perigee_types::wire::{Batch, Changes, EnvUpdate, Event, Op, Snapshot, Target, ToRenderer};
 use perigee_types::{
@@ -88,9 +90,10 @@ pub(crate) struct Wants {
     pub deadline: Option<u64>,
 }
 
-const EVENTS_PER_TURN: usize = 8;
+/// Each kind of work (completions, streams, events) has its own slice, so none starves another.
+pub(crate) const EVENTS_PER_TURN: usize = 8;
 /// After this long the other mounts get their part.
-const YIELD_MS: u64 = 8;
+pub(crate) const YIELD_MS: u64 = 8;
 const REPORTS_PER_TURN: usize = 16;
 /// Maximum consecutive island-driven relayouts per unchanged non-island input before oscillation recovery.
 const MAX_ISLAND_RELAYOUTS: usize = 4;
@@ -139,10 +142,14 @@ pub(crate) struct Surface {
     pub context: ContextGen,
     pack_id: String,
     manifest_grants: Vec<String>,
+    /// What `modules` works with. The mailbox may already have newer ones.
+    user_grants: GrantSet,
     session: SessionGen,
     owners: OwnerTree,
     modules: ModuleHost,
     handles: HandleTable,
+    /// Nodes whose component needs a grant. It may list some that are gone.
+    gated: BTreeSet<NodeId>,
     tasks: TaskTable,
     streams: StreamTable,
     pending_stream_events: VecDeque<ReadyStreamEvent>,
@@ -244,7 +251,12 @@ impl Surface {
             clock: ports.clock.clone(),
             limits: Default::default(),
         };
-        let modules = ModuleHost::new(scope, program.modules.clone(), ports.registry.clone());
+        let modules = ModuleHost::new(
+            scope,
+            program.modules.clone(),
+            ports.registry.clone(),
+            ports.workers.budgets().clone(),
+        );
         let handles = HandleTable::new(limits.handles_per_context, ports.handles.clone());
         let mut surface = Self {
             vm,
@@ -254,10 +266,12 @@ impl Surface {
             context: arrival.context_gen,
             pack_id: program.pack.clone(),
             manifest_grants: program.grants.clone(),
+            user_grants,
             session,
             owners: OwnerTree::default(),
             modules,
             handles,
+            gated: BTreeSet::new(),
             tasks: TaskTable::default(),
             streams: StreamTable::new(arrival.context_gen),
             pending_stream_events: VecDeque::new(),
@@ -345,7 +359,8 @@ impl Surface {
             layout
         });
         let program = bundle.program(&ports.installed);
-        let user_grants = self.mail.current_grants();
+        // Reading the mailbox would hide a newer change from `self`, which stays if this fails.
+        let user_grants = self.user_grants.clone();
         let effective = ports
             .grant_policy
             .effective(&program.pack, &program.grants, &user_grants);
@@ -366,7 +381,12 @@ impl Surface {
             clock: ports.clock.clone(),
             limits: Default::default(),
         };
-        let modules = ModuleHost::new(scope, program.modules.clone(), ports.registry.clone());
+        let modules = ModuleHost::new(
+            scope,
+            program.modules.clone(),
+            ports.registry.clone(),
+            ports.workers.budgets().clone(),
+        );
         let handles = HandleTable::new(limits.handles_per_context, ports.handles.clone());
         let mut replacement = Self {
             vm,
@@ -376,10 +396,12 @@ impl Surface {
             context: context_gen,
             pack_id: program.pack.clone(),
             manifest_grants: program.grants.clone(),
+            user_grants,
             session,
             owners: OwnerTree::default(),
             modules,
             handles,
+            gated: BTreeSet::new(),
             tasks: TaskTable::default(),
             streams: StreamTable::new(context_gen),
             pending_stream_events: VecDeque::new(),
@@ -430,8 +452,8 @@ impl Surface {
         }
     }
 
-    /// Applies any updated user grants for this surface, retiring revoked tasks, streams and
-    /// controller handles immediately before any completions or turns run.
+    /// Applies any updated user grants for this surface, retiring revoked tasks, streams,
+    /// controller handles and controls immediately before any completions or turns run.
     pub fn apply_grants(&mut self, ports: &Ports) {
         let Some(user_grants) = self.mail.take_grants_if_dirty() else {
             return;
@@ -440,6 +462,7 @@ impl Surface {
             ports
                 .grant_policy
                 .effective(&self.pack_id, &self.manifest_grants, &user_grants);
+        self.user_grants = user_grants;
         if new_effective.as_set() == self.modules.active_grants() {
             return;
         }
@@ -456,21 +479,55 @@ impl Surface {
             self.pending_stream_events
                 .retain(|ev| !removed_streams.contains(&ev.stream));
             let closed = self.handles.retire_missing_grants(new_effective.as_set());
-            if !closed.is_empty() {
-                let mut txn = self.tree.begin();
-                release_closed_handles(&mut self.modules, Some(&mut txn), closed);
-                let changes = txn.commit();
-                if self.layout.is_some() && !changes.ops.is_empty() {
-                    self.changes.ops.extend(changes.ops);
-                    self.changes.dirty.geometry.extend(changes.dirty.geometry);
-                }
-            }
+            self.retire_resources(closed, true);
             ports
                 .observers
                 .emit_lifecycle(LifecycleEvent::GrantRevoked {
                     context: self.context,
                     epoch,
                 });
+        }
+    }
+
+    /// Releases `closed` outside of a script turn, with every node that can't be without it.
+    /// With `ungranted`, controls whose component lost a grant go too.
+    fn retire_resources(&mut self, closed: Vec<ClosedHandle>, ungranted: bool) {
+        let components = self.tree.components().clone();
+        let mut txn = self.tree.begin();
+        release_closed_handles(&mut self.modules, &mut self.handles, &mut txn, closed);
+        if ungranted {
+            for node in std::mem::take(&mut self.gated) {
+                let Some(kind) = txn.component_of(node) else {
+                    continue;
+                };
+                let spec = components.get(kind);
+                if spec.is_some_and(|spec| has_grants(&self.modules, spec)) {
+                    self.gated.insert(node);
+                } else {
+                    // It exists, and that is all this needs.
+                    let _ = txn.remove(node);
+                }
+            }
+            revoke_missing_nodes(&mut self.modules, &mut self.handles, &txn);
+        }
+        let changes = txn.commit();
+        self.committed(changes);
+    }
+
+    /// Passes on what a transaction changed.
+    fn committed(&mut self, changes: Changes) {
+        if changes.ops.iter().any(|op| matches!(op, Op::Remove { .. })) {
+            let tree = &self.tree;
+            self.mail
+                .prune_island_reports(|id| tree.binding(id).is_some());
+        }
+        if !changes.ops.is_empty() || !changes.dirty.geometry.is_empty() {
+            self.island_relayouts = 0;
+            self.island_oscillating = false;
+        }
+        if self.layout.is_some() {
+            self.changes.ops.extend(changes.ops);
+            (self.changes.dirty.geometry).extend(changes.dirty.geometry);
         }
     }
 
@@ -596,6 +653,7 @@ impl Surface {
         notify(&*ports.observer, self.mail.id, event);
     }
 
+    /// Nothing that the old session opened stays usable, and the scripts go on.
     pub fn on_session_change(&mut self, new_session: SessionGen, ports: &Ports) {
         let now = ports.clock.monotonic_ms();
         self.session = new_session;
@@ -609,6 +667,8 @@ impl Surface {
             now,
         );
         self.pending_stream_events.extend(closed);
+        let closed = self.handles.retire_all();
+        self.retire_resources(closed, false);
     }
 
     pub fn deliver_completion(
@@ -651,7 +711,7 @@ impl Surface {
         let control = self.mail.take_control();
         self.control(control, began, ports)?;
         self.async_work(began, ports)?;
-        let more = self.inputs(began, ports)?;
+        let more = self.inputs(ports.clock.monotonic_ms(), ports)?;
         if let Some(selection) = self.mail.take_staged_design() {
             self.apply_design_selection(selection);
         }
@@ -687,23 +747,33 @@ impl Surface {
             };
             self.enter(ports, |vm, host| vm.dispatch(&input, host))?;
         }
-        let owners = &self.owners;
-        let drained = self.streams.drain(
-            self.session,
-            self.modules.active_grants(),
-            |owner| owners.is_alive(owner),
-            &ports.streams,
-            &ports.observers,
-            now,
-        );
-        self.pending_stream_events.extend(drained);
-        while let Some(ready) = self.pending_stream_events.pop_front() {
+        let began = ports.clock.monotonic_ms();
+        for _ in 0..EVENTS_PER_TURN {
             if self.mail.is_disposed() {
                 return Err(End::Disposed);
             }
+            let now = ports.clock.monotonic_ms();
+            if now.saturating_sub(began) >= YIELD_MS {
+                break;
+            }
+            let owners = &self.owners;
+            let next = self.pending_stream_events.pop_front().or_else(|| {
+                self.streams.next_ready(
+                    self.session,
+                    self.modules.active_grants(),
+                    |owner| owners.is_alive(owner),
+                    &ports.streams,
+                    &ports.observers,
+                    now,
+                )
+            });
+            let Some(ready) = next else {
+                break;
+            };
             if !self.owners.is_alive(ready.owner) {
                 continue;
             }
+            // The rest of `ready` keeps its bytes charged until the script is done.
             let input = ScriptInput::StreamUpdate {
                 stream: ready.stream,
                 owner: ready.owner,
@@ -1059,7 +1129,10 @@ impl Surface {
         ports: &Ports,
         run: impl FnOnce(&mut dyn ScriptVm, &mut dyn Host) -> Result<(), VmFault>,
     ) -> Result<(), VmFault> {
-        let span = trace::enter(Stage::Vm, self.mail.id, self.sent.0);
+        let span = (
+            trace::enter(Stage::Vm, self.mail.id, self.sent.0),
+            ports.observers.time(Stage::Vm, &*ports.clock),
+        );
         let mut notes = Notes::default();
         let components = ports.registry.components();
         let attachment = self.link.as_ref().map(|link| link.attachment);
@@ -1072,6 +1145,7 @@ impl Surface {
             owners: &mut self.owners,
             modules: &mut self.modules,
             handles: &mut self.handles,
+            gated: &mut self.gated,
             tasks: &mut self.tasks,
             streams: &mut self.streams,
             workers: &ports.workers,
@@ -1082,23 +1156,14 @@ impl Surface {
         let result = run(&mut *self.vm, &mut turn);
         if result.is_ok() {
             let changes = txn.commit();
-            let removed_any = changes.ops.iter().any(|op| matches!(op, Op::Remove { .. }));
-            if removed_any {
-                let tree = &self.tree;
-                self.mail
-                    .prune_island_reports(|id| tree.binding(id).is_some());
-            }
-            if !changes.ops.is_empty() || !changes.dirty.geometry.is_empty() {
-                self.island_relayouts = 0;
-                self.island_oscillating = false;
-            }
-            if self.layout.is_some() {
-                self.changes.ops.extend(changes.ops);
-                (self.changes.dirty.geometry).extend(changes.dirty.geometry);
-            }
+            self.committed(changes);
             self.again |= notes.again;
         } else {
             txn.abort();
+        }
+        if self.gated.len() > self.tree.len() {
+            let tree = &self.tree;
+            self.gated.retain(|node| tree.component_of(*node).is_some());
         }
         drop(span);
         for event in notes.events {
@@ -1120,7 +1185,10 @@ impl Surface {
         }
         self.layout_due = false;
         let changes = std::mem::take(&mut self.changes);
-        let span = trace::enter(Stage::Layout, self.mail.id, self.sent.0);
+        let span = (
+            trace::enter(Stage::Layout, self.mail.id, self.sent.0),
+            ports.observers.time(Stage::Layout, &*ports.clock),
+        );
         let result = layout.apply(&changes, &self.env, &*ports.text);
         drop(span);
         match result {
@@ -1190,8 +1258,12 @@ impl Surface {
             mount_gen: self.mail.id.mount_gen,
             attachment: link.attachment,
         };
-        let span = trace::enter(Stage::Encode, self.mail.id, rev.0);
+        let span = (
+            trace::enter(Stage::Encode, self.mail.id, rev.0),
+            ports.observers.time(Stage::Encode, &*ports.clock),
+        );
         let mut issued_for_snapshot: Vec<(String, HandleRef, LeaseId)> = Vec::new();
+        let mut incomplete: Vec<NodeId> = Vec::new();
         let message = if self.snapshot_due {
             let attachment = link.attachment;
             let is_repair = link.snapshot.is_some();
@@ -1205,7 +1277,7 @@ impl Surface {
             let handles = &mut self.handles;
             let modules = &mut self.modules;
             let observers = &ports.observers;
-            let mut nodes = self.tree.snapshot_with_leases(|node, prop, _old| {
+            let mut lease_for = |node, prop| {
                 let href = handles.bound_handle(node, prop)?;
                 let (provider, live_handle) =
                     handles.live_handle_for_lease(href, modules.active_grants())?;
@@ -1238,7 +1310,30 @@ impl Surface {
                         None
                     }
                 }
+            };
+            let tree = &self.tree;
+            let mut nodes = tree.snapshot_with_leases(|node, prop, _old| {
+                let lease = lease_for(node, prop);
+                if lease.is_none() && is_required(tree, node, prop) {
+                    incomplete.push(node);
+                }
+                lease
             });
+            if !incomplete.is_empty() {
+                // A renderer can't draw these, so the next snapshot is one without them. The
+                // leases that were issued here are still good for it.
+                drop(span);
+                let mut txn = self.tree.begin();
+                for node in incomplete {
+                    // An earlier one may have taken it along.
+                    let _ = txn.remove(node);
+                }
+                revoke_missing_nodes(&mut self.modules, &mut self.handles, &txn);
+                let changes = txn.commit();
+                self.committed(changes);
+                self.arrange(ports);
+                return self.deliver(ports);
+            }
             if let Some(layout) = &self.layout {
                 layout.fill(&mut nodes);
             }
@@ -1297,7 +1392,10 @@ impl Surface {
         if std::mem::take(&mut self.moved) {
             self.geometry_rev = rev;
         }
-        let _span = trace::enter(Stage::Deliver, self.mail.id, rev.0);
+        let _span = (
+            trace::enter(Stage::Deliver, self.mail.id, rev.0),
+            ports.observers.time(Stage::Deliver, &*ports.clock),
+        );
         if ports.sink.deliver(target, bytes).is_err() {
             self.mail.retire(target.attachment);
             self.unlink();
@@ -1315,8 +1413,9 @@ impl Surface {
     }
 
     fn retire_all_handles(&mut self) {
-        let closed = self.handles.retire_all();
-        release_closed_handles(&mut self.modules, None, closed);
+        for item in self.handles.retire_all() {
+            release_handle(&mut self.modules, &item);
+        }
     }
 
     /// Runs the scripts' cleanups. Dropping the rest releases it.
@@ -1336,6 +1435,7 @@ impl Surface {
                 owners: &mut self.owners,
                 modules: &mut self.modules,
                 handles: &mut self.handles,
+                gated: &mut self.gated,
                 tasks: &mut self.tasks,
                 streams: &mut self.streams,
                 workers: &ports.workers,
@@ -1360,22 +1460,52 @@ impl Drop for Surface {
     }
 }
 
+fn release_handle(modules: &mut ModuleHost, closed: &ClosedHandle) {
+    for (lease_id, _) in &closed.leases {
+        modules.revoke_lease(&closed.provider, closed.handle, *lease_id);
+    }
+    modules.release_handle(&closed.provider, closed.handle);
+}
+
+/// Also takes the handles away from the nodes that use them. A node that needs its handle goes,
+/// since a renderer can't show it without one.
 fn release_closed_handles(
     modules: &mut ModuleHost,
-    mut txn: Option<&mut Txn<'_>>,
+    handles: &mut HandleTable,
+    txn: &mut Txn<'_>,
     closed: Vec<ClosedHandle>,
 ) {
+    let mut removed = false;
     for item in closed {
-        for (lease_id, _) in item.leases {
-            modules.revoke_lease(&item.provider, item.handle, lease_id);
-        }
-        if let Some(txn) = txn.as_deref_mut() {
-            for (node, prop) in item.bound_nodes {
-                let _ = txn.reset(node, prop);
+        for &(node, prop) in &item.bound_nodes {
+            if txn.reset(node, prop).is_err() {
+                // Either it is gone already, or the prop is required.
+                removed |= txn.remove(node).is_ok();
             }
         }
-        modules.release_handle(&item.provider, item.handle);
+        release_handle(modules, &item);
     }
+    if removed {
+        revoke_missing_nodes(modules, handles, txn);
+    }
+}
+
+/// Ends the leases of every node that is gone.
+fn revoke_missing_nodes(modules: &mut ModuleHost, handles: &mut HandleTable, txn: &Txn<'_>) {
+    let revoked = handles.remove_missing_nodes(|node| txn.owner_of(node).is_some());
+    for (provider, href, lease_id) in revoked {
+        modules.revoke_lease(&provider, href, lease_id);
+    }
+}
+
+fn has_grants(modules: &ModuleHost, spec: &ComponentSpec) -> bool {
+    spec.grants.iter().all(|grant| modules.has_grant(grant))
+}
+
+fn is_required(tree: &Tree, node: NodeId, prop: PropId) -> bool {
+    tree.component_of(node)
+        .and_then(|kind| tree.components().get(kind)?.prop(prop))
+        .is_some_and(|prop| prop.required)
 }
 
 fn has_room(pool: &Pool, needs: usize) -> bool {
@@ -1431,6 +1561,7 @@ struct Turn<'a, 'b> {
     owners: &'a mut OwnerTree,
     modules: &'a mut ModuleHost,
     handles: &'a mut HandleTable,
+    gated: &'a mut BTreeSet<NodeId>,
     tasks: &'a mut TaskTable,
     streams: &'a mut StreamTable,
     workers: &'a WorkerPool,
@@ -1455,28 +1586,22 @@ impl Host for Turn<'_, '_> {
         let released = self.owners.release(owner)?;
         self.tasks.release_owners(&released);
         self.streams.release_owners(&released);
-        let txn = &*self.txn;
-        let removed_leases = self
-            .handles
-            .remove_missing_nodes(|node| txn.owner_of(node).is_some());
-        for (provider, href, lease_id) in removed_leases {
-            self.modules.revoke_lease(&provider, href, lease_id);
-        }
+        revoke_missing_nodes(self.modules, self.handles, self.txn);
         let closed = self.handles.retire_owners(&released);
-        release_closed_handles(self.modules, Some(self.txn), closed);
+        release_closed_handles(self.modules, self.handles, self.txn, closed);
         Ok(())
     }
 
     fn create(&mut self, owner: OwnerId, kind: ComponentId) -> Result<NodeId, HostError> {
-        if let Some(spec) = self.components.get(kind)
-            && !spec
-                .grants
-                .iter()
-                .all(|grant| self.modules.has_grant(grant))
-        {
+        let spec = self.components.get(kind);
+        if spec.is_some_and(|spec| !has_grants(self.modules, spec)) {
             return Err(HostError::new(FaultCode::Denied, "component grant denied"));
         }
-        refused(self.txn.create(owner, kind))
+        let id = refused(self.txn.create(owner, kind))?;
+        if spec.is_some_and(|spec| !spec.grants.is_empty()) {
+            self.gated.insert(id);
+        }
+        Ok(id)
     }
 
     fn set(&mut self, id: NodeId, prop: PropId, value: &Value) -> Result<(), HostError> {
@@ -1608,13 +1733,7 @@ impl Host for Turn<'_, '_> {
 
     fn remove(&mut self, id: NodeId) -> Result<(), HostError> {
         refused(self.txn.remove(id))?;
-        let txn = &*self.txn;
-        let revoked = self
-            .handles
-            .remove_missing_nodes(|node| txn.owner_of(node).is_some());
-        for (provider, href, lease_id) in revoked {
-            self.modules.revoke_lease(&provider, href, lease_id);
-        }
+        revoke_missing_nodes(self.modules, self.handles, self.txn);
         Ok(())
     }
 
@@ -1670,7 +1789,7 @@ impl Host for Turn<'_, '_> {
             self.handles,
         );
         let closed = self.handles.take_pending_closed();
-        release_closed_handles(self.modules, Some(self.txn), closed);
+        release_closed_handles(self.modules, self.handles, self.txn, closed);
         let prepared = call_result?;
         let scope = self.modules.scope();
         match prepared.reply {

@@ -7,11 +7,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use perigee_layout::MAX_ISLAND_PX;
 use perigee_sdk::limits::{Pool, Reservation};
 use perigee_sdk::{DesignSelection, GrantSet};
+use perigee_types::env::{ControlMetrics, Metrics};
 use perigee_types::schema::PropSet;
+use perigee_types::value::{Color, ColorRole, Scope, Span};
 use perigee_types::wire::{
     Ack, Control, ControlKind, EnvUpdate, Event, IslandReport, Target, ToEngine,
 };
-use perigee_types::{AttachmentId, NodeId, PropValue, Rev, Value, ValueError, ValueLimits};
+use perigee_types::{AttachmentId, NodeId, PropId, PropValue, Rev, Value, ValueError, ValueLimits};
 
 use crate::engine::Refused;
 use crate::lifecycle::MountId;
@@ -76,6 +78,8 @@ pub(crate) struct Pending {
     pub attach: Option<AttachmentId>,
     pub design: Option<Arc<DesignSelection>>,
     pub env: Option<EnvUpdate>,
+    /// Keeps `env` charged until the turn that takes it is done.
+    _env_room: Option<Reservation>,
     pub ack: Option<Rev>,
     /// With the newest revision the renderer had when it asked.
     pub resync: Option<Rev>,
@@ -247,6 +251,10 @@ impl Mailbox {
                 inbox.current(&update.target)?;
                 let waiting = inbox.control.env.as_ref().map(|env| env.env_rev);
                 if waiting.is_none_or(|waiting| update.env_rev > waiting) {
+                    // The newest environment always gets in, so this can pass the ceiling. Data
+                    // then waits for room. Release the old charge first, as the value goes too.
+                    inbox.control._env_room = None;
+                    inbox.control._env_room = Some(self.bytes.charge(env_weight(&update)));
                     inbox.control.env = Some(update);
                 }
             }
@@ -495,17 +503,41 @@ fn inner_weight(value: &Value) -> usize {
     }
 }
 
+fn env_weight(update: &EnvUpdate) -> usize {
+    let controls = &update.env.metrics.controls;
+    let fixed = size_of::<EnvUpdate>() + size_of::<Metrics>() + update.env.locale.capacity();
+    controls.keys().fold(fixed, |sum, name| {
+        sum.saturating_add(size_of::<(String, ControlMetrics)>())
+            .saturating_add(name.capacity())
+    })
+}
+
 fn props_weight(props: &PropSet) -> usize {
     let inner = |value: &PropValue| match value {
-        PropValue::Str(text) => text.len(),
-        PropValue::Spans(spans) => spans.iter().fold(0_usize, |sum, span| {
-            sum.saturating_add(size_of_val(span))
-                .saturating_add(span.text.len())
-        }),
-        _ => 0,
+        PropValue::Str(text) => text.capacity(),
+        PropValue::Spans(spans) => {
+            let slots = spans.capacity().saturating_mul(size_of::<Span>());
+            spans
+                .iter()
+                .fold(slots, |sum, span| sum.saturating_add(span.text.capacity()))
+        }
+        PropValue::Scopes(scopes) => {
+            let slots = scopes.capacity().saturating_mul(size_of::<Scope>());
+            scopes.iter().fold(slots, |sum, scope| {
+                let pairs = scope.len();
+                sum.saturating_add(pairs.saturating_mul(size_of::<(ColorRole, (Color, Color))>()))
+            })
+        }
+        PropValue::Bool(_)
+        | PropValue::Int(_)
+        | PropValue::Number(_)
+        | PropValue::Choice(_)
+        | PropValue::Color(_)
+        | PropValue::Length(_)
+        | PropValue::Handle(_) => 0,
     };
     props.values().fold(0_usize, |sum, value| {
-        sum.saturating_add(size_of::<PropValue>())
+        sum.saturating_add(size_of::<(PropId, PropValue)>())
             .saturating_add(inner(value))
     })
 }
@@ -695,5 +727,116 @@ mod tests {
         assert!(mail.next_event().is_none());
         assert!(mail.take_control().unlinked);
         assert_eq!(engine_pool.used(), 0);
+    }
+
+    #[test]
+    fn a_waiting_environment_is_charged_and_never_refused() {
+        use perigee_types::env::{ControlMetrics, Metrics};
+        use perigee_types::{Env, EnvRev};
+
+        let pool = Pool::new(4096);
+        let mail = Mailbox::new(mount_id(1), true, 8, pool.split(4096), pool.clone());
+        let target = Target {
+            surface: SurfaceId(1),
+            mount_gen: MountGen(1),
+            attachment: AttachmentId(1),
+        };
+        let attach = |attachment| {
+            ToEngine::Control(Control {
+                target: Target {
+                    attachment: AttachmentId(attachment),
+                    ..target
+                },
+                kind: ControlKind::Attach,
+                seen: Rev(0),
+            })
+        };
+        let update = |env_rev, locale: usize, controls: usize| {
+            let controls = (0..controls)
+                .map(|index| {
+                    let mut name = String::with_capacity(100);
+                    name.push_str(&format!("control.{index}"));
+                    (name, ControlMetrics::default())
+                })
+                .collect();
+            let env = Env {
+                locale: String::with_capacity(locale),
+                metrics: Arc::new(Metrics {
+                    generation: 1,
+                    controls,
+                }),
+                ..Env::default()
+            };
+            ToEngine::Env(EnvUpdate {
+                target,
+                env_rev: EnvRev(env_rev),
+                env,
+            })
+        };
+        mail.post(attach(1)).expect("attach");
+
+        mail.post(update(1, 300, 4)).expect("small");
+        let floor = size_of::<EnvUpdate>() + 300 + 4 * (100 + size_of::<ControlMetrics>());
+        assert!(pool.used() >= floor, "{} < {floor}", pool.used());
+
+        // The newest one replaces the charge, even past the ceiling. Data then waits for room.
+        mail.post(update(2, 8192, 0)).expect("large");
+        let large = pool.used();
+        assert!((8192..8192 + 1024).contains(&large), "{large}");
+        mail.post(update(1, 10, 0)).expect("stale");
+        assert_eq!(pool.used(), large, "a stale update changes nothing");
+        assert_eq!(mail.update_input(Value::Null), Err(Refused::Full));
+        mail.post(update(3, 9000, 0)).expect("still accepted");
+
+        let control = mail.take_control();
+        assert!(control.env.is_some());
+        assert!(
+            pool.used() >= 9000,
+            "charged until the turn is done with it"
+        );
+        drop(control);
+        assert_eq!(pool.used(), 0);
+
+        mail.post(update(4, 300, 0)).expect("next");
+        mail.post(attach(2)).expect("replace");
+        assert_eq!(pool.used(), 0, "unlinking drops the environment");
+    }
+
+    #[test]
+    fn event_weight_covers_nested_scopes_and_spare_capacity() {
+        use perigee_types::PropId;
+        use perigee_types::value::{Color, ColorPart, ColorRole, Scope, Span};
+
+        let weigh = |value| props_weight(&PropSet::from([(PropId(1), value)]));
+        let empty = weigh(PropValue::Bool(true));
+        assert!(empty >= size_of::<PropId>() + size_of::<PropValue>());
+        // A clone would lose the spare capacity.
+        let text = || {
+            let mut text = String::with_capacity(500);
+            text.push('a');
+            text
+        };
+        assert_eq!(weigh(PropValue::Str(text())), empty + 500);
+
+        let mut spans = Vec::with_capacity(10);
+        spans.push(Span {
+            text: text(),
+            ..Span::default()
+        });
+        assert_eq!(
+            weigh(PropValue::Spans(spans)),
+            empty + 10 * size_of::<Span>() + 500
+        );
+
+        let ink = Color::Role(ColorRole::Surface, ColorPart::Ink);
+        let mut scopes = Vec::with_capacity(8);
+        scopes.push(Scope::from([
+            (ColorRole::Surface, (ink, ink)),
+            (ColorRole::Accent, (ink, ink)),
+        ]));
+        assert!(
+            weigh(PropValue::Scopes(scopes))
+                >= empty + 8 * size_of::<Scope>() + 2 * size_of::<(ColorRole, (Color, Color))>()
+        );
     }
 }

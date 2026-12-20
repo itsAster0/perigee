@@ -20,7 +20,7 @@ impl Default for PluginLimits {
     fn default() -> Self {
         Self {
             slots: 2,
-            pending_bytes: MIB,
+            pending_bytes: 2 * MIB,
             subscriptions: 16,
         }
     }
@@ -52,7 +52,8 @@ pub struct Limits {
     pub text_cache_bytes: usize,
     pub workers: usize,
     pub workers_per_plugin: usize,
-    /// Shared payload byte budget across all plugin tasks and stream buffers.
+    /// Shared payload byte budget across all plugin tasks and stream buffers. A running call holds
+    /// room for its largest result, including the storage of lists and records.
     pub pending_bytes: usize,
     /// Shared active subscription ceiling across all plugins.
     pub subscriptions: usize,
@@ -89,7 +90,7 @@ impl Default for Limits {
             text_cache_bytes: 2 * MIB,
             workers: 4,
             workers_per_plugin: 2,
-            pending_bytes: 2 * MIB,
+            pending_bytes: 4 * MIB,
             subscriptions: 64,
             handles_per_context: 64,
             plugins: BTreeMap::new(),
@@ -311,6 +312,16 @@ impl Pool {
             pool: self.clone(),
             amount,
         })
+    }
+
+    /// Accounts for memory that already exists, even past the ceiling. New reservations then fail
+    /// until enough is released. Use `reserve` when refusing is still possible.
+    pub fn charge(&self, amount: usize) -> Reservation {
+        self.add(amount);
+        Reservation {
+            pool: self.clone(),
+            amount,
+        }
     }
 
     fn take(&self, amount: usize) -> Result<(), Full> {

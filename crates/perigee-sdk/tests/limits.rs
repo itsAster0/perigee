@@ -167,3 +167,19 @@ fn plugin_allowances_fit_the_shared_host_and_resize_rolls_back() {
     held.resize(1).unwrap();
     assert_eq!((plugin.used(), host.used()), (1, 6));
 }
+
+#[test]
+fn memory_that_already_exists_is_charged_past_the_ceiling() {
+    let host = Pool::new(10);
+    let part = host.split(5);
+    let held = part.charge(8);
+    assert_eq!((held.amount(), part.used(), host.used()), (8, 8, 8));
+    assert!(
+        part.reserve(0).is_err(),
+        "nothing fits until it is released"
+    );
+    let more = part.charge(4);
+    assert_eq!((part.used(), host.used()), (12, 12));
+    drop((held, more));
+    assert_eq!((part.used(), host.used()), (0, 0));
+}

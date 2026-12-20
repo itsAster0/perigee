@@ -1912,9 +1912,9 @@ fn sibling_modules_share_slots_and_charge_retained_result_capacity_until_deliver
         if capacity == 12 {
             assert_eq!(queued.pending_bytes.used, retained);
         } else {
-            // Finished work is delivered and charged in full. New work waits for the room.
+            // Finished work is still delivered, without the spare capacity that had no room.
             assert!(retained > queued.pending_bytes.limit);
-            assert_eq!(queued.pending_bytes.used, retained);
+            assert_eq!(queued.pending_bytes.used, 2 * size_of::<Value>());
         }
         engine.settle();
         let (_, _, outcome) = log.take_outcomes().pop().unwrap();
@@ -2313,8 +2313,465 @@ fn deferred_submit_panic_retires_plugin_and_emits_redacted_fault() {
         second[0].as_ref().expect_err("retired").code,
         FaultCode::Unavailable
     );
-    // Module::call ran to construct PendingWork::Deferred, then WorkerPool::submit rejected it
-    // before invoking submit again (so panicked_workers stays 1).
+    // The module itself isn't entered either.
     assert_eq!(engine.handle.worker_stats().panicked_workers, 1);
-    assert_eq!(calls.load(Ordering::Acquire), 2);
+    assert_eq!(calls.load(Ordering::Acquire), 1);
+}
+
+// ---------------------------------------------------------------------------
+// Test 11: Queued work outlives a panicking thread, suspect instances, dense results
+// ---------------------------------------------------------------------------
+
+type CallFn = dyn Fn(OpId, Value) -> Result<Reply, ModuleFault> + Send + Sync;
+
+/// A module made of one closure. It can also fail in `open` or in a session callback.
+struct FnFactory {
+    spec: ModuleSpec,
+    opens: AtomicUsize,
+    dropped: Arc<AtomicUsize>,
+    notified: Arc<AtomicUsize>,
+    fail_open: bool,
+    fail_session: bool,
+    call: Arc<CallFn>,
+}
+
+impl FnFactory {
+    fn new(
+        name: &str,
+        mode: OpMode,
+        call: impl Fn(OpId, Value) -> Result<Reply, ModuleFault> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            spec: ModuleSpec {
+                name: name.to_owned().into(),
+                version: Version::new(1, 0),
+                doc: String::new(),
+                platforms: vec![],
+                grants: vec![],
+                ops: vec![
+                    ModuleOpSpec::new(1, "first", mode),
+                    ModuleOpSpec::new(2, "second", mode),
+                ],
+                limits: ModuleLimits::default(),
+            },
+            opens: AtomicUsize::new(0),
+            dropped: Arc::default(),
+            notified: Arc::default(),
+            fail_open: false,
+            fail_session: false,
+            call: Arc::new(call),
+        }
+    }
+}
+
+struct FnModule {
+    dropped: Arc<AtomicUsize>,
+    notified: Arc<AtomicUsize>,
+    fail_session: bool,
+    call: Arc<CallFn>,
+}
+
+impl Drop for FnModule {
+    fn drop(&mut self) {
+        self.dropped.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+impl Module for FnModule {
+    fn call(&mut self, _cx: &mut Call<'_>, op: OpId, args: Value) -> Result<Reply, ModuleFault> {
+        (self.call)(op, args)
+    }
+
+    fn on_session_change(&mut self, _session: SessionGen) {
+        self.notified.fetch_add(1, Ordering::AcqRel);
+        assert!(!self.fail_session, "PRIVATE_SECRET_DO_NOT_LEAK");
+    }
+}
+
+impl ModuleFactory for FnFactory {
+    fn spec(&self) -> &ModuleSpec {
+        &self.spec
+    }
+
+    fn open(&self, _scope: ContextScope) -> Result<Box<dyn Module>, ModuleFault> {
+        self.opens.fetch_add(1, Ordering::AcqRel);
+        assert!(!self.fail_open, "PRIVATE_SECRET_DO_NOT_LEAK");
+        Ok(Box::new(FnModule {
+            dropped: self.dropped.clone(),
+            notified: self.notified.clone(),
+            fail_session: self.fail_session,
+            call: self.call.clone(),
+        }))
+    }
+}
+
+/// One engine where every module has a plugin of its own, named after it.
+struct ModuleRig {
+    engine: Manual,
+    log: ScriptLog,
+    cmds: CmdQueue,
+    mounts: Vec<MountId>,
+}
+
+impl ModuleRig {
+    fn new(limits: Limits, surfaces: u32, factories: Vec<Arc<dyn ModuleFactory>>) -> Self {
+        let offer = Offer::default();
+        let names: Vec<String> = factories
+            .iter()
+            .map(|factory| factory.spec().name.to_string())
+            .collect();
+        let declared: Vec<&str> = names.iter().map(String::as_str).collect();
+        offer.set(bundle_with_modules("app", &declared));
+        let plugins = names
+            .iter()
+            .zip(factories)
+            .map(|(name, factory)| {
+                Arc::new(ModulePlugin {
+                    id: format!("{name}-plugin"),
+                    factories: vec![factory],
+                }) as Arc<dyn Plugin>
+            })
+            .collect();
+        let log = ScriptLog::default();
+        let cmds = CmdQueue::default();
+        let clock = Arc::new(ManualClock::new());
+        let engine = build_driver_engine(limits, plugins, log.clone(), cmds.clone(), clock, offer);
+        Self::mounted(engine, log, cmds, surfaces)
+    }
+
+    fn mounted(mut engine: Manual, log: ScriptLog, cmds: CmdQueue, surfaces: u32) -> Self {
+        let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+        let mounts = (1..=surfaces)
+            .map(|surface| {
+                let request = MountRequest {
+                    surface: SurfaceId(surface),
+                    kind: MountKind::Ui,
+                    bundle: bundle.clone(),
+                    env: env(),
+                    input: None,
+                };
+                engine.handle.mount(request).expect("mount")
+            })
+            .collect();
+        engine.settle();
+        Self {
+            engine,
+            log,
+            cmds,
+            mounts,
+        }
+    }
+
+    /// Makes every call in one turn of the surface at `index`.
+    fn call(
+        &mut self,
+        index: usize,
+        calls: &[(&str, u16)],
+    ) -> Vec<Result<ModuleCallOutcome, HostError>> {
+        for (module, op) in calls {
+            self.cmds.push(Cmd::Call {
+                owner: OwnerId(0),
+                module: (*module).to_owned(),
+                op: OpId(*op),
+                args: Value::Null,
+                timeout_ms: None,
+            });
+        }
+        let handle = &self.engine.handle;
+        handle
+            .update_input(self.mounts[index], Value::Null)
+            .expect("run");
+        self.engine.settle();
+        self.log.take_sync()
+    }
+
+    /// The bound only ends a failing test.
+    fn outcomes(&mut self, count: usize) -> OutcomeList {
+        let clock = SystemClock::new();
+        let mut outcomes = Vec::new();
+        while outcomes.len() < count {
+            assert!(clock.monotonic_ms() < 5_000, "accepted work was stranded");
+            self.engine.settle();
+            outcomes.extend(self.log.take_outcomes());
+            std::thread::yield_now();
+        }
+        outcomes
+    }
+
+    fn stop(mut self) {
+        self.engine.handle.stop();
+        self.engine.settle();
+        let after = after_worker_exit(&self.engine.handle);
+        assert_eq!((after.active_jobs, after.worker_slots.used), (0, 0));
+        assert_eq!(after.pending_bytes.used, 0);
+    }
+}
+
+fn quick_worker(name: &str) -> Arc<dyn ModuleFactory> {
+    Arc::new(FnFactory::new(name, OpMode::Async, |_, args| {
+        Ok(Reply::Pending(PendingWork::worker(move |_| Ok(args))))
+    }))
+}
+
+#[test]
+fn one_idle_thread_never_holds_back_a_second_job() {
+    let gate = Latch::default();
+    let held = gate.clone();
+    let boom = FnFactory::new("@test/boom", OpMode::Async, move |_, _| {
+        let held = held.clone();
+        Ok(Reply::Pending(PendingWork::worker(move |_| {
+            held.wait();
+            panic!("PRIVATE_SECRET_DO_NOT_LEAK");
+        })))
+    });
+    let mut rig = ModuleRig::new(
+        Limits::default(),
+        1,
+        vec![Arc::new(boom), quick_worker("@test/quick")],
+    );
+    rig.call(0, &[("@test/quick", 1)]);
+    rig.outcomes(1);
+    // Let the warm thread go back to waiting. The result is the same if it hasn't.
+    for _ in 0..10_000 {
+        std::thread::yield_now();
+    }
+    assert_eq!(rig.engine.handle.worker_stats().active_threads, 1);
+
+    let calls = rig.call(0, &[("@test/boom", 1), ("@test/quick", 1)]);
+    assert!(calls.iter().all(Result::is_ok), "{calls:?}");
+    let first = rig.outcomes(1);
+    assert!(first[0].2.is_ok(), "it finishes while the other one blocks");
+
+    gate.release();
+    let failed = rig.outcomes(1);
+    assert_eq!(failed[0].2.as_ref().unwrap_err().code, FaultCode::Internal);
+    rig.stop();
+}
+
+#[test]
+fn work_accepted_as_a_thread_panics_still_runs() {
+    const ROUNDS: usize = 64;
+    let names: Vec<String> = (0..ROUNDS).map(|i| format!("@test/boom-{i}")).collect();
+    let mut factories = vec![quick_worker("@test/quick")];
+    for name in &names {
+        factories.push(Arc::new(FnFactory::new(name, OpMode::Async, |_, _| {
+            Ok(Reply::Pending(PendingWork::worker(|_| panic!("boom"))))
+        })));
+    }
+    // With one thread, nothing else can pick up what the panic leaves behind.
+    let limits = Limits {
+        workers: 1,
+        workers_per_plugin: 1,
+        ..Limits::default()
+    };
+    let mut rig = ModuleRig::new(limits, 1, factories);
+    for name in &names {
+        assert!(rig.call(0, &[(name, 1)])[0].is_ok());
+        // Submit the moment the panicking job gives its slot back.
+        while let Err(refused) = &rig.call(0, &[("@test/quick", 1)])[0] {
+            assert_eq!(refused.code, FaultCode::Limit);
+        }
+        // Both finish. Either result may already have arrived in an earlier turn.
+        let clock = SystemClock::new();
+        while rig.engine.handle.worker_stats().active_jobs > 0 {
+            assert!(clock.monotonic_ms() < 5_000, "accepted work was stranded");
+            std::thread::yield_now();
+        }
+        rig.engine.settle();
+        assert_eq!(rig.log.take_outcomes().len(), 2);
+    }
+    rig.stop();
+}
+
+#[test]
+fn a_module_that_panics_is_never_entered_again_in_its_context() {
+    let entered = Arc::new(AtomicUsize::new(0));
+    let count = entered.clone();
+    let suspect = Arc::new(FnFactory::new(
+        "@test/suspect",
+        OpMode::Sync,
+        move |op, _| {
+            count.fetch_add(1, Ordering::AcqRel);
+            assert!(op != OpId(1), "PRIVATE_SECRET_DO_NOT_LEAK");
+            Ok(Reply::Ready(Value::Null))
+        },
+    ));
+    let mut rig = ModuleRig::new(Limits::default(), 2, vec![suspect.clone()]);
+
+    let calls = rig.call(0, &[("@test/suspect", 2), ("@test/suspect", 1)]);
+    assert!(calls[0].is_ok());
+    let fault = calls[1].as_ref().unwrap_err();
+    assert_eq!(fault.code, FaultCode::Internal);
+    assert!(!fault.to_string().contains("PRIVATE_SECRET"));
+    assert_eq!(suspect.dropped.load(Ordering::Acquire), 1);
+
+    for refused in rig.call(0, &[("@test/suspect", 2), ("@test/suspect", 1)]) {
+        assert_eq!(refused.unwrap_err().code, FaultCode::Unavailable);
+    }
+    assert_eq!(entered.load(Ordering::Acquire), 2);
+    assert_eq!(suspect.opens.load(Ordering::Acquire), 1);
+
+    // Another context has an instance of its own.
+    assert!(rig.call(1, &[("@test/suspect", 2)])[0].is_ok());
+    assert_eq!(suspect.opens.load(Ordering::Acquire), 2);
+}
+
+#[test]
+fn a_panic_in_open_or_a_callback_also_retires_the_module() {
+    let quiet = |_, _| Ok(Reply::Ready(Value::Null));
+    let mut opening = FnFactory::new("@test/opening", OpMode::Sync, quiet);
+    opening.fail_open = true;
+    let opening = Arc::new(opening);
+    let mut session = FnFactory::new("@test/session", OpMode::Sync, quiet);
+    session.fail_session = true;
+    let session = Arc::new(session);
+    let mut rig = ModuleRig::new(Limits::default(), 1, vec![opening.clone(), session.clone()]);
+
+    let calls = rig.call(
+        0,
+        &[
+            ("@test/opening", 1),
+            ("@test/opening", 1),
+            ("@test/session", 1),
+        ],
+    );
+    assert_eq!(calls[0].as_ref().unwrap_err().code, FaultCode::Internal);
+    assert_eq!(calls[1].as_ref().unwrap_err().code, FaultCode::Unavailable);
+    assert_eq!(opening.opens.load(Ordering::Acquire), 1);
+    assert!(calls[2].is_ok());
+
+    // It may still hold data of the old session, so it goes away at once.
+    rig.engine
+        .handle
+        .replace_session(SessionGen(1))
+        .expect("session");
+    rig.engine.settle();
+    assert_eq!(session.dropped.load(Ordering::Acquire), 1);
+    let after = rig.call(0, &[("@test/session", 1)]);
+    assert_eq!(after[0].as_ref().unwrap_err().code, FaultCode::Unavailable);
+}
+
+#[test]
+fn dense_results_are_reserved_before_unrelated_work_is_admitted() {
+    let factories: Vec<Arc<DeferredFactory>> = ["@test/a", "@test/b", "@test/c", "@test/d"]
+        .map(|name| {
+            let mut factory = DeferredFactory::new(name, vec![]);
+            // Numbers hold no text, so this alone says little about a list of them.
+            factory.spec.limits.max_result_bytes = 16 * 1024;
+            Arc::new(factory)
+        })
+        .into();
+    let limits = Limits {
+        workers: 1,
+        workers_per_plugin: 1,
+        pending_bytes: 1024 * 1024,
+        ..Limits::default()
+    };
+    let shared = factories
+        .iter()
+        .map(|factory| factory.clone() as Arc<dyn ModuleFactory>)
+        .collect();
+    let mut rig = ModuleRig::new(limits, 1, shared);
+
+    let calls = rig.call(
+        0,
+        &[
+            ("@test/a", 4),
+            ("@test/b", 4),
+            ("@test/c", 4),
+            ("@test/d", 4),
+        ],
+    );
+    let admitted = calls.iter().filter(|call| call.is_ok()).count();
+    assert!((2..4).contains(&admitted), "{calls:?}");
+    assert!(calls[..admitted].iter().all(Result::is_ok));
+    for refused in &calls[admitted..] {
+        assert_eq!(refused.as_ref().unwrap_err().code, FaultCode::Limit);
+    }
+
+    let dense = || Value::List((0..9_999).map(|n| Value::Number(f64::from(n))).collect());
+    for factory in &factories[..admitted] {
+        let captured = factory.captured.lock().unwrap().pop().expect("started");
+        captured.responder.unwrap().deliver_ok(dense()).unwrap();
+        drop(captured.exit_guard);
+    }
+    let queued = rig.engine.handle.usage().plugins.pending_bytes;
+    assert!(queued.used >= admitted * 9_999 * size_of::<Value>());
+    assert!(queued.peak <= queued.limit, "{queued:?}");
+
+    let outcomes = rig.outcomes(admitted);
+    assert!(outcomes.iter().all(|(_, _, result)| *result == Ok(dense())));
+    assert_eq!(rig.engine.handle.usage().plugins.pending_bytes.used, 0);
+    assert!(rig.call(0, &[("@test/d", 4)])[0].is_ok(), "room again");
+}
+
+#[test]
+fn a_worker_panic_bans_every_module_of_its_plugin_before_entry() {
+    let entered = Arc::new(AtomicUsize::new(0));
+    let count = entered.clone();
+    let sibling = Arc::new(FnFactory::new(
+        "@test/sibling",
+        OpMode::Sync,
+        move |_, _| {
+            count.fetch_add(1, Ordering::AcqRel);
+            Ok(Reply::Ready(Value::Null))
+        },
+    ));
+    let boom = Arc::new(FnFactory::new("@test/boom", OpMode::Async, |_, _| {
+        Ok(Reply::Pending(PendingWork::worker(|_| panic!("boom"))))
+    }));
+    let suite = ModulePlugin {
+        id: "@test/suite".to_owned(),
+        factories: vec![boom.clone(), sibling.clone()],
+    };
+    let offer = Offer::default();
+    offer.set(bundle_with_modules("app", &["@test/boom", "@test/sibling"]));
+    let log = ScriptLog::default();
+    let cmds = CmdQueue::default();
+    let engine = build_driver_engine(
+        Limits::default(),
+        vec![Arc::new(suite)],
+        log.clone(),
+        cmds.clone(),
+        Arc::new(ManualClock::new()),
+        offer,
+    );
+    let mut rig = ModuleRig::mounted(engine, log, cmds, 2);
+
+    assert!(rig.call(0, &[("@test/sibling", 1)])[0].is_ok());
+    assert!(rig.call(0, &[("@test/boom", 1)])[0].is_ok());
+    assert!(rig.outcomes(1)[0].2.is_err());
+
+    // It holds for a surface that has both open, and for one that has opened neither.
+    for surface in [0, 1] {
+        for refused in rig.call(surface, &[("@test/sibling", 1), ("@test/boom", 1)]) {
+            assert_eq!(refused.unwrap_err().code, FaultCode::Unavailable);
+        }
+    }
+    assert_eq!(entered.load(Ordering::Acquire), 1);
+    for factory in [&boom, &sibling] {
+        assert_eq!(factory.opens.load(Ordering::Acquire), 1);
+        assert_eq!(factory.dropped.load(Ordering::Acquire), 1);
+    }
+    rig.stop();
+}
+
+#[test]
+fn a_banned_module_is_dropped_instead_of_notified() {
+    let watcher = FnFactory::new("@test/watcher", OpMode::Async, |_, _| {
+        Ok(Reply::Pending(PendingWork::worker(|_| panic!("boom"))))
+    });
+    let notified = watcher.notified.clone();
+    let watcher = Arc::new(watcher);
+    let mut rig = ModuleRig::new(Limits::default(), 1, vec![watcher.clone()]);
+    rig.call(0, &[("@test/watcher", 1)]);
+    rig.outcomes(1);
+    rig.engine
+        .handle
+        .replace_session(SessionGen(1))
+        .expect("session");
+    rig.engine.settle();
+    assert_eq!(notified.load(Ordering::Acquire), 0);
+    assert_eq!(watcher.dropped.load(Ordering::Acquire), 1);
+    rig.stop();
 }

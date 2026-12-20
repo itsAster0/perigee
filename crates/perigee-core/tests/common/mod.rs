@@ -370,7 +370,7 @@ impl Sink {
         lock(&self.messages).iter().map(|(_, it)| it.len()).sum()
     }
 
-    fn take(&self, target: Target) -> Vec<ToRenderer> {
+    pub fn take(&self, target: Target) -> Vec<ToRenderer> {
         let mut messages = lock(&self.messages);
         let (mine, others): (Vec<_>, Vec<_>) =
             messages.drain(..).partition(|(to, _)| *to == target);

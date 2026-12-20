@@ -12,6 +12,7 @@ mod lifecycle;
 mod modules;
 mod observer;
 mod queue;
+mod sessions;
 mod streams;
 mod surface;
 mod tick;

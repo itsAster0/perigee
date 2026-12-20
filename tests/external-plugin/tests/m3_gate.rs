@@ -1242,9 +1242,9 @@ end
         assert!(
             client.ops_seen.iter().any(|op| matches!(
                 op,
-                Op::Reset { id, prop } if *id == view_id && *prop == chip_components::player_view::CONTROLLER
+                Op::Remove { id } if *id == view_id
             )),
-            "grant revocation must emit Op::Reset on PlayerView controller prop: {:?}",
+            "revoking the component grant must remove PlayerView: {:?}",
             client.ops_seen
         );
         let after_revoke = h.player_state.latest().expect("handle");

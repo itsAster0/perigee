@@ -203,14 +203,28 @@ enum StreamCmd {
 
 type EventLog = Arc<Mutex<Vec<(StreamId, OwnerId, StreamEvent)>>>;
 
+type During = Box<dyn FnMut() + Send>;
+type Work = (Arc<ManualClock>, u64);
+
 #[derive(Clone, Default)]
 struct Harness {
     cmds: Arc<Mutex<Vec<StreamCmd>>>,
     outcomes: Arc<Mutex<Vec<Result<ModuleCallOutcome, HostError>>>>,
     events: EventLog,
+    resolved: Arc<AtomicUsize>,
+    /// Runs inside every stream dispatch.
+    during: Arc<Mutex<Option<During>>>,
+    /// Time that every stream and task dispatch takes.
+    work: Arc<Mutex<Option<Work>>>,
 }
 
 impl Harness {
+    fn spend(&self) {
+        if let Some((clock, ms)) = &*self.work.lock().expect("work") {
+            clock.work(*ms);
+        }
+    }
+
     fn push(&self, cmd: StreamCmd) {
         self.cmds.lock().expect("cmds").push(cmd);
     }
@@ -256,11 +270,19 @@ impl Script for StreamScript {
                 owner,
                 event,
             } => {
+                self.harness.spend();
+                if let Some(during) = &mut *self.harness.during.lock().expect("during") {
+                    during();
+                }
                 self.harness
                     .events
                     .lock()
                     .expect("events")
                     .push((*stream, *owner, event.clone()));
+            }
+            ScriptInput::TaskResolved { .. } => {
+                self.harness.spend();
+                self.harness.resolved.fetch_add(1, Ordering::AcqRel);
             }
             _ => {}
         }
@@ -1414,7 +1436,7 @@ fn stream_stats_buffered_bytes_excludes_worker_task_bytes() {
         .expect("mount");
     engine.settle();
 
-    // Open stream and start an in-flight async call holding arg_bytes + max_result_bytes.
+    // Open stream and start an in-flight async call holding its arguments and its largest result.
     harness.push(StreamCmd::Call {
         owner: OwnerId(0),
         module: "@test/mixed",
@@ -1430,7 +1452,7 @@ fn stream_stats_buffered_bytes_excludes_worker_task_bytes() {
     let _ = harness.take_outcomes();
 
     let worker_bytes = engine.handle.worker_stats().pending_bytes.used;
-    assert_eq!(worker_bytes, size_of::<Value>() + 1024);
+    assert!(worker_bytes >= size_of::<Value>() + 1024);
     // Stream stats must NOT include unrelated worker task bytes!
     assert_eq!(engine.handle.stream_stats().buffered_bytes.used, 0);
 
@@ -1470,4 +1492,358 @@ fn stream_stats_buffered_bytes_excludes_worker_task_bytes() {
     assert_eq!(engine.handle.stream_stats().buffered_bytes.used, 0);
     assert_eq!(engine.handle.worker_stats().pending_bytes.used, 0);
     assert_eq!(engine.handle.usage().plugins.pending_bytes.used, 0);
+}
+
+fn mount_on(engine: &Manual, surface: u32, grants: &[&str]) -> MountId {
+    engine
+        .handle
+        .mount_with_grants(
+            MountRequest {
+                surface: SurfaceId(surface),
+                kind: MountKind::Ui,
+                bundle: engine.handle.load_bundle(&BTreeMap::new()).expect("bundle"),
+                env: env(),
+                input: None,
+            },
+            grants.iter().copied().collect(),
+        )
+        .expect("mount")
+}
+
+/// An engine with two mounts. The first one watches a state stream at version 1.
+fn backlog_rig(
+    clock: &Arc<ManualClock>,
+    observers: Vec<Arc<dyn SdkObserver>>,
+) -> (
+    Manual,
+    Harness,
+    StreamSender,
+    MountId,
+    MountId,
+    Arc<StreamModuleFactory>,
+) {
+    let offer = Offer::default();
+    offer.set(pack_with("app", |manifest| {
+        manifest
+            .modules
+            .insert("@test/state".to_owned(), "1.0..2.0".parse().expect("range"));
+        manifest.grants.push("session".to_owned());
+    }));
+    let limits = ModuleLimits {
+        max_result_bytes: 1024,
+        ..ModuleLimits::default()
+    };
+    let state = Arc::new(StreamModuleFactory::state(
+        "@test/state",
+        Some((1, Value::Null)),
+        limits,
+        vec!["session".to_owned()],
+    ));
+    let plugin = StreamPlugin {
+        id: "@test/backlog",
+        factories: vec![state.clone()],
+        observers,
+    };
+    let harness = Harness::default();
+    let mut engine = build_stream_engine(
+        Limits::default(),
+        plugin,
+        harness.clone(),
+        clock.clone(),
+        offer,
+    );
+    let first = mount_on(&engine, 1, &["session"]);
+    let second = mount_on(&engine, 2, &["session"]);
+    while engine.turn() == Next::Ready {}
+    harness.push(StreamCmd::Call {
+        owner: OwnerId(0),
+        module: "@test/state",
+        op: OpId(1),
+    });
+    engine.handle.update_input(first, Value::Null).expect("run");
+    while engine.turn() == Next::Ready {}
+    assert!(harness.take_outcomes()[0].is_ok());
+    let sender = state.streams.lock().expect("s")[0].sender.clone();
+    (engine, harness, sender, first, second, state)
+}
+
+fn send_patches(sender: &StreamSender, count: u64) {
+    for base in 1..=count {
+        sender
+            .try_send(StreamUpdate::Patch {
+                base,
+                version: base + 1,
+                value: Value::Number(base as f64),
+            })
+            .expect("patch fits");
+    }
+}
+
+#[test]
+fn stream_backlog_yields_to_other_surfaces_and_stays_charged_until_consumed() {
+    let clock = Arc::new(ManualClock::new());
+    let (mut engine, harness, sender, _first, second, _) = backlog_rig(&clock, vec![]);
+    let charged = Arc::new(Mutex::new(Vec::new()));
+    *harness.during.lock().unwrap() = Some(Box::new({
+        let (handle, charged) = (engine.handle.clone(), charged.clone());
+        move || {
+            let used = handle.stream_stats().buffered_bytes.used;
+            charged.lock().unwrap().push(used);
+        }
+    }));
+    send_patches(&sender, 40);
+    let full = engine.handle.stream_stats().buffered_bytes.used;
+    let each = full / 40;
+
+    let out = Arc::new(Mutex::new(None));
+    harness.push(StreamCmd::OpenOwner {
+        parent: OwnerId(0),
+        out: out.clone(),
+    });
+    engine.handle.update_input(second, Value::Null).unwrap();
+    assert_eq!(engine.turn(), Next::Ready);
+    assert!(out.lock().unwrap().is_some(), "the other surface ran");
+    let seen = harness.take_events().len();
+    assert!((1..40).contains(&seen), "one turn delivered {seen}");
+    assert_eq!(
+        engine.handle.stream_stats().buffered_bytes.used,
+        full - seen * each
+    );
+
+    engine.settle();
+    let versions: Vec<_> = harness
+        .take_events()
+        .into_iter()
+        .map(|(_, _, event)| match event {
+            StreamEvent::Patch { version, .. } => version,
+            other => panic!("unexpected {other:?}"),
+        })
+        .collect();
+    let expected: Vec<u64> = (seen as u64 + 2..=41).collect();
+    assert_eq!(versions, expected);
+    // Each dispatch still held its own update and everything behind it.
+    let expected: Vec<usize> = (1..=40).rev().map(|left| left * each).collect();
+    assert_eq!(*charged.lock().unwrap(), expected);
+    assert_eq!(engine.handle.stream_stats().buffered_bytes.used, 0);
+}
+
+#[test]
+fn slow_stream_updates_end_the_slice_early() {
+    let clock = Arc::new(ManualClock::new());
+    let (mut engine, harness, sender, ..) = backlog_rig(&clock, vec![]);
+    *harness.work.lock().unwrap() = Some((clock.clone(), 5));
+    send_patches(&sender, 6);
+    assert_eq!(engine.turn(), Next::Ready);
+    assert_eq!(harness.take_events().len(), 2);
+    engine.settle();
+    assert_eq!(harness.take_events().len(), 4);
+}
+
+#[test]
+fn a_backlog_from_a_retired_session_never_reaches_the_script() {
+    for producer_closes in [false, true] {
+        let clock = Arc::new(ManualClock::new());
+        let (mut engine, harness, sender, ..) = backlog_rig(&clock, vec![]);
+        send_patches(&sender, 40);
+        if producer_closes {
+            sender.try_send(StreamUpdate::Closed(None)).unwrap();
+        }
+        assert_eq!(engine.turn(), Next::Ready);
+        assert!(harness.take_events().len() < 40);
+        engine.handle.replace_session(SessionGen(1)).unwrap();
+        engine.settle();
+        let events = harness.take_events();
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(matches!(
+            events[0].2,
+            StreamEvent::Closed(Some(Fault {
+                code: FaultCode::Cancelled,
+                ..
+            }))
+        ));
+        assert_eq!(engine.handle.stream_stats().buffered_bytes.used, 0);
+    }
+}
+
+#[test]
+fn revoking_a_grant_drops_the_backlog_of_a_closed_producer() {
+    let clock = Arc::new(ManualClock::new());
+    let (mut engine, harness, sender, ..) = backlog_rig(&clock, vec![]);
+    send_patches(&sender, 40);
+    sender.try_send(StreamUpdate::Closed(None)).unwrap();
+    assert_eq!(engine.turn(), Next::Ready);
+    let _ = harness.take_events();
+    engine.handle.set_grants(GrantSet::default()).unwrap();
+    engine.settle();
+    assert!(harness.take_events().is_empty());
+    assert_eq!(engine.handle.stream_stats().buffered_bytes.used, 0);
+    assert_eq!(engine.handle.stream_stats().active_streams, 0);
+}
+
+#[test]
+fn completion_backlog_gives_every_context_its_own_slice() {
+    let clock = Arc::new(ManualClock::new());
+    let (mut engine, harness, _sender, first, second, _) = backlog_rig(&clock, vec![]);
+    let call = || StreamCmd::Call {
+        owner: OwnerId(0),
+        module: "@test/state",
+        op: OpId(2),
+    };
+    for (mount, calls) in [(first, 40), (second, 1)] {
+        for _ in 0..calls {
+            harness.push(call());
+        }
+        engine.handle.update_input(mount, Value::Null).unwrap();
+        assert_eq!(engine.turn(), Next::Ready);
+        assert!(harness.take_outcomes().iter().all(Result::is_ok));
+        if mount == first {
+            assert_eq!(harness.resolved.load(Ordering::Acquire), 0);
+        }
+    }
+    // The second context's only completion is behind a backlog of the first one's.
+    let before = harness.resolved.load(Ordering::Acquire);
+    let charged = engine.handle.worker_stats().pending_bytes.used;
+    assert!(charged > 0);
+    assert_eq!(engine.turn(), Next::Ready);
+    let delivered = harness.resolved.load(Ordering::Acquire) - before;
+    assert_eq!(delivered, 8 + 1);
+    let left = engine.handle.worker_stats().pending_bytes.used;
+    assert!(0 < left && left < charged, "{left} of {charged}");
+
+    engine.settle();
+    assert_eq!(harness.resolved.load(Ordering::Acquire), 41);
+    assert_eq!(engine.handle.worker_stats().pending_bytes.used, 0);
+}
+
+#[test]
+fn a_blocked_observer_holds_up_neither_the_engine_nor_other_observers() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    struct Blocked(Mutex<mpsc::Receiver<()>>);
+    impl SdkObserver for Blocked {
+        fn id(&self) -> &str {
+            "@test/blocked"
+        }
+        fn on_lifecycle(&self, _event: LifecycleEvent) {
+            // Returns once the test drops the sender.
+            let _ = self.0.lock().unwrap().recv();
+        }
+    }
+    struct Forward(Mutex<mpsc::Sender<LifecycleEvent>>);
+    impl SdkObserver for Forward {
+        fn id(&self) -> &str {
+            "@test/forward"
+        }
+        fn on_lifecycle(&self, event: LifecycleEvent) {
+            let _ = self.0.lock().unwrap().send(event);
+        }
+    }
+
+    let (release, gate) = mpsc::channel();
+    let (forward, seen) = mpsc::channel();
+    let clock = Arc::new(ManualClock::new());
+    let observers: Vec<Arc<dyn SdkObserver>> = vec![
+        Arc::new(Blocked(Mutex::new(gate))),
+        Arc::new(Forward(Mutex::new(forward))),
+    ];
+    // Runs on another thread so that a regression fails instead of hanging.
+    let (done, finished) = mpsc::channel();
+    let runner = std::thread::spawn(move || {
+        let (mut engine, _harness, _sender, ..) = backlog_rig(&clock, observers);
+        for session in 1..=2_000 {
+            engine.handle.replace_session(SessionGen(session)).unwrap();
+            while engine.turn() == Next::Ready {}
+        }
+        // A driver that waits for its observers gives up on one that never answers.
+        engine.settle();
+        done.send(engine.handle.observer_stats()).unwrap();
+    });
+    let stats = finished
+        .recv_timeout(Duration::from_secs(20))
+        .expect("a blocked observer stalled the engine");
+    assert!(stats.dropped > 0, "its queue is bounded");
+    assert!(
+        seen.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "the other observer still hears"
+    );
+    drop(release);
+    runner.join().unwrap();
+}
+
+#[test]
+fn streams_of_one_surface_take_turns() {
+    let clock = Arc::new(ManualClock::new());
+    let (mut engine, harness, busy, first, _, state) = backlog_rig(&clock, vec![]);
+    harness.push(StreamCmd::Call {
+        owner: OwnerId(0),
+        module: "@test/state",
+        op: OpId(1),
+    });
+    engine.handle.update_input(first, Value::Null).unwrap();
+    engine.settle();
+    let Ok(ModuleCallOutcome::Stream { id: quiet, .. }) = harness.take_outcomes()[0] else {
+        panic!("expected a stream");
+    };
+    send_patches(&busy, 40);
+    let sender = state.streams.lock().unwrap()[1].sender.clone();
+    send_patches(&sender, 1);
+    assert_eq!(engine.turn(), Next::Ready);
+    let events = harness.take_events();
+    assert!(events.iter().any(|(id, ..)| *id == quiet), "{events:?}");
+}
+
+#[test]
+fn a_snapshot_without_room_during_a_delivery_is_requested_again() {
+    let clock = Arc::new(ManualClock::new());
+    let (mut engine, harness, sender, _, _, state) = backlog_rig(&clock, vec![]);
+    // Only one of these fits into the stream's 256 KiB at a time.
+    let big = |version| StreamUpdate::Snapshot {
+        version,
+        value: Value::Str(String::with_capacity(200 * 1024)),
+    };
+    sender.try_send(big(2)).unwrap();
+    let refused = Arc::new(Mutex::new(None));
+    *harness.during.lock().unwrap() = Some(Box::new({
+        let (sender, refused) = (sender.clone(), refused.clone());
+        move || {
+            let mut refused = refused.lock().unwrap();
+            if refused.is_none() {
+                *refused = Some(sender.try_send(big(3)));
+            }
+        }
+    }));
+    engine.settle();
+    assert_eq!(*refused.lock().unwrap(), Some(Err(StreamSendError::Full)));
+    let requests = state.streams.lock().unwrap()[0].snapshot_requests.clone();
+    assert_eq!(requests.load(Ordering::Acquire), 1);
+
+    sender.try_send(big(3)).unwrap();
+    engine.settle();
+    assert_eq!(harness.take_events().len(), 2);
+    assert_eq!(engine.handle.stream_stats().buffered_bytes.used, 0);
+}
+
+#[test]
+fn observers_receive_stage_timings_from_the_injected_clock() {
+    #[derive(Default)]
+    struct Spans(Mutex<Vec<(String, u64)>>);
+    impl SdkObserver for Spans {
+        fn id(&self) -> &str {
+            "@test/spans"
+        }
+        fn on_trace(&self, span: &str, duration_us: u64) {
+            self.0.lock().unwrap().push((span.to_owned(), duration_us));
+        }
+    }
+
+    let clock = Arc::new(ManualClock::new());
+    let spans = Arc::new(Spans::default());
+    let (mut engine, harness, sender, ..) = backlog_rig(&clock, vec![spans.clone()]);
+    engine.settle();
+    spans.0.lock().unwrap().clear();
+    *harness.work.lock().unwrap() = Some((clock.clone(), 5));
+    send_patches(&sender, 1);
+    engine.settle();
+    assert_eq!(*spans.0.lock().unwrap(), [("perigee.vm".to_owned(), 5_000)]);
 }

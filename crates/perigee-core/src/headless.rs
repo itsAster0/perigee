@@ -418,7 +418,12 @@ impl HeadlessContext {
             clock: ports.clock.clone(),
             limits: Default::default(),
         };
-        let modules = ModuleHost::new(scope, program.modules.clone(), ports.registry.clone());
+        let modules = ModuleHost::new(
+            scope,
+            program.modules.clone(),
+            ports.registry.clone(),
+            ports.workers.budgets().clone(),
+        );
         let handles = HandleTable::new(limits.handles_per_context, ports.handles.clone());
         let deadline_ms = arrival
             .deadline_ms
@@ -548,6 +553,8 @@ impl HeadlessContext {
             now,
         );
         self.pending_stream_events.extend(closed);
+        // Nothing that the old session opened stays usable.
+        self.retire_all_handles();
     }
 
     pub fn deliver_completion(
