@@ -5,3 +5,17 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish = false
+
+[dependencies]
+boltffi.workspace = true
+perigee-core.workspace = true
+perigee-types.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+perigee-builtins.workspace = true
+perigee-pack.workspace = true
+perigee-sdk.workspace = true
+perigee-test.workspace = true
+perigee-vm.workspace = true
+serde_json.workspace = true

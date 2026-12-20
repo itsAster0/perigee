@@ -16,6 +16,11 @@ pub use engine::{
     Account, Admission, BuildError, EngineBuilder, EngineConfig, EngineHandle, LoadError,
     MountKind, MountRequest, Refused, Usage,
 };
+// Whoever builds an engine needs these too.
+pub use perigee_layout::Recovery;
+pub use perigee_sdk::Renderer;
+pub use perigee_sdk::limits::Limits;
+
 pub use lifecycle::{MountEvent, MountId, Observer};
 pub use surface::{BatchSink, SinkError};
 pub use tick::{Engine, Manual, Next, Running, SystemClock};

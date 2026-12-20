@@ -3,6 +3,7 @@ java = "26"
 kotlin-toolchain = "0.13.0"
 uv = "0.14.0"
 cargo-deny = "0.22.3"
+"cargo:boltffi_cli" = "0.32.1"
 luau = "0.751"
 "github:JohnnyMorganz/luau-lsp" = "1.71.0"
 
@@ -42,6 +43,24 @@ perigee generate --app tests/luau-tools
 [tasks.check-completions]
 description = "What the editor offers. Run after changing the generator, lua/std or the Luau tools"
 run = "uv run --no-project tests/luau-tools/completions.py"
+
+[tasks.bindings]
+description = "Generate the Kotlin side of the sample bridge"
+dir = "samples/cards/bridge"
+run = "boltffi generate kotlin"
+
+[tasks.android-dev]
+description = "Build the sample's arm64 library and its Kotlin bindings"
+dir = "samples/cards/bridge"
+run = """
+set -eu
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+# BoltFFI sets the C compiler but not the C++ one, which Luau needs. The plain names would also
+# apply to this computer, where BoltFFI reads the exports.
+export CXX_aarch64_linux_android="$(echo "$ANDROID_HOME"/ndk/28.2.13676358/toolchains/llvm/prebuilt/*/bin)/aarch64-linux-android28-clang++"
+export CXXSTDLIB_aarch64_linux_android=c++_static
+boltffi pack android --release --deny-skipped
+"""
 
 [tasks.reference-build]
 description = "Build the signed release APK of the plain Compose reference"

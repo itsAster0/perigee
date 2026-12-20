@@ -1,0 +1,311 @@
+//! The exports and callbacks, called the way a native host calls them.
+
+#[path = "../../perigee-core/tests/common/mod.rs"]
+mod engine;
+
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use engine::{World, controls, env};
+use perigee_core::Limits;
+use perigee_ffi::*;
+use perigee_types::text::{TextPort, TextRequest};
+use perigee_types::wire::*;
+use perigee_types::*;
+
+type Deliver = dyn Fn() -> Result<(), PerigeeHostError> + Send + Sync;
+type Measure = dyn Fn(Vec<u8>) -> Result<Vec<u8>, PerigeeHostError> + Send + Sync;
+
+/// The native side. A test replaces the callback it cares about.
+struct Native {
+    measure: Box<Measure>,
+    deliver: Box<Deliver>,
+    notified: Box<Deliver>,
+    batches: Mutex<Sender<ToRenderer>>,
+    events: Mutex<Sender<PerigeeEvent>>,
+}
+
+impl PerigeeTextPort for Native {
+    fn measure(&self, request: Vec<u8>) -> Result<Vec<u8>, PerigeeHostError> {
+        (self.measure)(request)
+    }
+}
+
+impl PerigeeSink for Native {
+    fn deliver(&self, target: PerigeeTarget, message: Vec<u8>) -> Result<(), PerigeeHostError> {
+        (self.deliver)()?;
+        let message = ToRenderer::decode(&message).expect("well formed");
+        let (ToRenderer::Batch(Batch { target: inside, .. })
+        | ToRenderer::Snapshot(Snapshot { target: inside, .. })) = &message;
+        assert_eq!(target.attachment, inside.attachment.0);
+        self.batches.lock().expect("whole").send(message).ok();
+        Ok(())
+    }
+}
+
+impl PerigeeHost for Native {
+    fn notify(&self, event: PerigeeEvent) -> Result<(), PerigeeHostError> {
+        self.events.lock().expect("whole").send(event).ok();
+        (self.notified)()
+    }
+}
+
+struct App {
+    engine: PerigeeEngine,
+    mount: PerigeeMount,
+    target: Target,
+    batches: Receiver<ToRenderer>,
+    events: Receiver<PerigeeEvent>,
+}
+
+fn measure(request: Vec<u8>) -> Result<Vec<u8>, PerigeeHostError> {
+    let request = TextRequest::decode(&request).expect("well formed");
+    let measurer = perigee_test::FakeMeasurer::default();
+    Ok(measurer.measure(&request).expect("it always can").encode())
+}
+
+impl App {
+    fn new(change: impl FnOnce(&mut Native)) -> Self {
+        let (batches, taken) = channel();
+        let (events, seen) = channel();
+        let mut native = Native {
+            measure: Box::new(measure),
+            deliver: Box::new(|| Ok(())),
+            notified: Box::new(|| Ok(())),
+            batches: Mutex::new(batches),
+            events: Mutex::new(events),
+        };
+        change(&mut native);
+        let native = Arc::new(native);
+        let callbacks = Callbacks {
+            text: native.clone(),
+            sink: native.clone(),
+            host: native,
+        };
+        let world = World::new(Limits::default());
+        let builder = world.builder(Some(controls()));
+        let engine = PerigeeEngine::start(builder, callbacks).expect("it fits");
+        assert_eq!(
+            code(engine.mount(1, false, env().encode(), None)),
+            PerigeeErrorCode::Invalid,
+            "there is nothing to mount yet"
+        );
+        engine.load_bundle(vec![]).expect("a good bundle");
+        let mount = engine.mount(1, false, env().encode(), None);
+        let mount = mount.expect("room");
+        let app = Self {
+            engine,
+            mount,
+            target: Target {
+                surface: SurfaceId(mount.surface),
+                mount_gen: MountGen(mount.mount_gen),
+                attachment: AttachmentId(1),
+            },
+            batches: taken,
+            events: seen,
+        };
+        app.send(ToEngine::Control(Control {
+            target: app.target,
+            kind: ControlKind::Attach,
+            seen: Rev(0),
+        }))
+        .expect("new");
+        app.send(ToEngine::Env(EnvUpdate {
+            target: app.target,
+            env_rev: EnvRev(1),
+            env: env(),
+        }))
+        .expect("current");
+        app
+    }
+
+    fn send(&self, message: ToEngine) -> Result<(), PerigeeError> {
+        self.engine.receive(message.encode())
+    }
+
+    fn tell(&self, command: &str) {
+        let value = Value::Str(command.to_owned()).encode();
+        self.engine.update_input(self.mount, value).expect("room");
+    }
+
+    /// Waits for an event of this kind and returns it.
+    fn wait(&self, kind: PerigeeEventKind) -> PerigeeEvent {
+        let mut events = self.events.iter();
+        events.find(|event| event.kind == kind).expect("it comes")
+    }
+}
+
+fn code<T: std::fmt::Debug>(result: Result<T, PerigeeError>) -> PerigeeErrorCode {
+    result.expect_err("refused").code
+}
+
+fn failed(reason: &str) -> PerigeeHostError {
+    let reason = reason.to_owned();
+    PerigeeHostError::Failed { reason }
+}
+
+#[test]
+fn a_mount_lives_and_ends() {
+    let app = App::new(|_| {});
+    let first = app.batches.recv().expect("a first frame");
+    let ToRenderer::Snapshot(snapshot) = first else {
+        panic!("a snapshot comes first")
+    };
+    assert!(app.engine.usage().expect("running").wire_bytes > 0);
+    app.send(ToEngine::Ack(Ack {
+        target: app.target,
+        rev: snapshot.rev,
+    }))
+    .expect("current");
+    app.wait(PerigeeEventKind::FirstFrameApplied);
+    app.engine.dispose(app.mount).expect("mounted");
+    app.wait(PerigeeEventKind::Disposed);
+    app.engine.join().expect("no panic");
+    app.engine.join().expect("twice is fine");
+    assert!(app.batches.recv().is_err(), "the callbacks are gone");
+    assert!(app.events.recv().is_err());
+    let usage = app.engine.usage().expect("it still counts");
+    assert_eq!((usage.ui_contexts, usage.heap_bytes), (0, 0));
+    assert_eq!(
+        code(app.engine.dispose(app.mount)),
+        PerigeeErrorCode::Stopped
+    );
+}
+
+#[test]
+fn callback_error_surfaces_as_fault() {
+    let broken: [Box<Measure>; 4] = [
+        Box::new(|_| Err(failed("no font"))),
+        Box::new(|_| Err(PerigeeHostError::Unavailable)),
+        Box::new(|_| Ok(vec![1, 2, 3])),
+        Box::new(|_| panic!("on purpose")),
+    ];
+    for answer in broken {
+        let app = App::new(|native| native.measure = answer);
+        let event = app.wait(PerigeeEventKind::BlockedFallback);
+        assert_eq!((&*event.code, &*event.phase), ("unavailable", "layout"));
+        assert!(!event.message.is_empty());
+        app.engine.join().expect("the engine goes on");
+    }
+}
+
+#[test]
+fn a_failing_sink_detaches() {
+    let refuse: [Box<Deliver>; 2] = [
+        Box::new(|| Err(failed("no handler"))),
+        Box::new(|| panic!("on purpose")),
+    ];
+    for deliver in refuse {
+        let app = App::new(|native| native.deliver = deliver);
+        app.wait(PerigeeEventKind::RendererLost);
+        let ack = ToEngine::Ack(Ack {
+            target: app.target,
+            rev: Rev(1),
+        });
+        assert_eq!(code(app.send(ack)), PerigeeErrorCode::Retired);
+        app.engine.join().expect("the engine goes on");
+    }
+}
+
+#[test]
+fn a_failing_observer_changes_nothing() {
+    let app = App::new(|native| native.notified = Box::new(|| panic!("on purpose")));
+    app.batches.recv().expect("a first frame");
+    app.engine.dispose(app.mount).expect("mounted");
+    app.wait(PerigeeEventKind::Disposed);
+    app.engine.join().expect("no panic");
+}
+
+#[test]
+fn exports_turn_panics_into_errors() {
+    let result: Result<(), _> = guard(|| panic!("out of {}", "luck"));
+    let error = result.expect_err("a panic");
+    assert_eq!(error.code, PerigeeErrorCode::Panicked);
+    assert_eq!(error.reason, "out of luck");
+}
+
+#[test]
+fn a_later_engine_fault_reports_itself() {
+    let app = App::new(|_| {});
+    // The call itself succeeds. The scripts panic afterwards, on their own thread.
+    app.wait(PerigeeEventKind::Started);
+    app.tell("panic");
+    let event = app.wait(PerigeeEventKind::Failed);
+    assert_eq!((&*event.code, &*event.phase), ("internal", "task"));
+    assert!(event.incident > 0);
+    let late = app.engine.mount(2, false, env().encode(), None);
+    assert_eq!(code(late), PerigeeErrorCode::Stopped);
+    app.engine.join().expect("it was caught");
+}
+
+#[test]
+fn bad_calls_name_their_problem() {
+    let app = App::new(|_| {});
+    let mut other = ToEngine::Ack(Ack {
+        target: app.target,
+        rev: Rev(1),
+    })
+    .encode();
+    other[0] = 99;
+    assert_eq!(code(app.engine.receive(other)), PerigeeErrorCode::Protocol);
+    assert_eq!(
+        code(app.engine.receive(vec![1, 0, 77])),
+        PerigeeErrorCode::Malformed
+    );
+    assert_eq!(
+        code(app.engine.update_input(app.mount, vec![])),
+        PerigeeErrorCode::Malformed
+    );
+    let huge = vec![0; 1 << 20];
+    assert_eq!(code(app.engine.receive(huge)), PerigeeErrorCode::Full);
+    let unknown = PerigeeMount {
+        surface: 9,
+        mount_gen: 9,
+    };
+    assert_eq!(code(app.engine.dispose(unknown)), PerigeeErrorCode::NoMount);
+}
+
+#[test]
+fn a_stalled_renderer_gets_few_batches() {
+    let app = App::new(|_| {});
+    app.batches.recv().expect("a first frame");
+    app.wait(PerigeeEventKind::Started);
+    for round in 0..100 {
+        app.tell("report:1");
+        app.wait(PerigeeEventKind::Warning);
+        app.tell(&format!("set:{round}"));
+    }
+    app.engine.join().expect("no panic");
+    assert!(app.batches.iter().count() < Limits::default().batches_in_flight);
+}
+
+#[test]
+fn the_engine_thread_cant_wait_for_itself() {
+    let own: Arc<OnceLock<PerigeeEngine>> = Arc::default();
+    let (answers, answer) = channel();
+    let answers = Mutex::new(answers);
+    let inside = own.clone();
+    let app = App::new(|native| {
+        native.notified = Box::new(move || {
+            if let Some(engine) = inside.get() {
+                answers.lock().expect("whole").send(engine.join()).ok();
+            }
+            Ok(())
+        });
+    });
+    app.batches.recv().expect("a first frame");
+    let mount = app.mount;
+    assert!(own.set(app.engine).is_ok());
+    let engine = own.get().expect("just set");
+    engine.dispose(mount).expect("mounted");
+    let answer = answer.recv().expect("it came back");
+    assert_eq!(code(answer), PerigeeErrorCode::Invalid);
+    engine.join().expect("from outside it can");
+}
+
+#[test]
+fn the_bundle_hash_is_stable() {
+    let app = App::new(|_| {});
+    let again = app.engine.load_bundle(vec![]).expect("good");
+    assert_eq!(app.engine.load_bundle(vec![]), Ok(again));
+}

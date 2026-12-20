@@ -328,6 +328,11 @@ impl EngineHandle {
         &self.shared.installed
     }
 
+    /// What `load_bundle` last accepted.
+    pub fn bundle(&self) -> Option<Arc<BundleSnapshot>> {
+        lock(&self.shared.bundles).current().cloned()
+    }
+
     /// Asks the chosen provider and checks what it offers. It may read files, so call it on a
     /// worker thread. After a failure the bundle in use stays.
     pub fn load_bundle(

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*"]
+members = ["crates/*", "samples/cards/bridge"]
 # Each experiment is its own workspace.
 exclude = ["spikes"]
 resolver = "3"
@@ -12,6 +12,8 @@ rust-version = "1.100"
 
 [workspace.dependencies]
 perigee-builtins = { path = "crates/perigee-builtins" }
+perigee-core = { path = "crates/perigee-core" }
+perigee-ffi = { path = "crates/perigee-ffi" }
 perigee-pack = { path = "crates/perigee-pack" }
 perigee-sdk = { path = "crates/perigee-sdk" }
 perigee-layout = { path = "crates/perigee-layout" }
@@ -23,6 +25,8 @@ perigee-vm = { path = "crates/perigee-vm" }
 
 argh = "0.1"
 blake3 = "1"
+# Exact, because bridges reach its hidden modules through perigee-ffi.
+boltffi = { version = "=0.32.1", default-features = false }
 mlua = { version = "=0.11.6", features = ["luau"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
@@ -36,3 +40,5 @@ opt-level = 3
 lto = "thin"
 codegen-units = 16
 panic = "unwind"
+# Line tables for the symbol archive. The shipped library is stripped.
+debug = 1

@@ -1,0 +1,16 @@
+[package]
+name = "cards-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+perigee-builtins.workspace = true
+perigee-core.workspace = true
+perigee-ffi.workspace = true
+perigee-luau.workspace = true
