@@ -35,6 +35,9 @@ impl fmt::Display for PluginError {
 
 impl std::error::Error for PluginError {}
 
+/// Luau sources by the name that scripts import.
+pub type Scripts = BTreeMap<String, Arc<str>>;
+
 /// What one plugin can add to.
 pub struct Registrar<'a> {
     plugin: &'a str,
@@ -46,11 +49,18 @@ struct Offers {
     /// With the plugin that offered each.
     components: Vec<(String, ComponentSpec)>,
     bundles: Vec<(String, Arc<dyn BundleProvider>)>,
+    scripts: Scripts,
 }
 
 impl Registrar<'_> {
     pub fn component(&mut self, spec: ComponentSpec) {
         self.offers.components.push((self.plugin.to_owned(), spec));
+    }
+
+    /// The generated Luau module of the plugin's components. Scripts import it by the plugin's ID.
+    pub fn script(&mut self, source: &str) {
+        let name = self.plugin.to_owned();
+        self.offers.scripts.insert(name, source.into());
     }
 
     /// Offers a source of bundles. The host still has to choose it.
@@ -222,6 +232,7 @@ impl RegistryBuilder {
             platform: self.platform,
             components: Arc::new(components),
             controls,
+            scripts: Arc::new(offers.scripts),
             bundles: bundles(offers.bundles, self.bundles)?,
         })
     }
@@ -338,6 +349,7 @@ pub struct Registry {
     components: Arc<ComponentTable>,
     controls: BTreeMap<Name, ProviderSpec>,
     bundles: Arc<dyn BundleProvider>,
+    scripts: Arc<Scripts>,
 }
 
 impl fmt::Debug for Registry {
@@ -353,6 +365,11 @@ impl fmt::Debug for Registry {
 impl Registry {
     pub fn components(&self) -> &Arc<ComponentTable> {
         &self.components
+    }
+
+    /// The Luau modules of every plugin.
+    pub fn scripts(&self) -> &Arc<Scripts> {
+        &self.scripts
     }
 
     /// `None` without a renderer.

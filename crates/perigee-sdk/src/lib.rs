@@ -11,7 +11,7 @@ mod registry;
 
 pub use bundle::{BundleProvider, BundleRequest, ProviderError};
 pub use registry::{
-    Plugin, PluginError, Registrar, Registry, RegistryBuilder, RegistryError, Renderer,
+    Plugin, PluginError, Registrar, Registry, RegistryBuilder, RegistryError, Renderer, Scripts,
 };
 
 use perigee_types::Version;

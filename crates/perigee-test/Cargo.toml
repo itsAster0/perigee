@@ -6,5 +6,9 @@ license.workspace = true
 rust-version.workspace = true
 publish = false
 
+[dependencies]
+perigee-types.workspace = true
+perigee-vm.workspace = true
+
 [dev-dependencies]
 serde_json.workspace = true

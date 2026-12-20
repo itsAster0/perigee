@@ -30,6 +30,7 @@ impl Plugin for Components {
         components::components()
             .into_iter()
             .for_each(|spec| registrar.component(spec));
+        registrar.script(components::SCRIPT);
         Ok(())
     }
 }

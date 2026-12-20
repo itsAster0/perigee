@@ -1,6 +1,7 @@
 //! Failures in the form that is safe to show. Details stay in separate diagnostics.
 
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FaultCode {
@@ -74,6 +75,20 @@ pub struct Fault {
     pub phase: Phase,
     /// Finds the matching [`Diagnostic`]. It carries no meaning of its own.
     pub incident: u64,
+}
+
+impl Fault {
+    /// A new incident, with the message kept apart.
+    pub fn new(code: FaultCode, phase: Phase, message: &str) -> (Self, Diagnostic) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let incident = NEXT.fetch_add(1, Ordering::Relaxed);
+        let fault = Self {
+            code,
+            phase,
+            incident,
+        };
+        (fault, Diagnostic::new(incident, message))
+    }
 }
 
 impl fmt::Display for Fault {

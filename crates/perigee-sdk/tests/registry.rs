@@ -89,6 +89,9 @@ impl Plugin for Test {
         for spec in &self.components {
             registrar.component(spec.clone());
         }
+        if !self.components.is_empty() {
+            registrar.script(self.id);
+        }
         for provider in &self.bundles {
             registrar.bundle_provider(provider.clone());
         }

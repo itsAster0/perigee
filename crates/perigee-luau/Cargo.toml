@@ -5,3 +5,17 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish = false
+
+[features]
+# Compiles Luau to machine code. It adds about 500 KB and slows loading.
+codegen = ["mlua/luau-jit"]
+
+[dependencies]
+mlua.workspace = true
+perigee-sdk.workspace = true
+perigee-types.workspace = true
+perigee-vm.workspace = true
+
+[dev-dependencies]
+perigee-builtins.workspace = true
+perigee-test.workspace = true
