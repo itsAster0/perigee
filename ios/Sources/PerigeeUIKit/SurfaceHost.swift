@@ -10,6 +10,8 @@ public final class SurfaceHost {
     public let textPort: TextKit2Port
     private let registry: UIKitPlatformRegistry
     private let surface: Int32
+    private let onProblem: (SurfaceProblem) -> Void
+    private let usableRoot: ((UIView) -> Bool)?
     private let onEvent: (MountEvent) -> Void
     private let post: (@escaping () -> Void) -> Void
 
@@ -17,7 +19,10 @@ public final class SurfaceHost {
     public private(set) var activeDesign: String?
     public private(set) var activeComponents: [AnyUIKitComponentBinding]
     public private(set) var mount: MountId?
-    public private(set) var problem: SurfaceProblem?
+    public private(set) var problem: SurfaceProblem? {
+        didSet { if let problem, problem != oldValue { onProblem(problem) } }
+    }
+    public var currentMetricsGeneration: Int32? { lastSurroundings?.environment.metrics.generation }
     public private(set) var renderer: SurfaceRenderer?
 
     private var lastSurroundings: UIKitSurroundings?
@@ -36,6 +41,8 @@ public final class SurfaceHost {
         surface: Int32 = 1,
         input: PerigeeData? = nil,
         rootView: UIView = UIView(),
+        onProblem: @escaping (SurfaceProblem) -> Void = { _ in },
+        usableRoot: ((UIView) -> Bool)? = nil,
         onEvent: @escaping (MountEvent) -> Void = { _ in },
         post: @escaping (@escaping () -> Void) -> Void = { block in
             if Thread.isMainThread { block() } else { DispatchQueue.main.async(execute: block) }
@@ -47,6 +54,8 @@ public final class SurfaceHost {
         self.surface = surface
         self.input = input
         self.rootView = rootView
+        self.onProblem = onProblem
+        self.usableRoot = usableRoot
         self.onEvent = onEvent
         self.post = post
         self.activeDesign = registry.design
@@ -84,6 +93,7 @@ public final class SurfaceHost {
             mount: activeMount,
             components: activeComponents,
             rootView: rootView,
+            usableRoot: usableRoot,
             post: post,
             onProblem: { [weak self] problem in self?.failTerminally(problem) },
             allowance: repairAllowance
@@ -128,6 +138,18 @@ public final class SurfaceHost {
         }
 
         activeDesign = design
+        if let previous = prevSurroundings {
+            var controls = previous.environment.metrics.controls
+            for binding in prevComponents {
+                for key in binding.metrics.keys { controls.removeValue(forKey: key) }
+            }
+            for binding in nextComponents {
+                controls.merge(binding.metrics) { _, new in new }
+            }
+            let metrics = Metrics(generation: previous.environment.metrics.generation &+ 1, controls: controls)
+            textPort.update(traitCollection: previous.traitCollection, generation: metrics.generation)
+            lastSurroundings = previous.replacing(metrics: metrics)
+        }
         if currentMount == nil || prevRenderer == nil {
             activeComponents = nextComponents
             return
@@ -139,6 +161,7 @@ public final class SurfaceHost {
 
         let rollback: (String) -> Void = { [weak self] reason in
             guard let self, !self.disposed, self.mount == activeMount else { return }
+            self.lastSurroundings = prevSurroundings
             self.activeDesign = prevDesign
             self.activeComponents = prevComponents
             do {
@@ -155,6 +178,7 @@ public final class SurfaceHost {
                 mount: activeMount,
                 components: prevComponents,
                 rootView: self.rootView,
+                usableRoot: self.usableRoot,
                 post: self.post,
                 onProblem: { [weak self] p in self?.failTerminally(p) },
                 allowance: self.repairAllowance
@@ -173,14 +197,15 @@ public final class SurfaceHost {
             mount: activeMount,
             components: nextComponents,
             rootView: rootView,
+            usableRoot: usableRoot,
             post: post,
             onProblem: { [weak self] p in self?.failTerminally(p) },
             allowance: repairAllowance,
             onTakeoverFailed: rollback
         )
         renderer = takeover
-        if let prevSurroundings {
-            takeover.offer(prevSurroundings)
+        if let lastSurroundings {
+            takeover.offer(lastSurroundings)
         }
         takeover.start()
     }

@@ -85,6 +85,10 @@ final class UIKitRendererTests: XCTestCase {
             "@perigee/uikit-view", "@perigee/uikit-button", "@perigee/uikit-text",
         ])
 
+        let messageCount = engine.sent.count
+        host.offer(UIKitSurroundings(environment: surroundings.environment, palette: .defaultDark, textPort: port))
+        XCTAssertEqual(engine.sent.count, messageCount + 1, "Publish the environment even when paint is local")
+
         // Invalid override is rejected BEFORE touching the live surface.
         XCTAssertThrowsError(try host.selectDesign(design: nil, overrides: ["@perigee/button": "@nonexistent/btn"])) { err in
             XCTAssertTrue(err is RegistryError)
@@ -101,6 +105,11 @@ final class UIKitRendererTests: XCTestCase {
         ])
         XCTAssertEqual(engine.preparedDesigns.last?.0, RetroUIKitPlugin.design)
 
+        guard case .surroundings(let update) = engine.sent.last else { return XCTFail("missing takeover environment") }
+        XCTAssertEqual(update.environment.metrics.generation, 2)
+        XCTAssertEqual(update.environment.metrics.controls["button.filled"],
+                       host.activeComponents[1].metrics["button.filled"])
+
         // Simulate takeover failure when switching back to default design -> rolls back to retro!
         engine.attachErrorOnAttempt = 3 // attempt 1 = initial, 2 = retro, 3 = switch-back fails, 4 = rollback restores retro
         try host.selectDesign(design: BuiltinsUIKitPlugin.design)
@@ -108,7 +117,59 @@ final class UIKitRendererTests: XCTestCase {
         XCTAssertEqual(host.activeComponents.map(\.id), [
             "@perigee/retro-view", "@perigee/retro-button", "@perigee/retro-text",
         ])
+        guard case .surroundings(let restored) = engine.sent.last else { return XCTFail("missing rollback") }
+        XCTAssertEqual(restored.environment.metrics, update.environment.metrics)
         XCTAssertNil(host.problem)
+        host.dispose()
+    }
+
+    func testRealPresentationConfirmsOnlyCurrentUsableAttachment() throws {
+        let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()])
+        let engine = FakeEngine(components: [ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view")])
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.isHidden = false
+        defer { window.isHidden = true }
+        let presented = expectation(description: "usable frame")
+        let host = try SurfaceHost(engine: engine, textPort: TextKit2Port(), registry: registry,
+                                   rootView: controller.view, usableRoot: { view in
+            guard !view.subviews.isEmpty else { return false }
+            presented.fulfill()
+            return true
+        })
+        defer { host.dispose() }
+        let surroundings = UIKitSurroundings(environment: sampleEnvironment(), palette: .defaultLight)
+        for revision in UInt64(1)...2 {
+            host.offer(surroundings)
+            let target = try XCTUnwrap(engine.listeners.last?.0)
+            host.renderer?.deliverDecoded(.snapshot(Snapshot(
+                target: target, revision: revision, environment: 1,
+                nodes: [NodeRecord(id: 1, kind: 1, parent: nil, props: [:], binding: .none,
+                                   rect: PxRect(x: 0, y: 0, width: 200, height: 200), content: nil)]
+            )))
+            XCTAssertEqual(host.presented, 0)
+            if revision == 1 { host.detach() }
+        }
+        wait(for: [presented], timeout: 3)
+        XCTAssertEqual(host.presented, 2)
+        let confirmations = engine.sent.compactMap { message -> UInt64? in
+            guard case let .control(c) = message, c.kind == .confirmHealthy else { return nil }
+            return c.target.attachment
+        }
+        XCTAssertEqual(confirmations, [2])
+    }
+
+    func testAttachFailureReachesHostFallback() throws {
+        let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()])
+        let engine = FakeEngine()
+        engine.attachErrorOnAttempt = 1
+        var problems: [SurfaceProblem] = []
+        let host = try SurfaceHost(engine: engine, textPort: TextKit2Port(), registry: registry,
+                                   onProblem: { problems.append($0) })
+        host.offer(UIKitSurroundings(environment: sampleEnvironment(), palette: .defaultLight))
+        XCTAssertEqual(problems.map(\.message), ["simulated takeover failure"])
+        XCTAssertNil(host.mount)
         host.dispose()
     }
 

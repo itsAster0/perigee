@@ -831,7 +831,9 @@ impl Surface {
                 self.island_relayouts = 0;
                 self.island_oscillating = false;
             }
-            self.layout_due = true;
+            // Deliver the new environment revision even for a paint-only change.
+            // Script-driven tree changes independently trigger arrange().
+            self.layout_due |= layout_env_changed;
             self.env = Arc::new(update.env);
             let input = ScriptInput::Env(self.env.clone());
             self.enter(ports, |vm, host| vm.dispatch(&input, host))?;

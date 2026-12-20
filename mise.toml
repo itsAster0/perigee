@@ -218,9 +218,21 @@ set -eu
 (cd samples/tracker/bridge && boltffi pack apple --release --simulator-only)
 """
 
+[tasks.check-ios-simulator]
+description = "Run UIKit and both real adapters on a booted iOS simulator"
+depends = ["ios-bridge", "cards-assets", "tracker-assets"]
+run = """
+set -eu
+SIM_ID="$(xcrun simctl list devices booted 'iOS' | grep -oE '[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}' | head -n 1)"
+test -n "$SIM_ID" || { echo "Boot an iOS simulator first"; exit 1; }
+for pair in ios:Perigee-Package ios/BoltFFI:PerigeeBoltFFI ios/BoltFFI-Tracker:PerigeeTrackerBoltFFI; do
+    (cd "${pair%:*}" && xcodebuild test -quiet -scheme "${pair#*:}" -destination "platform=iOS Simulator,id=$SIM_ID" -parallel-testing-enabled NO)
+done
+"""
+
 [tasks.ios-cards]
 description = "Build, install, and launch PerigeeCards on the booted iOS Simulator"
-depends = ["cards-assets"]
+depends = ["cards-assets", "ios-bridge"]
 run = """
 set -eu
 SIM_ID="$(xcrun simctl list devices booted | grep -oE '[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}' | head -n 1)"

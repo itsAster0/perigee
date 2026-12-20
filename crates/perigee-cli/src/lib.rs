@@ -3,14 +3,17 @@
 #![forbid(unsafe_code)]
 
 mod app;
+mod build;
 mod check;
 mod descriptor;
 pub mod dev;
+mod doctor;
 mod emit;
 mod imports;
 mod outputs;
 mod pack;
 mod plugin;
+mod scaffold;
 mod test;
 
 use std::path::PathBuf;
@@ -31,11 +34,136 @@ struct Cli {
 #[derive(FromArgs)]
 #[argh(subcommand)]
 enum Command {
+    New(New),
+    Init(Init),
+    Build(Build),
+    Run(Run),
+    Doctor(Doctor),
     Generate(Generate),
     Check(Check),
     Pack(Pack),
     Test(Test),
     Dev(Dev),
+}
+
+/// Create a new Perigee application in a fresh directory.
+#[derive(FromArgs)]
+#[argh(subcommand, name = "new")]
+struct New {
+    /// lowercase app identifier (e.g. `my-app`)
+    #[argh(positional)]
+    name: String,
+    /// directory to create (defaults to `./<name>`)
+    #[argh(option)]
+    dir: Option<PathBuf>,
+    /// android renderer: `view` (default) or `compose`
+    #[argh(option)]
+    renderer: Option<String>,
+    /// skip scaffolding the Android host
+    #[argh(switch)]
+    no_android: bool,
+    /// skip scaffolding the iOS host
+    #[argh(switch)]
+    no_ios: bool,
+    /// explicit path to the Perigee repository root
+    #[argh(option)]
+    perigee_root: Option<PathBuf>,
+}
+
+/// Initialize a Perigee application in an existing directory.
+#[derive(FromArgs)]
+#[argh(subcommand, name = "init")]
+struct Init {
+    /// directory to initialize (defaults to `.`)
+    #[argh(option)]
+    dir: Option<PathBuf>,
+    /// lowercase app identifier (defaults to directory name)
+    #[argh(option)]
+    name: Option<String>,
+    /// android renderer: `view` (default) or `compose`
+    #[argh(option)]
+    renderer: Option<String>,
+    /// skip scaffolding the Android host
+    #[argh(switch)]
+    no_android: bool,
+    /// skip scaffolding the iOS host
+    #[argh(switch)]
+    no_ios: bool,
+    /// explicit path to the Perigee repository root
+    #[argh(option)]
+    perigee_root: Option<PathBuf>,
+}
+
+/// Build an app's packs, native bridge, and platform host artifacts.
+#[derive(FromArgs)]
+#[argh(subcommand, name = "build")]
+struct Build {
+    /// folder with a perigee.json (defaults to `.`)
+    #[argh(positional)]
+    app: Option<PathBuf>,
+    /// platform to build: `android`, `ios`, or `all` (default)
+    #[argh(option)]
+    platform: Option<String>,
+    /// build release artifacts and enforce release hygiene
+    #[argh(switch)]
+    release: bool,
+    /// override Android renderer host: `view` or `compose`
+    #[argh(option)]
+    renderer: Option<String>,
+    /// skip rebuilding the Rust/BoltFFI native bridge
+    #[argh(switch)]
+    skip_bridge: bool,
+    /// output directory for packaged artifacts
+    #[argh(option)]
+    out: Option<PathBuf>,
+    /// print the resolved build plan without invoking external tools
+    #[argh(switch)]
+    dry_run: bool,
+}
+
+/// Build, install, and launch an app on an Android emulator or iOS simulator.
+#[derive(FromArgs)]
+#[argh(subcommand, name = "run")]
+struct Run {
+    /// target platform: `android` or `ios`
+    #[argh(positional)]
+    platform: String,
+    /// folder with a perigee.json (defaults to `.`)
+    #[argh(positional)]
+    app: Option<PathBuf>,
+    /// build and run the release variant
+    #[argh(switch)]
+    release: bool,
+    /// override Android renderer host: `view` or `compose`
+    #[argh(option)]
+    renderer: Option<String>,
+    /// skip building and launch existing artifacts
+    #[argh(switch)]
+    no_build: bool,
+    /// skip rebuilding the Rust/BoltFFI native bridge
+    #[argh(switch)]
+    skip_bridge: bool,
+    /// emulator serial (`emulator-*`) or iOS simulator UDID
+    #[argh(option)]
+    device: Option<String>,
+    /// print the build, install, and launch plan without running tools
+    #[argh(switch)]
+    dry_run: bool,
+}
+
+/// Check installed toolchains, SDKs, emulators, and simulators.
+#[derive(FromArgs)]
+#[argh(subcommand, name = "doctor")]
+struct Doctor {
+    /// scope checks to `all` (default), `android`, or `ios`
+    #[argh(option)]
+    platform: Option<String>,
+    /// emit machine-readable JSON
+    #[argh(switch)]
+    json: bool,
+    /// treat warnings as failures
+    #[argh(switch)]
+    strict: bool,
 }
 
 /// Write the code that follows from a plugin's descriptors or an app's choices.
@@ -76,13 +204,13 @@ struct Pack {
 #[derive(FromArgs)]
 #[argh(subcommand)]
 enum PackCommand {
-    Build(Build),
+    Build(PackBuild),
 }
 
 /// Write the bundle that an app ships, with this pack as its entry.
 #[derive(FromArgs)]
 #[argh(subcommand, name = "build")]
-struct Build {
+struct PackBuild {
     /// folder with a pack.json
     #[argh(positional)]
     path: PathBuf,
@@ -117,6 +245,46 @@ struct Dev {
 
 fn run(command: Command) -> Result<()> {
     match command {
+        Command::New(args) => scaffold::new_app(scaffold::NewOptions {
+            name: args.name,
+            dir: args.dir,
+            renderer: args.renderer,
+            no_android: args.no_android,
+            no_ios: args.no_ios,
+            perigee_root: args.perigee_root,
+        }),
+        Command::Init(args) => scaffold::init_app(scaffold::InitOptions {
+            dir: args.dir,
+            name: args.name,
+            renderer: args.renderer,
+            no_android: args.no_android,
+            no_ios: args.no_ios,
+            perigee_root: args.perigee_root,
+        }),
+        Command::Build(args) => build::build(build::BuildOptions {
+            app: args.app,
+            platform: args.platform,
+            release: args.release,
+            renderer: args.renderer,
+            skip_bridge: args.skip_bridge,
+            out: args.out,
+            dry_run: args.dry_run,
+        }),
+        Command::Run(args) => build::run(build::RunOptions {
+            platform: args.platform,
+            app: args.app,
+            release: args.release,
+            renderer: args.renderer,
+            no_build: args.no_build,
+            skip_bridge: args.skip_bridge,
+            device: args.device,
+            dry_run: args.dry_run,
+        }),
+        Command::Doctor(args) => doctor::run(doctor::DoctorOptions {
+            platform: args.platform,
+            json: args.json,
+            strict: args.strict,
+        }),
         Command::Generate(args) => {
             let mode = if args.check {
                 outputs::Mode::Check
@@ -143,7 +311,9 @@ pub fn run_main() -> ExitCode {
     match run(argh::from_env::<Cli>().command) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("{message}");
+            if !message.is_empty() {
+                eprintln!("{message}");
+            }
             ExitCode::FAILURE
         }
     }

@@ -219,6 +219,29 @@ impl App {
         })
     }
 
+    /// The app's identifier from `perigee.json`.
+    pub(crate) fn id(&self) -> &str {
+        &self.json.id
+    }
+
+    /// Relative pack directories configured in `perigee.json`.
+    pub(crate) fn pack_dirs(&self) -> &[PathBuf] {
+        &self.json.packs
+    }
+
+    /// True if `perigee.json` declares this target platform.
+    pub(crate) fn has_target(&self, name: &str) -> bool {
+        self.json.targets.contains_key(name)
+    }
+
+    /// Configured renderer for a target platform in `perigee.json`, if present.
+    pub(crate) fn target_renderer(&self, name: &str) -> Option<&str> {
+        self.json
+            .targets
+            .get(name)
+            .map(|target| target.renderer.as_str())
+    }
+
     /// The app around a pack, found by walking up.
     pub fn around(path: &Path) -> Result<Self> {
         let path = std::path::absolute(path).map_err(|error| error.to_string())?;

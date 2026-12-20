@@ -219,6 +219,22 @@ public struct UIKitSurroundings: Equatable {
         self.textPort = textPort
     }
 
+    func replacing(metrics: Metrics? = nil, paint: UIKitSurroundings? = nil) -> UIKitSurroundings {
+        let e = environment
+        return UIKitSurroundings(
+            environment: Environment(
+                width: e.width, height: e.height, insets: e.insets, density: e.density,
+                fontScale: e.fontScale, locale: e.locale, rtl: e.rtl, contrast: e.contrast,
+                reducedMotion: e.reducedMotion, reducedTransparency: e.reducedTransparency,
+                differentiateWithoutColor: e.differentiateWithoutColor, fontRevision: e.fontRevision,
+                themeRevision: paint?.environment.themeRevision ?? e.themeRevision, metrics: metrics ?? e.metrics
+            ),
+            palette: paint?.palette ?? palette,
+            traitCollection: paint?.traitCollection ?? traitCollection,
+            textPort: textPort
+        )
+    }
+
     public static func == (lhs: UIKitSurroundings, rhs: UIKitSurroundings) -> Bool {
         lhs.environment == rhs.environment
             && lhs.palette == rhs.palette

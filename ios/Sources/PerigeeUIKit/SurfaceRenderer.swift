@@ -40,6 +40,7 @@ public final class SurfaceRenderer {
     private let mount: MountId
     private let components: [AnyUIKitComponentBinding]
     private let post: (@escaping () -> Void) -> Void
+    private let usableRoot: ((UIView) -> Bool)?
     private let onProblem: (SurfaceProblem) -> Void
     private let allowance: RepairAllowance
     private var onTakeoverFailed: ((String) -> Void)?
@@ -56,6 +57,7 @@ public final class SurfaceRenderer {
         mount: MountId,
         components: [AnyUIKitComponentBinding],
         rootView: UIView = UIView(),
+        usableRoot: ((UIView) -> Bool)? = nil,
         post: @escaping (@escaping () -> Void) -> Void = { block in
             if Thread.isMainThread { block() } else { DispatchQueue.main.async(execute: block) }
         },
@@ -67,6 +69,7 @@ public final class SurfaceRenderer {
         self.mount = mount
         self.components = components
         self.store = UIKitNodeStore(components: components, rootView: rootView)
+        self.usableRoot = usableRoot
         self.post = post
         self.onProblem = onProblem
         self.allowance = allowance
@@ -83,6 +86,7 @@ public final class SurfaceRenderer {
         var live = true
         var ending = false
         var paused = false
+        var confirmed = false
         var publishing = false
         var repairing = false
         var seen: UInt64 = 0
@@ -159,6 +163,15 @@ public final class SurfaceRenderer {
             items.forEach { $0() }
         }
 
+        func repaint(_ paint: UIKitSurroundings) {
+            // In-flight revisions still own their geometry, but must use the latest paint.
+            staged = staged.mapValues { $0.replacing(paint: paint) }
+            guard let current = store.surroundings else { return }
+            let empty = UIKitNodeStore.Staged(components: [], base: [:], known: [:], currentRoots: [], isSnapshot: false)
+            _ = store.commit(empty, revision: store.revision, envRev: owner.nextEnvironment,
+                             surroundings: current.replacing(paint: paint), link: self)
+        }
+
         func offer(_ surroundings: UIKitSurroundings) {
             guard let attachment else { return }
             owner.nextEnvironment += 1
@@ -218,6 +231,19 @@ public final class SurfaceRenderer {
             prepared: UIKitNodeStore.Staged,
             surroundings: UIKitSurroundings
         ) {
+            // Acknowledging a batch does not establish that UIKit presented it.
+            let revision = message.revision
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { [weak self] in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.live, self.store.rootView.window != nil,
+                          self.store.revision >= revision else { return }
+                    self.owner.drawn(revision)
+                    if !self.confirmed, let usable = self.owner.usableRoot, usable(self.store.rootView) {
+                        self.owner.confirmHealthy()
+                    }
+                }
+            }
             publishing = true
             let changes = store.commit(
                 prepared,
@@ -236,6 +262,7 @@ public final class SurfaceRenderer {
                 node.connect()
             }
             publishing = false
+            CATransaction.commit()
 
             owner.onTakeoverFailed = nil
             good = message.revision
@@ -355,7 +382,13 @@ public final class SurfaceRenderer {
 
     public func offer(_ surroundings: UIKitSurroundings) {
         if surroundings == newest { return }
+        let previous = newest
         newest = surroundings
+        if let previous, previous.replacing(paint: surroundings).environment == surroundings.environment,
+           previous.textPort === surroundings.textPort,
+           previous.traitCollection.preferredContentSizeCategory == surroundings.traitCollection.preferredContentSizeCategory {
+            connection?.repaint(surroundings)
+        }
         connection?.offer(surroundings)
     }
 
@@ -369,6 +402,7 @@ public final class SurfaceRenderer {
         guard let active = connection, active.live, presented > 0, let attachment = active.attachment else { return }
         do {
             try attachment.confirmHealthy(seen: presented)
+            active.confirmed = true
             allowance.reset()
         } catch {
             // Another renderer took over.
