@@ -8,13 +8,10 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use mlua::{
-    Buffer, ChunkMode, Compiler, Error, FromLuaMulti, Function, IntoLuaMulti, Lua, Table, Value,
-    VmState,
+    ChunkMode, Compiler, Error, FromLuaMulti, Function, IntoLuaMulti, Lua, Table, Value, VmState,
 };
 use perigee_types::Clock;
 use perigee_types::error::FaultCode;
-
-const GUARD: &str = include_str!("guard.luau");
 
 /// Everything else that Luau or `mlua` defines is removed: the rest reads clocks, loads code,
 /// inspects other functions or writes to the process output.
@@ -127,9 +124,6 @@ pub struct Sandbox {
     watch: Rc<Watch>,
 }
 
-/// Interrupts between monotonic clock checks inside a tight pure-Luau loop.
-const INTERRUPT_CLOCK_STRIDE: u32 = 64;
-
 /// Maximum number of pack/plugin source modules held in the process-wide bytecode cache.
 const SOURCE_CACHE_CAP: usize = 128;
 
@@ -137,12 +131,8 @@ const SOURCE_CACHE_CAP: usize = 128;
 const SOURCE_CACHE_MAX_BYTES: usize = 1 << 20;
 
 struct Watch {
-    /// Set to 1 by the guard when a script catches a refused allocation.
-    denied: Buffer,
     breach: Cell<Option<Breach>>,
     turn: Cell<Option<Turn>>,
-    /// Counts down interrupts until the next monotonic clock check; 0 checks immediately.
-    clock_countdown: Cell<u32>,
     turn_ms: u64,
     turn_elapsed_ms: u64,
     clock: Arc<dyn Clock>,
@@ -164,14 +154,10 @@ impl Watch {
     }
 
     fn breach(&self) -> Option<Breach> {
-        if self.denied.read_bytes::<1>(0) != [0] {
-            self.fail(Breach::Heap);
-        }
         self.breach.get()
     }
 
     fn start_turn(&self) {
-        self.clock_countdown.set(0);
         let now = self.clock.monotonic_ms();
         let end = now.saturating_add(self.turn_elapsed_ms);
         self.turn.set(Some(Turn {
@@ -201,23 +187,13 @@ impl Watch {
         left == 0
     }
 
-    /// Runs at loops, calls and allocations. After a breach it fails every time, so a script
-    /// that catches the error only meets it again.
+    /// Runs at strided VM interrupts (64 ticks in C++, plus after host calls and GC). After a
+    /// breach it fails every time, so a script that catches the error only meets it again.
     fn interrupt(&self) -> mlua::Result<VmState> {
-        if self.breach().is_some() {
-            return Err(Error::runtime("this script was stopped"));
+        if self.breach().is_none() && self.is_out_of_time() {
+            self.fail(Breach::Time);
         }
-        let remaining = self.clock_countdown.get();
-        if remaining == 0 {
-            self.clock_countdown.set(INTERRUPT_CLOCK_STRIDE - 1);
-            if self.is_out_of_time() {
-                self.fail(Breach::Time);
-                return Err(Error::runtime("this script was stopped"));
-            }
-        } else {
-            self.clock_countdown.set(remaining - 1);
-        }
-        Ok(VmState::Continue)
+        self.check().map(|()| VmState::Continue)
     }
 
     fn check(&self) -> mlua::Result<()> {
@@ -245,16 +221,13 @@ pub struct Gate(Rc<Watch>);
 impl Gate {
     pub fn serve<T>(&self, work: impl FnOnce() -> mlua::Result<T>) -> mlua::Result<T> {
         self.0.check()?;
-        let outcome = match catch_unwind(AssertUnwindSafe(work)) {
+        match catch_unwind(AssertUnwindSafe(work)) {
             Ok(result) => self.0.inspect(result),
             Err(_) => {
                 self.0.fail(Breach::Panic);
                 Err(Error::runtime("this script was stopped"))
             }
-        };
-        // A host call may spend wall or CPU time, so re-check on the next interrupt.
-        self.0.clock_countdown.set(0);
-        outcome
+        }
     }
 }
 
@@ -291,17 +264,11 @@ impl Sandbox {
                 globals.raw_remove(name)?;
             }
         }
-        let denied = lua.create_buffer([0u8])?;
-        lua.load(guard_bytecode())
-            .set_name("=@perigee/guard")
-            .set_mode(ChunkMode::Binary)
-            .call::<()>((denied.clone(), globals.clone()))?;
+        // Native Luau VM enforces uncatchable LUA_ERRMEM (see vendor/luau0-src/README.md).
         lua.sandbox(true)?;
         let watch = Rc::new(Watch {
-            denied,
             breach: Cell::new(None),
             turn: Cell::new(None),
-            clock_countdown: Cell::new(0),
             turn_ms,
             turn_elapsed_ms,
             clock,
@@ -427,11 +394,6 @@ pub fn evaluate(
 /// Luau bytecode begins with a low format-version byte (`< '\t'`), never valid text syntax.
 fn looks_like_binary(source: &str) -> bool {
     source.as_bytes().first().is_some_and(|&byte| byte < b'\t')
-}
-
-fn guard_bytecode() -> &'static [u8] {
-    static BYTECODE: OnceLock<Vec<u8>> = OnceLock::new();
-    BYTECODE.get_or_init(|| compile_trusted(GUARD).expect("embedded guard.luau must compile"))
 }
 
 struct SourceCache {

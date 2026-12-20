@@ -1,0 +1,237 @@
+--- a/VM/src/lbaselib.cpp
++++ b/VM/src/lbaselib.cpp
+@@ -306,6 +306,9 @@
+ 
+     int status = luaD_pcall(L, luaB_pcallrun, func, savestack(L, func), 0);
+ 
++    if (status == LUA_ERRMEM || L->global->oom_breached)
++        luaD_throw(L, LUA_ERRMEM);
++
+     // necessary to accommodate functions that return lots of values
+     expandstacklimit(L, L->top);
+ 
+@@ -331,6 +334,9 @@
+ 
+ static int luaB_pcallcont(lua_State* L, int status)
+ {
++    if (status == LUA_ERRMEM || L->global->oom_breached)
++        luaD_throw(L, LUA_ERRMEM);
++
+     if (status == 0)
+     {
+         lua_rawcheckstack(L, 1);
+@@ -366,6 +372,9 @@
+ 
+     int status = luaD_pcall(L, luaB_pcallrun, func, savestack(L, func), savestack(L, errf));
+ 
++    if (status == LUA_ERRMEM || L->global->oom_breached)
++        luaD_throw(L, LUA_ERRMEM);
++
+     // necessary to accommodate functions that return lots of values
+     expandstacklimit(L, L->top);
+ 
+@@ -398,6 +407,9 @@
+ 
+ static int luaB_xpcallcont(lua_State* L, int status)
+ {
++    if (status == LUA_ERRMEM || L->global->oom_breached)
++        luaD_throw(L, LUA_ERRMEM);
++
+     if (status == 0)
+     {
+         lua_rawcheckstack(L, 1);
+--- a/VM/src/lcorolib.cpp
++++ b/VM/src/lcorolib.cpp
+@@ -3,6 +3,7 @@
+ #include "lualib.h"
+ 
+ #include "ldebug.h"
++#include "ldo.h"
+ #include "lstate.h"
+ #include "lvm.h"
+ 
+@@ -121,6 +122,9 @@
+     int narg = cast_int(L->top - L->base) - 1;
+     int r = auxresume(L, co, narg);
+ 
++    if (L->global->oom_breached)
++        luaD_throw(L, LUA_ERRMEM);
++
+     if (r == CO_STATUS_BREAK)
+         return interruptThread(L, co);
+ 
+@@ -129,6 +133,9 @@
+ 
+ static int coresumecont(lua_State* L, int status)
+ {
++    if (L->global->oom_breached)
++        luaD_throw(L, LUA_ERRMEM);
++
+     lua_State* co = lua_tothread(L, 1);
+     luaL_argexpected(L, co, 1, "thread");
+ 
+@@ -162,6 +169,9 @@
+     int narg = cast_int(L->top - L->base);
+     int r = auxresume(L, co, narg);
+ 
++    if (L->global->oom_breached)
++        luaD_throw(L, LUA_ERRMEM);
++
+     if (r == CO_STATUS_BREAK)
+         return interruptThread(L, co);
+ 
+@@ -170,6 +180,9 @@
+ 
+ static int auxwrapcont(lua_State* L, int status)
+ {
++    if (L->global->oom_breached)
++        luaD_throw(L, LUA_ERRMEM);
++
+     lua_State* co = lua_tothread(L, lua_upvalueindex(1));
+ 
+     // if coroutine still hasn't yielded after the break, break current thread again
+@@ -218,6 +231,9 @@
+ 
+ static int coclose(lua_State* L)
+ {
++    if (L->global->oom_breached)
++        luaD_throw(L, LUA_ERRMEM);
++
+     lua_State* co = lua_tothread(L, 1);
+     luaL_argexpected(L, co, 1, "thread");
+ 
+--- a/VM/src/ldo.cpp
++++ b/VM/src/ldo.cpp
+@@ -61,6 +61,9 @@
+ 
+ l_noret luaD_throw(lua_State* L, int errcode)
+ {
++    if (errcode == LUA_ERRMEM)
++        L->global->oom_breached = 1;
++
+     if (lua_jmpbuf* jb = L->global->errorjmp)
+     {
+         jb->status = errcode;
+@@ -150,6 +153,7 @@
+         catch (std::exception&)
+         {
+             // out of memory while allocating error string
++            L->global->oom_breached = 1;
+             status = LUA_ERRMEM;
+         }
+     }
+@@ -159,6 +163,9 @@
+ 
+ l_noret luaD_throw(lua_State* L, int errcode)
+ {
++    if (errcode == LUA_ERRMEM)
++        L->global->oom_breached = 1;
++
+     throw lua_exception(L, errcode);
+ }
+ #endif
+@@ -633,7 +640,7 @@
+ static int resume_finish(lua_State* L, int status)
+ {
+     CallInfo* ch = NULL;
+-    while (status != LUA_OK && (ch = resume_findhandler(L)) != NULL)
++    while (status != LUA_OK && status != LUA_ERRMEM && !L->global->oom_breached && (ch = resume_findhandler(L)) != NULL)
+     {
+         if (FFlag::LuauStacklessPcall && lua_isyieldable(L) != 0 && L->global->cb.debugprotectederror)
+         {
+@@ -743,8 +750,8 @@
+     {
+         int errstatus = status;
+ 
+-        // call user-defined error function (used in xpcall)
+-        if (ef)
++        // call user-defined error function (used in xpcall); skip on sticky OOM so scripts cannot mask it
++        if (ef && status != LUA_ERRMEM && !L->global->oom_breached)
+         {
+             // push error object to stack top if it's not already there
+             if (status != LUA_ERRRUN)
+--- a/VM/src/lstate.cpp
++++ b/VM/src/lstate.cpp
+@@ -235,6 +235,9 @@
+     g->gcmetrics = GCMetrics();
+ #endif
+ 
++    g->interrupt_ticks = 0;
++    g->oom_breached = 0;
++
+     if (luaD_rawrunprotected(L, f_luaopen, NULL) != 0)
+     {
+         // memory allocation error: free partial state
+--- a/VM/src/lstate.h
++++ b/VM/src/lstate.h
+@@ -222,6 +222,10 @@
+ #ifdef LUAI_GCMETRICS
+     GCMetrics gcmetrics;
+ #endif
++
++    // Perigee VM fast-path state (see vendor/luau0-src/README.md)
++    uint32_t interrupt_ticks; // countdown before invoking cb.interrupt inside VM_INTERRUPT
++    uint8_t oom_breached;     // sticky flag set whenever LUA_ERRMEM is thrown
+ } global_State;
+ // clang-format on
+ 
+--- a/VM/src/lvmexecute.cpp
++++ b/VM/src/lvmexecute.cpp
+@@ -68,15 +68,26 @@
+ 
+ #define VM_INTERRUPT() \
+     { \
+-        void (*interrupt)(lua_State*, int) = L->global->cb.interrupt; \
++        global_State* g = L->global; \
++        if (LUAU_UNLIKELY(g->oom_breached)) \
++        { \
++            VM_PROTECT_PC(); \
++            luaD_throw(L, LUA_ERRMEM); \
++        } \
++        void (*interrupt)(lua_State*, int) = g->cb.interrupt; \
+         if (LUAU_UNLIKELY(!!interrupt)) \
+         { /* the interrupt hook is called right before we advance pc */ \
+-            VM_PROTECT(L->ci->savedpc++; interrupt(L, -1)); \
+-            if (L->status != 0) \
++            if (LUAU_UNLIKELY(g->interrupt_ticks == 0)) \
+             { \
+-                L->ci->savedpc--; \
+-                goto exit; \
++                g->interrupt_ticks = 64; \
++                VM_PROTECT(L->ci->savedpc++; interrupt(L, -1)); \
++                if (L->status != 0) \
++                { \
++                    L->ci->savedpc--; \
++                    goto exit; \
++                } \
+             } \
++            g->interrupt_ticks--; \
+         } \
+     }
+ 
+@@ -965,6 +976,7 @@
+                 {
+                     lua_CFunction func = ccl->c.f;
+                     int n = func(L);
++                    L->global->interrupt_ticks = 0;
+ 
+                     // yield
+                     if (n < 0)
+@@ -3045,6 +3057,9 @@
+ 
+ void luau_execute(lua_State* L)
+ {
++    if (LUAU_UNLIKELY(L->global->oom_breached))
++        luaD_throw(L, LUA_ERRMEM);
++    L->global->interrupt_ticks = 0;
+     if (L->singlestep)
+         luau_execute<true>(L);
+     else
+@@ -3099,6 +3114,7 @@
+     {
+         lua_CFunction func = ccl->c.f;
+         int n = func(L);
++        L->global->interrupt_ticks = 0;
+ 
+         // yield
+         if (n < 0)

@@ -16,3 +16,6 @@ perigee-core = { path = "../../crates/perigee-core", features = ["dev-tools"] }
 perigee-luau = { path = "../../crates/perigee-luau" }
 perigee-pack = { path = "../../crates/perigee-pack" }
 perigee-test = { path = "../../crates/perigee-test" }
+
+[patch.crates-io]
+luau0-src = { path = "../../vendor/luau0-src" }

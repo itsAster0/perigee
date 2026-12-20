@@ -22,3 +22,6 @@ codegen-units = 16
 panic = "unwind"
 # Line tables for the symbol archive. The shipped library is stripped.
 debug = 1
+
+[patch.crates-io]
+luau0-src = { path = "../../../vendor/luau0-src" }
