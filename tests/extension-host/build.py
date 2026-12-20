@@ -22,6 +22,9 @@ def build():
     subprocess.run(["kotlin", "build", "-m", "chip-host", "-v", "debug"], cwd=ROOT, check=True)
     apk, = TASK.glob("*-debug.apk")
     with zipfile.ZipFile(apk) as archive, tempfile.TemporaryDirectory() as temp:
+        names = set(archive.namelist())
+        if "lib/arm64-v8a/libperigee_bridge.so" not in names or "assets/chip.bundle" not in names:
+            return False
         library = archive.extract("lib/arm64-v8a/libperigee_bridge.so", temp)
         return (archive.read("assets/chip.bundle") == (HOST / "assets/chip.bundle").read_bytes()
                 and build_id(library) == build_id(HOST / "jniLibs/arm64-v8a/libperigee_bridge.so"))

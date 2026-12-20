@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import time
 import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -77,3 +78,156 @@ logs = adb("logcat", "-d", "--pid", pid, "-s", "ChipChecks:I")
 assert "baseline matched New 3" in logs, logs
 assert "connected=2 reset=1 disconnected=2 stale=2" in logs, logs
 print("PASS recovery, geometry, colours, baseline, rebinding, stale actions and cleanup")
+
+NATIVE_LINE = re.compile(
+    r"startups=(\d+) fg=(\d+) bg=(\d+) attached=(\d+) detached=(\d+) events=(\d+)"
+    r" active=(\d+) listeners=(\d+) phase=(\S+)"
+)
+
+
+def native_logs(app_pid):
+    raw = adb("logcat", "-d", "--pid", app_pid, "-s", "ChipNative:I")
+    entries = []
+    for match in NATIVE_LINE.finditer(raw):
+        entries.append({
+            "startups": int(match.group(1)),
+            "fg": int(match.group(2)),
+            "bg": int(match.group(3)),
+            "attached": int(match.group(4)),
+            "detached": int(match.group(5)),
+            "events": int(match.group(6)),
+            "active": int(match.group(7)),
+            "listeners": int(match.group(8)),
+            "phase": match.group(9),
+        })
+    return raw, entries
+
+
+def wait_for_native(app_pid, predicate, description, timeout=15.0):
+    deadline = time.monotonic() + timeout
+    raw = ""
+    while True:
+        raw, entries = native_logs(app_pid)
+        if entries and predicate(entries[-1], entries):
+            return entries[-1]
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"Timed out waiting for {description}:\n{raw}")
+        time.sleep(0.2)
+
+
+def send_intent(*extra_args):
+    adb("shell", "am", "start", "-f", "0x20000000", "-n", f"{APP}/.MainActivity", *extra_args)
+
+
+def get_setting(key):
+    return adb("shell", "settings", "get", "system", key).strip()
+
+
+def restore_setting(key, value):
+    if value in ("", "null"):
+        adb("shell", "settings", "delete", "system", key)
+    else:
+        adb("shell", "settings", "put", "system", key, value)
+
+
+send_intent("--es", "chipEvent", "ping-1")
+last = wait_for_native(
+    pid,
+    lambda cur, all_entries: cur["events"] >= 1 and any(e["phase"] == "event:ping-1" for e in all_entries),
+    "ping-1 app-private event",
+)
+
+for round_idx in range(1, 3):
+    prev_bg = last["bg"]
+    adb("shell", "input", "keyevent", "KEYCODE_HOME")
+    last = wait_for_native(
+        pid,
+        lambda cur, _, target=prev_bg + 1: cur["bg"] >= target,
+        f"background transition round {round_idx}",
+    )
+    prev_fg = last["fg"]
+    send_intent()
+    last = wait_for_native(
+        pid,
+        lambda cur, _, target=prev_fg + 1: cur["fg"] >= target,
+        f"foreground transition round {round_idx}",
+    )
+
+orig_accel = get_setting("accelerometer_rotation")
+orig_rotation = get_setting("user_rotation")
+first_rotation = "0" if orig_rotation == "1" else "1"
+second_rotation = "1" if first_rotation == "0" else "0"
+try:
+    adb("shell", "settings", "put", "system", "accelerometer_rotation", "0")
+
+    prev_detached = last["detached"]
+    adb("shell", "settings", "put", "system", "user_rotation", first_rotation)
+    last = wait_for_native(
+        pid,
+        lambda cur, all_entries, target=prev_detached + 1: (
+            cur["detached"] >= target
+            and cur["attached"] == cur["detached"] + 1
+            and cur["active"] == 1
+            and cur["listeners"] == 1
+            and any(
+                e["detached"] >= target
+                and e["attached"] == e["detached"] + 1
+                and e["phase"] == "foreground"
+                for e in all_entries
+            )
+        ),
+        "first activity recreation",
+    )
+    send_intent("--es", "chipEvent", "ping-2")
+    last = wait_for_native(
+        pid,
+        lambda cur, all_entries: cur["events"] >= 2 and any(e["phase"] == "event:ping-2" for e in all_entries),
+        "ping-2 event after first recreation",
+    )
+
+    prev_detached = last["detached"]
+    adb("shell", "settings", "put", "system", "user_rotation", second_rotation)
+    last = wait_for_native(
+        pid,
+        lambda cur, all_entries, target=prev_detached + 1: (
+            cur["detached"] >= target
+            and cur["attached"] == cur["detached"] + 1
+            and cur["active"] == 1
+            and cur["listeners"] == 1
+            and any(
+                e["detached"] >= target
+                and e["attached"] == e["detached"] + 1
+                and e["phase"] == "foreground"
+                for e in all_entries
+            )
+        ),
+        "second activity recreation",
+    )
+    send_intent("--es", "chipEvent", "ping-3")
+    wait_for_native(
+        pid,
+        lambda cur, all_entries: cur["events"] >= 3 and any(e["phase"] == "event:ping-3" for e in all_entries),
+        "ping-3 event after second recreation",
+    )
+
+    assert adb("shell", "pidof", APP).strip() == pid, "App process restarted during lifecycle checks"
+    raw_native, entries = native_logs(pid)
+    assert entries, f"Missing ChipNative logs:\n{raw_native}"
+    final = entries[-1]
+    assert final["startups"] == 1, raw_native
+    assert final["fg"] >= 3, raw_native
+    assert final["bg"] >= 2, raw_native
+    assert final["detached"] >= 2, raw_native
+    assert final["attached"] == final["detached"] + 1, raw_native
+    assert final["events"] == 3, raw_native
+    assert final["active"] == 1, raw_native
+    assert final["listeners"] == 1, raw_native
+    for label in ("ping-1", "ping-2", "ping-3"):
+        deliveries = [e for e in entries if e["phase"] == f"event:{label}"]
+        assert len(deliveries) == 1, f"Expected single delivery for {label}:\n{raw_native}"
+        assert deliveries[0]["listeners"] == 1, raw_native
+finally:
+    restore_setting("user_rotation", orig_rotation)
+    restore_setting("accelerometer_rotation", orig_accel)
+
+print("PASS native lifecycle, foreground/background, activity recreation and single event delivery")

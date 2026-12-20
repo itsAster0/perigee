@@ -1,0 +1,69 @@
+{
+  "module": "@example/work",
+  "version": "1.0",
+  "doc": "Synthetic external work module exercising sync, worker, deferred, state and ordered delivery.",
+  "limits": {
+    "max_queue_items": 128
+  },
+  "ops": [
+    {
+      "id": 1,
+      "name": "echo",
+      "mode": "sync",
+      "doc": "Echoes a bounded string synchronously.",
+      "args": {
+        "text": "string"
+      },
+      "result": "string"
+    },
+    {
+      "id": 2,
+      "name": "compute",
+      "mode": "async",
+      "doc": "Runs bounded work on the shared worker pool.",
+      "args": {
+        "input": "string"
+      },
+      "result": "string"
+    },
+    {
+      "id": 3,
+      "name": "submit",
+      "mode": "async",
+      "doc": "Submits a deferred operation to the injected external service.",
+      "grants": ["session"],
+      "args": {
+        "op_id": "string",
+        "payload": "string"
+      },
+      "result": {
+        "record": {
+          "status": "string",
+          "op_id": "string"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "status",
+      "mode": "state",
+      "doc": "Subscribes to the latest state for a topic.",
+      "grants": ["session"],
+      "args": {
+        "topic": "string"
+      },
+      "result": "string"
+    },
+    {
+      "id": 5,
+      "name": "events",
+      "mode": "ordered",
+      "doc": "Subscribes to ordered events for a topic.",
+      "grants": ["session"],
+      "args": {
+        "topic": "string"
+      },
+      "result": "string"
+    }
+  ]
+}

@@ -9,3 +9,10 @@ publish = false
 [dependencies]
 perigee-sdk = { path = "../../crates/perigee-sdk" }
 perigee-types = { path = "../../crates/perigee-types" }
+
+[dev-dependencies]
+perigee-builtins = { path = "../../crates/perigee-builtins" }
+perigee-core = { path = "../../crates/perigee-core" }
+perigee-luau = { path = "../../crates/perigee-luau" }
+perigee-pack = { path = "../../crates/perigee-pack" }
+perigee-test = { path = "../../crates/perigee-test" }

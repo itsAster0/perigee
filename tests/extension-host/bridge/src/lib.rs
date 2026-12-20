@@ -39,6 +39,7 @@ pub fn perigee_engine(
         .vm_factory(LuauFactory::new())
         .plugin(Components)
         .plugin(example_chip::Chips)
+        .plugin(example_chip::WorkPlugin::default())
         .plugin(BundledAssets::new(bundle))
         .provider(BundledAssets::PROVIDER);
         PerigeeEngine::start(builder, Callbacks { text, sink, host })
