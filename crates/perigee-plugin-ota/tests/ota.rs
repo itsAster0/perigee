@@ -1,0 +1,893 @@
+//! End-to-end tests for `perigee-plugin-ota` (`@perigee/ota`) against real `perigee-core`,
+//! `perigee-luau`, `perigee-pack`, and `BundledAssets`.
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use perigee_builtins::{BundledAssets, Components, components};
+use perigee_core::{
+    Admission, BatchSink, EngineBuilder, EngineConfig, GrantPolicy, GrantSet, Limits, Manual,
+    MountEvent, MountId, MountKind, MountRequest, Observer as MountObserver, Renderer, SinkError,
+};
+use perigee_luau::LuauFactory;
+use perigee_pack::{PackSource, bundle};
+use perigee_plugin_ota::{
+    BootSource, FetchedUpdate, OtaContext, OtaError, OtaManifest, OtaPlugin, OtaPolicy, OtaSource,
+    OtaTransport, StageOutcome, TransportError, UpdateCheck, VerifyError, blake3_hex, sha256_hex,
+};
+use perigee_sdk::SDK_VERSION;
+use perigee_test::{FakeMeasurer, ManualClock};
+use perigee_types::env::{ControlMetrics, Metrics};
+use perigee_types::pack::{Hash, PackKind, PackManifest};
+use perigee_types::schema::{ComponentSpec, Kind, Platform, ProviderSpec};
+use perigee_types::wire::{Ack, Control, ControlKind, EnvUpdate, Target, ToEngine, ToRenderer};
+use perigee_types::{AttachmentId, Env, EnvRev, PropValue, Rev, SurfaceId, Version, VersionRange};
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "perigee-ota-test-{label}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        Self(dir)
+    }
+
+    fn path(&self) -> PathBuf {
+        self.0.clone()
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Default)]
+struct Sink {
+    messages: Mutex<Vec<(Target, Vec<u8>)>>,
+}
+
+impl BatchSink for Sink {
+    fn deliver(&self, target: Target, message: Vec<u8>) -> Result<(), SinkError> {
+        lock(&self.messages).push((target, message));
+        Ok(())
+    }
+}
+
+impl Sink {
+    fn take(&self, target: Target) -> Vec<ToRenderer> {
+        let mut messages = lock(&self.messages);
+        let (mine, others): (Vec<_>, Vec<_>) =
+            messages.drain(..).partition(|(to, _)| *to == target);
+        *messages = others;
+        mine.into_iter()
+            .map(|(_, bytes)| ToRenderer::decode(&bytes).expect("valid wire message"))
+            .collect()
+    }
+}
+
+#[derive(Default)]
+struct MountEvents(Mutex<Vec<(MountId, MountEvent)>>);
+
+impl MountObserver for MountEvents {
+    fn notify(&self, mount: MountId, event: MountEvent) {
+        lock(&self.0).push((mount, event));
+    }
+}
+
+impl MountEvents {
+    fn take(&self, mount: MountId) -> Vec<MountEvent> {
+        let mut all = lock(&self.0);
+        let (mine, others): (Vec<_>, Vec<_>) = all.drain(..).partition(|(id, _)| *id == mount);
+        *all = others;
+        mine.into_iter().map(|(_, ev)| ev).collect()
+    }
+}
+
+fn default_renderer() -> Renderer {
+    let specs = components::components();
+    let control = |spec: &ComponentSpec| ProviderSpec {
+        id: format!("{}.test", spec.name).into(),
+        design: "@test/design".into(),
+        component: spec.name.clone(),
+        fingerprint: spec.fingerprint,
+        behaviors: spec.behaviors.clone(),
+        variants: match &spec.variants {
+            Some(variants) => {
+                let prop = spec.props.iter().find(|prop| prop.id == variants.prop);
+                match prop.map(|prop| &prop.kind) {
+                    Some(Kind::Choice(names)) => names.clone(),
+                    _ => vec![],
+                }
+            }
+            None => vec![],
+        },
+    };
+    Renderer {
+        controls: specs.iter().map(control).collect(),
+        design: Some("@test/design".into()),
+        overrides: BTreeMap::new(),
+    }
+}
+
+fn env() -> Env {
+    Env {
+        viewport_px: (390, 844),
+        metrics: Arc::new(Metrics {
+            generation: 1,
+            controls: BTreeMap::from([(
+                "image".to_owned(),
+                ControlMetrics {
+                    min_width: 48.0,
+                    min_height: 48.0,
+                    ..ControlMetrics::default()
+                },
+            )]),
+        }),
+        ..Env::default()
+    }
+}
+
+fn make_bundle(label: &str, extra_luau: &str, grants: &[&str], needs_ota: bool) -> Vec<u8> {
+    let modules = if needs_ota {
+        BTreeMap::from([(
+            "@perigee/ota".to_owned(),
+            VersionRange::compatible(Version::new(1, 0)),
+        )])
+    } else {
+        BTreeMap::new()
+    };
+    let source = format!(
+        r#"--!strict
+local ui = require("@perigee/std")
+{extra_luau}
+return function()
+    return ui.View({{
+        ui.Text({{ text = "{label}" }}),
+    }})
+end
+"#
+    );
+    make_bundle_from_source(&source, grants, modules)
+}
+
+fn make_bundle_from_source(
+    source: &str,
+    grants: &[&str],
+    modules: BTreeMap<String, VersionRange>,
+) -> Vec<u8> {
+    let range = |text: &str| text.parse().expect("valid range");
+    let manifest = PackManifest {
+        id: "@test/app".to_owned(),
+        version: Version::new(0, 1),
+        kind: PackKind::Code,
+        entry: Some("main.luau".to_owned()),
+        api: range("0.1..1.0"),
+        sdk: VersionRange::compatible(SDK_VERSION),
+        std: range("0.1..1.0"),
+        components: BTreeMap::from([
+            (
+                "@perigee/view".to_owned(),
+                VersionRange::compatible(Version::new(1, 0)),
+            ),
+            (
+                "@perigee/text".to_owned(),
+                VersionRange::compatible(Version::new(1, 0)),
+            ),
+        ]),
+        modules,
+        optional: BTreeMap::new(),
+        grants: grants.iter().map(|g| (*g).to_owned()).collect(),
+        files: vec![],
+    };
+    let files = vec![("main.luau".to_owned(), source.as_bytes().to_vec())];
+    bundle("@test/app", vec![PackSource { manifest, files }]).encode()
+}
+
+fn build_manual_engine(
+    ota: OtaPlugin,
+    policy: GrantPolicy,
+) -> (Manual, Arc<Sink>, Arc<MountEvents>) {
+    let sink = Arc::new(Sink::default());
+    let events = Arc::new(MountEvents::default());
+    let admission = Admission::new(Limits::default()).expect("limits");
+    let engine = EngineBuilder::new(EngineConfig {
+        admission,
+        platform: Platform::Android,
+        renderer: Some(default_renderer()),
+        debug: false,
+    })
+    .grant_policy(policy)
+    .vm_factory(LuauFactory::new())
+    .text_port(Arc::new(FakeMeasurer::default()))
+    .batch_sink(sink.clone())
+    .observer(events.clone())
+    .clock(Arc::new(ManualClock::new()))
+    .plugin(Components)
+    .plugin(ota)
+    .provider(OtaPlugin::PROVIDER)
+    .build()
+    .expect("build engine");
+    (engine.manual(), sink, events)
+}
+
+fn mount_and_extract_texts(
+    manual: &mut Manual,
+    sink: &Sink,
+    grants: &[&str],
+    confirm_healthy: bool,
+) -> (MountId, Vec<String>) {
+    let bundle = manual
+        .handle
+        .load_bundle(&BTreeMap::new())
+        .expect("load bundle");
+    let grant_set = GrantSet::try_from_iter(grants.iter().copied()).expect("grants");
+    let mount = manual
+        .handle
+        .mount_with_grants(
+            MountRequest {
+                surface: SurfaceId(1),
+                kind: MountKind::Ui,
+                bundle,
+                env: env(),
+                input: None,
+            },
+            grant_set,
+        )
+        .expect("mount");
+    let target = Target {
+        surface: mount.surface,
+        mount_gen: mount.mount_gen,
+        attachment: AttachmentId(1),
+    };
+    manual
+        .handle
+        .send(ToEngine::Control(Control {
+            target,
+            kind: ControlKind::Attach,
+            seen: Rev(0),
+        }))
+        .expect("attach");
+    manual
+        .handle
+        .send(ToEngine::Env(EnvUpdate {
+            target,
+            env_rev: EnvRev(1),
+            env: env(),
+        }))
+        .expect("env");
+    manual.settle();
+
+    let messages = sink.take(target);
+    let mut texts = Vec::new();
+    let mut rev = Rev(0);
+    for msg in messages {
+        if let ToRenderer::Snapshot(snap) = msg {
+            rev = snap.rev;
+            for node in snap.nodes {
+                if let Some(PropValue::Str(s)) = node.props.get(&components::text::TEXT) {
+                    texts.push(s.to_string());
+                }
+            }
+        }
+    }
+
+    if confirm_healthy && rev.0 > 0 {
+        manual
+            .handle
+            .send(ToEngine::Ack(Ack { target, rev }))
+            .expect("ack");
+        manual
+            .handle
+            .send(ToEngine::Control(Control {
+                target,
+                kind: ControlKind::ConfirmHealthy,
+                seen: rev,
+            }))
+            .expect("confirm healthy");
+        manual.settle();
+    }
+
+    (mount, texts)
+}
+
+#[derive(Clone)]
+struct FakeTransport {
+    manifest: Arc<Mutex<Vec<u8>>>,
+    bundle: Arc<Mutex<Vec<u8>>>,
+    manifest_fetches: Arc<AtomicUsize>,
+    bundle_fetches: Arc<AtomicUsize>,
+}
+
+impl FakeTransport {
+    fn new(manifest: &OtaManifest, bundle: Vec<u8>) -> Self {
+        Self {
+            manifest: Arc::new(Mutex::new(
+                serde_json::to_vec(manifest).expect("serialize manifest"),
+            )),
+            bundle: Arc::new(Mutex::new(bundle)),
+            manifest_fetches: Arc::new(AtomicUsize::new(0)),
+            bundle_fetches: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    fn bundle_fetches(&self) -> usize {
+        self.bundle_fetches.load(Ordering::Relaxed)
+    }
+}
+
+impl OtaTransport for FakeTransport {
+    fn fetch_manifest(
+        &self,
+        _context: &OtaContext,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, TransportError> {
+        self.manifest_fetches.fetch_add(1, Ordering::Relaxed);
+        let bytes = lock(&self.manifest).clone();
+        if bytes.len() > max_bytes {
+            return Err(TransportError::TooLarge);
+        }
+        Ok(bytes)
+    }
+
+    fn fetch_bundle(
+        &self,
+        _manifest: &OtaManifest,
+        _context: &OtaContext,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, TransportError> {
+        self.bundle_fetches.fetch_add(1, Ordering::Relaxed);
+        let bytes = lock(&self.bundle).clone();
+        if bytes.len() > max_bytes {
+            return Err(TransportError::TooLarge);
+        }
+        Ok(bytes)
+    }
+}
+
+#[test]
+fn full_ota_lifecycle_stage_trial_promote_and_short_circuit() {
+    let dir = TempDir::new("lifecycle");
+    let v1_bundle = make_bundle("v1-bundled", "", &[], false);
+    let v2_bundle = make_bundle("v2-ota", "", &[], false);
+
+    let v2_manifest = OtaManifest {
+        version: "2.0.0".to_owned(),
+        url: "https://updates.example.com/v2.bundle".to_owned(),
+        blake3: Some(blake3_hex(&v2_bundle)),
+        sha256: Some(sha256_hex(&v2_bundle)),
+        size: v2_bundle.len() as u64,
+        signature: None,
+        metadata: serde_json::Value::Null,
+    };
+    let transport = FakeTransport::new(&v2_manifest, v2_bundle.clone());
+
+    // Boot 1: Fresh install boots BundledAssets fallback, then stages v2 via OtaTransport.
+    let ota1 = OtaPlugin::builder(dir.path(), BundledAssets::new(v1_bundle.clone()))
+        .default_manifest_url("https://updates.example.com/manifest.json")
+        .transport(transport.clone())
+        .build()
+        .expect("build ota1");
+    let ctrl1 = ota1.controller();
+    let (mut manual1, sink1, _) = build_manual_engine(ota1, GrantPolicy::deny_all());
+    let (_, texts1) = mount_and_extract_texts(&mut manual1, &sink1, &[], true);
+    assert_eq!(texts1, vec!["v1-bundled"]);
+    assert_eq!(ctrl1.status().source, BootSource::Bundled);
+    assert!(ctrl1.status().healthy);
+
+    let staged = ctrl1.check_and_stage(None).expect("stage v2");
+    let StageOutcome::Staged {
+        hash: v2_hash,
+        version,
+    } = staged
+    else {
+        panic!("expected Staged, got {staged:?}");
+    };
+    assert_eq!(version, "2.0.0");
+    assert_eq!(transport.bundle_fetches(), 1);
+    assert_eq!(
+        ctrl1.status().staged_hash.as_deref(),
+        Some(v2_hash.as_str())
+    );
+    assert_eq!(ctrl1.status().staged_attempts, 0);
+
+    // Second check short-circuits BEFORE downloading the bundle again.
+    assert_eq!(
+        ctrl1.check_and_stage(None).expect("up to date"),
+        StageOutcome::UpToDate
+    );
+    assert_eq!(transport.bundle_fetches(), 1);
+
+    // Boot 2: Loads staged v2 in Trial mode, increments attempts on disk before mount, then promotes on MountHealthy.
+    let ota2 = OtaPlugin::builder(dir.path(), BundledAssets::new(v1_bundle.clone()))
+        .default_manifest_url("https://updates.example.com/manifest.json")
+        .transport(transport.clone())
+        .build()
+        .expect("build ota2");
+    let ctrl2 = ota2.controller();
+    let (mut manual2, sink2, _) = build_manual_engine(ota2, GrantPolicy::deny_all());
+    let (mount2, texts2) = mount_and_extract_texts(&mut manual2, &sink2, &[], false);
+    assert_eq!(texts2, vec!["v2-ota"]);
+    assert_eq!(ctrl2.status().source, BootSource::Trial);
+    assert!(!ctrl2.status().healthy);
+    assert_eq!(ctrl2.status().staged_attempts, 1);
+
+    // Confirm healthy -> promotes Trial -> Active and clears Trial.
+    let target2 = Target {
+        surface: mount2.surface,
+        mount_gen: mount2.mount_gen,
+        attachment: AttachmentId(1),
+    };
+    manual2
+        .handle
+        .send(ToEngine::Ack(Ack {
+            target: target2,
+            rev: Rev(1),
+        }))
+        .expect("ack");
+    manual2
+        .handle
+        .send(ToEngine::Control(Control {
+            target: target2,
+            kind: ControlKind::ConfirmHealthy,
+            seen: Rev(1),
+        }))
+        .expect("confirm healthy");
+    manual2.settle();
+
+    let s2 = ctrl2.status();
+    assert_eq!(s2.source, BootSource::Active);
+    assert!(s2.healthy);
+    assert_eq!(s2.active_hash.as_deref(), Some(v2_hash.as_str()));
+    assert_eq!(s2.active_version.as_deref(), Some("2.0.0"));
+    assert_eq!(s2.staged_hash, None);
+
+    // Boot 3: Boots directly from promoted Active slot.
+    let ota3 = OtaPlugin::builder(dir.path(), BundledAssets::new(v1_bundle))
+        .default_manifest_url("https://updates.example.com/manifest.json")
+        .transport(transport.clone())
+        .build()
+        .expect("build ota3");
+    let ctrl3 = ota3.controller();
+    let (mut manual3, sink3, _) = build_manual_engine(ota3, GrantPolicy::deny_all());
+    let (_, texts3) = mount_and_extract_texts(&mut manual3, &sink3, &[], true);
+    assert_eq!(texts3, vec!["v2-ota"]);
+    assert_eq!(ctrl3.status().source, BootSource::Active);
+    assert_eq!(
+        ctrl3.check_and_stage(None).expect("already active"),
+        StageOutcome::UpToDate
+    );
+    assert_eq!(transport.bundle_fetches(), 1);
+}
+
+#[test]
+fn crash_before_healthy_auto_rolls_back_and_quarantines_bad_trial() {
+    let dir = TempDir::new("crash-rollback");
+    let v1_bundle = make_bundle("v1-bundled", "", &[], false);
+    let v2_good = make_bundle("v2-good", "", &[], false);
+    let v3_crash = make_bundle("v3-crash", "", &[], false);
+
+    // Boot 1: Stage & promote v2-good to Active.
+    let ota1 = OtaPlugin::from_bundled(dir.path(), v1_bundle.clone())
+        .build()
+        .expect("ota1");
+    let ctrl1 = ota1.controller();
+    let (mut m1, s1, _) = build_manual_engine(ota1, GrantPolicy::deny_all());
+    let _ = mount_and_extract_texts(&mut m1, &s1, &[], true);
+    ctrl1
+        .stage_bytes("2.0.0", v2_good.clone(), None)
+        .expect("stage v2");
+
+    let ota2 = OtaPlugin::from_bundled(dir.path(), v1_bundle.clone())
+        .build()
+        .expect("ota2");
+    let ctrl2 = ota2.controller();
+    let (mut m2, s2, _) = build_manual_engine(ota2, GrantPolicy::deny_all());
+    let (_, texts2) = mount_and_extract_texts(&mut m2, &s2, &[], true);
+    assert_eq!(texts2, vec!["v2-good"]);
+    assert_eq!(ctrl2.status().source, BootSource::Active);
+
+    // Stage v3-crash.
+    let StageOutcome::Staged { hash: v3_hash, .. } = ctrl2
+        .stage_bytes("3.0.0", v3_crash.clone(), None)
+        .expect("stage v3")
+    else {
+        panic!("expected v3 staged");
+    };
+
+    // Boot 3: Starts loading v3-crash in Trial mode, then process crashes BEFORE MountHealthy!
+    let ota3 = OtaPlugin::from_bundled(dir.path(), v1_bundle.clone())
+        .build()
+        .expect("ota3");
+    let ctrl3 = ota3.controller();
+    let (mut m3, s3, _) = build_manual_engine(ota3, GrantPolicy::deny_all());
+    let (_, texts3) = mount_and_extract_texts(&mut m3, &s3, &[], false);
+    assert_eq!(texts3, vec!["v3-crash"]);
+    assert_eq!(ctrl3.status().staged_attempts, 1);
+    drop(m3); // Simulated abrupt crash without ConfirmHealthy!
+
+    // Boot 4: Automatically detects attempts >= 1, quarantines v3, and rolls back to Active v2-good!
+    let ota4 = OtaPlugin::from_bundled(dir.path(), v1_bundle)
+        .build()
+        .expect("ota4");
+    let ctrl4 = ota4.controller();
+    let (mut m4, s4, _) = build_manual_engine(ota4, GrantPolicy::deny_all());
+    let (_, texts4) = mount_and_extract_texts(&mut m4, &s4, &[], true);
+    assert_eq!(texts4, vec!["v2-good"]);
+    assert_eq!(ctrl4.status().source, BootSource::Active);
+    assert!(ctrl4.is_quarantined(&v3_hash));
+    assert_eq!(ctrl4.status().quarantined_count, 1);
+
+    // Attempting to re-stage the quarantined v3 bundle is refused.
+    assert_eq!(
+        ctrl4.stage_bytes("3.0.0", v3_crash, None),
+        Err(OtaError::Quarantined(v3_hash))
+    );
+}
+
+#[test]
+fn mount_failed_immediately_quarantines_broken_trial_bundle() {
+    let dir = TempDir::new("mount-failed");
+    let v1_bundle = make_bundle("v1-safe", "", &[], false);
+    // Bundle that throws during initial mount so the engine emits LifecycleEvent::MountFailed!
+    let broken_bundle = make_bundle("v2-broken", r#"error("boom during setup")"#, &[], false);
+
+    let ota1 = OtaPlugin::from_bundled(dir.path(), v1_bundle.clone())
+        .build()
+        .expect("ota1");
+    let ctrl1 = ota1.controller();
+    let (mut m1, s1, _) = build_manual_engine(ota1, GrantPolicy::deny_all());
+    let _ = mount_and_extract_texts(&mut m1, &s1, &[], true);
+    let StageOutcome::Staged { hash: bad_hash, .. } = ctrl1
+        .stage_bytes("2.0.0-bad", broken_bundle, None)
+        .expect("stage broken")
+    else {
+        panic!("expected staged");
+    };
+
+    // Boot 2: Broken trial fails to mount -> Observer receives MountFailed -> immediately quarantined.
+    let ota2 = OtaPlugin::from_bundled(dir.path(), v1_bundle.clone())
+        .build()
+        .expect("ota2");
+    let ctrl2 = ota2.controller();
+    let (mut m2, s2, events2) = build_manual_engine(ota2, GrantPolicy::deny_all());
+    let (mount2, _) = mount_and_extract_texts(&mut m2, &s2, &[], false);
+    let heard = events2.take(mount2);
+    assert!(
+        heard
+            .iter()
+            .any(|ev| matches!(ev, MountEvent::Failed { .. })),
+        "expected MountEvent::Failed, got {heard:?}"
+    );
+    assert!(ctrl2.is_quarantined(&bad_hash));
+    assert_eq!(ctrl2.status().staged_hash, None);
+
+    // Boot 3: Cleanly falls back to BundledAssets.
+    let ota3 = OtaPlugin::from_bundled(dir.path(), v1_bundle)
+        .build()
+        .expect("ota3");
+    let ctrl3 = ota3.controller();
+    let (mut m3, s3, _) = build_manual_engine(ota3, GrantPolicy::deny_all());
+    let (_, texts3) = mount_and_extract_texts(&mut m3, &s3, &[], true);
+    assert_eq!(texts3, vec!["v1-safe"]);
+    assert_eq!(ctrl3.status().source, BootSource::Bundled);
+}
+
+#[test]
+fn rejects_digest_mismatch_incompatible_pack_and_custom_policy_signature() {
+    let dir = TempDir::new("verify-policy");
+    let v1_bundle = make_bundle("v1", "", &[], false);
+    let v2_bundle = make_bundle("v2", "", &[], false);
+    let incompatible_bundle = make_bundle_from_source(
+        r#"--!strict
+local ui = require("@perigee/std")
+return function()
+    return ui.View({ ui.Text({ text = "incompat" }) })
+end
+"#,
+        &[],
+        BTreeMap::from([(
+            "@missing/module".to_owned(),
+            VersionRange::compatible(Version::new(1, 0)),
+        )]),
+    );
+
+    struct SignedPolicy;
+    impl OtaPolicy for SignedPolicy {
+        fn verify_bundle(
+            &self,
+            update: &FetchedUpdate,
+            bundle_hash: Hash,
+            _context: &OtaContext,
+        ) -> Result<(), String> {
+            let expected = format!("sig:{bundle_hash}");
+            if update.signature.as_deref() == Some(expected.as_str()) {
+                Ok(())
+            } else {
+                Err("invalid signature".to_owned())
+            }
+        }
+    }
+
+    let ota = OtaPlugin::from_bundled(dir.path(), v1_bundle)
+        .policy(SignedPolicy)
+        .build()
+        .expect("build ota");
+    let ctrl = ota.controller();
+    let (mut m, s, _) = build_manual_engine(ota, GrantPolicy::deny_all());
+    let _ = mount_and_extract_texts(&mut m, &s, &[], true);
+
+    // 1. Bad BLAKE3 digest rejected.
+    let err = ctrl
+        .stage_update(
+            FetchedUpdate {
+                version: "2.0".to_owned(),
+                bytes: v2_bundle.clone(),
+                blake3: Some("0".repeat(64)),
+                sha256: None,
+                signature: None,
+                metadata: serde_json::Value::Null,
+            },
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(
+        err,
+        OtaError::Verify(VerifyError::DigestMismatch {
+            algorithm: "blake3"
+        })
+    );
+
+    // 2. Bad SHA-256 digest rejected.
+    let err = ctrl
+        .stage_update(
+            FetchedUpdate {
+                version: "2.0".to_owned(),
+                bytes: v2_bundle.clone(),
+                blake3: None,
+                sha256: Some("f".repeat(64)),
+                signature: None,
+                metadata: serde_json::Value::Null,
+            },
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(
+        err,
+        OtaError::Verify(VerifyError::DigestMismatch {
+            algorithm: "sha256"
+        })
+    );
+
+    // 3. Incompatible required module rejected before staging.
+    let err = ctrl
+        .stage_update(
+            FetchedUpdate {
+                version: "3.0".to_owned(),
+                bytes: incompatible_bundle,
+                blake3: None,
+                sha256: None,
+                signature: None,
+                metadata: serde_json::Value::Null,
+            },
+            None,
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        OtaError::Verify(VerifyError::Incompatible(_))
+    ));
+
+    // 4. Valid digests + compatible pack but wrong signature rejected by custom OtaPolicy.
+    let err = ctrl
+        .stage_update(
+            FetchedUpdate {
+                version: "2.0".to_owned(),
+                bytes: v2_bundle.clone(),
+                blake3: Some(blake3_hex(&v2_bundle)),
+                sha256: Some(sha256_hex(&v2_bundle)),
+                signature: Some("sig:wrong".to_owned()),
+                metadata: serde_json::Value::Null,
+            },
+            None,
+        )
+        .unwrap_err();
+    assert!(matches!(err, OtaError::PolicyRejected(_)));
+
+    // 5. Valid signature + SHA-256 passes and stages cleanly.
+    let candidate = perigee_types::pack::Candidate::decode(&v2_bundle).expect("decode");
+    let bundle_hash = perigee_plugin_ota::content_hash(&candidate.manifest);
+    let outcome = ctrl
+        .stage_update(
+            FetchedUpdate {
+                version: "2.0".to_owned(),
+                bytes: v2_bundle.clone(),
+                blake3: None,
+                sha256: Some(sha256_hex(&v2_bundle)),
+                signature: Some(format!("sig:{bundle_hash}")),
+                metadata: serde_json::Value::Null,
+            },
+            None,
+        )
+        .expect("signed update accepted");
+    assert_eq!(
+        outcome,
+        StageOutcome::Staged {
+            hash: bundle_hash.to_string(),
+            version: "2.0".to_owned(),
+        }
+    );
+}
+
+#[test]
+fn custom_ota_source_and_luau_module_enforce_grants_and_stage_async() {
+    let dir = TempDir::new("luau-module");
+
+    struct CustomSource(Vec<u8>);
+    impl OtaSource for CustomSource {
+        fn check_and_fetch(
+            &self,
+            context: &OtaContext,
+            _policy: &dyn OtaPolicy,
+            _max_manifest_bytes: usize,
+            _max_bundle_bytes: usize,
+        ) -> Result<UpdateCheck, TransportError> {
+            assert_eq!(context.manifest_url, "https://custom.example.com/feed");
+            Ok(UpdateCheck::Available(FetchedUpdate {
+                version: "9.9.9".to_owned(),
+                bytes: self.0.clone(),
+                blake3: Some(blake3_hex(&self.0)),
+                sha256: None,
+                signature: None,
+                metadata: serde_json::json!({ "channel": "canary" }),
+            }))
+        }
+    }
+
+    let v2_bundle = make_bundle("v2-from-luau", "", &[], false);
+
+    let luau_source = r#"--!strict
+local ui = require("@perigee/std")
+local ota = require("@perigee/ota")
+
+return function()
+    local label, set_label = ui.signal("booting")
+    ui.spawn(function()
+        local initial = ota.status()
+        assert(initial.source == "bundled", "expected bundled source")
+        ota.set_manifest_url({ url = "https://custom.example.com/feed" })
+        local res = ui.await(ota.check_and_stage())
+        if res.outcome == "staged" and res.version ~= nil then
+            set_label("staged:" .. res.version)
+        else
+            set_label("outcome:" .. res.outcome)
+        end
+    end)
+    return ui.View({
+        ui.Text({ text = label }),
+    })
+end
+"#;
+    let v1_luau_bundle = make_bundle_from_source(
+        luau_source,
+        &["ota.read", "ota.update"],
+        BTreeMap::from([(
+            "@perigee/ota".to_owned(),
+            VersionRange::compatible(Version::new(1, 0)),
+        )]),
+    );
+
+    // 1. Grant policy denying ota.update prevents mutation (only ota.read granted).
+    let ota_denied = OtaPlugin::from_bundled(dir.path(), v1_luau_bundle.clone())
+        .source(CustomSource(v2_bundle.clone()))
+        .build()
+        .expect("ota denied");
+    let ctrl_denied = ota_denied.controller();
+    let (mut m_denied, s_denied, events_denied) = build_manual_engine(
+        ota_denied,
+        GrantPolicy::deny_all().allow("@test/app", ["ota.read"]),
+    );
+    let (mount_denied, _) = mount_and_extract_texts(&mut m_denied, &s_denied, &["ota.read"], false);
+    assert_eq!(ctrl_denied.status().staged_hash, None);
+    let _ = events_denied.take(mount_denied);
+
+    // 2. Granting both ota.read and ota.update lets Luau set URL and stage asynchronously.
+    let ota_ok = OtaPlugin::from_bundled(dir.path(), v1_luau_bundle)
+        .source(CustomSource(v2_bundle))
+        .build()
+        .expect("ota ok");
+    let ctrl_ok = ota_ok.controller();
+    let (mut m_ok, s_ok, _) = build_manual_engine(
+        ota_ok,
+        GrantPolicy::deny_all().allow("@test/app", ["ota.read", "ota.update"]),
+    );
+    let _ = mount_and_extract_texts(&mut m_ok, &s_ok, &["ota.read", "ota.update"], true);
+    for _ in 0..50_000 {
+        m_ok.settle();
+        if ctrl_ok.status().staged_version.as_deref() == Some("9.9.9") {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    assert_eq!(ctrl_ok.status().staged_version.as_deref(), Some("9.9.9"));
+    assert_eq!(
+        ctrl_ok.status().manifest_url.as_deref(),
+        Some("https://custom.example.com/feed")
+    );
+
+    // Manual rollback clears staged OTA cleanly.
+    assert!(ctrl_ok.rollback().expect("rollback"));
+    assert_eq!(ctrl_ok.status().staged_hash, None);
+    assert!(!ctrl_ok.rollback().expect("idempotent rollback"));
+}
+
+#[test]
+fn ephemeral_host_without_ota_dir_falls_back_cleanly() {
+    let v1_bundle = make_bundle("v1-ephemeral", "", &[], false);
+    let ota = OtaPlugin::from_bundled(None, v1_bundle)
+        .build()
+        .expect("ephemeral ota");
+    let ctrl = ota.controller();
+    let (mut manual, sink, _) = build_manual_engine(ota, GrantPolicy::deny_all());
+    let (_, texts) = mount_and_extract_texts(&mut manual, &sink, &[], true);
+    assert_eq!(texts, vec!["v1-ephemeral"]);
+    assert_eq!(ctrl.status().source, BootSource::Bundled);
+    assert_eq!(
+        ctrl.set_manifest_url("https://example.com/m.json"),
+        Err(OtaError::StorageUnavailable)
+    );
+    assert_eq!(ctrl.rollback(), Err(OtaError::StorageUnavailable));
+}
+
+#[test]
+fn corrupt_staged_bundle_on_disk_quarantines_and_falls_back_cleanly() {
+    let dir = TempDir::new("corrupt-disk");
+    let v1_bundle = make_bundle("v1-fallback", "", &[], false);
+    let v2_bundle = make_bundle("v2-staged", "", &[], false);
+
+    let ota1 = OtaPlugin::from_bundled(dir.path(), v1_bundle.clone())
+        .build()
+        .expect("ota1");
+    let ctrl1 = ota1.controller();
+    let (mut m1, s1, _) = build_manual_engine(ota1, GrantPolicy::deny_all());
+    let _ = mount_and_extract_texts(&mut m1, &s1, &[], true);
+    let StageOutcome::Staged { hash: v2_hash, .. } = ctrl1
+        .stage_bytes("2.0.0", v2_bundle, None)
+        .expect("stage v2")
+    else {
+        panic!("expected staged");
+    };
+
+    // Corrupt the staged bundle file on disk.
+    let bundle_file = dir.path().join("bundles").join(format!("{v2_hash}.bundle"));
+    fs::write(&bundle_file, b"corrupted bytes").expect("corrupt file");
+
+    // Next boot detects corruption, quarantines the hash, deletes the bad file, and boots fallback!
+    let ota2 = OtaPlugin::from_bundled(dir.path(), v1_bundle)
+        .build()
+        .expect("ota2");
+    let ctrl2 = ota2.controller();
+    let (mut m2, s2, _) = build_manual_engine(ota2, GrantPolicy::deny_all());
+    let (_, texts2) = mount_and_extract_texts(&mut m2, &s2, &[], true);
+    assert_eq!(texts2, vec!["v1-fallback"]);
+    assert_eq!(ctrl2.status().source, BootSource::Bundled);
+    assert!(ctrl2.is_quarantined(&v2_hash));
+    assert!(!bundle_file.exists());
+}

@@ -68,6 +68,16 @@ impl Plugin for BundledAssets {
     }
 }
 
+impl BundleProvider for BundledAssets {
+    fn id(&self) -> &str {
+        BundledAssets::PROVIDER
+    }
+
+    fn resolve(&self, request: &BundleRequest<'_>) -> Result<Candidate, ProviderError> {
+        self.bundle.resolve(request)
+    }
+}
+
 impl BundleProvider for Bundle {
     fn id(&self) -> &str {
         BundledAssets::PROVIDER

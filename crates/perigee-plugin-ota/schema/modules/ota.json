@@ -1,0 +1,88 @@
+{
+  "module": "@perigee/ota",
+  "version": "1.0",
+  "doc": "Extensible over-the-air bundle staging, status inspection, and rollback.",
+  "grants": ["ota.read"],
+  "ops": [
+    {
+      "id": 1,
+      "name": "status",
+      "mode": "sync",
+      "doc": "Returns the current bundle source, health, active/staged hashes, and quarantine count.",
+      "args": {},
+      "result": {
+        "record": {
+          "source": {
+            "choice": ["bundled", "active", "trial"]
+          },
+          "healthy": "bool",
+          "running_hash": {
+            "optional": "string"
+          },
+          "active_hash": {
+            "optional": "string"
+          },
+          "active_version": {
+            "optional": "string"
+          },
+          "staged_hash": {
+            "optional": "string"
+          },
+          "staged_version": {
+            "optional": "string"
+          },
+          "staged_attempts": "int",
+          "manifest_url": {
+            "optional": "string"
+          },
+          "quarantined_count": "int"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "set_manifest_url",
+      "mode": "sync",
+      "doc": "Validates and persists the update manifest URL for subsequent update checks.",
+      "grants": ["ota.update"],
+      "args": {
+        "url": "string"
+      },
+      "result": "bool"
+    },
+    {
+      "id": 3,
+      "name": "check_and_stage",
+      "mode": "async",
+      "doc": "Checks the configured update source, verifies integrity and compatibility, and atomically stages any new bundle for trial on next launch.",
+      "grants": ["ota.update"],
+      "args": {
+        "manifest_url": {
+          "optional": "string"
+        }
+      },
+      "result": {
+        "record": {
+          "outcome": {
+            "choice": ["up_to_date", "staged"]
+          },
+          "hash": {
+            "optional": "string"
+          },
+          "version": {
+            "optional": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "rollback",
+      "mode": "sync",
+      "doc": "Clears active and staged OTA bundles so the next launch boots the fallback bundle.",
+      "grants": ["ota.update"],
+      "args": {},
+      "result": "bool"
+    }
+  ]
+}

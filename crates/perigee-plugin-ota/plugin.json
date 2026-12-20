@@ -1,0 +1,5 @@
+{
+  "id": "@perigee/ota",
+  "version": "1.0",
+  "rust": "perigee_plugin_ota::OtaPlugin"
+}
