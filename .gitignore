@@ -6,4 +6,7 @@
 # Follows from the bridge, like the library it belongs to: `mise run android-dev`.
 /android/perigee-boltffi/src/generated/
 /samples/cards/android/jniLibs/
+/samples/cards/android/assets/
+/samples/cards/checks/jniLibs/
+/samples/cards/checks/assets/
 /samples/*/bridge/target/

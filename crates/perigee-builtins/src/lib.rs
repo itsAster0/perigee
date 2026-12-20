@@ -45,7 +45,7 @@ struct Bundle(Vec<u8>);
 impl BundledAssets {
     pub const PROVIDER: &str = "@perigee/bundled";
 
-    /// Takes the file that `perigee bundle` writes.
+    /// Takes the file that `perigee pack build` writes.
     pub fn new(bundle: impl Into<Vec<u8>>) -> Self {
         Self {
             bundle: Arc::new(Bundle(bundle.into())),

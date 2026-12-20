@@ -10,12 +10,7 @@ use crate::{Result, plugin};
 
 pub fn check(path: &Path) -> Result<()> {
     let app = App::around(path)?;
-    if !app.has_pack(path) {
-        return Err(format!(
-            "{} isn't in one of the app's packs",
-            path.display()
-        ));
-    }
+    app.pack(path)?;
     // Types from a stale descriptor would prove nothing.
     for plugin in app.plugins.values() {
         plugin::generate(&plugin.root, None, Mode::Check)?;

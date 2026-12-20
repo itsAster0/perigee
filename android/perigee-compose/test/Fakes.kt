@@ -69,7 +69,7 @@ class TestPlugin(private vararg val bindings: ComponentBinding<*>) : PerigeePlug
 
 /** The numbers that the engine's tests use. Nothing may draw #2. */
 fun components(pad: PadBinding = PadBinding()): List<ComponentBinding<*>> =
-    PlatformRegistry(listOf(BuiltinsPlatformPlugin, TestPlugin(pad))).select(
+    PlatformRegistry(listOf(BuiltinsPlatformPlugin(), TestPlugin(pad))).select(
         listOf(
             ComponentChoice("@perigee/button", "@perigee/material-button"),
             ComponentChoice("@perigee/scroll", "@perigee/compose-scroll"),

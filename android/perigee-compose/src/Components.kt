@@ -59,8 +59,7 @@ import dev.perigee.compose.overflow
 import dev.perigee.compose.textStyleFor
 
 /** Material 3 controls for the built-in components. */
-object BuiltinsPlatformPlugin : PerigeePlugin {
-    const val DESIGN: String = "@perigee/material"
+class BuiltinsPlatformPlugin : PerigeePlugin {
     override val id: String = "@perigee/builtins"
 
     override fun register(registrar: PlatformRegistrar) {
@@ -68,6 +67,11 @@ object BuiltinsPlatformPlugin : PerigeePlugin {
         registrar.component(TextBinding)
         registrar.component(MaterialButtonBinding)
         registrar.component(ScrollBinding)
+    }
+
+    companion object {
+        /** The controls that fit together. A registry that holds others too has to choose. */
+        const val DESIGN: String = "@perigee/material"
     }
 }
 
@@ -218,7 +222,7 @@ internal object ScrollBinding : ComponentBinding<ScrollProps> {
     override val codec = ScrollCodec
     override val id = "@perigee/compose-scroll"
     override val design = BuiltinsPlatformPlugin.DESIGN
-    override val behaviors = emptyList<String>()
+    override val behaviors = listOf("scroll")
 
     @Composable
     override fun Render(node: NodeScope<ScrollProps>, modifier: Modifier) {

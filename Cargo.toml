@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/*", "samples/cards/bridge"]
+members = ["crates/*", "samples/cards/bridge", "samples/cards/headless"]
 # Each experiment is its own workspace.
 exclude = ["spikes"]
 resolver = "3"
@@ -27,6 +27,7 @@ argh = "0.1"
 blake3 = "1"
 # Exact, because bridges reach its hidden modules through perigee-ffi.
 boltffi = { version = "=0.32.1", default-features = false }
+insta = { version = "1", default-features = false }
 mlua = { version = "=0.11.6", features = ["luau"] }
 proptest = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
