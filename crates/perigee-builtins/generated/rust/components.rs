@@ -39,7 +39,7 @@ pub mod button {
                 PropSpec::new(4, "destructive", Kind::Bool).paint().default(PropValue::Bool(false)),
             ],
             events: vec![
-                EventSpec { id: EventId(1), name: "on_press".into(), payload: vec![] },
+                EventSpec { id: EventId(1), name: "on_press".into(), payload: vec![], positional: false },
             ],
             children: ChildRule::None,
             measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, frame: Some(Frame { metric: "button".into(), by: Some(PropId(2)) }) }),
@@ -145,7 +145,7 @@ pub mod view {
                 PropSpec::new(1, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
             ],
             events: vec![
-                EventSpec { id: EventId(1), name: "on_press".into(), payload: vec![] },
+                EventSpec { id: EventId(1), name: "on_press".into(), payload: vec![], positional: false },
             ],
             children: ChildRule::Many,
             measure: Measure::Container,

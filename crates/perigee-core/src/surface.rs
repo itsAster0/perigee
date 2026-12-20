@@ -1,0 +1,684 @@
+//! One mount: its scripts, its tree, its layout and what its renderer has.
+
+use std::collections::{HashMap, VecDeque};
+use std::fmt;
+use std::sync::Arc;
+
+use perigee_layout::{CacheLimits, Layout, LayoutFault, Recovery};
+use perigee_pack::BundleSnapshot;
+use perigee_sdk::limits::{Pool, Reservation};
+use perigee_types::error::{Diagnostic, FaultCode, Phase};
+use perigee_types::schema::EventSpec;
+use perigee_types::wire::{Batch, Changes, EnvUpdate, Event, Op, Snapshot, Target, ToRenderer};
+use perigee_types::{
+    AttachmentId, BindingGen, ComponentId, Env, EnvRev, EventSet, Fault, NodeId, OwnerId, PropId,
+    Rev, Value,
+};
+use perigee_ui::{Tree, Txn, UiFault, UiLimits};
+use perigee_vm::{Host, HostError, ScriptInput, ScriptVm, VmConfig, VmFault};
+
+use crate::engine::{MountKind, Ports};
+use crate::lifecycle::{Exhausted, MountEvent, Repairs, notify};
+use crate::queue::{Mailbox, Pending};
+use crate::trace::{self, Stage};
+
+/// Takes finished messages to the renderer. Called on the engine thread, and it must not wait
+/// for the renderer.
+pub trait BatchSink: Send + Sync {
+    fn deliver(&self, target: Target, message: Vec<u8>) -> Result<(), SinkError>;
+}
+
+/// The renderer is gone or broken. The engine stops using this attachment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SinkError;
+
+impl fmt::Display for SinkError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the renderer takes no more batches")
+    }
+}
+
+impl std::error::Error for SinkError {}
+
+/// Admitted, but not running yet.
+pub(crate) struct Arrival {
+    pub mail: Arc<Mailbox>,
+    pub kind: MountKind,
+    pub bundle: Arc<BundleSnapshot>,
+    pub env: Env,
+    pub heap: Reservation,
+    pub context: Reservation,
+}
+
+/// Why a mount is over.
+pub(crate) enum End {
+    Disposed,
+    Failed(VmFault),
+}
+
+impl From<VmFault> for End {
+    fn from(fault: VmFault) -> Self {
+        Self::Failed(fault)
+    }
+}
+
+impl From<Exhausted> for End {
+    fn from(_: Exhausted) -> Self {
+        let why = "the renderer lost its place again after a repair";
+        Self::Failed(VmFault::new(FaultCode::Unavailable, Phase::Renderer, why))
+    }
+}
+
+/// What a mount still wants after its part of a turn.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Wants {
+    pub more: bool,
+    pub deadline: Option<u64>,
+}
+
+const EVENTS_PER_TURN: usize = 8;
+/// After this long the other mounts get their part.
+const YIELD_MS: u64 = 8;
+const REPORTS_PER_TURN: usize = 16;
+
+pub(crate) struct Surface {
+    // Drops first, on the thread that made it.
+    vm: Box<dyn ScriptVm>,
+    tree: Tree,
+    /// `None` without a renderer.
+    layout: Option<Layout>,
+    pub mail: Arc<Mailbox>,
+    env: Arc<Env>,
+    env_rev: EnvRev,
+    /// Committed, and not laid out yet.
+    changes: Changes,
+    layout_due: bool,
+    again: bool,
+    blocked: Option<Recovery>,
+    /// Laid out, and not sent yet.
+    pending: Vec<Op>,
+    snapshot_due: bool,
+    sent: Rev,
+    sent_env: EnvRev,
+    moved: bool,
+    /// The last revision that moved anything.
+    geometry_rev: Rev,
+    link: Option<Link>,
+    repairs: Repairs,
+    first_frame: bool,
+    healthy: bool,
+    _context: Reservation,
+}
+
+/// The renderer that counts right now.
+struct Link {
+    attachment: AttachmentId,
+    /// It has sent the environment that its first snapshot must match.
+    ready: bool,
+    first: Option<Rev>,
+    /// The last snapshot it was sent.
+    snapshot: Option<Rev>,
+    /// Presses count from this frame on. `None` while there is no frame to trust.
+    trusted: Option<Rev>,
+    acked: Option<Rev>,
+    in_flight: VecDeque<(Rev, Reservation)>,
+    /// A batch of this size found no room.
+    needs: usize,
+    last_press: HashMap<NodeId, (BindingGen, u64)>,
+}
+
+impl Surface {
+    pub fn start(arrival: Arrival, ports: &Ports) -> Result<Self, VmFault> {
+        let limits = &ports.limits;
+        let components = ports.registry.components();
+        let vm = ports.factory.create(VmConfig {
+            heap: arrival.heap,
+            turn_ms: limits.turn_ms,
+            clock: ports.clock.clone(),
+            components: components.clone(),
+            scripts: ports.registry.scripts().clone(),
+            debug: ports.debug,
+        })?;
+        let ui = UiLimits {
+            nodes: limits.nodes,
+            depth: limits.depth,
+        };
+        let cache = CacheLimits {
+            entries: limits.text_cache_entries,
+            bytes: limits.text_cache_bytes,
+        };
+        let layout =
+            (arrival.kind == MountKind::Ui).then(|| Layout::new(components.clone(), cache));
+        let mut surface = Self {
+            vm,
+            tree: Tree::new(components.clone(), ui),
+            layout,
+            mail: arrival.mail,
+            env: Arc::new(arrival.env),
+            env_rev: EnvRev::default(),
+            changes: Changes::default(),
+            layout_due: true,
+            again: false,
+            blocked: None,
+            pending: Vec::new(),
+            snapshot_due: true,
+            sent: Rev::default(),
+            sent_env: EnvRev::default(),
+            moved: false,
+            geometry_rev: Rev::default(),
+            link: None,
+            repairs: Repairs::default(),
+            first_frame: false,
+            healthy: false,
+            _context: arrival.context,
+        };
+        let program = arrival.bundle.program(&ports.installed);
+        let env = ScriptInput::Env(surface.env.clone());
+        // The first screen already has them.
+        let input = surface.mail.take_input();
+        surface.enter(ports, |vm, host| {
+            vm.dispatch(&env, host)?;
+            if let Some((value, _room)) = input {
+                vm.dispatch(&ScriptInput::Data(value), host)?;
+            }
+            vm.mount(&program, host)
+        })?;
+        surface.tell(ports, MountEvent::Started);
+        Ok(surface)
+    }
+
+    fn tell(&self, ports: &Ports, event: MountEvent) {
+        notify(&*ports.observer, self.mail.id, event);
+    }
+
+    /// Order: control, inputs, layout, delivery.
+    pub fn turn(&mut self, ports: &Ports) -> Result<Wants, End> {
+        let began = ports.clock.monotonic_ms();
+        let control = self.mail.take_control();
+        self.control(control, began, ports)?;
+        let more = self.inputs(began, ports)?;
+        self.arrange(ports);
+        self.deliver(ports)?;
+        Ok(Wants {
+            more: more || self.again,
+            deadline: self.repairs.deadline(),
+        })
+    }
+
+    fn control(&mut self, control: Pending, now: u64, ports: &Ports) -> Result<(), End> {
+        if self.mail.is_disposed() {
+            return Err(End::Disposed);
+        }
+        if control.unlinked {
+            self.unlink();
+        }
+        if let Some(attachment) = control.attach {
+            self.link = Some(Link {
+                attachment,
+                ready: false,
+                first: None,
+                snapshot: None,
+                trusted: None,
+                acked: None,
+                in_flight: VecDeque::new(),
+                needs: 0,
+                last_press: HashMap::new(),
+            });
+            self.snapshot_due = true;
+        }
+        if let Some(update) = control.env {
+            self.change_env(update, ports)?;
+        }
+        if let Some(rev) = control.ack {
+            self.acked(rev, ports);
+        }
+        if let Some(seen) = control.resync {
+            self.repair(seen, now, ports)?;
+        }
+        if self
+            .repairs
+            .deadline()
+            .is_some_and(|deadline| now >= deadline)
+        {
+            let why = "the renderer didn't publish its repair in time";
+            let fault = VmFault::new(FaultCode::Deadline, Phase::Renderer, why);
+            return Err(End::Failed(fault));
+        }
+        let shown = self.link.as_ref().is_some_and(|link| link.acked.is_some());
+        if control.healthy && shown && !self.healthy {
+            self.healthy = true;
+            self.tell(ports, MountEvent::Healthy);
+        }
+        Ok(())
+    }
+
+    fn repair(&mut self, seen: Rev, now: u64, ports: &Ports) -> Result<(), Exhausted> {
+        let Some(link) = &mut self.link else {
+            return Ok(());
+        };
+        // Without one, the first is still to come.
+        let Some(snapshot) = link.snapshot else {
+            return Ok(());
+        };
+        if seen >= snapshot {
+            self.repairs.request(now, ports.limits.repairs_per_minute)?;
+            self.snapshot_due = true;
+            // It will never acknowledge these.
+            link.in_flight.clear();
+            link.needs = 0;
+        } else if link.acked < Some(snapshot) {
+            // The answer is already on its way. It still has to arrive.
+            let deadline = now + ports.limits.repair_ms;
+            self.repairs.expect(snapshot, deadline);
+        }
+        Ok(())
+    }
+
+    fn unlink(&mut self) {
+        self.link = None;
+        self.snapshot_due = true;
+        self.pending.clear();
+        self.repairs.detached();
+    }
+
+    fn change_env(&mut self, update: EnvUpdate, ports: &Ports) -> Result<(), VmFault> {
+        let Some(link) = &mut self.link else {
+            return Ok(());
+        };
+        if link.ready && update.env_rev <= self.env_rev {
+            return Ok(());
+        }
+        // Another renderer may be able to measure what the last one couldn't.
+        self.layout_due |= !link.ready;
+        link.ready = true;
+        self.env_rev = update.env_rev;
+        if *self.env != update.env {
+            self.layout_due = true;
+            self.env = Arc::new(update.env);
+            let input = ScriptInput::Env(self.env.clone());
+            self.enter(ports, |vm, host| vm.dispatch(&input, host))?;
+        }
+        Ok(())
+    }
+
+    /// Whatever the renderer has shown, it has published.
+    fn acked(&mut self, rev: Rev, ports: &Ports) {
+        let Some(link) = &mut self.link else {
+            return;
+        };
+        let known = link.first.is_some_and(|first| rev >= first) && rev <= self.sent;
+        if !known || link.acked >= Some(rev) {
+            return;
+        }
+        link.acked = Some(rev);
+        while link.in_flight.front().is_some_and(|(sent, _)| *sent <= rev) {
+            link.in_flight.pop_front();
+        }
+        self.repairs.acked(rev);
+        if !self.first_frame {
+            self.first_frame = true;
+            self.tell(ports, MountEvent::FirstFrameApplied);
+        }
+    }
+
+    /// Each input settles in the scripts before the next. Returns whether some are left.
+    fn inputs(&mut self, began: u64, ports: &Ports) -> Result<bool, End> {
+        if std::mem::take(&mut self.again) {
+            self.enter(ports, |vm, host| vm.dispatch(&ScriptInput::Again, host))?;
+        }
+        if let Some((value, _room)) = self.mail.take_input() {
+            let input = ScriptInput::Data(value);
+            self.enter(ports, |vm, host| vm.dispatch(&input, host))?;
+        }
+        for _ in 0..EVENTS_PER_TURN {
+            if self.mail.is_disposed() {
+                return Err(End::Disposed);
+            }
+            if ports.clock.monotonic_ms().saturating_sub(began) >= YIELD_MS {
+                break;
+            }
+            let Some((event, _room)) = self.mail.next_event() else {
+                return Ok(false);
+            };
+            self.event(event, ports)?;
+        }
+        Ok(self.mail.has_data())
+    }
+
+    fn event(&mut self, event: Event, ports: &Ports) -> Result<(), VmFault> {
+        self.acked(event.observed_rev, ports);
+        match self.accept(&event) {
+            Ok(payload) => {
+                let input = ScriptInput::Event {
+                    node: event.node,
+                    event: event.name,
+                    payload,
+                };
+                self.enter(ports, |vm, host| vm.dispatch(&input, host))
+            }
+            Err(why) => {
+                tracing::debug!(node = event.node.0, why, "dropped an event");
+                Ok(())
+            }
+        }
+    }
+
+    /// Returns the payload if the handler that the user saw is still there.
+    fn accept(&mut self, event: &Event) -> Result<Value, &'static str> {
+        let link = self.link.as_mut().ok_or("no renderer")?;
+        if self.blocked.is_some() {
+            return Err("no layout");
+        }
+        if link.trusted.is_none_or(|first| event.observed_rev < first)
+            || event.observed_rev > self.sent
+        {
+            return Err("a frame it never had");
+        }
+        let binding = self.tree.binding(event.node).ok_or("no such node")?;
+        if binding.generation != event.binding_gen || !binding.events.contains(event.name) {
+            return Err("an old binding");
+        }
+        let last = link.last_press.get(&event.node);
+        if last.is_some_and(|(binding, seq)| *binding == event.binding_gen && event.seq <= *seq) {
+            return Err("a repeat");
+        }
+        let spec = (self.tree.components().get(binding.kind)).ok_or("no such component")?;
+        let known = spec.event(event.name).ok_or("no such event")?;
+        if known.positional && (self.moved || event.observed_rev < self.geometry_rev) {
+            return Err("an old layout");
+        }
+        (known.check(spec, &event.payload)).map_err(|_| "a malformed payload")?;
+        if link.last_press.len() > self.tree.len() {
+            let tree = &self.tree;
+            link.last_press
+                .retain(|node, _| tree.binding(*node).is_some());
+        }
+        link.last_press
+            .insert(event.node, (event.binding_gen, event.seq));
+        Ok(payload(known, event))
+    }
+
+    /// Runs scripts. Their changes become visible together, or not at all.
+    fn enter(
+        &mut self,
+        ports: &Ports,
+        run: impl FnOnce(&mut dyn ScriptVm, &mut dyn Host) -> Result<(), VmFault>,
+    ) -> Result<(), VmFault> {
+        let span = trace::enter(Stage::Vm, self.mail.id, self.sent.0);
+        let mut notes = Notes::default();
+        let mut txn = self.tree.begin();
+        let mut turn = Turn {
+            txn: &mut txn,
+            notes: &mut notes,
+        };
+        let result = run(&mut *self.vm, &mut turn);
+        if result.is_ok() {
+            let changes = txn.commit();
+            if self.layout.is_some() {
+                self.changes.ops.extend(changes.ops);
+                (self.changes.dirty.geometry).extend(changes.dirty.geometry);
+            }
+            self.again |= notes.again;
+        } else {
+            txn.abort();
+        }
+        drop(span);
+        for event in notes.events {
+            self.tell(ports, event);
+        }
+        if notes.dropped > 0 {
+            self.tell(ports, MountEvent::ReportsDropped(notes.dropped));
+        }
+        result
+    }
+
+    fn arrange(&mut self, ports: &Ports) {
+        let Some(layout) = &mut self.layout else {
+            return;
+        };
+        // After a fault only a difference starts another attempt.
+        if !self.layout_due && self.changes.ops.is_empty() {
+            return;
+        }
+        self.layout_due = false;
+        let changes = std::mem::take(&mut self.changes);
+        let span = trace::enter(Stage::Layout, self.mail.id, self.sent.0);
+        let result = layout.apply(&changes, &self.env, &*ports.text);
+        drop(span);
+        match result {
+            Ok(places) => {
+                self.moved |= !places.is_empty();
+                if self.blocked.take().is_some() {
+                    // What the renderer missed meanwhile is gone.
+                    self.snapshot_due = true;
+                    self.tell(ports, MountEvent::Resumed);
+                }
+                if self.snapshot_due {
+                    self.pending.clear();
+                } else {
+                    self.pending.extend(changes.ops);
+                    self.pending.extend(places);
+                }
+            }
+            Err(fault) => {
+                let recovery = layout.recovery(self.first_frame);
+                self.pending.clear();
+                self.snapshot_due = true;
+                if let Some(link) = &mut self.link {
+                    link.trusted = None;
+                }
+                if self.blocked.replace(recovery) != Some(recovery) {
+                    let code = match fault {
+                        LayoutFault::UnknownNode(_) => FaultCode::Internal,
+                        LayoutFault::OutOfRange => FaultCode::Limit,
+                        _ => FaultCode::Unavailable,
+                    };
+                    let (fault, diagnostic) = Fault::new(code, Phase::Layout, &fault.to_string());
+                    let event = MountEvent::Blocked {
+                        fault,
+                        diagnostic,
+                        recovery,
+                    };
+                    self.tell(ports, event);
+                }
+            }
+        }
+    }
+
+    fn deliver(&mut self, ports: &Ports) -> Result<(), End> {
+        // A snapshot costs less than a longer list of changes, and has a known size.
+        if self.pending.len() > 2 * self.tree.len() + 64 {
+            self.pending = Vec::new();
+            self.snapshot_due = true;
+        }
+        let Some(link) = (self.link.as_mut()).filter(|link| link.ready) else {
+            return Ok(());
+        };
+        let fresh = self.snapshot_due || !self.pending.is_empty() || self.env_rev != self.sent_env;
+        if self.blocked.is_some()
+            || !fresh
+            || link.in_flight.len() >= ports.limits.batches_in_flight
+            || !has_room(&ports.wire, link.needs)
+        {
+            return Ok(());
+        }
+        let rev = Rev(self.sent.0 + 1);
+        let target = Target {
+            surface: self.mail.id.surface,
+            mount_gen: self.mail.id.mount_gen,
+            attachment: link.attachment,
+        };
+        let span = trace::enter(Stage::Encode, self.mail.id, rev.0);
+        let message = if self.snapshot_due {
+            let mut nodes = self.tree.snapshot();
+            if let Some(layout) = &self.layout {
+                layout.fill(&mut nodes);
+            }
+            ToRenderer::Snapshot(Snapshot {
+                target,
+                rev,
+                env_rev: self.env_rev,
+                nodes,
+            })
+        } else {
+            ToRenderer::Batch(Batch {
+                target,
+                base_rev: self.sent,
+                rev,
+                env_rev: self.env_rev,
+                ops: std::mem::take(&mut self.pending),
+            })
+        };
+        let bytes = message.encode();
+        drop(span);
+        let Ok(room) = ports.wire.reserve(bytes.len()) else {
+            if bytes.len() > ports.wire.limit() && self.snapshot_due {
+                let why = "the whole screen is larger than the renderer's buffers";
+                return Err(VmFault::new(FaultCode::Limit, Phase::Renderer, why).into());
+            }
+            match message {
+                // Too large on its own. A snapshot may still fit.
+                ToRenderer::Batch(_) if bytes.len() > ports.wire.limit() => {
+                    self.snapshot_due = true;
+                    return self.deliver(ports);
+                }
+                ToRenderer::Batch(batch) => self.pending = batch.ops,
+                ToRenderer::Snapshot(_) => {}
+            }
+            link.needs = bytes.len();
+            return Ok(());
+        };
+        link.needs = 0;
+        link.in_flight.push_back((rev, room));
+        if std::mem::take(&mut self.snapshot_due) {
+            link.snapshot = Some(rev);
+            link.first.get_or_insert(rev);
+            link.trusted.get_or_insert(rev);
+            let deadline = ports.clock.monotonic_ms() + ports.limits.repair_ms;
+            self.repairs.sent(rev, deadline);
+        }
+        self.sent = rev;
+        self.sent_env = self.env_rev;
+        if std::mem::take(&mut self.moved) {
+            self.geometry_rev = rev;
+        }
+        let _span = trace::enter(Stage::Deliver, self.mail.id, rev.0);
+        if ports.sink.deliver(target, bytes).is_err() {
+            self.mail.retire(target.attachment);
+            self.unlink();
+            self.tell(ports, MountEvent::RendererLost);
+        }
+        Ok(())
+    }
+
+    /// Whether another mount has made the room that this one waits for.
+    pub fn can_continue(&self, ports: &Ports) -> bool {
+        (self.link.as_ref()).is_some_and(|link| link.needs > 0 && has_room(&ports.wire, link.needs))
+    }
+
+    /// Runs the scripts' cleanups. Dropping the rest releases it.
+    pub fn dispose(mut self) {
+        let mut notes = Notes::default();
+        let mut txn = self.tree.begin();
+        let mut turn = Turn {
+            txn: &mut txn,
+            notes: &mut notes,
+        };
+        self.vm.dispose(&mut turn);
+    }
+}
+
+fn has_room(pool: &Pool, needs: usize) -> bool {
+    pool.limit() - pool.used().min(pool.limit()) >= needs
+}
+
+fn payload(spec: &EventSpec, event: &Event) -> Value {
+    if spec.payload.is_empty() {
+        return Value::Null;
+    }
+    let fields = spec.payload.iter().filter_map(|field| {
+        let value = event.payload.get(&field.id)?;
+        Some((field.name.to_string(), field.kind.write(value)))
+    });
+    Value::Record(fields.collect())
+}
+
+#[derive(Default)]
+struct Notes {
+    events: Vec<MountEvent>,
+    dropped: usize,
+    again: bool,
+}
+
+impl Notes {
+    fn add(&mut self, event: MountEvent) {
+        if self.events.len() < REPORTS_PER_TURN {
+            self.events.push(event);
+        } else {
+            self.dropped += 1;
+        }
+    }
+}
+
+/// The tree, as the scripts may change it in one turn.
+struct Turn<'a, 'b> {
+    txn: &'a mut Txn<'b>,
+    notes: &'a mut Notes,
+}
+
+fn refused<T>(result: Result<T, UiFault>) -> Result<T, HostError> {
+    result.map_err(|fault| HostError::new(fault.code, fault.message))
+}
+
+impl Host for Turn<'_, '_> {
+    fn open_owner(&mut self, parent: OwnerId) -> Result<OwnerId, HostError> {
+        refused(self.txn.open_owner(parent))
+    }
+
+    fn release_owner(&mut self, owner: OwnerId) -> Result<(), HostError> {
+        refused(self.txn.release_owner(owner))
+    }
+
+    fn create(&mut self, owner: OwnerId, kind: ComponentId) -> Result<NodeId, HostError> {
+        refused(self.txn.create(owner, kind))
+    }
+
+    fn set(&mut self, id: NodeId, prop: PropId, value: &Value) -> Result<(), HostError> {
+        refused(self.txn.set(id, prop, value))
+    }
+
+    fn reset(&mut self, id: NodeId, prop: PropId) -> Result<(), HostError> {
+        refused(self.txn.reset(id, prop))
+    }
+
+    fn bind(&mut self, id: NodeId, events: EventSet) -> Result<(), HostError> {
+        refused(self.txn.bind(id, events))
+    }
+
+    fn place(
+        &mut self,
+        parent: NodeId,
+        id: NodeId,
+        before: Option<NodeId>,
+    ) -> Result<(), HostError> {
+        refused(self.txn.place(parent, id, before))
+    }
+
+    fn remove(&mut self, id: NodeId) -> Result<(), HostError> {
+        refused(self.txn.remove(id))
+    }
+
+    fn report(&mut self, fault: Fault, diagnostic: Diagnostic) {
+        self.notes.add(MountEvent::Contained { fault, diagnostic });
+    }
+
+    fn warn(&mut self, message: &str) {
+        let end = message.floor_char_boundary(Diagnostic::MAX_BYTES);
+        self.notes
+            .add(MountEvent::Warning(message[..end].to_owned()));
+    }
+
+    fn request_turn(&mut self) {
+        self.notes.again = true;
+    }
+}

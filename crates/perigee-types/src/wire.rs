@@ -163,6 +163,9 @@ pub enum ControlKind {
 pub struct Control {
     pub target: Target,
     pub kind: ControlKind,
+    /// The newest revision that arrived, published or not. It tells a repeated request from one
+    /// that follows a failed repair.
+    pub seen: Rev,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -350,7 +353,7 @@ wire_structs! {
     Snapshot { target, rev, env_rev, nodes }
     Event { target, node, binding_gen, observed_rev, name, seq, payload }
     Ack { target, rev }
-    Control { target, kind }
+    Control { target, kind, seen }
     EnvUpdate { target, env_rev, env }
     ControlMetrics { inset, min_width, min_height }
     Metrics { generation, controls }

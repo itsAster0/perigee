@@ -100,10 +100,11 @@ fn rust_component(out: &mut String, component: &Component) {
         let payload: Vec<_> = event.payload.iter().map(rust_prop).collect();
         line!(
             out,
-            "                EventSpec {{ id: EventId({}), name: {:?}.into(), payload: vec![{}] }},",
+            "                EventSpec {{ id: EventId({}), name: {:?}.into(), payload: vec![{}], positional: {} }},",
             event.id.0,
             event.name,
-            payload.join(", ")
+            payload.join(", "),
+            event.positional
         );
     }
     line!(out, "            ],");
