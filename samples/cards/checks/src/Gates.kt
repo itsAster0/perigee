@@ -1,9 +1,17 @@
 package dev.perigee.cards.checks
 
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.node.RootForTest
@@ -13,10 +21,12 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
-import dev.perigee.api.MountEventKind
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import dev.perigee.api.ToRenderer
 import dev.perigee.cards.Feed
 import dev.perigee.cards.loadCards
+import kotlin.math.pow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -330,4 +340,150 @@ private suspend fun Checks.accessibility() {
         until("an update") { s.shows(last) }
         same("focus", true, accessible("Clear")!!.config.getOrNull(SemanticsProperties.Focused))
     }
+    check("contrast_and_hit_targets") {
+        val pairs = listOf(
+            "light text on surface" to (Light.onSurface to Light.surface),
+            "light button on primary" to (Light.onPrimary to Light.primary),
+            "light text on card" to (Light.onSurface to Color(0xffece6f0)),
+            "dark text on surface" to (Dark.onSurface to Dark.surface),
+            "dark button on primary" to (Dark.onPrimary to Dark.primary),
+            "dark text on card" to (Dark.onSurface to Color(0xff2b2930)),
+        )
+        for ((name, pair) in pairs) {
+            val ratio = contrastRatio(pair.first, pair.second)
+            Log.i(TAG, "contrast $name = %.2f:1".format(ratio))
+            expect("$name contrast %.2f:1 < 4.5:1".format(ratio), ratio >= 4.5)
+        }
+        val (s, _) = cards()
+        val densityPx = activity!!.resources.displayMetrics.density
+        val minTargetPx = (40f * densityPx - 1f).toInt()
+        val addRect = s.spy.nodes.rect(s.spy.nodes.find("Add"))
+        val clearRect = s.spy.nodes.rect(s.spy.nodes.find("Clear"))
+        expect("Add height ${addRect.height}px >= ${minTargetPx}px", addRect.height >= minTargetPx)
+        expect("Clear height ${clearRect.height}px >= ${minTargetPx}px", clearRect.height >= minTargetPx)
+        expect("Add width ${addRect.width}px >= ${minTargetPx}px", addRect.width >= minTargetPx)
+        expect("Clear width ${clearRect.width}px >= ${minTargetPx}px", clearRect.width >= minTargetPx)
+        val separated = addRect.x + addRect.width <= clearRect.x ||
+            clearRect.x + clearRect.width <= addRect.x ||
+            addRect.y + addRect.height <= clearRect.y ||
+            clearRect.y + clearRect.height <= addRect.y
+        expect("Add and Clear bounds do not overlap", separated)
+        for (label in listOf("Add", "Clear")) {
+            val node = checkNotNull(accessible(label)) { "missing accessible $label" }
+            same("$label role", Role.Button, node.config.getOrNull(SemanticsProperties.Role))
+            expect("$label has positive bounds", node.boundsInRoot.width > 0f && node.boundsInRoot.height > 0f)
+        }
+        expect("initial heading", s.shows("Cards") && !s.shows("Card 1"))
+        s.tap("Morning shuttle 1")
+        expect("non-colour selection cue", s.shows("Card 1"))
+        expect("accessible selection cue", accessible("Card 1") != null)
+        s.tap("Clear")
+        expect("cleared heading", s.shows("Cards") && !s.shows("Card 1"))
+    }
+    check("recovery_focus_after_panel_failure") {
+        val s = ready()
+        s.tap("Filled")
+        s.tap("preview none")
+        expect("live state before failure", s.shows("presses 1") && s.shows("parent preview"))
+        fallbackUi = { problem ->
+            Column {
+                Text("Recovery: ${problem.code}", Modifier.semantics { heading() })
+                Button(onClick = {
+                    s.tell("none")
+                    s.host.retry()
+                }) {
+                    Text("Retry screen")
+                }
+            }
+        }
+        s.tell("fail")
+        until("recovery fallback") { s.host.problem != null && accessible("Retry screen") != null }
+        same("code", "script", s.host.problem!!.code)
+        val heading = checkNotNull(accessible("Recovery: script")) { "missing recovery heading" }
+        expect("recovery heading role", SemanticsProperties.Heading in heading.config)
+        val retryNode = checkNotNull(accessible("Retry screen")) { "missing recovery button" }
+        same("recovery button role", Role.Button, retryNode.config.getOrNull(SemanticsProperties.Role))
+        same("no duplicate recovery heading", 1, stops().count { it.says() == "Recovery: script" })
+        same("no duplicate recovery button", 1, stops().count { it.says() == "Retry screen" })
+        expect("no stale Filled button", accessible("Filled") == null)
+        expect("no stale press count", accessible("presses 1") == null)
+        expect("no stale selection", accessible("parent preview") == null)
+        focus("Retry screen")
+        same("recovery focused", true, accessible("Retry screen")!!.config.getOrNull(SemanticsProperties.Focused))
+        val retryId = accessible("Retry screen")!!.id
+        composeView()!!.accessibilityNodeProvider.performAction(retryId, AccessibilityNodeInfo.ACTION_CLICK, null)
+        until("recovered screen") { s.host.problem == null && s.shows("setups 2, command none") }
+        s.settled()
+        expect("no stale presses after recovery", s.shows("presses 0"))
+        expect("no stale selection after recovery", s.shows("parent none"))
+        expect("fallback removed", accessible("Retry screen") == null)
+        same("no duplicate Filled after recovery", 1, stops().count { it.says() == "Filled" })
+        focus("Filled")
+    }
+    check("dynamic_colour_and_reduced_motion") {
+        val (s, _) = cards()
+        s.tap("Morning shuttle 1")
+        expect("selection", s.shows("Card 1"))
+        focus("Clear")
+        same("focus", true, accessible("Clear")!!.config.getOrNull(SemanticsProperties.Focused))
+        suspend fun background() = pixel(4, s.spy.nodes.rect(s.spy.nodes.find("Add")).y + 4)
+        if (Build.VERSION.SDK_INT >= 31) {
+            val dynamicDark = dynamicDarkColorScheme(activity!!)
+            val dynamicLight = dynamicLightColorScheme(activity!!)
+
+            val beforeDark = s.spy.environments.get()
+            s.spy.reducedMotionOverride = true
+            scheme = dynamicDark
+            until("dynamic dark environment") { s.spy.environments.get() > beforeDark }
+            s.settled()
+            same("dynamic dark surface", dynamicDark.surface.toArgb(), background())
+            same("reduced motion enabled", true, s.spy.lastEnvironment?.reducedMotion)
+            expect("no problem in dynamic dark", s.host.problem == null)
+            expect("selection kept in dynamic dark", s.shows("Card 1"))
+            same("focus kept in dynamic dark", true, accessible("Clear")!!.config.getOrNull(SemanticsProperties.Focused))
+
+            val beforeLight = s.spy.environments.get()
+            s.spy.reducedMotionOverride = false
+            scheme = dynamicLight
+            until("dynamic light environment") { s.spy.environments.get() > beforeLight }
+            s.settled()
+            same("dynamic light surface", dynamicLight.surface.toArgb(), background())
+            same("reduced motion disabled", false, s.spy.lastEnvironment?.reducedMotion)
+            expect("no problem in dynamic light", s.host.problem == null)
+            expect("selection kept in dynamic light", s.shows("Card 1"))
+            same("focus kept in dynamic light", true, accessible("Clear")!!.config.getOrNull(SemanticsProperties.Focused))
+        } else {
+            val beforeDark = s.spy.environments.get()
+            s.spy.reducedMotionOverride = true
+            dark = true
+            until("dark reduced motion environment") { s.spy.environments.get() > beforeDark }
+            s.settled()
+            same("dark surface", Dark.surface.toArgb(), background())
+            same("reduced motion enabled", true, s.spy.lastEnvironment?.reducedMotion)
+            expect("selection kept", s.shows("Card 1"))
+            same("focus kept", true, accessible("Clear")!!.config.getOrNull(SemanticsProperties.Focused))
+
+            val beforeLight = s.spy.environments.get()
+            s.spy.reducedMotionOverride = false
+            dark = false
+            until("light reduced motion environment") { s.spy.environments.get() > beforeLight }
+            s.settled()
+            same("light surface", Light.surface.toArgb(), background())
+            same("reduced motion disabled", false, s.spy.lastEnvironment?.reducedMotion)
+            expect("selection kept", s.shows("Card 1"))
+            same("focus kept", true, accessible("Clear")!!.config.getOrNull(SemanticsProperties.Focused))
+        }
+    }
+}
+
+private fun relativeLuminance(color: Color): Double {
+    fun channel(value: Float): Double =
+        if (value <= 0.04045f) value / 12.92 else ((value + 0.055) / 1.055).pow(2.4)
+    return 0.2126 * channel(color.red) + 0.7152 * channel(color.green) + 0.0722 * channel(color.blue)
+}
+
+private fun contrastRatio(foreground: Color, background: Color): Double {
+    val l1 = relativeLuminance(foreground)
+    val l2 = relativeLuminance(background)
+    return (maxOf(l1, l2) + 0.05) / (minOf(l1, l2) + 0.05)
 }

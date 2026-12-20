@@ -109,7 +109,7 @@ def environment():
     return props
 
 
-def cold(labels):
+def cold(labels, quick=False):
     """Ten launches and ten in-host mounts per label, alternating the order."""
     results = {i: {"label": l, "displayed": [], "usable": [], "mount": []} for i, l in enumerate(labels)}
     for l in set(labels):
@@ -117,11 +117,8 @@ def cold(labels):
     for i, l in enumerate(labels):  # One warm-up launch each, not counted. It also proves the marker.
         stop(l)
         start(l, f"--ez press true --ef x {ADD[0]} --ef y {ADD[1]} --es workload none")
-        if l == "cards":
-            wait_log(r"Fully (drawn)")
-            continue
         assert wait_log(r"press count=(\d+)")[0] == "1", "the usable viewport ignored a press"
-    for round_ in range(10):
+    for round_ in range(2 if quick else 10):
         order = list(results) if round_ % 2 == 0 else list(results)[::-1]
         for i in order:
             stop(labels[i])
@@ -131,21 +128,16 @@ def cold(labels):
             results[i]["displayed"].append(int(re.search(r"TotalTime: (\d+)", out)[1]))
             full = wait_log(r"Fully drawn \S+: (?:\+)?(?:(\d+)s)?(\d+)ms")[0]
             results[i]["usable"].append(int(full[0] or 0) * 1000 + int(full[1]))
+    mount_count = 4 if quick else 11
     for i, l in enumerate(labels):
-        if l == "cards":
-            print(f"cards: displayed {summary(results[i]['displayed'])}")
-            print(f"cards: usable {summary(results[i]['usable'])}")
-            continue
         stop(l)
         start(l, "--ez host true --es workload none")
         time.sleep(1)
-        command(l, "mounts:11")
-        wait_log(r"mounts (done)")
+        command(l, f"mounts:{mount_count}")
+        wait_log(r"mounts (done)", timeout=120)
         results[i]["mount"] = probes("mount")[1:]  # The first one loads classes.
         results[i]["first_mount"] = probes("mount")[:1]
     for r in results.values():
-        if r["label"] == "cards":
-            continue
         print(f"{r['label']}: displayed {summary(r['displayed'])}")
         print(f"{r['label']}: usable    {summary(r['usable'])}")
         print(f"{r['label']}: in-host mount, first {r['first_mount'][0]:.1f} ms, then {summary(r['mount'])}")
@@ -227,11 +219,6 @@ def frames(labels, quick=False):
             wait_log(r"Fully (drawn)")
             time.sleep(3)
             results[i]["scroll"].append(scroll(labels[i]))
-    if "cards" in labels:
-        for r in results.values():
-            for run_data in r["scroll"]:
-                print(r["label"], summary(run_data["frames"]), "missed", run_data["missed"])
-        return list(results.values())
     for i, l in enumerate(labels):
         r = results[i]
         stop(l)
@@ -248,6 +235,7 @@ def frames(labels, quick=False):
             r[f"update-{name}"] = probes(f"update-{name}")
             peak = max(peak, rss(l))
         command(l, "workload:none")
+        time.sleep(1)
         for name in ("palette", "font"):
             adb("logcat", "-c")
             for n in range(4 if quick else 20):
@@ -272,7 +260,7 @@ def frames(labels, quick=False):
         for _ in range(1 if quick else 3):
             adb("logcat", "-c")
             command(l, "mounts:20")
-            wait_log(r"mounts (done)")
+            wait_log(r"mounts (done)", timeout=120)
             time.sleep(5)
             r["pss_after_mounts"].append(pss(l))
     for r in results.values():
@@ -284,7 +272,7 @@ def frames(labels, quick=False):
             print(f"{l}: {name}: {summary(r[name])}")
         print(f"{l}: taps overtaken by the next one: {r['tap_missed']}")
         print(f"{l}: Java bytes per update: " + ", ".join(f"{n} {r['alloc-' + n]}" for n in ("none", "edit", "reorder", "bulk")))
-        print(f"{l}: idle CPU over 60 s: {r['idle_cpu_ms']} ms")
+        print(f"{l}: idle CPU over {10 if quick else 60} s: {r['idle_cpu_ms']} ms")
         print(f"{l}: PSS MiB settled {r['pss_start']:.1f}, after the run {r['pss_end']:.1f}; sampled peak RSS {r['rss_peak']:.1f}")
         print(f"{l}: PSS MiB empty host {r['pss_host']:.1f}, after each 20 mounts " +
               ", ".join(f"{v:.1f}" for v in r["pss_after_mounts"]))
@@ -324,7 +312,7 @@ def main():
     env = environment() if kind != "size" else {}
     for k, v in env.items():
         print(f"{k}: {v}")
-    result = {"cold": cold, "size": size, "frames": lambda l: frames(l, quick)}[kind](labels)
+    result = {"cold": lambda l: cold(l, quick), "size": size, "frames": lambda l: frames(l, quick)}[kind](labels)
     path = OUT / f"{kind}-{time.strftime('%Y%m%d-%H%M%S')}.json"
     path.write_text(json.dumps({"environment": env, "results": result}))
     print(f"raw samples: {path}")

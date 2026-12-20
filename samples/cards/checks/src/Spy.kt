@@ -42,6 +42,9 @@ class Spy(private val engine: PerigeeEngine) : PerigeeEngine by engine {
 
     /** Acknowledgements take this long. */
     @Volatile var ackDelayMs = 0L
+    /** Overrides [Environment.reducedMotion] on outbound environment updates when non-null. */
+    @Volatile var reducedMotionOverride: Boolean? = null
+    @Volatile var lastEnvironment: Environment? = null
     val resyncs = AtomicInteger()
     val environments = AtomicInteger()
     private val later = Handler(Looper.getMainLooper())
@@ -79,8 +82,10 @@ class Spy(private val engine: PerigeeEngine) : PerigeeEngine by engine {
             }
 
             override fun environment(revision: Long, environment: Environment) {
+                val sent = reducedMotionOverride?.let { environment.copy(reducedMotion = it) } ?: environment
+                lastEnvironment = sent
                 environments.incrementAndGet()
-                attachment.environment(revision, environment)
+                attachment.environment(revision, sent)
             }
         }
     }

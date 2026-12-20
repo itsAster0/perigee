@@ -13,12 +13,11 @@ mise run bench-frames -- reference reference
 ```
 
 To compare the two release apps, run `mise run cards-build` after building the reference.
-Pass `-- reference cards` to each benchmark. Shared probes across both targets are APK, DEX
-and native library sizes, cold launches (`displayed` and `usable`) and scroll frames.
-Reference-only probes are synthetic press verification and warm in-host mounts in `bench-cold`,
-plus taps, timed updates (`edit`, `reorder`, `bulk`), palette, font, Java allocations, idle CPU
-and memory (PSS, peak RSS and mount-cycle PSS) in `bench-frames`, which `bench.py` skips whenever
-`cards` is in the targets. Run the reference alone for those probes. The empty engine is pending.
+Pass `-- reference cards` to each benchmark. Both targets implement the full benchmark suite:
+APK, DEX and native library sizes, cold launches (`displayed`, `usable` with synthetic press
+confirmation) and warm in-host mounts in `bench-cold`, plus scroll frames, taps, timed updates
+(`edit`, `reorder`, `bulk`), palette, font, Java allocations, idle CPU and memory (empty-host
+PSS, settled/post-run PSS, peak RSS and mount-cycle PSS) in `bench-frames`.
 Repeating a name compares a build with itself, which shows the noise. Add `--quick` only to check the
 tool. Raw samples go to `build/bench/`. A full comparison of two targets takes about 20 minutes.
 
@@ -60,11 +59,11 @@ Both apps must do this, with the same data and equally eager.
 - **Scroll.** Ten flings down, ten up, while `edit` runs:
   `input swipe 540 1900 540 700 120`, then one second of rest. The way back swaps the two heights.
 
-The apps take commands as `am start` extras. `samples/cards-reference/src/MainActivity.kt`
-implements launch extras `workload`, `host` and `press` (`x`, `y`), plus `do` commands
-`workload:edit|reorder|bulk|none`, `time:<workload>`, `palette`, `font`, `alloc:<workload>`
-and `mounts:<n>`. `samples/cards/android/src/MainActivity.kt` implements the `workload` launch
-extra and `do` commands `workload:edit|reorder|bulk|none`, `palette`, `dynamic` and `font`.
+The apps take commands as `am start` extras. Both `samples/cards-reference/src/MainActivity.kt`
+and `samples/cards/android/src/MainActivity.kt` implement launch extras `workload`, `host` and
+`press` (`x`, `y`), plus `do` commands `workload:edit|reorder|bulk|none`, `time:<workload>`,
+`palette`, `font`, `alloc:<workload>` and `mounts:<n>`. Perigee Cards also accepts `do` command
+`dynamic`.
 
 ## Metrics
 

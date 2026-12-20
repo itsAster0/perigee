@@ -70,6 +70,7 @@ import dev.perigee.compose.ComposeTextPort
 import dev.perigee.compose.PerigeeSurface
 import dev.perigee.compose.PlatformRegistry
 import dev.perigee.compose.SurfaceHost
+import dev.perigee.compose.SurfaceProblem
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 import kotlinx.coroutines.Dispatchers
@@ -112,6 +113,7 @@ object Checks {
     internal var rtl by mutableStateOf(false)
     internal var narrower by mutableStateOf(0.dp)
     internal var reference by mutableStateOf<(@Composable () -> Unit)?>(null)
+    internal var fallbackUi by mutableStateOf<(@Composable (SurfaceProblem) -> Unit)?>(null)
     internal var fallbacks = 0
 
     fun resumed(now: DiagnosticsActivity) {
@@ -132,7 +134,10 @@ object Checks {
             ) {
                 Box(Modifier.fillMaxSize()) {
                     screen?.let { shown ->
-                        PerigeeSurface(shown.host, Modifier.fillMaxSize().padding(end = narrower)) { fallbacks++ }
+                        PerigeeSurface(shown.host, Modifier.fillMaxSize().padding(end = narrower)) { problem ->
+                            fallbacks++
+                            fallbackUi?.invoke(problem)
+                        }
                     }
                     Box(Modifier.align(Alignment.BottomStart)) { reference?.invoke() }
                 }
@@ -274,6 +279,7 @@ object Checks {
         scheme = null
         narrower = 0.dp
         reference = null
+        fallbackUi = null
         delay(50)
     }
 

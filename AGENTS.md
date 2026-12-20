@@ -4,7 +4,7 @@ Perigee is a standalone application framework built with Rust and Luau. Screens 
 features live in Lua packs. A Rust engine thread runs the VM, the UI tree and Taffy layout. Native
 renderers draw the result: Compose on Android now, SwiftUI on iOS later, maybe web.
 
-Status: **M0 is done. M1 Cards gate is deferred (open items in `docs/milestones/m1-cards.md`). M1.5 is in progress: Task 17 (external chip) is done and Task 18 is next.** Results of the experiments are in `docs/spikes/`.
+Status: **M0 is done. M1 Cards automated checks and emulator benchmarks are complete (`docs/milestones/m1-cards.md`; manual TalkBack audio, API 28–34 and hardware deferred). M1.5 (Tasks 17–20) is done (`docs/milestones/m1-extensions.md`). Ready for M2.** Results of the experiments are in `docs/spikes/`.
 
 ## Read first
 
@@ -14,7 +14,7 @@ Status: **M0 is done. M1 Cards gate is deferred (open items in `docs/milestones/
 | `docs/ARCHITECTURE.md` | Crate layers, plugins, pack delivery, engine transport, 40 rules and CI guards |
 | `docs/superpowers/plans/2026-12-18-m1-cards.md` | M0 experiments (1–4b), M1 Cards (5–16) and M1.5 extensions (17–20) |
 | `docs/milestones/m1-cards.md` | M1 Cards gate results, deferred decision and open items |
-| `docs/milestones/m1-extensions.md` | M1.5 external chip verification, bridge setup and emulator results |
+| `docs/milestones/m1-extensions.md` | M1.5 extension gate results: external chip, workers, streams, lifecycle and cost matrix |
 | `docs/research/reports/Release optimization for Perigee.md` | Compiler probes, capability selection and shipped size |
 | `docs/research/reports/Perigee extension lessons from history.md` | Control replacement, renderer compatibility and upgrades |
 | `docs/research/reports/Perigee runtime and extensibility.md` | Owner loop, external runtimes, service lifetimes and Iroh |
@@ -43,9 +43,9 @@ If docs disagree, the design spec wins, then ARCHITECTURE.md, then the plan. The
 ## Rules
 
 - **Version control is `jj`**, colocated with git. Always pass `--no-pager`. No mutating `git`
-  commands. Cards plan work goes on the bookmark `m1-cards` (`jj --no-pager bookmark set m1-cards -r @-`
-  after each commit), not on `main`. Conventional Commits, subject under 72 characters. Never push
-  unless the user asks.
+  commands. Advance `main` (or the active feature bookmark) after each commit (`jj --no-pager
+  bookmark set main -r @-`). Conventional Commits, subject under 72 characters. Never push unless
+  the user asks.
 - **Dependencies:** only those in the plan's Tech Stack. Any other crate or library needs the
   user's OK first.
 - **Devices:** use the Android emulator (`emulator-5554`) and the iOS simulator only. Never use a

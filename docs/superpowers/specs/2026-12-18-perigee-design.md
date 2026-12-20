@@ -412,8 +412,10 @@ return Preview
   - **Fixed** components (switch, slider, icon button) use per-platform sizes from their schema for
     the current environment. No call is needed.
   - **Islands** (text input, complex `Native` components) get a slot from Taffy and lay out their own
-    contents natively. When their size must flow back, native reports it asynchronously with a
-    revision. The engine ignores stale reports and bounds retries.
+    contents natively. In M2, require an explicit initial estimate when measurement needs a
+    mounted view. Publish the first frame at that estimate. Native reports its content size
+    asynchronously for the constraints it received. Reject stale measurements and bound
+    retries. See [island measurement](../../ARCHITECTURE.md#island-measurement).
 - **Plugin measurement** starts with declarative recipes over text and platform metrics. Calibrate
   control sizes against native widgets. Test a size-changing native control beside a sibling before
   committing to size animations. Consider a bounded Rust measurement extension only if needed.
@@ -527,11 +529,13 @@ accessibility and painting. Perigee owns component identity, geometry, ordering 
 rules. A Rust adapter can exchange owned records directly and run the same checks as a foreign
 adapter. Keep toolkit handles and generated binding types local.
 
-At host assembly, choose the renderer and its compatible design system. Start with platform
-defaults. Change branding through tokens, replace one control through a provider or select a
-complete provider set. Keep a portable Luau pack unchanged wherever its declared behavior is
-available. Replacing the toolkit requires a new host integration. Live migration of toolkit
-objects and IME sessions is outside this contract. See [renderer compatibility](../../ARCHITECTURE.md#renderer-compatibility).
+At host assembly, choose a renderer and validate its available control providers. Start with
+platform defaults. In M2, `SurfaceHost.selectDesign(design, overrides)` can replace one control
+or a complete provider set on a live surface. Keep the mount, Luau state and accepted edits.
+Publish the new bindings and their environment together. Reject an invalid selection before
+disturbing the current surface. Paint-only branding changes skip reattachment and layout.
+Replacing the toolkit requires a new host integration. Live migration of toolkit objects
+and IME sessions is outside this contract. See [renderer compatibility](../../ARCHITECTURE.md#renderer-compatibility).
 
 - **Android (Compose):** one state object per node (props + rect). Measure which readers actually
   recompose. A single custom `Layout` per parent places children at their rects with fixed
@@ -543,6 +547,9 @@ objects and IME sessions is outside this contract. See [renderer compatibility](
   the parity test, positioned text draws with TextKit through a representable view.
 - Embedded native surfaces (maps, video, web views) follow the same tree for clipping, z-order, focus
   and modals. Test one under a sheet before promising general embedding.
+- In M3, a component may bind an opaque controller owned by a module. Commands and results
+  use typed module calls and streams. Replaying a snapshot restores the binding without
+  repeating commands. See [controller handles](../../ARCHITECTURE.md#controller-handles).
 
 ### Plugins
 
@@ -741,10 +748,12 @@ Not planned yet. These are the known questions, so nothing in the engine closes 
 - **M2 · Android interaction.** Navigation, gestures, transitions, restore, virtualized lists,
   images, input, switches, sliders, debug reload and inspector. Test IME, cancelled predictive
   back, missing restored routes after an update, a fast fling under stall and protocol recovery.
-  Replace a complete control set and stress renderer reattachment during navigation and reload.
+  Prove asynchronous sizing with an external island. Verify editor handoff before switching
+  a complete control set on a live mount. Stress reattachment during navigation and reload.
 - **M3 · Applications.** Validate named grants, revocation, opaque handles and trust isolation
   before exposing privileged services. Test OS permission denial and revocation during headless
-  work. Build one real app screen, beyond the samples, on Perigee.
+  work. Prove controller binding, rotation and owner cleanup with an external plugin.
+  Build one real app screen, beyond the samples, on Perigee.
   Require release traces and an accessibility walkthrough.
 - **M4 · iOS.** SwiftUI host, navigation, text parity, VoiceOver and sample and pilot screens
   on the simulator. Build the renderer without the Swift adapter and run the common transport

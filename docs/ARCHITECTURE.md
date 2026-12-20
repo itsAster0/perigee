@@ -441,6 +441,26 @@ or network access enters Perigee. Perigee tests the same mechanics with a synthe
   drain owned services and then release owned runtimes away from UI and VM threads. Never
   shut down borrowed infrastructure. Report stuck work and retain its charge until it exits.
 
+#### Controller handles
+
+In M3, implement named grants and revocation before exposing controllers. Session identity
+alone grants no access. Generate typed module arguments, results and component props from
+the same provider and resource kind. Include both in binding fingerprints.
+
+- Carry sealed Luau userdata through `Value::Handle` and `PropValue::Handle`. Reject handles
+  in serialized inputs, persisted data and event payloads. Keep the handle table bounded.
+  Check context, type, generation, grants and liveness on use. A node may bind a handle
+  owned by its own scope or an ancestor. Reject a child resource on a longer-lived parent.
+- Register the controller before returning its handle. Only the module resolves it. Authorize
+  each native binding separately and give it a revocable lease for that attachment.
+  Matching a component fingerprint confers no resource access.
+- Disconnect releases the lease. Rotation and repair may rebind a live controller. Keep
+  commands in module calls and streams. Return an unavailable error for operations that
+  need a detached view. Never queue commands for snapshot replay.
+- On close, owner disposal (including child scopes), mount teardown or applicable grant or
+  session revocation, retire the handle and leases, invalidate bound props, cancel associated
+  work and release the controller once. Reject late deliveries and account for work until exit.
+
 ### 2. Native components
 
 A component is a schema plus platform code:
@@ -483,6 +503,24 @@ A component is a schema plus platform code:
 - **Built-ins** (`View`, `Text`, `Button`, ...) register through this same registry. If the built-ins
   can't be written with the public API, the API is incomplete.
 
+#### Island measurement
+
+In M2, publish an explicit estimate first for islands that need a mounted view to measure.
+Expose `reportSize(widthPx, heightPx)` to external bindings. Measure content under the supplied
+constraints. Echoing an exact placement rectangle cannot tell the engine what the content needs.
+
+- Capture the target, node, environment revision and engine-issued measurement revision
+  when measurement starts. Change the measurement revision when node lifetime, content,
+  constraints or relevant metrics change. Preserve measurements across paint-only updates.
+- Send these identities, a sequence number and pixel dimensions in `ToEngine::IslandReport`.
+  Scope sequencing to the attachment and measurement lifetime. Reject stale identities,
+  reordered sequences and out-of-range dimensions before replacing a pending valid report.
+- Reserve count and bytes before accepting a new slot. Coalesce to the newest valid report
+  per island. Clear pending entries on removal or detach. Recheck identity on delivery,
+  recover the matching metrics key and schedule layout only for changed geometry.
+- Bound retries across turns as well as passes within a turn. On timeout or oscillation,
+  follow layout recovery and wait for changed inputs.
+
 #### Renderer compatibility
 
 - The [protocol](superpowers/specs/2026-12-18-perigee-design.md#engine--native-protocol)
@@ -494,6 +532,20 @@ A component is a schema plus platform code:
   Distinguish provider IDs from component IDs and bundle providers. Reject duplicate IDs,
   ambiguous selections and incompatible fingerprints. A design system supplies a compatible
   set of providers, roles and defaults. Allow explicit per-control replacement.
+- For M2 switching, validate and retain the providers included by the host. Check each
+  against its component, behaviors and variants. Resolve the initial selection and each
+  requested override set in Rust. Check completeness, ambiguity, native bindings and
+  required metric keys before changing any live surface.
+- Stage one immutable selection per surface with its metrics and typography. Include provider
+  identity in measurement keys even when sizes match. Keep active environments available
+  across surfaces. Paint-only changes leave the attachment and geometry alone.
+- Pause new input, finish composition or defer the switch, and drain accepted edits in order
+  before replacing the attachment. Preserve compatible drafts, selection and scroll position
+  in bounded node state. Clear it on removal or reuse. Cancel attachment-local gestures.
+- Attach once on the same mount with the prepared environment. Publish the new bindings and
+  snapshot together. Reconnect emitters even when handlers match. Reject retired callbacks.
+  If publication fails after takeover, restore the previous selection on a fresh attachment
+  when still valid, otherwise enter native recovery.
 - Providers supply rendering and measurement together. Key metric caches by selected provider
   and metric generation. Reflow on changed metrics. Keep activation, focus, disabled behavior,
   accessible role, name and event order stable. A behavior change needs a different contract.
@@ -774,6 +826,14 @@ through its Perigee API. Switching transports should change only the adapters an
 - Check theme scope replay, reset after reuse, colour-only updates with no engine measurement
   or layout, and a font change that invalidates the right ancestors. Exercise an external
   component under two scopes using public APIs.
+- In M2, switch A → B → A with equal and different metrics on one of two live surfaces.
+  Verify the final keystroke, compatible drafts, working listeners and one fresh snapshot
+  per uncontended switch without spending repair allowance. Reject bad overrides in place.
+- Exercise an external island beside a sibling. Check first placement, sibling reflow,
+  reordered reports, stale constraints, attachment replacement, queue limits and oscillation.
+- In M3, use an external controller plugin to test forged tokens, unauthorized providers,
+  child disposal, revocation during a call and rotation during a stream. Repair must rebind
+  without repeating an operation. Verify resource counts return to baseline.
 - Inject lost acknowledgements, failed repair, stale resets, a throwing observer and an
   unanswered write. Require bounded recovery, redaction and one submission in the fixture.
 - Replay graph failures, duplicate ordered items, stale renderer callbacks and out-of-order
