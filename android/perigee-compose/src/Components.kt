@@ -100,6 +100,11 @@ class BuiltinsPlatformPlugin : PerigeePlugin {
         registrar.component(FloatingToolbarBinding)
         registrar.component(SplitButtonBinding)
         registrar.component(FabBinding)
+        registrar.component(IconBinding)
+        registrar.component(IconButtonBinding)
+        registrar.component(CheckboxBinding)
+        registrar.component(RadioBinding)
+        registrar.component(ChipBinding)
     }
 
     companion object {

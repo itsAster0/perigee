@@ -1537,5 +1537,100 @@ final class ControlsIntegrationTests: XCTestCase {
         }
         XCTAssertEqual(fabPresses.count, 1)
     }
+
+    @MainActor
+    func testIconIconButtonCheckboxRadioChipAndOrganicShapeRenderAndEmit() throws {
+        XCTAssertNotNil(PerigeeIcons.sfSymbolName(for: "graduation-cap", filled: true))
+        XCTAssertNotNil(PerigeeIcons.sfSymbolName(for: "calendar-days", filled: false))
+        XCTAssertNotNil(SharedViewStyle.organicShapePath(for: .cookie9, in: CGRect(x: 0, y: 0, width: 64, height: 64)))
+
+        let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()], design: BuiltinsUIKitPlugin.design)
+        let components = [
+            ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view"),
+            ComponentChoice(name: "@perigee/icon", control: "@perigee/uikit-icon"),
+            ComponentChoice(name: "@perigee/icon-button", control: "@perigee/uikit-icon-button"),
+            ComponentChoice(name: "@perigee/checkbox", control: "@perigee/uikit-checkbox"),
+            ComponentChoice(name: "@perigee/radio", control: "@perigee/uikit-radio"),
+            ComponentChoice(name: "@perigee/chip", control: "@perigee/uikit-chip"),
+        ]
+        let engine = FakeEngine(components: components)
+        let textPort = TextKit2Port()
+        let replay = try SurfaceReplay(engine: engine, registry: registry)
+        replay.attach(
+            environment: makeEnvironment(density: 2.0, themeRevision: 1),
+            palette: .defaultLight,
+            textPort: textPort
+        )
+        let target = Target(surface: 1, mountGeneration: 1, attachment: 1)
+
+        replay.deliver(.snapshot(Snapshot(
+            target: target,
+            revision: 1,
+            environment: 1,
+            nodes: [
+                NodeRecord(
+                    id: 1, kind: 1, parent: nil,
+                    props: [SharedPropID.shape: .choice(ShapeKind.cookie9.rawValue)],
+                    binding: .none,
+                    rect: PxRect(left: 0, top: 0, width: 640, height: 640),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 2, kind: 2, parent: 1,
+                    props: [1: .string("home"), 4: .bool(true), 5: .string("Home")],
+                    binding: .none,
+                    rect: PxRect(left: 16, top: 16, width: 48, height: 48),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 3, kind: 3, parent: 1,
+                    props: [1: .string("bell"), 2: .choice(IconButtonVariant.tonal.rawValue), 5: .string("Alerts")],
+                    binding: Binding(generation: 1, events: eventMask(IconButtonEvents.onPress)),
+                    rect: PxRect(left: 80, top: 16, width: 96, height: 96),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 4, kind: 4, parent: 1,
+                    props: [1: .choice(CheckboxChecked.off.rawValue), 3: .string("Agree")],
+                    binding: Binding(generation: 1, events: eventMask(CheckboxEvents.onChange)),
+                    rect: PxRect(left: 16, top: 140, width: 96, height: 96),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 5, kind: 5, parent: 1,
+                    props: [1: .bool(false), 3: .string("Option A")],
+                    binding: Binding(generation: 1, events: eventMask(RadioEvents.onSelect)),
+                    rect: PxRect(left: 120, top: 140, width: 96, height: 96),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 6, kind: 6, parent: 1,
+                    props: [1: .string("Filter"), 2: .choice(ChipVariant.filter.rawValue), 3: .bool(true), 5: .bool(true)],
+                    binding: Binding(generation: 1, events: eventMask(ChipEvents.onPress, ChipEvents.onDismiss)),
+                    rect: PxRect(left: 16, top: 260, width: 220, height: 80),
+                    content: nil
+                ),
+            ]
+        )))
+
+        let rootView = try XCTUnwrap(replay.node(1)?.view)
+        XCTAssertTrue(rootView.layer.mask is CAShapeLayer)
+
+        let iconBtn = try XCTUnwrap(replay.node(3)?.view as? PerigeeIconButtonView)
+        iconBtn.sendActions(for: .touchUpInside)
+        let checkbox = try XCTUnwrap(replay.node(4)?.view as? PerigeeCheckboxView)
+        checkbox.sendActions(for: .touchUpInside)
+        let radio = try XCTUnwrap(replay.node(5)?.view as? PerigeeRadioView)
+        radio.sendActions(for: .touchUpInside)
+        let chip = try XCTUnwrap(replay.node(6)?.view as? PerigeeChipView)
+        chip.mainButton.sendActions(for: .touchUpInside)
+        chip.dismissButton.sendActions(for: .touchUpInside)
+
+        XCTAssertEqual(engine.sent.filter { if case let .event(e) = $0, e.node == 3, e.event == IconButtonEvents.onPress { return true }; return false }.count, 1)
+        XCTAssertEqual(engine.sent.filter { if case let .event(e) = $0, e.node == 4, e.event == CheckboxEvents.onChange { return true }; return false }.count, 1)
+        XCTAssertEqual(engine.sent.filter { if case let .event(e) = $0, e.node == 5, e.event == RadioEvents.onSelect { return true }; return false }.count, 1)
+        XCTAssertEqual(engine.sent.filter { if case let .event(e) = $0, e.node == 6, e.event == ChipEvents.onPress { return true }; return false }.count, 1)
+        XCTAssertEqual(engine.sent.filter { if case let .event(e) = $0, e.node == 6, e.event == ChipEvents.onDismiss { return true }; return false }.count, 1)
+    }
 }
 #endif

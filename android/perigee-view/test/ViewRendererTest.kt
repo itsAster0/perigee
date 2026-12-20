@@ -1339,7 +1339,7 @@ class ViewRendererTest {
         )
         assertEquals("tnum", resolved.fontFeatureSettings)
 
-        // Full 19-control registry swaps cleanly to Material 3 Expressive and back.
+        // Full 24-control registry swaps cleanly to Material 3 Expressive and back.
         val registry = ViewPlatformRegistry(
             plugins = listOf(ViewBuiltinsPlugin(), Material3ViewPlugin(), RetroViewPlugin()),
             design = ViewBuiltinsPlugin.DESIGN,
@@ -1348,7 +1348,7 @@ class ViewRendererTest {
             .filter { it.design == ViewBuiltinsPlugin.DESIGN }
             .sortedBy { it.component }
             .map { ComponentChoice(it.component, it.id) }
-        assertEquals(19, choices.size)
+        assertEquals(24, choices.size)
 
         val m3 = registry.resolve(choices, design = Material3ViewPlugin.DESIGN).associate { it.codec.name to it.id }
         assertEquals(Material3ViewPlugin.VIEW, m3["@perigee/view"])
@@ -1365,7 +1365,20 @@ class ViewRendererTest {
         assertEquals(Material3ViewPlugin.FLOATING_TOOLBAR, m3["@perigee/floating-toolbar"])
         assertEquals(Material3ViewPlugin.SPLIT_BUTTON, m3["@perigee/split-button"])
         assertEquals(Material3ViewPlugin.FAB, m3["@perigee/fab"])
+        assertEquals(Material3ViewPlugin.ICON_BUTTON, m3["@perigee/icon-button"])
+        assertEquals(Material3ViewPlugin.CHECKBOX, m3["@perigee/checkbox"])
+        assertEquals(Material3ViewPlugin.RADIO, m3["@perigee/radio"])
+        assertEquals(Material3ViewPlugin.CHIP, m3["@perigee/chip"])
+        assertEquals(ViewBuiltinsPlugin.ICON, m3["@perigee/icon"])
         assertEquals(ViewBuiltinsPlugin.TEXT, m3["@perigee/text"])
+
+        // Standard vector icon names & aliases resolve cleanly.
+        for (icon in listOf("home", "calendar-days", "graduation-cap", "sparkles", "fingerprint", "utensils", "log-out", "plug", "add", "close")) {
+            assertTrue(ViewVectorIcons.isKnown(icon), "expected built-in vector icon $icon")
+        }
+        assertEquals(dev.perigee.builtins.generated.CheckboxOnChangeChecked.On, nextCheckboxState(dev.perigee.builtins.generated.CheckboxChecked.Off))
+        assertEquals(dev.perigee.builtins.generated.CheckboxOnChangeChecked.Off, nextCheckboxState(dev.perigee.builtins.generated.CheckboxChecked.On))
+        assertEquals(dev.perigee.builtins.generated.CheckboxOnChangeChecked.On, nextCheckboxState(dev.perigee.builtins.generated.CheckboxChecked.Mixed))
 
         // Tabs content clip bounds keep child pixels strictly above the bottom tab bar (and safe-area reserve).
         assertEquals(1440f, tabsContentClipBottomPx(viewHeightPx = 1600, barReservePx = 160f, hasTabs = true))

@@ -1,0 +1,25 @@
+{
+  "component": "@perigee/checkbox",
+  "luau": "Checkbox",
+  "version": "1.0",
+  "doc": "A native tri-state checkbox supporting off, on, and mixed (indeterminate) states.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": { "fixed": { "metric": "checkbox" } },
+  "a11y": { "role": "button", "name_from": "label" },
+  "behaviors": ["accessible_name", "checked", "disabled", "focus", "keyboard", "toggle"],
+  "props": [
+    { "id": 1, "name": "checked", "type": { "choice": ["off", "on", "mixed"] }, "default": "off", "effect": "paint" },
+    { "id": 2, "name": "disabled", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 3, "name": "label", "type": "string", "effect": "paint", "doc": "Accessible name for the checkbox." }
+  ],
+  "events": [
+    {
+      "id": 1,
+      "name": "on_change",
+      "payload": [
+        { "id": 1, "name": "checked", "type": { "choice": ["off", "on", "mixed"] }, "required": true }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "component": "@perigee/icon",
+  "luau": "Icon",
+  "version": "1.0",
+  "doc": "A native vector symbol icon drawn with zero external icon font dependencies.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": { "fixed": { "metric": "icon" } },
+  "a11y": { "role": "image", "name_from": "label" },
+  "behaviors": ["accessible_name"],
+  "props": [
+    { "id": 1, "name": "name", "type": "string", "required": true, "effect": "paint", "doc": "Standard icon name (e.g. home, calendar, clock, settings, search, check)." },
+    { "id": 2, "name": "size", "type": { "number": { "min": 8, "max": 256 } }, "default": 24, "effect": "paint" },
+    { "id": 3, "name": "color", "type": "color", "effect": "paint" },
+    { "id": 4, "name": "filled", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 5, "name": "label", "type": "string", "effect": "paint", "doc": "Accessible description when the icon conveys meaning." }
+  ]
+}

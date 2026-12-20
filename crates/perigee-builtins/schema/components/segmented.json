@@ -12,7 +12,9 @@
     { "id": 1, "name": "options", "type": "string", "required": true, "doc": "Pipe-delimited (`|`) or comma-delimited option labels." },
     { "id": 2, "name": "selected", "type": "string", "default": "", "effect": "paint", "doc": "Currently selected option label." },
     { "id": 3, "name": "disabled", "type": "bool", "default": false, "effect": "paint" },
-    { "id": 4, "name": "label", "type": "string", "effect": "paint", "doc": "Accessible name for the segmented control." }
+    { "id": 4, "name": "label", "type": "string", "effect": "paint", "doc": "Accessible name for the segmented control." },
+    { "id": 5, "name": "icons", "type": "string", "default": "", "effect": "paint", "doc": "Optional pipe/comma-delimited icon names aligned with options." },
+    { "id": 6, "name": "show_check", "type": "bool", "default": true, "effect": "paint", "doc": "Show a leading checkmark on the active segment when width permits." }
   ],
   "events": [
     {

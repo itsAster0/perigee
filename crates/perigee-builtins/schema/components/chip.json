@@ -1,0 +1,30 @@
+{
+  "component": "@perigee/chip",
+  "luau": "Chip",
+  "version": "1.0",
+  "doc": "A compact assist, filter, input, or suggestion chip.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": {
+    "text": {
+      "text": "label",
+      "role": { "fixed": "label" },
+      "frame": { "metric": "chip", "by": "variant" }
+    }
+  },
+  "a11y": { "role": "button", "name_from": "label" },
+  "behaviors": ["accessible_name", "disabled", "focus", "keyboard", "press"],
+  "variants": { "prop": "variant" },
+  "props": [
+    { "id": 1, "name": "label", "type": "string", "required": true },
+    { "id": 2, "name": "variant", "type": { "choice": ["assist", "filter", "input", "suggestion"] }, "default": "assist" },
+    { "id": 3, "name": "selected", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 4, "name": "icon", "type": "string", "effect": "paint" },
+    { "id": 5, "name": "dismissible", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 6, "name": "disabled", "type": "bool", "default": false, "effect": "paint" }
+  ],
+  "events": [
+    { "id": 1, "name": "on_press" },
+    { "id": 2, "name": "on_dismiss" }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "component": "@perigee/radio",
+  "luau": "Radio",
+  "version": "1.0",
+  "doc": "A native single-selection radio button.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": { "fixed": { "metric": "radio" } },
+  "a11y": { "role": "button", "name_from": "label" },
+  "behaviors": ["accessible_name", "disabled", "focus", "keyboard", "selection"],
+  "props": [
+    { "id": 1, "name": "selected", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 2, "name": "disabled", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 3, "name": "label", "type": "string", "effect": "paint", "doc": "Accessible name for the radio button." }
+  ],
+  "events": [
+    { "id": 1, "name": "on_select" }
+  ]
+}

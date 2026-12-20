@@ -18,7 +18,9 @@
   "behaviors": ["navigation", "tabs"],
   "props": [
     { "id": 1, "name": "selected", "type": "string", "default": "", "effect": "paint" },
-    { "id": 2, "name": "labels", "type": "string", "default": "", "doc": "Delimited tab labels shown in the navigation bar." }
+    { "id": 2, "name": "labels", "type": "string", "default": "", "doc": "Delimited tab labels shown in the navigation bar." },
+    { "id": 3, "name": "icons", "type": "string", "default": "", "effect": "paint", "doc": "Optional pipe/comma-delimited icon names aligned with labels." },
+    { "id": 4, "name": "badges", "type": "string", "default": "", "effect": "paint", "doc": "Optional pipe/comma-delimited badge texts or dots aligned with labels." }
   ],
   "events": [
     {

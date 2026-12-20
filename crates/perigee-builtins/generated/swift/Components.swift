@@ -74,6 +74,164 @@ public struct ButtonCodec: ComponentCodec {
     }
 }
 
+public enum CheckboxChecked: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case off = 0
+    case on = 1
+    case mixed = 2
+}
+
+public enum CheckboxOnChangeChecked: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case off = 0
+    case on = 1
+    case mixed = 2
+}
+
+public enum CheckboxEvents {
+    public static let onChange: UInt8 = 1
+}
+
+/// A native tri-state checkbox supporting off, on, and mixed (indeterminate) states.
+public struct CheckboxProps: Equatable, Hashable, Sendable {
+    public var checked: CheckboxChecked
+    public var disabled: Bool
+    /// Accessible name for the checkbox.
+    public var label: String?
+
+    public init(
+        checked: CheckboxChecked = CheckboxChecked.off,
+        disabled: Bool = false,
+        label: String? = nil
+    ) {
+        self.checked = checked
+        self.disabled = disabled
+        self.label = label
+    }
+}
+
+public struct CheckboxCodec: ComponentCodec {
+    public static let shared = CheckboxCodec()
+
+    public let name: String = "@perigee/checkbox"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 2857513110810506601
+    public let initial: CheckboxProps = CheckboxProps()
+
+    public init() {}
+
+    public func set(_ props: CheckboxProps, id: UInt16, value: PropValue) throws -> CheckboxProps {
+        var copy = props
+        switch id {
+        case 1: copy.checked = try value.choiceValue(CheckboxChecked.allCases)
+        case 2: copy.disabled = try value.boolValue()
+        case 3: copy.label = try value.stringValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: CheckboxProps, id: UInt16) throws -> CheckboxProps {
+        var copy = props
+        switch id {
+        case 1: copy.checked = initial.checked
+        case 2: copy.disabled = initial.disabled
+        case 3: copy.label = initial.label
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onChange(checked: CheckboxOnChangeChecked) -> EventPayload {
+        EventPayload.unchecked(event: CheckboxEvents.onChange, fields: [
+            1: .choice(checked.rawValue),
+        ])
+    }
+}
+
+public enum ChipVariant: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case assist = 0
+    case filter = 1
+    case input = 2
+    case suggestion = 3
+}
+
+public enum ChipEvents {
+    public static let onPress: UInt8 = 1
+    public static let onDismiss: UInt8 = 2
+}
+
+/// A compact assist, filter, input, or suggestion chip.
+public struct ChipProps: Equatable, Hashable, Sendable {
+    public var label: String
+    public var variant: ChipVariant
+    public var selected: Bool
+    public var icon: String?
+    public var dismissible: Bool
+    public var disabled: Bool
+
+    public init(
+        label: String = "",
+        variant: ChipVariant = ChipVariant.assist,
+        selected: Bool = false,
+        icon: String? = nil,
+        dismissible: Bool = false,
+        disabled: Bool = false
+    ) {
+        self.label = label
+        self.variant = variant
+        self.selected = selected
+        self.icon = icon
+        self.dismissible = dismissible
+        self.disabled = disabled
+    }
+}
+
+public struct ChipCodec: ComponentCodec {
+    public static let shared = ChipCodec()
+
+    public let name: String = "@perigee/chip"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 3004760827354753613
+    public let initial: ChipProps = ChipProps()
+
+    public init() {}
+
+    public func set(_ props: ChipProps, id: UInt16, value: PropValue) throws -> ChipProps {
+        var copy = props
+        switch id {
+        case 1: copy.label = try value.stringValue()
+        case 2: copy.variant = try value.choiceValue(ChipVariant.allCases)
+        case 3: copy.selected = try value.boolValue()
+        case 4: copy.icon = try value.stringValue()
+        case 5: copy.dismissible = try value.boolValue()
+        case 6: copy.disabled = try value.boolValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: ChipProps, id: UInt16) throws -> ChipProps {
+        var copy = props
+        switch id {
+        case 1: copy.label = initial.label
+        case 2: copy.variant = initial.variant
+        case 3: copy.selected = initial.selected
+        case 4: copy.icon = initial.icon
+        case 5: copy.dismissible = initial.dismissible
+        case 6: copy.disabled = initial.disabled
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onPress() -> EventPayload {
+        EventPayload.unchecked(event: ChipEvents.onPress)
+    }
+
+    public static func onDismiss() -> EventPayload {
+        EventPayload.unchecked(event: ChipEvents.onDismiss)
+    }
+}
+
 public enum FabSize: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case small = 0
     case medium = 1
@@ -211,6 +369,144 @@ public struct FloatingToolbarCodec: ComponentCodec {
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
+    }
+}
+
+/// A native vector symbol icon drawn with zero external icon font dependencies.
+public struct IconProps: Equatable, Hashable, Sendable {
+    /// Standard icon name (e.g. home, calendar, clock, settings, search, check).
+    public var name: String
+    public var size: Double
+    public var color: ColorValue?
+    public var filled: Bool
+    /// Accessible description when the icon conveys meaning.
+    public var label: String?
+
+    public init(
+        name: String = "",
+        size: Double = 24.0,
+        color: ColorValue? = nil,
+        filled: Bool = false,
+        label: String? = nil
+    ) {
+        self.name = name
+        self.size = size
+        self.color = color
+        self.filled = filled
+        self.label = label
+    }
+}
+
+public struct IconCodec: ComponentCodec {
+    public static let shared = IconCodec()
+
+    public let name: String = "@perigee/icon"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 229366528826492045
+    public let initial: IconProps = IconProps()
+
+    public init() {}
+
+    public func set(_ props: IconProps, id: UInt16, value: PropValue) throws -> IconProps {
+        var copy = props
+        switch id {
+        case 1: copy.name = try value.stringValue()
+        case 2: copy.size = try value.numberValue()
+        case 3: copy.color = try value.colorValue()
+        case 4: copy.filled = try value.boolValue()
+        case 5: copy.label = try value.stringValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: IconProps, id: UInt16) throws -> IconProps {
+        var copy = props
+        switch id {
+        case 1: copy.name = initial.name
+        case 2: copy.size = initial.size
+        case 3: copy.color = initial.color
+        case 4: copy.filled = initial.filled
+        case 5: copy.label = initial.label
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+}
+
+public enum IconButtonVariant: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case standard = 0
+    case filled = 1
+    case tonal = 2
+    case outlined = 3
+}
+
+public enum IconButtonEvents {
+    public static let onPress: UInt8 = 1
+}
+
+/// A 48dp touch-target native icon button in standard, filled, tonal, or outlined form.
+public struct IconButtonProps: Equatable, Hashable, Sendable {
+    public var icon: String
+    public var variant: IconButtonVariant
+    public var selected: Bool
+    public var disabled: Bool
+    /// Accessible name for the icon button.
+    public var label: String?
+
+    public init(
+        icon: String = "",
+        variant: IconButtonVariant = IconButtonVariant.standard,
+        selected: Bool = false,
+        disabled: Bool = false,
+        label: String? = nil
+    ) {
+        self.icon = icon
+        self.variant = variant
+        self.selected = selected
+        self.disabled = disabled
+        self.label = label
+    }
+}
+
+public struct IconButtonCodec: ComponentCodec {
+    public static let shared = IconButtonCodec()
+
+    public let name: String = "@perigee/icon-button"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 2011248767672192306
+    public let initial: IconButtonProps = IconButtonProps()
+
+    public init() {}
+
+    public func set(_ props: IconButtonProps, id: UInt16, value: PropValue) throws -> IconButtonProps {
+        var copy = props
+        switch id {
+        case 1: copy.icon = try value.stringValue()
+        case 2: copy.variant = try value.choiceValue(IconButtonVariant.allCases)
+        case 3: copy.selected = try value.boolValue()
+        case 4: copy.disabled = try value.boolValue()
+        case 5: copy.label = try value.stringValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: IconButtonProps, id: UInt16) throws -> IconButtonProps {
+        var copy = props
+        switch id {
+        case 1: copy.icon = initial.icon
+        case 2: copy.variant = initial.variant
+        case 3: copy.selected = initial.selected
+        case 4: copy.disabled = initial.disabled
+        case 5: copy.label = initial.label
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onPress() -> EventPayload {
+        EventPayload.unchecked(event: IconButtonEvents.onPress)
     }
 }
 
@@ -447,19 +743,27 @@ public struct ProgressProps: Equatable, Hashable, Sendable {
     public var label: String?
     /// Use expressive wavy progress path when supported.
     public var wavy: Bool
+    /// Draw the trailing stop indicator dot and active/track gap on linear bars.
+    public var showStop: Bool
+    /// Optional 0..1 target threshold marker drawn across linear progress bars.
+    public var threshold: Double?
 
     public init(
         value: Double? = nil,
         variant: ProgressVariant = ProgressVariant.linear,
         color: ColorValue? = nil,
         label: String? = nil,
-        wavy: Bool = false
+        wavy: Bool = false,
+        showStop: Bool = true,
+        threshold: Double? = nil
     ) {
         self.value = value
         self.variant = variant
         self.color = color
         self.label = label
         self.wavy = wavy
+        self.showStop = showStop
+        self.threshold = threshold
     }
 }
 
@@ -468,7 +772,7 @@ public struct ProgressCodec: ComponentCodec {
 
     public let name: String = "@perigee/progress"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 2119074861204194606
+    public let fingerprint: UInt64 = 1216758649943224941
     public let initial: ProgressProps = ProgressProps()
 
     public init() {}
@@ -481,6 +785,8 @@ public struct ProgressCodec: ComponentCodec {
         case 3: copy.color = try value.colorValue()
         case 4: copy.label = try value.stringValue()
         case 5: copy.wavy = try value.boolValue()
+        case 6: copy.showStop = try value.boolValue()
+        case 7: copy.threshold = try value.numberValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -494,9 +800,70 @@ public struct ProgressCodec: ComponentCodec {
         case 3: copy.color = initial.color
         case 4: copy.label = initial.label
         case 5: copy.wavy = initial.wavy
+        case 6: copy.showStop = initial.showStop
+        case 7: copy.threshold = initial.threshold
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
+    }
+}
+
+public enum RadioEvents {
+    public static let onSelect: UInt8 = 1
+}
+
+/// A native single-selection radio button.
+public struct RadioProps: Equatable, Hashable, Sendable {
+    public var selected: Bool
+    public var disabled: Bool
+    /// Accessible name for the radio button.
+    public var label: String?
+
+    public init(
+        selected: Bool = false,
+        disabled: Bool = false,
+        label: String? = nil
+    ) {
+        self.selected = selected
+        self.disabled = disabled
+        self.label = label
+    }
+}
+
+public struct RadioCodec: ComponentCodec {
+    public static let shared = RadioCodec()
+
+    public let name: String = "@perigee/radio"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 180998372899928648
+    public let initial: RadioProps = RadioProps()
+
+    public init() {}
+
+    public func set(_ props: RadioProps, id: UInt16, value: PropValue) throws -> RadioProps {
+        var copy = props
+        switch id {
+        case 1: copy.selected = try value.boolValue()
+        case 2: copy.disabled = try value.boolValue()
+        case 3: copy.label = try value.stringValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: RadioProps, id: UInt16) throws -> RadioProps {
+        var copy = props
+        switch id {
+        case 1: copy.selected = initial.selected
+        case 2: copy.disabled = initial.disabled
+        case 3: copy.label = initial.label
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onSelect() -> EventPayload {
+        EventPayload.unchecked(event: RadioEvents.onSelect)
     }
 }
 
@@ -621,17 +988,25 @@ public struct SegmentedProps: Equatable, Hashable, Sendable {
     public var disabled: Bool
     /// Accessible name for the segmented control.
     public var label: String?
+    /// Optional pipe/comma-delimited icon names aligned with options.
+    public var icons: String
+    /// Show a leading checkmark on the active segment when width permits.
+    public var showCheck: Bool
 
     public init(
         options: String = "",
         selected: String = "",
         disabled: Bool = false,
-        label: String? = nil
+        label: String? = nil,
+        icons: String = "",
+        showCheck: Bool = true
     ) {
         self.options = options
         self.selected = selected
         self.disabled = disabled
         self.label = label
+        self.icons = icons
+        self.showCheck = showCheck
     }
 }
 
@@ -640,7 +1015,7 @@ public struct SegmentedCodec: ComponentCodec {
 
     public let name: String = "@perigee/segmented"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 6166537593472218690
+    public let fingerprint: UInt64 = 3817240252827083249
     public let initial: SegmentedProps = SegmentedProps()
 
     public init() {}
@@ -652,6 +1027,8 @@ public struct SegmentedCodec: ComponentCodec {
         case 2: copy.selected = try value.stringValue()
         case 3: copy.disabled = try value.boolValue()
         case 4: copy.label = try value.stringValue()
+        case 5: copy.icons = try value.stringValue()
+        case 6: copy.showCheck = try value.boolValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -664,6 +1041,8 @@ public struct SegmentedCodec: ComponentCodec {
         case 2: copy.selected = initial.selected
         case 3: copy.disabled = initial.disabled
         case 4: copy.label = initial.label
+        case 5: copy.icons = initial.icons
+        case 6: copy.showCheck = initial.showCheck
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1050,13 +1429,21 @@ public struct TabsProps: Equatable, Hashable, Sendable {
     public var selected: String
     /// Delimited tab labels shown in the navigation bar.
     public var labels: String
+    /// Optional pipe/comma-delimited icon names aligned with labels.
+    public var icons: String
+    /// Optional pipe/comma-delimited badge texts or dots aligned with labels.
+    public var badges: String
 
     public init(
         selected: String = "",
-        labels: String = ""
+        labels: String = "",
+        icons: String = "",
+        badges: String = ""
     ) {
         self.selected = selected
         self.labels = labels
+        self.icons = icons
+        self.badges = badges
     }
 }
 
@@ -1065,7 +1452,7 @@ public struct TabsCodec: ComponentCodec {
 
     public let name: String = "@perigee/tabs"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 5497286055785923665
+    public let fingerprint: UInt64 = 7507386995365707921
     public let initial: TabsProps = TabsProps()
 
     public init() {}
@@ -1075,6 +1462,8 @@ public struct TabsCodec: ComponentCodec {
         switch id {
         case 1: copy.selected = try value.stringValue()
         case 2: copy.labels = try value.stringValue()
+        case 3: copy.icons = try value.stringValue()
+        case 4: copy.badges = try value.stringValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1085,6 +1474,8 @@ public struct TabsCodec: ComponentCodec {
         switch id {
         case 1: copy.selected = initial.selected
         case 2: copy.labels = initial.labels
+        case 3: copy.icons = initial.icons
+        case 4: copy.badges = initial.badges
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1351,12 +1742,17 @@ public enum BuiltinsComponents {
     public static let pluginId: String = "@perigee/builtins"
     public static let all: [any ComponentCodec] = [
         ButtonCodec.shared,
+        CheckboxCodec.shared,
+        ChipCodec.shared,
         FabCodec.shared,
         FloatingToolbarCodec.shared,
+        IconCodec.shared,
+        IconButtonCodec.shared,
         ImageCodec.shared,
         ListCodec.shared,
         LoadingIndicatorCodec.shared,
         ProgressCodec.shared,
+        RadioCodec.shared,
         ScreenCodec.shared,
         ScrollCodec.shared,
         SegmentedCodec.shared,

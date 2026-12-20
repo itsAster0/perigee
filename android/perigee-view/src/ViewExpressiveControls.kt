@@ -283,7 +283,7 @@ open class PerigeeSegmentedView(context: Context) : View(context) {
             val visualIdx = if (rtlMirror) count - 1 - i else i
             val cx = cellW * (visualIdx + 0.5f)
             labelPaint.color = argbWithAlpha(if (isSelected) tonalInk else surfaceInk, fade)
-            labelPaint.typeface = Typeface.create(Typeface.DEFAULT, if (isSelected) 600 else 400, false)
+            labelPaint.typeface = resolvedLabelTypeface(env, if (isSelected) 600 else 400)
             val drawn = TextUtils.ellipsize(options[i], labelPaint, maxTextW, TextUtils.TruncateAt.END).toString()
             canvas.drawText(drawn, cx, baseline, labelPaint)
         }
@@ -448,6 +448,21 @@ open class PerigeeProgressView(context: Context) : View(context) {
                 canvas.drawRoundRect(rectF, r, r, fillPaint)
             }
         }
+        drawLinearThresholdMarker(canvas, w, h, top, bottom)
+    }
+
+    protected fun drawLinearThresholdMarker(canvas: Canvas, w: Float, h: Float, barTop: Float, barBottom: Float) {
+        val threshold = props.threshold ?: return
+        if (!threshold.isFinite()) return
+        val frac = threshold.toFloat().coerceIn(0f, 1f)
+        val x = if (rtlMirror) w * (1f - frac) else w * frac
+        val markerW = (2f * hostDensity).coerceAtLeast(1.5f)
+        val extend = 2f * hostDensity
+        val mTop = (barTop - extend).coerceAtLeast(0f)
+        val mBottom = (barBottom + extend).coerceAtMost(h)
+        fillPaint.color = argbWithAlpha(themeScope.resolve(ColorRole.Surface, ColorPart.Ink), 0.7f)
+        rectF.set(x - markerW * 0.5f, mTop, x + markerW * 0.5f, mBottom)
+        canvas.drawRoundRect(rectF, markerW * 0.5f, markerW * 0.5f, fillPaint)
     }
 
     protected open fun drawCircular(canvas: Canvas, w: Float, h: Float, activeColor: Int, trackColor: Int) {
@@ -509,90 +524,18 @@ internal fun drawExpressiveIcon(
     textPaint: TextPaint,
     path: Path,
 ) {
-    val half = sizePx * 0.38f
-    strokePaint.color = color
-    strokePaint.strokeWidth = (sizePx * 0.11f).coerceAtLeast(1.8f)
-    strokePaint.style = Paint.Style.STROKE
-    strokePaint.strokeCap = Paint.Cap.ROUND
-    strokePaint.strokeJoin = Paint.Join.ROUND
-    path.reset()
-    when (icon.trim().lowercase()) {
-        "+", "add", "plus" -> {
-            path.moveTo(cx - half, cy)
-            path.lineTo(cx + half, cy)
-            path.moveTo(cx, cy - half)
-            path.lineTo(cx, cy + half)
-            canvas.drawPath(path, strokePaint)
-        }
-        "close", "x", "clear" -> {
-            val d = half * 0.8f
-            path.moveTo(cx - d, cy - d)
-            path.lineTo(cx + d, cy + d)
-            path.moveTo(cx + d, cy - d)
-            path.lineTo(cx - d, cy + d)
-            canvas.drawPath(path, strokePaint)
-        }
-        "check", "done" -> {
-            path.moveTo(cx - half * 0.85f, cy + half * 0.05f)
-            path.lineTo(cx - half * 0.15f, cy + half * 0.72f)
-            path.lineTo(cx + half * 0.9f, cy - half * 0.65f)
-            canvas.drawPath(path, strokePaint)
-        }
-        "edit", "compose" -> {
-            val d = half * 0.8f
-            path.moveTo(cx - d, cy + d)
-            path.lineTo(cx - d * 0.35f, cy + d)
-            path.lineTo(cx + d, cy - d * 0.35f)
-            path.lineTo(cx + d * 0.35f, cy - d)
-            path.lineTo(cx - d, cy + d * 0.35f)
-            path.close()
-            canvas.drawPath(path, strokePaint)
-        }
-        "search" -> {
-            val r = half * 0.65f
-            canvas.drawCircle(cx - half * 0.18f, cy - half * 0.18f, r, strokePaint)
-            path.moveTo(cx + half * 0.28f, cy + half * 0.28f)
-            path.lineTo(cx + half * 0.85f, cy + half * 0.85f)
-            canvas.drawPath(path, strokePaint)
-        }
-        "menu" -> {
-            val w = half * 0.9f
-            val dy = half * 0.6f
-            path.moveTo(cx - w, cy - dy)
-            path.lineTo(cx + w, cy - dy)
-            path.moveTo(cx - w, cy)
-            path.lineTo(cx + w, cy)
-            path.moveTo(cx - w, cy + dy)
-            path.lineTo(cx + w, cy + dy)
-            canvas.drawPath(path, strokePaint)
-        }
-        "share" -> {
-            val r = half * 0.22f
-            val lx = cx - half * 0.55f
-            val rx = cx + half * 0.55f
-            val ty = cy - half * 0.55f
-            val by = cy + half * 0.55f
-            path.moveTo(rx, ty)
-            path.lineTo(lx, cy)
-            path.lineTo(rx, by)
-            canvas.drawPath(path, strokePaint)
-            val prevStyle = strokePaint.style
-            strokePaint.style = Paint.Style.FILL
-            canvas.drawCircle(lx, cy, r, strokePaint)
-            canvas.drawCircle(rx, ty, r, strokePaint)
-            canvas.drawCircle(rx, by, r, strokePaint)
-            strokePaint.style = prevStyle
-        }
-        else -> {
-            val glyph = icon.trim().take(2).ifEmpty { "+" }
-            textPaint.color = color
-            textPaint.textAlign = Paint.Align.CENTER
-            textPaint.textSize = sizePx * 0.72f
-            textPaint.typeface = Typeface.create(Typeface.DEFAULT, 600, false)
-            val fm = textPaint.fontMetrics
-            canvas.drawText(glyph, cx, cy - (fm.ascent + fm.descent) / 2f, textPaint)
-        }
-    }
+    ViewVectorIcons.draw(
+        canvas = canvas,
+        name = icon,
+        cx = cx,
+        cy = cy,
+        sizePx = sizePx,
+        color = color,
+        filled = false,
+        paint = strokePaint,
+        textPaint = textPaint,
+        path = path,
+    )
 }
 
 // --- LoadingIndicator (`@perigee/loading-indicator`) ---
@@ -1207,6 +1150,7 @@ open class PerigeeFabView(context: Context) : View(context) {
         val env = textEnv
         val style = resolveTextStyle(TextRecipe(TypeRole.Label), env?.styles ?: ViewTextStyles.Default)
         labelPaint.textSize = spToPx(style.fontSizeSp, hostDensity, env?.fontScale ?: 1f, env?.displayMetrics)
+        labelPaint.typeface = resolvedLabelTypeface(env, style.fontWeight)
         labelPaint.color = tintedFg
         labelPaint.textAlign = Paint.Align.CENTER
         val gap = 8f * hostDensity

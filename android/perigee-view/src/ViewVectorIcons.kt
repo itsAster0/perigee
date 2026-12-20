@@ -1,0 +1,703 @@
+package dev.perigee.view
+
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.text.TextPaint
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * Pure Android `Canvas` / `Path` 24×24 vector icon renderer with zero external icon font or
+ * drawable asset dependencies. Supports stroked outlines and `filled = true` variants for 60+
+ * standard UI icons (normalizing `_` and `-` aliases automatically).
+ */
+internal object ViewVectorIcons {
+    fun canonicalName(raw: String): String =
+        when (val norm = raw.trim().lowercase().replace('_', '-')) {
+            "+", "add" -> "plus"
+            "close" -> "x"
+            "done" -> "check"
+            "person" -> "user"
+            "notifications" -> "bell"
+            "back" -> "arrow-left"
+            "forward" -> "arrow-right"
+            "compose", "pencil" -> "edit"
+            "delete" -> "trash"
+            "visibility" -> "eye"
+            "visibility-off" -> "eye-off"
+            "warning" -> "alert-circle"
+            "more-vertical", "more-horizontal" -> "more"
+            else -> norm
+        }
+
+    fun isKnown(raw: String): Boolean = canonicalName(raw) in KNOWN_NAMES
+
+    private val KNOWN_NAMES: Set<String> = setOf(
+        "home", "calendar", "calendar-days", "clock", "book-open", "bar-chart", "graduation-cap",
+        "users", "user", "user-check", "layout-grid", "bell", "settings", "search", "filter",
+        "sparkles", "file-text", "folder", "globe", "mail", "phone", "lock", "eye", "eye-off",
+        "check", "x", "plus", "minus", "chevron-right", "chevron-down", "chevron-up",
+        "arrow-left", "arrow-right", "refresh", "rotate-ccw", "sun", "moon", "coffee",
+        "door-open", "fingerprint", "utensils", "calculator", "history", "info", "alert-circle",
+        "shield", "palette", "sliders", "log-out", "external-link", "download", "upload",
+        "share", "star", "heart", "message-square", "plug", "edit", "menu", "more", "trash",
+        "copy", "send", "bookmark",
+    )
+
+    fun draw(
+        canvas: Canvas,
+        name: String,
+        cx: Float,
+        cy: Float,
+        sizePx: Float,
+        color: Int,
+        filled: Boolean,
+        paint: Paint,
+        textPaint: TextPaint,
+        path: Path,
+        rect: RectF = RectF(),
+    ) {
+        if (sizePx <= 0f) return
+        val key = canonicalName(name)
+        val scale = sizePx / 24f
+        val ox = cx - sizePx * 0.5f
+        val oy = cy - sizePx * 0.5f
+        fun px(v: Float) = ox + v * scale
+        fun py(v: Float) = oy + v * scale
+
+        val strokeW = (1.9f * scale).coerceAtLeast(1.4f)
+        paint.color = color
+        paint.strokeWidth = strokeW
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeJoin = Paint.Join.ROUND
+        paint.style = Paint.Style.STROKE
+        path.reset()
+
+        fun strokePath() {
+            paint.style = Paint.Style.STROKE
+            canvas.drawPath(path, paint)
+        }
+
+        fun fillOrStroke(fillAlpha: Float = 0.22f) {
+            if (filled) {
+                paint.style = Paint.Style.FILL
+                paint.color = argbWithAlpha(color, fillAlpha)
+                canvas.drawPath(path, paint)
+                paint.color = color
+            }
+            paint.style = Paint.Style.STROKE
+            canvas.drawPath(path, paint)
+        }
+
+        fun solidIfFilled() {
+            paint.style = if (filled) Paint.Style.FILL_AND_STROKE else Paint.Style.STROKE
+            canvas.drawPath(path, paint)
+            paint.style = Paint.Style.STROKE
+        }
+
+        when (key) {
+            "home" -> {
+                path.moveTo(px(3f), py(10.5f))
+                path.lineTo(px(12f), py(3f))
+                path.lineTo(px(21f), py(10.5f))
+                path.lineTo(px(21f), py(20f))
+                path.lineTo(px(15f), py(20f))
+                path.lineTo(px(15f), py(14f))
+                path.lineTo(px(9f), py(14f))
+                path.lineTo(px(9f), py(20f))
+                path.lineTo(px(3f), py(20f))
+                path.close()
+                solidIfFilled()
+            }
+            "calendar", "calendar-days" -> {
+                rect.set(px(3f), py(5f), px(21f), py(21f))
+                if (filled) {
+                    paint.style = Paint.Style.FILL
+                    paint.color = argbWithAlpha(color, 0.22f)
+                    canvas.drawRoundRect(rect, 2.5f * scale, 2.5f * scale, paint)
+                    paint.color = color
+                }
+                paint.style = Paint.Style.STROKE
+                canvas.drawRoundRect(rect, 2.5f * scale, 2.5f * scale, paint)
+                path.moveTo(px(3f), py(10f)); path.lineTo(px(21f), py(10f))
+                path.moveTo(px(8f), py(3f)); path.lineTo(px(8f), py(6.5f))
+                path.moveTo(px(16f), py(3f)); path.lineTo(px(16f), py(6.5f))
+                strokePath()
+                if (key == "calendar-days") {
+                    paint.style = Paint.Style.FILL
+                    val r = 1.15f * scale
+                    for (row in floatArrayOf(13.5f, 17.5f)) {
+                        for (col in floatArrayOf(7.5f, 12f, 16.5f)) {
+                            canvas.drawCircle(px(col), py(row), r, paint)
+                        }
+                    }
+                }
+            }
+            "clock" -> {
+                if (filled) {
+                    paint.style = Paint.Style.FILL
+                    paint.color = argbWithAlpha(color, 0.22f)
+                    canvas.drawCircle(px(12f), py(12f), 9f * scale, paint)
+                    paint.color = color
+                }
+                paint.style = Paint.Style.STROKE
+                canvas.drawCircle(px(12f), py(12f), 9f * scale, paint)
+                path.moveTo(px(12f), py(7f))
+                path.lineTo(px(12f), py(12f))
+                path.lineTo(px(15.5f), py(14f))
+                strokePath()
+            }
+            "book-open" -> {
+                path.moveTo(px(2f), py(5.5f))
+                path.lineTo(px(9f), py(5.5f))
+                path.quadTo(px(12f), py(5.5f), px(12f), py(8.5f))
+                path.lineTo(px(12f), py(19.5f))
+                path.quadTo(px(12f), py(17.5f), px(9f), py(17.5f))
+                path.lineTo(px(2f), py(17.5f))
+                path.close()
+                fillOrStroke(0.24f)
+                path.reset()
+                path.moveTo(px(22f), py(5.5f))
+                path.lineTo(px(15f), py(5.5f))
+                path.quadTo(px(12f), py(5.5f), px(12f), py(8.5f))
+                path.lineTo(px(12f), py(19.5f))
+                path.quadTo(px(12f), py(17.5f), px(15f), py(17.5f))
+                path.lineTo(px(22f), py(17.5f))
+                path.close()
+                fillOrStroke(0.24f)
+            }
+            "bar-chart" -> {
+                val r = 1f * scale
+                val bars = arrayOf(
+                    floatArrayOf(4f, 13f, 8f, 20f),
+                    floatArrayOf(10f, 5f, 14f, 20f),
+                    floatArrayOf(16f, 9f, 20f, 20f),
+                )
+                for (b in bars) {
+                    rect.set(px(b[0]), py(b[1]), px(b[2]), py(b[3]))
+                    if (filled) {
+                        paint.style = Paint.Style.FILL
+                        canvas.drawRoundRect(rect, r, r, paint)
+                    } else {
+                        paint.style = Paint.Style.STROKE
+                        canvas.drawRoundRect(rect, r, r, paint)
+                    }
+                }
+            }
+            "graduation-cap" -> {
+                path.moveTo(px(2f), py(10f))
+                path.lineTo(px(12f), py(5f))
+                path.lineTo(px(22f), py(10f))
+                path.lineTo(px(12f), py(15f))
+                path.close()
+                solidIfFilled()
+                path.reset()
+                path.moveTo(px(6f), py(12.2f))
+                path.lineTo(px(6f), py(17f))
+                path.quadTo(px(12f), py(20.5f), px(18f), py(17f))
+                path.lineTo(px(18f), py(12.2f))
+                path.moveTo(px(21f), py(10.5f))
+                path.lineTo(px(21f), py(16.5f))
+                strokePath()
+            }
+            "user", "user-check", "users" -> {
+                val headX = if (key == "users") 9.5f else 12f
+                if (filled) {
+                    paint.style = Paint.Style.FILL
+                    canvas.drawCircle(px(headX), py(7.5f), 3.6f * scale, paint)
+                } else {
+                    paint.style = Paint.Style.STROKE
+                    canvas.drawCircle(px(headX), py(7.5f), 3.6f * scale, paint)
+                }
+                path.moveTo(px(headX - 6.5f), py(20f))
+                path.quadTo(px(headX - 6.5f), py(14f), px(headX), py(14f))
+                path.quadTo(px(headX + 6.5f), py(14f), px(headX + 6.5f), py(20f))
+                if (filled) {
+                    path.close()
+                    paint.style = Paint.Style.FILL
+                    canvas.drawPath(path, paint)
+                } else {
+                    strokePath()
+                }
+                if (key == "users") {
+                    path.reset()
+                    paint.style = Paint.Style.STROKE
+                    canvas.drawCircle(px(16.5f), py(8.5f), 2.6f * scale, paint)
+                    path.moveTo(px(16.5f), py(14.5f))
+                    path.quadTo(px(21f), py(14.8f), px(21f), py(20f))
+                    strokePath()
+                } else if (key == "user-check") {
+                    path.reset()
+                    path.moveTo(px(16f), py(11.5f))
+                    path.lineTo(px(18f), py(13.5f))
+                    path.lineTo(px(21.5f), py(9.5f))
+                    strokePath()
+                }
+            }
+            "layout-grid" -> {
+                val r = 1.5f * scale
+                val cells = arrayOf(
+                    floatArrayOf(3.5f, 3.5f, 10.5f, 10.5f),
+                    floatArrayOf(13.5f, 3.5f, 20.5f, 10.5f),
+                    floatArrayOf(3.5f, 13.5f, 10.5f, 20.5f),
+                    floatArrayOf(13.5f, 13.5f, 20.5f, 20.5f),
+                )
+                paint.style = if (filled) Paint.Style.FILL else Paint.Style.STROKE
+                for (c in cells) {
+                    rect.set(px(c[0]), py(c[1]), px(c[2]), py(c[3]))
+                    canvas.drawRoundRect(rect, r, r, paint)
+                }
+            }
+            "bell" -> {
+                path.moveTo(px(6f), py(10f))
+                path.quadTo(px(6f), py(4f), px(12f), py(4f))
+                path.quadTo(px(18f), py(4f), px(18f), py(10f))
+                path.lineTo(px(19.5f), py(16.5f))
+                path.lineTo(px(4.5f), py(16.5f))
+                path.close()
+                solidIfFilled()
+                path.reset()
+                path.moveTo(px(9.5f), py(19.5f))
+                path.quadTo(px(12f), py(21.5f), px(14.5f), py(19.5f))
+                strokePath()
+            }
+            "settings" -> {
+                canvas.drawCircle(px(12f), py(12f), 3.2f * scale, paint)
+                for (i in 0 until 8) {
+                    val a = i * PI / 4.0
+                    val x1 = 12f + 6.4f * cos(a).toFloat()
+                    val y1 = 12f + 6.4f * sin(a).toFloat()
+                    val x2 = 12f + 9.2f * cos(a).toFloat()
+                    val y2 = 12f + 9.2f * sin(a).toFloat()
+                    path.moveTo(px(x1), py(y1))
+                    path.lineTo(px(x2), py(y2))
+                }
+                strokePath()
+                paint.style = Paint.Style.STROKE
+                canvas.drawCircle(px(12f), py(12f), 6.5f * scale, paint)
+            }
+            "search" -> {
+                canvas.drawCircle(px(10.5f), py(10.5f), 6.5f * scale, paint)
+                path.moveTo(px(15.5f), py(15.5f))
+                path.lineTo(px(20.5f), py(20.5f))
+                strokePath()
+            }
+            "filter" -> {
+                path.moveTo(px(3f), py(5f))
+                path.lineTo(px(21f), py(5f))
+                path.lineTo(px(14f), py(13f))
+                path.lineTo(px(14f), py(19f))
+                path.lineTo(px(10f), py(21f))
+                path.lineTo(px(10f), py(13f))
+                path.close()
+                solidIfFilled()
+            }
+            "sparkles" -> {
+                path.moveTo(px(12f), py(3f))
+                path.quadTo(px(12.5f), py(11.5f), px(21f), py(12f))
+                path.quadTo(px(12.5f), py(12.5f), px(12f), py(21f))
+                path.quadTo(px(11.5f), py(12.5f), px(3f), py(12f))
+                path.quadTo(px(11.5f), py(11.5f), px(12f), py(3f))
+                path.close()
+                solidIfFilled()
+            }
+            "file-text" -> {
+                path.moveTo(px(6f), py(3f))
+                path.lineTo(px(14.5f), py(3f))
+                path.lineTo(px(19f), py(7.5f))
+                path.lineTo(px(19f), py(21f))
+                path.lineTo(px(6f), py(21f))
+                path.close()
+                fillOrStroke(0.2f)
+                path.reset()
+                path.moveTo(px(9f), py(11.5f)); path.lineTo(px(16f), py(11.5f))
+                path.moveTo(px(9f), py(15.5f)); path.lineTo(px(16f), py(15.5f))
+                strokePath()
+            }
+            "folder" -> {
+                path.moveTo(px(3f), py(6f))
+                path.lineTo(px(9.5f), py(6f))
+                path.lineTo(px(11.5f), py(8.5f))
+                path.lineTo(px(21f), py(8.5f))
+                path.lineTo(px(21f), py(19f))
+                path.lineTo(px(3f), py(19f))
+                path.close()
+                solidIfFilled()
+            }
+            "globe" -> {
+                canvas.drawCircle(px(12f), py(12f), 9f * scale, paint)
+                rect.set(px(8f), py(3f), px(16f), py(21f))
+                canvas.drawOval(rect, paint)
+                path.moveTo(px(3.5f), py(12f)); path.lineTo(px(20.5f), py(12f))
+                strokePath()
+            }
+            "mail" -> {
+                rect.set(px(3f), py(5.5f), px(21f), py(18.5f))
+                if (filled) {
+                    paint.style = Paint.Style.FILL
+                    paint.color = argbWithAlpha(color, 0.22f)
+                    canvas.drawRoundRect(rect, 2f * scale, 2f * scale, paint)
+                    paint.color = color
+                }
+                paint.style = Paint.Style.STROKE
+                canvas.drawRoundRect(rect, 2f * scale, 2f * scale, paint)
+                path.moveTo(px(3.5f), py(6.5f))
+                path.lineTo(px(12f), py(13f))
+                path.lineTo(px(20.5f), py(6.5f))
+                strokePath()
+            }
+            "phone" -> {
+                path.moveTo(px(6.5f), py(4f))
+                path.lineTo(px(9.5f), py(4f))
+                path.lineTo(px(11f), py(8.5f))
+                path.lineTo(px(8.5f), py(10.5f))
+                path.quadTo(px(10.5f), py(14f), px(13.5f), py(15.5f))
+                path.lineTo(px(15.5f), py(13f))
+                path.lineTo(px(20f), py(14.5f))
+                path.lineTo(px(20f), py(17.5f))
+                path.quadTo(px(20f), py(20f), px(17.5f), py(20f))
+                path.quadTo(px(7f), py(19f), px(4f), py(6.5f))
+                path.quadTo(px(4f), py(4f), px(6.5f), py(4f))
+                path.close()
+                solidIfFilled()
+            }
+            "lock" -> {
+                rect.set(px(5f), py(11f), px(19f), py(20.5f))
+                if (filled) {
+                    paint.style = Paint.Style.FILL
+                    canvas.drawRoundRect(rect, 2.2f * scale, 2.2f * scale, paint)
+                } else {
+                    canvas.drawRoundRect(rect, 2.2f * scale, 2.2f * scale, paint)
+                }
+                path.moveTo(px(8f), py(11f))
+                path.lineTo(px(8f), py(8f))
+                path.quadTo(px(8f), py(4f), px(12f), py(4f))
+                path.quadTo(px(16f), py(4f), px(16f), py(8f))
+                path.lineTo(px(16f), py(11f))
+                strokePath()
+            }
+            "eye", "eye-off" -> {
+                path.moveTo(px(2.5f), py(12f))
+                path.quadTo(px(12f), py(4.5f), px(21.5f), py(12f))
+                path.quadTo(px(12f), py(19.5f), px(2.5f), py(12f))
+                strokePath()
+                paint.style = if (filled) Paint.Style.FILL else Paint.Style.STROKE
+                canvas.drawCircle(px(12f), py(12f), 2.8f * scale, paint)
+                if (key == "eye-off") {
+                    path.reset()
+                    path.moveTo(px(3.5f), py(3.5f)); path.lineTo(px(20.5f), py(20.5f))
+                    strokePath()
+                }
+            }
+            "check" -> {
+                path.moveTo(px(4.5f), py(12.5f))
+                path.lineTo(px(9.5f), py(17.5f))
+                path.lineTo(px(19.5f), py(6.5f))
+                strokePath()
+            }
+            "x" -> {
+                path.moveTo(px(6f), py(6f)); path.lineTo(px(18f), py(18f))
+                path.moveTo(px(18f), py(6f)); path.lineTo(px(6f), py(18f))
+                strokePath()
+            }
+            "plus" -> {
+                path.moveTo(px(5f), py(12f)); path.lineTo(px(19f), py(12f))
+                path.moveTo(px(12f), py(5f)); path.lineTo(px(12f), py(19f))
+                strokePath()
+            }
+            "minus" -> {
+                path.moveTo(px(5f), py(12f)); path.lineTo(px(19f), py(12f))
+                strokePath()
+            }
+            "chevron-right" -> {
+                path.moveTo(px(9f), py(5.5f))
+                path.lineTo(px(15.5f), py(12f))
+                path.lineTo(px(9f), py(18.5f))
+                strokePath()
+            }
+            "chevron-down" -> {
+                path.moveTo(px(5.5f), py(9f))
+                path.lineTo(px(12f), py(15.5f))
+                path.lineTo(px(18.5f), py(9f))
+                strokePath()
+            }
+            "chevron-up" -> {
+                path.moveTo(px(5.5f), py(15f))
+                path.lineTo(px(12f), py(8.5f))
+                path.lineTo(px(18.5f), py(15f))
+                strokePath()
+            }
+            "arrow-left" -> {
+                path.moveTo(px(19f), py(12f)); path.lineTo(px(5f), py(12f))
+                path.moveTo(px(11f), py(6f)); path.lineTo(px(5f), py(12f)); path.lineTo(px(11f), py(18f))
+                strokePath()
+            }
+            "arrow-right" -> {
+                path.moveTo(px(5f), py(12f)); path.lineTo(px(19f), py(12f))
+                path.moveTo(px(13f), py(6f)); path.lineTo(px(19f), py(12f)); path.lineTo(px(13f), py(18f))
+                strokePath()
+            }
+            "refresh", "rotate-ccw", "history" -> {
+                rect.set(px(4f), py(4f), px(20f), py(20f))
+                if (key == "refresh") {
+                    canvas.drawArc(rect, -60f, 290f, false, paint)
+                    path.moveTo(px(16f), py(4f)); path.lineTo(px(20f), py(5f)); path.lineTo(px(19f), py(9f))
+                } else {
+                    canvas.drawArc(rect, -140f, 300f, false, paint)
+                    path.moveTo(px(4f), py(9f)); path.lineTo(px(5f), py(4.5f)); path.lineTo(px(9.5f), py(5.5f))
+                    if (key == "history") {
+                        path.moveTo(px(12f), py(8f)); path.lineTo(px(12f), py(12f)); path.lineTo(px(15f), py(14f))
+                    }
+                }
+                strokePath()
+            }
+            "sun" -> {
+                paint.style = if (filled) Paint.Style.FILL else Paint.Style.STROKE
+                canvas.drawCircle(px(12f), py(12f), 4.2f * scale, paint)
+                for (i in 0 until 8) {
+                    val a = i * PI / 4.0
+                    path.moveTo(px(12f + 7.2f * cos(a).toFloat()), py(12f + 7.2f * sin(a).toFloat()))
+                    path.lineTo(px(12f + 9.5f * cos(a).toFloat()), py(12f + 9.5f * sin(a).toFloat()))
+                }
+                strokePath()
+            }
+            "moon" -> {
+                path.moveTo(px(19.5f), py(14.5f))
+                path.quadTo(px(11f), py(16f), px(9.5f), py(4.5f))
+                path.quadTo(px(4f), py(6.5f), px(4.5f), py(13.5f))
+                path.quadTo(px(5.5f), py(20.5f), px(13f), py(20f))
+                path.quadTo(px(17.5f), py(19.5f), px(19.5f), py(14.5f))
+                path.close()
+                solidIfFilled()
+            }
+            "coffee" -> {
+                rect.set(px(4f), py(9f), px(16.5f), py(19f))
+                if (filled) {
+                    paint.style = Paint.Style.FILL
+                    paint.color = argbWithAlpha(color, 0.24f)
+                    canvas.drawRoundRect(rect, 3f * scale, 3f * scale, paint)
+                    paint.color = color
+                }
+                paint.style = Paint.Style.STROKE
+                canvas.drawRoundRect(rect, 3f * scale, 3f * scale, paint)
+                path.moveTo(px(16.5f), py(10.5f))
+                path.quadTo(px(21f), py(10.5f), px(21f), py(13.5f))
+                path.quadTo(px(21f), py(16f), px(16.5f), py(16f))
+                path.moveTo(px(8f), py(5f)); path.lineTo(px(8f), py(7f))
+                path.moveTo(px(12.5f), py(5f)); path.lineTo(px(12.5f), py(7f))
+                strokePath()
+            }
+            "door-open" -> {
+                path.moveTo(px(5f), py(20f)); path.lineTo(px(5f), py(4f)); path.lineTo(px(14f), py(4f)); path.lineTo(px(14f), py(20f))
+                path.moveTo(px(14f), py(6f)); path.lineTo(px(19f), py(6f)); path.lineTo(px(19f), py(20f))
+                path.moveTo(px(3f), py(20f)); path.lineTo(px(21f), py(20f))
+                strokePath()
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(px(11f), py(12.5f), 1.1f * scale, paint)
+            }
+            "fingerprint" -> {
+                for (r in floatArrayOf(3.2f, 6f, 8.8f)) {
+                    rect.set(px(12f - r), py(12f - r), px(12f + r), py(12f + r))
+                    canvas.drawArc(rect, -160f, 240f, false, paint)
+                }
+            }
+            "utensils" -> {
+                path.moveTo(px(7f), py(3.5f)); path.lineTo(px(7f), py(20.5f))
+                path.moveTo(px(5f), py(3.5f)); path.lineTo(px(5f), py(9.5f)); path.lineTo(px(9f), py(9.5f)); path.lineTo(px(9f), py(3.5f))
+                path.moveTo(px(16.5f), py(3.5f)); path.lineTo(px(16.5f), py(20.5f))
+                path.moveTo(px(16.5f), py(3.5f)); path.quadTo(px(19.5f), py(6f), px(19.5f), py(12f)); path.lineTo(px(16.5f), py(12f))
+                strokePath()
+            }
+            "calculator" -> {
+                rect.set(px(5f), py(3f), px(19f), py(21f))
+                canvas.drawRoundRect(rect, 2f * scale, 2f * scale, paint)
+                path.moveTo(px(8f), py(7f)); path.lineTo(px(16f), py(7f))
+                strokePath()
+                paint.style = Paint.Style.FILL
+                val r = 1.1f * scale
+                for (row in floatArrayOf(11.5f, 15f, 18f)) {
+                    for (col in floatArrayOf(8.5f, 12f, 15.5f)) {
+                        canvas.drawCircle(px(col), py(row), r, paint)
+                    }
+                }
+            }
+            "info", "alert-circle" -> {
+                canvas.drawCircle(px(12f), py(12f), 9f * scale, paint)
+                if (key == "info") {
+                    path.moveTo(px(12f), py(11f)); path.lineTo(px(12f), py(16.5f))
+                    strokePath()
+                    paint.style = Paint.Style.FILL
+                    canvas.drawCircle(px(12f), py(7.8f), 1.15f * scale, paint)
+                } else {
+                    path.moveTo(px(12f), py(7.5f)); path.lineTo(px(12f), py(13f))
+                    strokePath()
+                    paint.style = Paint.Style.FILL
+                    canvas.drawCircle(px(12f), py(16.2f), 1.15f * scale, paint)
+                }
+            }
+            "shield" -> {
+                path.moveTo(px(12f), py(3f))
+                path.lineTo(px(19.5f), py(6f))
+                path.lineTo(px(19.5f), py(12f))
+                path.quadTo(px(19.5f), py(17.5f), px(12f), py(21f))
+                path.quadTo(px(4.5f), py(17.5f), px(4.5f), py(12f))
+                path.lineTo(px(4.5f), py(6f))
+                path.close()
+                solidIfFilled()
+            }
+            "palette" -> {
+                canvas.drawCircle(px(12f), py(12f), 8.5f * scale, paint)
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(px(8.5f), py(10f), 1.3f * scale, paint)
+                canvas.drawCircle(px(12f), py(7.5f), 1.3f * scale, paint)
+                canvas.drawCircle(px(15.5f), py(10f), 1.3f * scale, paint)
+                canvas.drawCircle(px(15f), py(15f), 1.6f * scale, paint)
+            }
+            "sliders" -> {
+                path.moveTo(px(4f), py(7f)); path.lineTo(px(20f), py(7f))
+                path.moveTo(px(4f), py(12f)); path.lineTo(px(20f), py(12f))
+                path.moveTo(px(4f), py(17f)); path.lineTo(px(20f), py(17f))
+                strokePath()
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(px(9f), py(7f), 2f * scale, paint)
+                canvas.drawCircle(px(15f), py(12f), 2f * scale, paint)
+                canvas.drawCircle(px(10f), py(17f), 2f * scale, paint)
+            }
+            "log-out" -> {
+                path.moveTo(px(9f), py(20f)); path.lineTo(px(5f), py(20f)); path.lineTo(px(5f), py(4f)); path.lineTo(px(9f), py(4f))
+                path.moveTo(px(15f), py(8f)); path.lineTo(px(20f), py(12f)); path.lineTo(px(15f), py(16f))
+                path.moveTo(px(20f), py(12f)); path.lineTo(px(9.5f), py(12f))
+                strokePath()
+            }
+            "external-link" -> {
+                path.moveTo(px(14f), py(4f)); path.lineTo(px(20f), py(4f)); path.lineTo(px(20f), py(10f))
+                path.moveTo(px(10f), py(14f)); path.lineTo(px(20f), py(4f))
+                path.moveTo(px(18f), py(14f)); path.lineTo(px(18f), py(19.5f)); path.lineTo(px(4.5f), py(19.5f)); path.lineTo(px(4.5f), py(6f)); path.lineTo(px(10f), py(6f))
+                strokePath()
+            }
+            "download", "upload" -> {
+                path.moveTo(px(4.5f), py(19.5f)); path.lineTo(px(19.5f), py(19.5f))
+                path.moveTo(px(12f), py(4f)); path.lineTo(px(12f), py(15.5f))
+                if (key == "download") {
+                    path.moveTo(px(7.5f), py(11f)); path.lineTo(px(12f), py(15.5f)); path.lineTo(px(16.5f), py(11f))
+                } else {
+                    path.moveTo(px(7.5f), py(8.5f)); path.lineTo(px(12f), py(4f)); path.lineTo(px(16.5f), py(8.5f))
+                }
+                strokePath()
+            }
+            "share" -> {
+                path.moveTo(px(16.5f), py(6.5f)); path.lineTo(px(7.5f), py(12f)); path.lineTo(px(16.5f), py(17.5f))
+                strokePath()
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(px(7.5f), py(12f), 2.2f * scale, paint)
+                canvas.drawCircle(px(16.5f), py(6.5f), 2.2f * scale, paint)
+                canvas.drawCircle(px(16.5f), py(17.5f), 2.2f * scale, paint)
+            }
+            "star" -> {
+                for (i in 0 until 10) {
+                    val r = if (i % 2 == 0) 9f else 4.1f
+                    val a = -PI / 2.0 + i * PI / 5.0
+                    val x = px(12f + r * cos(a).toFloat())
+                    val y = py(12f + r * sin(a).toFloat())
+                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                }
+                path.close()
+                solidIfFilled()
+            }
+            "heart" -> {
+                path.moveTo(px(12f), py(19.5f))
+                path.cubicTo(px(4f), py(14.5f), px(3f), py(7f), px(7.8f), py(5.5f))
+                path.cubicTo(px(10.2f), py(4.8f), px(11.6f), py(6.5f), px(12f), py(8f))
+                path.cubicTo(px(12.4f), py(6.5f), px(13.8f), py(4.8f), px(16.2f), py(5.5f))
+                path.cubicTo(px(21f), py(7f), px(20f), py(14.5f), px(12f), py(19.5f))
+                path.close()
+                solidIfFilled()
+            }
+            "message-square" -> {
+                path.moveTo(px(4f), py(5f))
+                path.lineTo(px(20f), py(5f))
+                path.lineTo(px(20f), py(16.5f))
+                path.lineTo(px(9.5f), py(16.5f))
+                path.lineTo(px(4f), py(20.5f))
+                path.close()
+                solidIfFilled()
+            }
+            "plug" -> {
+                path.moveTo(px(9f), py(3.5f)); path.lineTo(px(9f), py(8.5f))
+                path.moveTo(px(15f), py(3.5f)); path.lineTo(px(15f), py(8.5f))
+                path.moveTo(px(6f), py(8.5f)); path.lineTo(px(18f), py(8.5f))
+                path.lineTo(px(18f), py(11.5f))
+                path.quadTo(px(18f), py(16.5f), px(12f), py(16.5f))
+                path.quadTo(px(6f), py(16.5f), px(6f), py(11.5f))
+                path.close()
+                fillOrStroke(0.24f)
+                path.reset()
+                path.moveTo(px(12f), py(16.5f)); path.lineTo(px(12f), py(21f))
+                strokePath()
+            }
+            "edit" -> {
+                path.moveTo(px(4.5f), py(19.5f))
+                path.lineTo(px(9f), py(18.5f))
+                path.lineTo(px(19.5f), py(8f))
+                path.lineTo(px(16f), py(4.5f))
+                path.lineTo(px(5.5f), py(15f))
+                path.close()
+                solidIfFilled()
+            }
+            "menu" -> {
+                path.moveTo(px(4f), py(6.5f)); path.lineTo(px(20f), py(6.5f))
+                path.moveTo(px(4f), py(12f)); path.lineTo(px(20f), py(12f))
+                path.moveTo(px(4f), py(17.5f)); path.lineTo(px(20f), py(17.5f))
+                strokePath()
+            }
+            "more" -> {
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(px(6f), py(12f), 1.7f * scale, paint)
+                canvas.drawCircle(px(12f), py(12f), 1.7f * scale, paint)
+                canvas.drawCircle(px(18f), py(12f), 1.7f * scale, paint)
+            }
+            "trash" -> {
+                path.moveTo(px(4.5f), py(6.5f)); path.lineTo(px(19.5f), py(6.5f))
+                path.moveTo(px(9f), py(6.5f)); path.lineTo(px(9.5f), py(4f)); path.lineTo(px(14.5f), py(4f)); path.lineTo(px(15f), py(6.5f))
+                path.moveTo(px(6.5f), py(6.5f)); path.lineTo(px(7.5f), py(20f)); path.lineTo(px(16.5f), py(20f)); path.lineTo(px(17.5f), py(6.5f))
+                strokePath()
+            }
+            "copy" -> {
+                rect.set(px(9f), py(9f), px(20f), py(20f))
+                canvas.drawRoundRect(rect, 2f * scale, 2f * scale, paint)
+                path.moveTo(px(6f), py(15f)); path.lineTo(px(4.5f), py(15f)); path.lineTo(px(4.5f), py(4.5f)); path.lineTo(px(15f), py(4.5f)); path.lineTo(px(15f), py(6f))
+                strokePath()
+            }
+            "send" -> {
+                path.moveTo(px(20.5f), py(3.5f))
+                path.lineTo(px(13.5f), py(20.5f))
+                path.lineTo(px(10.5f), py(13.5f))
+                path.lineTo(px(3.5f), py(10.5f))
+                path.close()
+                solidIfFilled()
+            }
+            "bookmark" -> {
+                path.moveTo(px(6f), py(4f))
+                path.lineTo(px(18f), py(4f))
+                path.lineTo(px(18f), py(20.5f))
+                path.lineTo(px(12f), py(16f))
+                path.lineTo(px(6f), py(20.5f))
+                path.close()
+                solidIfFilled()
+            }
+            else -> {
+                val glyph = name.trim().take(2).ifEmpty { "•" }
+                textPaint.color = color
+                textPaint.textAlign = Paint.Align.CENTER
+                textPaint.textSize = sizePx * 0.72f
+                textPaint.typeface = Typeface.create(Typeface.DEFAULT, 600, false)
+                val fm = textPaint.fontMetrics
+                canvas.drawText(glyph, cx, cy - (fm.ascent + fm.descent) / 2f, textPaint)
+            }
+        }
+    }
+}

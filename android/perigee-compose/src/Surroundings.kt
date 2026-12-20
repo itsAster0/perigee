@@ -73,6 +73,14 @@ internal val DEFAULT_CONTROL_METRICS: Map<String, ControlMetrics> = mapOf(
     "fab.small" to ControlMetrics(Edges(16f, 8f, 16f, 8f), 40f, 40f),
     "fab.medium" to ControlMetrics(Edges(16f, 12f, 16f, 12f), 56f, 56f),
     "fab.large" to ControlMetrics(Edges(24f, 16f, 24f, 16f), 96f, 96f),
+    "icon" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 24f, 24f),
+    "icon_button" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 48f, 48f),
+    "checkbox" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 48f, 48f),
+    "radio" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 48f, 48f),
+    "chip.assist" to ControlMetrics(Edges(16f, 8f, 16f, 8f), 56f, 40f),
+    "chip.filter" to ControlMetrics(Edges(28f, 8f, 16f, 8f), 56f, 40f),
+    "chip.input" to ControlMetrics(Edges(16f, 8f, 30f, 8f), 56f, 40f),
+    "chip.suggestion" to ControlMetrics(Edges(16f, 8f, 16f, 8f), 56f, 40f),
 )
 
 /** Follows everything in the host that a surface depends on. */

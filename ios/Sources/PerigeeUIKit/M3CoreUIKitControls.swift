@@ -1,0 +1,570 @@
+#if canImport(UIKit)
+import CoreGraphics
+import Foundation
+import PerigeeAPI
+import UIKit
+
+/// Standard icon name -> SF Symbol mapper (outlined + filled variants) shared across
+/// `PerigeeIconView`, `PerigeeIconButtonView`, `PerigeeChipView`, `PerigeeFabView`, and `PerigeeTabsView`.
+public enum PerigeeIcons {
+    public static func sfSymbolName(for raw: String, filled: Bool) -> String? {
+        let norm = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: "-")
+        let pair: (outline: String, fill: String)? = switch norm {
+        case "home": ("house", "house.fill")
+        case "calendar": ("calendar", "calendar")
+        case "calendar-days": ("calendar.day.timeline.left", "calendar")
+        case "clock": ("clock", "clock.fill")
+        case "book-open": ("book", "book.fill")
+        case "bar-chart": ("chart.bar", "chart.bar.fill")
+        case "graduation-cap": ("graduationcap", "graduationcap.fill")
+        case "users": ("person.2", "person.2.fill")
+        case "user", "person": ("person", "person.fill")
+        case "user-check": ("person.badge.checkmark", "person.badge.checkmark")
+        case "layout-grid": ("square.grid.2x2", "square.grid.2x2.fill")
+        case "bell", "notifications": ("bell", "bell.fill")
+        case "settings": ("gearshape", "gearshape.fill")
+        case "search": ("magnifyingglass", "magnifyingglass")
+        case "filter": ("line.3.horizontal.decrease.circle", "line.3.horizontal.decrease.circle.fill")
+        case "sparkles": ("sparkles", "sparkles")
+        case "file-text": ("doc.text", "doc.text.fill")
+        case "folder": ("folder", "folder.fill")
+        case "globe": ("globe", "globe")
+        case "mail": ("envelope", "envelope.fill")
+        case "phone": ("phone", "phone.fill")
+        case "lock": ("lock", "lock.fill")
+        case "eye", "visibility": ("eye", "eye.fill")
+        case "eye-off", "visibility-off": ("eye.slash", "eye.slash.fill")
+        case "check", "done": ("checkmark", "checkmark")
+        case "x", "close": ("xmark", "xmark")
+        case "+", "add", "plus": ("plus", "plus")
+        case "minus": ("minus", "minus")
+        case "chevron-right": ("chevron.right", "chevron.right")
+        case "chevron-down": ("chevron.down", "chevron.down")
+        case "chevron-up": ("chevron.up", "chevron.up")
+        case "arrow-left", "back": ("arrow.left", "arrow.left")
+        case "arrow-right", "forward": ("arrow.right", "arrow.right")
+        case "refresh": ("arrow.clockwise", "arrow.clockwise")
+        case "rotate-ccw": ("arrow.counterclockwise", "arrow.counterclockwise")
+        case "sun": ("sun.max", "sun.max.fill")
+        case "moon": ("moon", "moon.fill")
+        case "coffee": ("cup.and.saucer", "cup.and.saucer.fill")
+        case "door-open": ("door.left.hand.open", "door.left.hand.open")
+        case "fingerprint": ("touchid", "touchid")
+        case "utensils": ("fork.knife", "fork.knife")
+        case "calculator": ("plus.forwardslash.minus", "plus.forwardslash.minus")
+        case "history": ("clock.arrow.circlepath", "clock.arrow.circlepath")
+        case "info": ("info.circle", "info.circle.fill")
+        case "alert-circle", "warning": ("exclamationmark.circle", "exclamationmark.circle.fill")
+        case "shield": ("shield", "shield.fill")
+        case "palette": ("paintpalette", "paintpalette.fill")
+        case "sliders": ("slider.horizontal.3", "slider.horizontal.3")
+        case "log-out": ("rectangle.portrait.and.arrow.right", "rectangle.portrait.and.arrow.right")
+        case "external-link": ("arrow.up.right.square", "arrow.up.right.square.fill")
+        case "download": ("arrow.down.circle", "arrow.down.circle.fill")
+        case "upload": ("arrow.up.circle", "arrow.up.circle.fill")
+        case "share": ("square.and.arrow.up", "square.and.arrow.up.fill")
+        case "star": ("star", "star.fill")
+        case "heart": ("heart", "heart.fill")
+        case "message-square": ("message", "message.fill")
+        case "plug": ("powerplug", "powerplug.fill")
+        case "edit", "compose", "pencil": ("pencil", "pencil")
+        case "menu": ("line.3.horizontal", "line.3.horizontal")
+        case "more", "more-vertical", "more-horizontal": ("ellipsis", "ellipsis")
+        case "trash", "delete": ("trash", "trash.fill")
+        case "copy": ("doc.on.doc", "doc.on.doc.fill")
+        case "send": ("paperplane", "paperplane.fill")
+        case "bookmark": ("bookmark", "bookmark.fill")
+        default: nil
+        }
+        guard let pair else { return nil }
+        return filled ? pair.fill : pair.outline
+    }
+
+    @MainActor
+    public static func uiImage(named raw: String, filled: Bool = false, pointSize: CGFloat = 20) -> UIImage? {
+        let config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: filled ? .semibold : .regular)
+        if let mapped = sfSymbolName(for: raw, filled: filled),
+           let img = UIImage(systemName: mapped, withConfiguration: config)
+        {
+            return img
+        }
+        return UIImage(systemName: raw, withConfiguration: config)
+    }
+}
+
+// MARK: - 20. Icon
+
+public final class PerigeeIconView: UIView {
+    public let imageView = UIImageView()
+    private let fallbackLabel = UILabel()
+    private var currentProps: IconProps = IconCodec.shared.initial
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        imageView.contentMode = .scaleAspectFit
+        addSubview(imageView)
+        fallbackLabel.textAlignment = .center
+        fallbackLabel.isHidden = true
+        addSubview(fallbackLabel)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        let side = min(CGFloat(currentProps.size), min(bounds.width, bounds.height))
+        let f = CGRect(
+            x: (bounds.width - side) * 0.5,
+            y: (bounds.height - side) * 0.5,
+            width: side,
+            height: side
+        )
+        imageView.frame = f
+        fallbackLabel.frame = bounds
+    }
+
+    func configure(props: IconProps, theme: UIKitTheme, shared: SharedProps, node: UIKitNode) {
+        currentProps = props
+        alpha = CGFloat(max(0, min(1, shared.opacity)))
+        let size = CGFloat(max(8, min(256, props.size)))
+        if let img = PerigeeIcons.uiImage(named: props.name, filled: props.filled, pointSize: size * 0.85) {
+            imageView.image = img
+            imageView.isHidden = false
+            fallbackLabel.isHidden = true
+        } else {
+            imageView.image = nil
+            imageView.isHidden = true
+            fallbackLabel.isHidden = false
+            fallbackLabel.text = String(props.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(2))
+            fallbackLabel.font = UIFont.systemFont(ofSize: size * 0.7, weight: props.filled ? .bold : .medium)
+        }
+        applyTheme(theme)
+        SharedViewStyle.applyAccessibility(
+            to: self,
+            shared: shared,
+            node: node,
+            defaultLabel: props.label,
+            defaultTraits: [.image]
+        )
+        setNeedsLayout()
+    }
+
+    func updateAppearanceOnly(theme: UIKitTheme) {
+        applyTheme(theme)
+        setNeedsDisplay()
+    }
+
+    private func applyTheme(_ theme: UIKitTheme) {
+        let color = currentProps.color.map(theme.resolve) ?? theme.resolve(.surface, .ink)
+        imageView.tintColor = color
+        fallbackLabel.textColor = color
+    }
+}
+
+public final class IconUIKitBinding: UIKitComponentBinding {
+    public let codec = IconCodec.shared
+    public let id: String
+    public let design: String
+    public let behaviors = ["accessible_name"]
+    public let metrics: [String: ControlMetrics] = [
+        "icon": ControlMetrics(inset: Edges(start: 0, top: 0, end: 0, bottom: 0), minWidth: 24, minHeight: 24),
+    ]
+
+    public init(id: String = "@perigee/uikit-icon", design: String = BuiltinsUIKitPlugin.design) {
+        self.id = id
+        self.design = design
+    }
+
+    public func makeView(scope: UIKitNodeScope<IconProps>) -> UIView { PerigeeIconView() }
+    public func updateView(_ view: UIView, scope: UIKitNodeScope<IconProps>) {
+        (view as? PerigeeIconView)?.configure(props: scope.props, theme: scope.theme, shared: scope.shared, node: scope.node)
+    }
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<IconProps>) {
+        (view as? PerigeeIconView)?.updateAppearanceOnly(theme: scope.theme)
+    }
+}
+
+// MARK: - 21. IconButton
+
+public final class PerigeeIconButtonView: UIButton {
+    private var currentProps: IconButtonProps = IconButtonCodec.shared.initial
+    private var pressHandler: (() -> Void)?
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        addAction(UIAction { [weak self] _ in self?.pressHandler?() }, for: .touchUpInside)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        let side = min(bounds.width, bounds.height)
+        layer.cornerRadius = currentProps.selected ? min(12, side * 0.5) : side * 0.5
+    }
+
+    func configure(props: IconButtonProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
+        currentProps = props
+        isEnabled = !props.disabled
+        alpha = props.disabled ? 0.45 : CGFloat(max(0, min(1, shared.opacity)))
+        pressHandler = { emitter.emit(IconButtonCodec.onPress()) }
+        if let img = PerigeeIcons.uiImage(named: props.icon, filled: props.selected, pointSize: 20) {
+            setImage(img, for: .normal)
+            setTitle(nil, for: .normal)
+        } else {
+            setImage(nil, for: .normal)
+            setTitle(String(props.icon.prefix(2)), for: .normal)
+        }
+        applyTheme(theme)
+        var traits: UIAccessibilityTraits = [.button]
+        if props.disabled { traits.insert(.notEnabled) }
+        if props.selected { traits.insert(.selected) }
+        SharedViewStyle.applyAccessibility(
+            to: self,
+            shared: shared,
+            node: node,
+            defaultLabel: props.label ?? props.icon,
+            defaultTraits: traits
+        )
+        setNeedsLayout()
+    }
+
+    func updateAppearanceOnly(theme: UIKitTheme) {
+        applyTheme(theme)
+        setNeedsDisplay()
+    }
+
+    private func applyTheme(_ theme: UIKitTheme) {
+        let accent = theme.resolve(.accent, .fill)
+        let accentInk = theme.resolve(.accent, .ink)
+        let surfaceInk = theme.resolve(.surface, .ink)
+        let bg: UIColor
+        let fg: UIColor
+        let border: UIColor?
+        switch currentProps.variant {
+        case .standard:
+            bg = currentProps.selected ? theme.palette.tonal : .clear
+            fg = currentProps.selected ? theme.palette.tonalInk : surfaceInk
+            border = nil
+        case .filled:
+            bg = currentProps.selected ? accent : theme.palette.tonal
+            fg = currentProps.selected ? accentInk : accent
+            border = nil
+        case .tonal:
+            bg = theme.palette.tonal
+            fg = theme.palette.tonalInk
+            border = nil
+        case .outlined:
+            bg = currentProps.selected ? surfaceInk : .clear
+            fg = currentProps.selected ? theme.resolve(.surface, .fill) : surfaceInk
+            border = currentProps.selected ? nil : theme.palette.outline
+        }
+        backgroundColor = bg
+        tintColor = fg
+        setTitleColor(fg, for: .normal)
+        layer.borderWidth = border == nil ? 0 : 1
+        layer.borderColor = border?.cgColor
+    }
+}
+
+public final class IconButtonUIKitBinding: UIKitComponentBinding {
+    public let codec = IconButtonCodec.shared
+    public let id: String
+    public let design: String
+    public let behaviors = ["accessible_name", "disabled", "focus", "keyboard", "press"]
+    public let variants = ["standard", "filled", "tonal", "outlined"]
+    public let metrics: [String: ControlMetrics] = [
+        "icon_button": ControlMetrics(inset: Edges(start: 0, top: 0, end: 0, bottom: 0), minWidth: 44, minHeight: 44),
+    ]
+
+    public init(id: String = "@perigee/uikit-icon-button", design: String = BuiltinsUIKitPlugin.design) {
+        self.id = id
+        self.design = design
+    }
+
+    public func makeView(scope: UIKitNodeScope<IconButtonProps>) -> UIView { PerigeeIconButtonView() }
+    public func updateView(_ view: UIView, scope: UIKitNodeScope<IconButtonProps>) {
+        (view as? PerigeeIconButtonView)?.configure(props: scope.props, theme: scope.theme, emitter: scope.emitter, shared: scope.shared, node: scope.node)
+    }
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<IconButtonProps>) {
+        (view as? PerigeeIconButtonView)?.updateAppearanceOnly(theme: scope.theme)
+    }
+}
+
+// MARK: - 22. Checkbox
+
+public final class PerigeeCheckboxView: UIButton {
+    private var currentProps: CheckboxProps = CheckboxCodec.shared.initial
+    private var changeHandler: ((CheckboxOnChangeChecked) -> Void)?
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        addAction(
+            UIAction { [weak self] _ in
+                guard let self else { return }
+                let next: CheckboxOnChangeChecked = self.currentProps.checked == .on ? .off : .on
+                self.changeHandler?(next)
+            },
+            for: .touchUpInside
+        )
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(props: CheckboxProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
+        currentProps = props
+        isEnabled = !props.disabled
+        alpha = props.disabled ? 0.45 : CGFloat(max(0, min(1, shared.opacity)))
+        changeHandler = { next in emitter.emit(CheckboxCodec.onChange(checked: next)) }
+
+        let symbolName: String = switch props.checked {
+        case .off: "square"
+        case .on: "checkmark.square.fill"
+        case .mixed: "minus.square.fill"
+        }
+        let config = UIImage.SymbolConfiguration(pointSize: 22, weight: .medium)
+        setImage(UIImage(systemName: symbolName, withConfiguration: config), for: .normal)
+        applyTheme(theme)
+
+        var traits: UIAccessibilityTraits = [.button]
+        if props.disabled { traits.insert(.notEnabled) }
+        if props.checked == .on { traits.insert(.selected) }
+        SharedViewStyle.applyAccessibility(
+            to: self,
+            shared: shared,
+            node: node,
+            defaultLabel: props.label,
+            defaultTraits: traits
+        )
+        accessibilityValue = switch props.checked {
+        case .off: "0"
+        case .on: "1"
+        case .mixed: "mixed"
+        }
+    }
+
+    func updateAppearanceOnly(theme: UIKitTheme) {
+        applyTheme(theme)
+        setNeedsDisplay()
+    }
+
+    private func applyTheme(_ theme: UIKitTheme) {
+        tintColor = currentProps.checked == .off ? theme.palette.outline : theme.resolve(.accent, .fill)
+    }
+}
+
+public final class CheckboxUIKitBinding: UIKitComponentBinding {
+    public let codec = CheckboxCodec.shared
+    public let id: String
+    public let design: String
+    public let behaviors = ["accessible_name", "checked", "disabled", "focus", "keyboard", "toggle"]
+    public let metrics: [String: ControlMetrics] = [
+        "checkbox": ControlMetrics(inset: Edges(start: 0, top: 0, end: 0, bottom: 0), minWidth: 44, minHeight: 44),
+    ]
+
+    public init(id: String = "@perigee/uikit-checkbox", design: String = BuiltinsUIKitPlugin.design) {
+        self.id = id
+        self.design = design
+    }
+
+    public func makeView(scope: UIKitNodeScope<CheckboxProps>) -> UIView { PerigeeCheckboxView() }
+    public func updateView(_ view: UIView, scope: UIKitNodeScope<CheckboxProps>) {
+        (view as? PerigeeCheckboxView)?.configure(props: scope.props, theme: scope.theme, emitter: scope.emitter, shared: scope.shared, node: scope.node)
+    }
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<CheckboxProps>) {
+        (view as? PerigeeCheckboxView)?.updateAppearanceOnly(theme: scope.theme)
+    }
+}
+
+// MARK: - 23. Radio
+
+public final class PerigeeRadioView: UIButton {
+    private var currentProps: RadioProps = RadioCodec.shared.initial
+    private var selectHandler: (() -> Void)?
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        addAction(UIAction { [weak self] _ in self?.selectHandler?() }, for: .touchUpInside)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configure(props: RadioProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
+        currentProps = props
+        isEnabled = !props.disabled
+        alpha = props.disabled ? 0.45 : CGFloat(max(0, min(1, shared.opacity)))
+        selectHandler = { emitter.emit(RadioCodec.onSelect()) }
+        let symbolName = props.selected ? "largecircle.fill.circle" : "circle"
+        let config = UIImage.SymbolConfiguration(pointSize: 22, weight: .medium)
+        setImage(UIImage(systemName: symbolName, withConfiguration: config), for: .normal)
+        applyTheme(theme)
+
+        var traits: UIAccessibilityTraits = [.button]
+        if props.disabled { traits.insert(.notEnabled) }
+        if props.selected { traits.insert(.selected) }
+        SharedViewStyle.applyAccessibility(
+            to: self,
+            shared: shared,
+            node: node,
+            defaultLabel: props.label,
+            defaultTraits: traits
+        )
+    }
+
+    func updateAppearanceOnly(theme: UIKitTheme) {
+        applyTheme(theme)
+        setNeedsDisplay()
+    }
+
+    private func applyTheme(_ theme: UIKitTheme) {
+        tintColor = currentProps.selected ? theme.resolve(.accent, .fill) : theme.palette.outline
+    }
+}
+
+public final class RadioUIKitBinding: UIKitComponentBinding {
+    public let codec = RadioCodec.shared
+    public let id: String
+    public let design: String
+    public let behaviors = ["accessible_name", "disabled", "focus", "keyboard", "selection"]
+    public let metrics: [String: ControlMetrics] = [
+        "radio": ControlMetrics(inset: Edges(start: 0, top: 0, end: 0, bottom: 0), minWidth: 44, minHeight: 44),
+    ]
+
+    public init(id: String = "@perigee/uikit-radio", design: String = BuiltinsUIKitPlugin.design) {
+        self.id = id
+        self.design = design
+    }
+
+    public func makeView(scope: UIKitNodeScope<RadioProps>) -> UIView { PerigeeRadioView() }
+    public func updateView(_ view: UIView, scope: UIKitNodeScope<RadioProps>) {
+        (view as? PerigeeRadioView)?.configure(props: scope.props, theme: scope.theme, emitter: scope.emitter, shared: scope.shared, node: scope.node)
+    }
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<RadioProps>) {
+        (view as? PerigeeRadioView)?.updateAppearanceOnly(theme: scope.theme)
+    }
+}
+
+// MARK: - 24. Chip
+
+public final class PerigeeChipView: UIView {
+    public let mainButton = UIButton(type: .system)
+    public let dismissButton = UIButton(type: .system)
+    private var currentProps: ChipProps = ChipCodec.shared.initial
+    private var pressHandler: (() -> Void)?
+    private var dismissHandler: (() -> Void)?
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        mainButton.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .medium)
+        mainButton.titleLabel?.lineBreakMode = .byTruncatingTail
+        mainButton.addAction(UIAction { [weak self] _ in self?.pressHandler?() }, for: .touchUpInside)
+        dismissButton.setImage(PerigeeIcons.uiImage(named: "x", filled: false, pointSize: 12), for: .normal)
+        dismissButton.addAction(UIAction { [weak self] _ in self?.dismissHandler?() }, for: .touchUpInside)
+        addSubview(mainButton)
+        addSubview(dismissButton)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        let visualH = min(bounds.height, 34)
+        let top = (bounds.height - visualH) * 0.5
+        let dismissW: CGFloat = currentProps.dismissible ? 26 : 0
+        mainButton.frame = CGRect(x: 0, y: top, width: max(1, bounds.width - dismissW), height: visualH)
+        dismissButton.frame = CGRect(x: max(0, bounds.width - dismissW), y: top, width: dismissW, height: visualH)
+        layer.cornerRadius = currentProps.selected ? visualH * 0.5 : min(8, visualH * 0.5)
+    }
+
+    func configure(props: ChipProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
+        currentProps = props
+        mainButton.setTitle(props.label, for: .normal)
+        let leadIcon: String?
+        if props.variant == .filter && props.selected {
+            leadIcon = "check"
+        } else {
+            leadIcon = props.icon
+        }
+        if let icon = leadIcon, let img = PerigeeIcons.uiImage(named: icon, filled: props.selected, pointSize: 14) {
+            mainButton.setImage(img, for: .normal)
+        } else {
+            mainButton.setImage(nil, for: .normal)
+        }
+        dismissButton.isHidden = !props.dismissible
+        mainButton.isEnabled = !props.disabled
+        dismissButton.isEnabled = !props.disabled
+        alpha = props.disabled ? 0.45 : CGFloat(max(0, min(1, shared.opacity)))
+        pressHandler = { emitter.emit(ChipCodec.onPress()) }
+        dismissHandler = { emitter.emit(ChipCodec.onDismiss()) }
+        applyTheme(theme)
+
+        var traits: UIAccessibilityTraits = [.button]
+        if props.disabled { traits.insert(.notEnabled) }
+        if props.selected { traits.insert(.selected) }
+        SharedViewStyle.applyAccessibility(
+            to: mainButton,
+            shared: shared,
+            node: node,
+            defaultLabel: props.label,
+            defaultTraits: traits
+        )
+        setNeedsLayout()
+    }
+
+    func updateAppearanceOnly(theme: UIKitTheme) {
+        applyTheme(theme)
+        setNeedsDisplay()
+    }
+
+    private func applyTheme(_ theme: UIKitTheme) {
+        let bg = currentProps.selected ? theme.palette.tonal : theme.resolve(.surface, .fill)
+        let fg = currentProps.selected ? theme.palette.tonalInk : theme.resolve(.surface, .ink)
+        backgroundColor = bg
+        mainButton.setTitleColor(fg, for: .normal)
+        mainButton.tintColor = fg
+        dismissButton.tintColor = fg
+        layer.borderWidth = currentProps.selected ? 0 : 1
+        layer.borderColor = currentProps.selected ? nil : theme.palette.outline.withAlphaComponent(0.5).cgColor
+        clipsToBounds = true
+    }
+}
+
+public final class ChipUIKitBinding: UIKitComponentBinding {
+    public let codec = ChipCodec.shared
+    public let id: String
+    public let design: String
+    public let behaviors = ["accessible_name", "disabled", "focus", "keyboard", "press"]
+    public let variants = ["assist", "filter", "input", "suggestion"]
+    public let metrics: [String: ControlMetrics] = [
+        "chip.assist": ControlMetrics(inset: Edges(start: 16, top: 8, end: 16, bottom: 8), minWidth: 56, minHeight: 38),
+        "chip.filter": ControlMetrics(inset: Edges(start: 28, top: 8, end: 16, bottom: 8), minWidth: 56, minHeight: 38),
+        "chip.input": ControlMetrics(inset: Edges(start: 16, top: 8, end: 30, bottom: 8), minWidth: 56, minHeight: 38),
+        "chip.suggestion": ControlMetrics(inset: Edges(start: 16, top: 8, end: 16, bottom: 8), minWidth: 56, minHeight: 38),
+    ]
+
+    public init(id: String = "@perigee/uikit-chip", design: String = BuiltinsUIKitPlugin.design) {
+        self.id = id
+        self.design = design
+    }
+
+    public func makeView(scope: UIKitNodeScope<ChipProps>) -> UIView { PerigeeChipView() }
+    public func updateView(_ view: UIView, scope: UIKitNodeScope<ChipProps>) {
+        (view as? PerigeeChipView)?.configure(props: scope.props, theme: scope.theme, emitter: scope.emitter, shared: scope.shared, node: scope.node)
+    }
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<ChipProps>) {
+        (view as? PerigeeChipView)?.updateAppearanceOnly(theme: scope.theme)
+    }
+}
+#endif

@@ -12,7 +12,7 @@ pub const SCRIPT: &str = include_str!("../luau/builtins.luau");
 
 /// Every component of this plugin.
 pub fn components() -> Vec<ComponentSpec> {
-    vec![button::spec(), fab::spec(), floating_toolbar::spec(), image::spec(), list::spec(), loading_indicator::spec(), progress::spec(), screen::spec(), scroll::spec(), segmented::spec(), sheet::spec(), slider::spec(), split_button::spec(), stack::spec(), switch::spec(), tabs::spec(), text::spec(), text_input::spec(), view::spec()]
+    vec![button::spec(), checkbox::spec(), chip::spec(), fab::spec(), floating_toolbar::spec(), icon::spec(), icon_button::spec(), image::spec(), list::spec(), loading_indicator::spec(), progress::spec(), radio::spec(), screen::spec(), scroll::spec(), segmented::spec(), sheet::spec(), slider::spec(), split_button::spec(), stack::spec(), switch::spec(), tabs::spec(), text::spec(), text_input::spec(), view::spec()]
 }
 
 /// The platform's own button.
@@ -47,6 +47,84 @@ pub mod button {
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "disabled".into(), "focus".into(), "keyboard".into(), "press".into()],
             variants: Some(Variants { prop: PropId(2), fallbacks: vec![("outlined".into(), "tonal".into())] }),
+            grants: vec![],
+        }
+    }
+}
+
+/// A native tri-state checkbox supporting off, on, and mixed (indeterminate) states.
+pub mod checkbox {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/checkbox";
+    pub const CHECKED: PropId = PropId(1);
+    pub const DISABLED: PropId = PropId(2);
+    pub const LABEL: PropId = PropId(3);
+    pub const ON_CHANGE: EventId = EventId(1);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x27a7ed08d6e1b569,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "checked", Kind::Choice(vec!["off".into(), "on".into(), "mixed".into()])).paint().default(PropValue::Choice(0)),
+                PropSpec::new(2, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(3, "label", Kind::Str).paint(),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_change".into(), payload: vec![PropSpec::new(1, "checked", Kind::Choice(vec!["off".into(), "on".into(), "mixed".into()])).required()], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Fixed("checkbox".into()),
+            a11y: A11ySpec { role: A11yRole::Button, name_from: Some(PropId(3)) },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into(), "checked".into(), "disabled".into(), "focus".into(), "keyboard".into(), "toggle".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
+/// A compact assist, filter, input, or suggestion chip.
+pub mod chip {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/chip";
+    pub const LABEL: PropId = PropId(1);
+    pub const VARIANT: PropId = PropId(2);
+    pub const SELECTED: PropId = PropId(3);
+    pub const ICON: PropId = PropId(4);
+    pub const DISMISSIBLE: PropId = PropId(5);
+    pub const DISABLED: PropId = PropId(6);
+    pub const ON_PRESS: EventId = EventId(1);
+    pub const ON_DISMISS: EventId = EventId(2);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x29b30e0d757d2a4d,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "label", Kind::Str).required(),
+                PropSpec::new(2, "variant", Kind::Choice(vec!["assist".into(), "filter".into(), "input".into(), "suggestion".into()])).default(PropValue::Choice(0)),
+                PropSpec::new(3, "selected", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(4, "icon", Kind::Str).paint(),
+                PropSpec::new(5, "dismissible", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(6, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_press".into(), payload: vec![], positional: false },
+                EventSpec { id: EventId(2), name: "on_dismiss".into(), payload: vec![], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, frame: Some(Frame { metric: "chip".into(), by: Some(PropId(2)) }) }),
+            a11y: A11ySpec { role: A11yRole::Button, name_from: Some(PropId(1)) },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into(), "disabled".into(), "focus".into(), "keyboard".into(), "press".into()],
+            variants: Some(Variants { prop: PropId(2), fallbacks: vec![] }),
             grants: vec![],
         }
     }
@@ -119,6 +197,82 @@ pub mod floating_toolbar {
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "toolbar".into()],
             variants: None,
+            grants: vec![],
+        }
+    }
+}
+
+/// A native vector symbol icon drawn with zero external icon font dependencies.
+pub mod icon {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/icon";
+    pub const PROP_NAME: PropId = PropId(1);
+    pub const SIZE: PropId = PropId(2);
+    pub const COLOR: PropId = PropId(3);
+    pub const FILLED: PropId = PropId(4);
+    pub const LABEL: PropId = PropId(5);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x032edfa48a11448d,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "name", Kind::Str).required().paint(),
+                PropSpec::new(2, "size", Kind::Number { min: 8.0, max: 256.0 }).paint().default(PropValue::Number(24.0)),
+                PropSpec::new(3, "color", Kind::Color).paint(),
+                PropSpec::new(4, "filled", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(5, "label", Kind::Str).paint(),
+            ],
+            events: vec![
+            ],
+            children: ChildRule::None,
+            measure: Measure::Fixed("icon".into()),
+            a11y: A11ySpec { role: A11yRole::Image, name_from: Some(PropId(5)) },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
+/// A 48dp touch-target native icon button in standard, filled, tonal, or outlined form.
+pub mod icon_button {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/icon-button";
+    pub const ICON: PropId = PropId(1);
+    pub const VARIANT: PropId = PropId(2);
+    pub const SELECTED: PropId = PropId(3);
+    pub const DISABLED: PropId = PropId(4);
+    pub const LABEL: PropId = PropId(5);
+    pub const ON_PRESS: EventId = EventId(1);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x1be96419200b0d32,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "icon", Kind::Str).required().paint(),
+                PropSpec::new(2, "variant", Kind::Choice(vec!["standard".into(), "filled".into(), "tonal".into(), "outlined".into()])).paint().default(PropValue::Choice(0)),
+                PropSpec::new(3, "selected", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(4, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(5, "label", Kind::Str).paint(),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_press".into(), payload: vec![], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Fixed("icon_button".into()),
+            a11y: A11ySpec { role: A11yRole::Button, name_from: Some(PropId(5)) },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into(), "disabled".into(), "focus".into(), "keyboard".into(), "press".into()],
+            variants: Some(Variants { prop: PropId(2), fallbacks: vec![("outlined".into(), "tonal".into())] }),
             grants: vec![],
         }
     }
@@ -247,12 +401,14 @@ pub mod progress {
     pub const COLOR: PropId = PropId(3);
     pub const LABEL: PropId = PropId(4);
     pub const WAVY: PropId = PropId(5);
+    pub const SHOW_STOP: PropId = PropId(6);
+    pub const THRESHOLD: PropId = PropId(7);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x1d68775be289452e,
+            fingerprint: 0x10e2cb8ba33ff26d,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "value", Kind::Number { min: f64::MIN, max: f64::MAX }).paint(),
@@ -260,6 +416,8 @@ pub mod progress {
                 PropSpec::new(3, "color", Kind::Color).paint(),
                 PropSpec::new(4, "label", Kind::Str).paint(),
                 PropSpec::new(5, "wavy", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(6, "show_stop", Kind::Bool).paint().default(PropValue::Bool(true)),
+                PropSpec::new(7, "threshold", Kind::Number { min: 0.0, max: 1.0 }).paint(),
             ],
             events: vec![
             ],
@@ -269,6 +427,41 @@ pub mod progress {
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "progress".into()],
             variants: Some(Variants { prop: PropId(2), fallbacks: vec![] }),
+            grants: vec![],
+        }
+    }
+}
+
+/// A native single-selection radio button.
+pub mod radio {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/radio";
+    pub const SELECTED: PropId = PropId(1);
+    pub const DISABLED: PropId = PropId(2);
+    pub const LABEL: PropId = PropId(3);
+    pub const ON_SELECT: EventId = EventId(1);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x0283090fa99fba48,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "selected", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(2, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(3, "label", Kind::Str).paint(),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_select".into(), payload: vec![], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Fixed("radio".into()),
+            a11y: A11ySpec { role: A11yRole::Button, name_from: Some(PropId(3)) },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into(), "disabled".into(), "focus".into(), "keyboard".into(), "selection".into()],
+            variants: None,
             grants: vec![],
         }
     }
@@ -349,19 +542,23 @@ pub mod segmented {
     pub const SELECTED: PropId = PropId(2);
     pub const DISABLED: PropId = PropId(3);
     pub const LABEL: PropId = PropId(4);
+    pub const ICONS: PropId = PropId(5);
+    pub const SHOW_CHECK: PropId = PropId(6);
     pub const ON_CHANGE: EventId = EventId(1);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x5593f1450100f642,
+            fingerprint: 0x34f98fc90c14a1f1,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "options", Kind::Str).required(),
                 PropSpec::new(2, "selected", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(3, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(4, "label", Kind::Str).paint(),
+                PropSpec::new(5, "icons", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(6, "show_check", Kind::Bool).paint().default(PropValue::Bool(true)),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_change".into(), payload: vec![PropSpec::new(1, "value", Kind::Str).required(), PropSpec::new(2, "index", Kind::Int { min: 0, max: i32::MAX }).required()], positional: false },
@@ -575,17 +772,21 @@ pub mod tabs {
     pub const NAME: &str = "@perigee/tabs";
     pub const SELECTED: PropId = PropId(1);
     pub const LABELS: PropId = PropId(2);
+    pub const ICONS: PropId = PropId(3);
+    pub const BADGES: PropId = PropId(4);
     pub const ON_SELECT: EventId = EventId(1);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x4c4a488ab7d40451,
+            fingerprint: 0x682f98b24a290091,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "selected", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(2, "labels", Kind::Str).default(PropValue::Str("".into())),
+                PropSpec::new(3, "icons", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(4, "badges", Kind::Str).paint().default(PropValue::Str("".into())),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_select".into(), payload: vec![PropSpec::new(1, "tab", Kind::Str).required()], positional: false },

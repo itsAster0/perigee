@@ -239,6 +239,385 @@
         {
           "behaviors": [
             "accessible_name",
+            "checked",
+            "disabled",
+            "focus",
+            "keyboard",
+            "toggle"
+          ],
+          "component": "@perigee/checkbox",
+          "design": "@fixture/design",
+          "fingerprint": "27a7ed08d6e1b569",
+          "id": "@perigee/checkbox-fixture",
+          "variants": []
+        }
+      ],
+      "component": "@perigee/checkbox",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "checked",
+              "disabled",
+              "focus",
+              "keyboard",
+              "toggle"
+            ],
+            "component": "@perigee/checkbox",
+            "design": "@fixture/design",
+            "fingerprint": "27a7ed08d6e1b568",
+            "id": "@perigee/checkbox-fixture",
+            "variants": []
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "checked",
+              "disabled",
+              "focus",
+              "keyboard",
+              "toggle"
+            ],
+            "component": "@perigee/checkbox",
+            "design": "@fixture/design",
+            "fingerprint": "27a7ed08d6e1b569",
+            "id": "@perigee/checkbox-fixture",
+            "variants": []
+          },
+          "why": "behavior accessible_name"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard",
+              "toggle"
+            ],
+            "component": "@perigee/checkbox",
+            "design": "@fixture/design",
+            "fingerprint": "27a7ed08d6e1b569",
+            "id": "@perigee/checkbox-fixture",
+            "variants": []
+          },
+          "why": "behavior checked"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "checked",
+              "focus",
+              "keyboard",
+              "toggle"
+            ],
+            "component": "@perigee/checkbox",
+            "design": "@fixture/design",
+            "fingerprint": "27a7ed08d6e1b569",
+            "id": "@perigee/checkbox-fixture",
+            "variants": []
+          },
+          "why": "behavior disabled"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "checked",
+              "disabled",
+              "keyboard",
+              "toggle"
+            ],
+            "component": "@perigee/checkbox",
+            "design": "@fixture/design",
+            "fingerprint": "27a7ed08d6e1b569",
+            "id": "@perigee/checkbox-fixture",
+            "variants": []
+          },
+          "why": "behavior focus"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "checked",
+              "disabled",
+              "focus",
+              "toggle"
+            ],
+            "component": "@perigee/checkbox",
+            "design": "@fixture/design",
+            "fingerprint": "27a7ed08d6e1b569",
+            "id": "@perigee/checkbox-fixture",
+            "variants": []
+          },
+          "why": "behavior keyboard"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "checked",
+              "disabled",
+              "focus",
+              "keyboard"
+            ],
+            "component": "@perigee/checkbox",
+            "design": "@fixture/design",
+            "fingerprint": "27a7ed08d6e1b569",
+            "id": "@perigee/checkbox-fixture",
+            "variants": []
+          },
+          "why": "behavior toggle"
+        }
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "behaviors": [
+            "accessible_name",
+            "disabled",
+            "focus",
+            "keyboard",
+            "press"
+          ],
+          "component": "@perigee/chip",
+          "design": "@fixture/design",
+          "fingerprint": "29b30e0d757d2a4d",
+          "id": "@perigee/chip-fixture",
+          "variants": [
+            "assist",
+            "filter",
+            "input",
+            "suggestion"
+          ]
+        }
+      ],
+      "component": "@perigee/chip",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/chip",
+            "design": "@fixture/design",
+            "fingerprint": "29b30e0d757d2a4c",
+            "id": "@perigee/chip-fixture",
+            "variants": [
+              "assist",
+              "filter",
+              "input",
+              "suggestion"
+            ]
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "disabled",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/chip",
+            "design": "@fixture/design",
+            "fingerprint": "29b30e0d757d2a4d",
+            "id": "@perigee/chip-fixture",
+            "variants": [
+              "assist",
+              "filter",
+              "input",
+              "suggestion"
+            ]
+          },
+          "why": "behavior accessible_name"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/chip",
+            "design": "@fixture/design",
+            "fingerprint": "29b30e0d757d2a4d",
+            "id": "@perigee/chip-fixture",
+            "variants": [
+              "assist",
+              "filter",
+              "input",
+              "suggestion"
+            ]
+          },
+          "why": "behavior disabled"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/chip",
+            "design": "@fixture/design",
+            "fingerprint": "29b30e0d757d2a4d",
+            "id": "@perigee/chip-fixture",
+            "variants": [
+              "assist",
+              "filter",
+              "input",
+              "suggestion"
+            ]
+          },
+          "why": "behavior focus"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "press"
+            ],
+            "component": "@perigee/chip",
+            "design": "@fixture/design",
+            "fingerprint": "29b30e0d757d2a4d",
+            "id": "@perigee/chip-fixture",
+            "variants": [
+              "assist",
+              "filter",
+              "input",
+              "suggestion"
+            ]
+          },
+          "why": "behavior keyboard"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard"
+            ],
+            "component": "@perigee/chip",
+            "design": "@fixture/design",
+            "fingerprint": "29b30e0d757d2a4d",
+            "id": "@perigee/chip-fixture",
+            "variants": [
+              "assist",
+              "filter",
+              "input",
+              "suggestion"
+            ]
+          },
+          "why": "behavior press"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/chip",
+            "design": "@fixture/design",
+            "fingerprint": "29b30e0d757d2a4d",
+            "id": "@perigee/chip-fixture",
+            "variants": [
+              "filter",
+              "input",
+              "suggestion"
+            ]
+          },
+          "why": "variant assist"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/chip",
+            "design": "@fixture/design",
+            "fingerprint": "29b30e0d757d2a4d",
+            "id": "@perigee/chip-fixture",
+            "variants": [
+              "assist",
+              "input",
+              "suggestion"
+            ]
+          },
+          "why": "variant filter"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/chip",
+            "design": "@fixture/design",
+            "fingerprint": "29b30e0d757d2a4d",
+            "id": "@perigee/chip-fixture",
+            "variants": [
+              "assist",
+              "filter",
+              "suggestion"
+            ]
+          },
+          "why": "variant input"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/chip",
+            "design": "@fixture/design",
+            "fingerprint": "29b30e0d757d2a4d",
+            "id": "@perigee/chip-fixture",
+            "variants": [
+              "assist",
+              "filter",
+              "input"
+            ]
+          },
+          "why": "variant suggestion"
+        }
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "behaviors": [
+            "accessible_name",
             "disabled",
             "focus",
             "keyboard",
@@ -504,6 +883,281 @@
           "behaviors": [
             "accessible_name"
           ],
+          "component": "@perigee/icon",
+          "design": "@fixture/design",
+          "fingerprint": "032edfa48a11448d",
+          "id": "@perigee/icon-fixture",
+          "variants": []
+        }
+      ],
+      "component": "@perigee/icon",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name"
+            ],
+            "component": "@perigee/icon",
+            "design": "@fixture/design",
+            "fingerprint": "032edfa48a11448c",
+            "id": "@perigee/icon-fixture",
+            "variants": []
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [],
+            "component": "@perigee/icon",
+            "design": "@fixture/design",
+            "fingerprint": "032edfa48a11448d",
+            "id": "@perigee/icon-fixture",
+            "variants": []
+          },
+          "why": "behavior accessible_name"
+        }
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "behaviors": [
+            "accessible_name",
+            "disabled",
+            "focus",
+            "keyboard",
+            "press"
+          ],
+          "component": "@perigee/icon-button",
+          "design": "@fixture/design",
+          "fingerprint": "1be96419200b0d32",
+          "id": "@perigee/icon-button-fixture",
+          "variants": [
+            "standard",
+            "filled",
+            "tonal",
+            "outlined"
+          ]
+        },
+        {
+          "behaviors": [
+            "accessible_name",
+            "disabled",
+            "focus",
+            "keyboard",
+            "press"
+          ],
+          "component": "@perigee/icon-button",
+          "design": "@fixture/design",
+          "fingerprint": "1be96419200b0d32",
+          "id": "@perigee/icon-button-fixture",
+          "variants": [
+            "standard",
+            "filled",
+            "tonal"
+          ]
+        }
+      ],
+      "component": "@perigee/icon-button",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/icon-button",
+            "design": "@fixture/design",
+            "fingerprint": "1be96419200b0d33",
+            "id": "@perigee/icon-button-fixture",
+            "variants": [
+              "standard",
+              "filled",
+              "tonal",
+              "outlined"
+            ]
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "disabled",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/icon-button",
+            "design": "@fixture/design",
+            "fingerprint": "1be96419200b0d32",
+            "id": "@perigee/icon-button-fixture",
+            "variants": [
+              "standard",
+              "filled",
+              "tonal",
+              "outlined"
+            ]
+          },
+          "why": "behavior accessible_name"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/icon-button",
+            "design": "@fixture/design",
+            "fingerprint": "1be96419200b0d32",
+            "id": "@perigee/icon-button-fixture",
+            "variants": [
+              "standard",
+              "filled",
+              "tonal",
+              "outlined"
+            ]
+          },
+          "why": "behavior disabled"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/icon-button",
+            "design": "@fixture/design",
+            "fingerprint": "1be96419200b0d32",
+            "id": "@perigee/icon-button-fixture",
+            "variants": [
+              "standard",
+              "filled",
+              "tonal",
+              "outlined"
+            ]
+          },
+          "why": "behavior focus"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "press"
+            ],
+            "component": "@perigee/icon-button",
+            "design": "@fixture/design",
+            "fingerprint": "1be96419200b0d32",
+            "id": "@perigee/icon-button-fixture",
+            "variants": [
+              "standard",
+              "filled",
+              "tonal",
+              "outlined"
+            ]
+          },
+          "why": "behavior keyboard"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard"
+            ],
+            "component": "@perigee/icon-button",
+            "design": "@fixture/design",
+            "fingerprint": "1be96419200b0d32",
+            "id": "@perigee/icon-button-fixture",
+            "variants": [
+              "standard",
+              "filled",
+              "tonal",
+              "outlined"
+            ]
+          },
+          "why": "behavior press"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/icon-button",
+            "design": "@fixture/design",
+            "fingerprint": "1be96419200b0d32",
+            "id": "@perigee/icon-button-fixture",
+            "variants": [
+              "filled",
+              "tonal",
+              "outlined"
+            ]
+          },
+          "why": "variant standard"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/icon-button",
+            "design": "@fixture/design",
+            "fingerprint": "1be96419200b0d32",
+            "id": "@perigee/icon-button-fixture",
+            "variants": [
+              "standard",
+              "tonal",
+              "outlined"
+            ]
+          },
+          "why": "variant filled"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard",
+              "press"
+            ],
+            "component": "@perigee/icon-button",
+            "design": "@fixture/design",
+            "fingerprint": "1be96419200b0d32",
+            "id": "@perigee/icon-button-fixture",
+            "variants": [
+              "standard",
+              "filled",
+              "outlined"
+            ]
+          },
+          "why": "variant tonal"
+        }
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "behaviors": [
+            "accessible_name"
+          ],
           "component": "@perigee/image",
           "design": "@fixture/design",
           "fingerprint": "52b0b428b69dbcea",
@@ -664,7 +1318,7 @@
           ],
           "component": "@perigee/progress",
           "design": "@fixture/design",
-          "fingerprint": "1d68775be289452e",
+          "fingerprint": "10e2cb8ba33ff26d",
           "id": "@perigee/progress-fixture",
           "variants": [
             "linear",
@@ -682,7 +1336,7 @@
             ],
             "component": "@perigee/progress",
             "design": "@fixture/design",
-            "fingerprint": "1d68775be289452f",
+            "fingerprint": "10e2cb8ba33ff26c",
             "id": "@perigee/progress-fixture",
             "variants": [
               "linear",
@@ -698,7 +1352,7 @@
             ],
             "component": "@perigee/progress",
             "design": "@fixture/design",
-            "fingerprint": "1d68775be289452e",
+            "fingerprint": "10e2cb8ba33ff26d",
             "id": "@perigee/progress-fixture",
             "variants": [
               "linear",
@@ -714,7 +1368,7 @@
             ],
             "component": "@perigee/progress",
             "design": "@fixture/design",
-            "fingerprint": "1d68775be289452e",
+            "fingerprint": "10e2cb8ba33ff26d",
             "id": "@perigee/progress-fixture",
             "variants": [
               "linear",
@@ -731,7 +1385,7 @@
             ],
             "component": "@perigee/progress",
             "design": "@fixture/design",
-            "fingerprint": "1d68775be289452e",
+            "fingerprint": "10e2cb8ba33ff26d",
             "id": "@perigee/progress-fixture",
             "variants": [
               "circular"
@@ -747,13 +1401,131 @@
             ],
             "component": "@perigee/progress",
             "design": "@fixture/design",
-            "fingerprint": "1d68775be289452e",
+            "fingerprint": "10e2cb8ba33ff26d",
             "id": "@perigee/progress-fixture",
             "variants": [
               "linear"
             ]
           },
           "why": "variant circular"
+        }
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "behaviors": [
+            "accessible_name",
+            "disabled",
+            "focus",
+            "keyboard",
+            "selection"
+          ],
+          "component": "@perigee/radio",
+          "design": "@fixture/design",
+          "fingerprint": "0283090fa99fba48",
+          "id": "@perigee/radio-fixture",
+          "variants": []
+        }
+      ],
+      "component": "@perigee/radio",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard",
+              "selection"
+            ],
+            "component": "@perigee/radio",
+            "design": "@fixture/design",
+            "fingerprint": "0283090fa99fba49",
+            "id": "@perigee/radio-fixture",
+            "variants": []
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "disabled",
+              "focus",
+              "keyboard",
+              "selection"
+            ],
+            "component": "@perigee/radio",
+            "design": "@fixture/design",
+            "fingerprint": "0283090fa99fba48",
+            "id": "@perigee/radio-fixture",
+            "variants": []
+          },
+          "why": "behavior accessible_name"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "focus",
+              "keyboard",
+              "selection"
+            ],
+            "component": "@perigee/radio",
+            "design": "@fixture/design",
+            "fingerprint": "0283090fa99fba48",
+            "id": "@perigee/radio-fixture",
+            "variants": []
+          },
+          "why": "behavior disabled"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "keyboard",
+              "selection"
+            ],
+            "component": "@perigee/radio",
+            "design": "@fixture/design",
+            "fingerprint": "0283090fa99fba48",
+            "id": "@perigee/radio-fixture",
+            "variants": []
+          },
+          "why": "behavior focus"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "selection"
+            ],
+            "component": "@perigee/radio",
+            "design": "@fixture/design",
+            "fingerprint": "0283090fa99fba48",
+            "id": "@perigee/radio-fixture",
+            "variants": []
+          },
+          "why": "behavior keyboard"
+        },
+        {
+          "provider": {
+            "behaviors": [
+              "accessible_name",
+              "disabled",
+              "focus",
+              "keyboard"
+            ],
+            "component": "@perigee/radio",
+            "design": "@fixture/design",
+            "fingerprint": "0283090fa99fba48",
+            "id": "@perigee/radio-fixture",
+            "variants": []
+          },
+          "why": "behavior selection"
         }
       ]
     },
@@ -868,7 +1640,7 @@
           ],
           "component": "@perigee/segmented",
           "design": "@fixture/design",
-          "fingerprint": "5593f1450100f642",
+          "fingerprint": "34f98fc90c14a1f1",
           "id": "@perigee/segmented-fixture",
           "variants": []
         }
@@ -886,7 +1658,7 @@
             ],
             "component": "@perigee/segmented",
             "design": "@fixture/design",
-            "fingerprint": "5593f1450100f643",
+            "fingerprint": "34f98fc90c14a1f0",
             "id": "@perigee/segmented-fixture",
             "variants": []
           },
@@ -902,7 +1674,7 @@
             ],
             "component": "@perigee/segmented",
             "design": "@fixture/design",
-            "fingerprint": "5593f1450100f642",
+            "fingerprint": "34f98fc90c14a1f1",
             "id": "@perigee/segmented-fixture",
             "variants": []
           },
@@ -918,7 +1690,7 @@
             ],
             "component": "@perigee/segmented",
             "design": "@fixture/design",
-            "fingerprint": "5593f1450100f642",
+            "fingerprint": "34f98fc90c14a1f1",
             "id": "@perigee/segmented-fixture",
             "variants": []
           },
@@ -934,7 +1706,7 @@
             ],
             "component": "@perigee/segmented",
             "design": "@fixture/design",
-            "fingerprint": "5593f1450100f642",
+            "fingerprint": "34f98fc90c14a1f1",
             "id": "@perigee/segmented-fixture",
             "variants": []
           },
@@ -950,7 +1722,7 @@
             ],
             "component": "@perigee/segmented",
             "design": "@fixture/design",
-            "fingerprint": "5593f1450100f642",
+            "fingerprint": "34f98fc90c14a1f1",
             "id": "@perigee/segmented-fixture",
             "variants": []
           },
@@ -966,7 +1738,7 @@
             ],
             "component": "@perigee/segmented",
             "design": "@fixture/design",
-            "fingerprint": "5593f1450100f642",
+            "fingerprint": "34f98fc90c14a1f1",
             "id": "@perigee/segmented-fixture",
             "variants": []
           },
@@ -1593,7 +2365,7 @@
           ],
           "component": "@perigee/tabs",
           "design": "@fixture/design",
-          "fingerprint": "4c4a488ab7d40451",
+          "fingerprint": "682f98b24a290091",
           "id": "@perigee/tabs-fixture",
           "variants": []
         }
@@ -1608,7 +2380,7 @@
             ],
             "component": "@perigee/tabs",
             "design": "@fixture/design",
-            "fingerprint": "4c4a488ab7d40450",
+            "fingerprint": "682f98b24a290090",
             "id": "@perigee/tabs-fixture",
             "variants": []
           },
@@ -1621,7 +2393,7 @@
             ],
             "component": "@perigee/tabs",
             "design": "@fixture/design",
-            "fingerprint": "4c4a488ab7d40451",
+            "fingerprint": "682f98b24a290091",
             "id": "@perigee/tabs-fixture",
             "variants": []
           },
@@ -1634,7 +2406,7 @@
             ],
             "component": "@perigee/tabs",
             "design": "@fixture/design",
-            "fingerprint": "4c4a488ab7d40451",
+            "fingerprint": "682f98b24a290091",
             "id": "@perigee/tabs-fixture",
             "variants": []
           },

@@ -73,7 +73,12 @@ fn rust_component(out: &mut String, component: &Component) {
     line!(out, "pub mod {} {{\n    use super::*;\n", module(component));
     line!(out, "    pub const NAME: &str = {:?};", spec.name);
     for prop in &spec.props {
-        let name = prop.name.to_uppercase();
+        let upper = prop.name.to_uppercase();
+        let name = if upper == "NAME" {
+            "PROP_NAME".to_owned()
+        } else {
+            upper
+        };
         line!(out, "    pub const {name}: PropId = PropId({});", prop.id.0);
     }
     for event in &spec.events {
@@ -362,9 +367,43 @@ pub fn luau(plugin: &Plugin) -> String {
     for component in &plugin.components {
         luau_types(&mut out, component, &aliases);
     }
+    let shared_entries = |groups: &[Group]| -> Vec<(String, Vec<u16>)> {
+        let short = shorthands(groups).map(|short| {
+            (
+                short.name.to_owned(),
+                short.fields.iter().map(|id| id.0).collect(),
+            )
+        });
+        let long = group(groups)
+            .into_iter()
+            .map(|field| (field.prop.name.to_string(), vec![field.prop.id.0]));
+        short.chain(long).collect()
+    };
+    let mut style_tables: Vec<(Vec<Group>, String)> = Vec::new();
+    for component in &plugin.components {
+        if !style_tables
+            .iter()
+            .any(|(g, _)| g == &component.spec.groups)
+        {
+            let idx = style_tables.len();
+            style_tables.push((component.spec.groups.clone(), format!("_style_{idx}")));
+        }
+    }
+    if !plugin.components.is_empty() {
+        out.push('\n');
+        luau_shared_table(&mut out, "_a11y", &shared_entries(&[Group::A11y]));
+        for (groups, var_name) in &style_tables {
+            luau_shared_table(&mut out, var_name, &shared_entries(groups));
+        }
+    }
     out += "\nreturn table.freeze({\n";
     for component in &plugin.components {
-        luau_constructor(&mut out, component);
+        let style_var = &style_tables
+            .iter()
+            .find(|(g, _)| g == &component.spec.groups)
+            .expect("registered style table")
+            .1;
+        luau_constructor(&mut out, component, style_var);
     }
     out + "})\n"
 }
@@ -580,23 +619,25 @@ fn luau_ids(out: &mut String, name: &str, entries: &[(String, Vec<u16>)]) {
     line!(out, "\t\t}},");
 }
 
-fn luau_constructor(out: &mut String, component: &Component) {
+fn luau_shared_table(out: &mut String, var_name: &str, entries: &[(String, Vec<u16>)]) {
+    if entries.is_empty() {
+        line!(out, "local {var_name}: {{ [string]: {{ number }} }} = {{}}");
+        return line!(out, "table.freeze({var_name})");
+    }
+    line!(out, "local {var_name}: {{ [string]: {{ number }} }} = {{");
+    for (name, ids) in entries {
+        let ids: Vec<_> = ids.iter().map(u16::to_string).collect();
+        line!(out, "\t{name} = {{ {} }},", ids.join(", "));
+    }
+    line!(out, "}}");
+    line!(out, "table.freeze({var_name})");
+}
+
+fn luau_constructor(out: &mut String, component: &Component, style_var: &str) {
     let (name, spec) = (&component.luau, &component.spec);
     let own: Vec<_> = (spec.props.iter())
         .map(|prop| (prop.name.to_string(), vec![prop.id.0]))
         .collect();
-    let shared = |groups: &[Group]| -> Vec<_> {
-        let short = shorthands(groups).map(|short| {
-            (
-                short.name.to_owned(),
-                short.fields.iter().map(|id| id.0).collect(),
-            )
-        });
-        let long = group(groups)
-            .into_iter()
-            .map(|field| (field.prop.name.to_string(), vec![field.prop.id.0]));
-        short.chain(long).collect()
-    };
     let required: Vec<_> = (spec.props.iter())
         .filter(|prop| prop.required)
         .map(|prop| format!("{:?}", prop.name))
@@ -612,8 +653,8 @@ fn luau_constructor(out: &mut String, component: &Component) {
     line!(out, "\t\tchildren = {children:?},");
     luau_ids(out, "props", &own);
     line!(out, "\t\trequired = {{ {} }},", required.join(", "));
-    luau_ids(out, "style", &shared(&spec.groups));
-    luau_ids(out, "a11y", &shared(&[Group::A11y]));
+    line!(out, "\t\tstyle = {style_var},");
+    line!(out, "\t\ta11y = _a11y,");
     let events: Vec<_> = (spec.events.iter())
         .map(|event| format!("{} = {}", event.name, event.id.0))
         .collect();

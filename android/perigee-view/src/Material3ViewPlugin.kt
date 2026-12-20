@@ -56,6 +56,10 @@ class Material3ViewPlugin : PerigeeViewPlugin {
         registrar.component(Material3FloatingToolbarBinding)
         registrar.component(Material3SplitButtonBinding)
         registrar.component(Material3FabBinding)
+        registrar.component(Material3IconButtonBinding)
+        registrar.component(Material3CheckboxBinding)
+        registrar.component(Material3RadioBinding)
+        registrar.component(Material3ChipBinding)
     }
 
     companion object {
@@ -74,6 +78,10 @@ class Material3ViewPlugin : PerigeeViewPlugin {
         const val FLOATING_TOOLBAR: String = "@perigee/m3-floating-toolbar"
         const val SPLIT_BUTTON: String = "@perigee/m3-split-button"
         const val FAB: String = "@perigee/m3-fab"
+        const val ICON_BUTTON: String = "@perigee/m3-icon-button"
+        const val CHECKBOX: String = "@perigee/m3-checkbox"
+        const val RADIO: String = "@perigee/m3-radio"
+        const val CHIP: String = "@perigee/m3-chip"
 
         /** Material 3 Expressive shape corner scale in dp (`ShapeTokens.kt`). */
         const val CORNER_EXTRA_SMALL_DP: Float = Material3ShapeScale.EXTRA_SMALL_DP
@@ -370,6 +378,7 @@ class Material3ButtonView(context: Context) : View(context) {
         val env = textEnv
         val style = resolveTextStyle(props.variant.textRecipe(), env?.styles ?: Material3ViewPlugin.TEXT_STYLES)
         labelPaint.textSize = spToPx(style.fontSizeSp, hostDensity, env?.fontScale ?: 1f, env?.displayMetrics)
+        labelPaint.typeface = resolvedLabelTypeface(env, style.fontWeight)
         labelPaint.color = argbWithAlpha(colors.ink, disabledAlpha)
         val fm = labelPaint.fontMetrics
         val baseline = h / 2f - (fm.ascent + fm.descent) / 2f

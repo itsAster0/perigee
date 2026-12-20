@@ -111,12 +111,12 @@ class M2ControlsTest {
 
     @Suppress("UNCHECKED_CAST")
     @Test
-    fun all_19_builtins_match_providers_fixture_and_reject_text_label_for_text_input() {
+    fun all_24_builtins_match_providers_fixture_and_reject_text_label_for_text_input() {
         var root = File("").absoluteFile
         while (!File(root, "crates").exists()) root = root.parentFile!!
         val file = File(root, "crates/perigee-builtins/generated/fixtures/providers.json")
         val cases = (Json(file.readText()).value() as Map<String, List<Map<String, Any?>>>).getValue("cases")
-        assertEquals(19, cases.size, "4 M1 + 9 M2 + 6 expressive built-ins")
+        assertEquals(24, cases.size, "4 M1 + 9 M2 + 11 M3 Expressive built-ins")
 
         val registry = PlatformRegistry(
             listOf(
@@ -127,12 +127,12 @@ class M2ControlsTest {
             design = BuiltinsPlatformPlugin.DESIGN,
         )
         val choices = allBuiltinChoices(registry)
-        assertEquals(19, choices.size)
+        assertEquals(24, choices.size)
         val selected = registry.select(choices)
         val byName = selected.associateBy { it.codec.name }
 
         // Fixed control metrics declared by built-in controls match Surroundings defaults.
-        for (metric in listOf("switch", "slider", "image", "segmented", "progress", "loading_indicator")) {
+        for (metric in listOf("switch", "slider", "image", "segmented", "progress", "loading_indicator", "icon", "icon_button", "checkbox", "radio")) {
             assertTrue(metric in DEFAULT_CONTROL_METRICS, "default metric $metric")
         }
         assertTrue("switch" in byName.getValue("@perigee/switch").metrics)
@@ -143,6 +143,11 @@ class M2ControlsTest {
         assertTrue("loading_indicator" in byName.getValue("@perigee/loading-indicator").metrics)
         assertTrue("split_button.filled" in byName.getValue("@perigee/split-button").metrics)
         assertTrue("fab.medium" in byName.getValue("@perigee/fab").metrics)
+        assertTrue("icon" in byName.getValue("@perigee/icon").metrics)
+        assertTrue("icon_button" in byName.getValue("@perigee/icon-button").metrics)
+        assertTrue("checkbox" in byName.getValue("@perigee/checkbox").metrics)
+        assertTrue("radio" in byName.getValue("@perigee/radio").metrics)
+        assertTrue("chip.filter" in byName.getValue("@perigee/chip").metrics)
 
         // Offering @perigee/compose-text (a display label) for @perigee/text-input MUST be rejected.
         val wrongComp = assertFailsWith<IllegalArgumentException> {

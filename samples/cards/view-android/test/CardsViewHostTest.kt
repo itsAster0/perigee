@@ -49,6 +49,11 @@ class CardsViewHostTest {
         ComponentChoice("@perigee/floating-toolbar", ViewBuiltinsPlugin.FLOATING_TOOLBAR),
         ComponentChoice("@perigee/split-button", ViewBuiltinsPlugin.SPLIT_BUTTON),
         ComponentChoice("@perigee/fab", ViewBuiltinsPlugin.FAB),
+        ComponentChoice("@perigee/icon", ViewBuiltinsPlugin.ICON),
+        ComponentChoice("@perigee/icon-button", ViewBuiltinsPlugin.ICON_BUTTON),
+        ComponentChoice("@perigee/checkbox", ViewBuiltinsPlugin.CHECKBOX),
+        ComponentChoice("@perigee/radio", ViewBuiltinsPlugin.RADIO),
+        ComponentChoice("@perigee/chip", ViewBuiltinsPlugin.CHIP),
     )
 
     @Test
@@ -87,6 +92,11 @@ class CardsViewHostTest {
         assertEquals(Material3ViewPlugin.FLOATING_TOOLBAR, material3["@perigee/floating-toolbar"])
         assertEquals(Material3ViewPlugin.SPLIT_BUTTON, material3["@perigee/split-button"])
         assertEquals(Material3ViewPlugin.FAB, material3["@perigee/fab"])
+        assertEquals(Material3ViewPlugin.ICON_BUTTON, material3["@perigee/icon-button"])
+        assertEquals(Material3ViewPlugin.CHECKBOX, material3["@perigee/checkbox"])
+        assertEquals(Material3ViewPlugin.RADIO, material3["@perigee/radio"])
+        assertEquals(Material3ViewPlugin.CHIP, material3["@perigee/chip"])
+        assertEquals(ViewBuiltinsPlugin.ICON, material3["@perigee/icon"])
         assertEquals(ViewBuiltinsPlugin.TEXT, material3["@perigee/text"])
         assertEquals(ViewBuiltinsPlugin.SCROLL, material3["@perigee/scroll"])
 

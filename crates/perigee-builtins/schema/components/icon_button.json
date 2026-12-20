@@ -1,0 +1,22 @@
+{
+  "component": "@perigee/icon-button",
+  "luau": "IconButton",
+  "version": "1.0",
+  "doc": "A 48dp touch-target native icon button in standard, filled, tonal, or outlined form.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": { "fixed": { "metric": "icon_button" } },
+  "a11y": { "role": "button", "name_from": "label" },
+  "behaviors": ["accessible_name", "disabled", "focus", "keyboard", "press"],
+  "variants": { "prop": "variant", "fallbacks": { "outlined": "tonal" } },
+  "props": [
+    { "id": 1, "name": "icon", "type": "string", "required": true, "effect": "paint" },
+    { "id": 2, "name": "variant", "type": { "choice": ["standard", "filled", "tonal", "outlined"] }, "default": "standard", "effect": "paint" },
+    { "id": 3, "name": "selected", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 4, "name": "disabled", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 5, "name": "label", "type": "string", "effect": "paint", "doc": "Accessible name for the icon button." }
+  ],
+  "events": [
+    { "id": 1, "name": "on_press" }
+  ]
+}

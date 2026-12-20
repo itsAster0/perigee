@@ -51,6 +51,86 @@ public object ButtonCodec : ComponentCodec<ButtonProps> {
     public fun onPress(): EventPayload = EventPayload.of(ON_PRESS)
 }
 
+public enum class CheckboxChecked { Off, On, Mixed }
+
+public enum class CheckboxOnChangeChecked { Off, On, Mixed }
+
+/** A native tri-state checkbox supporting off, on, and mixed (indeterminate) states. */
+public data class CheckboxProps(
+    val checked: CheckboxChecked = CheckboxChecked.Off,
+    val disabled: Boolean = false,
+    val label: String? = null,
+)
+
+public object CheckboxCodec : ComponentCodec<CheckboxProps> {
+    override val name: String = "@perigee/checkbox"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 2857513110810506601L
+    override val initial: CheckboxProps = CheckboxProps()
+    public const val ON_CHANGE: Int = 1
+
+    override fun set(props: CheckboxProps, id: Int, value: PropValue): CheckboxProps = when (id) {
+        1 -> props.copy(checked = value.choice(CheckboxChecked.entries))
+        2 -> props.copy(disabled = value.bool())
+        3 -> props.copy(label = value.string())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: CheckboxProps, id: Int): CheckboxProps = when (id) {
+        1 -> props.copy(checked = initial.checked)
+        2 -> props.copy(disabled = initial.disabled)
+        3 -> props.copy(label = initial.label)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onChange(checked: CheckboxOnChangeChecked): EventPayload = EventPayload.of(ON_CHANGE, 1 to checked)
+}
+
+public enum class ChipVariant { Assist, Filter, Input, Suggestion }
+
+/** A compact assist, filter, input, or suggestion chip. */
+public data class ChipProps(
+    val label: String = "",
+    val variant: ChipVariant = ChipVariant.Assist,
+    val selected: Boolean = false,
+    val icon: String? = null,
+    val dismissible: Boolean = false,
+    val disabled: Boolean = false,
+)
+
+public object ChipCodec : ComponentCodec<ChipProps> {
+    override val name: String = "@perigee/chip"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 3004760827354753613L
+    override val initial: ChipProps = ChipProps()
+    public const val ON_PRESS: Int = 1
+    public const val ON_DISMISS: Int = 2
+
+    override fun set(props: ChipProps, id: Int, value: PropValue): ChipProps = when (id) {
+        1 -> props.copy(label = value.string())
+        2 -> props.copy(variant = value.choice(ChipVariant.entries))
+        3 -> props.copy(selected = value.bool())
+        4 -> props.copy(icon = value.string())
+        5 -> props.copy(dismissible = value.bool())
+        6 -> props.copy(disabled = value.bool())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: ChipProps, id: Int): ChipProps = when (id) {
+        1 -> props.copy(label = initial.label)
+        2 -> props.copy(variant = initial.variant)
+        3 -> props.copy(selected = initial.selected)
+        4 -> props.copy(icon = initial.icon)
+        5 -> props.copy(dismissible = initial.dismissible)
+        6 -> props.copy(disabled = initial.disabled)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onPress(): EventPayload = EventPayload.of(ON_PRESS)
+
+    public fun onDismiss(): EventPayload = EventPayload.of(ON_DISMISS)
+}
+
 public enum class FabSize { Small, Medium, Large }
 
 public enum class FabVariant { Primary, Secondary, Tertiary, Surface }
@@ -120,6 +200,79 @@ public object FloatingToolbarCodec : ComponentCodec<FloatingToolbarProps> {
         3 -> props.copy(expanded = initial.expanded)
         else -> throw UnknownPropException(name, id)
     }
+}
+
+/** A native vector symbol icon drawn with zero external icon font dependencies. */
+public data class IconProps(
+    val name: String = "",
+    val size: Double = 24.0,
+    val color: ColorValue? = null,
+    val filled: Boolean = false,
+    val label: String? = null,
+)
+
+public object IconCodec : ComponentCodec<IconProps> {
+    override val name: String = "@perigee/icon"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 229366528826492045L
+    override val initial: IconProps = IconProps()
+
+    override fun set(props: IconProps, id: Int, value: PropValue): IconProps = when (id) {
+        1 -> props.copy(name = value.string())
+        2 -> props.copy(size = value.number())
+        3 -> props.copy(color = value.color())
+        4 -> props.copy(filled = value.bool())
+        5 -> props.copy(label = value.string())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: IconProps, id: Int): IconProps = when (id) {
+        1 -> props.copy(name = initial.name)
+        2 -> props.copy(size = initial.size)
+        3 -> props.copy(color = initial.color)
+        4 -> props.copy(filled = initial.filled)
+        5 -> props.copy(label = initial.label)
+        else -> throw UnknownPropException(name, id)
+    }
+}
+
+public enum class IconButtonVariant { Standard, Filled, Tonal, Outlined }
+
+/** A 48dp touch-target native icon button in standard, filled, tonal, or outlined form. */
+public data class IconButtonProps(
+    val icon: String = "",
+    val variant: IconButtonVariant = IconButtonVariant.Standard,
+    val selected: Boolean = false,
+    val disabled: Boolean = false,
+    val label: String? = null,
+)
+
+public object IconButtonCodec : ComponentCodec<IconButtonProps> {
+    override val name: String = "@perigee/icon-button"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 2011248767672192306L
+    override val initial: IconButtonProps = IconButtonProps()
+    public const val ON_PRESS: Int = 1
+
+    override fun set(props: IconButtonProps, id: Int, value: PropValue): IconButtonProps = when (id) {
+        1 -> props.copy(icon = value.string())
+        2 -> props.copy(variant = value.choice(IconButtonVariant.entries))
+        3 -> props.copy(selected = value.bool())
+        4 -> props.copy(disabled = value.bool())
+        5 -> props.copy(label = value.string())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: IconButtonProps, id: Int): IconButtonProps = when (id) {
+        1 -> props.copy(icon = initial.icon)
+        2 -> props.copy(variant = initial.variant)
+        3 -> props.copy(selected = initial.selected)
+        4 -> props.copy(disabled = initial.disabled)
+        5 -> props.copy(label = initial.label)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onPress(): EventPayload = EventPayload.of(ON_PRESS)
 }
 
 public enum class ImageFit { Contain, Cover, Fill, None }
@@ -240,12 +393,14 @@ public data class ProgressProps(
     val color: ColorValue? = null,
     val label: String? = null,
     val wavy: Boolean = false,
+    val showStop: Boolean = true,
+    val threshold: Double? = null,
 )
 
 public object ProgressCodec : ComponentCodec<ProgressProps> {
     override val name: String = "@perigee/progress"
     override val version: String = "1.0"
-    override val fingerprint: Long = 2119074861204194606L
+    override val fingerprint: Long = 1216758649943224941L
     override val initial: ProgressProps = ProgressProps()
 
     override fun set(props: ProgressProps, id: Int, value: PropValue): ProgressProps = when (id) {
@@ -254,6 +409,8 @@ public object ProgressCodec : ComponentCodec<ProgressProps> {
         3 -> props.copy(color = value.color())
         4 -> props.copy(label = value.string())
         5 -> props.copy(wavy = value.bool())
+        6 -> props.copy(showStop = value.bool())
+        7 -> props.copy(threshold = value.number())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -263,8 +420,41 @@ public object ProgressCodec : ComponentCodec<ProgressProps> {
         3 -> props.copy(color = initial.color)
         4 -> props.copy(label = initial.label)
         5 -> props.copy(wavy = initial.wavy)
+        6 -> props.copy(showStop = initial.showStop)
+        7 -> props.copy(threshold = initial.threshold)
         else -> throw UnknownPropException(name, id)
     }
+}
+
+/** A native single-selection radio button. */
+public data class RadioProps(
+    val selected: Boolean = false,
+    val disabled: Boolean = false,
+    val label: String? = null,
+)
+
+public object RadioCodec : ComponentCodec<RadioProps> {
+    override val name: String = "@perigee/radio"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 180998372899928648L
+    override val initial: RadioProps = RadioProps()
+    public const val ON_SELECT: Int = 1
+
+    override fun set(props: RadioProps, id: Int, value: PropValue): RadioProps = when (id) {
+        1 -> props.copy(selected = value.bool())
+        2 -> props.copy(disabled = value.bool())
+        3 -> props.copy(label = value.string())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: RadioProps, id: Int): RadioProps = when (id) {
+        1 -> props.copy(selected = initial.selected)
+        2 -> props.copy(disabled = initial.disabled)
+        3 -> props.copy(label = initial.label)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onSelect(): EventPayload = EventPayload.of(ON_SELECT)
 }
 
 /** A navigation screen with native top bar chrome. */
@@ -331,12 +521,14 @@ public data class SegmentedProps(
     val selected: String = "",
     val disabled: Boolean = false,
     val label: String? = null,
+    val icons: String = "",
+    val showCheck: Boolean = true,
 )
 
 public object SegmentedCodec : ComponentCodec<SegmentedProps> {
     override val name: String = "@perigee/segmented"
     override val version: String = "1.0"
-    override val fingerprint: Long = 6166537593472218690L
+    override val fingerprint: Long = 3817240252827083249L
     override val initial: SegmentedProps = SegmentedProps()
     public const val ON_CHANGE: Int = 1
 
@@ -345,6 +537,8 @@ public object SegmentedCodec : ComponentCodec<SegmentedProps> {
         2 -> props.copy(selected = value.string())
         3 -> props.copy(disabled = value.bool())
         4 -> props.copy(label = value.string())
+        5 -> props.copy(icons = value.string())
+        6 -> props.copy(showCheck = value.bool())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -353,6 +547,8 @@ public object SegmentedCodec : ComponentCodec<SegmentedProps> {
         2 -> props.copy(selected = initial.selected)
         3 -> props.copy(disabled = initial.disabled)
         4 -> props.copy(label = initial.label)
+        5 -> props.copy(icons = initial.icons)
+        6 -> props.copy(showCheck = initial.showCheck)
         else -> throw UnknownPropException(name, id)
     }
 
@@ -548,24 +744,30 @@ public object SwitchCodec : ComponentCodec<SwitchProps> {
 public data class TabsProps(
     val selected: String = "",
     val labels: String = "",
+    val icons: String = "",
+    val badges: String = "",
 )
 
 public object TabsCodec : ComponentCodec<TabsProps> {
     override val name: String = "@perigee/tabs"
     override val version: String = "1.0"
-    override val fingerprint: Long = 5497286055785923665L
+    override val fingerprint: Long = 7507386995365707921L
     override val initial: TabsProps = TabsProps()
     public const val ON_SELECT: Int = 1
 
     override fun set(props: TabsProps, id: Int, value: PropValue): TabsProps = when (id) {
         1 -> props.copy(selected = value.string())
         2 -> props.copy(labels = value.string())
+        3 -> props.copy(icons = value.string())
+        4 -> props.copy(badges = value.string())
         else -> throw UnknownPropException(name, id)
     }
 
     override fun reset(props: TabsProps, id: Int): TabsProps = when (id) {
         1 -> props.copy(selected = initial.selected)
         2 -> props.copy(labels = initial.labels)
+        3 -> props.copy(icons = initial.icons)
+        4 -> props.copy(badges = initial.badges)
         else -> throw UnknownPropException(name, id)
     }
 

@@ -743,6 +743,13 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
         self.isRTL = node.surroundings?.environment.rtl ?? false
 
         let parsed = Self.parseLabels(props.labels)
+        let parsedIcons = props.icons.isEmpty ? [] : props.icons
+            .split(separator: props.icons.contains("|") ? "|" : ",", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let parsedBadges = props.badges.isEmpty ? [] : props.badges
+            .split(separator: props.badges.contains("|") ? "|" : ",", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+
         if parsed != tabKeys {
             tabKeys = parsed
             tabBar.items = parsed.enumerated().map { idx, title in
@@ -751,6 +758,18 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
         }
 
         let items = tabBar.items ?? []
+        for (idx, item) in items.enumerated() {
+            let iconName = idx < parsedIcons.count ? parsedIcons[idx] : ""
+            if !iconName.isEmpty {
+                item.image = PerigeeIcons.uiImage(named: iconName, filled: false, pointSize: 18)
+                item.selectedImage = PerigeeIcons.uiImage(named: iconName, filled: true, pointSize: 18)
+            } else {
+                item.image = nil
+                item.selectedImage = nil
+            }
+            let badge = idx < parsedBadges.count ? parsedBadges[idx] : ""
+            item.badgeValue = badge.isEmpty ? nil : badge
+        }
         if let selectedIndex = tabKeys.firstIndex(of: props.selected), selectedIndex < items.count {
             tabBar.selectedItem = items[selectedIndex]
         } else if props.selected.isEmpty {

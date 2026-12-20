@@ -8,7 +8,6 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
@@ -143,6 +142,9 @@ internal val M3_TABS_BAR_METRICS = ControlMetrics(
 class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
     private var props: TabsProps = TabsCodec.initial
     private var tabs: List<String> = emptyList()
+    private var tabIcons: List<String> = emptyList()
+    private var tabBadges: List<String> = emptyList()
+    private var textEnv: ViewTextEnvironment? = null
     private var onSelectCallback: ((String) -> Unit)? = null
 
     private var animatedTabIndex: Float = -1f
@@ -158,7 +160,12 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val indicatorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val pressPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val iconPath = Path()
+    private val iconRect = RectF()
     private val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val badgeTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val pillRect = RectF()
     private val shadowRect = RectF()
     private val indicatorRect = RectF()
@@ -175,6 +182,9 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
 
         props = nextProps
         tabs = nextTabs
+        tabIcons = parseDelimitedListPreserveEmpty(nextProps.icons)
+        tabBadges = parseDelimitedListPreserveEmpty(nextProps.badges)
+        textEnv = node.textEnvironment
         onSelectCallback = { tab -> node.emit(TabsCodec.onSelect(tab)) }
         applySharedStyle(node.shared, node.theme, node.density)
         applyViewAccessibility(this, resolveAccessibilityMetadata(node.shared, density = node.density))
@@ -314,29 +324,14 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
     }
 
     override fun dispatchDraw(canvas: Canvas) {
-        val safeBottom = bottomSafeAreaPx()
-        val capsule = if (tabs.isNotEmpty() && width > 0 && height > 0) {
-            computeFloatingPillBounds(width.toFloat(), height.toFloat(), tabs.size, hostDensity, safeBottom)
-        } else {
-            null
-        }
-        val clipBottom = if (capsule != null) {
-            (capsule.top - 4f * hostDensity).coerceAtLeast(0f)
-        } else {
-            height.toFloat()
-        }
-        val save = if (capsule != null) {
-            canvas.save().also { canvas.clipRect(0f, 0f, width.toFloat(), clipBottom) }
-        } else {
-            -1
-        }
+        // Keep child pixels strictly within this TabsView's bounds (never bleeding into bottom gesture
+        // bar), while letting scrolled content pass naturally beneath the translucent floating capsule.
         super.dispatchDraw(canvas)
-        if (save >= 0) {
-            canvas.restoreToCount(save)
-        }
         val theme = themeScope
-        if (capsule == null || theme == null || tabs.isEmpty()) return
+        if (theme == null || tabs.isEmpty() || width <= 0 || height <= 0) return
 
+        val safeBottom = bottomSafeAreaPx()
+        val capsule = computeFloatingPillBounds(width.toFloat(), height.toFloat(), tabs.size, hostDensity, safeBottom)
         val tokens = Material3ColorTokens.resolve(theme)
         pillRect.set(capsule.left, capsule.top, capsule.right, capsule.bottom)
         val pillR = capsule.height / 2f
@@ -352,8 +347,8 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
         )
         canvas.drawRoundRect(shadowRect, pillR, pillR, shadowPaint)
 
-        // Elevated tonal container floating capsule + subtle 1dp hairline rim.
-        barPaint.color = tokens.surfaceContainerHigh
+        // Translucent elevated tonal container floating capsule (~95% alpha) + subtle 1dp hairline rim.
+        barPaint.color = argbWithAlpha(tokens.surfaceContainerHigh, 0.95f)
         canvas.drawRoundRect(pillRect, pillR, pillR, barPaint)
 
         computeBorderGeometry(pillRect.width(), pillRect.height(), 1f * hostDensity, pillR)?.let { g ->
@@ -372,6 +367,11 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
         val contentCenterY = pillRect.centerY()
         val selectedIndex = tabs.indexOf(props.selected)
 
+        // Theme-derived active indicator pill: custom accent overrides render high-contrast primary/onPrimary.
+        val useAccentPill = theme.overrides(dev.perigee.api.ColorRole.Accent)
+        val activePillFill = if (useAccentPill) tokens.primary else tokens.secondaryContainer
+        val activePillInk = if (useAccentPill) tokens.onPrimary else tokens.onSecondaryContainer
+
         // Spring-animated full-pill active indicator with subtle horizontal stretch during motion.
         if (selectedIndex in tabs.indices || scrubbing) {
             val logicalPos = if (animatedTabIndex >= 0f) {
@@ -386,7 +386,7 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
             val left = (cx - indHalfW).coerceAtLeast(innerLeft)
             val right = (cx + indHalfW).coerceAtMost(innerLeft + innerW)
             indicatorRect.set(left, contentCenterY - indicatorH / 2f, right, contentCenterY + indicatorH / 2f)
-            indicatorPaint.color = tokens.secondaryContainer
+            indicatorPaint.color = activePillFill
             canvas.drawRoundRect(indicatorRect, indicatorR, indicatorR, indicatorPaint)
         }
 
@@ -404,20 +404,70 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
             canvas.drawRoundRect(indicatorRect, indicatorR, indicatorR, pressPaint)
         }
 
-        labelPaint.textSize = 13f * hostDensity
+        val hasAnyIcon = tabIcons.any { it.isNotEmpty() }
+        val fontScale = textEnv?.fontScale ?: 1f
+        val labelSp = if (hasAnyIcon) 11f else 13f
+        labelPaint.textSize = spToPx(labelSp, hostDensity, fontScale, textEnv?.displayMetrics)
         val fm = labelPaint.fontMetrics
-        val baseline = contentCenterY - (fm.ascent + fm.descent) / 2f
-        val maxTextW = (cellW - 10f * hostDensity).coerceAtLeast(0f)
+        val maxTextW = (cellW - 8f * hostDensity).coerceAtLeast(0f)
 
         for (i in tabs.indices) {
             val tab = tabs[i]
             val selected = i == selectedIndex
             val visualIndex = if (rtlMirror) tabs.lastIndex - i else i
             val cx = innerLeft + cellW * (visualIndex + 0.5f)
-            labelPaint.color = if (selected) tokens.onSecondaryContainer else tokens.onSurfaceVariant
-            labelPaint.typeface = Typeface.create(Typeface.DEFAULT, if (selected) 700 else 500, false)
-            val drawn = TextUtils.ellipsize(tab, labelPaint, maxTextW, TextUtils.TruncateAt.END).toString()
-            canvas.drawText(drawn, cx, baseline, labelPaint)
+            val ink = if (selected) activePillInk else tokens.onSurfaceVariant
+            val iconName = tabIcons.getOrNull(i).orEmpty()
+            val badgeText = tabBadges.getOrNull(i).orEmpty()
+
+            if (hasAnyIcon && iconName.isNotEmpty()) {
+                val iconSize = 18f * hostDensity
+                val iconCy = pillRect.top + inset + indicatorH * 0.34f
+                ViewVectorIcons.draw(
+                    canvas = canvas,
+                    name = iconName,
+                    cx = cx,
+                    cy = iconCy,
+                    sizePx = iconSize,
+                    color = ink,
+                    filled = selected,
+                    paint = iconPaint,
+                    textPaint = labelPaint,
+                    path = iconPath,
+                    rect = iconRect,
+                )
+                labelPaint.textSize = spToPx(labelSp, hostDensity, fontScale, textEnv?.displayMetrics)
+                labelPaint.color = ink
+                labelPaint.typeface = resolvedLabelTypeface(textEnv, if (selected) 700 else 500)
+                val drawn = TextUtils.ellipsize(tab, labelPaint, maxTextW, TextUtils.TruncateAt.END).toString()
+                val labelCy = pillRect.top + inset + indicatorH * 0.77f
+                canvas.drawText(drawn, cx, labelCy - (fm.ascent + fm.descent) / 2f, labelPaint)
+            } else {
+                labelPaint.color = ink
+                labelPaint.typeface = resolvedLabelTypeface(textEnv, if (selected) 700 else 500)
+                val drawn = TextUtils.ellipsize(tab, labelPaint, maxTextW, TextUtils.TruncateAt.END).toString()
+                canvas.drawText(drawn, cx, contentCenterY - (fm.ascent + fm.descent) / 2f, labelPaint)
+            }
+
+            // Optional notification badge dot or count pill.
+            if (badgeText.isNotEmpty()) {
+                val bx = cx + 12f * hostDensity
+                val by = pillRect.top + inset + 9f * hostDensity
+                badgePaint.color = theme.resolve(dev.perigee.api.ColorRole.Critical, dev.perigee.api.ColorPart.Fill)
+                if (badgeText == "•" || badgeText == ".") {
+                    canvas.drawCircle(bx, by, 3.5f * hostDensity, badgePaint)
+                } else {
+                    badgeTextPaint.textSize = 9f * hostDensity
+                    badgeTextPaint.color = theme.resolve(dev.perigee.api.ColorRole.Critical, dev.perigee.api.ColorPart.Ink)
+                    badgeTextPaint.typeface = resolvedLabelTypeface(textEnv, 700)
+                    val bw = (badgeTextPaint.measureText(badgeText) + 8f * hostDensity).coerceAtLeast(14f * hostDensity)
+                    val bh = 14f * hostDensity
+                    iconRect.set(bx - bw * 0.5f, by - bh * 0.5f, bx + bw * 0.5f, by + bh * 0.5f)
+                    canvas.drawRoundRect(iconRect, bh * 0.5f, bh * 0.5f, badgePaint)
+                    val bfm = badgeTextPaint.fontMetrics
+                    canvas.drawText(badgeText, bx, by - (bfm.ascent + bfm.descent) * 0.5f, badgeTextPaint)
+                }
+            }
         }
     }
 }
@@ -445,12 +495,14 @@ internal object Material3TabsBinding : ViewComponentBinding<TabsProps> {
 /** Material 3 Expressive top app bar with small & large emphasized typography and tonal header surface. */
 class Material3ScreenView(context: Context) : PerigeeCanvasGroup(context) {
     private var props: ScreenProps = ScreenCodec.initial
+    private var textEnv: ViewTextEnvironment? = null
     private val barBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
 
     fun bindMaterial3Screen(node: ViewNodeScope<ScreenProps>) {
         props = node.props
+        textEnv = node.textEnvironment
         applySharedStyle(node.shared, node.theme, node.density)
         applyViewAccessibility(
             this,
@@ -478,7 +530,7 @@ class Material3ScreenView(context: Context) : PerigeeCanvasGroup(context) {
 
         titlePaint.color = tokens.onSurface
         titlePaint.textSize = (if (props.largeTitle) 32f else 22f) * hostDensity
-        titlePaint.typeface = Typeface.create(Typeface.DEFAULT, if (props.largeTitle) 600 else 500, false)
+        titlePaint.typeface = resolvedTitleTypeface(textEnv, if (props.largeTitle) 600 else 500)
         val padStart = 20f * hostDensity
         val maxW = (width - padStart * 2f).coerceAtLeast(0f)
         val drawn = TextUtils.ellipsize(props.title, titlePaint, maxW, TextUtils.TruncateAt.END).toString()
@@ -802,10 +854,12 @@ class Material3SegmentedView(context: Context) : PerigeeSegmentedView(context) {
             canvas.drawRoundRect(rectF, outerR, outerR, pillPaint)
         }
 
-        // Labels + active checkmark.
+        // Labels + optional leading icon or active checkmark (respects showCheck & icons).
+        val segIcons = parseDelimitedListPreserveEmpty(props.icons)
         val env = textEnv
         val style = resolveTextStyle(TextRecipe(TypeRole.Label), env?.styles ?: Material3ViewPlugin.TEXT_STYLES)
-        labelPaint.textSize = spToPx(style.fontSizeSp, hostDensity, env?.fontScale ?: 1f, env?.displayMetrics)
+        val fontSizePx = spToPx(style.fontSizeSp, hostDensity, env?.fontScale ?: 1f, env?.displayMetrics)
+        labelPaint.textSize = fontSizePx
         val fm = labelPaint.fontMetrics
         val baseline = top + visualH / 2f - (fm.ascent + fm.descent) / 2f
 
@@ -815,31 +869,56 @@ class Material3SegmentedView(context: Context) : PerigeeSegmentedView(context) {
             val left = lefts[visualIdx]
             val segW = widths[visualIdx]
             val cx = left + segW / 2f
+            val ink = argbWithAlpha(if (isSelected) tokens.onPrimary else tokens.onSurface, fade)
+            val customIcon = segIcons.getOrNull(i).orEmpty()
+            val showCustomIcon = customIcon.isNotEmpty() && segW >= 62f * hostDensity
+            val showCheck = !showCustomIcon && props.showCheck && isSelected && segW >= 68f * hostDensity
 
-            labelPaint.color = argbWithAlpha(if (isSelected) tokens.onPrimary else tokens.onSurface, fade)
-            labelPaint.typeface = Typeface.create(Typeface.DEFAULT, if (isSelected) 700 else 500, false)
+            labelPaint.textSize = fontSizePx
+            labelPaint.color = ink
+            labelPaint.typeface = resolvedLabelTypeface(env, if (isSelected) 700 else 500)
 
-            val showCheck = isSelected && segW >= 68f * hostDensity
-            val iconSize = 12f * hostDensity
+            val iconSize = (if (showCustomIcon) 14f else 12f) * hostDensity
             val iconGap = 5f * hostDensity
-            val maxTextW = (segW - (if (showCheck) iconSize + iconGap + 14f * hostDensity else 12f * hostDensity))
+            val hasLead = showCustomIcon || showCheck
+            val maxTextW = (segW - (if (hasLead) iconSize + iconGap + 14f * hostDensity else 12f * hostDensity))
                 .coerceAtLeast(0f)
             val drawn = TextUtils.ellipsize(options[i], labelPaint, maxTextW, TextUtils.TruncateAt.END).toString()
 
-            if (showCheck) {
+            if (hasLead) {
                 val textW = labelPaint.measureText(drawn)
                 val groupW = iconSize + iconGap + textW
                 val groupLeft = cx - groupW / 2f
                 val iconCx = groupLeft + iconSize / 2f
                 val iconCy = top + visualH / 2f
-                val s = iconSize * 0.42f
-                checkPath.reset()
-                checkPath.moveTo(iconCx - s * 0.85f, iconCy + s * 0.05f)
-                checkPath.lineTo(iconCx - s * 0.15f, iconCy + s * 0.75f)
-                checkPath.lineTo(iconCx + s * 0.9f, iconCy - s * 0.65f)
-                checkPaint.color = argbWithAlpha(tokens.onPrimary, fade)
-                checkPaint.strokeWidth = (1.8f * hostDensity).coerceAtLeast(1.4f)
-                canvas.drawPath(checkPath, checkPaint)
+                if (showCustomIcon) {
+                    ViewVectorIcons.draw(
+                        canvas = canvas,
+                        name = customIcon,
+                        cx = iconCx,
+                        cy = iconCy,
+                        sizePx = iconSize,
+                        color = ink,
+                        filled = isSelected,
+                        paint = checkPaint,
+                        textPaint = labelPaint,
+                        path = checkPath,
+                        rect = rectF,
+                    )
+                    labelPaint.textSize = fontSizePx
+                    labelPaint.color = ink
+                    labelPaint.typeface = resolvedLabelTypeface(env, if (isSelected) 700 else 500)
+                } else {
+                    val s = iconSize * 0.42f
+                    checkPath.reset()
+                    checkPath.moveTo(iconCx - s * 0.85f, iconCy + s * 0.05f)
+                    checkPath.lineTo(iconCx - s * 0.15f, iconCy + s * 0.75f)
+                    checkPath.lineTo(iconCx + s * 0.9f, iconCy - s * 0.65f)
+                    checkPaint.style = Paint.Style.STROKE
+                    checkPaint.color = ink
+                    checkPaint.strokeWidth = (1.8f * hostDensity).coerceAtLeast(1.4f)
+                    canvas.drawPath(checkPath, checkPaint)
+                }
                 canvas.drawText(drawn, groupLeft + iconSize + iconGap + textW / 2f, baseline, labelPaint)
             } else {
                 canvas.drawText(drawn, cx, baseline, labelPaint)
@@ -963,12 +1042,13 @@ class Material3ProgressView(context: Context) : PerigeeProgressView(context) {
                     }
                     canvas.drawRoundRect(m3Rect, r, r, m3FillPaint)
                 }
-                if (fraction < 0.98f && w > strokeW * 2f) {
+                if (props.showStop && fraction < 0.98f && w > strokeW * 2f) {
                     val dotR = (Material3WavyPath.STOP_INDICATOR_DP * 0.5f * hostDensity).coerceAtMost(r)
                     val dotCx = if (rtlMirror) r else w - r
                     m3FillPaint.color = activeColor
                     canvas.drawCircle(dotCx, centerY, dotR, m3FillPaint)
                 }
+                drawLinearThresholdMarker(canvas, w, h, centerY - r, centerY + r)
             } else {
                 m3FillPaint.color = trackColor
                 m3Rect.set(0f, centerY - r, w, centerY + r)
@@ -1000,29 +1080,42 @@ class Material3ProgressView(context: Context) : PerigeeProgressView(context) {
             return
         }
 
-        // Standard M3 Expressive gapped linear indicator.
+        // Standard M3 Expressive linear indicator (clean continuous bar when showStop == false).
         val top = centerY - r
         val bottom = centerY + r
         if (value != null) {
             val fraction = clampProgressFraction(value)
             val activeW = w * fraction
-            if (activeW > 0f) {
-                m3FillPaint.color = activeColor
-                if (rtlMirror) m3Rect.set(w - activeW, top, w, bottom) else m3Rect.set(0f, top, activeW, bottom)
-                canvas.drawRoundRect(m3Rect, r, r, m3FillPaint)
-            }
-            val trackStart = if (activeW > 0f) (activeW + gap).coerceAtMost(w) else 0f
-            if (w - trackStart > 0.5f) {
+            if (!props.showStop) {
+                // Continuous rounded track + active fill with zero gap or stop dot.
                 m3FillPaint.color = trackColor
-                if (rtlMirror) m3Rect.set(0f, top, w - trackStart, bottom) else m3Rect.set(trackStart, top, w, bottom)
+                m3Rect.set(0f, top, w, bottom)
                 canvas.drawRoundRect(m3Rect, r, r, m3FillPaint)
+                if (activeW > 0f) {
+                    m3FillPaint.color = activeColor
+                    if (rtlMirror) m3Rect.set(w - activeW, top, w, bottom) else m3Rect.set(0f, top, activeW, bottom)
+                    canvas.drawRoundRect(m3Rect, r, r, m3FillPaint)
+                }
+            } else {
+                if (activeW > 0f) {
+                    m3FillPaint.color = activeColor
+                    if (rtlMirror) m3Rect.set(w - activeW, top, w, bottom) else m3Rect.set(0f, top, activeW, bottom)
+                    canvas.drawRoundRect(m3Rect, r, r, m3FillPaint)
+                }
+                val trackStart = if (activeW > 0f) (activeW + gap).coerceAtMost(w) else 0f
+                if (w - trackStart > 0.5f) {
+                    m3FillPaint.color = trackColor
+                    if (rtlMirror) m3Rect.set(0f, top, w - trackStart, bottom) else m3Rect.set(trackStart, top, w, bottom)
+                    canvas.drawRoundRect(m3Rect, r, r, m3FillPaint)
+                }
+                if (fraction < 0.98f && w > strokeW * 2f) {
+                    val dotR = (Material3WavyPath.STOP_INDICATOR_DP * 0.5f * hostDensity).coerceAtMost(r)
+                    val dotCx = if (rtlMirror) r else w - r
+                    m3FillPaint.color = activeColor
+                    canvas.drawCircle(dotCx, centerY, dotR, m3FillPaint)
+                }
             }
-            if (fraction < 0.98f && w > strokeW * 2f) {
-                val dotR = (Material3WavyPath.STOP_INDICATOR_DP * 0.5f * hostDensity).coerceAtMost(r)
-                val dotCx = if (rtlMirror) r else w - r
-                m3FillPaint.color = activeColor
-                canvas.drawCircle(dotCx, centerY, dotR, m3FillPaint)
-            }
+            drawLinearThresholdMarker(canvas, w, h, top, bottom)
         } else {
             m3FillPaint.color = trackColor
             m3Rect.set(0f, top, w, bottom)
@@ -1293,6 +1386,7 @@ class Material3SplitButtonView(context: Context) : PerigeeSplitButtonView(contex
         val env = textEnv
         val style = resolveTextStyle(TextRecipe(TypeRole.Label), env?.styles ?: Material3ViewPlugin.TEXT_STYLES)
         labelPaint.textSize = spToPx(style.fontSizeSp, hostDensity, env?.fontScale ?: 1f, env?.displayMetrics)
+        labelPaint.typeface = resolvedLabelTypeface(env, style.fontWeight)
         labelPaint.color = argbWithAlpha(colors.ink, fade)
         val fm = labelPaint.fontMetrics
         val baseline = top + visualH / 2f - (fm.ascent + fm.descent) / 2f
