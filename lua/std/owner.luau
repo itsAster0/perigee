@@ -94,12 +94,18 @@ local function to_failure(err: any, phase: Phase): Failure
 	elseif type(err) == "string" then
 		return new_failure("script", phase, err, false)
 	elseif type(err) == "userdata" then
-		-- Only Rust makes these, so describing one runs no script.
+		-- Only Rust makes these, so describing one runs no script. Opaque handles refuse
+		-- `tostring`, so guard it with `pcall`.
 		local code = host.error_code(err)
+		local ok, text = pcall(tostring, err)
 		if code then
-			return new_failure(code, phase, tostring(err), true)
+			local message = if ok and type(text) == "string" then text else code
+			return new_failure(code, phase, message, true)
 		end
-		return new_failure("script", phase, tostring(err), false)
+		if ok and type(text) == "string" then
+			return new_failure("script", phase, text, false)
+		end
+		return new_failure("script", phase, "threw a userdata", true)
 	end
 	-- A table could have a `__tostring` that fails or tells too much.
 	return new_failure("script", phase, `threw a {type(err)}`, true)

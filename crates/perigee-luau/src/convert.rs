@@ -1,22 +1,90 @@
 //! Plain data in and out of Luau. Functions, objects and cycles never cross.
+//!
+//! Opaque [`HandleRef`] tokens cross only as sealed [`SealedHandle`] userdata and are accepted
+//! back into Rust exclusively on explicitly allowed boundaries (`Host::set` and
+//! `Host::call_module`).
 
-use mlua::{Lua, Value as LuaValue};
-use perigee_types::{Env, Value, ValueBudget, ValueLimits};
+use mlua::{Lua, MetaMethod, MultiValue, UserData, UserDataMethods, Value as LuaValue};
+use perigee_types::{Env, HandleRef, Value, ValueBudget, ValueLimits};
 
-/// What can't cross, without the value itself.
-pub fn read(value: &LuaValue) -> Result<Value, &'static str> {
+const OPAQUE_HANDLE_ERROR: &str =
+    "handles are opaque and cannot be inspected, concatenated, serialized, or printed";
+
+/// Sealed opaque handle exposed to Luau.
+///
+/// Scripts may store handles, compare them for equality (`==`), and pass them back to allowed
+/// host boundaries, but cannot inspect, index, mutate, iterate, concatenate, or print them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SealedHandle(pub HandleRef);
+
+impl UserData for SealedHandle {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        let opaque = || Err::<LuaValue, _>(mlua::Error::runtime(OPAQUE_HANDLE_ERROR));
+        methods.add_meta_function(MetaMethod::Index, move |_, _: (LuaValue, LuaValue)| {
+            opaque()
+        });
+        methods.add_meta_function(
+            MetaMethod::NewIndex,
+            move |_, _: (LuaValue, LuaValue, LuaValue)| opaque(),
+        );
+        methods.add_meta_function(MetaMethod::Concat, move |_, _: (LuaValue, LuaValue)| {
+            opaque()
+        });
+        methods.add_meta_function(MetaMethod::ToString, move |_, _: LuaValue| {
+            Err::<String, _>(mlua::Error::runtime(OPAQUE_HANDLE_ERROR))
+        });
+        methods.add_meta_function(MetaMethod::Iter, move |_, _: LuaValue| opaque());
+        methods.add_meta_function(MetaMethod::Len, move |_, _: LuaValue| opaque());
+        methods.add_meta_function(MetaMethod::Call, move |_, _: MultiValue| opaque());
+        methods.add_meta_function(MetaMethod::Lt, move |_, _: (LuaValue, LuaValue)| {
+            Err::<bool, _>(mlua::Error::runtime(OPAQUE_HANDLE_ERROR))
+        });
+        methods.add_meta_function(MetaMethod::Le, move |_, _: (LuaValue, LuaValue)| {
+            Err::<bool, _>(mlua::Error::runtime(OPAQUE_HANDLE_ERROR))
+        });
+        methods.add_meta_function(MetaMethod::Eq, |_, (a, b): (LuaValue, LuaValue)| {
+            let (LuaValue::UserData(a), LuaValue::UserData(b)) = (a, b) else {
+                return Ok(false);
+            };
+            let (Ok(a), Ok(b)) = (a.borrow::<SealedHandle>(), b.borrow::<SealedHandle>()) else {
+                return Ok(false);
+            };
+            Ok(a.0 == b.0)
+        });
+    }
+}
+
+/// Reads plain data out of Luau, rejecting embedded handles.
+#[cfg(test)]
+pub fn read_plain(value: &LuaValue) -> Result<Value, &'static str> {
     read_with(value, ValueLimits::SCRIPT)
 }
 
+/// Reads a value out of Luau on a boundary that permits [`SealedHandle`] tokens
+/// (`Host::set` prop values and `Host::call_module` arguments).
+pub fn read_allowing_handles(value: &LuaValue) -> Result<Value, &'static str> {
+    read_with_handles(value, ValueLimits::SCRIPT, true)
+}
+
+/// Reads plain data out of Luau under custom [`ValueLimits`], rejecting embedded handles.
 pub fn read_with(value: &LuaValue, limits: ValueLimits) -> Result<Value, &'static str> {
+    read_with_handles(value, limits, false)
+}
+
+pub fn read_with_handles(
+    value: &LuaValue,
+    limits: ValueLimits,
+    allow_handles: bool,
+) -> Result<Value, &'static str> {
     let mut budget = limits.budget();
-    read_at(value, 0, &mut budget)
+    read_at(value, 0, &mut budget, allow_handles)
 }
 
 fn read_at(
     value: &LuaValue,
     depth: usize,
     budget: &mut ValueBudget,
+    allow_handles: bool,
 ) -> Result<Value, &'static str> {
     budget
         .charge_entry()
@@ -58,14 +126,17 @@ fn read_at(
                             .map_err(|_| "it is too large")?;
                         let key = std::str::from_utf8(&key_bytes)
                             .map_err(|_| "a name in it isn't UTF-8")?;
-                        fields.insert(key.to_owned(), read_at(&value, depth + 1, budget)?);
+                        fields.insert(
+                            key.to_owned(),
+                            read_at(&value, depth + 1, budget, allow_handles)?,
+                        );
                     }
                     // The array part comes first and in order.
                     LuaValue::Integer(key) if key == list.len() as i64 + 1 => {
-                        list.push(read_at(&value, depth + 1, budget)?);
+                        list.push(read_at(&value, depth + 1, budget, allow_handles)?);
                     }
                     LuaValue::Number(key) if key == list.len() as f64 + 1.0 => {
-                        list.push(read_at(&value, depth + 1, budget)?);
+                        list.push(read_at(&value, depth + 1, budget, allow_handles)?);
                     }
                     _ => return Err("it mixes a list with named fields, or has gaps"),
                 }
@@ -74,6 +145,17 @@ fn read_at(
                 Value::List(list)
             } else {
                 Value::Record(fields)
+            }
+        }
+        LuaValue::UserData(ud) => {
+            if let Ok(handle) = ud.borrow::<SealedHandle>() {
+                if allow_handles {
+                    Value::Handle(handle.0)
+                } else {
+                    return Err("handles cannot cross this boundary");
+                }
+            } else {
+                return Err("it contains something that isn't plain data");
             }
         }
         LuaValue::Function(_) => return Err("it contains a function"),
@@ -88,6 +170,7 @@ pub fn write(lua: &Lua, value: &Value) -> mlua::Result<LuaValue> {
         Value::Bool(value) => LuaValue::Boolean(*value),
         Value::Number(value) => LuaValue::Number(*value),
         Value::Str(text) => LuaValue::String(lua.create_string(text)?),
+        Value::Handle(href) => LuaValue::UserData(lua.create_userdata(SealedHandle(*href))?),
         Value::List(items) => {
             let table = lua.create_table_with_capacity(items.len(), 0)?;
             for (at, item) in items.iter().enumerate() {
@@ -172,7 +255,7 @@ mod tests {
             )
             .eval()
             .expect("valid Luau");
-        let error = read(&dag).expect_err("DAG exceeds entry budget");
+        let error = read_plain(&dag).expect_err("DAG exceeds entry budget");
         assert!(error.contains("too many entries"), "{error}");
     }
 
@@ -190,7 +273,7 @@ mod tests {
             )
             .eval()
             .expect("valid Luau");
-        let error = read(&dag).expect_err("DAG exceeds byte budget");
+        let error = read_plain(&dag).expect_err("DAG exceeds byte budget");
         assert!(error.contains("too large"), "{error}");
     }
 
@@ -199,7 +282,7 @@ mod tests {
         let lua = Lua::new();
         for expr in ["0 / 0", "math.huge", "-math.huge"] {
             let value: LuaValue = lua.load(format!("return {expr}")).eval().expect("eval");
-            let error = read(&value).expect_err("non-finite");
+            let error = read_plain(&value).expect_err("non-finite");
             assert!(error.contains("finite"), "{expr}: {error}");
         }
     }
@@ -222,5 +305,129 @@ mod tests {
         };
         assert_eq!(fields.get("width"), Some(&Value::Number(0.0)));
         assert_eq!(fields.get("height"), Some(&Value::Number(0.0)));
+    }
+
+    #[test]
+    fn sealed_handle_is_opaque_and_supports_equality_only() {
+        let lua = Lua::new();
+        let h1 = HandleRef {
+            slot: 7,
+            generation: 42,
+            kind_hash: 0x1234_5678_9abc_def0,
+        };
+        let h2 = HandleRef {
+            slot: 8,
+            generation: 42,
+            kind_hash: 0x1234_5678_9abc_def0,
+        };
+        let globals = lua.globals();
+        globals
+            .set("h1", write(&lua, &Value::Handle(h1)).expect("write h1"))
+            .expect("set h1");
+        globals
+            .set(
+                "h1_copy",
+                write(&lua, &Value::Handle(h1)).expect("write h1_copy"),
+            )
+            .expect("set h1_copy");
+        globals
+            .set("h2", write(&lua, &Value::Handle(h2)).expect("write h2"))
+            .expect("set h2");
+
+        // Equality works without exposing internals (even across distinct userdata instances).
+        lua.load(
+            "assert(h1 == h1)
+             assert(h1 == h1_copy)
+             assert(not rawequal(h1, h1_copy))
+             assert(h1 ~= h2)
+             assert(h1 ~= nil)
+             assert(h1 ~= 7)
+             assert(h1 ~= 'handle')
+             assert(h1 ~= {})
+             assert(getmetatable(h1) == false)",
+        )
+        .exec()
+        .expect("equality and locked metatable");
+
+        // Every inspection, printing, iteration, mutation, ordering, and call operation fails.
+        for expr in [
+            "return h1.slot",
+            "return h1['slot']",
+            "return h1.generation",
+            "return h1.kind_hash",
+            "h1.slot = 1",
+            "return h1 .. 'x'",
+            "return 'x' .. h1",
+            "return tostring(h1)",
+            "return `{h1}`",
+            "return #h1",
+            "return h1()",
+            "return h1:inspect()",
+            "return pairs(h1)",
+            "for _ in h1 do end",
+            "return h1 < h2",
+            "return h1 <= h2",
+            "return h1 < 1",
+            "return setmetatable(h1, {})",
+        ] {
+            let err = lua
+                .load(expr)
+                .exec()
+                .expect_err(&format!("expected opaque handle error for `{expr}`"));
+            let text = err.to_string();
+            assert!(
+                !text.contains("42") && !text.contains("123456789abcdef0"),
+                "error leaked handle internals for `{expr}`: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn read_plain_rejects_handles_and_read_allowing_handles_accepts_and_charges_budget() {
+        let lua = Lua::new();
+        let href = HandleRef {
+            slot: 3,
+            generation: 99,
+            kind_hash: 0xdead_beef,
+        };
+        let lua_handle = write(&lua, &Value::Handle(href)).expect("write handle");
+
+        // Plain-data conversion rejects top-level and nested handles.
+        let err = read_plain(&lua_handle).expect_err("plain rejects top-level handle");
+        assert_eq!(err, "handles cannot cross this boundary");
+
+        let globals = lua.globals();
+        globals.set("h", lua_handle.clone()).expect("set h");
+        let nested: LuaValue = lua
+            .load("return { controller = h, items = { 1, h } }")
+            .eval()
+            .expect("nested");
+        let err = read_plain(&nested).expect_err("plain rejects nested handle");
+        assert_eq!(err, "handles cannot cross this boundary");
+
+        // Allowed boundary preserves exact HandleRef at top-level and inside tables/lists.
+        assert_eq!(read_allowing_handles(&lua_handle), Ok(Value::Handle(href)));
+        let parsed = read_allowing_handles(&nested).expect("allowed boundary accepts nested");
+        assert_eq!(
+            parsed,
+            Value::record([
+                ("controller", Value::Handle(href)),
+                (
+                    "items",
+                    Value::List(vec![Value::Number(1.0), Value::Handle(href)])
+                ),
+            ])
+        );
+
+        // Handles charge 1 entry against ValueBudget (table=1 + 2 handles=3 > max_entries=2).
+        let pair: LuaValue = lua.load("return { h, h }").eval().expect("pair");
+        let tight = ValueLimits::new(16, 2, 1024);
+        let err = read_with_handles(&pair, tight, true).expect_err("entry budget exceeded");
+        assert!(err.contains("too many entries"), "{err}");
+        let exact = ValueLimits::new(16, 3, 1024);
+        assert_eq!(
+            read_with_handles(&pair, exact, true),
+            Ok(Value::List(vec![Value::Handle(href), Value::Handle(href)]))
+        );
     }
 }

@@ -502,6 +502,7 @@ fn keyed_for_uses_lis_to_minimize_place_calls() {
         entry: "main.luau".into(),
         sources: [("main.luau".to_owned(), main.into())].into(),
         modules: vec![],
+        grants: vec![],
     };
     {
         let mut txn = tree.begin();
@@ -1162,6 +1163,7 @@ fn child_rule_one_is_enforced_in_component_check() {
         platforms: vec![Platform::Android, Platform::Ios],
         behaviors: vec![],
         variants: None,
+        grants: vec![],
     };
     let slot_script = r#"--!strict
 local component = require("@perigee/component")
@@ -1257,6 +1259,7 @@ return table.freeze({
             entry: "main.luau".into(),
             sources: [("main.luau".to_owned(), main.into())].into(),
             modules: vec![],
+            grants: vec![],
         };
         let res = {
             let mut txn = tree.begin();

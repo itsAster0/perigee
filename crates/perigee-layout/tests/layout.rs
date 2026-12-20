@@ -1008,3 +1008,42 @@ fn nonconvergence_never_commits_bad_rects() {
     stage.env.metrics = controls(2);
     assert_eq!(stage.again().expect("a layout").len(), 5);
 }
+
+#[test]
+fn trim_memory_sheds_text_cache_on_moderate_and_critical_pressure() {
+    use perigee_types::MemoryPressure;
+
+    let mut stage = Stage::with_cache(
+        env(400, 1200, 1.0),
+        CacheLimits {
+            entries: 32,
+            bytes: 2 << 20,
+        },
+    );
+    let _nodes = stage.build(|txn| {
+        let root = view(txn, SURFACE, &[]);
+        [
+            "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta",
+        ]
+        .map(|label| text(txn, root, label, &[]))
+    });
+    let (before_entries, before_bytes) = stage.layout.cache_use();
+    assert!(
+        before_entries >= 8,
+        "expected populated text cache, got {before_entries}"
+    );
+    assert!(before_bytes > 0);
+
+    // Moderate pressure trims the cache down to at most half its prior entries.
+    stage.layout.trim_memory(MemoryPressure::Moderate);
+    let (mid_entries, mid_bytes) = stage.layout.cache_use();
+    assert!(
+        mid_entries <= before_entries / 2,
+        "mid={mid_entries} before={before_entries}"
+    );
+    assert!(mid_bytes <= before_bytes);
+
+    // Critical pressure clears the reconstructible text cache completely.
+    stage.layout.trim_memory(MemoryPressure::Critical);
+    assert_eq!(stage.layout.cache_use(), (0, 0));
+}

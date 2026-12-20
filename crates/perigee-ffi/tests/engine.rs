@@ -495,3 +495,64 @@ fn reload_candidate_and_inspect_are_unavailable_in_release_mode() {
 
     engine.join().expect("clean join");
 }
+
+#[test]
+fn m3_grants_session_retirement_and_memory_pressure_exports() {
+    let app = App::new(|_| {});
+    let first = app.batches.recv().expect("a first frame");
+    let ToRenderer::Snapshot(snapshot) = first else {
+        panic!("a snapshot comes first")
+    };
+    app.send(ToEngine::Ack(Ack {
+        target: app.target,
+        rev: snapshot.rev,
+    }))
+    .expect("ack");
+    app.wait(PerigeeEventKind::FirstFrameApplied);
+
+    // Grants validation & dispatch.
+    app.engine
+        .set_surface_grants(1, vec!["camera".into()])
+        .expect("valid grant");
+    assert_eq!(
+        code(app.engine.set_surface_grants(1, vec!["bad grant".into()])),
+        PerigeeErrorCode::Invalid
+    );
+    assert_eq!(
+        code(app.engine.set_surface_grants(99, vec!["camera".into()])),
+        PerigeeErrorCode::NoMount
+    );
+    assert_eq!(
+        code(app.engine.revoke_grant(String::new())),
+        PerigeeErrorCode::Invalid
+    );
+    app.engine
+        .revoke_grant("camera".into())
+        .expect("revoke grant");
+
+    // Memory pressure validation & dispatch.
+    app.engine.memory_pressure(1).expect("moderate");
+    app.engine.memory_pressure(2).expect("critical");
+    assert_eq!(
+        code(app.engine.memory_pressure(0)),
+        PerigeeErrorCode::Invalid
+    );
+    assert_eq!(
+        code(app.engine.memory_pressure(3)),
+        PerigeeErrorCode::Invalid
+    );
+
+    // Retiring session 0 disposes the mount bound to session 0 and allows a fresh mount.
+    app.engine.retire_session(0).expect("retire session 0");
+    app.wait(PerigeeEventKind::Disposed);
+
+    let fresh = app
+        .engine
+        .mount(1, false, env().encode(), None)
+        .expect("fresh mount after session retirement");
+    app.wait(PerigeeEventKind::Started);
+    app.engine.dispose(fresh).expect("dispose fresh");
+    app.wait(PerigeeEventKind::Disposed);
+
+    app.engine.join().expect("clean join");
+}

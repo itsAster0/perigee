@@ -18,6 +18,7 @@ use perigee_types::pack::Program;
 use perigee_types::{Value, ValueLimits, Version};
 use perigee_vm::{Host, ScriptInput, ScriptVm, VmConfig, VmFactory, VmFault};
 
+pub use convert::SealedHandle;
 pub use loader::{RUNTIME, RuntimeModule};
 
 use loader::Loader;

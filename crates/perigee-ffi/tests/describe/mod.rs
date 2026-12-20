@@ -28,6 +28,7 @@ pub fn wire_error(error: &WireError) -> &'static str {
         WireError::NotFinite => "not_finite",
         WireError::UnorderedKeys => "unordered_keys",
         WireError::EmptyRange => "empty_range",
+        WireError::HandleNotAllowed => "handle_not_allowed",
         WireError::UnknownTag { .. } => "unknown_tag",
     }
 }
@@ -109,6 +110,14 @@ fn prop(value: &PropValue) -> Json {
         PropValue::Length(Length::Space(it)) => json!({ "length": { "space": lower(it) } }),
         PropValue::Spans(it) => json!({ "spans": it.iter().map(span).collect::<Vec<_>>() }),
         PropValue::Scopes(it) => json!({ "scopes": it.iter().map(scope).collect::<Vec<_>>() }),
+        PropValue::Handle(it) => json!({
+            "handle": {
+                "lease_id": it.lease_id.0.to_string(),
+                "attachment": it.attachment.0.to_string(),
+                "kind_hash": it.kind_hash.to_string(),
+                "generation": it.generation.to_string(),
+            }
+        }),
     }
 }
 
@@ -278,6 +287,11 @@ pub fn host_data(value: &Value) -> Json {
             let entry = |(name, value): (&String, &Value)| (name.clone(), host_data(value));
             Json::Object(fields.iter().map(entry).collect())
         }
+        Value::Handle(it) => json!({
+            "slot": it.slot,
+            "generation": it.generation.to_string(),
+            "kind_hash": it.kind_hash.to_string(),
+        }),
     }
 }
 

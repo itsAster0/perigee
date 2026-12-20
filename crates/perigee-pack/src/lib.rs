@@ -13,7 +13,8 @@ use std::sync::Arc;
 
 use perigee_types::pack::{
     BundleManifest, Candidate, CandidatePack, Hash, Installed, MAX_BUNDLE_BYTES, MAX_FILES,
-    MAX_MODULE_BYTES, MAX_PACK_BYTES, MAX_PACKS, PackKind, PackManifest, Program,
+    MAX_GRANT_NAME_BYTES, MAX_GRANTS, MAX_MODULE_BYTES, MAX_PACK_BYTES, MAX_PACKS, PackKind,
+    PackManifest, Program, is_valid_grant_name,
 };
 use perigee_types::wire::WireError;
 use perigee_types::{Version, VersionRange};
@@ -79,6 +80,14 @@ pub enum PackError {
         pack: String,
         why: &'static str,
     },
+    DuplicateGrant {
+        pack: String,
+        grant: String,
+    },
+    BadGrant {
+        pack: String,
+        why: &'static str,
+    },
     Incompatible {
         pack: String,
         /// `engine API`, `SDK`, `standard library`, or a component or module name.
@@ -109,6 +118,10 @@ impl fmt::Display for PackError {
             }
             Self::NotSource { pack, path } => write!(f, "{pack}: {path} isn't Luau source"),
             Self::BadEntry { pack, why } => write!(f, "{pack}: {why}"),
+            Self::DuplicateGrant { pack, grant } => {
+                write!(f, "{pack}: grant {grant} is listed twice")
+            }
+            Self::BadGrant { pack, why } => write!(f, "{pack}: {why}"),
             Self::Incompatible {
                 pack,
                 needs,
@@ -239,6 +252,38 @@ impl Pack {
         if manifest.id != id {
             return Err(PackError::MissingPack(id));
         }
+        if manifest.grants.len() > MAX_GRANTS {
+            return Err(PackError::TooLarge {
+                what: format!("{id}: grants"),
+            });
+        }
+        let mut seen_grants = BTreeSet::new();
+        for grant in &manifest.grants {
+            if grant.is_empty() {
+                return Err(PackError::BadGrant {
+                    pack: id,
+                    why: "grant name is empty",
+                });
+            }
+            if grant.len() > MAX_GRANT_NAME_BYTES {
+                return Err(PackError::BadGrant {
+                    pack: id,
+                    why: "grant name is too long",
+                });
+            }
+            if !is_valid_grant_name(grant) {
+                return Err(PackError::BadGrant {
+                    pack: id,
+                    why: "grant name must be printable ASCII without whitespace",
+                });
+            }
+            if !seen_grants.insert(grant.as_str()) {
+                return Err(PackError::DuplicateGrant {
+                    pack: id,
+                    grant: grant.clone(),
+                });
+            }
+        }
         let mut given = BTreeMap::new();
         for (path, bytes) in pack.files {
             if let Some(path) = given.insert(path.clone(), bytes).map(|_| path) {
@@ -342,6 +387,11 @@ impl BundleSnapshot {
         self.packs.get(pack)?.files.get(path)
     }
 
+    /// Named grants declared by the entry pack.
+    pub fn grants(&self) -> &[String] {
+        &self.packs[&self.entry].manifest.grants
+    }
+
     /// The entry pack's sources and the modules it may import.
     pub fn program(&self, installed: &Installed) -> Program {
         let pack = &self.packs[&self.entry];
@@ -364,6 +414,7 @@ impl BundleSnapshot {
                 .chain(optional.map(|(name, _)| name))
                 .cloned()
                 .collect(),
+            grants: pack.manifest.grants.clone(),
         }
     }
 }

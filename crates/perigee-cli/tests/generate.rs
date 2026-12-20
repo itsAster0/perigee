@@ -1272,3 +1272,582 @@ fn main() {{
         String::from_utf8_lossy(&run.stderr),
     );
 }
+
+#[test]
+fn component_grants_and_handle_props_generate_validate_and_fingerprint() {
+    let root = folder("comp-handles");
+    plugin(&root, "@acme/media");
+    let make_surface = |provider: &str, resource: &str, grants: &[&str]| {
+        json!({
+            "component": "@acme/video-surface",
+            "luau": "VideoSurface",
+            "version": "1.0",
+            "children": "none",
+            "measure": { "island": { "width": 320.0, "height": 180.0 } },
+            "a11y": { "role": "none" },
+            "grants": grants,
+            "props": [
+                {
+                    "id": 1,
+                    "name": "session",
+                    "type": "handle",
+                    "provider": provider,
+                    "resource": resource,
+                    "required": true
+                },
+                {
+                    "id": 2,
+                    "name": "overlay",
+                    "type": { "handle": { "provider": provider, "resource": "overlay" } }
+                }
+            ]
+        })
+        .to_string()
+    };
+
+    let read_fingerprint = |content: &str| {
+        write(&root.join("schema/components/video_surface.json"), content);
+        generate("--plugin", &root).expect("generate");
+        let generated = files(&root.join("generated"));
+        let rust = &generated["rust/components.rs"];
+        let (_, rest) = rust.split_once("fingerprint: 0x").expect("fingerprint");
+        u64::from_str_radix(&rest[..16], 16).expect("hex")
+    };
+
+    let base_fp = read_fingerprint(&make_surface("@acme/player", "session", &["media.play"]));
+    let generated = files(&root.join("generated"));
+
+    // Rust codegen checks.
+    let rust = &generated["rust/components.rs"];
+    assert!(
+        rust.contains(
+            r#"Kind::Handle { provider: std::borrow::Cow::Borrowed("@acme/player"), resource: std::borrow::Cow::Borrowed("session") }"#
+        ),
+        "{rust}"
+    );
+    assert!(
+        rust.contains(
+            r#"Kind::Handle { provider: std::borrow::Cow::Borrowed("@acme/player"), resource: std::borrow::Cow::Borrowed("overlay") }"#
+        ),
+        "{rust}"
+    );
+    assert!(
+        rust.contains(r#"grants: vec!["media.play".into()],"#),
+        "{rust}"
+    );
+
+    // Luau codegen checks.
+    let luau = &generated["luau/media.luau"];
+    assert!(
+        luau.contains(
+            r#"export type Handle_acme_player_session = { read __perigee_handle_kind: "@acme/player:session" }"#
+        ),
+        "{luau}"
+    );
+    assert!(
+        luau.contains("read session: component.Value<Handle_acme_player_session>,"),
+        "{luau}"
+    );
+    assert!(
+        luau.contains("read overlay: component.Value<Handle_acme_player_overlay>?,"),
+        "{luau}"
+    );
+
+    // Kotlin codegen checks (imports HandleLease when used, maps to HandleLease? = null, decodes via value.handle()).
+    let kotlin = &generated["kotlin/Components.kt"];
+    assert!(
+        kotlin.contains("import dev.perigee.api.HandleLease\n"),
+        "{kotlin}"
+    );
+    assert!(
+        kotlin.contains("val session: HandleLease? = null,"),
+        "{kotlin}"
+    );
+    assert!(
+        kotlin.contains("val overlay: HandleLease? = null,"),
+        "{kotlin}"
+    );
+    assert!(
+        kotlin.contains("1 -> props.copy(session = value.handle())"),
+        "{kotlin}"
+    );
+    assert!(
+        kotlin.contains("1 -> props.copy(session = initial.session)"),
+        "{kotlin}"
+    );
+
+    // Builtins without handle props must NOT import HandleLease.
+    let builtins_kt = fs::read_to_string(
+        repository().join("crates/perigee-builtins/generated/kotlin/Components.kt"),
+    )
+    .expect("builtins Components.kt");
+    assert!(
+        !builtins_kt.contains("HandleLease"),
+        "unused HandleLease import in builtins"
+    );
+
+    // Fingerprint changes when provider, resource, or grants change.
+    let diff_provider = read_fingerprint(&make_surface("@acme/other", "session", &["media.play"]));
+    let diff_resource = read_fingerprint(&make_surface("@acme/player", "stream", &["media.play"]));
+    let diff_grants = read_fingerprint(&make_surface("@acme/player", "session", &["media.record"]));
+    assert_ne!(base_fp, diff_provider);
+    assert_ne!(base_fp, diff_resource);
+    assert_ne!(base_fp, diff_grants);
+
+    // Reject defaults on handle props.
+    let with_default = json!({
+        "component": "@acme/video-surface",
+        "luau": "VideoSurface",
+        "version": "1.0",
+        "children": "none",
+        "measure": "island",
+        "a11y": { "role": "none" },
+        "props": [
+            {
+                "id": 1,
+                "name": "session",
+                "type": "handle",
+                "provider": "@acme/player",
+                "resource": "session",
+                "default": "bad"
+            }
+        ]
+    });
+    write(
+        &root.join("schema/components/video_surface.json"),
+        &with_default.to_string(),
+    );
+    let err = generate("--plugin", &root).expect_err("handle default rejected");
+    assert!(
+        err.contains("handle prop `session` cannot have a default"),
+        "{err}"
+    );
+
+    // Reject handles in event payloads.
+    let with_event_handle = json!({
+        "component": "@acme/video-surface",
+        "luau": "VideoSurface",
+        "version": "1.0",
+        "children": "none",
+        "measure": "island",
+        "a11y": { "role": "none" },
+        "events": [
+            {
+                "id": 1,
+                "name": "on_ready",
+                "payload": [
+                    {
+                        "id": 1,
+                        "name": "session",
+                        "type": "handle",
+                        "provider": "@acme/player",
+                        "resource": "session"
+                    }
+                ]
+            }
+        ]
+    });
+    write(
+        &root.join("schema/components/video_surface.json"),
+        &with_event_handle.to_string(),
+    );
+    let err = generate("--plugin", &root).expect_err("event handle rejected");
+    assert!(
+        err.contains("event payload `session` cannot be a handle"),
+        "{err}"
+    );
+
+    // Reject duplicate / invalid component grants.
+    let dup_grants = make_surface("@acme/player", "session", &["media.play", "media.play"]);
+    write(
+        &root.join("schema/components/video_surface.json"),
+        &dup_grants,
+    );
+    let err = generate("--plugin", &root).expect_err("duplicate grant rejected");
+    assert!(err.contains("duplicate grant"), "{err}");
+}
+
+#[test]
+fn module_grants_and_typed_handles_compile_validate_and_typecheck_across_plugins() {
+    use std::process::Command;
+
+    let app = folder("handles-e2e");
+    let builtins = repository()
+        .join("crates/perigee-builtins")
+        .canonicalize()
+        .expect("builtins");
+
+    // Plugin A provides `@example/player` module (with module-level grant and handle args/results).
+    let player_dir = app.join("plugins/player");
+    write(
+        &player_dir.join("plugin.json"),
+        &json!({
+            "id": "@example/player",
+            "version": "1.0",
+            "rust": "example_player::Plugin",
+        })
+        .to_string(),
+    );
+    write(
+        &player_dir.join("schema/modules/player.json"),
+        &json!({
+            "module": "@example/player",
+            "version": "1.0",
+            "grants": ["media.play"],
+            "ops": [
+                {
+                    "id": 1,
+                    "name": "open",
+                    "mode": "sync",
+                    "args": { "url": "string" },
+                    "result": { "type": "handle", "provider": "@example/player", "resource": "session" }
+                },
+                {
+                    "id": 2,
+                    "name": "play",
+                    "mode": "sync",
+                    "args": {
+                        "session": { "type": "handle", "provider": "@example/player", "resource": "session" },
+                        "backup": { "type": "handle", "provider": "@example/player", "resource": "session", "optional": true }
+                    },
+                    "result": {
+                        "record": {
+                            "active": { "type": "handle", "provider": "@example/player", "resource": "session" },
+                            "ok": "bool"
+                        }
+                    }
+                },
+                {
+                    "id": 3,
+                    "name": "open_other",
+                    "mode": "sync",
+                    "result": { "type": "handle", "provider": "@example/player", "resource": "audio" }
+                }
+            ]
+        })
+        .to_string(),
+    );
+    generate("--plugin", &player_dir).expect("generate player plugin");
+
+    // Plugin B (separate plugin!) provides `@other/video` component accepting `@example/player:session`.
+    let video_dir = app.join("plugins/video");
+    plugin(&video_dir, "@other/video");
+    write(
+        &video_dir.join("schema/components/video_view.json"),
+        &json!({
+            "component": "@other/video-view",
+            "luau": "VideoView",
+            "version": "1.0",
+            "children": "none",
+            "measure": "island",
+            "a11y": { "role": "none" },
+            "grants": ["media.play"],
+            "props": [
+                {
+                    "id": 1,
+                    "name": "session",
+                    "type": "handle",
+                    "provider": "@example/player",
+                    "resource": "session",
+                    "required": true
+                }
+            ]
+        })
+        .to_string(),
+    );
+    generate("--plugin", &video_dir).expect("generate video plugin");
+
+    // Verify generated Rust module & component compile and enforce kind_hash at runtime.
+    let player_rs = player_dir.join("generated/rust/modules.rs");
+    let video_rs = video_dir.join("generated/rust/components.rs");
+    let player_code = fs::read_to_string(&player_rs).expect("modules.rs");
+    assert!(
+        player_code.contains(r#"grants: vec!["media.play".into()],"#),
+        "{player_code}"
+    );
+    assert!(
+        player_code.contains("pub fn decode_handle("),
+        "{player_code}"
+    );
+    assert!(
+        player_code.contains("pub fn encode_handle("),
+        "{player_code}"
+    );
+
+    let bin_dir = Path::new(env!("CARGO_BIN_EXE_perigee"))
+        .parent()
+        .expect("target profile dir");
+    let mut search_dirs = Vec::new();
+    let deps_dir = bin_dir.join("deps");
+    if deps_dir.is_dir() {
+        search_dirs.push(deps_dir);
+    }
+    let build_dir = bin_dir.join("build");
+    if build_dir.is_dir() {
+        for pkg in fs::read_dir(&build_dir).expect("read build dir").flatten() {
+            if !pkg.path().is_dir() {
+                continue;
+            }
+            for hash in fs::read_dir(pkg.path()).into_iter().flatten().flatten() {
+                let out = hash.path().join("out");
+                if out.is_dir() {
+                    search_dirs.push(out);
+                }
+            }
+        }
+    }
+    let find_rlib = |prefix: &str| {
+        let mut matches: Vec<_> = search_dirs
+            .iter()
+            .flat_map(|dir| fs::read_dir(dir).into_iter().flatten().flatten())
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(prefix) && name.ends_with(".rlib"))
+            })
+            .collect();
+        matches.sort_by_key(|path| fs::metadata(path).and_then(|meta| meta.modified()).ok());
+        matches
+            .pop()
+            .unwrap_or_else(|| panic!("missing {prefix}*.rlib in {}", bin_dir.display()))
+    };
+    let sdk_rlib = find_rlib("libperigee_sdk-");
+    let types_rlib = find_rlib("libperigee_types-");
+
+    let harness_rs = app.join("handle_harness.rs");
+    let harness_bin = app.join("handle_harness");
+    write(
+        &harness_rs,
+        &format!(
+            r#"
+#[path = {player_path:?}]
+mod player_mod;
+#[path = {video_path:?}]
+mod video_mod;
+
+use std::collections::BTreeMap;
+use player_mod::{{ModuleValue, PlayerAdapter, PlayerModule, decode_handle, encode_handle}};
+use player_mod::player::{{OpenArgs, OpenResult, PlayArgs, PlayResult}};
+use perigee_types::schema::Kind;
+use perigee_types::{{HandleRef, ModuleFault, Value, handle_kind_hash}};
+
+struct FakePlayer;
+impl PlayerModule for FakePlayer {{
+    fn open(&mut self, _cx: &mut perigee_sdk::Call<'_>, _args: OpenArgs) -> Result<OpenResult, ModuleFault> {{
+        Ok(HandleRef {{
+            slot: 1,
+            generation: 1,
+            kind_hash: handle_kind_hash("@example/player", "session"),
+        }})
+    }}
+    fn play(&mut self, _cx: &mut perigee_sdk::Call<'_>, args: PlayArgs) -> Result<PlayResult, ModuleFault> {{
+        Ok(PlayResult {{ active: args.session, ok: true }})
+    }}
+    fn open_other(&mut self, _cx: &mut perigee_sdk::Call<'_>, _args: ()) -> Result<HandleRef, ModuleFault> {{
+        Ok(HandleRef {{
+            slot: 2,
+            generation: 1,
+            kind_hash: handle_kind_hash("@example/player", "audio"),
+        }})
+    }}
+}}
+
+fn main() {{
+    let mod_spec = player_mod::spec_player();
+    assert_eq!(mod_spec.grants, vec!["media.play".to_owned()]);
+
+    let comp_spec = video_mod::video_view::spec();
+    assert_eq!(comp_spec.grants, vec![std::borrow::Cow::Borrowed("media.play")]);
+    assert_eq!(
+        comp_spec.props[0].kind,
+        Kind::Handle {{
+            provider: "@example/player".into(),
+            resource: "session".into(),
+        }}
+    );
+
+    let good = HandleRef {{
+        slot: 3,
+        generation: 7,
+        kind_hash: handle_kind_hash("@example/player", "session"),
+    }};
+    let wrong = HandleRef {{
+        slot: 4,
+        generation: 1,
+        kind_hash: handle_kind_hash("@example/player", "audio"),
+    }};
+
+    let expected_hash = handle_kind_hash("@example/player", "session");
+    assert_eq!(decode_handle(Value::Handle(good), expected_hash).unwrap(), good);
+    assert!(decode_handle(Value::Handle(wrong), expected_hash).is_err());
+    assert!(decode_handle(Value::Str("nope".into()), expected_hash).is_err());
+    assert_eq!(encode_handle(good, expected_hash).unwrap(), Value::Handle(good));
+    assert!(encode_handle(wrong, expected_hash).is_err());
+
+    let args = PlayArgs {{ session: good, backup: Some(good) }};
+    let encoded = args.clone().into_module_value().expect("encode valid PlayArgs");
+    let decoded = PlayArgs::from_module_value(encoded).expect("decode valid PlayArgs");
+    assert_eq!(decoded, args);
+
+    let mut bad_fields = BTreeMap::new();
+    bad_fields.insert("session".to_owned(), Value::Handle(wrong));
+    assert!(PlayArgs::from_module_value(Value::Record(bad_fields)).is_err());
+
+    let bad_args = PlayArgs {{ session: wrong, backup: None }};
+    assert!(bad_args.into_module_value().is_err());
+
+    let _adapter = PlayerAdapter(FakePlayer);
+}}
+"#,
+            player_path = player_rs,
+            video_path = video_rs,
+        ),
+    );
+
+    let mut rustc = Command::new("rustc");
+    rustc.arg("--edition=2024");
+    for dir in &search_dirs {
+        rustc.arg("-L").arg(format!("dependency={}", dir.display()));
+    }
+    let compile = rustc
+        .arg("--extern")
+        .arg(format!("perigee_sdk={}", sdk_rlib.display()))
+        .arg("--extern")
+        .arg(format!("perigee_types={}", types_rlib.display()))
+        .arg(&harness_rs)
+        .arg("-o")
+        .arg(&harness_bin)
+        .output()
+        .expect("invoke rustc");
+    assert!(
+        compile.status.success(),
+        "rustc failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&compile.stdout),
+        String::from_utf8_lossy(&compile.stderr),
+    );
+    let run = Command::new(&harness_bin)
+        .output()
+        .expect("run handle harness");
+    assert!(
+        run.status.success(),
+        "handle harness failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr),
+    );
+
+    // Wire an app with both plugins and verify strict `luau-analyze` typechecking!
+    write(
+        &app.join("perigee.json"),
+        &json!({
+            "id": "app",
+            "targets": { "android": { "renderer": "@perigee/compose" } },
+            "packs": ["pack"],
+            "plugins": [builtins, "plugins/player", "plugins/video"],
+        })
+        .to_string(),
+    );
+    let pack = app.join("pack");
+    write(
+        &pack.join("pack.json"),
+        &json!({
+            "id": "demo",
+            "version": "1.0",
+            "entry": "main.luau",
+            "modules": ["@example/player"],
+            "grants": ["media.play"]
+        })
+        .to_string(),
+    );
+
+    // 1. Valid usage: module handle -> component handle prop (direct and reactive getter) + module call.
+    let valid_luau = r#"--!strict
+local ui = require("@perigee/std")
+local player = require("@example/player")
+local video = require("@other/video")
+return function()
+	local session = player.open({ url = "https://example.invalid/a.mp4" })
+	local res = player.play({ session = session })
+	return ui.View({
+		video.VideoView({ session = res.active }),
+		video.VideoView({
+			session = function()
+				return session
+			end,
+		}),
+	})
+end
+"#;
+    write(&pack.join("main.luau"), valid_luau);
+    generate("--app", &app).expect("generate app");
+    perigee(&["check", pack.to_str().expect("UTF-8")]).expect("valid handle usage typechecks");
+
+    // 2. Invalid usages MUST fail `luau-analyze --mode=strict`!
+    let bad_cases = [
+        (
+            "wrong handle resource",
+            r#"--!strict
+local ui = require("@perigee/std")
+local player = require("@example/player")
+local video = require("@other/video")
+return function()
+	local audio = player.open_other()
+	return ui.View({ video.VideoView({ session = audio }) })
+end
+"#,
+        ),
+        (
+            "string instead of handle",
+            r#"--!strict
+local ui = require("@perigee/std")
+local _player = require("@example/player")
+local video = require("@other/video")
+return function()
+	return ui.View({ video.VideoView({ session = "not-a-handle" }) })
+end
+"#,
+        ),
+        (
+            "number instead of handle",
+            r#"--!strict
+local ui = require("@perigee/std")
+local _player = require("@example/player")
+local video = require("@other/video")
+return function()
+	return ui.View({ video.VideoView({ session = 42 }) })
+end
+"#,
+        ),
+        (
+            "missing required handle prop",
+            r#"--!strict
+local ui = require("@perigee/std")
+local _player = require("@example/player")
+local video = require("@other/video")
+return function()
+	return ui.View({ video.VideoView({}) })
+end
+"#,
+        ),
+        (
+            "mutating handle field",
+            r#"--!strict
+local ui = require("@perigee/std")
+local player = require("@example/player")
+local video = require("@other/video")
+return function()
+	local session = player.open({ url = "https://example.invalid/a.mp4" })
+	session.__perigee_handle_kind = "@example/player:session"
+	return ui.View({ video.VideoView({ session = session }) })
+end
+"#,
+        ),
+    ];
+
+    for (label, source) in bad_cases {
+        write(&pack.join("main.luau"), source);
+        let err = perigee(&["check", pack.to_str().expect("UTF-8")])
+            .expect_err(&format!("expected strict Luau error for: {label}"));
+        assert!(err.contains("has type errors"), "{label}: {err}");
+    }
+}

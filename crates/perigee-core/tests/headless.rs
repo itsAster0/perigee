@@ -57,6 +57,7 @@ impl QuickAsyncFactory {
                 version: Version::new(1, 0),
                 doc: String::new(),
                 platforms: vec![],
+                grants: vec![],
                 ops: vec![ModuleOpSpec::new(1, "run", OpMode::Async)],
                 limits: ModuleLimits::default(),
             },

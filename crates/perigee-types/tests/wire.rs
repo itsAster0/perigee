@@ -59,6 +59,7 @@ fn rating() -> ComponentSpec {
         platforms: vec![Platform::Android],
         behaviors: vec![],
         variants: None,
+        grants: vec![],
     }
 }
 
@@ -104,6 +105,12 @@ fn every_value() -> PropSet {
         PropValue::Length(Length::Fixed(12.0)),
         PropValue::Spans(vec![span, Span::default()]),
         PropValue::Scopes(nested),
+        PropValue::Handle(HandleLease {
+            lease_id: LeaseId(11),
+            attachment: AttachmentId(22),
+            kind_hash: handle_kind_hash("@acme/maps", "controller"),
+            generation: 33,
+        }),
     ];
     (1..).map(PropId).zip(values).collect()
 }
@@ -391,7 +398,7 @@ fn bytes_are_pinned() {
         rev: Rev(9),
     });
     let expected = [
-        2, 0, // protocol
+        3, 0, // protocol
         2, // ack
         7, 0, 0, 0, // surface
         3, 0, 0, 0, // mount
@@ -409,7 +416,7 @@ fn bytes_are_pinned() {
         height_px: 180,
     });
     let expected_report = [
-        2, 0, // protocol
+        3, 0, // protocol
         5, // island report
         7, 0, 0, 0, // surface
         3, 0, 0, 0, // mount
@@ -551,4 +558,105 @@ fn host_data_enforces_aggregate_entries_and_bytes() {
         ValueLimits::WIRE.check(&Value::Number(f64::INFINITY)),
         Err(ValueError::NotFinite)
     );
+}
+
+#[test]
+fn handles_roundtrip_on_props_but_are_refused_on_events_and_host_data() {
+    let kind_hash = handle_kind_hash("@acme/maps", "controller");
+    assert_ne!(kind_hash, handle_kind_hash("@acme/maps", "other"));
+    assert_ne!(kind_hash, handle_kind_hash("@other/maps", "controller"));
+
+    let lease = HandleLease {
+        lease_id: LeaseId(9),
+        attachment: AttachmentId(4),
+        kind_hash,
+        generation: 7,
+    };
+    let batch = ToRenderer::Batch(Batch {
+        target: TARGET,
+        base_rev: Rev(0),
+        rev: Rev(1),
+        env_rev: EnvRev(0),
+        ops: vec![Op::Set {
+            id: NodeId(1),
+            props: PropSet::from([(PropId(1), PropValue::Handle(lease))]),
+        }],
+    });
+    assert_eq!(ToRenderer::decode(&batch.encode()), Ok(batch));
+
+    let event = ToEngine::Event(Event {
+        target: TARGET,
+        node: NodeId(1),
+        binding_gen: BindingGen(1),
+        observed_rev: Rev(1),
+        name: EventId(1),
+        seq: 1,
+        payload: PropSet::from([(PropId(1), PropValue::Handle(lease))]),
+    });
+    assert_eq!(
+        ToEngine::decode(&event.encode()),
+        Err(WireError::HandleNotAllowed)
+    );
+
+    let href = HandleRef {
+        slot: 2,
+        generation: 7,
+        kind_hash,
+    };
+    let handle_val = Value::Handle(href);
+    let nested = Value::record([("items", Value::List(vec![handle_val.clone()]))]);
+    assert_eq!(handle_val.type_name(), "handle");
+    assert!(handle_val.contains_handle());
+    assert!(nested.contains_handle());
+    assert!(!Value::record([("ok", Value::Bool(true))]).contains_handle());
+
+    // ValueLimits::check allows handles (charged as 1 entry); check_plain rejects them.
+    assert_eq!(ValueLimits::SCRIPT.check(&nested), Ok(()));
+    assert_eq!(
+        ValueLimits::new(4, 2, 64)
+            .check(&Value::List(vec![handle_val.clone(), handle_val.clone()])),
+        Err(ValueError::TooManyEntries)
+    );
+    assert_eq!(
+        ValueLimits::SCRIPT.check_plain(&handle_val),
+        Err(ValueError::HandleNotAllowed)
+    );
+    assert_eq!(
+        ValueLimits::SCRIPT.check_plain(&nested),
+        Err(ValueError::HandleNotAllowed)
+    );
+
+    // Host-data wire boundary rejects handles on both try_encode and decode.
+    assert_eq!(handle_val.try_encode(), Err(WireError::HandleNotAllowed));
+    assert_eq!(nested.try_encode(), Err(WireError::HandleNotAllowed));
+    assert_eq!(
+        Value::decode(&handle_val.encode()),
+        Err(WireError::HandleNotAllowed)
+    );
+    assert_eq!(
+        Value::decode(&nested.encode()),
+        Err(WireError::HandleNotAllowed)
+    );
+}
+
+#[test]
+fn pack_manifest_grants_roundtrip() {
+    use perigee_types::pack::{FORMAT_VERSION, PackKind, PackManifest};
+
+    assert_eq!(FORMAT_VERSION, 2);
+    let manifest = PackManifest {
+        id: "cards".to_owned(),
+        version: Version::new(1, 0),
+        kind: PackKind::Code,
+        entry: Some("main.luau".to_owned()),
+        api: "0.1..1.0".parse().unwrap(),
+        sdk: "0.1..1.0".parse().unwrap(),
+        std: "0.1..1.0".parse().unwrap(),
+        components: Default::default(),
+        modules: Default::default(),
+        optional: Default::default(),
+        grants: vec!["camera.use".to_owned(), "location.read".to_owned()],
+        files: vec![],
+    };
+    assert_eq!(PackManifest::decode(&manifest.encode()), Ok(manifest));
 }

@@ -47,6 +47,7 @@ pub mod button {
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "disabled".into(), "focus".into(), "keyboard".into(), "press".into()],
             variants: Some(Variants { prop: PropId(2), fallbacks: vec![("outlined".into(), "tonal".into())] }),
+            grants: vec![],
         }
     }
 }
@@ -81,6 +82,7 @@ pub mod image {
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into()],
             variants: None,
+            grants: vec![],
         }
     }
 }
@@ -125,6 +127,7 @@ pub mod list {
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["scroll".into(), "virtualized".into()],
             variants: None,
+            grants: vec![],
         }
     }
 }
@@ -161,6 +164,7 @@ pub mod screen {
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["navigation".into(), "top_bar".into()],
             variants: None,
+            grants: vec![],
         }
     }
 }
@@ -189,6 +193,7 @@ pub mod scroll {
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["scroll".into()],
             variants: None,
+            grants: vec![],
         }
     }
 }
@@ -225,6 +230,7 @@ pub mod sheet {
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["modal".into(), "sheet".into()],
             variants: None,
+            grants: vec![],
         }
     }
 }
@@ -265,6 +271,7 @@ pub mod slider {
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "adjustable".into(), "disabled".into(), "focus".into(), "keyboard".into()],
             variants: None,
+            grants: vec![],
         }
     }
 }
@@ -301,6 +308,7 @@ pub mod stack {
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["navigation".into(), "predictive_back".into()],
             variants: None,
+            grants: vec![],
         }
     }
 }
@@ -335,6 +343,7 @@ pub mod switch {
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "checked".into(), "disabled".into(), "focus".into(), "keyboard".into(), "toggle".into()],
             variants: None,
+            grants: vec![],
         }
     }
 }
@@ -367,6 +376,7 @@ pub mod tabs {
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["navigation".into(), "tabs".into()],
             variants: None,
+            grants: vec![],
         }
     }
 }
@@ -415,6 +425,7 @@ pub mod text {
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into()],
             variants: None,
+            grants: vec![],
         }
     }
 }
@@ -457,6 +468,7 @@ pub mod text_input {
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "disabled".into(), "editable".into(), "focus".into(), "ime".into(), "keyboard".into()],
             variants: None,
+            grants: vec![],
         }
     }
 }
@@ -487,6 +499,7 @@ pub mod view {
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "disabled".into(), "focus".into(), "keyboard".into(), "press".into()],
             variants: None,
+            grants: vec![],
         }
     }
 }

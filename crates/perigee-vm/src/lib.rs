@@ -151,6 +151,16 @@ pub trait Host {
         false
     }
 
+    /// Checks whether this execution context is permitted to require `module` (e.g. grant check).
+    fn check_module_access(&self, _module: &str) -> Result<(), HostError> {
+        Ok(())
+    }
+
+    /// Read-only query for whether this execution context currently holds `grant`.
+    fn has_grant(&self, _grant: &str) -> bool {
+        false
+    }
+
     /// Invokes a module operation owned by `owner`.
     fn call_module(
         &mut self,

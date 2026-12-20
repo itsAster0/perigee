@@ -14,8 +14,8 @@ use perigee_types::pack::Program;
 use perigee_types::schema::ComponentTable;
 use perigee_types::wire::{Changes, NodeRecord};
 use perigee_types::{
-    ComponentId, EventId, EventSet, Fault, NodeId, OpId, OwnerId, PropId, PropValue, StreamId,
-    StreamMode, TaskId, Value,
+    ComponentId, EventId, EventSet, Fault, HandleRef, NodeId, OpId, OwnerId, PropId, PropValue,
+    StreamId, StreamMode, TaskId, Value,
 };
 use perigee_ui::{Tree, Txn, UiFault, UiLimits};
 use perigee_vm::{
@@ -37,6 +37,9 @@ type CallResponder =
 
 struct MockState {
     available: BTreeSet<String>,
+    grants: BTreeSet<String>,
+    module_grants: BTreeMap<String, String>,
+    access_checks: std::cell::RefCell<Vec<String>>,
     responder: CallResponder,
     calls: Vec<RecordedCall>,
     cancelled_tasks: Vec<TaskId>,
@@ -51,6 +54,9 @@ impl Default for MockState {
     fn default() -> Self {
         Self {
             available: BTreeSet::new(),
+            grants: BTreeSet::new(),
+            module_grants: BTreeMap::new(),
+            access_checks: std::cell::RefCell::new(Vec::new()),
             responder: Box::new(|_, _, _, _, _| {
                 Err(HostError::new(
                     FaultCode::Unavailable,
@@ -119,6 +125,24 @@ impl Host for MockTurn<'_, '_> {
     fn has_module(&self, module: &str) -> bool {
         self.state.available.contains(module)
     }
+    fn check_module_access(&self, module: &str) -> Result<(), HostError> {
+        self.state
+            .access_checks
+            .borrow_mut()
+            .push(module.to_owned());
+        if let Some(required) = self.state.module_grants.get(module)
+            && !self.state.grants.contains(required)
+        {
+            return Err(HostError::new(
+                FaultCode::Denied,
+                format!("grant `{required}` is not held"),
+            ));
+        }
+        Ok(())
+    }
+    fn has_grant(&self, grant: &str) -> bool {
+        self.state.grants.contains(grant)
+    }
     fn call_module(
         &mut self,
         owner: OwnerId,
@@ -127,6 +151,14 @@ impl Host for MockTurn<'_, '_> {
         args: Value,
         timeout_ms: Option<u64>,
     ) -> Result<ModuleCallOutcome, HostError> {
+        if let Some(required) = self.state.module_grants.get(module)
+            && !self.state.grants.contains(required)
+        {
+            return Err(HostError::new(
+                FaultCode::Denied,
+                format!("grant `{required}` is not held"),
+            ));
+        }
         self.state.calls.push(RecordedCall {
             owner,
             module: module.to_owned(),
@@ -206,6 +238,7 @@ impl Harness {
                 .map(|(path, src)| ((*path).to_owned(), (*src).into()))
                 .collect(),
             modules: declared_modules.iter().map(|s| (*s).to_owned()).collect(),
+            grants: vec![],
         };
         self.turn(|vm, host| vm.mount(&program, host))
     }
@@ -1785,4 +1818,275 @@ fn fake_lua_source_matches_module_behavior_without_casts() {
         harness.texts(),
         ["real:world:2", "fake:world:2", "UpdateFake"]
     );
+}
+
+// ---------------------------------------------------------------------------
+// 7. Sealed opaque handles & grant checks (M3)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn sealed_handle_round_trips_through_call_module_while_staying_opaque() {
+    let h1 = HandleRef {
+        slot: 3,
+        generation: 7,
+        kind_hash: 0xabcd_1234_5678_90ef,
+    };
+    let h2 = HandleRef {
+        slot: 4,
+        generation: 7,
+        kind_hash: 0xabcd_1234_5678_90ef,
+    };
+    let mut harness = Harness::new(
+        &[("@acme/echo", ECHO_MODULE)],
+        &["@acme/echo"],
+        Box::new(move |_, _, op, args, _| match (op, args) {
+            (OpId(1), Value::Str(cmd)) if cmd == "mint1" => {
+                Ok(ModuleCallOutcome::Ready(Value::Handle(h1)))
+            }
+            (OpId(1), Value::Str(cmd)) if cmd == "mint2" => {
+                Ok(ModuleCallOutcome::Ready(Value::Handle(h2)))
+            }
+            (OpId(1), other) => Ok(ModuleCallOutcome::Ready(other)),
+            _ => Err(HostError::new(FaultCode::Unavailable, "unsupported op")),
+        }),
+    );
+
+    harness
+        .mount(
+            &[(
+                "main.luau",
+                r#"local ui = require("@perigee/std")
+                local echo = require("@acme/echo")
+                return function()
+                    local a = echo.echo("mint1")
+                    local a_again = echo.echo("mint1")
+                    local b = echo.echo("mint2")
+                    assert(a == a)
+                    assert(a == a_again)
+                    assert(not rawequal(a, a_again))
+                    assert(a ~= b)
+                    assert(getmetatable(a) == false)
+
+                    -- Opaque operations fail cleanly.
+                    assert(not pcall(function() return a.slot end))
+                    assert(not pcall(function() return a["slot"] end))
+                    assert(not pcall(function() return a .. "x" end))
+                    assert(not pcall(function() return "x" .. a end))
+                    assert(not pcall(function() return tostring(a) end))
+                    assert(not pcall(function() return #a end))
+                    assert(not pcall(function() return a() end))
+                    assert(not pcall(function() return pairs(a) end))
+                    assert(not pcall(function() for _ in a do end end))
+                    assert(not pcall(function() return a < b end))
+                    assert(not pcall(function() return a <= b end))
+
+                    -- Passing handles directly and nested in tables to call_module preserves identity.
+                    local echoed = echo.echo(a)
+                    assert(echoed == a)
+                    local nested = echo.echo({ controller = a, backup = b })
+                    assert(nested.controller == a and nested.backup == b)
+
+                    -- Passing a handle to a non-handle prop fails cleanly with InvalidProp.
+                    return ui.View({
+                        ui.Text({ text = "handles-ok" }),
+                        ui.Catch({
+                            render = function()
+                                return ui.Text({ text = a :: any })
+                            end,
+                            fallback = function(fault)
+                                return ui.Text({ text = `prop:{fault.code}` })
+                            end,
+                        }),
+                    })
+                end"#,
+            )],
+            &["@acme/echo"],
+        )
+        .expect("mount");
+
+    assert_eq!(harness.texts(), ["handles-ok", "prop:invalid_prop"]);
+    // Verify exact HandleRef values crossed into Host::call_module.
+    assert_eq!(harness.state.calls[3].args, Value::Handle(h1));
+    assert_eq!(
+        harness.state.calls[4].args,
+        Value::record([
+            ("controller", Value::Handle(h1)),
+            ("backup", Value::Handle(h2)),
+        ])
+    );
+}
+
+const CAMERA_MODULE: &str = r#"--!strict
+local ui = require("@perigee/std")
+return table.freeze({
+    capture = function(): string
+        return ui.call_sync("@app/camera", 1, {})
+    end,
+})"#;
+
+#[test]
+fn require_checks_module_access_denies_without_caching_and_enforces_revocation() {
+    // 1. Top-level require when grant is missing fails with FaultCode::Denied.
+    let mut harness = Harness::new(
+        &[("@app/camera", CAMERA_MODULE)],
+        &["@app/camera"],
+        Box::new(|_, _, _, _, _| Ok(ModuleCallOutcome::Ready(Value::Str("photo".into())))),
+    );
+    harness
+        .state
+        .module_grants
+        .insert("@app/camera".into(), "camera".into());
+
+    let fault = harness
+        .mount(
+            &[(
+                "main.luau",
+                r#"local _ = require("@app/camera")
+                return function() return require("@perigee/std").View({}) end"#,
+            )],
+            &["@app/camera"],
+        )
+        .expect_err("missing grant must deny require");
+    assert_eq!(fault.fault.code, FaultCode::Denied);
+    assert_eq!(fault.fault.phase, Phase::Setup);
+    assert_eq!(
+        harness.state.access_checks.borrow().as_slice(),
+        ["@app/camera"]
+    );
+
+    // 2. Denied require inside Catch sees fault.code == "denied", does NOT cache the denial,
+    // succeeds once the grant is granted, and enforces revocation dynamically afterward.
+    let mut harness = Harness::new(
+        &[("@app/camera", CAMERA_MODULE)],
+        &["@app/camera"],
+        Box::new(|_, _, _, _, _| Ok(ModuleCallOutcome::Ready(Value::Str("photo".into())))),
+    );
+    harness
+        .state
+        .module_grants
+        .insert("@app/camera".into(), "camera".into());
+
+    harness
+        .mount(
+            &[(
+                "main.luau",
+                r#"local ui = require("@perigee/std")
+                return function()
+                    local status, set_status = ui.signal("init")
+                    local cached_cam: any = nil
+                    return ui.View({
+                        ui.Catch({
+                            render = function()
+                                local _ = require("@app/camera")
+                                return ui.Text({ text = "unreachable" })
+                            end,
+                            fallback = function(fault)
+                                return ui.Text({ text = `catch:{fault.code}:{fault.phase}` })
+                            end,
+                        }),
+                        ui.Text({ text = status }),
+                        ui.Button({
+                            label = "RequireAndCapture",
+                            on_press = function()
+                                local ok, cam = pcall(require, "@app/camera")
+                                if not ok then
+                                    set_status("require-denied")
+                                    return
+                                end
+                                cached_cam = cam
+                                set_status(cam.capture())
+                            end,
+                        }),
+                        ui.Button({
+                            label = "CallCached",
+                            on_press = function()
+                                local ok, res = pcall(function() return cached_cam.capture() end)
+                                set_status(if ok then res else "call-denied")
+                            end,
+                        }),
+                    })
+                end"#,
+            )],
+            &["@app/camera"],
+        )
+        .expect("mount");
+
+    assert_eq!(
+        harness.texts(),
+        [
+            "catch:denied:setup",
+            "init",
+            "RequireAndCapture",
+            "CallCached"
+        ]
+    );
+
+    // Still ungranted: require fails and is NOT cached.
+    harness.press("RequireAndCapture");
+    assert_eq!(harness.texts()[1], "require-denied");
+
+    // Grant camera: subsequent require now succeeds and captures!
+    harness.state.grants.insert("camera".into());
+    harness.press("RequireAndCapture");
+    assert_eq!(harness.texts()[1], "photo");
+
+    // Revoke camera: both re-requiring AND calling the previously cached module are denied!
+    harness.state.grants.remove("camera");
+    harness.press("RequireAndCapture");
+    assert_eq!(harness.texts()[1], "require-denied");
+    harness.press("CallCached");
+    assert_eq!(harness.texts()[1], "call-denied");
+}
+
+#[test]
+fn ui_has_grant_reads_host_grants_dynamically_and_validates_argument() {
+    let mut harness = Harness::new(
+        &[],
+        &[],
+        Box::new(|_, _, _, _, _| Ok(ModuleCallOutcome::Ready(Value::Null))),
+    );
+    harness.state.grants.insert("camera".into());
+
+    harness
+        .mount(
+            &[(
+                "main.luau",
+                r#"local ui = require("@perigee/std")
+                local top_cam = ui.has_grant("camera")
+                local top_loc = ui.has_grant("location")
+                return function()
+                    local status, set_status = ui.signal(`{top_cam},{top_loc}`)
+                    return ui.View({
+                        ui.Text({ text = status }),
+                        ui.Button({
+                            label = "Refresh",
+                            on_press = function()
+                                set_status(`{ui.has_grant("camera")},{ui.has_grant("location")}`)
+                            end,
+                        }),
+                        ui.Catch({
+                            render = function()
+                                local _ = (ui.has_grant :: any)(123)
+                                return ui.Text({ text = "bad" })
+                            end,
+                            fallback = function(fault)
+                                return ui.Text({ text = `arg:{fault.code}` })
+                            end,
+                        }),
+                    })
+                end"#,
+            )],
+            &[],
+        )
+        .expect("mount");
+
+    assert_eq!(
+        harness.texts(),
+        ["true,false", "Refresh", "arg:invalid_argument"]
+    );
+
+    harness.state.grants.remove("camera");
+    harness.state.grants.insert("location".into());
+    harness.press("Refresh");
+    assert_eq!(harness.texts()[0], "false,true");
 }

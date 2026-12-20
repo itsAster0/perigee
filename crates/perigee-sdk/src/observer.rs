@@ -2,7 +2,9 @@
 //!
 //! Observers receive only safe IDs, fault codes and span timings — never private user values.
 
-use perigee_types::{ContextGen, Fault, MountGen, SessionGen, SurfaceId};
+use perigee_types::{
+    ContextGen, Fault, GrantEpoch, MemoryPressure, MountGen, SessionGen, SurfaceId,
+};
 
 /// Safe lifecycle transitions emitted by the engine. Contains no dynamic strings or private data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +44,16 @@ pub enum LifecycleEvent {
     },
     SessionChanged {
         session: SessionGen,
+    },
+    GrantRevoked {
+        context: ContextGen,
+        epoch: GrantEpoch,
+    },
+    SessionRetired {
+        session: SessionGen,
+    },
+    MemoryPressure {
+        level: MemoryPressure,
     },
 }
 

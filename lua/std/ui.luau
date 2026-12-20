@@ -59,8 +59,9 @@ export type Host = {
 	-- Asks for another turn after this one.
 	read request_turn: () -> (),
 
-	-- Module dispatch, tasks, and owner-bound subscriptions.
+	-- Module dispatch, grants, tasks, and owner-bound subscriptions.
 	read has_module: (name: string) -> boolean,
+	read has_grant: (grant: string) -> boolean,
 	read call_module: (
 		owner: number,
 		module: string,

@@ -4,10 +4,11 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 
-use crate::ids::{ComponentId, EventId, PropId};
+use crate::ids::{AttachmentId, ComponentId, EventId, LeaseId, PropId};
 use crate::shared::{self, Group};
 use crate::value::{
-    Color, ColorPart, ColorRole, Length, Palette, PropValue, Scope, Space, Span, Value,
+    Color, ColorPart, ColorRole, HandleLease, HandleRef, Length, Palette, PropValue, Scope, Space,
+    Span, Value, handle_kind_hash,
 };
 pub use crate::version::{Version, VersionRange};
 
@@ -49,6 +50,11 @@ pub enum Kind {
     },
     /// Overrides from every `Theme` around the node.
     Scopes,
+    /// Opaque controller handle issued by `provider` for `resource`.
+    Handle {
+        provider: Name,
+        resource: Name,
+    },
 }
 
 /// What has to run again after a change.
@@ -237,6 +243,8 @@ pub struct ComponentSpec {
     /// What any renderer's version of this control must do.
     pub behaviors: Vec<Name>,
     pub variants: Option<Variants>,
+    /// Named grants required to mount or update this component.
+    pub grants: Vec<Name>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -384,6 +392,7 @@ impl Kind {
             Self::Color => "color",
             Self::Length { .. } => "length",
             Self::Scopes => "theme overrides",
+            Self::Handle { .. } => "handle",
         }
     }
 
@@ -444,6 +453,19 @@ impl Kind {
                 }
                 PropValue::Scopes(scopes.iter().map(read_scope).collect::<Result<_, _>>()?)
             }
+            (Self::Handle { provider, resource }, Value::Handle(href)) => {
+                if href.kind_hash != handle_kind_hash(provider, resource) {
+                    return Err(self.wrong(value));
+                }
+                // Placeholder lease for schema validation; `perigee-core` stamps an authorized
+                // attachment-scoped lease via `Txn::set_validated` before committing.
+                PropValue::Handle(HandleLease {
+                    lease_id: LeaseId(u64::from(href.slot)),
+                    attachment: AttachmentId(0),
+                    kind_hash: href.kind_hash,
+                    generation: href.generation,
+                })
+            }
             _ => return Err(self.wrong(value)),
         };
         self.check(&read)?;
@@ -474,6 +496,11 @@ impl Kind {
             }
             PropValue::Spans(spans) => Value::List(spans.iter().map(write_span).collect()),
             PropValue::Scopes(scopes) => Value::List(scopes.iter().map(write_scope).collect()),
+            PropValue::Handle(lease) => Value::Handle(HandleRef {
+                slot: u32::try_from(lease.lease_id.0).unwrap_or(0),
+                generation: lease.generation,
+                kind_hash: lease.kind_hash,
+            }),
         }
     }
 
@@ -521,6 +548,15 @@ impl Kind {
             (Self::Scopes, PropValue::Scopes(scopes)) => {
                 return fits(scopes.len(), MAX_SCOPES);
             }
+            (Self::Handle { provider, resource }, PropValue::Handle(lease)) => {
+                if lease.kind_hash == handle_kind_hash(provider, resource) {
+                    return Ok(());
+                }
+                return Err(Reason::WrongType {
+                    expected: self.describe(),
+                    found: value.type_name(),
+                });
+            }
             _ => {
                 return Err(Reason::WrongType {
                     expected: self.describe(),
@@ -548,6 +584,26 @@ impl PropValue {
             Self::Length(_) => "length",
             Self::Spans(_) => "spans",
             Self::Scopes(_) => "theme overrides",
+            Self::Handle(_) => "handle",
+        }
+    }
+
+    /// Returns `true` when this prop value matches `kind` (including handle `kind_hash`).
+    pub fn kind_matches(&self, kind: &Kind) -> bool {
+        match (kind, self) {
+            (Kind::Bool, Self::Bool(_))
+            | (Kind::Int { .. }, Self::Int(_))
+            | (Kind::Number { .. }, Self::Number(_))
+            | (Kind::Str, Self::Str(_))
+            | (Kind::Text, Self::Str(_) | Self::Spans(_))
+            | (Kind::Choice(_), Self::Choice(_))
+            | (Kind::Color, Self::Color(_))
+            | (Kind::Length { .. }, Self::Length(_))
+            | (Kind::Scopes, Self::Scopes(_)) => true,
+            (Kind::Handle { provider, resource }, Self::Handle(lease)) => {
+                lease.kind_hash == handle_kind_hash(provider, resource)
+            }
+            _ => false,
         }
     }
 }

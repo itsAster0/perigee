@@ -48,6 +48,7 @@ fn spec(name: &'static str) -> ComponentSpec {
             prop: LOOK,
             fallbacks: vec![("glass".into(), "filled".into())],
         }),
+        grants: vec![],
     }
 }
 
@@ -505,4 +506,67 @@ fn event_sets_ignore_ids_out_of_range() {
     assert_eq!(events, before);
     events.remove(EventId(1));
     assert_eq!(events, EventSet(1 << 31));
+}
+
+#[test]
+fn handle_kind_validates_provider_and_resource_hash() {
+    let kind = Kind::Handle {
+        provider: "@acme/maps".into(),
+        resource: "controller".into(),
+    };
+    let good_hash = handle_kind_hash("@acme/maps", "controller");
+    let bad_hash = handle_kind_hash("@acme/maps", "camera");
+
+    let good = HandleRef {
+        slot: 3,
+        generation: 9,
+        kind_hash: good_hash,
+    };
+    let lease = kind.read(&Value::Handle(good)).expect("matching handle");
+    assert_eq!(
+        lease,
+        PropValue::Handle(HandleLease {
+            lease_id: LeaseId(3),
+            attachment: AttachmentId(0),
+            kind_hash: good_hash,
+            generation: 9,
+        })
+    );
+    assert!(lease.kind_matches(&kind));
+    assert_eq!(kind.check(&lease), Ok(()));
+    assert_eq!(kind.write(&lease), Value::Handle(good));
+
+    let wrong_kind = HandleRef {
+        slot: 3,
+        generation: 9,
+        kind_hash: bad_hash,
+    };
+    assert!(matches!(
+        kind.read(&Value::Handle(wrong_kind)),
+        Err(Reason::WrongType {
+            expected: "handle",
+            found: "handle",
+        })
+    ));
+    assert!(matches!(
+        kind.read(&Value::Str("not-a-handle".into())),
+        Err(Reason::WrongType {
+            expected: "handle",
+            found: "string",
+        })
+    ));
+    let wrong_lease = PropValue::Handle(HandleLease {
+        lease_id: LeaseId(1),
+        attachment: AttachmentId(2),
+        kind_hash: bad_hash,
+        generation: 9,
+    });
+    assert!(!wrong_lease.kind_matches(&kind));
+    assert!(matches!(
+        kind.check(&wrong_lease),
+        Err(Reason::WrongType {
+            expected: "handle",
+            found: "handle",
+        })
+    ));
 }

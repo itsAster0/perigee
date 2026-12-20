@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use perigee_types::MemoryPressure;
 use perigee_types::text::TextRequest;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +113,43 @@ impl TextCache {
             self.bytes -= entry.bytes;
             self.order
                 .remove(&(request.content.key.generation, entry.used));
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+        self.bytes = 0;
+    }
+
+    /// Sheds cached text measurements under host memory pressure.
+    ///
+    /// `Moderate` drops obsolete metric generations first and trims to at most half capacity
+    /// while preserving the hottest entries. `Critical` clears the entire reconstructible cache.
+    pub fn trim(&mut self, pressure: MemoryPressure) {
+        match pressure {
+            MemoryPressure::Critical => self.clear(),
+            MemoryPressure::Moderate => {
+                let Some((&(newest_gen, _), _)) = self.order.last_key_value() else {
+                    return;
+                };
+                let target_entries = (self.entries.len() / 2).min(self.limits.entries / 2);
+                let target_bytes = self.limits.bytes / 2;
+                let stale: Vec<TextRequest> = self
+                    .order
+                    .iter()
+                    .take_while(|((generation, _), _)| *generation < newest_gen)
+                    .map(|(_, req)| req.clone())
+                    .collect();
+                for req in stale {
+                    self.remove(&req);
+                }
+                while self.entries.len() > target_entries || self.bytes > target_bytes {
+                    if !self.evict_one(newest_gen) {
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -303,5 +341,41 @@ mod tests {
             None,
             "provider swap must miss cache even when generation and metrics match"
         );
+    }
+
+    #[test]
+    fn trim_evicts_obsolete_generations_then_coldest_entries() {
+        let mut cache = TextCache::new(CacheLimits {
+            entries: 8,
+            bytes: 1 << 20,
+        });
+        let stale1 = request_gen("stale1", 1);
+        let stale2 = request_gen("stale2", 1);
+        let cold = request_gen("cold", 2);
+        let warm = request_gen("warm", 2);
+        let hot = request_gen("hot", 2);
+        let hotter = request_gen("hotter", 2);
+
+        for req in [&stale1, &stale2, &cold, &warm, &hot, &hotter] {
+            cache.insert(req.clone(), Measured::default());
+        }
+        // Touch stale1 and hot/hotter so stale1 has high recency but still gets evicted first.
+        assert!(cache.get(&stale1).is_some());
+        assert!(cache.get(&hot).is_some());
+        assert!(cache.get(&hotter).is_some());
+
+        cache.trim(MemoryPressure::Moderate);
+        check(&cache);
+        assert_eq!(cache.len(), 3);
+        assert!(cache.get(&stale1).is_none());
+        assert!(cache.get(&stale2).is_none());
+        assert!(cache.get(&cold).is_none());
+        assert!(cache.get(&warm).is_some());
+        assert!(cache.get(&hot).is_some());
+        assert!(cache.get(&hotter).is_some());
+
+        cache.trim(MemoryPressure::Critical);
+        check(&cache);
+        assert_eq!((cache.len(), cache.bytes()), (0, 0));
     }
 }

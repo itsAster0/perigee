@@ -405,6 +405,7 @@ fn reload_candidate_retires_old_tasks_and_streams() {
                     version: Version::new(1, 0),
                     doc: String::new(),
                     platforms: vec![Platform::Android],
+                    grants: vec![],
                     ops: vec![ModuleOpSpec::new(
                         1,
                         "watch",

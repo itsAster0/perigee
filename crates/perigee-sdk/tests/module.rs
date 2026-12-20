@@ -3,7 +3,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -12,9 +12,9 @@ use perigee_types::error::{Fault, FaultCode, ModuleFault, Phase};
 use perigee_types::pack::Candidate;
 use perigee_types::schema::Platform;
 use perigee_types::{
-    Clock, ContextGen, ModuleLimits, ModuleOpSpec, ModuleSpec, MountGen, NativeRequirement,
-    NativeRequirementKind, OpId, OpMode, OwnerId, SessionGen, StreamMode, SurfaceId, Value,
-    Version, VersionRange,
+    AttachmentId, Clock, ContextGen, GrantEpoch, HandleRef, LeaseId, ModuleLimits, ModuleOpSpec,
+    ModuleSpec, MountGen, NativeRequirement, NativeRequirementKind, NodeId, OpId, OpMode, OwnerId,
+    SessionGen, StreamMode, SurfaceId, Value, Version, VersionRange, handle_kind_hash,
 };
 
 struct FixedClock {
@@ -161,6 +161,7 @@ fn sample_spec(name: &'static str, platforms: Vec<Platform>) -> ModuleSpec {
         version: Version::new(1, 0),
         doc: "sample".to_owned(),
         platforms,
+        grants: vec![],
         ops: vec![
             ModuleOpSpec::new(1, "echo", OpMode::Sync),
             ModuleOpSpec::new(2, "work", OpMode::Async),
@@ -375,26 +376,51 @@ fn call_and_context_scope_expose_headless_and_clock_helpers() {
         mount: MountGen(0),
         context: ContextGen(7),
         session: SessionGen(2),
+        grant_epoch: GrantEpoch(1),
+        grants: BTreeSet::from(["camera.use".to_owned(), "location.read".to_owned()]),
         clock: Arc::new(FixedClock {
             monotonic: 1_234,
             wall: 1_700_000_000_000,
         }),
         limits: ModuleLimits::default(),
     };
+    assert!(scope.has_grant("camera.use"));
+    assert!(!scope.has_grant("contacts.read"));
+    assert!(scope.has_all_grants(&["camera.use".to_owned(), "location.read".to_owned()]));
+    assert!(!scope.has_all_grants(&["camera.use".to_owned(), "contacts.read".to_owned()]));
+
     let cancel = CancelFlag::new();
-    let call = Call {
+    let mut noop = NoopHandleRegistrar;
+    let mut call = Call {
         owner: OwnerId(3),
         scope: &scope,
         op: OpId(1),
         timeout_ms: 5_000,
         cancel: cancel.clone(),
+        handles: &mut noop,
     };
     assert!(call.is_headless());
     assert!(!call.is_cancelled());
     assert_eq!(call.now_ms(), 1_234);
     assert_eq!(call.wall_ms(), 1_700_000_000_000);
+    assert_eq!(
+        call.register_handle("controller", &[]).unwrap_err().code,
+        FaultCode::Unavailable
+    );
     cancel.cancel();
     assert!(call.is_cancelled());
+
+    // Module::authorize_lease denies by default so matching a fingerprint confers no access.
+    let mut module = TestModule;
+    let href = HandleRef {
+        slot: 1,
+        generation: 1,
+        kind_hash: handle_kind_hash("@acme/maps", "controller"),
+    };
+    let err = module
+        .authorize_lease(href, AttachmentId(1), NodeId(2), LeaseId(3))
+        .unwrap_err();
+    assert_eq!(err.code, FaultCode::Denied);
 }
 
 #[test]

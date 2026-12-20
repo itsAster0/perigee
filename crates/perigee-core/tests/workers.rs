@@ -261,6 +261,7 @@ impl EchoFactory {
                 version: Version::new(1, 0),
                 doc: String::new(),
                 platforms: vec![],
+                grants: vec![],
                 ops: vec![
                     ModuleOpSpec::new(1, "echo", OpMode::Sync),
                     ModuleOpSpec::new(2, "counter", OpMode::Sync),
@@ -330,6 +331,7 @@ fn build_driver_engine(
     .plugin(Components)
     .plugin(offer)
     .provider("@test/offer")
+    .allow_grants("app", ["session"])
     .text_port(world.text.clone())
     .batch_sink(world.sink.clone())
     .observer(world.events.clone())
@@ -586,6 +588,7 @@ impl LatchWorkerFactory {
                 version: Version::new(1, 0),
                 doc: String::new(),
                 platforms: vec![],
+                grants: vec![],
                 ops: vec![op],
                 limits: ModuleLimits::default(),
             },
@@ -825,7 +828,17 @@ fn stop_returns_while_a_blocked_worker_keeps_its_execution_charges() {
 
 fn start_one_call(name: &str, factory: Arc<dyn ModuleFactory>, op: OpId) -> (Manual, ScriptLog) {
     let offer = Offer::default();
-    offer.set(bundle_with_modules("app", &[name]));
+    let op_grants: Vec<String> = factory
+        .spec()
+        .op(op)
+        .map(|spec| spec.grants.clone())
+        .unwrap_or_default();
+    offer.set(pack_with("app", |manifest| {
+        manifest
+            .modules
+            .insert(name.to_owned(), "1.0..2.0".parse().expect("valid range"));
+        manifest.grants.extend(op_grants.clone());
+    }));
     let log = ScriptLog::default();
     let cmds = CmdQueue::default();
     let mut engine = build_driver_engine(
@@ -840,15 +853,19 @@ fn start_one_call(name: &str, factory: Arc<dyn ModuleFactory>, op: OpId) -> (Man
         offer,
     );
     let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+    let grants: GrantSet = op_grants.into_iter().collect();
     let mount = engine
         .handle
-        .mount(MountRequest {
-            surface: SurfaceId(1),
-            kind: MountKind::Ui,
-            bundle,
-            env: env(),
-            input: None,
-        })
+        .mount_with_grants(
+            MountRequest {
+                surface: SurfaceId(1),
+                kind: MountKind::Ui,
+                bundle,
+                env: env(),
+                input: None,
+            },
+            grants,
+        )
         .expect("mount");
     engine.settle();
     cmds.push(Cmd::Call {
@@ -969,6 +986,7 @@ impl PanickingFactory {
                 version: Version::new(1, 0),
                 doc: String::new(),
                 platforms: vec![],
+                grants: vec![],
                 ops: vec![ModuleOpSpec::new(1, "boom", OpMode::Async)],
                 limits: ModuleLimits::default(),
             },
@@ -1008,6 +1026,7 @@ impl FastWorkerFactory {
                 version: Version::new(1, 0),
                 doc: String::new(),
                 platforms: vec![],
+                grants: vec![],
                 ops: vec![ModuleOpSpec::new(1, "ok", OpMode::Async)],
                 limits: ModuleLimits::default(),
             },
@@ -1184,6 +1203,7 @@ impl DeferredFactory {
                 version: Version::new(1, 0),
                 doc: String::new(),
                 platforms: vec![],
+                grants: vec![],
                 ops: vec![
                     op(1, "refuse"),
                     op(2, "inline"),
@@ -1505,7 +1525,16 @@ fn session_change_replaces_a_queued_result_with_one_cancellation() {
 fn shared_session_across_two_mounts_preserves_independent_search_worker() {
     let clock = Arc::new(ManualClock::new());
     let offer = Offer::default();
-    offer.set(bundle_with_modules("app", &["@test/chat", "@test/search"]));
+    offer.set(pack_with("app", |manifest| {
+        manifest
+            .modules
+            .insert("@test/chat".to_owned(), "1.0..2.0".parse().expect("range"));
+        manifest.modules.insert(
+            "@test/search".to_owned(),
+            "1.0..2.0".parse().expect("range"),
+        );
+        manifest.grants.push("session".to_owned());
+    }));
 
     // Session-scoped chat module (declares grant("session")) + independent search worker (no grants).
     let chat = Arc::new(DeferredFactory::new(
@@ -1537,25 +1566,32 @@ fn shared_session_across_two_mounts_preserves_independent_search_worker() {
         offer,
     );
     let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+    let session_grants: GrantSet = ["session"].into_iter().collect();
     let m1 = engine
         .handle
-        .mount(MountRequest {
-            surface: SurfaceId(1),
-            kind: MountKind::Ui,
-            bundle: bundle.clone(),
-            env: env(),
-            input: None,
-        })
+        .mount_with_grants(
+            MountRequest {
+                surface: SurfaceId(1),
+                kind: MountKind::Ui,
+                bundle: bundle.clone(),
+                env: env(),
+                input: None,
+            },
+            session_grants.clone(),
+        )
         .expect("m1");
     let m2 = engine
         .handle
-        .mount(MountRequest {
-            surface: SurfaceId(2),
-            kind: MountKind::Ui,
-            bundle,
-            env: env(),
-            input: None,
-        })
+        .mount_with_grants(
+            MountRequest {
+                surface: SurfaceId(2),
+                kind: MountKind::Ui,
+                bundle,
+                env: env(),
+                input: None,
+            },
+            session_grants,
+        )
         .expect("m2");
     engine.settle();
 
@@ -2185,6 +2221,7 @@ fn deferred_submit_panic_retires_plugin_and_emits_redacted_fault() {
             version: Version::new(1, 0),
             doc: String::new(),
             platforms: vec![],
+            grants: vec![],
             ops: vec![ModuleOpSpec::new(1, "boom", OpMode::Async)],
             limits: ModuleLimits::default(),
         },

@@ -13,7 +13,9 @@ use perigee_types::text::{
     Finite, MetricSpan, MetricsKey, TextContent, TextDirection, TextPort, TextStyle,
 };
 use perigee_types::wire::{Changes, NodeRecord, Op};
-use perigee_types::{ComponentId, Env, MeasureRev, NodeId, PropId, PropValue, PxRect};
+use perigee_types::{
+    ComponentId, Env, MeasureRev, MemoryPressure, NodeId, PropId, PropValue, PxRect,
+};
 use taffy::prelude::{AlignItems, Dimension, FlexDirection, Size, Style, TaffyMaxContent};
 
 use crate::cache::{CacheLimits, TextCache};
@@ -860,6 +862,11 @@ impl Layout {
     /// Entries and estimated bytes of measured text.
     pub fn cache_use(&self) -> (usize, usize) {
         (self.cache.len(), self.cache.bytes())
+    }
+
+    /// Sheds cached text measurements in response to host memory pressure.
+    pub fn trim_memory(&mut self, pressure: MemoryPressure) {
+        self.cache.trim(pressure);
     }
 
     pub fn len(&self) -> usize {

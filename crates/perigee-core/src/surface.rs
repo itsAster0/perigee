@@ -11,17 +11,19 @@ use perigee_pack::BundleSnapshot;
 use perigee_sdk::limits::{Pool, Reservation};
 use perigee_sdk::{CancelFlag, ContextKind, ContextScope, DesignSelection, LifecycleEvent, Reply};
 use perigee_types::error::{Diagnostic, FaultCode, Phase};
-use perigee_types::schema::EventSpec;
+use perigee_types::schema::{ComponentTable, EventSpec, Kind};
 use perigee_types::text::MetricsKey;
 use perigee_types::wire::{Batch, Changes, EnvUpdate, Event, Op, Snapshot, Target, ToRenderer};
 use perigee_types::{
-    AttachmentId, BindingGen, Clock, ComponentId, ContextGen, Env, EnvRev, EventSet, Fault, NodeId,
-    OpId, OwnerId, PropId, Rev, SessionGen, StreamId, TaskId, Value,
+    AttachmentId, BindingGen, Clock, ComponentId, ContextGen, Env, EnvRev, EventSet, Fault,
+    GrantEpoch, HandleLease, HandleRef, LeaseId, MemoryPressure, NodeId, OpId, OwnerId, PropId,
+    PropValue, Rev, SessionGen, StreamId, TaskId, Value,
 };
 use perigee_ui::{Tree, Txn, UiFault, UiLimits};
 use perigee_vm::{Host, HostError, ModuleCallOutcome, ScriptInput, ScriptVm, VmConfig, VmFault};
 
 use crate::engine::{InspectedNode, InspectedProp, Inspection, MountKind, Ports, ReloadState};
+use crate::handles::{ClosedHandle, HandleTable};
 use crate::lifecycle::{Exhausted, MountEvent, Repairs, notify};
 use crate::modules::{ModuleHost, OwnerTree};
 use crate::observer::Observers;
@@ -52,6 +54,7 @@ impl std::error::Error for SinkError {}
 pub(crate) struct Arrival {
     pub mail: Arc<Mailbox>,
     pub context_gen: ContextGen,
+    pub session: SessionGen,
     pub kind: MountKind,
     pub bundle: Arc<BundleSnapshot>,
     pub env: Env,
@@ -134,8 +137,12 @@ pub(crate) struct Surface {
     layout: Option<Layout>,
     pub mail: Arc<Mailbox>,
     pub context: ContextGen,
+    pack_id: String,
+    manifest_grants: Vec<String>,
+    session: SessionGen,
     owners: OwnerTree,
     modules: ModuleHost,
+    handles: HandleTable,
     tasks: TaskTable,
     streams: StreamTable,
     pending_stream_events: VecDeque<ReadyStreamEvent>,
@@ -186,7 +193,7 @@ struct Link {
 }
 
 impl Surface {
-    pub fn start(arrival: Arrival, session: SessionGen, ports: &Ports) -> Result<Self, VmFault> {
+    pub fn start(arrival: Arrival, ports: &Ports) -> Result<Self, VmFault> {
         let limits = &ports.limits;
         let components = ports.registry.components();
         let vm = ports.factory.create(VmConfig {
@@ -217,6 +224,11 @@ impl Surface {
             layout
         });
         let program = arrival.bundle.program(&ports.installed);
+        let user_grants = arrival.mail.current_grants();
+        let effective = ports
+            .grant_policy
+            .effective(&program.pack, &program.grants, &user_grants);
+        let session = arrival.session;
         let scope = ContextScope {
             kind: match arrival.kind {
                 MountKind::Ui => ContextKind::Ui,
@@ -227,18 +239,25 @@ impl Surface {
             mount: arrival.mail.id.mount_gen,
             context: arrival.context_gen,
             session,
+            grant_epoch: GrantEpoch(0),
+            grants: effective.into_set(),
             clock: ports.clock.clone(),
             limits: Default::default(),
         };
         let modules = ModuleHost::new(scope, program.modules.clone(), ports.registry.clone());
+        let handles = HandleTable::new(limits.handles_per_context, ports.handles.clone());
         let mut surface = Self {
             vm,
             tree: Tree::new(components.clone(), ui),
             layout,
             mail: arrival.mail,
             context: arrival.context_gen,
+            pack_id: program.pack.clone(),
+            manifest_grants: program.grants.clone(),
+            session,
             owners: OwnerTree::default(),
             modules,
+            handles,
             tasks: TaskTable::default(),
             streams: StreamTable::new(arrival.context_gen),
             pending_stream_events: VecDeque::new(),
@@ -297,7 +316,6 @@ impl Surface {
         context_gen: ContextGen,
         heap: Reservation,
         context: Reservation,
-        session: SessionGen,
         ports: &Ports,
     ) -> Result<Self, VmFault> {
         let limits = &ports.limits;
@@ -327,6 +345,11 @@ impl Surface {
             layout
         });
         let program = bundle.program(&ports.installed);
+        let user_grants = self.mail.current_grants();
+        let effective = ports
+            .grant_policy
+            .effective(&program.pack, &program.grants, &user_grants);
+        let session = self.session;
         let scope = ContextScope {
             kind: if self.layout.is_some() {
                 ContextKind::Ui
@@ -338,18 +361,25 @@ impl Surface {
             mount: self.mail.id.mount_gen,
             context: context_gen,
             session,
+            grant_epoch: GrantEpoch(0),
+            grants: effective.into_set(),
             clock: ports.clock.clone(),
             limits: Default::default(),
         };
         let modules = ModuleHost::new(scope, program.modules.clone(), ports.registry.clone());
+        let handles = HandleTable::new(limits.handles_per_context, ports.handles.clone());
         let mut replacement = Self {
             vm,
             tree: Tree::new(components.clone(), ui),
             layout,
             mail: self.mail.clone(),
             context: context_gen,
+            pack_id: program.pack.clone(),
+            manifest_grants: program.grants.clone(),
+            session,
             owners: OwnerTree::default(),
             modules,
+            handles,
             tasks: TaskTable::default(),
             streams: StreamTable::new(context_gen),
             pending_stream_events: VecDeque::new(),
@@ -386,6 +416,62 @@ impl Surface {
             vm.mount(&program, host)
         })?;
         Ok(replacement)
+    }
+
+    pub fn session(&self) -> SessionGen {
+        self.session
+    }
+
+    /// Trims reconstructible layout caches under host memory pressure while preserving the
+    /// retained tree, active inputs, drafts and handles.
+    pub fn trim_memory(&mut self, level: MemoryPressure) {
+        if let Some(layout) = &mut self.layout {
+            layout.trim_memory(level);
+        }
+    }
+
+    /// Applies any updated user grants for this surface, retiring revoked tasks, streams and
+    /// controller handles immediately before any completions or turns run.
+    pub fn apply_grants(&mut self, ports: &Ports) {
+        let Some(user_grants) = self.mail.take_grants_if_dirty() else {
+            return;
+        };
+        let new_effective =
+            ports
+                .grant_policy
+                .effective(&self.pack_id, &self.manifest_grants, &user_grants);
+        if new_effective.as_set() == self.modules.active_grants() {
+            return;
+        }
+        let revoked = !self
+            .modules
+            .active_grants()
+            .is_subset(new_effective.as_set());
+        let epoch = GrantEpoch(self.modules.scope().grant_epoch.0.saturating_add(1));
+        self.modules
+            .on_grants_changed(epoch, new_effective.as_set().clone());
+        if revoked {
+            self.tasks.on_grants_changed(new_effective.as_set());
+            let removed_streams = self.streams.on_grants_changed(new_effective.as_set());
+            self.pending_stream_events
+                .retain(|ev| !removed_streams.contains(&ev.stream));
+            let closed = self.handles.retire_missing_grants(new_effective.as_set());
+            if !closed.is_empty() {
+                let mut txn = self.tree.begin();
+                release_closed_handles(&mut self.modules, Some(&mut txn), closed);
+                let changes = txn.commit();
+                if self.layout.is_some() && !changes.ops.is_empty() {
+                    self.changes.ops.extend(changes.ops);
+                    self.changes.dirty.geometry.extend(changes.dirty.geometry);
+                }
+            }
+            ports
+                .observers
+                .emit_lifecycle(LifecycleEvent::GrantRevoked {
+                    context: self.context,
+                    epoch,
+                });
+        }
     }
 
     /// Moves the active renderer link onto a freshly mounted reload replacement.
@@ -479,6 +565,7 @@ impl Surface {
             active_streams: self.streams.len(),
             worker_stats: ports.workers.stats(),
             stream_stats: ports.streams.stats(),
+            handles: self.handles.stats(),
         }
     }
 
@@ -511,6 +598,7 @@ impl Surface {
 
     pub fn on_session_change(&mut self, new_session: SessionGen, ports: &Ports) {
         let now = ports.clock.monotonic_ms();
+        self.session = new_session;
         self.modules.on_session_change(new_session);
         self.tasks.on_session_change(new_session, &ports.workers);
         let owners = &self.owners;
@@ -526,14 +614,15 @@ impl Surface {
     pub fn deliver_completion(
         &mut self,
         completion: TaskCompletion,
-        current_session: SessionGen,
         ports: &Ports,
     ) -> Result<(), End> {
         let owner_alive = self.owners.is_alive(completion.key.owner);
-        if !self
-            .tasks
-            .accept_completion(&completion, owner_alive, current_session)
-        {
+        if !self.tasks.accept_completion(
+            &completion,
+            owner_alive,
+            self.session,
+            self.modules.active_grants(),
+        ) {
             return Ok(());
         }
         let now = ports.clock.monotonic_ms();
@@ -557,11 +646,11 @@ impl Surface {
     }
 
     /// Order: control, async deadlines & streams, inputs, staged design, layout & islands, delivery.
-    pub fn turn(&mut self, current_session: SessionGen, ports: &Ports) -> Result<Wants, End> {
+    pub fn turn(&mut self, ports: &Ports) -> Result<Wants, End> {
         let began = ports.clock.monotonic_ms();
         let control = self.mail.take_control();
         self.control(control, began, ports)?;
-        self.async_work(began, current_session, ports)?;
+        self.async_work(began, ports)?;
         let more = self.inputs(began, ports)?;
         if let Some(selection) = self.mail.take_staged_design() {
             self.apply_design_selection(selection);
@@ -581,17 +670,13 @@ impl Surface {
                 || more
                 || self.again
                 || !self.pending_stream_events.is_empty()
-                || self.streams.has_pending(),
+                || self.streams.has_pending()
+                || self.mail.has_pending_grants(),
             deadline,
         })
     }
 
-    fn async_work(
-        &mut self,
-        now: u64,
-        current_session: SessionGen,
-        ports: &Ports,
-    ) -> Result<(), End> {
+    fn async_work(&mut self, now: u64, ports: &Ports) -> Result<(), End> {
         for (key, mf) in self.tasks.expire_due(now) {
             let (fault, _) = Fault::from_module(mf, Phase::Task);
             ports.observers.emit_fault(fault, now);
@@ -604,7 +689,8 @@ impl Surface {
         }
         let owners = &self.owners;
         let drained = self.streams.drain(
-            current_session,
+            self.session,
+            self.modules.active_grants(),
             |owner| owners.is_alive(owner),
             &ports.streams,
             &ports.observers,
@@ -703,7 +789,13 @@ impl Surface {
     }
 
     fn unlink(&mut self) {
-        self.link = None;
+        if let Some(link) = self.link.take() {
+            // Detach revokes attachment leases without releasing underlying controllers.
+            let revoked = self.handles.revoke_attachment_leases(link.attachment);
+            for (provider, href, lease_id) in revoked {
+                self.modules.revoke_lease(&provider, href, lease_id);
+            }
+        }
         self.snapshot_due = true;
         self.pending.clear();
         self.repairs.detached();
@@ -967,12 +1059,17 @@ impl Surface {
     ) -> Result<(), VmFault> {
         let span = trace::enter(Stage::Vm, self.mail.id, self.sent.0);
         let mut notes = Notes::default();
+        let components = ports.registry.components();
+        let attachment = self.link.as_ref().map(|link| link.attachment);
         let mut txn = self.tree.begin();
         let mut turn = Turn {
             txn: &mut txn,
+            components,
+            attachment,
             notes: &mut notes,
             owners: &mut self.owners,
             modules: &mut self.modules,
+            handles: &mut self.handles,
             tasks: &mut self.tasks,
             streams: &mut self.streams,
             workers: &ports.workers,
@@ -1092,8 +1189,54 @@ impl Surface {
             attachment: link.attachment,
         };
         let span = trace::enter(Stage::Encode, self.mail.id, rev.0);
+        let mut issued_for_snapshot: Vec<(String, HandleRef, LeaseId)> = Vec::new();
         let message = if self.snapshot_due {
-            let mut nodes = self.tree.snapshot();
+            let attachment = link.attachment;
+            let is_repair = link.snapshot.is_some();
+            if is_repair {
+                let stale = self.handles.revoke_attachment_leases(attachment);
+                for (provider, href, lease_id) in stale {
+                    self.modules.revoke_lease(&provider, href, lease_id);
+                }
+            }
+            let now = ports.clock.monotonic_ms();
+            let handles = &mut self.handles;
+            let modules = &mut self.modules;
+            let observers = &ports.observers;
+            let mut nodes = self.tree.snapshot_with_leases(|node, prop, _old| {
+                let href = handles.bound_handle(node, prop)?;
+                let (provider, live_handle) =
+                    handles.live_handle_for_lease(href, modules.active_grants())?;
+                if let Some(existing_lease) =
+                    handles.active_lease_for(node, prop, attachment, live_handle)
+                {
+                    return Some(HandleLease {
+                        lease_id: existing_lease,
+                        attachment,
+                        kind_hash: live_handle.kind_hash,
+                        generation: live_handle.generation,
+                    });
+                }
+                let lease_id = handles.next_lease_id().ok()?;
+                match modules.authorize_lease(&provider, live_handle, attachment, node, lease_id) {
+                    Ok(()) => {
+                        handles.record_lease(live_handle, lease_id, attachment, node, prop);
+                        issued_for_snapshot.push((provider, live_handle, lease_id));
+                        Some(HandleLease {
+                            lease_id,
+                            attachment,
+                            kind_hash: live_handle.kind_hash,
+                            generation: live_handle.generation,
+                        })
+                    }
+                    Err(host_err) => {
+                        let (fault, _) =
+                            Fault::new(host_err.code, Phase::Renderer, &host_err.message);
+                        observers.emit_fault(fault, now);
+                        None
+                    }
+                }
+            });
             if let Some(layout) = &self.layout {
                 layout.fill(&mut nodes);
             }
@@ -1115,6 +1258,10 @@ impl Surface {
         let bytes = message.encode();
         drop(span);
         let Ok(room) = ports.wire.reserve(bytes.len()) else {
+            for (provider, href, lease_id) in issued_for_snapshot {
+                self.handles.remove_specific_lease(href, lease_id);
+                self.modules.revoke_lease(&provider, href, lease_id);
+            }
             if bytes.len() > ports.wire.limit() && self.snapshot_due {
                 let why = "the whole screen is larger than the renderer's buffers";
                 return Err(VmFault::new(FaultCode::Limit, Phase::Renderer, why).into());
@@ -1162,6 +1309,12 @@ impl Surface {
         (self.link.as_ref()).is_some_and(|link| link.needs > 0 && has_room(&ports.wire, link.needs))
             || !self.pending_stream_events.is_empty()
             || self.streams.has_pending()
+            || self.mail.has_pending_grants()
+    }
+
+    fn retire_all_handles(&mut self) {
+        let closed = self.handles.retire_all();
+        release_closed_handles(&mut self.modules, None, closed);
     }
 
     /// Runs the scripts' cleanups. Dropping the rest releases it.
@@ -1169,22 +1322,57 @@ impl Surface {
         self.tasks.clear();
         self.streams.clear();
         let mut notes = Notes::default();
+        let components = ports.registry.components();
+        let attachment = self.link.as_ref().map(|link| link.attachment);
         let mut txn = self.tree.begin();
-        let mut turn = Turn {
-            txn: &mut txn,
-            notes: &mut notes,
-            owners: &mut self.owners,
-            modules: &mut self.modules,
-            tasks: &mut self.tasks,
-            streams: &mut self.streams,
-            workers: &ports.workers,
-            stream_hub: &ports.streams,
-            observers: &ports.observers,
-            clock: &*ports.clock,
-        };
-        self.vm.dispose(&mut turn);
+        {
+            let mut turn = Turn {
+                txn: &mut txn,
+                components,
+                attachment,
+                notes: &mut notes,
+                owners: &mut self.owners,
+                modules: &mut self.modules,
+                handles: &mut self.handles,
+                tasks: &mut self.tasks,
+                streams: &mut self.streams,
+                workers: &ports.workers,
+                stream_hub: &ports.streams,
+                observers: &ports.observers,
+                clock: &*ports.clock,
+            };
+            self.vm.dispose(&mut turn);
+        }
+        drop(txn);
         self.tasks.clear();
         self.streams.clear();
+        self.retire_all_handles();
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        self.tasks.clear();
+        self.streams.clear();
+        self.retire_all_handles();
+    }
+}
+
+fn release_closed_handles(
+    modules: &mut ModuleHost,
+    mut txn: Option<&mut Txn<'_>>,
+    closed: Vec<ClosedHandle>,
+) {
+    for item in closed {
+        for (lease_id, _) in item.leases {
+            modules.revoke_lease(&item.provider, item.handle, lease_id);
+        }
+        if let Some(txn) = txn.as_deref_mut() {
+            for (node, prop) in item.bound_nodes {
+                let _ = txn.reset(node, prop);
+            }
+        }
+        modules.release_handle(&item.provider, item.handle);
     }
 }
 
@@ -1235,9 +1423,12 @@ impl Notes {
 /// The tree, as the scripts may change it in one turn.
 struct Turn<'a, 'b> {
     txn: &'a mut Txn<'b>,
+    components: &'a ComponentTable,
+    attachment: Option<AttachmentId>,
     notes: &'a mut Notes,
     owners: &'a mut OwnerTree,
     modules: &'a mut ModuleHost,
+    handles: &'a mut HandleTable,
     tasks: &'a mut TaskTable,
     streams: &'a mut StreamTable,
     workers: &'a WorkerPool,
@@ -1262,19 +1453,142 @@ impl Host for Turn<'_, '_> {
         let released = self.owners.release(owner)?;
         self.tasks.release_owners(&released);
         self.streams.release_owners(&released);
+        let txn = &*self.txn;
+        let removed_leases = self
+            .handles
+            .remove_missing_nodes(|node| txn.owner_of(node).is_some());
+        for (provider, href, lease_id) in removed_leases {
+            self.modules.revoke_lease(&provider, href, lease_id);
+        }
+        let closed = self.handles.retire_owners(&released);
+        release_closed_handles(self.modules, Some(self.txn), closed);
         Ok(())
     }
 
     fn create(&mut self, owner: OwnerId, kind: ComponentId) -> Result<NodeId, HostError> {
+        if let Some(spec) = self.components.get(kind)
+            && !spec
+                .grants
+                .iter()
+                .all(|grant| self.modules.has_grant(grant))
+        {
+            return Err(HostError::new(FaultCode::Denied, "component grant denied"));
+        }
         refused(self.txn.create(owner, kind))
     }
 
     fn set(&mut self, id: NodeId, prop: PropId, value: &Value) -> Result<(), HostError> {
-        refused(self.txn.set(id, prop, value))
+        let Some(kind) = self.txn.component_of(id) else {
+            return refused(self.txn.set(id, prop, value));
+        };
+        let prop_kind = self
+            .components
+            .get(kind)
+            .and_then(|spec| spec.prop(prop))
+            .map(|spec| &spec.kind);
+        match prop_kind {
+            Some(Kind::Handle { provider, resource }) => {
+                let Value::Handle(href) = value else {
+                    return Err(HostError::new(
+                        FaultCode::InvalidProp,
+                        "expected a controller handle for handle prop",
+                    ));
+                };
+                let handle_owner = self.handles.lookup_for_binding(
+                    *href,
+                    provider,
+                    resource,
+                    self.modules.active_grants(),
+                )?;
+                let node_owner = self
+                    .txn
+                    .owner_of(id)
+                    .ok_or_else(|| HostError::new(FaultCode::StaleHandle, "the node is gone"))?;
+                if !self.txn.is_owner_ancestor(handle_owner, node_owner) {
+                    return Err(HostError::new(
+                        FaultCode::InvalidArgument,
+                        "handle owner does not outlive target node",
+                    ));
+                }
+                if let Some(attachment) = self.attachment {
+                    if let Some(existing_lease) =
+                        self.handles.active_lease_for(id, prop, attachment, *href)
+                    {
+                        let lease = HandleLease {
+                            lease_id: existing_lease,
+                            attachment,
+                            kind_hash: href.kind_hash,
+                            generation: href.generation,
+                        };
+                        return refused(self.txn.set_validated(id, prop, PropValue::Handle(lease)));
+                    }
+                    let lease_id = self.handles.next_lease_id()?;
+                    self.modules
+                        .authorize_lease(provider, *href, attachment, id, lease_id)?;
+                    let old_leases = self.handles.remove_node_prop_leases(id, prop);
+                    for (old_provider, old_href, old_lease) in old_leases {
+                        self.modules
+                            .revoke_lease(&old_provider, old_href, old_lease);
+                    }
+                    self.handles.bind_node(*href, id, prop);
+                    self.handles
+                        .record_lease(*href, lease_id, attachment, id, prop);
+                    let lease = HandleLease {
+                        lease_id,
+                        attachment,
+                        kind_hash: href.kind_hash,
+                        generation: href.generation,
+                    };
+                    if let Err(err) = self.txn.set_validated(id, prop, PropValue::Handle(lease)) {
+                        let undone = self.handles.remove_node_prop_leases(id, prop);
+                        for (p, h, l) in undone {
+                            self.modules.revoke_lease(&p, h, l);
+                        }
+                        return refused(Err(err));
+                    }
+                    Ok(())
+                } else {
+                    let old_leases = self.handles.remove_node_prop_leases(id, prop);
+                    for (old_provider, old_href, old_lease) in old_leases {
+                        self.modules
+                            .revoke_lease(&old_provider, old_href, old_lease);
+                    }
+                    self.handles.bind_node(*href, id, prop);
+                    let placeholder = HandleLease {
+                        lease_id: LeaseId(0),
+                        attachment: AttachmentId(0),
+                        kind_hash: href.kind_hash,
+                        generation: href.generation,
+                    };
+                    if let Err(err) =
+                        self.txn
+                            .set_validated(id, prop, PropValue::Handle(placeholder))
+                    {
+                        let _ = self.handles.remove_node_prop_leases(id, prop);
+                        return refused(Err(err));
+                    }
+                    Ok(())
+                }
+            }
+            _ => {
+                if value.contains_handle() {
+                    return Err(HostError::new(
+                        FaultCode::InvalidProp,
+                        "handles cannot be assigned to non-handle props",
+                    ));
+                }
+                refused(self.txn.set(id, prop, value))
+            }
+        }
     }
 
     fn reset(&mut self, id: NodeId, prop: PropId) -> Result<(), HostError> {
-        refused(self.txn.reset(id, prop))
+        refused(self.txn.reset(id, prop))?;
+        let revoked = self.handles.remove_node_prop_leases(id, prop);
+        for (provider, href, lease_id) in revoked {
+            self.modules.revoke_lease(&provider, href, lease_id);
+        }
+        Ok(())
     }
 
     fn bind(&mut self, id: NodeId, events: EventSet) -> Result<(), HostError> {
@@ -1291,7 +1605,15 @@ impl Host for Turn<'_, '_> {
     }
 
     fn remove(&mut self, id: NodeId) -> Result<(), HostError> {
-        refused(self.txn.remove(id))
+        refused(self.txn.remove(id))?;
+        let txn = &*self.txn;
+        let revoked = self
+            .handles
+            .remove_missing_nodes(|node| txn.owner_of(node).is_some());
+        for (provider, href, lease_id) in revoked {
+            self.modules.revoke_lease(&provider, href, lease_id);
+        }
+        Ok(())
     }
 
     fn report(&mut self, fault: Fault, diagnostic: Diagnostic) {
@@ -1313,6 +1635,14 @@ impl Host for Turn<'_, '_> {
         self.modules.has_module(module)
     }
 
+    fn check_module_access(&self, module: &str) -> Result<(), HostError> {
+        self.modules.check_module_access(module)
+    }
+
+    fn has_grant(&self, grant: &str) -> bool {
+        self.modules.has_grant(grant)
+    }
+
     fn call_module(
         &mut self,
         owner: OwnerId,
@@ -1328,9 +1658,18 @@ impl Host for Turn<'_, '_> {
             ));
         }
         let cancel = CancelFlag::new();
-        let prepared = self
-            .modules
-            .call(owner, module, op, args, timeout_ms, cancel.clone())?;
+        let call_result = self.modules.call(
+            owner,
+            module,
+            op,
+            args,
+            timeout_ms,
+            cancel.clone(),
+            self.handles,
+        );
+        let closed = self.handles.take_pending_closed();
+        release_closed_handles(self.modules, Some(self.txn), closed);
+        let prepared = call_result?;
         let scope = self.modules.scope();
         match prepared.reply {
             Reply::Ready(value) => Ok(ModuleCallOutcome::Ready(value)),
@@ -1357,8 +1696,15 @@ impl Host for Turn<'_, '_> {
                     .clock
                     .monotonic_ms()
                     .saturating_add(prepared.timeout_ms);
-                self.tasks
-                    .insert(key, deadline_ms, prepared.session_scoped, cancel, slot);
+                self.tasks.insert(
+                    key,
+                    deadline_ms,
+                    prepared.session_scoped,
+                    prepared.grant_epoch,
+                    prepared.required_grants,
+                    cancel,
+                    slot,
+                );
                 Ok(ModuleCallOutcome::Pending(task_id))
             }
             Reply::Stream(subscription) => {
@@ -1367,6 +1713,8 @@ impl Host for Turn<'_, '_> {
                     owner,
                     scope.session,
                     prepared.session_scoped,
+                    prepared.grant_epoch,
+                    prepared.required_grants,
                     prepared.limits,
                     cancel,
                     subscription,

@@ -56,24 +56,40 @@ pub enum Breach {
     Panic,
 }
 
-/// An import or module access refused by pack declaration or host availability.
+/// A structured fault raised from Rust into Luau (such as an import or grant refusal).
 #[derive(Debug)]
-pub struct DeniedError(pub String);
+pub struct FaultError {
+    pub code: FaultCode,
+    pub message: String,
+}
 
-impl fmt::Display for DeniedError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+impl FaultError {
+    pub fn new(code: FaultCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+
+    pub fn denied(message: impl Into<String>) -> Self {
+        Self::new(FaultCode::Denied, message)
     }
 }
 
-impl std::error::Error for DeniedError {}
+impl fmt::Display for FaultError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
 
-/// Returns whether `error` (or its wrapped cause) is a [`DeniedError`].
-pub fn is_denied(error: &Error) -> bool {
+impl std::error::Error for FaultError {}
+
+/// Returns the structured [`FaultCode`] carried by `error` (or its wrapped cause), if any.
+pub fn fault_code(error: &Error) -> Option<FaultCode> {
     match error {
-        Error::ExternalError(cause) => cause.is::<DeniedError>(),
-        Error::CallbackError { cause, .. } | Error::WithContext { cause, .. } => is_denied(cause),
-        _ => false,
+        Error::ExternalError(cause) => cause.downcast_ref::<FaultError>().map(|e| e.code),
+        Error::CallbackError { cause, .. } | Error::WithContext { cause, .. } => fault_code(cause),
+        _ => None,
     }
 }
 
@@ -90,8 +106,7 @@ impl Stop {
             Self::Breach(Breach::Heap) => FaultCode::Limit,
             Self::Breach(Breach::Time) => FaultCode::Deadline,
             Self::Breach(Breach::Panic) => FaultCode::Internal,
-            Self::Script(error) if is_denied(error) => FaultCode::Denied,
-            Self::Script(_) => FaultCode::Script,
+            Self::Script(error) => fault_code(error).unwrap_or(FaultCode::Script),
         }
     }
 

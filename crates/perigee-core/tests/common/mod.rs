@@ -115,6 +115,7 @@ impl Plugin for Pad {
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec![],
             variants: None,
+            grants: vec![],
         });
         Ok(())
     }
@@ -174,6 +175,7 @@ pub fn pack_with(id: &str, change: impl FnOnce(&mut PackManifest)) -> Candidate 
         components: BTreeMap::new(),
         modules: BTreeMap::new(),
         optional: BTreeMap::new(),
+        grants: vec![],
         files: vec![],
     };
     change(&mut manifest);

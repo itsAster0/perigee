@@ -3,6 +3,52 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::ids::{AttachmentId, LeaseId};
+
+/// Deterministic FNV-1a 64-bit hash of `<provider>:<resource>`.
+///
+/// Shared across Rust, CLI codegen and native renderers so handle kinds match across boundaries.
+pub const fn handle_kind_hash(provider: &str, resource: &str) -> u64 {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0100_0000_01b3;
+    let mut hash = OFFSET_BASIS;
+    let provider_bytes = provider.as_bytes();
+    let mut i = 0;
+    while i < provider_bytes.len() {
+        hash ^= provider_bytes[i] as u64;
+        hash = hash.wrapping_mul(PRIME);
+        i += 1;
+    }
+    hash ^= b':' as u64;
+    hash = hash.wrapping_mul(PRIME);
+    let resource_bytes = resource.as_bytes();
+    let mut j = 0;
+    while j < resource_bytes.len() {
+        hash ^= resource_bytes[j] as u64;
+        hash = hash.wrapping_mul(PRIME);
+        j += 1;
+    }
+    hash
+}
+
+/// Opaque handle token bound to a context's handle table. Never holds raw pointers or secrets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HandleRef {
+    pub slot: u32,
+    pub generation: u64,
+    /// Deterministic FNV-1a 64-bit hash of `<provider>:<resource>`.
+    pub kind_hash: u64,
+}
+
+/// Provider-authorized native attachment lease carried on a node prop in Protocol v3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HandleLease {
+    pub lease_id: LeaseId,
+    pub attachment: AttachmentId,
+    pub kind_hash: u64,
+    pub generation: u64,
+}
+
 /// Bounds on untyped data crossing the wire or a script boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ValueLimits {
@@ -21,6 +67,7 @@ pub enum ValueError {
     TooManyEntries,
     TooLarge,
     NotFinite,
+    HandleNotAllowed,
 }
 
 impl fmt::Display for ValueError {
@@ -30,6 +77,7 @@ impl fmt::Display for ValueError {
             Self::TooManyEntries => f.write_str("it has too many entries"),
             Self::TooLarge => f.write_str("it is too large"),
             Self::NotFinite => f.write_str("it contains a number that isn't finite"),
+            Self::HandleNotAllowed => f.write_str("handles cannot cross this boundary"),
         }
     }
 }
@@ -66,7 +114,13 @@ impl ValueLimits {
     /// Checks a value already in memory against these limits, including finite numbers.
     pub fn check(self, value: &Value) -> Result<(), ValueError> {
         let mut budget = self.budget();
-        check_value(value, 0, &mut budget)
+        check_value(value, 0, &mut budget, true)
+    }
+
+    /// Checks a plain-data value against these limits and rejects any embedded handle.
+    pub fn check_plain(self, value: &Value) -> Result<(), ValueError> {
+        let mut budget = self.budget();
+        check_value(value, 0, &mut budget, false)
     }
 }
 
@@ -139,16 +193,28 @@ impl ValueBudget {
     }
 }
 
-fn check_value(value: &Value, depth: usize, budget: &mut ValueBudget) -> Result<(), ValueError> {
+fn check_value(
+    value: &Value,
+    depth: usize,
+    budget: &mut ValueBudget,
+    allow_handles: bool,
+) -> Result<(), ValueError> {
     budget.charge_entry()?;
     match value {
         Value::Null | Value::Bool(_) => Ok(()),
         Value::Number(number) => ValueBudget::check_number(*number).map(|_| ()),
         Value::Str(text) => budget.charge_bytes(text.len()),
+        Value::Handle(_) => {
+            if allow_handles {
+                Ok(())
+            } else {
+                Err(ValueError::HandleNotAllowed)
+            }
+        }
         Value::List(items) => {
             budget.check_depth(depth)?;
             for item in items {
-                check_value(item, depth + 1, budget)?;
+                check_value(item, depth + 1, budget, allow_handles)?;
             }
             Ok(())
         }
@@ -156,7 +222,7 @@ fn check_value(value: &Value, depth: usize, budget: &mut ValueBudget) -> Result<
             budget.check_depth(depth)?;
             for (key, value) in fields {
                 budget.charge_bytes(key.len())?;
-                check_value(value, depth + 1, budget)?;
+                check_value(value, depth + 1, budget, allow_handles)?;
             }
             Ok(())
         }
@@ -172,6 +238,7 @@ pub enum Value {
     Str(String),
     List(Vec<Value>),
     Record(BTreeMap<String, Value>),
+    Handle(HandleRef),
 }
 
 impl Value {
@@ -188,6 +255,17 @@ impl Value {
             Self::Str(_) => "string",
             Self::List(_) => "list",
             Self::Record(_) => "table",
+            Self::Handle(_) => "handle",
+        }
+    }
+
+    /// Returns `true` if this value is a handle or contains one anywhere inside a list or record.
+    pub fn contains_handle(&self) -> bool {
+        match self {
+            Self::Handle(_) => true,
+            Self::List(items) => items.iter().any(Self::contains_handle),
+            Self::Record(fields) => fields.values().any(Self::contains_handle),
+            Self::Null | Self::Bool(_) | Self::Number(_) | Self::Str(_) => false,
         }
     }
 }
@@ -298,4 +376,6 @@ pub enum PropValue {
     Spans(Vec<Span>),
     /// Outermost first. An empty scope still counts, because it can gain entries later.
     Scopes(Vec<Scope>),
+    /// Provider-authorized native attachment lease for a controller handle.
+    Handle(HandleLease),
 }

@@ -72,6 +72,7 @@ impl StreamModuleFactory {
                 version: Version::new(1, 0),
                 doc: String::new(),
                 platforms: vec![],
+                grants: vec![],
                 ops: vec![op, ModuleOpSpec::new(2, "deferred_noop", OpMode::Async)],
                 limits,
             },
@@ -91,6 +92,7 @@ impl StreamModuleFactory {
                 version: Version::new(1, 0),
                 doc: String::new(),
                 platforms: vec![],
+                grants: vec![],
                 ops: vec![op],
                 limits,
             },
@@ -301,6 +303,7 @@ fn build_stream_engine(
     .plugin(offer)
     .plugin(plugin)
     .provider("@test/offer")
+    .allow_grants("app", ["session"])
     .text_port(world.text.clone())
     .batch_sink(world.sink.clone())
     .observer(world.events.clone())
@@ -631,7 +634,12 @@ fn ordered_stream_delivers_100_identical_items_and_fails_visibly_on_overflow() {
 fn shared_producer_two_consumers_close_one_and_retire_session_zero_leaks() {
     let clock = Arc::new(ManualClock::new());
     let offer = Offer::default();
-    offer.set(bundle_with("app", &["@test/feed"]));
+    offer.set(pack_with("app", |manifest| {
+        manifest
+            .modules
+            .insert("@test/feed".to_owned(), "1.0..2.0".parse().expect("range"));
+        manifest.grants.push("session".to_owned());
+    }));
 
     let feed = Arc::new(StreamModuleFactory::state(
         "@test/feed",
@@ -648,25 +656,32 @@ fn shared_producer_two_consumers_close_one_and_retire_session_zero_leaks() {
     let harness = Harness::default();
     let mut engine = build_stream_engine(Limits::default(), plugin, harness.clone(), clock, offer);
     let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+    let session_grants: GrantSet = ["session"].into_iter().collect();
     let m1 = engine
         .handle
-        .mount(MountRequest {
-            surface: SurfaceId(1),
-            kind: MountKind::Ui,
-            bundle: bundle.clone(),
-            env: env(),
-            input: None,
-        })
+        .mount_with_grants(
+            MountRequest {
+                surface: SurfaceId(1),
+                kind: MountKind::Ui,
+                bundle: bundle.clone(),
+                env: env(),
+                input: None,
+            },
+            session_grants.clone(),
+        )
         .expect("m1");
     let m2 = engine
         .handle
-        .mount(MountRequest {
-            surface: SurfaceId(2),
-            kind: MountKind::Ui,
-            bundle,
-            env: env(),
-            input: None,
-        })
+        .mount_with_grants(
+            MountRequest {
+                surface: SurfaceId(2),
+                kind: MountKind::Ui,
+                bundle,
+                env: env(),
+                input: None,
+            },
+            session_grants,
+        )
         .expect("m2");
     engine.settle();
 
@@ -1360,6 +1375,7 @@ fn stream_stats_buffered_bytes_excludes_worker_task_bytes() {
             version: Version::new(1, 0),
             doc: String::new(),
             platforms: vec![],
+            grants: vec![],
             ops: vec![
                 ModuleOpSpec::new(1, "watch", OpMode::Stream(StreamMode::State)),
                 ModuleOpSpec::new(2, "hold", OpMode::Async),

@@ -141,6 +141,7 @@ impl Screen {
                 .map(|(path, source)| ((*path).to_owned(), (*source).into()))
                 .collect(),
             modules: vec![],
+            grants: vec![],
         };
         self.turn(|vm, host| vm.mount(&program, host))
     }

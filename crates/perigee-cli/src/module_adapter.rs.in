@@ -2,6 +2,7 @@ use perigee_sdk::{
     CancelFlag, DeliveryClosed, ExitGuard, Responder, StreamControl, StreamSendError, StreamSender,
     StreamUpdate,
 };
+use perigee_types::{HandleRef, handle_kind_hash};
 use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
@@ -16,6 +17,33 @@ fn invalid() -> ModuleFault {
 
 fn invalid_result() -> ModuleFault {
     ModuleFault::internal("result does not match the module schema")
+}
+
+pub fn decode_handle(value: Value, expected_kind_hash: u64) -> Result<HandleRef, ModuleFault> {
+    match value {
+        Value::Handle(handle) if handle.kind_hash == expected_kind_hash => Ok(handle),
+        _ => Err(invalid()),
+    }
+}
+
+pub fn encode_handle(handle: HandleRef, expected_kind_hash: u64) -> Result<Value, ModuleFault> {
+    if handle.kind_hash == expected_kind_hash {
+        Ok(Value::Handle(handle))
+    } else {
+        Err(invalid_result())
+    }
+}
+
+impl ModuleValue for HandleRef {
+    fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+        match value {
+            Value::Handle(handle) => Ok(handle),
+            _ => Err(invalid()),
+        }
+    }
+    fn into_module_value(self) -> Result<Value, ModuleFault> {
+        Ok(Value::Handle(self))
+    }
 }
 
 macro_rules! scalar {

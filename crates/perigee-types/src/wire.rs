@@ -12,8 +12,8 @@ use std::sync::Arc;
 use crate::env::{Contrast, ControlMetrics, Env, Metrics};
 use crate::geometry::{Edges, PxRect};
 use crate::ids::{
-    AttachmentId, BindingGen, ComponentId, EnvRev, EventId, EventSet, MeasureRev, MountGen, NodeId,
-    PropId, Rev, SurfaceId,
+    AttachmentId, BindingGen, ComponentId, EnvRev, EventId, EventSet, LeaseId, MeasureRev,
+    MountGen, NodeId, PropId, Rev, SurfaceId,
 };
 use crate::schema::{MAX_SCOPES, MAX_SPANS, MAX_TEXT, PropSet, TextRole};
 use crate::text::{
@@ -21,12 +21,12 @@ use crate::text::{
     TextStyle, TextWidth,
 };
 use crate::value::{
-    Color, ColorPart, ColorRole, Length, Palette, PropValue, Scope, Space, Span, Value,
-    ValueBudget, ValueLimits,
+    Color, ColorPart, ColorRole, HandleLease, Length, Palette, PropValue, Scope, Space, Span,
+    Value, ValueBudget, ValueLimits,
 };
 
 /// Leads every message. Increase it with every change to the bytes. A renderer with another number is refused.
-pub const PROTOCOL_VERSION: u16 = 2;
+pub const PROTOCOL_VERSION: u16 = 3;
 
 /// One encoded message.
 pub const MAX_MESSAGE: usize = 8 * 1024 * 1024;
@@ -217,6 +217,7 @@ pub enum WireError {
     NotFinite,
     UnorderedKeys,
     EmptyRange,
+    HandleNotAllowed,
     UnknownTag { what: &'static str, tag: u8 },
 }
 
@@ -233,6 +234,7 @@ impl fmt::Display for WireError {
             Self::NotFinite => f.write_str("number is not finite"),
             Self::UnorderedKeys => f.write_str("keys out of order"),
             Self::EmptyRange => f.write_str("a version range that nothing fits"),
+            Self::HandleNotAllowed => f.write_str("handles cannot cross this wire boundary"),
             Self::UnknownTag { what, tag } => write!(f, "unknown {what} {tag}"),
         }
     }
@@ -364,18 +366,18 @@ macro_rules! wire_enums {
 pub(crate) use {wire_enums, wire_structs};
 
 wire_ids! {
-    NodeId SurfaceId MountGen AttachmentId BindingGen Rev EnvRev MeasureRev ComponentId PropId EventId EventSet
+    NodeId SurfaceId MountGen AttachmentId BindingGen Rev EnvRev MeasureRev ComponentId PropId EventId EventSet LeaseId
 }
 
 wire_structs! {
     PxRect { x, y, w, h }
     Target { surface, mount_gen, attachment }
+    HandleLease { lease_id, attachment, kind_hash, generation }
     Palette { light, dark, light_contrast, dark_contrast }
     Span { text, size, weight, italic, color }
     NodeRecord { id, kind, parent, props, binding_gen, events, rect, content, measure_rev }
     Batch { target, base_rev, rev, env_rev, ops }
     Snapshot { target, rev, env_rev, nodes }
-    Event { target, node, binding_gen, observed_rev, name, seq, payload }
     Ack { target, rev }
     Control { target, kind, seen }
     EnvUpdate { target, env_rev, env }
@@ -411,6 +413,7 @@ wire_enums! {
         7 => Length(value),
         8 => Spans(value),
         9 => Scopes(value),
+        10 => Handle(value),
     }
     Op, "operation" {
         1 => Create { id, kind },
@@ -433,6 +436,43 @@ wire_enums! {
         3 => Control(value),
         4 => Env(value),
         5 => IslandReport(value),
+    }
+}
+
+impl Wire for Event {
+    fn write(&self, out: &mut Writer) {
+        self.target.write(out);
+        self.node.write(out);
+        self.binding_gen.write(out);
+        self.observed_rev.write(out);
+        self.name.write(out);
+        self.seq.write(out);
+        self.payload.write(out);
+    }
+
+    fn read(input: &mut Reader<'_>) -> Result<Self> {
+        let target = Wire::read(input)?;
+        let node = Wire::read(input)?;
+        let binding_gen = Wire::read(input)?;
+        let observed_rev = Wire::read(input)?;
+        let name = Wire::read(input)?;
+        let seq = Wire::read(input)?;
+        let payload: PropSet = Wire::read(input)?;
+        if payload
+            .values()
+            .any(|value| matches!(value, PropValue::Handle(_)))
+        {
+            return Err(WireError::HandleNotAllowed);
+        }
+        Ok(Self {
+            target,
+            node,
+            binding_gen,
+            observed_rev,
+            name,
+            seq,
+            payload,
+        })
     }
 }
 
@@ -555,6 +595,10 @@ impl Wire for Value {
                 tag(5, out);
                 fields.write(out);
             }
+            Self::Handle(_) => {
+                // Handles never cross host-data wire boundaries; tag 6 is rejected on decode.
+                tag(6, out);
+            }
         }
     }
     fn read(input: &mut Reader<'_>) -> Result<Self> {
@@ -564,6 +608,14 @@ impl Wire for Value {
 }
 
 impl Value {
+    /// Encodes plain host data, refusing any value containing an opaque handle.
+    pub fn try_encode(&self) -> Result<Vec<u8>> {
+        if self.contains_handle() {
+            return Err(WireError::HandleNotAllowed);
+        }
+        Ok(self.encode())
+    }
+
     pub fn decode_with(bytes: &[u8], limit: usize, limits: ValueLimits) -> Result<Self> {
         if bytes.len() > limit {
             return Err(WireError::TooLarge);
@@ -625,6 +677,7 @@ fn read_value(input: &mut Reader<'_>, depth: usize, budget: &mut ValueBudget) ->
             }
             Value::Record(map)
         }
+        6 => return Err(WireError::HandleNotAllowed),
         tag => return Err(WireError::UnknownTag { what: "data", tag }),
     })
 }

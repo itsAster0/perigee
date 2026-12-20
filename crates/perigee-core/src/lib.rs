@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod engine;
+mod handles;
 mod headless;
 mod lifecycle;
 mod modules;
@@ -22,12 +23,14 @@ pub use engine::{
     InspectedNode, InspectedProp, Inspection, LoadError, MountKind, MountRequest, PluginUsage,
     Refused, ReloadError, ReloadState, SelectDesignError, Usage,
 };
+pub use handles::HandleStats;
 pub use headless::{HeadlessId, HeadlessRequest, HostEventStats};
 pub use observer::ObserverStats;
 // Whoever builds an engine needs these too.
 pub use perigee_layout::Recovery;
-pub use perigee_sdk::Renderer;
 pub use perigee_sdk::limits::{Limits, PluginLimits};
+pub use perigee_sdk::{GrantPolicy, GrantSet, InvalidGrant, Renderer};
+pub use perigee_types::MemoryPressure;
 
 pub use lifecycle::{MountEvent, MountId, Observer};
 pub use streams::StreamStats;

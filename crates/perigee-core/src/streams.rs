@@ -1,7 +1,7 @@
 //! Owner-bound subscriptions (`State` and `Ordered`) with bounded buffering, snapshot coalescing,
 //! patch base-version verification, ordered overflow handling and exactly-once cancellation.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -13,7 +13,8 @@ use perigee_sdk::{
 };
 use perigee_types::error::{FaultCode, Phase, safe_panic_message};
 use perigee_types::{
-    ContextGen, Fault, ModuleFault, ModuleLimits, OwnerId, SessionGen, StreamId, StreamMode, Value,
+    ContextGen, Fault, GrantEpoch, ModuleFault, ModuleLimits, OwnerId, SessionGen, StreamId,
+    StreamMode, Value,
 };
 use perigee_vm::{HostError, StreamEvent};
 
@@ -537,6 +538,8 @@ struct StreamEntry {
     context: ContextGen,
     session: SessionGen,
     session_scoped: bool,
+    grant_epoch: GrantEpoch,
+    required_grants: Vec<String>,
     channel: Arc<StreamChannel>,
     cancel: CancelFlag,
     control: Option<Box<dyn StreamControl>>,
@@ -603,6 +606,8 @@ impl StreamTable {
         owner: OwnerId,
         session: SessionGen,
         session_scoped: bool,
+        grant_epoch: GrantEpoch,
+        required_grants: Vec<String>,
         limits: ModuleLimits,
         cancel: CancelFlag,
         subscription: Subscription,
@@ -663,6 +668,8 @@ impl StreamTable {
             context: self.context,
             session,
             session_scoped,
+            grant_epoch,
+            required_grants,
             channel,
             cancel,
             control: Some(control),
@@ -741,6 +748,31 @@ impl StreamTable {
         closed_events
     }
 
+    /// Immediately retires delivery rights and cancels all streams whose required grants are no
+    /// longer active. Returns the removed stream IDs so callers can drop any already-drained
+    /// events without entering the VM.
+    pub fn on_grants_changed(&mut self, active_grants: &BTreeSet<String>) -> BTreeSet<StreamId> {
+        let doomed: Vec<StreamId> = self
+            .streams
+            .iter()
+            .filter(|(_, entry)| {
+                !entry
+                    .required_grants
+                    .iter()
+                    .all(|grant| active_grants.contains(grant))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        let mut removed = BTreeSet::new();
+        for id in doomed {
+            if let Some(mut entry) = self.streams.remove(&id) {
+                entry.cancel_once();
+                removed.insert(id);
+            }
+        }
+        removed
+    }
+
     pub fn has_pending(&self) -> bool {
         self.streams
             .values()
@@ -748,10 +780,11 @@ impl StreamTable {
     }
 
     /// Drains all buffered updates across live subscriptions, validating `(ContextGen, OwnerId,
-    /// StreamId, SessionGen)` before exposing any event to the VM.
+    /// StreamId, SessionGen)` and active grants before exposing any event to the VM.
     pub fn drain(
         &mut self,
         current_session: SessionGen,
+        active_grants: &BTreeSet<String>,
         owner_alive: impl Fn(OwnerId) -> bool,
         hub: &StreamHub,
         observers: &Observers,
@@ -765,7 +798,13 @@ impl StreamTable {
             let Some(entry) = self.streams.get_mut(&id) else {
                 continue;
             };
+            let _ = entry.grant_epoch;
+            let grants_ok = entry
+                .required_grants
+                .iter()
+                .all(|grant| active_grants.contains(grant));
             let valid = entry.context == self.context
+                && grants_ok
                 && owner_alive(entry.owner)
                 && (!entry.session_scoped || entry.session == current_session);
             if !valid {

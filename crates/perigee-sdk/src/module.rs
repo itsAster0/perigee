@@ -1,13 +1,14 @@
 //! Public contracts for modules: per-context instances, worker/deferred async work and
 //! owner-bound subscriptions.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use perigee_types::{
-    Clock, ContextGen, ModuleFault, ModuleLimits, ModuleSpec, MountGen, OpId, OpMode, OwnerId,
-    SessionGen, StreamMode, SurfaceId, Value,
+    AttachmentId, Clock, ContextGen, GrantEpoch, HandleRef, LeaseId, ModuleFault, ModuleLimits,
+    ModuleSpec, MountGen, NodeId, OpId, OpMode, OwnerId, SessionGen, StreamMode, SurfaceId, Value,
 };
 
 /// Whether an execution context drives a UI surface or runs headless without a renderer.
@@ -26,6 +27,8 @@ pub struct ContextScope {
     pub mount: MountGen,
     pub context: ContextGen,
     pub session: SessionGen,
+    pub grant_epoch: GrantEpoch,
+    pub grants: BTreeSet<String>,
     pub clock: Arc<dyn Clock>,
     pub limits: ModuleLimits,
 }
@@ -33,6 +36,14 @@ pub struct ContextScope {
 impl ContextScope {
     pub const fn is_headless(&self) -> bool {
         matches!(self.kind, ContextKind::Headless)
+    }
+
+    pub fn has_grant(&self, grant: &str) -> bool {
+        self.grants.contains(grant)
+    }
+
+    pub fn has_all_grants(&self, required: &[String]) -> bool {
+        required.iter().all(|grant| self.grants.contains(grant))
     }
 }
 
@@ -45,6 +56,8 @@ impl fmt::Debug for ContextScope {
             .field("mount", &self.mount)
             .field("context", &self.context)
             .field("session", &self.session)
+            .field("grant_epoch", &self.grant_epoch)
+            .field("grants", &self.grants)
             .field("limits", &self.limits)
             .finish_non_exhaustive()
     }
@@ -149,6 +162,47 @@ impl fmt::Debug for CancelFlag {
     }
 }
 
+/// Engine-provided handle registry exposed to a module during [`Module::call`].
+pub trait HandleRegistrar {
+    /// Registers a new opaque handle owned by the current call's owner, bound to the calling
+    /// module's qualified provider name, `resource` kind, and `required_grants`.
+    fn register(
+        &mut self,
+        resource: &str,
+        required_grants: &[&str],
+    ) -> Result<HandleRef, ModuleFault>;
+
+    /// Verifies that `handle` is live, belongs to this context and provider, matches
+    /// `expected_resource`, and its required grants are still active.
+    fn verify(&self, handle: HandleRef, expected_resource: &str) -> Result<OwnerId, ModuleFault>;
+
+    /// Closes `handle` (owned by this provider), retiring its leases and scheduling
+    /// node prop invalidation. Returns `Err(StaleHandle)` if already closed or wrong provider.
+    fn close(&mut self, handle: HandleRef) -> Result<(), ModuleFault>;
+}
+
+/// Fallback [`HandleRegistrar`] for unit tests that invoke [`Module::call`] without an engine.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoopHandleRegistrar;
+
+impl HandleRegistrar for NoopHandleRegistrar {
+    fn register(
+        &mut self,
+        _resource: &str,
+        _required_grants: &[&str],
+    ) -> Result<HandleRef, ModuleFault> {
+        Err(ModuleFault::unavailable("handles unavailable"))
+    }
+
+    fn verify(&self, _handle: HandleRef, _expected_resource: &str) -> Result<OwnerId, ModuleFault> {
+        Err(ModuleFault::unavailable("handles unavailable"))
+    }
+
+    fn close(&mut self, _handle: HandleRef) -> Result<(), ModuleFault> {
+        Err(ModuleFault::unavailable("handles unavailable"))
+    }
+}
+
 /// Per-invocation context passed into [`Module::call`].
 pub struct Call<'a> {
     pub owner: OwnerId,
@@ -156,6 +210,7 @@ pub struct Call<'a> {
     pub op: OpId,
     pub timeout_ms: u64,
     pub cancel: CancelFlag,
+    pub handles: &'a mut dyn HandleRegistrar,
 }
 
 impl Call<'_> {
@@ -178,6 +233,26 @@ impl Call<'_> {
     pub const fn limits(&self) -> ModuleLimits {
         self.scope.limits
     }
+
+    pub fn register_handle(
+        &mut self,
+        resource: &str,
+        required_grants: &[&str],
+    ) -> Result<HandleRef, ModuleFault> {
+        self.handles.register(resource, required_grants)
+    }
+
+    pub fn verify_handle(
+        &self,
+        handle: HandleRef,
+        expected_resource: &str,
+    ) -> Result<OwnerId, ModuleFault> {
+        self.handles.verify(handle, expected_resource)
+    }
+
+    pub fn close_handle(&mut self, handle: HandleRef) -> Result<(), ModuleFault> {
+        self.handles.close(handle)
+    }
 }
 
 impl fmt::Debug for Call<'_> {
@@ -188,7 +263,7 @@ impl fmt::Debug for Call<'_> {
             .field("op", &self.op)
             .field("timeout_ms", &self.timeout_ms)
             .field("cancel", &self.cancel)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -536,6 +611,32 @@ pub trait Module {
 
     /// Notified when the host rotates or replaces the active session.
     fn on_session_change(&mut self, _session: SessionGen) {}
+
+    /// Authorizes binding a live controller handle to `(attachment, node)`.
+    /// Modules must explicitly opt in; default denies so matching a component fingerprint
+    /// confers no resource access.
+    fn authorize_lease(
+        &mut self,
+        _handle: HandleRef,
+        _attachment: AttachmentId,
+        _node: NodeId,
+        _lease: LeaseId,
+    ) -> Result<(), ModuleFault> {
+        Err(ModuleFault::denied(
+            "module does not authorize controller leases",
+        ))
+    }
+
+    /// Notifies the module that a previously authorized attachment lease was revoked
+    /// (on detach, rotation, prop reset, handle close, owner disposal, or grant revocation).
+    fn revoke_lease(&mut self, _handle: HandleRef, _lease: LeaseId) {}
+
+    /// Releases the underlying controller/resource for `handle` exactly once when closed,
+    /// owner-disposed, mount-torn-down, or revoked.
+    fn release_handle(&mut self, _handle: HandleRef) {}
+
+    /// Called when the context's active effective grants change (e.g. grant revocation).
+    fn on_grants_changed(&mut self, _epoch: GrantEpoch, _grants: &BTreeSet<String>) {}
 }
 
 /// Plugin-registered factory creating one [`Module`] instance per pack and execution context.

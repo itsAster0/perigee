@@ -70,6 +70,18 @@ local function mark(reader: Reader, state: number)
 	end
 end
 
+-- Compares two values without running user table metamethods. Rust-owned userdata (such as
+-- sealed handles) may implement `==` safely without exposing internals.
+local function same(a: any, b: any): boolean
+	if rawequal(a, b) then
+		return true
+	end
+	if type(a) == "userdata" and type(b) == "userdata" then
+		return a == b
+	end
+	return false
+end
+
 -- Returns the getter and the setter.
 local function signal<T>(initial: T): (() -> T, (T) -> ())
 	local source: Source = { subs = {}, value = initial }
@@ -90,7 +102,7 @@ local function signal<T>(initial: T): (() -> T, (T) -> ())
 			owner.raise("invalid_argument", "a getter or computed can't change a signal")
 		end
 		local value = ...
-		if rawequal(source.value, value) then
+		if same(source.value, value) then
 			return
 		end
 		source.value = value
@@ -117,7 +129,7 @@ local function update(node: any)
 		{ scope = node.scope, reader = node, pure = true, phase = "getter" }
 	local ok, value = owner.run(context, node.compute)
 	node.running = false
-	local changed = ok ~= node.ok or not rawequal(value, node.value)
+	local changed = ok ~= node.ok or not same(value, node.value)
 	node.ok, node.value = ok, value
 	if node.closed then
 		-- Its scope is gone, so it can't follow anything and starts over each time.

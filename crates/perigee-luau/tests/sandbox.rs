@@ -12,8 +12,11 @@ use perigee_sdk::limits::Pool;
 use perigee_test::{ManualClock, RecordingHost};
 use perigee_types::error::{FaultCode, Phase};
 use perigee_types::pack::Program;
-use perigee_types::schema::ComponentTable;
-use perigee_types::{Clock, NodeId, Value};
+use perigee_types::schema::{
+    A11yRole, A11ySpec, ChildRule, ComponentSpec, ComponentTable, Kind, Measure, Platform,
+    PropSpec, Version,
+};
+use perigee_types::{Clock, HandleRef, NodeId, PropId, Value};
 use perigee_vm::{ScriptInput, ScriptVm, VmConfig, VmFactory, VmFault};
 
 const HEAP: usize = 8 << 20;
@@ -66,6 +69,7 @@ fn program(files: &[(&str, &str)]) -> Program {
             .map(|(path, source)| ((*path).to_owned(), (*source).into()))
             .collect(),
         modules: vec![],
+        grants: vec![],
     }
 }
 
@@ -433,4 +437,190 @@ fn prop_dag_and_non_finite_numbers_are_refused() {
             fault.diagnostic.message()
         );
     }
+}
+
+#[test]
+fn sealed_handle_is_opaque_in_sandbox_dedups_in_signals_and_passes_to_host_set() {
+    let mut specs = perigee_builtins::components::components();
+    specs.push(ComponentSpec {
+        name: "@test/surface".into(),
+        version: Version::new(1, 0),
+        fingerprint: 0x1122_3344_5566_7788,
+        groups: vec![],
+        props: vec![PropSpec::new(
+            1,
+            "controller",
+            Kind::Handle {
+                provider: "@test/cam".into(),
+                resource: "controller".into(),
+            },
+        )],
+        events: vec![],
+        children: ChildRule::None,
+        measure: Measure::Container,
+        a11y: A11ySpec {
+            role: A11yRole::None,
+            name_from: None,
+        },
+        platforms: vec![Platform::Android, Platform::Ios],
+        behaviors: vec![],
+        variants: None,
+        grants: vec![],
+    });
+    let table = Arc::new(ComponentTable::new(specs).expect("unique component names"));
+    let surface_script = r#"--!strict
+local component = require("@perigee/component")
+return table.freeze({
+    Surface = component.define({
+        name = "@test/surface",
+        fingerprint = "1122334455667788",
+        children = "none",
+        props = { controller = { 1 } },
+        required = {},
+        style = {},
+        a11y = {},
+        events = {},
+    }),
+})"#;
+
+    let mut setup = Setup::default();
+    setup
+        .scripts
+        .insert("@test/surface".into(), surface_script.into());
+    let mut vm = LuauFactory::new()
+        .create(VmConfig {
+            heap: setup.pool.reserve(setup.heap).expect("room"),
+            turn_ms: 10_000,
+            turn_elapsed_ms: 10_000,
+            clock: setup.clock.clone(),
+            components: table,
+            scripts: Arc::new(setup.scripts.clone()),
+            debug: true,
+        })
+        .expect("vm");
+
+    let h1 = HandleRef {
+        slot: 5,
+        generation: 11,
+        kind_hash: 0xfeed_face_cafe_babe,
+    };
+    let h2 = HandleRef {
+        slot: 6,
+        generation: 12,
+        kind_hash: 0xfeed_face_cafe_babe,
+    };
+
+    let main = r#"
+        local ui = require("@perigee/std")
+        local surface = require("@test/surface")
+        return function(input)
+            local runs, set_runs = ui.signal(0)
+            local h = ui.untrack(input)
+            assert(type(h) == "userdata")
+            assert(h == h)
+            assert(getmetatable(h) == false)
+
+            local forbidden = {
+                function() return h.slot end,
+                function() return h["slot"] end,
+                function() return h.generation end,
+                function() return h.kind_hash end,
+                function() h.slot = 1 end,
+                function() return h .. "x" end,
+                function() return "x" .. h end,
+                function() return tostring(h) end,
+                function() return `{h}` end,
+                function() return #h end,
+                function() return h() end,
+                function() return pairs(h) end,
+                function() for _ in h do end end,
+                function() return h < h end,
+                function() return h <= h end,
+                function() return setmetatable(h, {}) end,
+            }
+            for i, fn in forbidden do
+                local ok = pcall(fn)
+                assert(not ok, `forbidden op {i} should fail on opaque handle`)
+            end
+
+            ui.effect(function()
+                local _ = input()
+                set_runs(ui.untrack(runs) + 1)
+            end)
+
+            return ui.View({
+                surface.Surface({ controller = h }),
+                surface.Surface({ controller = input }),
+                ui.Text({ text = function() return `runs={runs()}` end }),
+                ui.Catch({
+                    render = function()
+                        error(h)
+                    end,
+                    fallback = function(fault)
+                        return ui.Text({ text = `caught:{fault.code}` })
+                    end,
+                }),
+            })
+        end
+    "#;
+
+    let mut host = RecordingHost::default();
+    vm.dispatch(&ScriptInput::Data(Value::Handle(h1)), &mut host)
+        .expect("initial handle data");
+    vm.mount(&program(&[("main.luau", main)]), &mut host)
+        .expect("mount with opaque handle");
+
+    // Both static and reactive Surface props delivered exact Value::Handle(h1) to Host::set.
+    let handle_sets: Vec<_> = host
+        .changes
+        .iter()
+        .filter_map(|c| match c {
+            perigee_test::Change::Set(_, prop, Value::Handle(href)) if *prop == PropId(1) => {
+                Some(*href)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(handle_sets, [h1, h1]);
+
+    // Catch contained `error(h)` cleanly without crashing `to_failure`.
+    assert!(
+        host.changes.iter().any(|c| matches!(
+            c,
+            perigee_test::Change::Set(_, _, Value::Str(s)) if s == "caught:script"
+        )),
+        "Catch fallback should see script fault when handle is thrown"
+    );
+
+    // Sending a fresh userdata wrapping the SAME HandleRef must deduplicate in the signal
+    // (no new Host::set for controller, effect count stays 1).
+    host.changes.clear();
+    vm.dispatch(&ScriptInput::Data(Value::Handle(h1)), &mut host)
+        .expect("same handle dedups");
+    assert!(
+        host.changes.is_empty(),
+        "identical HandleRef should dedup in signal: {:?}",
+        host.changes
+    );
+
+    // Sending a DIFFERENT HandleRef updates the reactive prop and reruns the effect.
+    vm.dispatch(&ScriptInput::Data(Value::Handle(h2)), &mut host)
+        .expect("new handle updates");
+    assert!(
+        host.changes.iter().any(|c| matches!(
+            c,
+            perigee_test::Change::Set(_, prop, Value::Handle(href))
+                if *prop == PropId(1) && *href == h2
+        )),
+        "reactive handle prop should receive h2: {:?}",
+        host.changes
+    );
+    assert!(
+        host.changes.iter().any(|c| matches!(
+            c,
+            perigee_test::Change::Set(_, _, Value::Str(s)) if s == "runs=2"
+        )),
+        "effect should rerun once for h2: {:?}",
+        host.changes
+    );
 }

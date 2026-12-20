@@ -6,16 +6,19 @@
 #![forbid(unsafe_code)]
 
 mod bundle;
+pub mod grants;
 pub mod limits;
 pub mod module;
 pub mod observer;
 mod registry;
 
 pub use bundle::{BundleProvider, BundleRequest, ProviderError};
+pub use grants::{GrantPolicy, GrantSet, InvalidGrant};
 pub use module::{
-    Call, CancelFlag, ContextKind, ContextScope, DeferredSubmit, DeliveryClosed, ExitGuard, Module,
-    ModuleFactory, NoopStreamControl, PendingWork, Reply, Responder, StreamConnect, StreamControl,
-    StreamSendError, StreamSender, StreamSink, StreamUpdate, Subscription, WorkerJob,
+    Call, CancelFlag, ContextKind, ContextScope, DeferredSubmit, DeliveryClosed, ExitGuard,
+    HandleRegistrar, Module, ModuleFactory, NoopHandleRegistrar, NoopStreamControl, PendingWork,
+    Reply, Responder, StreamConnect, StreamControl, StreamSendError, StreamSender, StreamSink,
+    StreamUpdate, Subscription, WorkerJob,
 };
 pub use observer::{LifecycleEvent, Observer};
 pub use registry::{

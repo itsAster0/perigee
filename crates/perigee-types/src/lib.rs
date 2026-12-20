@@ -22,8 +22,11 @@ pub use error::{Fault, ModuleFault};
 pub use geometry::PxRect;
 pub use ids::*;
 pub use module::{
-    HostEvent, ModuleLimits, ModuleOpSpec, ModuleSpec, NativeRequirement, NativeRequirementKind,
-    OpMode, StreamMode,
+    HostEvent, MemoryPressure, ModuleLimits, ModuleOpSpec, ModuleSpec, NativeRequirement,
+    NativeRequirementKind, OpMode, StreamMode,
 };
-pub use value::{PropValue, Value, ValueBudget, ValueError, ValueLimits};
+pub use value::{
+    HandleLease, HandleRef, PropValue, Value, ValueBudget, ValueError, ValueLimits,
+    handle_kind_hash,
+};
 pub use version::{Version, VersionRange};

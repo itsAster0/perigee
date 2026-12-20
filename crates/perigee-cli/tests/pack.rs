@@ -162,3 +162,86 @@ fn bundle_manifest_records_required_and_optional_modules() {
     assert!(manifest.optional.contains_key("@acme/sensors"));
     assert!(!manifest.modules.contains_key("@acme/sensors"));
 }
+
+#[test]
+fn pack_manifest_grants_validate_and_round_trip() {
+    let app = folder("pack-grants");
+    let builtins = repository()
+        .join("crates/perigee-builtins")
+        .canonicalize()
+        .expect("builtins");
+    let config = serde_json::json!({
+        "id": "app",
+        "targets": { "android": { "renderer": "@perigee/compose" } },
+        "packs": ["pack"],
+        "plugins": [builtins],
+    });
+    write(&app.join("perigee.json"), &config.to_string());
+    let pack = app.join("pack");
+    write(&pack.join("main.luau"), ENTRY);
+    write(&pack.join("words.luau"), "return { hello = \"Hello\" }\n");
+
+    let out = app.join("assets/hello.bundle");
+    let path = |path: &std::path::Path| path.to_str().expect("UTF-8").to_owned();
+    let build = || perigee(&["pack", "build", &path(&pack), "--out", &path(&out)]);
+
+    // Valid grants round-trip through PackManifest.
+    write(
+        &pack.join("pack.json"),
+        &serde_json::json!({
+            "id": "hello",
+            "version": "1.0",
+            "entry": "main.luau",
+            "grants": ["media.play", "net.fetch"]
+        })
+        .to_string(),
+    );
+    generate("--app", &app).expect("generate app");
+    build().expect("build with valid grants");
+
+    let candidate = Candidate::decode(&fs::read(&out).expect("bundle")).expect("decode");
+    let manifest = PackManifest::decode(&candidate.packs[0].manifest).expect("manifest");
+    assert_eq!(manifest.grants, vec!["media.play", "net.fetch"]);
+
+    // Duplicate grants are rejected.
+    write(
+        &pack.join("pack.json"),
+        &serde_json::json!({
+            "id": "hello",
+            "version": "1.0",
+            "entry": "main.luau",
+            "grants": ["media.play", "media.play"]
+        })
+        .to_string(),
+    );
+    let err = build().expect_err("duplicate grants rejected");
+    assert!(err.contains("duplicate grant"), "{err}");
+
+    // Empty grant name is rejected.
+    write(
+        &pack.join("pack.json"),
+        &serde_json::json!({
+            "id": "hello",
+            "version": "1.0",
+            "entry": "main.luau",
+            "grants": [""]
+        })
+        .to_string(),
+    );
+    let err = build().expect_err("empty grant rejected");
+    assert!(err.contains("grant name cannot be empty"), "{err}");
+
+    // Grant name with whitespace is rejected.
+    write(
+        &pack.join("pack.json"),
+        &serde_json::json!({
+            "id": "hello",
+            "version": "1.0",
+            "entry": "main.luau",
+            "grants": ["media play"]
+        })
+        .to_string(),
+    );
+    let err = build().expect_err("whitespace grant rejected");
+    assert!(err.contains("invalid grant name"), "{err}");
+}

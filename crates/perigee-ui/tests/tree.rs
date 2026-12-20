@@ -460,3 +460,127 @@ fn releasing_mount_twice_does_not_panic() {
     assert_eq!(code(txn.open_owner(child)), FaultCode::StaleHandle);
     assert_eq!(code(txn.open_owner(grandchild)), FaultCode::StaleHandle);
 }
+
+#[test]
+fn owner_ancestry_set_validated_and_handle_lease_queries() {
+    use std::sync::Arc;
+
+    use perigee_types::schema::{
+        A11yRole, A11ySpec, ChildRule, ComponentSpec, ComponentTable, Kind, Measure, PropSpec,
+        Version,
+    };
+    use perigee_types::{AttachmentId, HandleLease, LeaseId, PropId, handle_kind_hash};
+
+    const CONTROLLER: PropId = PropId(1);
+    let kind_hash = handle_kind_hash("@acme/maps", "controller");
+    let map_spec = ComponentSpec {
+        name: "@acme/map".into(),
+        version: Version::new(1, 0),
+        fingerprint: 11,
+        groups: vec![],
+        props: vec![
+            PropSpec::new(
+                CONTROLLER.0,
+                "controller",
+                Kind::Handle {
+                    provider: "@acme/maps".into(),
+                    resource: "controller".into(),
+                },
+            )
+            .paint(),
+        ],
+        events: vec![],
+        children: ChildRule::None,
+        measure: Measure::Island(Some((100.0, 100.0))),
+        a11y: A11ySpec {
+            role: A11yRole::None,
+            name_from: None,
+        },
+        platforms: vec![],
+        behaviors: vec![],
+        variants: None,
+        grants: vec!["maps.use".into()],
+    };
+    let table = Arc::new(ComponentTable::new(vec![map_spec]).expect("unique"));
+    let map_kind = table.find("@acme/map").expect("present").0;
+    let mut tree = Tree::new(
+        table,
+        UiLimits {
+            nodes: 32,
+            depth: 16,
+        },
+    );
+
+    let mut txn = tree.begin();
+    let parent_scope = txn.open_owner(MOUNT).expect("parent scope");
+    let child_scope = txn.open_owner(parent_scope).expect("child scope");
+    let sibling_scope = txn.open_owner(MOUNT).expect("sibling scope");
+    let map_node = txn.create(child_scope, map_kind).expect("map node");
+
+    assert_eq!(txn.owner_of(SURFACE), None);
+    assert_eq!(txn.owner_of(map_node), Some(child_scope));
+    assert_eq!(txn.component_of(map_node), Some(map_kind));
+    assert!(txn.is_owner_ancestor(MOUNT, child_scope));
+    assert!(txn.is_owner_ancestor(parent_scope, child_scope));
+    assert!(txn.is_owner_ancestor(child_scope, child_scope));
+    assert!(!txn.is_owner_ancestor(sibling_scope, child_scope));
+    assert!(!txn.is_owner_ancestor(child_scope, parent_scope));
+
+    // set_validated rejects a handle with mismatched kind_hash.
+    let wrong_lease = HandleLease {
+        lease_id: LeaseId(1),
+        attachment: AttachmentId(1),
+        kind_hash: handle_kind_hash("@acme/maps", "other"),
+        generation: 1,
+    };
+    assert_eq!(
+        code(txn.set_validated(map_node, CONTROLLER, PropValue::Handle(wrong_lease))),
+        FaultCode::InvalidProp
+    );
+
+    // Valid authorized lease succeeds and emits Op::Set on commit.
+    let lease = HandleLease {
+        lease_id: LeaseId(7),
+        attachment: AttachmentId(2),
+        kind_hash,
+        generation: 42,
+    };
+    txn.set_validated(map_node, CONTROLLER, PropValue::Handle(lease))
+        .expect("authorized lease");
+    txn.place(SURFACE, map_node, None).expect("root");
+    let changes = txn.commit();
+    assert!(changes.ops.iter().any(|op| matches!(
+        op,
+        Op::Set { id, props } if *id == map_node && props.get(&CONTROLLER) == Some(&PropValue::Handle(lease))
+    )));
+
+    assert_eq!(tree.owner_of(map_node), Some(child_scope));
+    assert_eq!(tree.handle_props(), vec![(map_node, CONTROLLER, lease)]);
+    assert_eq!(
+        tree.nodes_with_handle(42, kind_hash),
+        vec![(map_node, CONTROLLER)]
+    );
+    assert!(tree.nodes_with_handle(99, kind_hash).is_empty());
+
+    // snapshot_with_leases rewrites leases for a new attachment, or strips revoked handles.
+    let rewritten = tree.snapshot_with_leases(|id, prop, old| {
+        assert_eq!((id, prop, old), (map_node, CONTROLLER, lease));
+        Some(HandleLease {
+            lease_id: LeaseId(8),
+            attachment: AttachmentId(3),
+            ..old
+        })
+    });
+    assert_eq!(
+        rewritten[0].props.get(&CONTROLLER),
+        Some(&PropValue::Handle(HandleLease {
+            lease_id: LeaseId(8),
+            attachment: AttachmentId(3),
+            kind_hash,
+            generation: 42,
+        }))
+    );
+
+    let stripped = tree.snapshot_with_leases(|_, _, _| None);
+    assert!(!stripped[0].props.contains_key(&CONTROLLER));
+}

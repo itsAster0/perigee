@@ -6,15 +6,16 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use perigee_pack::BundleSnapshot;
 use perigee_sdk::limits::{Limits, Pool, Reservation};
-use perigee_sdk::{CancelFlag, ContextKind, ContextScope, LifecycleEvent, Reply};
+use perigee_sdk::{CancelFlag, ContextKind, ContextScope, GrantSet, LifecycleEvent, Reply};
 use perigee_types::error::{Diagnostic, FaultCode, Phase};
 use perigee_types::{
-    Clock, ComponentId, ContextGen, Env, EventSet, Fault, HostEvent, MountGen, NodeId, OpId,
-    OwnerId, PropId, SessionGen, StreamId, SurfaceId, TaskId, Value, ValueLimits,
+    Clock, ComponentId, ContextGen, Env, EventSet, Fault, GrantEpoch, HostEvent, MountGen, NodeId,
+    OpId, OwnerId, PropId, SessionGen, StreamId, SurfaceId, TaskId, Value, ValueLimits,
 };
 use perigee_vm::{Host, HostError, ModuleCallOutcome, ScriptInput, ScriptVm, VmConfig, VmFault};
 
 use crate::engine::{Account, Ports, Refused};
+use crate::handles::{ClosedHandle, HandleTable};
 use crate::modules::{ModuleHost, OwnerTree};
 use crate::observer::Observers;
 use crate::queue::weight;
@@ -35,6 +36,8 @@ pub struct HeadlessRequest {
     pub input: Option<Value>,
     pub deadline_ms: Option<u64>,
     pub channels: Vec<String>,
+    pub grants: GrantSet,
+    pub session: Option<SessionGen>,
 }
 
 impl HeadlessRequest {
@@ -45,6 +48,8 @@ impl HeadlessRequest {
             input: None,
             deadline_ms: None,
             channels: Vec::new(),
+            grants: GrantSet::new(),
+            session: None,
         }
     }
 
@@ -65,6 +70,21 @@ impl HeadlessRequest {
 
     pub fn channels(mut self, channels: impl IntoIterator<Item = String>) -> Self {
         self.channels.extend(channels);
+        self
+    }
+
+    pub fn grant(mut self, grant: impl Into<String>) -> Self {
+        self.grants.insert(grant);
+        self
+    }
+
+    pub fn grants(mut self, grants: GrantSet) -> Self {
+        self.grants = grants;
+        self
+    }
+
+    pub fn session(mut self, session: SessionGen) -> Self {
+        self.session = Some(session);
         self
     }
 }
@@ -127,7 +147,7 @@ impl HostEventQueue {
         if event.channel.is_empty() {
             return Err(Refused::Invalid("host event channel must not be empty"));
         }
-        if ValueLimits::WIRE.check(&event.payload).is_err() {
+        if ValueLimits::WIRE.check_plain(&event.payload).is_err() {
             return Err(Refused::Invalid("invalid host event payload"));
         }
         if event.is_expired(now_ms) {
@@ -198,17 +218,74 @@ pub(crate) struct HeadlessMailbox {
     cancelled: AtomicBool,
     disposed: AtomicBool,
     channels: Mutex<BTreeSet<String>>,
+    grants: Mutex<(GrantSet, bool)>,
 }
 
 impl HeadlessMailbox {
-    pub fn new(id: HeadlessId, initial_channels: Vec<String>) -> Self {
+    pub fn new(id: HeadlessId, initial_channels: Vec<String>, initial_grants: GrantSet) -> Self {
         Self {
             id,
             closed: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
             disposed: AtomicBool::new(false),
             channels: Mutex::new(initial_channels.into_iter().collect()),
+            grants: Mutex::new((initial_grants, false)),
         }
+    }
+
+    pub fn set_grants(&self, grants: GrantSet) -> Result<(), Refused> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(Refused::NoMount);
+        }
+        let mut guard = lock(&self.grants);
+        guard.0 = grants;
+        guard.1 = true;
+        Ok(())
+    }
+
+    pub fn grant(&self, grant: &str) -> Result<(), Refused> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(Refused::NoMount);
+        }
+        let mut guard = lock(&self.grants);
+        guard
+            .0
+            .try_insert(grant)
+            .map_err(|err| Refused::Invalid(err.why))?;
+        guard.1 = true;
+        Ok(())
+    }
+
+    pub fn revoke_grant(&self, grant: &str) -> Result<bool, Refused> {
+        if self.closed.load(Ordering::Acquire) {
+            return Err(Refused::NoMount);
+        }
+        let mut guard = lock(&self.grants);
+        let removed = guard.0.remove(grant);
+        if removed {
+            guard.1 = true;
+        }
+        Ok(removed)
+    }
+
+    pub fn current_grants(&self) -> GrantSet {
+        let mut guard = lock(&self.grants);
+        guard.1 = false;
+        guard.0.clone()
+    }
+
+    pub fn take_grants_if_dirty(&self) -> Option<GrantSet> {
+        let mut guard = lock(&self.grants);
+        if guard.1 {
+            guard.1 = false;
+            Some(guard.0.clone())
+        } else {
+            None
+        }
+    }
+
+    pub fn has_pending_grants(&self) -> bool {
+        lock(&self.grants).1
     }
 
     pub fn cancel(&self) -> Result<(), Refused> {
@@ -267,6 +344,7 @@ impl HeadlessMailbox {
 /// Admitted headless context waiting for its first turn on the engine thread.
 pub(crate) struct HeadlessArrival {
     pub mail: Arc<HeadlessMailbox>,
+    pub session: SessionGen,
     pub start_seq: u64,
     pub bundle: Arc<BundleSnapshot>,
     pub env: Env,
@@ -294,8 +372,12 @@ pub(crate) struct HeadlessContext {
     vm: Box<dyn ScriptVm>,
     pub mail: Arc<HeadlessMailbox>,
     pub start_seq: u64,
+    pack_id: String,
+    manifest_grants: Vec<String>,
+    session: SessionGen,
     owners: OwnerTree,
     modules: ModuleHost,
+    handles: HandleTable,
     tasks: TaskTable,
     streams: StreamTable,
     pending_stream_events: VecDeque<ReadyStreamEvent>,
@@ -305,11 +387,7 @@ pub(crate) struct HeadlessContext {
 }
 
 impl HeadlessContext {
-    pub fn start(
-        arrival: HeadlessArrival,
-        session: SessionGen,
-        ports: &Ports,
-    ) -> Result<Self, VmFault> {
+    pub fn start(arrival: HeadlessArrival, ports: &Ports) -> Result<Self, VmFault> {
         let limits = &ports.limits;
         let components = ports.registry.components();
         let vm = ports.factory.create(VmConfig {
@@ -323,6 +401,11 @@ impl HeadlessContext {
         })?;
         let program = arrival.bundle.program(&ports.installed);
         let context_gen = arrival.mail.id.context;
+        let user_grants = arrival.mail.current_grants();
+        let effective = ports
+            .grant_policy
+            .effective(&program.pack, &program.grants, &user_grants);
+        let session = arrival.session;
         let scope = ContextScope {
             kind: ContextKind::Headless,
             pack: program.pack.clone(),
@@ -330,10 +413,13 @@ impl HeadlessContext {
             mount: MountGen(0),
             context: context_gen,
             session,
+            grant_epoch: GrantEpoch(0),
+            grants: effective.into_set(),
             clock: ports.clock.clone(),
             limits: Default::default(),
         };
         let modules = ModuleHost::new(scope, program.modules.clone(), ports.registry.clone());
+        let handles = HandleTable::new(limits.handles_per_context, ports.handles.clone());
         let deadline_ms = arrival
             .deadline_ms
             .map(|ms| ports.clock.monotonic_ms().saturating_add(ms));
@@ -342,8 +428,12 @@ impl HeadlessContext {
             vm,
             mail: arrival.mail,
             start_seq: arrival.start_seq,
+            pack_id: program.pack.clone(),
+            manifest_grants: program.grants.clone(),
+            session,
             owners: OwnerTree::default(),
             modules,
+            handles,
             tasks: TaskTable::default(),
             streams: StreamTable::new(context_gen),
             pending_stream_events: VecDeque::new(),
@@ -370,6 +460,10 @@ impl HeadlessContext {
 
     pub fn context_gen(&self) -> ContextGen {
         self.mail.id.context
+    }
+
+    pub fn session(&self) -> SessionGen {
+        self.session
     }
 
     pub fn is_subscribed(&self, channel: &str) -> bool {
@@ -401,11 +495,49 @@ impl HeadlessContext {
     }
 
     pub fn has_pending_work(&self) -> bool {
-        self.again || !self.pending_stream_events.is_empty() || self.streams.has_pending()
+        self.again
+            || !self.pending_stream_events.is_empty()
+            || self.streams.has_pending()
+            || self.mail.has_pending_grants()
+    }
+
+    pub fn apply_grants(&mut self, ports: &Ports) {
+        let Some(user_grants) = self.mail.take_grants_if_dirty() else {
+            return;
+        };
+        let new_effective =
+            ports
+                .grant_policy
+                .effective(&self.pack_id, &self.manifest_grants, &user_grants);
+        if new_effective.as_set() == self.modules.active_grants() {
+            return;
+        }
+        let revoked = !self
+            .modules
+            .active_grants()
+            .is_subset(new_effective.as_set());
+        let epoch = GrantEpoch(self.modules.scope().grant_epoch.0.saturating_add(1));
+        self.modules
+            .on_grants_changed(epoch, new_effective.as_set().clone());
+        if revoked {
+            self.tasks.on_grants_changed(new_effective.as_set());
+            let removed_streams = self.streams.on_grants_changed(new_effective.as_set());
+            self.pending_stream_events
+                .retain(|ev| !removed_streams.contains(&ev.stream));
+            let closed = self.handles.retire_missing_grants(new_effective.as_set());
+            release_closed_handles(&mut self.modules, closed);
+            ports
+                .observers
+                .emit_lifecycle(LifecycleEvent::GrantRevoked {
+                    context: self.context_gen(),
+                    epoch,
+                });
+        }
     }
 
     pub fn on_session_change(&mut self, new_session: SessionGen, ports: &Ports) {
         let now = ports.clock.monotonic_ms();
+        self.session = new_session;
         self.modules.on_session_change(new_session);
         self.tasks.on_session_change(new_session, &ports.workers);
         let owners = &self.owners;
@@ -421,14 +553,15 @@ impl HeadlessContext {
     pub fn deliver_completion(
         &mut self,
         completion: TaskCompletion,
-        current_session: SessionGen,
         ports: &Ports,
     ) -> Result<(), VmFault> {
         let owner_alive = self.owners.is_alive(completion.key.owner);
-        if !self
-            .tasks
-            .accept_completion(&completion, owner_alive, current_session)
-        {
+        if !self.tasks.accept_completion(
+            &completion,
+            owner_alive,
+            self.session,
+            self.modules.active_grants(),
+        ) {
             return Ok(());
         }
         let now = ports.clock.monotonic_ms();
@@ -464,11 +597,7 @@ impl HeadlessContext {
         self.enter(ports, |vm, host| vm.dispatch(&input, host))
     }
 
-    pub fn turn(
-        &mut self,
-        current_session: SessionGen,
-        ports: &Ports,
-    ) -> Result<bool, HeadlessEnd> {
+    pub fn turn(&mut self, ports: &Ports) -> Result<bool, HeadlessEnd> {
         if self.mail.is_cancelled() {
             return Err(HeadlessEnd::Cancelled);
         }
@@ -494,7 +623,8 @@ impl HeadlessContext {
         // Drain owner-bound streams.
         let owners = &self.owners;
         let drained = self.streams.drain(
-            current_session,
+            self.session,
+            self.modules.active_grants(),
             |owner| owners.is_alive(owner),
             &ports.streams,
             &ports.observers,
@@ -538,6 +668,7 @@ impl HeadlessContext {
         let mut host = HeadlessHost {
             owners: &mut self.owners,
             modules: &mut self.modules,
+            handles: &mut self.handles,
             tasks: &mut self.tasks,
             streams: &mut self.streams,
             workers: &ports.workers,
@@ -554,6 +685,11 @@ impl HeadlessContext {
         Ok(())
     }
 
+    fn retire_all_handles(&mut self) {
+        let closed = self.handles.retire_all();
+        release_closed_handles(&mut self.modules, closed);
+    }
+
     pub fn dispose(mut self, ports: &Ports) {
         self.tasks.clear();
         self.streams.clear();
@@ -561,6 +697,7 @@ impl HeadlessContext {
         let mut host = HeadlessHost {
             owners: &mut self.owners,
             modules: &mut self.modules,
+            handles: &mut self.handles,
             tasks: &mut self.tasks,
             streams: &mut self.streams,
             workers: &ports.workers,
@@ -573,12 +710,31 @@ impl HeadlessContext {
         self.vm.dispose(&mut host);
         self.tasks.clear();
         self.streams.clear();
+        self.retire_all_handles();
+    }
+}
+
+impl Drop for HeadlessContext {
+    fn drop(&mut self) {
+        self.tasks.clear();
+        self.streams.clear();
+        self.retire_all_handles();
+    }
+}
+
+fn release_closed_handles(modules: &mut ModuleHost, closed: Vec<ClosedHandle>) {
+    for item in closed {
+        for (lease_id, _) in item.leases {
+            modules.revoke_lease(&item.provider, item.handle, lease_id);
+        }
+        modules.release_handle(&item.provider, item.handle);
     }
 }
 
 struct HeadlessHost<'a> {
     owners: &'a mut OwnerTree,
     modules: &'a mut ModuleHost,
+    handles: &'a mut HandleTable,
     tasks: &'a mut TaskTable,
     streams: &'a mut StreamTable,
     workers: &'a WorkerPool,
@@ -605,6 +761,8 @@ impl Host for HeadlessHost<'_> {
         let released = self.owners.release(owner)?;
         self.tasks.release_owners(&released);
         self.streams.release_owners(&released);
+        let closed = self.handles.retire_owners(&released);
+        release_closed_handles(self.modules, closed);
         Ok(())
     }
 
@@ -653,6 +811,14 @@ impl Host for HeadlessHost<'_> {
         self.modules.has_module(module)
     }
 
+    fn check_module_access(&self, module: &str) -> Result<(), HostError> {
+        self.modules.check_module_access(module)
+    }
+
+    fn has_grant(&self, grant: &str) -> bool {
+        self.modules.has_grant(grant)
+    }
+
     fn call_module(
         &mut self,
         owner: OwnerId,
@@ -671,9 +837,18 @@ impl Host for HeadlessHost<'_> {
             ));
         }
         let cancel = CancelFlag::new();
-        let prepared = self
-            .modules
-            .call(owner, module, op, args, timeout_ms, cancel.clone())?;
+        let call_result = self.modules.call(
+            owner,
+            module,
+            op,
+            args,
+            timeout_ms,
+            cancel.clone(),
+            self.handles,
+        );
+        let closed = self.handles.take_pending_closed();
+        release_closed_handles(self.modules, closed);
+        let prepared = call_result?;
         let scope = self.modules.scope();
         match prepared.reply {
             Reply::Ready(value) => Ok(ModuleCallOutcome::Ready(value)),
@@ -700,8 +875,15 @@ impl Host for HeadlessHost<'_> {
                     .clock
                     .monotonic_ms()
                     .saturating_add(prepared.timeout_ms);
-                self.tasks
-                    .insert(key, deadline_ms, prepared.session_scoped, cancel, slot);
+                self.tasks.insert(
+                    key,
+                    deadline_ms,
+                    prepared.session_scoped,
+                    prepared.grant_epoch,
+                    prepared.required_grants,
+                    cancel,
+                    slot,
+                );
                 Ok(ModuleCallOutcome::Pending(task_id))
             }
             Reply::Stream(subscription) => {
@@ -710,6 +892,8 @@ impl Host for HeadlessHost<'_> {
                     owner,
                     scope.session,
                     prepared.session_scoped,
+                    prepared.grant_epoch,
+                    prepared.required_grants,
                     prepared.limits,
                     cancel,
                     subscription,

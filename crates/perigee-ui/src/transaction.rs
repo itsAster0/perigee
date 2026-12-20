@@ -4,7 +4,9 @@ use std::sync::Arc;
 use perigee_types::error::FaultCode;
 use perigee_types::schema::{ChildRule, ComponentSpec, Reason};
 use perigee_types::wire::Changes;
-use perigee_types::{BindingGen, ComponentId, EventId, EventSet, NodeId, OwnerId, PropId, Value};
+use perigee_types::{
+    BindingGen, ComponentId, EventId, EventSet, NodeId, OwnerId, PropId, PropValue, Value,
+};
 
 use crate::owner::Owner;
 use crate::tree::{Node, SURFACE, Tree, UiFault};
@@ -72,8 +74,36 @@ impl<'a> Txn<'a> {
         Ok(id)
     }
 
+    pub fn owner_of(&self, id: NodeId) -> Option<OwnerId> {
+        self.tree.owner_of(id)
+    }
+
+    pub fn component_of(&self, id: NodeId) -> Option<ComponentId> {
+        self.tree.component_of(id)
+    }
+
+    pub fn is_owner_ancestor(&self, ancestor: OwnerId, descendant: OwnerId) -> bool {
+        self.tree.is_owner_ancestor(ancestor, descendant)
+    }
+
     pub fn set(&mut self, id: NodeId, prop: PropId, value: &Value) -> Result<(), UiFault> {
         let value = self.spec(id)?.read(prop, value)?;
+        if self.node(id)?.props.get(&prop) != Some(&value) {
+            Arc::make_mut(&mut self.change(id).props).insert(prop, value);
+        }
+        Ok(())
+    }
+
+    /// Sets a pre-validated typed prop value (such as a provider-authorized [`PropValue::Handle`]).
+    ///
+    /// Still verifies that `id` exists and `value` satisfies the component schema.
+    pub fn set_validated(
+        &mut self,
+        id: NodeId,
+        prop: PropId,
+        value: PropValue,
+    ) -> Result<(), UiFault> {
+        self.spec(id)?.check(prop, &value)?;
         if self.node(id)?.props.get(&prop) != Some(&value) {
             Arc::make_mut(&mut self.change(id).props).insert(prop, value);
         }
@@ -361,6 +391,7 @@ mod tests {
             platforms: vec![],
             behaviors: vec![],
             variants: None,
+            grants: vec![],
         };
         let table = Arc::new(ComponentTable::new(vec![spec]).expect("unique"));
         let id = table.find("@test/box").expect("present").0;

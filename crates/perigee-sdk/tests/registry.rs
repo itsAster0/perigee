@@ -34,6 +34,7 @@ fn component(name: &'static str, platforms: &[Platform]) -> ComponentSpec {
             prop: PropId(1),
             fallbacks: vec![("glass".into(), "plain".into())],
         }),
+        grants: vec![],
     }
 }
 

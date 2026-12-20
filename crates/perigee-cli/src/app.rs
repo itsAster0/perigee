@@ -8,7 +8,9 @@ use perigee_types::schema::ComponentTable;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::descriptor::{Module, PlatformJson, RequirementJson, RequirementKindJson};
+use crate::descriptor::{
+    Module, PlatformJson, RequirementJson, RequirementKindJson, validate_grants,
+};
 use crate::emit::pretty;
 use crate::imports::imports;
 use crate::outputs::{MARK, Mode, Outputs, apply_single, read};
@@ -150,6 +152,9 @@ pub struct PackJson {
     /// Imports the pack can do without, and what it does then.
     #[serde(default)]
     pub optional: PackOptionalJson,
+    /// Named grants requested by this pack.
+    #[serde(default)]
+    pub grants: Vec<String>,
 }
 
 pub struct App {
@@ -363,7 +368,10 @@ impl Pack {
             ));
         }
         let path = root.join(folder);
-        let json: PackJson = parse(&path.join("pack.json"))?;
+        let manifest_path = path.join("pack.json");
+        let json: PackJson = parse(&manifest_path)?;
+        validate_grants(&json.grants)
+            .map_err(|error| format!("{}: {error}", manifest_path.display()))?;
         let mut pack = Self {
             folder: folder.to_owned(),
             imports: BTreeMap::new(),

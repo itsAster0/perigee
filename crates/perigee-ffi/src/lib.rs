@@ -24,13 +24,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle, ThreadId};
 
 use perigee_core::{
-    BuildError, EngineBuilder, EngineHandle, InspectError, MountKind, MountRequest, Refused,
-    ReloadError, SystemClock,
+    BuildError, EngineBuilder, EngineHandle, GrantSet, InspectError, MemoryPressure, MountKind,
+    MountRequest, Refused, ReloadError, SystemClock,
 };
 use perigee_types::pack::{Candidate, MAX_BUNDLE_BYTES};
 use perigee_types::schema::Platform;
 use perigee_types::wire::MAX_MESSAGE;
-use perigee_types::{Env, SurfaceId, Value};
+use perigee_types::{Env, SessionGen, SurfaceId, Value};
 
 /// A constant, so that release builds drop the reload and inspection code itself.
 const DEV_TOOLS: bool = cfg!(feature = "dev-tools");
@@ -188,6 +188,42 @@ impl PerigeeEngine {
 
     pub fn dispose(&self, mount: PerigeeMount) -> Result<(), PerigeeError> {
         guard(|| Ok(self.handle.dispose(mount.into())?))
+    }
+
+    /// Replaces user grants for the active mount on `surface`.
+    pub fn set_surface_grants(
+        &self,
+        surface: u32,
+        grants: Vec<String>,
+    ) -> Result<(), PerigeeError> {
+        guard(|| {
+            let grants = GrantSet::try_from_iter(grants)
+                .map_err(|err| PerigeeError::new(PerigeeErrorCode::Invalid, &err))?;
+            Ok(self.handle.set_surface_grants(SurfaceId(surface), grants)?)
+        })
+    }
+
+    /// Revokes `grant` across all active and pending mounts and headless contexts.
+    pub fn revoke_grant(&self, grant: String) -> Result<(), PerigeeError> {
+        guard(|| Ok(self.handle.revoke_grant(&grant)?))
+    }
+
+    /// Retires `session`, cancelling all tasks/streams, releasing handles/leases and unmounting
+    /// surfaces bound to that session.
+    pub fn retire_session(&self, session: u64) -> Result<(), PerigeeError> {
+        guard(|| Ok(self.handle.retire_session(SessionGen(session))?))
+    }
+
+    /// Signals host memory pressure (`1 = Moderate`, `2 = Critical`) to trim reconstructible caches.
+    pub fn memory_pressure(&self, level: u8) -> Result<(), PerigeeError> {
+        guard(|| {
+            let pressure = match level {
+                1 => MemoryPressure::Moderate,
+                2 => MemoryPressure::Critical,
+                _ => return Err(Refused::Invalid("unknown memory pressure level").into()),
+            };
+            Ok(self.handle.memory_pressure(pressure)?)
+        })
     }
 
     pub fn usage(&self) -> Result<PerigeeUsage, PerigeeError> {

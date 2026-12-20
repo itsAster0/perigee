@@ -1,8 +1,10 @@
 //! Component and module descriptors, from JSON to checked specs.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use perigee_types::pack::{MAX_GRANT_NAME_BYTES, MAX_GRANTS, is_valid_grant_name};
 use perigee_types::schema::{
     A11yRole, A11ySpec, ChildRule, ComponentSpec, ContainerFrame, Effect, EventSpec, Frame, Kind,
     Measure, Name, Platform, PropSpec, RoleSource, TextRecipe, TextRole, Variants,
@@ -88,6 +90,7 @@ pub enum ModuleType {
     Map(Box<ModuleType>),
     Optional(Box<ModuleType>),
     Record(Vec<ModuleField>),
+    Handle { provider: String, resource: String },
 }
 
 #[derive(Deserialize)]
@@ -108,6 +111,8 @@ struct Descriptor {
     variants: Option<VariantsJson>,
     /// All of the plugin's platforms, unless listed.
     platforms: Option<Vec<PlatformJson>>,
+    #[serde(default)]
+    grants: Vec<String>,
     #[serde(default)]
     props: Vec<PropJson>,
     #[serde(default)]
@@ -385,6 +390,8 @@ struct PropJson {
     name: String,
     #[serde(rename = "type")]
     kind: KindJson,
+    provider: Option<String>,
+    resource: Option<String>,
     #[serde(default)]
     required: bool,
     default: Option<serde_json::Value>,
@@ -408,6 +415,11 @@ enum KindJson {
     String,
     Text,
     Color,
+    HandleTag,
+    Handle {
+        provider: String,
+        resource: String,
+    },
     Choice(Vec<String>),
     Int {
         min: i32,
@@ -437,6 +449,7 @@ impl<'de> Deserialize<'de> for KindJson {
                 "string" => Ok(Self::String),
                 "text" => Ok(Self::Text),
                 "color" => Ok(Self::Color),
+                "handle" => Ok(Self::HandleTag),
                 "int" => Ok(Self::Int {
                     min: i32::MIN,
                     max: i32::MAX,
@@ -452,6 +465,10 @@ impl<'de> Deserialize<'de> for KindJson {
                 #[serde(rename_all = "snake_case", deny_unknown_fields)]
                 enum Tagged {
                     Choice(Vec<String>),
+                    Handle {
+                        provider: String,
+                        resource: String,
+                    },
                     Int {
                         min: Option<i32>,
                         max: Option<i32>,
@@ -471,6 +488,9 @@ impl<'de> Deserialize<'de> for KindJson {
                 }
                 match serde_json::from_value::<Tagged>(value).map_err(D::Error::custom)? {
                     Tagged::Choice(names) => Ok(Self::Choice(names)),
+                    Tagged::Handle { provider, resource } => {
+                        Ok(Self::Handle { provider, resource })
+                    }
                     Tagged::Int { min, max } => Ok(Self::Int {
                         min: min.unwrap_or(i32::MIN),
                         max: max.unwrap_or(i32::MAX),
@@ -519,9 +539,10 @@ pub fn parse(text: &str, scope: &str, platforms: &[PlatformJson]) -> Result<Comp
     if !json.luau.starts_with(|c: char| c.is_ascii_uppercase()) || !letters(&json.luau) {
         return Err(format!("`{}` isn't a constructor name", json.luau));
     }
+    validate_grants(&json.grants)?;
     let mut docs = BTreeMap::new();
     let mut names = BTreeSet::from(["style".to_owned(), "a11y".to_owned()]);
-    let props = props(&json.props, &mut names, &mut docs)?;
+    let props = props(&json.props, &mut names, &mut docs, true)?;
     let mut events = Vec::new();
     for event in &json.events {
         member(&event.name, &mut names)?;
@@ -535,7 +556,12 @@ pub fn parse(text: &str, scope: &str, platforms: &[PlatformJson]) -> Result<Comp
         events.push(EventSpec {
             id: EventId(event.id),
             name: event.name.clone().into(),
-            payload: self::props(&event.payload, &mut BTreeSet::new(), &mut BTreeMap::new())?,
+            payload: self::props(
+                &event.payload,
+                &mut BTreeSet::new(),
+                &mut BTreeMap::new(),
+                false,
+            )?,
             positional: event.positional,
         });
     }
@@ -581,6 +607,7 @@ pub fn parse(text: &str, scope: &str, platforms: &[PlatformJson]) -> Result<Comp
         },
         behaviors: json.behaviors.into_iter().map(Name::from).collect(),
         variants,
+        grants: json.grants.into_iter().map(Name::from).collect(),
         props,
         events,
     };
@@ -595,6 +622,43 @@ pub fn parse(text: &str, scope: &str, platforms: &[PlatformJson]) -> Result<Comp
         platforms: cli_platforms,
         docs,
     })
+}
+
+/// Validates a list of grant names: printable ASCII without whitespace, bounded, and unique.
+pub(crate) fn validate_grants(grants: &[String]) -> Result<()> {
+    if grants.len() > MAX_GRANTS {
+        return Err(format!("too many grants (limit is {MAX_GRANTS})"));
+    }
+    let mut seen = BTreeSet::new();
+    for grant in grants {
+        if grant.is_empty() {
+            return Err("grant name cannot be empty".to_owned());
+        }
+        if !is_valid_grant_name(grant) {
+            return Err(format!(
+                "invalid grant name `{grant}` (must be printable ASCII without whitespace and at most {MAX_GRANT_NAME_BYTES} bytes)"
+            ));
+        }
+        if !seen.insert(grant.as_str()) {
+            return Err(format!("duplicate grant `{grant}`"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_handle(provider: &str, resource: &str) -> Result<()> {
+    qualified(provider)?;
+    let valid_resource = !resource.is_empty()
+        && resource.starts_with(|c: char| c.is_ascii_lowercase())
+        && resource
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
+    if !valid_resource {
+        return Err(format!(
+            "`{resource}` isn't a valid handle resource name such as `session`"
+        ));
+    }
+    Ok(())
 }
 
 /// `@scope/name`, in lower case.
@@ -659,6 +723,7 @@ fn props(
     list: &[PropJson],
     names: &mut BTreeSet<String>,
     docs: &mut BTreeMap<String, String>,
+    allow_handles: bool,
 ) -> Result<Vec<PropSpec>> {
     let mut props: Vec<PropSpec> = Vec::new();
     for prop in list {
@@ -673,12 +738,55 @@ fn props(
                 other.name, prop.name, prop.id
             ));
         }
-        let mut spec = PropSpec::new(prop.id, prop.name.clone(), kind(&prop.kind)?);
+        let kind = match (&prop.kind, &prop.provider, &prop.resource) {
+            (KindJson::HandleTag, Some(provider), Some(resource)) => {
+                validate_handle(provider, resource)
+                    .map_err(|error| format!("`{}`: {error}", prop.name))?;
+                Kind::Handle {
+                    provider: Cow::Owned(provider.clone()),
+                    resource: Cow::Owned(resource.clone()),
+                }
+            }
+            (KindJson::HandleTag, _, _) => {
+                return Err(format!(
+                    "`{}`: handle prop requires `provider` and `resource`",
+                    prop.name
+                ));
+            }
+            (KindJson::Handle { provider, resource }, None, None) => {
+                validate_handle(provider, resource)
+                    .map_err(|error| format!("`{}`: {error}", prop.name))?;
+                Kind::Handle {
+                    provider: Cow::Owned(provider.clone()),
+                    resource: Cow::Owned(resource.clone()),
+                }
+            }
+            (KindJson::Handle { .. }, _, _) => {
+                return Err(format!(
+                    "`{}`: handle prop cannot set `provider` or `resource` both inside `type` and on the prop",
+                    prop.name
+                ));
+            }
+            (_, Some(_), _) | (_, _, Some(_)) => {
+                return Err(format!(
+                    "`{}`: `provider` and `resource` are only valid on `handle` props",
+                    prop.name
+                ));
+            }
+            (other, None, None) => kind(other)?,
+        };
+        if !allow_handles && matches!(kind, Kind::Handle { .. }) {
+            return Err(format!("event payload `{}` cannot be a handle", prop.name));
+        }
+        let mut spec = PropSpec::new(prop.id, prop.name.clone(), kind);
         spec.required = prop.required;
         if let EffectJson::Paint = prop.effect {
             spec.effect = Effect::Paint;
         }
         if let Some(default) = &prop.default {
+            if matches!(spec.kind, Kind::Handle { .. }) {
+                return Err(format!("handle prop `{}` cannot have a default", prop.name));
+            }
             if prop.required {
                 return Err(format!("`{}` is required, so it has no default", prop.name));
             }
@@ -697,6 +805,9 @@ fn kind(json: &KindJson) -> Result<Kind> {
         KindJson::String => Kind::Str,
         KindJson::Text => Kind::Text,
         KindJson::Color => Kind::Color,
+        KindJson::HandleTag | KindJson::Handle { .. } => {
+            unreachable!("handle props are resolved in props()")
+        }
         KindJson::Choice(names) => {
             let mut taken = BTreeSet::new();
             for name in names {
@@ -941,6 +1052,8 @@ struct ModuleDescriptorJson {
     doc: String,
     #[serde(default)]
     platforms: Vec<PlatformJson>,
+    #[serde(default)]
+    grants: Vec<String>,
     limits: Option<ModuleLimitsJson>,
     #[serde(default)]
     ops: Vec<ModuleOpJson>,
@@ -980,10 +1093,28 @@ struct ModuleOpJson {
 struct ModuleFieldObjJson {
     #[serde(rename = "type")]
     kind: serde_json::Value,
+    provider: Option<String>,
+    resource: Option<String>,
     required: Option<bool>,
     optional: Option<bool>,
     #[serde(default)]
     doc: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModuleHandleObjJson {
+    provider: String,
+    resource: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModuleTypedHandleJson {
+    #[serde(rename = "type")]
+    kind: String,
+    provider: String,
+    resource: String,
 }
 
 pub(crate) fn pascal(name: &str) -> String {
@@ -1022,6 +1153,7 @@ pub fn parse_module(text: &str, scope: &str) -> Result<Module> {
     if json.module.split('/').next() != Some(scope) {
         return Err(format!("`{}` must be in {scope}", json.module));
     }
+    validate_grants(&json.grants)?;
     let version = json.version.parse()?;
     let defaults = ModuleLimits::default();
     let limits = match json.limits {
@@ -1078,11 +1210,7 @@ pub fn parse_module(text: &str, scope: &str) -> Result<Module> {
         if raw.timeout_ms == Some(0) {
             return Err(format!("op `{}`: timeout_ms must be positive", raw.name));
         }
-        for grant in &raw.grants {
-            if grant.trim().is_empty() {
-                return Err(format!("op `{}`: grant name cannot be empty", raw.name));
-            }
-        }
+        validate_grants(&raw.grants).map_err(|error| format!("op `{}`: {error}", raw.name))?;
         let args = match raw.args {
             Some(fields) => parse_module_fields(&fields)
                 .map_err(|error| format!("op `{}` args: {error}", raw.name))?,
@@ -1139,6 +1267,7 @@ pub fn parse_module(text: &str, scope: &str) -> Result<Module> {
         version,
         doc: json.doc,
         platforms: runtime_platforms,
+        grants: json.grants,
         ops: op_specs,
         limits,
     };
@@ -1205,8 +1334,24 @@ fn parse_module_fields(fields: &BTreeMap<String, serde_json::Value>) -> Result<V
                 (None, Some(opt)) => !opt,
                 (None, None) => true,
             };
-            let kind = parse_module_type(&parsed.kind)
-                .map_err(|error| format!("field `{name}`: {error}"))?;
+            let kind = if parsed.kind.as_str() == Some("handle") {
+                let (Some(provider), Some(resource)) = (parsed.provider, parsed.resource) else {
+                    return Err(format!(
+                        "field `{name}`: handle type requires `provider` and `resource`"
+                    ));
+                };
+                validate_handle(&provider, &resource)
+                    .map_err(|error| format!("field `{name}`: {error}"))?;
+                ModuleType::Handle { provider, resource }
+            } else {
+                if parsed.provider.is_some() || parsed.resource.is_some() {
+                    return Err(format!(
+                        "field `{name}`: `provider` and `resource` are only valid when `type` is `\"handle\"`"
+                    ));
+                }
+                parse_module_type(&parsed.kind)
+                    .map_err(|error| format!("field `{name}`: {error}"))?
+            };
             (kind, required, parsed.doc)
         } else {
             let kind =
@@ -1236,11 +1381,33 @@ fn parse_module_type(value: &serde_json::Value) -> Result<ModuleType> {
             "number" => Ok(ModuleType::Number),
             "string" | "bytes" => Ok(ModuleType::String),
             "any" | "value" => Ok(ModuleType::Any),
+            "handle" => Err("handle type requires `provider` and `resource`".to_owned()),
             other => Err(format!("unknown type `{other}`")),
         },
+        serde_json::Value::Object(map) if map.contains_key("type") => {
+            let parsed: ModuleTypedHandleJson =
+                serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+            if parsed.kind != "handle" {
+                return Err(format!("unknown type `{}`", parsed.kind));
+            }
+            validate_handle(&parsed.provider, &parsed.resource)?;
+            Ok(ModuleType::Handle {
+                provider: parsed.provider,
+                resource: parsed.resource,
+            })
+        }
         serde_json::Value::Object(map) if map.len() == 1 => {
             let (tag, inner) = map.iter().next().expect("checked length 1");
             match tag.as_str() {
+                "handle" => {
+                    let parsed: ModuleHandleObjJson =
+                        serde_json::from_value(inner.clone()).map_err(|error| error.to_string())?;
+                    validate_handle(&parsed.provider, &parsed.resource)?;
+                    Ok(ModuleType::Handle {
+                        provider: parsed.provider,
+                        resource: parsed.resource,
+                    })
+                }
                 "list" | "array" => Ok(ModuleType::List(Box::new(parse_module_type(inner)?))),
                 "map" => Ok(ModuleType::Map(Box::new(parse_module_type(inner)?))),
                 "optional" => {

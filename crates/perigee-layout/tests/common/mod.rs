@@ -81,6 +81,7 @@ fn leaf(name: &'static str, measure: Measure) -> ComponentSpec {
         platforms: vec![],
         behaviors: vec![],
         variants: None,
+        grants: vec![],
     }
 }
 

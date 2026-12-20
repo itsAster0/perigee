@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use mlua::{Error, Function, Lua, Table, Value};
 use perigee_sdk::Scripts;
+use perigee_types::error::FaultCode;
 use perigee_types::pack::Program;
 
-use crate::sandbox::{DeniedError, Sandbox, evaluate};
+use crate::sandbox::{FaultError, Sandbox, evaluate};
 
 /// A script that ships with the engine.
 #[derive(Clone, Copy, Debug)]
@@ -141,10 +142,27 @@ impl Loader {
         }
     }
 
+    fn check_host_module_access(&self, name: &str) -> mlua::Result<()> {
+        let check: Option<Function> = self.host.raw_get("_check_module_access")?;
+        let Some(function) = check else {
+            return Ok(());
+        };
+        let (code, message): (Option<String>, Option<String>) = function.call(name)?;
+        if let Some(code_name) = code {
+            let code = FaultCode::named(&code_name).unwrap_or(FaultCode::Denied);
+            let why = message.unwrap_or_else(|| "access denied".to_owned());
+            return Err(Error::external(FaultError::new(
+                code,
+                format!("can't import `{name}`: {why}"),
+            )));
+        }
+        Ok(())
+    }
+
     fn resolve(&self, from: &Module, name: &str) -> mlua::Result<Module> {
         let refuse = |why: &str| Err(Error::runtime(format!("can't import `{name}`: {why}")));
         let denied = |why: &str| {
-            Err(Error::external(DeniedError(format!(
+            Err(Error::external(FaultError::denied(format!(
                 "can't import `{name}`: {why}"
             ))))
         };
@@ -166,6 +184,7 @@ impl Loader {
             }
             let declared = self.declared.borrow().contains(name);
             if declared {
+                self.check_host_module_access(name)?;
                 if !self.host_has_module(name)? {
                     return denied("module is unavailable or not granted");
                 }
@@ -178,6 +197,7 @@ impl Loader {
                 return denied("module is not declared by this pack");
             }
             if self.scripts.contains_key(name) {
+                self.check_host_module_access(name)?;
                 return Ok(Module::Plugin(name.to_owned()));
             }
             return refuse("this app doesn't have it");

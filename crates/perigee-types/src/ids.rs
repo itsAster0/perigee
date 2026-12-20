@@ -42,6 +42,10 @@ id! {
     ContextGen(u64);
     /// App session generation for session-scoped invalidation.
     SessionGen(u64);
+    /// Advances when a context's grants change or are revoked.
+    GrantEpoch(u64);
+    /// Provider-authorized native attachment lease for a live controller handle.
+    LeaseId(u64);
 }
 
 impl NodeId {

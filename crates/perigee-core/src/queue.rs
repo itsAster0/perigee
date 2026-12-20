@@ -5,13 +5,13 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use perigee_layout::MAX_ISLAND_PX;
-use perigee_sdk::DesignSelection;
 use perigee_sdk::limits::{Pool, Reservation};
+use perigee_sdk::{DesignSelection, GrantSet};
 use perigee_types::schema::PropSet;
 use perigee_types::wire::{
     Ack, Control, ControlKind, EnvUpdate, Event, IslandReport, Target, ToEngine,
 };
-use perigee_types::{AttachmentId, NodeId, PropValue, Rev, Value};
+use perigee_types::{AttachmentId, NodeId, PropValue, Rev, Value, ValueError, ValueLimits};
 
 use crate::engine::Refused;
 use crate::lifecycle::MountId;
@@ -63,6 +63,8 @@ struct Inbox {
     protected_events: usize,
     next_design: Option<Arc<DesignSelection>>,
     awaiting_design_env: bool,
+    user_grants: GrantSet,
+    grants_dirty: bool,
     control: Pending,
 }
 
@@ -81,6 +83,7 @@ pub(crate) struct Pending {
 }
 
 impl Mailbox {
+    #[cfg(test)]
     pub fn new(
         id: MountId,
         renders: bool,
@@ -88,14 +91,76 @@ impl Mailbox {
         bytes: Pool,
         engine_bytes: Pool,
     ) -> Self {
+        Self::with_grants(id, renders, messages, bytes, engine_bytes, GrantSet::new())
+    }
+
+    pub fn with_grants(
+        id: MountId,
+        renders: bool,
+        messages: usize,
+        bytes: Pool,
+        engine_bytes: Pool,
+        user_grants: GrantSet,
+    ) -> Self {
         Self {
             id,
             renders,
             messages,
             bytes,
             engine_bytes,
-            inbox: Mutex::default(),
+            inbox: Mutex::new(Inbox {
+                user_grants,
+                ..Inbox::default()
+            }),
         }
+    }
+
+    pub fn set_grants(&self, grants: GrantSet) -> Result<(), Refused> {
+        let mut inbox = self.open()?;
+        inbox.user_grants = grants;
+        inbox.grants_dirty = true;
+        Ok(())
+    }
+
+    pub fn grant(&self, grant: &str) -> Result<(), Refused> {
+        let mut inbox = self.open()?;
+        inbox
+            .user_grants
+            .try_insert(grant)
+            .map_err(|err| Refused::Invalid(err.why))?;
+        inbox.grants_dirty = true;
+        Ok(())
+    }
+
+    pub fn revoke_grant(&self, grant: &str) -> Result<bool, Refused> {
+        let mut inbox = self.open()?;
+        let removed = inbox.user_grants.remove(grant);
+        if removed {
+            inbox.grants_dirty = true;
+        }
+        Ok(removed)
+    }
+
+    /// Reads the current user grants and clears the dirty flag (used at context start / reload).
+    pub fn current_grants(&self) -> GrantSet {
+        let mut inbox = self.lock();
+        inbox.grants_dirty = false;
+        inbox.user_grants.clone()
+    }
+
+    /// Returns updated user grants if modified since last check.
+    pub fn take_grants_if_dirty(&self) -> Option<GrantSet> {
+        let mut inbox = self.lock();
+        if inbox.grants_dirty {
+            inbox.grants_dirty = false;
+            Some(inbox.user_grants.clone())
+        } else {
+            None
+        }
+    }
+
+    pub fn has_pending_grants(&self) -> bool {
+        self.lock().grants_dirty
     }
 
     fn open(&self) -> Result<MutexGuard<'_, Inbox>, Refused> {
@@ -187,6 +252,13 @@ impl Mailbox {
             }
             ToEngine::Event(event) => {
                 inbox.current(&event.target)?;
+                if event
+                    .payload
+                    .values()
+                    .any(|value| matches!(value, PropValue::Handle(_)))
+                {
+                    return Err(Refused::Invalid("handles are not allowed in events"));
+                }
                 if inbox.waiting() >= self.messages {
                     return Err(Refused::Full);
                 }
@@ -225,6 +297,7 @@ impl Mailbox {
 
     /// Replaces what the scripts haven't seen yet.
     pub fn update_input(&self, value: Value) -> Result<(), Refused> {
+        check_plain_input(&value)?;
         let mut inbox = self.open()?;
         let size = weight(&value);
         if let Some((slot, held)) = &mut inbox.input {
@@ -353,7 +426,7 @@ impl Mailbox {
 
     pub fn has_data(&self) -> bool {
         let inbox = self.lock();
-        inbox.dispose || inbox.waiting() > 0 || inbox.staged_design.is_some()
+        inbox.dispose || inbox.waiting() > 0 || inbox.staged_design.is_some() || inbox.grants_dirty
     }
 }
 
@@ -385,6 +458,20 @@ fn has_spare(pool: &Pool, needs: usize) -> bool {
     pool.limit().saturating_sub(pool.used()) >= needs
 }
 
+pub(crate) fn check_plain_input(value: &Value) -> Result<(), Refused> {
+    match ValueLimits::WIRE.check_plain(value) {
+        Ok(()) => Ok(()),
+        Err(ValueError::HandleNotAllowed) => {
+            Err(Refused::Invalid("handles are not allowed in plain data"))
+        }
+        Err(ValueError::NotFinite) => Err(Refused::Invalid("value contains non-finite number")),
+        Err(ValueError::TooDeep | ValueError::TooManyEntries) => {
+            Err(Refused::Invalid("value exceeds nesting or entry limits"))
+        }
+        Err(ValueError::TooLarge) => Err(Refused::Full),
+    }
+}
+
 /// Bytes that a value retains in memory, including allocated string and list capacities.
 pub(crate) fn weight(value: &Value) -> usize {
     size_of::<Value>().saturating_add(inner_weight(value))
@@ -392,7 +479,7 @@ pub(crate) fn weight(value: &Value) -> usize {
 
 fn inner_weight(value: &Value) -> usize {
     match value {
-        Value::Null | Value::Bool(_) | Value::Number(_) => 0,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::Handle(_) => 0,
         Value::Str(text) => text.capacity(),
         Value::List(items) => {
             let slots = items.capacity().saturating_mul(size_of::<Value>());

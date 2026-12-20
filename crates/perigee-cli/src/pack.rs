@@ -14,6 +14,7 @@ use perigee_types::schema::Platform;
 use crate::Result;
 use crate::app::App;
 use crate::check::check;
+use crate::descriptor::validate_grants;
 
 pub fn build(path: &Path, out: &Path) -> Result<()> {
     // What ships is what was analyzed.
@@ -52,6 +53,7 @@ pub(crate) fn installed(app: &App) -> Installed {
 pub(crate) fn bundle_candidate(app: &App, path: &Path) -> Result<Candidate> {
     let pack = app.pack(path)?;
     let id = &pack.json.id;
+    validate_grants(&pack.json.grants).map_err(|error| format!("{id}: {error}"))?;
     let version = (pack.json.version.as_deref())
         .ok_or_else(|| format!("{id} needs a `version` in its pack.json"))?;
     // shortcut: asks for every component of a plugin, so a pack can need one that it never uses.
@@ -112,6 +114,7 @@ pub(crate) fn bundle_candidate(app: &App, path: &Path) -> Result<Candidate> {
         components,
         modules,
         optional,
+        grants: pack.json.grants.clone(),
         files: vec![],
     };
     let files = (pack.sources.iter())

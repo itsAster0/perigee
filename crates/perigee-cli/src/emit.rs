@@ -1,5 +1,6 @@
 //! The files generated for a plugin. Each language gets its own function.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use perigee_types::schema::{
@@ -160,6 +161,12 @@ fn rust_component(out: &mut String, component: &Component) {
             );
         }
     }
+    let grants: Vec<_> = spec
+        .grants
+        .iter()
+        .map(|g| format!("{g:?}.into()"))
+        .collect();
+    line!(out, "            grants: vec![{}],", grants.join(", "));
     line!(out, "        }}\n    }}\n}}");
 }
 
@@ -212,6 +219,9 @@ fn rust_prop(prop: &PropSpec) -> String {
                 .collect();
             format!("Kind::Choice(vec![{}])", names.join(", "))
         }
+        Kind::Handle { provider, resource } => format!(
+            "Kind::Handle {{ provider: std::borrow::Cow::Borrowed({provider:?}), resource: std::borrow::Cow::Borrowed({resource:?}) }}"
+        ),
     };
     let mut out = format!("PropSpec::new({}, {:?}, {kind})", prop.id.0, prop.name);
     if prop.required {
@@ -232,6 +242,7 @@ fn rust_prop(prop: &PropSpec) -> String {
                 let items: Vec<_> = spans.iter().map(rust_span).collect();
                 format!("PropValue::Spans(vec![{}])", items.join(", "))
             }
+            PropValue::Handle(_) => unreachable!("handle props cannot have defaults"),
             // The rest print as the code that builds them.
             other => format!("PropValue::{other:?}"),
         };
@@ -312,24 +323,84 @@ fn rust_recipe(recipe: &TextRecipe) -> String {
 pub fn luau(plugin: &Plugin) -> String {
     let mut out = format!("--!strict\n-- {MARK}. Edit `schema/` instead.\n\n");
     out += "local component = require(\"@perigee/component\")\n\n";
+    let mut handles = BTreeSet::new();
+    for component in &plugin.components {
+        for prop in &component.spec.props {
+            if let Kind::Handle { provider, resource } = &prop.kind {
+                handles.insert((provider.to_string(), resource.to_string()));
+            }
+        }
+    }
+    let aliases = luau_handle_aliases(handles);
     out += "export type A11y = {\n";
     for field in group(&[Group::A11y]) {
         luau_field(
             &mut out,
             &field.prop.name,
-            &luau_type(&field.prop.kind),
+            &luau_type(&field.prop.kind, &aliases),
             true,
         );
     }
     out += "}\n";
+    emit_luau_handle_aliases(&mut out, &aliases);
     for component in &plugin.components {
-        luau_types(&mut out, component);
+        luau_types(&mut out, component, &aliases);
     }
     out += "\nreturn table.freeze({\n";
     for component in &plugin.components {
         luau_constructor(&mut out, component);
     }
     out + "})\n"
+}
+
+fn luau_handle_type_name(provider: &str, resource: &str) -> String {
+    let mut out = String::from("Handle_");
+    for ch in provider.trim_start_matches('@').chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    out.push('_');
+    for ch in resource.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+        } else {
+            out.push('_');
+        }
+    }
+    out
+}
+
+fn luau_handle_aliases(handles: BTreeSet<(String, String)>) -> BTreeMap<(String, String), String> {
+    let mut used = BTreeSet::new();
+    let mut aliases = BTreeMap::new();
+    for (provider, resource) in handles {
+        let base = luau_handle_type_name(&provider, &resource);
+        let mut name = base.clone();
+        let mut suffix = 2usize;
+        while !used.insert(name.clone()) {
+            name = format!("{base}_{suffix}");
+            suffix += 1;
+        }
+        aliases.insert((provider, resource), name);
+    }
+    aliases
+}
+
+fn emit_luau_handle_aliases(out: &mut String, aliases: &BTreeMap<(String, String), String>) {
+    if aliases.is_empty() {
+        return;
+    }
+    out.push('\n');
+    for ((provider, resource), alias) in aliases {
+        let brand = format!("{provider}:{resource}");
+        line!(
+            out,
+            "export type {alias} = {{ read __perigee_handle_kind: {brand:?} }}"
+        );
+    }
 }
 
 fn group(groups: &[Group]) -> Vec<&'static Field> {
@@ -386,7 +457,7 @@ fn luau_note(out: &mut String, doc: Option<&String>) {
     }
 }
 
-fn luau_type(kind: &Kind) -> String {
+fn luau_type(kind: &Kind, aliases: &BTreeMap<(String, String), String>) -> String {
     match kind {
         Kind::Bool => "boolean".to_owned(),
         Kind::Int { .. } | Kind::Number { .. } => "number".to_owned(),
@@ -404,19 +475,36 @@ fn luau_type(kind: &Kind) -> String {
         } => "number | component.Space".to_owned(),
         Kind::Length { .. } => "number | string | component.Space".to_owned(),
         Kind::Scopes => "never".to_owned(),
+        Kind::Handle { provider, resource } => aliases
+            .get(&(provider.to_string(), resource.to_string()))
+            .cloned()
+            .unwrap_or_else(|| {
+                let brand = format!("{provider}:{resource}");
+                format!("{{ read __perigee_handle_kind: {brand:?} }}")
+            }),
     }
 }
 
-fn luau_types(out: &mut String, component: &Component) {
+fn luau_types(
+    out: &mut String,
+    component: &Component,
+    aliases: &BTreeMap<(String, String), String>,
+) {
     let (name, spec) = (&component.luau, &component.spec);
     if !spec.groups.is_empty() {
         line!(out, "\nexport type {name}Style = {{");
         for short in shorthands(&spec.groups) {
-            let kind = shared::field(short.fields[0]).map(|field| luau_type(&field.prop.kind));
+            let kind =
+                shared::field(short.fields[0]).map(|field| luau_type(&field.prop.kind, aliases));
             luau_field(out, short.name, &kind.unwrap_or_default(), true);
         }
         for field in group(&spec.groups) {
-            luau_field(out, &field.prop.name, &luau_type(&field.prop.kind), true);
+            luau_field(
+                out,
+                &field.prop.name,
+                &luau_type(&field.prop.kind, aliases),
+                true,
+            );
         }
         line!(out, "}}");
     }
@@ -425,7 +513,7 @@ fn luau_types(out: &mut String, component: &Component) {
     line!(out, "export type {name}Props = {{");
     for prop in &spec.props {
         luau_note(out, component.docs.get(prop.name.as_ref()));
-        let kind = format!("component.Value<{}>", luau_type(&prop.kind));
+        let kind = format!("component.Value<{}>", luau_type(&prop.kind, aliases));
         luau_field(out, &prop.name, &kind, !prop.required);
     }
     for event in &spec.events {
@@ -433,7 +521,7 @@ fn luau_types(out: &mut String, component: &Component) {
         luau_field(
             out,
             &event.name,
-            &format!("({})", luau_handler(event)),
+            &format!("({})", luau_handler(event, aliases)),
             true,
         );
     }
@@ -447,14 +535,18 @@ fn luau_types(out: &mut String, component: &Component) {
     line!(out, "}}");
 }
 
-fn luau_handler(event: &EventSpec) -> String {
+fn luau_handler(event: &EventSpec, aliases: &BTreeMap<(String, String), String>) -> String {
     if event.payload.is_empty() {
         return "() -> ()".to_owned();
     }
     let fields: Vec<_> = (event.payload.iter())
         .map(|field| {
             let mark = if field.required { "" } else { "?" };
-            format!("read {}: ({}){mark}", field.name, luau_type(&field.kind))
+            format!(
+                "read {}: ({}){mark}",
+                field.name,
+                luau_type(&field.kind, aliases)
+            )
         })
         .collect();
     format!("({{ {} }}) -> ()", fields.join(", "))
@@ -516,12 +608,23 @@ fn luau_constructor(out: &mut String, component: &Component) {
 // Kotlin
 
 pub fn kotlin(plugin: &Plugin, package: &str) -> String {
+    let has_handles = plugin.components.iter().any(|component| {
+        component
+            .spec
+            .props
+            .iter()
+            .any(|prop| matches!(prop.kind, Kind::Handle { .. }))
+    });
     let mut out = format!("// {MARK}. Edit `schema/` instead.\n");
     out += "@file:Suppress(\"RedundantVisibilityModifier\")\n\n";
     line!(out, "package {package}\n");
     out += "import dev.perigee.api.ColorPart\nimport dev.perigee.api.ColorRole\n";
     out += "import dev.perigee.api.ColorValue\nimport dev.perigee.api.ComponentCodec\n";
-    out += "import dev.perigee.api.EventPayload\nimport dev.perigee.api.LengthValue\n";
+    out += "import dev.perigee.api.EventPayload\n";
+    if has_handles {
+        out += "import dev.perigee.api.HandleLease\n";
+    }
+    out += "import dev.perigee.api.LengthValue\n";
     out += "import dev.perigee.api.PropValue\nimport dev.perigee.api.RichText\n";
     out += "import dev.perigee.api.Space\nimport dev.perigee.api.TextSpan\n";
     out += "import dev.perigee.api.UnknownPropException\n";
@@ -602,6 +705,7 @@ fn kotlin_type(prefix: &str, prop: &PropSpec) -> (String, String) {
             let call = format!("choice({name}.entries)");
             (name, call)
         }
+        Kind::Handle { .. } => plain("HandleLease", "handle"),
         // Only Perigee's own shared field has this kind.
         Kind::Scopes => unreachable!("a descriptor can't declare scopes"),
     }
@@ -889,6 +993,7 @@ fn rust_schema(out: &mut String, name: &str, kind: &ModuleType) -> String {
         ModuleType::Number => "f64".into(),
         ModuleType::String => "String".into(),
         ModuleType::Any => "Value".into(),
+        ModuleType::Handle { .. } => "HandleRef".into(),
         ModuleType::Optional(inner) => format!("Option<{}>", rust_schema(out, name, inner)),
         ModuleType::List(inner) => format!("Vec<{}>", rust_schema(out, name, inner)),
         ModuleType::Map(inner) => format!("BTreeMap<String, {}>", rust_schema(out, name, inner)),
@@ -938,6 +1043,86 @@ fn rust_schema(out: &mut String, name: &str, kind: &ModuleType) -> String {
     }
 }
 
+fn contains_handle_non_record(kind: &ModuleType) -> bool {
+    match kind {
+        ModuleType::Handle { .. } => true,
+        ModuleType::Optional(inner) | ModuleType::List(inner) | ModuleType::Map(inner) => {
+            contains_handle_non_record(inner)
+        }
+        ModuleType::Null
+        | ModuleType::Bool
+        | ModuleType::Int
+        | ModuleType::Number
+        | ModuleType::String
+        | ModuleType::Any
+        | ModuleType::Choice(_)
+        | ModuleType::Record(_) => false,
+    }
+}
+
+fn unwrap_optional(mut kind: &ModuleType) -> &ModuleType {
+    while let ModuleType::Optional(inner) = kind {
+        kind = inner;
+    }
+    kind
+}
+
+fn rust_decode_expr(kind: &ModuleType, expr: &str) -> String {
+    if !contains_handle_non_record(kind) {
+        return format!("ModuleValue::from_module_value({expr})?");
+    }
+    match kind {
+        ModuleType::Handle { provider, resource } => {
+            format!("decode_handle({expr}, handle_kind_hash({provider:?}, {resource:?}))?")
+        }
+        ModuleType::Optional(inner) => {
+            let decoded = rust_decode_expr(inner, "value");
+            format!("match {expr} {{ Value::Null => None, value => Some({decoded}) }}")
+        }
+        ModuleType::List(inner) => {
+            let decoded = rust_decode_expr(inner, "item");
+            format!(
+                "match {expr} {{ Value::List(items) => items.into_iter().map(|item| Ok({decoded})).collect::<Result<Vec<_>, ModuleFault>>()?, Value::Record(map) if map.is_empty() => Vec::new(), _ => Err(invalid())? }}"
+            )
+        }
+        ModuleType::Map(inner) => {
+            let decoded = rust_decode_expr(inner, "v");
+            format!(
+                "match {expr} {{ Value::Record(fields) => fields.into_iter().map(|(k, v)| Ok((k, {decoded}))).collect::<Result<BTreeMap<_, _>, ModuleFault>>()?, _ => Err(invalid())? }}"
+            )
+        }
+        _ => format!("ModuleValue::from_module_value({expr})?"),
+    }
+}
+
+fn rust_encode_expr(kind: &ModuleType, expr: &str) -> String {
+    if !contains_handle_non_record(kind) {
+        return format!("{expr}.into_module_value()?");
+    }
+    match kind {
+        ModuleType::Handle { provider, resource } => {
+            format!("encode_handle({expr}, handle_kind_hash({provider:?}, {resource:?}))?")
+        }
+        ModuleType::Optional(inner) => {
+            let encoded = rust_encode_expr(inner, "value");
+            format!("match {expr} {{ None => Value::Null, Some(value) => {encoded} }}")
+        }
+        ModuleType::List(inner) => {
+            let encoded = rust_encode_expr(inner, "item");
+            format!(
+                "Value::List({expr}.into_iter().map(|item| Ok({encoded})).collect::<Result<Vec<_>, ModuleFault>>()?)"
+            )
+        }
+        ModuleType::Map(inner) => {
+            let encoded = rust_encode_expr(inner, "v");
+            format!(
+                "Value::Record({expr}.into_iter().map(|(k, v)| Ok((k, {encoded}))).collect::<Result<BTreeMap<_, _>, ModuleFault>>()?)"
+            )
+        }
+        _ => format!("{expr}.into_module_value()?"),
+    }
+}
+
 fn rust_record(out: &mut String, name: &str, fields: &[ModuleField]) {
     let mut members = String::new();
     for field in fields {
@@ -980,11 +1165,14 @@ fn rust_record(out: &mut String, name: &str, fields: &[ModuleField]) {
         } else {
             "unwrap_or(Value::Null)"
         };
-        line!(
-            out,
-            "                {}: ModuleValue::from_module_value(fields.remove({key:?}).{fallback})?,",
-            rust_ident(key)
-        );
+        let raw = format!("fields.remove({key:?}).{fallback}");
+        let effective = if field.required || matches!(field.kind, ModuleType::Optional(_)) {
+            field.kind.clone()
+        } else {
+            ModuleType::Optional(Box::new(field.kind.clone()))
+        };
+        let decoded = rust_decode_expr(&effective, &raw);
+        line!(out, "                {}: {decoded},", rust_ident(key));
     }
     line!(out, "            }};");
     line!(
@@ -1001,14 +1189,17 @@ fn rust_record(out: &mut String, name: &str, fields: &[ModuleField]) {
         let key = &field.name;
         let ident = rust_ident(key);
         if field.required {
+            let encoded = rust_encode_expr(&field.kind, &format!("self.{ident}"));
             line!(
                 out,
-                "            fields.insert({key:?}.to_owned(), self.{ident}.into_module_value()?);"
+                "            fields.insert({key:?}.to_owned(), {encoded});"
             );
         } else {
+            let inner = unwrap_optional(&field.kind);
+            let encoded = rust_encode_expr(inner, "value");
             line!(
                 out,
-                "            if let Some(value) = self.{ident} {{ fields.insert({key:?}.to_owned(), value.into_module_value()?); }}"
+                "            if let Some(value) = self.{ident} {{ fields.insert({key:?}.to_owned(), {encoded}); }}"
             );
         }
     }
@@ -1112,6 +1303,12 @@ fn rust_module(out: &mut String, module: &Module) {
         "            platforms: vec![{}],",
         platforms.join(", ")
     );
+    let grants: Vec<_> = spec
+        .grants
+        .iter()
+        .map(|g| format!("{g:?}.into()"))
+        .collect();
+    line!(out, "            grants: vec![{}],", grants.join(", "));
     line!(out, "            ops: vec![");
     for op in &module.ops {
         let mode = match op.spec.mode {
@@ -1226,12 +1423,20 @@ fn rust_module(out: &mut String, module: &Module) {
             let upper = op.spec.name.to_uppercase();
             let method = rust_ident(&op.spec.name);
             let (expected, wrapped) = match op.spec.mode {
-                OpMode::Sync => (
-                    "OpMode::Sync",
-                    format!(
-                        "Reply::Ready(self.0.{method}(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)"
-                    ),
-                ),
+                OpMode::Sync => {
+                    let result_kind = op.result.as_ref().unwrap_or(&ModuleType::Null);
+                    let expr = if contains_handle_non_record(result_kind) {
+                        let encoded = rust_encode_expr(result_kind, "value");
+                        format!(
+                            "{{ let value = self.0.{method}(cx, ModuleValue::from_module_value(args)?)?; Reply::Ready({encoded}) }}"
+                        )
+                    } else {
+                        format!(
+                            "Reply::Ready(self.0.{method}(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)"
+                        )
+                    };
+                    ("OpMode::Sync", expr)
+                }
                 OpMode::Async => (
                     "OpMode::Async",
                     format!(
@@ -1279,7 +1484,41 @@ fn rust_module(out: &mut String, module: &Module) {
     line!(out, "}}");
 }
 
+fn collect_module_handles(kind: &ModuleType, out: &mut BTreeSet<(String, String)>) {
+    match kind {
+        ModuleType::Handle { provider, resource } => {
+            out.insert((provider.clone(), resource.clone()));
+        }
+        ModuleType::List(inner) | ModuleType::Map(inner) | ModuleType::Optional(inner) => {
+            collect_module_handles(inner, out);
+        }
+        ModuleType::Record(fields) => {
+            for field in fields {
+                collect_module_handles(&field.kind, out);
+            }
+        }
+        ModuleType::Null
+        | ModuleType::Bool
+        | ModuleType::Int
+        | ModuleType::Number
+        | ModuleType::String
+        | ModuleType::Any
+        | ModuleType::Choice(_) => {}
+    }
+}
+
 pub fn luau_module(module: &Module) -> String {
+    let mut handles = BTreeSet::new();
+    for op in &module.ops {
+        for field in &op.args {
+            collect_module_handles(&field.kind, &mut handles);
+        }
+        if let Some(result) = &op.result {
+            collect_module_handles(result, &mut handles);
+        }
+    }
+    let aliases = luau_handle_aliases(handles);
+
     let mut out = format!("--!strict\n-- {MARK}. Edit `schema/` instead.\n\n");
     out += "local std = require(\"@perigee/std\")\n\n";
     out += "export type Fault = std.Fault\n";
@@ -1287,6 +1526,7 @@ pub fn luau_module(module: &Module) -> String {
     out += "export type StateStream<T> = std.StateStream<T>\n";
     out += "export type OrderedOptions = std.OrderedOptions\n";
     out += "export type OrderedStream = std.OrderedStream\n";
+    emit_luau_handle_aliases(&mut out, &aliases);
 
     for op in &module.ops {
         let op_pascal = pascal(&op.spec.name);
@@ -1299,7 +1539,7 @@ pub fn luau_module(module: &Module) -> String {
                 luau_field(
                     &mut out,
                     &field.name,
-                    &luau_module_type(&field.kind),
+                    &luau_module_type(&field.kind, &aliases),
                     !field.required && !matches!(field.kind, ModuleType::Optional(_)),
                 );
             }
@@ -1308,7 +1548,7 @@ pub fn luau_module(module: &Module) -> String {
         let result_type = op
             .result
             .as_ref()
-            .map_or_else(|| "nil".to_owned(), luau_module_type);
+            .map_or_else(|| "nil".to_owned(), |kind| luau_module_type(kind, &aliases));
         line!(out, "\nexport type {op_pascal}Result = {result_type}");
     }
 
@@ -1449,22 +1689,29 @@ fn luau_op_signature(op: &ModuleOp) -> String {
     }
 }
 
-fn luau_module_type(kind: &ModuleType) -> String {
+fn luau_module_type(kind: &ModuleType, aliases: &BTreeMap<(String, String), String>) -> String {
     match kind {
         ModuleType::Null => "nil".to_owned(),
         ModuleType::Bool => "boolean".to_owned(),
         ModuleType::Int | ModuleType::Number => "number".to_owned(),
         ModuleType::String => "string".to_owned(),
         ModuleType::Any => "any".to_owned(),
+        ModuleType::Handle { provider, resource } => aliases
+            .get(&(provider.clone(), resource.clone()))
+            .cloned()
+            .unwrap_or_else(|| {
+                let brand = format!("{provider}:{resource}");
+                format!("{{ read __perigee_handle_kind: {brand:?} }}")
+            }),
         ModuleType::Choice(names) => names
             .iter()
             .map(|name| format!("{name:?}"))
             .collect::<Vec<_>>()
             .join(" | "),
-        ModuleType::List(inner) => format!("{{ {} }}", luau_module_type(inner)),
-        ModuleType::Map(inner) => format!("{{ [string]: {} }}", luau_module_type(inner)),
+        ModuleType::List(inner) => format!("{{ {} }}", luau_module_type(inner, aliases)),
+        ModuleType::Map(inner) => format!("{{ [string]: {} }}", luau_module_type(inner, aliases)),
         ModuleType::Optional(inner) => {
-            let rendered = luau_module_type(inner);
+            let rendered = luau_module_type(inner, aliases);
             if rendered.contains(" | ") && !rendered.ends_with('>') {
                 format!("({rendered})?")
             } else {
@@ -1475,14 +1722,17 @@ fn luau_module_type(kind: &ModuleType) -> String {
             if fields.is_empty() {
                 return "{}".to_owned();
             }
-            let rendered: Vec<_> = fields.iter().map(luau_inline_field).collect();
+            let rendered: Vec<_> = fields
+                .iter()
+                .map(|field| luau_inline_field(field, aliases))
+                .collect();
             format!("{{ {} }}", rendered.join(", "))
         }
     }
 }
 
-fn luau_inline_field(field: &ModuleField) -> String {
-    let rendered = luau_module_type(&field.kind);
+fn luau_inline_field(field: &ModuleField, aliases: &BTreeMap<(String, String), String>) -> String {
+    let rendered = luau_module_type(&field.kind, aliases);
     let needs_optional = !field.required && !matches!(field.kind, ModuleType::Optional(_));
     let optional = if needs_optional { "?" } else { "" };
     let ty = if needs_optional && rendered.contains(" | ") && !rendered.ends_with('>') {
@@ -1510,6 +1760,9 @@ mod tests {
         assert!(out.contains("pub tag: Option<String>,"), "{out}");
         assert!(!out.contains("Option<Option<"), "{out}");
         assert!(out.contains("Value::Null => BTreeMap::new(),"), "{out}");
-        assert_eq!(luau_inline_field(&field), "read tag: string?");
+        assert_eq!(
+            luau_inline_field(&field, &BTreeMap::new()),
+            "read tag: string?"
+        );
     }
 }

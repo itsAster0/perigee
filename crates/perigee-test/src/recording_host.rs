@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use perigee_types::error::{Diagnostic, FaultCode};
 use perigee_types::{ComponentId, EventSet, Fault, NodeId, OwnerId, PropId, Value};
 use perigee_vm::{Host, HostError};
@@ -23,6 +25,10 @@ pub struct RecordingHost {
     pub requested_turns: usize,
     /// The next change fails with this, once.
     pub refuse: Option<(FaultCode, &'static str)>,
+    /// Active grants reported by [`Host::has_grant`].
+    pub grants: BTreeSet<String>,
+    /// Modules refused by [`Host::check_module_access`] with [`FaultCode::Denied`].
+    pub denied_modules: BTreeSet<String>,
     nodes: u64,
     owners: u64,
 }
@@ -91,5 +97,19 @@ impl Host for RecordingHost {
 
     fn request_turn(&mut self) {
         self.requested_turns += 1;
+    }
+
+    fn check_module_access(&self, module: &str) -> Result<(), HostError> {
+        if self.denied_modules.contains(module) {
+            return Err(HostError::new(
+                FaultCode::Denied,
+                format!("access to {module} denied"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn has_grant(&self, grant: &str) -> bool {
+        self.grants.contains(grant)
     }
 }

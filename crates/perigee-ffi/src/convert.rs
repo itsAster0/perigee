@@ -231,9 +231,10 @@ pub(crate) fn inspection_json(inspection: &Inspection) -> String {
     }
     let w = &inspection.worker_stats;
     let s = &inspection.stream_stats;
+    let h = &inspection.handles;
     let _ = write!(
         out,
-        "}},\"tasks\":{{\"active_tasks\":{},\"active_streams\":{},\"workers\":{{\"active_jobs\":{},\"active_deferred\":{},\"active_threads\":{},\"panicked_workers\":{},\"retired_plugins\":{}}},\"streams\":{{\"active_streams\":{},\"buffered_bytes\":{},\"cancelled_streams\":{},\"overflowed_streams\":{}}}}}}}",
+        "}},\"tasks\":{{\"active_tasks\":{},\"active_streams\":{},\"workers\":{{\"active_jobs\":{},\"active_deferred\":{},\"active_threads\":{},\"panicked_workers\":{},\"retired_plugins\":{}}},\"streams\":{{\"active_streams\":{},\"buffered_bytes\":{},\"cancelled_streams\":{},\"overflowed_streams\":{}}}}},\"handles\":{{\"live\":{},\"peak\":{},\"refusals\":{},\"active_leases\":{}}}}}",
         inspection.active_tasks,
         inspection.active_streams,
         w.active_jobs,
@@ -245,6 +246,10 @@ pub(crate) fn inspection_json(inspection: &Inspection) -> String {
         s.buffered_bytes.used,
         s.cancelled_streams,
         s.overflowed_streams,
+        h.live,
+        h.peak,
+        h.refusals,
+        h.active_leases,
     );
     out
 }

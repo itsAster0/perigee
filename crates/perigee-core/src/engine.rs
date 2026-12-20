@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use perigee_pack::{Active, BundleSnapshot, PackError};
 use perigee_sdk::limits::{InvalidLimit, Limits, Pool, Reservation};
 use perigee_sdk::{
-    BundleRequest, DesignSelection, LifecycleEvent, Plugin, ProviderError, Registry,
-    RegistryBuilder, RegistryError, Renderer,
+    BundleRequest, DesignSelection, GrantPolicy, GrantSet, LifecycleEvent, Plugin, ProviderError,
+    Registry, RegistryBuilder, RegistryError, Renderer,
 };
 use perigee_types::error::{FaultCode, Phase};
 use perigee_types::pack::{Candidate, Hash, Installed};
@@ -18,18 +18,19 @@ use perigee_types::text::TextPort;
 use perigee_types::wire::{MAX_MESSAGE, ToEngine, WireError};
 use perigee_types::{
     BindingGen, Clock, ComponentId, ContextGen, Env, EnvRev, EventSet, Fault, HostEvent,
-    MeasureRev, MountGen, NativeRequirement, NodeId, OpMode, PropId, PxRect, Rev, SessionGen,
-    SurfaceId, Value,
+    MeasureRev, MemoryPressure, MountGen, NativeRequirement, NodeId, OpMode, PropId, PxRect, Rev,
+    SessionGen, SurfaceId, Value,
 };
 use perigee_vm::{VmFactory, VmFault};
 
+use crate::handles::{HandleHub, HandleStats};
 use crate::headless::{
     HeadlessArrival, HeadlessContext, HeadlessEnd, HeadlessId, HeadlessMailbox, HeadlessRequest,
     HostEventQueue, HostEventStats,
 };
 use crate::lifecycle::{MountEvent, MountId, Observer, notify};
 use crate::observer::{ObserverStats, Observers};
-use crate::queue::{Mailbox, weight};
+use crate::queue::{Mailbox, check_plain_input, weight};
 use crate::streams::{StreamHub, StreamStats};
 use crate::surface::{Arrival, BatchSink, End, Surface};
 use crate::tick::{Engine, Next, Wakeup};
@@ -190,6 +191,7 @@ pub struct EngineBuilder {
     config: EngineConfig,
     renders: bool,
     registry: RegistryBuilder,
+    grant_policy: GrantPolicy,
     factory: Option<Arc<dyn VmFactory>>,
     text: Option<Arc<dyn TextPort>>,
     sink: Option<Arc<dyn BatchSink>>,
@@ -267,12 +269,29 @@ impl EngineBuilder {
             config,
             renders,
             registry,
+            grant_policy: GrantPolicy::deny_all(),
             factory: None,
             text: None,
             sink: None,
             observer: None,
             clock: None,
         }
+    }
+
+    /// Sets the host-side grant policy controlling which named grants each pack may hold.
+    pub fn grant_policy(mut self, policy: GrantPolicy) -> Self {
+        self.grant_policy = policy;
+        self
+    }
+
+    /// Allows `grants` for `pack_id` in the host-side grant policy.
+    pub fn allow_grants<I, S>(mut self, pack_id: impl Into<String>, grants: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.grant_policy = self.grant_policy.allow(pack_id, grants);
+        self
     }
 
     pub fn vm_factory(mut self, factory: impl VmFactory + 'static) -> Self {
@@ -341,6 +360,8 @@ impl EngineBuilder {
         let queued = Pool::new(limits.engine_bytes);
         let wire = Pool::new(limits.wire_bytes);
         let observers = Arc::new(Observers::new(registry.observers().to_vec()));
+        let grant_policy = Arc::new(self.grant_policy);
+        let handles = Arc::new(HandleHub::default());
         let plugin_budgets = self.config.admission.plugin_budgets(&registry);
         let workers = Arc::new(WorkerPool::new(
             plugin_budgets.clone(),
@@ -372,9 +393,13 @@ impl EngineBuilder {
             context_gen: AtomicU64::new(0),
             session: AtomicU64::new(0),
             pending_session: Mutex::default(),
+            retired_sessions: Mutex::default(),
+            pending_retire_sessions: Mutex::default(),
+            pending_memory_pressure: Mutex::default(),
             plugin_budgets,
             workers: workers.clone(),
             streams: streams.clone(),
+            handles: handles.clone(),
             host_events,
             observers: observers.clone(),
             stop: AtomicBool::new(false),
@@ -385,12 +410,14 @@ impl EngineBuilder {
             factory,
             registry,
             installed,
+            grant_policy,
             text,
             sink,
             observer,
             observers,
             workers,
             streams,
+            handles,
             clock,
             wire,
             limits,
@@ -405,12 +432,14 @@ pub(crate) struct Ports {
     pub factory: Arc<dyn VmFactory>,
     pub registry: Arc<Registry>,
     pub installed: Arc<Installed>,
+    pub grant_policy: Arc<GrantPolicy>,
     pub text: Arc<dyn TextPort>,
     pub sink: Arc<dyn BatchSink>,
     pub observer: Arc<dyn Observer>,
     pub observers: Arc<Observers>,
     pub workers: Arc<WorkerPool>,
     pub streams: Arc<StreamHub>,
+    pub handles: Arc<HandleHub>,
     pub clock: Arc<dyn Clock>,
     /// Batches that renderers haven't acknowledged.
     pub wire: Pool,
@@ -482,9 +511,13 @@ pub(crate) struct Shared {
     context_gen: AtomicU64,
     session: AtomicU64,
     pending_session: Mutex<Option<SessionGen>>,
+    retired_sessions: Mutex<BTreeSet<SessionGen>>,
+    pending_retire_sessions: Mutex<VecDeque<SessionGen>>,
+    pending_memory_pressure: Mutex<VecDeque<MemoryPressure>>,
     plugin_budgets: Arc<PluginBudgets>,
     workers: Arc<WorkerPool>,
     streams: Arc<StreamHub>,
+    handles: Arc<HandleHub>,
     host_events: Arc<HostEventQueue>,
     observers: Arc<Observers>,
     stop: AtomicBool,
@@ -633,6 +666,7 @@ pub struct Inspection {
     pub active_streams: usize,
     pub worker_stats: WorkerStats,
     pub stream_stats: StreamStats,
+    pub handles: HandleStats,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -708,6 +742,8 @@ pub struct Usage {
     pub wire_bytes: Account,
     /// Shared plugin execution, pending byte and subscription budgets.
     pub plugins: PluginUsage,
+    /// Opaque controller handles and active native attachment leases.
+    pub handles: HandleStats,
 }
 
 /// Talks to one engine from any thread. No call waits for the engine.
@@ -752,14 +788,37 @@ impl EngineHandle {
             .map_err(LoadError::Pack)
     }
 
-    /// Starts a mount. If the surface has one, that one stays until the new one has built its
-    /// screen, so a broken bundle doesn't take a working screen away.
+    /// Starts a mount with no user grants bound to the engine's current session. If the surface
+    /// has one, that one stays until the new one has built its screen, so a broken bundle doesn't
+    /// take a working screen away.
     pub fn mount(&self, request: MountRequest) -> Result<MountId, Refused> {
+        self.mount_with_grants(request, GrantSet::new())
+    }
+
+    /// Starts a mount with explicit user grants bound to the engine's current session.
+    pub fn mount_with_grants(
+        &self,
+        request: MountRequest,
+        grants: GrantSet,
+    ) -> Result<MountId, Refused> {
+        self.mount_in_session(request, self.session(), grants)
+    }
+
+    /// Starts a mount bound to a specific `session` and `grants` (enforcing trust isolation).
+    pub fn mount_in_session(
+        &self,
+        request: MountRequest,
+        session: SessionGen,
+        grants: GrantSet,
+    ) -> Result<MountId, Refused> {
         let shared = &*self.shared;
         if request.kind == MountKind::Ui && !shared.renders {
             return Err(Refused::Invalid("this engine has no renderer"));
         }
         check_env(&request.env)?;
+        if lock(&shared.retired_sessions).contains(&session) {
+            return Err(Refused::Retired);
+        }
         (request.bundle.check(&shared.installed)).map_err(Refused::Incompatible)?;
         let (context, heap) = shared.admission.admit(request.kind)?;
         let limits = &shared.admission.limits;
@@ -768,12 +827,13 @@ impl EngineHandle {
             mount_gen: next_mount_gen(&shared.generation)?,
         };
         let context_gen = next_context_gen(&shared.context_gen)?;
-        let mail = Arc::new(Mailbox::new(
+        let mail = Arc::new(Mailbox::with_grants(
             id,
             request.kind == MountKind::Ui,
             limits.surface_messages,
             shared.queued.split(limits.surface_bytes),
             shared.queued.clone(),
+            grants,
         ));
         if let Some(input) = request.input {
             mail.update_input(input)?;
@@ -784,10 +844,14 @@ impl EngineHandle {
             if shared.stopped.load(Ordering::Acquire) {
                 return Err(Refused::Stopped);
             }
+            if lock(&shared.retired_sessions).contains(&session) {
+                return Err(Refused::Retired);
+            }
             lock(&shared.mail).insert(id, mail.clone());
             arrivals.push_back(Arrival {
                 mail,
                 context_gen,
+                session,
                 kind: request.kind,
                 bundle: request.bundle,
                 env: request.env,
@@ -803,9 +867,14 @@ impl EngineHandle {
     pub fn start_headless(&self, request: HeadlessRequest) -> Result<HeadlessId, Refused> {
         let shared = &*self.shared;
         check_env(&request.env)?;
+        let session = request.session.unwrap_or_else(|| self.session());
+        if lock(&shared.retired_sessions).contains(&session) {
+            return Err(Refused::Retired);
+        }
         (request.bundle.check(&shared.installed)).map_err(Refused::Incompatible)?;
         let input = match request.input {
             Some(value) => {
+                check_plain_input(&value)?;
                 let size = weight(&value);
                 if size > shared.admission.limits.surface_bytes {
                     return Err(Refused::Full);
@@ -820,16 +889,20 @@ impl EngineHandle {
         let id = HeadlessId {
             context: context_gen,
         };
-        let mail = Arc::new(HeadlessMailbox::new(id, request.channels));
+        let mail = Arc::new(HeadlessMailbox::new(id, request.channels, request.grants));
         let start_seq = shared.host_events.next_seq();
         {
             let mut arrivals = lock(&shared.headless_arrivals);
             if shared.stopped.load(Ordering::Acquire) {
                 return Err(Refused::Stopped);
             }
+            if lock(&shared.retired_sessions).contains(&session) {
+                return Err(Refused::Retired);
+            }
             lock(&shared.headless_mail).insert(id, mail.clone());
             arrivals.push_back(HeadlessArrival {
                 mail,
+                session,
                 start_seq,
                 bundle: request.bundle,
                 env: request.env,
@@ -841,6 +914,141 @@ impl EngineHandle {
         }
         shared.wakeup.notify();
         Ok(id)
+    }
+
+    /// Replaces user grants for a specific mount. Revocations take effect immediately on the next
+    /// engine turn before any pending completions or stream updates are delivered.
+    pub fn set_mount_grants(&self, mount: MountId, grants: GrantSet) -> Result<(), Refused> {
+        self.mailbox(mount)?.set_grants(grants)?;
+        self.shared.wakeup.notify();
+        Ok(())
+    }
+
+    /// Replaces user grants for the active mount on `surface`.
+    pub fn set_surface_grants(&self, surface: SurfaceId, grants: GrantSet) -> Result<(), Refused> {
+        if self.shared.stopped.load(Ordering::Acquire) {
+            return Err(Refused::Stopped);
+        }
+        let mail = {
+            let mail = lock(&self.shared.mail);
+            mail.iter()
+                .rev()
+                .find(|(id, mailbox)| id.surface == surface && !mailbox.is_disposed())
+                .map(|(_, mailbox)| mailbox.clone())
+        };
+        let Some(mail) = mail else {
+            return Err(Refused::NoMount);
+        };
+        mail.set_grants(grants)?;
+        self.shared.wakeup.notify();
+        Ok(())
+    }
+
+    /// Adds a single user grant to `mount`.
+    pub fn grant_mount(&self, mount: MountId, grant: &str) -> Result<(), Refused> {
+        self.mailbox(mount)?.grant(grant)?;
+        self.shared.wakeup.notify();
+        Ok(())
+    }
+
+    /// Revokes a single user grant from `mount`.
+    pub fn revoke_mount_grant(&self, mount: MountId, grant: &str) -> Result<(), Refused> {
+        self.mailbox(mount)?.revoke_grant(grant)?;
+        self.shared.wakeup.notify();
+        Ok(())
+    }
+
+    /// Replaces user grants for a specific headless context.
+    pub fn set_headless_grants(&self, id: HeadlessId, grants: GrantSet) -> Result<(), Refused> {
+        self.headless_mailbox(id)?.set_grants(grants)?;
+        self.shared.wakeup.notify();
+        Ok(())
+    }
+
+    /// Adds a single user grant to a headless context.
+    pub fn grant_headless(&self, id: HeadlessId, grant: &str) -> Result<(), Refused> {
+        self.headless_mailbox(id)?.grant(grant)?;
+        self.shared.wakeup.notify();
+        Ok(())
+    }
+
+    /// Revokes a single user grant from a headless context.
+    pub fn revoke_headless_grant(&self, id: HeadlessId, grant: &str) -> Result<(), Refused> {
+        self.headless_mailbox(id)?.revoke_grant(grant)?;
+        self.shared.wakeup.notify();
+        Ok(())
+    }
+
+    /// Replaces user grants across all active mounts and headless contexts on this engine.
+    pub fn set_grants(&self, grants: GrantSet) -> Result<(), Refused> {
+        if self.shared.stopped.load(Ordering::Acquire) {
+            return Err(Refused::Stopped);
+        }
+        let mounts: Vec<_> = lock(&self.shared.mail).values().cloned().collect();
+        for mail in mounts {
+            let _ = mail.set_grants(grants.clone());
+        }
+        let headless: Vec<_> = lock(&self.shared.headless_mail).values().cloned().collect();
+        for mail in headless {
+            let _ = mail.set_grants(grants.clone());
+        }
+        self.shared.wakeup.notify();
+        Ok(())
+    }
+
+    /// Revokes `grant` across all active and pending mounts and headless contexts on this engine.
+    pub fn revoke_grant(&self, grant: &str) -> Result<(), Refused> {
+        if self.shared.stopped.load(Ordering::Acquire) {
+            return Err(Refused::Stopped);
+        }
+        if grant.is_empty() {
+            return Err(Refused::Invalid("grant name must not be empty"));
+        }
+        let mounts: Vec<_> = lock(&self.shared.mail).values().cloned().collect();
+        for mail in mounts {
+            let _ = mail.revoke_grant(grant);
+        }
+        let headless: Vec<_> = lock(&self.shared.headless_mail).values().cloned().collect();
+        for mail in headless {
+            let _ = mail.revoke_grant(grant);
+        }
+        self.shared.wakeup.notify();
+        Ok(())
+    }
+
+    /// Retires `session` completely: advances the active session generation BEFORE cancellation,
+    /// cancels tasks/streams, retires handles/leases, disposes surfaces and cancels headless
+    /// contexts bound to `session`, and emits [`LifecycleEvent::SessionRetired`].
+    pub fn retire_session(&self, session: SessionGen) -> Result<(), Refused> {
+        if self.shared.stopped.load(Ordering::Acquire) {
+            return Err(Refused::Stopped);
+        }
+        {
+            let mut retired = lock(&self.shared.retired_sessions);
+            retired.insert(session);
+            // Advance the active session generation BEFORE scheduling retirement so a fresh
+            // mount (even for the same account) receives a new generation immediately.
+            let next = session.0.saturating_add(1);
+            let _ = self.shared.session.fetch_max(next, Ordering::AcqRel);
+            lock(&self.shared.pending_retire_sessions).push_back(session);
+        }
+        self.shared.wakeup.notify();
+        Ok(())
+    }
+
+    /// Notifies the engine of host memory pressure to trim reconstructible caches while preserving
+    /// active trees, accepted inputs and drafts.
+    pub fn memory_pressure(&self, level: MemoryPressure) -> Result<(), Refused> {
+        if self.shared.stopped.load(Ordering::Acquire) {
+            return Err(Refused::Stopped);
+        }
+        lock(&self.shared.pending_memory_pressure).push_back(level);
+        self.shared.wakeup.notify();
+        Ok(())
+    }
+
+    pub fn handle_stats(&self) -> HandleStats {
+        self.shared.handles.stats()
     }
 
     fn headless_mailbox(&self, id: HeadlessId) -> Result<Arc<HeadlessMailbox>, Refused> {
@@ -1163,6 +1371,7 @@ impl EngineHandle {
             queued_bytes: (&shared.queued).into(),
             wire_bytes: (&shared.wire).into(),
             plugins: shared.plugin_budgets.host_usage(),
+            handles: shared.handles.stats(),
         }
     }
 }
@@ -1233,9 +1442,12 @@ impl Core {
             self.stop(None);
             return Next::Stopped;
         }
+        self.apply_session_retirements();
         self.apply_session_change();
+        self.apply_memory_pressure();
         let mut more = self.arrive();
         more |= self.arrive_headless();
+        self.apply_grant_changes();
         self.apply_pending_reload();
         self.drain_completions();
         self.drain_host_events();
@@ -1245,7 +1457,7 @@ impl Core {
             let Some(mut surface) = self.surfaces.pop_front() else {
                 break;
             };
-            match surface.turn(self.current_session, &self.ports) {
+            match surface.turn(&self.ports) {
                 Ok(wants) => {
                     more |= wants.more;
                     deadline = [deadline, wants.deadline].into_iter().flatten().min();
@@ -1259,7 +1471,7 @@ impl Core {
             let Some(mut ctx) = self.headless.pop_front() else {
                 break;
             };
-            match ctx.turn(self.current_session, &self.ports) {
+            match ctx.turn(&self.ports) {
                 Ok(wants_more) => {
                     more |= wants_more;
                     deadline = [deadline, ctx.next_deadline()].into_iter().flatten().min();
@@ -1274,6 +1486,8 @@ impl Core {
         more |= self.ports.workers.has_completions();
         more |= self.shared.host_events.has_pending();
         more |= lock(&self.shared.pending_session).is_some();
+        more |= !lock(&self.shared.pending_retire_sessions).is_empty();
+        more |= !lock(&self.shared.pending_memory_pressure).is_empty();
         if DEV_TOOLS {
             more |= lock(&self.shared.pending_reload).is_some();
         }
@@ -1353,7 +1567,6 @@ impl Core {
                 slot.context_gen,
                 slot.heap,
                 slot.context,
-                self.current_session,
                 &self.ports,
             ) {
                 Ok(replacement) => replacements.push((index, replacement)),
@@ -1396,6 +1609,123 @@ impl Core {
             .store(RELOAD_FRESH, Ordering::Release);
     }
 
+    fn apply_session_retirements(&mut self) {
+        let retired: Vec<SessionGen> = lock(&self.shared.pending_retire_sessions)
+            .drain(..)
+            .collect();
+        for session in retired {
+            // Advance active session generation BEFORE tearing down contexts.
+            if self.current_session <= session {
+                self.current_session = SessionGen(session.0.saturating_add(1));
+            }
+            self.ports
+                .observers
+                .emit_lifecycle(LifecycleEvent::SessionRetired { session });
+
+            let mut dropped_arrivals = Vec::new();
+            {
+                let mut arrivals = lock(&self.shared.arrivals);
+                let mut kept = VecDeque::with_capacity(arrivals.len());
+                while let Some(arrival) = arrivals.pop_front() {
+                    if arrival.session == session {
+                        dropped_arrivals.push(arrival);
+                    } else {
+                        kept.push_back(arrival);
+                    }
+                }
+                *arrivals = kept;
+            }
+            for arrival in dropped_arrivals {
+                let mail = arrival.mail.clone();
+                let context = arrival.context_gen;
+                drop(arrival);
+                self.finish(&mail, context, MountEvent::Disposed);
+            }
+
+            let mut dropped_headless = Vec::new();
+            {
+                let mut arrivals = lock(&self.shared.headless_arrivals);
+                let mut kept = VecDeque::with_capacity(arrivals.len());
+                while let Some(arrival) = arrivals.pop_front() {
+                    if arrival.session == session {
+                        dropped_headless.push(arrival);
+                    } else {
+                        kept.push_back(arrival);
+                    }
+                }
+                *arrivals = kept;
+            }
+            for arrival in dropped_headless {
+                let mail = arrival.mail.clone();
+                let context = mail.id.context;
+                drop(arrival);
+                self.close_headless(&mail);
+                let (fault, _) = Fault::new_redacted(
+                    FaultCode::Cancelled,
+                    Phase::Task,
+                    "session retired before start",
+                );
+                self.ports
+                    .observers
+                    .emit_fault(fault, self.ports.clock.monotonic_ms());
+                self.ports
+                    .observers
+                    .emit_lifecycle(LifecycleEvent::HeadlessFailed { context, fault });
+            }
+
+            let mut kept_surfaces = VecDeque::with_capacity(self.surfaces.len());
+            let mut doomed_surfaces = Vec::new();
+            while let Some(surface) = self.surfaces.pop_front() {
+                if surface.session() == session {
+                    doomed_surfaces.push(surface);
+                } else {
+                    kept_surfaces.push_back(surface);
+                }
+            }
+            self.surfaces = kept_surfaces;
+            for surface in doomed_surfaces {
+                self.retire(surface, End::Disposed);
+            }
+
+            let mut kept_headless = VecDeque::with_capacity(self.headless.len());
+            let mut doomed_headless = Vec::new();
+            while let Some(ctx) = self.headless.pop_front() {
+                if ctx.session() == session {
+                    doomed_headless.push(ctx);
+                } else {
+                    kept_headless.push_back(ctx);
+                }
+            }
+            self.headless = kept_headless;
+            for ctx in doomed_headless {
+                self.retire_headless(ctx, HeadlessEnd::Cancelled);
+            }
+        }
+    }
+
+    fn apply_grant_changes(&mut self) {
+        for surface in &mut self.surfaces {
+            surface.apply_grants(&self.ports);
+        }
+        for ctx in &mut self.headless {
+            ctx.apply_grants(&self.ports);
+        }
+    }
+
+    fn apply_memory_pressure(&mut self) {
+        let levels: Vec<MemoryPressure> = lock(&self.shared.pending_memory_pressure)
+            .drain(..)
+            .collect();
+        for level in levels {
+            for surface in &mut self.surfaces {
+                surface.trim_memory(level);
+            }
+            self.ports
+                .observers
+                .emit_lifecycle(LifecycleEvent::MemoryPressure { level });
+        }
+    }
+
     fn apply_session_change(&mut self) {
         let Some(new_session) = lock(&self.shared.pending_session).take() else {
             return;
@@ -1428,7 +1758,7 @@ impl Core {
                     && !surface.mail.is_disposed()
             }) {
                 let mut surface = self.surfaces.remove(pos).expect("present");
-                match surface.deliver_completion(completion, self.current_session, &self.ports) {
+                match surface.deliver_completion(completion, &self.ports) {
                     Ok(()) => self.surfaces.insert(pos, surface),
                     Err(end) => self.retire(surface, end),
                 }
@@ -1438,7 +1768,7 @@ impl Core {
                 .position(|ctx| ctx.context_gen() == key.context && ctx.can_dispatch(&self.ports))
             {
                 let mut ctx = self.headless.remove(pos).expect("present");
-                match ctx.deliver_completion(completion, self.current_session, &self.ports) {
+                match ctx.deliver_completion(completion, &self.ports) {
                     Ok(()) => self.headless.insert(pos, ctx),
                     Err(fault) => self.retire_headless(ctx, HeadlessEnd::Failed(fault)),
                 }
@@ -1502,11 +1832,12 @@ impl Core {
         };
         let mail = arrival.mail.clone();
         let context_gen = arrival.context_gen;
-        if mail.is_disposed() {
+        let session_retired = lock(&self.shared.retired_sessions).contains(&arrival.session);
+        if mail.is_disposed() || session_retired {
             drop(arrival);
             self.finish(&mail, context_gen, MountEvent::Disposed);
         } else {
-            match Surface::start(arrival, self.current_session, &self.ports) {
+            match Surface::start(arrival, &self.ports) {
                 Ok(surface) => {
                     let same = |old: &Surface| old.mail.id.surface == mail.id.surface;
                     if let Some(at) = self.surfaces.iter().position(same)
@@ -1530,7 +1861,8 @@ impl Core {
         };
         let mail = arrival.mail.clone();
         let context = mail.id.context;
-        if mail.is_cancelled() {
+        let session_retired = lock(&self.shared.retired_sessions).contains(&arrival.session);
+        if mail.is_cancelled() || session_retired {
             drop(arrival);
             self.close_headless(&mail);
             let (fault, _) = Fault::new_redacted(
@@ -1551,7 +1883,7 @@ impl Core {
                 .observers
                 .emit_lifecycle(LifecycleEvent::HeadlessCompleted { context });
         } else {
-            match HeadlessContext::start(arrival, self.current_session, &self.ports) {
+            match HeadlessContext::start(arrival, &self.ports) {
                 Ok(ctx) => self.headless.push_back(ctx),
                 Err(vm_fault) => {
                     self.close_headless(&mail);
@@ -1751,6 +2083,8 @@ impl Core {
         }
         self.shared.host_events.clear();
         lock(&self.shared.pending_reload).take();
+        lock(&self.shared.pending_retire_sessions).clear();
+        lock(&self.shared.pending_memory_pressure).clear();
         lock(&self.shared.inspections).clear();
         self.ports.workers.shutdown();
     }

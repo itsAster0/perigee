@@ -59,6 +59,8 @@ impl Host for MinimalHost {
 fn host_default_module_methods_fail_safely_without_breaking_fakes() {
     let mut host = MinimalHost;
     assert!(!host.has_module("@acme/demo"));
+    assert_eq!(host.check_module_access("@acme/demo"), Ok(()));
+    assert!(!host.has_grant("camera.use"));
     let err = host
         .call_module(OwnerId(1), "@acme/demo", OpId(1), Value::Null, Some(100))
         .unwrap_err();

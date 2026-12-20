@@ -1,7 +1,7 @@
 //! Bounded worker thread pool, deferred external work, resource accounting and per-context task
 //! lifecycle management.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -11,8 +11,8 @@ use perigee_sdk::limits::{Pool, Reservation};
 use perigee_sdk::{CancelFlag, DeliveryClosed, ExitGuard, PendingWork, Responder, WorkerJob};
 use perigee_types::error::{FaultCode, Phase, safe_panic_message};
 use perigee_types::{
-    Clock, ContextGen, Fault, ModuleFault, ModuleLimits, MountGen, OwnerId, SessionGen, SurfaceId,
-    TaskId, Value, ValueError,
+    Clock, ContextGen, Fault, GrantEpoch, ModuleFault, ModuleLimits, MountGen, OwnerId, SessionGen,
+    SurfaceId, TaskId, Value, ValueError,
 };
 use perigee_vm::HostError;
 
@@ -152,8 +152,8 @@ impl DeliverySlot {
         match result {
             Ok(value) => match self.limits.result_value_limits().check(&value) {
                 Ok(()) => Ok(value),
-                Err(ValueError::NotFinite) => {
-                    Err(ModuleFault::invalid_argument("module result is not finite"))
+                Err(ValueError::NotFinite | ValueError::HandleNotAllowed) => {
+                    Err(ModuleFault::invalid_argument("module result is invalid"))
                 }
                 Err(ValueError::TooDeep | ValueError::TooManyEntries | ValueError::TooLarge) => {
                     Err(ModuleFault::limit("module result exceeds limit"))
@@ -657,6 +657,8 @@ struct PendingTask {
     key: TaskKey,
     deadline_ms: u64,
     session_scoped: bool,
+    grant_epoch: GrantEpoch,
+    required_grants: Vec<String>,
     cancel: CancelFlag,
     slot: Arc<DeliverySlot>,
 }
@@ -678,11 +680,14 @@ impl TaskTable {
         Ok(TaskId(next))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn insert(
         &mut self,
         key: TaskKey,
         deadline_ms: u64,
         session_scoped: bool,
+        grant_epoch: GrantEpoch,
+        required_grants: Vec<String>,
         cancel: CancelFlag,
         slot: Arc<DeliverySlot>,
     ) {
@@ -692,6 +697,8 @@ impl TaskTable {
                 key,
                 deadline_ms,
                 session_scoped,
+                grant_epoch,
+                required_grants,
                 cancel,
                 slot,
             },
@@ -780,23 +787,55 @@ impl TaskTable {
         }
     }
 
-    /// Validates a queued completion against the live table, owner liveness and current session.
-    /// Removes the entry on match and returns `true` if the completion should be delivered.
+    /// Immediately retires delivery rights and cancels all tasks whose required grants are no
+    /// longer active. Late completions are dropped silently without entering the VM.
+    pub fn on_grants_changed(&mut self, active_grants: &BTreeSet<String>) {
+        let doomed: Vec<TaskId> = self
+            .tasks
+            .iter()
+            .filter(|(_, task)| {
+                !task
+                    .required_grants
+                    .iter()
+                    .all(|grant| active_grants.contains(grant))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in doomed {
+            if let Some(task) = self.tasks.remove(&id) {
+                task.slot.retire();
+                task.cancel.cancel();
+            }
+        }
+    }
+
+    /// Validates a queued completion against the live table, owner liveness, active grants and
+    /// current session. Removes the entry on match and returns `true` if it should be delivered.
     pub fn accept_completion(
         &mut self,
         completion: &TaskCompletion,
         owner_alive: bool,
         current_session: SessionGen,
+        active_grants: &BTreeSet<String>,
     ) -> bool {
         let Some(entry) = self.tasks.get(&completion.key.task) else {
             return false;
         };
+        let _ = entry.grant_epoch;
+        let grants_ok = entry
+            .required_grants
+            .iter()
+            .all(|grant| active_grants.contains(grant));
         let valid = owner_alive
+            && grants_ok
             && entry.key == completion.key
             && entry.session_scoped == completion.session_scoped
             && (!entry.session_scoped || completion.key.session == current_session);
         if valid {
             self.tasks.remove(&completion.key.task);
+        } else if !grants_ok && let Some(task) = self.tasks.remove(&completion.key.task) {
+            task.slot.retire();
+            task.cancel.cancel();
         }
         valid
     }

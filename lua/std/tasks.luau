@@ -177,6 +177,13 @@ local function has_module(name: string): boolean
 	return host.has_module(name)
 end
 
+local function has_grant(grant: string): boolean
+	if type(grant) ~= "string" then
+		owner.raise("invalid_argument", `has_grant expects a string, received {type(grant)}`)
+	end
+	return host.has_grant(grant)
+end
+
 local function call_sync(module: string, op: number, args: any, timeout_ms: number?): any
 	local scope = owner.task_scope("call_sync")
 	validate_call_args(module, op, timeout_ms)
@@ -401,6 +408,7 @@ end
 
 return {
 	has_module = has_module,
+	has_grant = has_grant,
 	call_sync = call_sync,
 	call_async = call_async,
 	spawn = spawn,

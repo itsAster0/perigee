@@ -17,14 +17,24 @@ use crate::wire::{
 pub const ENGINE_API: Version = Version::new(0, 1);
 
 /// Leads every manifest and bundle.
-pub const FORMAT_VERSION: u16 = 1;
+pub const FORMAT_VERSION: u16 = 2;
 
 pub const MAX_FILES: usize = 256;
 pub const MAX_PACKS: usize = 16;
+pub const MAX_GRANTS: usize = 64;
+pub const MAX_GRANT_NAME_BYTES: usize = 128;
 pub const MAX_PACK_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_MODULE_BYTES: usize = 256 * 1024;
 pub const MAX_BUNDLE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: usize = 256 * 1024;
+
+/// A grant name is non-empty, at most [`MAX_GRANT_NAME_BYTES`] bytes, and printable ASCII without
+/// whitespace.
+pub fn is_valid_grant_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_GRANT_NAME_BYTES
+        && name.bytes().all(|byte| byte.is_ascii_graphic())
+}
 
 /// BLAKE3.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -71,6 +81,8 @@ pub struct PackManifest {
     pub modules: BTreeMap<String, VersionRange>,
     /// Modules the pack can do without.
     pub optional: BTreeMap<String, VersionRange>,
+    /// Named grants requested by this pack.
+    pub grants: Vec<String>,
     /// A list, so that a path that appears twice can be seen and refused.
     pub files: Vec<FileEntry>,
 }
@@ -122,6 +134,8 @@ pub struct Program {
     pub sources: BTreeMap<String, Arc<str>>,
     /// The modules that the pack declared and the app offers.
     pub modules: Vec<String>,
+    /// Named grants declared by the entry pack's manifest.
+    pub grants: Vec<String>,
 }
 
 impl PackManifest {
@@ -159,7 +173,7 @@ wire_structs! {
     Version { major, minor }
     FileEntry { path, hash, size }
     PackManifest {
-        id, version, kind, entry, api, sdk, std, components, modules, optional, files
+        id, version, kind, entry, api, sdk, std, components, modules, optional, grants, files
     }
     BundleMember { id, hash }
     BundleManifest { entry, packs }
@@ -223,4 +237,9 @@ impl Listed for CandidatePack {
 impl Listed for (String, Vec<u8>) {
     const LIMIT: usize = MAX_FILES;
     const SMALLEST: usize = 8;
+}
+
+impl Listed for String {
+    const LIMIT: usize = MAX_GRANTS;
+    const SMALLEST: usize = 4;
 }

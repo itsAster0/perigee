@@ -39,6 +39,7 @@ fn manifest(id: &str) -> PackManifest {
         components: [("@perigee/view".to_owned(), range("1.0..2.0"))].into(),
         modules: BTreeMap::new(),
         optional: BTreeMap::new(),
+        grants: vec![],
         files: vec![],
     }
 }
@@ -111,7 +112,7 @@ fn hashes_are_fixed_and_ignore_order() {
     // Changing this changes the identity of every bundle that exists.
     assert_eq!(
         first.to_string(),
-        "61b286436be50ec05fb6d01094bf5ab812fdb7bb942a4efc7bc61a6497e640ee"
+        "8d057c57393acd345fcaea7df33207724c09388c4617104991714d7fd3cdd780"
     );
     let changed = hash_of(with(|source| source.files[1].1.push(b' ')));
     assert_ne!(first, changed);
@@ -514,4 +515,58 @@ fn bundled_assets_reach_the_verifier_through_the_public_sdk() {
     assert!(verify(candidate.expect("the shipped bundle"), &installed).is_ok());
     let (broken, _) = resolve(vec![1, 2, 3]);
     assert!(matches!(broken, Err(ProviderError::Failed(_))));
+}
+
+#[test]
+fn grants_roundtrip_and_are_validated() {
+    let source = cards().grant("camera.use").grants(["location.read"]);
+    let snapshot = verify(bundle("cards", vec![source]), &installed()).expect("valid grants");
+    assert_eq!(snapshot.grants(), &["camera.use", "location.read"]);
+    assert_eq!(
+        snapshot.program(&installed()).grants,
+        vec!["camera.use".to_owned(), "location.read".to_owned()]
+    );
+
+    // Duplicate grants are refused.
+    let dup = with(|s| {
+        s.manifest.grants = vec!["camera.use".to_owned(), "camera.use".to_owned()];
+    });
+    assert_eq!(
+        refused(dup),
+        PackError::DuplicateGrant {
+            pack: "cards".to_owned(),
+            grant: "camera.use".to_owned(),
+        }
+    );
+
+    // Empty, whitespace, non-ASCII, and overly long grant names are refused.
+    for bad in [
+        "".to_owned(),
+        "camera use".to_owned(),
+        "camera\tuse".to_owned(),
+        "caméra".to_owned(),
+        "a".repeat(MAX_GRANT_NAME_BYTES + 1),
+    ] {
+        let candidate = with(|s| s.manifest.grants = vec![bad.clone()]);
+        assert!(
+            matches!(refused(candidate), PackError::BadGrant { .. }),
+            "bad grant {bad:?} should fail"
+        );
+    }
+
+    // Exceeding MAX_GRANTS is refused at decode/verify time.
+    let too_many = with(|s| {
+        s.manifest.grants = (0..=MAX_GRANTS).map(|i| format!("g.{i}")).collect();
+    });
+    assert!(matches!(
+        refused(too_many),
+        PackError::Malformed { .. } | PackError::TooLarge { .. }
+    ));
+
+    // Exactly MAX_GRANTS valid grants pass.
+    let at_limit = with(|s| {
+        s.manifest.grants = (0..MAX_GRANTS).map(|i| format!("g.{i}")).collect();
+    });
+    let snap = verify(at_limit, &installed()).expect("at limit");
+    assert_eq!(snap.grants().len(), MAX_GRANTS);
 }

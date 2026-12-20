@@ -1,5 +1,6 @@
 //! Data describing modules, native host requirements and host-originated events.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::ids::OpId;
@@ -162,6 +163,8 @@ pub struct ModuleSpec {
     pub doc: String,
     /// Empty means the module is portable across all platforms.
     pub platforms: Vec<Platform>,
+    /// Module-level grants required at `require` and every operation call.
+    pub grants: Vec<String>,
     pub ops: Vec<ModuleOpSpec>,
     pub limits: ModuleLimits,
 }
@@ -183,6 +186,23 @@ impl ModuleSpec {
     pub fn effective_timeout_ms(&self, op: &ModuleOpSpec) -> u64 {
         op.timeout_ms.unwrap_or(self.limits.default_timeout_ms)
     }
+
+    /// Deduplicated union of module-level and operation-level grants.
+    pub fn required_grants<'a>(&'a self, op: &'a ModuleOpSpec) -> impl Iterator<Item = &'a str> {
+        let mut seen = BTreeSet::new();
+        self.grants
+            .iter()
+            .chain(op.grants.iter())
+            .map(String::as_str)
+            .filter(move |grant| seen.insert(*grant))
+    }
+}
+
+/// Host memory pressure signal used to shed reconstructible caches and inactive state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MemoryPressure {
+    Moderate = 1,
+    Critical = 2,
 }
 
 /// Category of host configuration that a native plugin requires on a platform.

@@ -5,7 +5,9 @@ use std::sync::Arc;
 use perigee_types::error::FaultCode;
 use perigee_types::schema::{ComponentTable, PropSet, SchemaError};
 use perigee_types::wire::Changes;
-use perigee_types::{BindingGen, ComponentId, EventSet, NodeId, OwnerId};
+use perigee_types::{
+    BindingGen, ComponentId, EventSet, HandleLease, NodeId, OwnerId, PropId, PropValue,
+};
 
 use crate::owner::Owner;
 use crate::transaction::Txn;
@@ -122,6 +124,78 @@ impl Tree {
             generation: node.binding_gen,
             events: node.events,
         })
+    }
+
+    /// The scope that owns `id`, or `None` if `id` is the surface or no longer exists.
+    pub fn owner_of(&self, id: NodeId) -> Option<OwnerId> {
+        self.nodes
+            .get(&id)
+            .filter(|_| id != SURFACE)
+            .map(|node| node.owner)
+    }
+
+    /// The component kind of `id`, or `None` if `id` is the surface or no longer exists.
+    pub fn component_of(&self, id: NodeId) -> Option<ComponentId> {
+        self.nodes
+            .get(&id)
+            .filter(|_| id != SURFACE)
+            .map(|node| node.kind)
+    }
+
+    /// Returns `true` when `ancestor` is `descendant` or an enclosing ancestor scope in this tree.
+    pub fn is_owner_ancestor(&self, ancestor: OwnerId, mut descendant: OwnerId) -> bool {
+        if !self.owners.contains_key(&ancestor) || !self.owners.contains_key(&descendant) {
+            return false;
+        }
+        loop {
+            if descendant == ancestor {
+                return true;
+            }
+            if descendant == MOUNT {
+                return false;
+            }
+            let Some(owner) = self.owners.get(&descendant) else {
+                return false;
+            };
+            descendant = owner.parent;
+        }
+    }
+
+    /// Returns every live `(node, prop, lease)` holding a [`PropValue::Handle`], sorted by `(node, prop)`.
+    pub fn handle_props(&self) -> Vec<(NodeId, PropId, HandleLease)> {
+        let mut found = Vec::new();
+        for (&id, node) in &self.nodes {
+            if id == SURFACE {
+                continue;
+            }
+            for (&prop, value) in node.props.iter() {
+                if let PropValue::Handle(lease) = value {
+                    found.push((id, prop, *lease));
+                }
+            }
+        }
+        found.sort_by_key(|(id, prop, _)| (*id, *prop));
+        found
+    }
+
+    /// Returns every live `(node, prop)` bound to the handle identified by `(generation, kind_hash)`.
+    pub fn nodes_with_handle(&self, generation: u64, kind_hash: u64) -> Vec<(NodeId, PropId)> {
+        let mut found = Vec::new();
+        for (&id, node) in &self.nodes {
+            if id == SURFACE {
+                continue;
+            }
+            for (&prop, value) in node.props.iter() {
+                if let PropValue::Handle(lease) = value
+                    && lease.generation == generation
+                    && lease.kind_hash == kind_hash
+                {
+                    found.push((id, prop));
+                }
+            }
+        }
+        found.sort();
+        found
     }
 
     pub fn components(&self) -> &Arc<ComponentTable> {

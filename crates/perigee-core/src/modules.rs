@@ -7,9 +7,13 @@ use std::sync::Arc;
 
 use perigee_sdk::{Call, CancelFlag, ContextScope, Module, Registry, Reply};
 use perigee_types::error::{FaultCode, Phase, safe_panic_message};
-use perigee_types::{ModuleLimits, OpId, OpMode, OwnerId, SessionGen, Value, ValueError};
+use perigee_types::{
+    AttachmentId, GrantEpoch, HandleRef, LeaseId, ModuleLimits, NodeId, OpId, OpMode, OwnerId,
+    SessionGen, Value, ValueError,
+};
 use perigee_vm::HostError;
 
+use crate::handles::HandleTable;
 use crate::queue::weight;
 
 /// Tracks owner scopes and parent-child nesting for one execution context so releasing an owner
@@ -122,6 +126,8 @@ pub(crate) struct PreparedCall {
     pub arg_bytes: usize,
     pub timeout_ms: u64,
     pub session_scoped: bool,
+    pub grant_epoch: GrantEpoch,
+    pub required_grants: Vec<String>,
 }
 
 /// Holds the module instances opened for a single execution context.
@@ -153,6 +159,34 @@ impl ModuleHost {
         self.registry.module(module).is_some()
     }
 
+    /// Checks whether this execution context holds `grant`.
+    pub fn has_grant(&self, grant: &str) -> bool {
+        self.scope.has_grant(grant)
+    }
+
+    /// Returns the context's active effective grants.
+    pub fn active_grants(&self) -> &BTreeSet<String> {
+        &self.scope.grants
+    }
+
+    /// Enforces manifest declaration, platform registration and module-level grants at `require`.
+    pub fn check_module_access(&self, module_name: &str) -> Result<(), HostError> {
+        if !self.declared.contains(module_name) {
+            return Err(HostError::new(
+                FaultCode::Denied,
+                "module is not declared in the pack manifest",
+            ));
+        }
+        let factory = self
+            .registry
+            .module(module_name)
+            .ok_or_else(|| HostError::new(FaultCode::Unavailable, "module is unavailable"))?;
+        if !self.scope.has_all_grants(&factory.spec().grants) {
+            return Err(HostError::new(FaultCode::Denied, "module grant denied"));
+        }
+        Ok(())
+    }
+
     /// Updates the context's session generation and notifies all opened module instances.
     pub fn on_session_change(&mut self, session: SessionGen) {
         self.scope.session = session;
@@ -164,7 +198,68 @@ impl ModuleHost {
         }
     }
 
-    /// Enforces declared imports, validates arguments & results and checks `Reply` vs `OpMode`.
+    /// Updates the context's effective grants and epoch, notifying all opened module instances.
+    pub fn on_grants_changed(&mut self, epoch: GrantEpoch, grants: BTreeSet<String>) {
+        self.scope.grant_epoch = epoch;
+        self.scope.grants = grants;
+        let active = &self.scope.grants;
+        for instance in self.instances.values_mut() {
+            let notify = AssertUnwindSafe(|| instance.on_grants_changed(epoch, active));
+            if catch_unwind(notify).is_err() {
+                tracing::error!("a module panicked in on_grants_changed");
+            }
+        }
+    }
+
+    /// Asks the owning module instance to authorize binding `handle` onto `(attachment, node)`.
+    pub fn authorize_lease(
+        &mut self,
+        provider: &str,
+        handle: HandleRef,
+        attachment: AttachmentId,
+        node: NodeId,
+        lease: LeaseId,
+    ) -> Result<(), HostError> {
+        let instance = self.instances.get_mut(provider).ok_or_else(|| {
+            HostError::new(FaultCode::Unavailable, "handle provider is not active")
+        })?;
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            instance.authorize_lease(handle, attachment, node, lease)
+        }));
+        match outcome {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(fault)) => Err(HostError::new(fault.code, fault.detail)),
+            Err(_) => Err(HostError::new(
+                FaultCode::Internal,
+                safe_panic_message(Phase::Renderer),
+            )),
+        }
+    }
+
+    /// Notifies the owning module instance that a native attachment lease has been revoked.
+    pub fn revoke_lease(&mut self, provider: &str, handle: HandleRef, lease: LeaseId) {
+        let Some(instance) = self.instances.get_mut(provider) else {
+            return;
+        };
+        let call = AssertUnwindSafe(|| instance.revoke_lease(handle, lease));
+        if catch_unwind(call).is_err() {
+            tracing::error!("a module panicked in revoke_lease");
+        }
+    }
+
+    /// Releases the underlying resource for a retired handle exactly once.
+    pub fn release_handle(&mut self, provider: &str, handle: HandleRef) {
+        let Some(instance) = self.instances.get_mut(provider) else {
+            return;
+        };
+        let call = AssertUnwindSafe(|| instance.release_handle(handle));
+        if catch_unwind(call).is_err() {
+            tracing::error!("a module panicked in release_handle");
+        }
+    }
+
+    /// Enforces declared imports, grants, arguments & results and checks `Reply` vs `OpMode`.
+    #[allow(clippy::too_many_arguments)]
     pub fn call(
         &mut self,
         owner: OwnerId,
@@ -173,6 +268,7 @@ impl ModuleHost {
         args: Value,
         timeout_ms: Option<u64>,
         cancel: CancelFlag,
+        handles: &mut HandleTable,
     ) -> Result<PreparedCall, HostError> {
         if !self.declared.contains(module_name) {
             return Err(HostError::new(
@@ -194,15 +290,24 @@ impl ModuleHost {
         let op_spec = spec.op(op_id).ok_or_else(|| {
             HostError::new(FaultCode::InvalidArgument, "unknown module operation")
         })?;
+        let required_grants: Vec<String> =
+            spec.required_grants(op_spec).map(str::to_owned).collect();
+        if !self.scope.has_all_grants(&required_grants) {
+            return Err(HostError::new(
+                FaultCode::Denied,
+                "required grant not active",
+            ));
+        }
         let limits = spec.limits;
 
-        // Validate arguments before opening or invoking the module.
+        // Validate arguments before opening or invoking the module (handles allowed in args).
         if let Err(err) = limits.arg_value_limits().check(&args) {
             return Err(value_error_to_host(err, "module arguments"));
         }
         let arg_bytes = weight(&args);
         let effective_timeout = timeout_ms.unwrap_or_else(|| spec.effective_timeout_ms(op_spec));
-        let session_scoped = !op_spec.grants.is_empty();
+        let session_scoped = !required_grants.is_empty();
+        let grant_epoch = self.scope.grant_epoch;
 
         // Lazily open one instance per context.
         if !self.instances.contains_key(module_name) {
@@ -224,12 +329,15 @@ impl ModuleHost {
 
         let mut call_scope = self.scope.clone();
         call_scope.limits = limits;
+        let active_grants = self.scope.grants.clone();
+        let mut registrar = handles.registrar(module_name, owner, &active_grants);
         let mut call_cx = Call {
             owner,
             scope: &call_scope,
             op: op_id,
             timeout_ms: effective_timeout,
             cancel,
+            handles: &mut registrar,
         };
         let instance = self.instances.get_mut(module_name).expect("inserted above");
         let outcome = catch_unwind(AssertUnwindSafe(|| {
@@ -253,7 +361,7 @@ impl ModuleHost {
             ));
         }
 
-        // Validate any synchronous or initial values crossing back to scripts.
+        // Validate any synchronous or initial values crossing back to scripts (handles allowed).
         match &reply {
             Reply::Ready(value) => {
                 if let Err(err) = limits.result_value_limits().check(value) {
@@ -277,13 +385,15 @@ impl ModuleHost {
             arg_bytes,
             timeout_ms: effective_timeout,
             session_scoped,
+            grant_epoch,
+            required_grants,
         })
     }
 }
 
 pub(crate) fn value_error_to_host(err: ValueError, what: &'static str) -> HostError {
     match err {
-        ValueError::NotFinite => {
+        ValueError::NotFinite | ValueError::HandleNotAllowed => {
             HostError::new(FaultCode::InvalidArgument, format!("{what}: {err}"))
         }
         ValueError::TooDeep | ValueError::TooManyEntries | ValueError::TooLarge => {

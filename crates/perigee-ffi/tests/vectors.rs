@@ -79,6 +79,22 @@ fn every_prop() -> PropSet {
     (1..).map(PropId).zip(props).collect()
 }
 
+/// Every plain prop plus a provider-authorized controller handle lease (renderer-only).
+fn every_renderer_prop() -> PropSet {
+    let mut props = every_prop();
+    let next = PropId(props.len() as u16 + 1);
+    props.insert(
+        next,
+        PropValue::Handle(HandleLease {
+            lease_id: LeaseId(7),
+            attachment: TARGET.attachment,
+            kind_hash: handle_kind_hash("@test/media", "player"),
+            generation: 3,
+        }),
+    );
+    props
+}
+
 fn full_env() -> Env {
     Env {
         viewport_px: (1080, 2400),
@@ -136,7 +152,7 @@ fn to_renderer() -> Vec<(&'static str, ToRenderer)> {
         },
         Op::Set {
             id: leaf,
-            props: every_prop(),
+            props: every_renderer_prop(),
         },
         Op::Reset {
             id: leaf,
@@ -200,7 +216,7 @@ fn to_renderer() -> Vec<(&'static str, ToRenderer)> {
             "a snapshot",
             snapshot(vec![
                 record(root, None, PropSet::new(), None),
-                record(leaf, Some(root), every_prop(), Some(MeasureRev(5))),
+                record(leaf, Some(root), every_renderer_prop(), Some(MeasureRev(5))),
             ]),
         ),
         ("an empty snapshot", snapshot(vec![])),
@@ -435,7 +451,38 @@ fn malformed() -> Vec<Json> {
         assert_eq!(wire_error(&error), expected, "{name}");
         json!({ "type": "to_renderer", "name": name, "bytes": hex(&bytes), "error": expected })
     };
-    cases.into_iter().map(bad).collect()
+    let mut all: Vec<Json> = cases.into_iter().map(bad).collect();
+
+    // ToEngine::Event carrying PropValue::Handle must be rejected at the wire boundary.
+    let event_with_handle = ToEngine::Event(Event {
+        target: TARGET,
+        node: NodeId(2),
+        binding_gen: BindingGen(4),
+        observed_rev: Rev(42),
+        name: EventId(1),
+        seq: 9,
+        payload: PropSet::from([(
+            PropId(1),
+            PropValue::Handle(HandleLease {
+                lease_id: LeaseId(7),
+                attachment: TARGET.attachment,
+                kind_hash: handle_kind_hash("@test/media", "player"),
+                generation: 3,
+            }),
+        )]),
+    })
+    .encode();
+    let err = ToEngine::decode(&event_with_handle).expect_err("event handle must be refused");
+    assert_eq!(err, WireError::HandleNotAllowed);
+    assert_eq!(wire_error(&err), "handle_not_allowed");
+    all.push(json!({
+        "type": "to_engine",
+        "name": "an event with a handle",
+        "bytes": hex(&event_with_handle),
+        "error": "handle_not_allowed",
+    }));
+
+    all
 }
 
 /// Notes what passes between an engine and a renderer that behaves.

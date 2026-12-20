@@ -57,6 +57,7 @@ impl Plugin for MapPlugin {
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec![],
             variants: None,
+            grants: vec![],
         });
         Ok(())
     }

@@ -28,6 +28,24 @@ pub fn bundle(entry: &str, sources: Vec<PackSource>) -> Candidate {
 }
 
 impl PackSource {
+    pub fn new(manifest: PackManifest, files: Vec<(String, Vec<u8>)>) -> Self {
+        Self { manifest, files }
+    }
+
+    /// Appends a single named grant to this pack's manifest.
+    pub fn grant(mut self, grant: impl Into<String>) -> Self {
+        self.manifest.grants.push(grant.into());
+        self
+    }
+
+    /// Appends multiple named grants to this pack's manifest.
+    pub fn grants(mut self, grants: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.manifest
+            .grants
+            .extend(grants.into_iter().map(Into::into));
+        self
+    }
+
     fn seal(mut self) -> (BundleMember, CandidatePack) {
         self.files.sort();
         let entry = |(path, bytes): &(String, Vec<u8>)| FileEntry {

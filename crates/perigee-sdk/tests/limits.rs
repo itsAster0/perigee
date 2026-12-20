@@ -8,10 +8,20 @@ use perigee_sdk::limits::{Full, Limits, Pool};
 fn default_limits_are_valid() {
     let limits = Limits::default();
     assert_eq!(limits.validate(), Ok(()));
+    assert_eq!(limits.handles_per_context, 64);
     // Two screens and one headless context fill the host exactly.
     let all = limits.ui_contexts * limits.ui_heap_bytes
         + limits.headless_contexts * limits.headless_heap_bytes;
     assert_eq!(all, limits.host_heap_bytes);
+
+    let zero_handles = Limits {
+        handles_per_context: 0,
+        ..Limits::default()
+    };
+    let err = zero_handles
+        .validate()
+        .expect_err("zero handles_per_context");
+    assert_eq!(err.name, "handles_per_context");
 }
 
 #[test]

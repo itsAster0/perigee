@@ -257,6 +257,7 @@ fn custom_framed_container_supports_choice_variants_and_unconditional_chrome() {
         platforms: vec![],
         behaviors: vec![],
         variants: None,
+        grants: vec![],
     };
     let mut specs = perigee_builtins::components::components();
     specs.push(panel.clone());

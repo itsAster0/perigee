@@ -56,6 +56,8 @@ pub struct Limits {
     pub pending_bytes: usize,
     /// Shared active subscription ceiling across all plugins.
     pub subscriptions: usize,
+    /// Live opaque controller handles per execution context.
+    pub handles_per_context: usize,
     /// Per-plugin overrides keyed by qualified plugin ID.
     pub plugins: BTreeMap<String, PluginLimits>,
     /// One tree. Checked before a node is made.
@@ -89,6 +91,7 @@ impl Default for Limits {
             workers_per_plugin: 2,
             pending_bytes: 2 * MIB,
             subscriptions: 64,
+            handles_per_context: 64,
             plugins: BTreeMap::new(),
             nodes: 20_000,
             depth: 100,
@@ -169,6 +172,7 @@ impl Limits {
             ("workers_per_plugin", self.workers_per_plugin),
             ("pending_bytes", self.pending_bytes),
             ("subscriptions", self.subscriptions),
+            ("handles_per_context", self.handles_per_context),
             ("nodes", self.nodes),
             ("depth", self.depth),
         ];

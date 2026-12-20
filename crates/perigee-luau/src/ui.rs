@@ -14,7 +14,7 @@ use perigee_types::{
 use perigee_vm::{Host, HostError, ModuleCallOutcome, StreamEvent};
 
 use crate::convert;
-use crate::sandbox::{Gate, Sandbox, is_denied};
+use crate::sandbox::{Gate, Sandbox, fault_code};
 
 /// Nothing, or the code and message of a refusal.
 type Answer = (Option<&'static str>, Option<String>);
@@ -62,7 +62,7 @@ pub fn table(
         "error_code",
         sandbox.function(|_, value: LuaValue| {
             Ok(match value {
-                LuaValue::Error(error) if is_denied(&error) => Some(FaultCode::Denied.name()),
+                LuaValue::Error(error) => fault_code(&error).map(FaultCode::name),
                 _ => None,
             })
         })?,
@@ -153,7 +153,7 @@ pub fn with_host(
                 mlua::String,
                 mlua::String
             )| {
-                let value = convert::read(&value).map_err(|why| {
+                let value = convert::read_allowing_handles(&value).map_err(|why| {
                     let (component, field) = (component.display(), field.display());
                     let message = format!("{component} · {field} · {why}");
                     HostError::new(FaultCode::InvalidProp, message)
@@ -205,6 +205,20 @@ pub fn with_host(
         }
         {
             let gate = gate.clone();
+            let function = scope.create_function(move |_, grant: String| {
+                gate.serve(|| Ok(host.borrow().has_grant(&grant)))
+            })?;
+            table.raw_set("has_grant", function)?;
+        }
+        {
+            let gate = gate.clone();
+            let function = scope.create_function(move |_, name: String| {
+                gate.serve(|| Ok(answer(host.borrow().check_module_access(&name))))
+            })?;
+            table.raw_set("_check_module_access", function)?;
+        }
+        {
+            let gate = gate.clone();
             let declared = declared.clone();
             let function = scope.create_function(
                 move |lua,
@@ -223,7 +237,7 @@ pub fn with_host(
                                 Some(format!("{module}: module is not declared by this pack")),
                             ));
                         }
-                        let args = match convert::read(&args) {
+                        let args = match convert::read_allowing_handles(&args) {
                             Ok(value) => value,
                             Err(why) => {
                                 return Ok((

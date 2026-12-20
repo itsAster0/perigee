@@ -129,6 +129,7 @@ return table.freeze({
 	on_cleanup = owner.on_cleanup,
 	env = environment.env,
 	has_module = tasks.has_module,
+	has_grant = tasks.has_grant,
 	call_sync = tasks.call_sync,
 	call_async = tasks.call_async,
 	spawn = tasks.spawn,

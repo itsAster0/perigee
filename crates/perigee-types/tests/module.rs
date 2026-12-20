@@ -8,9 +8,9 @@ use perigee_types::error::{
 };
 use perigee_types::schema::Platform;
 use perigee_types::{
-    ContextGen, HostEvent, ModuleLimits, ModuleOpSpec, ModuleSpec, NativeRequirement,
-    NativeRequirementKind, OpId, OpMode, SessionGen, StreamId, StreamMode, TaskId, Value,
-    ValueError, Version,
+    ContextGen, GrantEpoch, HostEvent, LeaseId, MemoryPressure, ModuleLimits, ModuleOpSpec,
+    ModuleSpec, NativeRequirement, NativeRequirementKind, OpId, OpMode, SessionGen, StreamId,
+    StreamMode, TaskId, Value, ValueError, Version,
 };
 
 #[test]
@@ -20,12 +20,17 @@ fn strongly_typed_ids_have_ordering_equality_and_defaults() {
     assert_eq!(StreamId::default(), StreamId(0));
     assert_eq!(ContextGen::default(), ContextGen(0));
     assert_eq!(SessionGen::default(), SessionGen(0));
+    assert_eq!(GrantEpoch::default(), GrantEpoch(0));
+    assert_eq!(LeaseId::default(), LeaseId(0));
 
     assert!(OpId(1) < OpId(2));
     assert!(TaskId(10) < TaskId(20));
     assert!(StreamId(1) < StreamId(9));
     assert!(ContextGen(1) < ContextGen(2));
     assert!(SessionGen(3) < SessionGen(4));
+    assert!(GrantEpoch(1) < GrantEpoch(2));
+    assert!(LeaseId(5) < LeaseId(6));
+    assert_ne!(MemoryPressure::Moderate, MemoryPressure::Critical);
 }
 
 #[test]
@@ -44,6 +49,7 @@ fn module_spec_lookup_platform_and_timeout_helpers() {
         version: Version::new(1, 2),
         doc: "Sample module".to_owned(),
         platforms: vec![Platform::Android],
+        grants: vec!["sample.access".to_owned(), "echo.read".to_owned()],
         ops: vec![echo.clone(), fetch.clone(), watch.clone(), events.clone()],
         limits: ModuleLimits::default(),
     };
@@ -52,6 +58,12 @@ fn module_spec_lookup_platform_and_timeout_helpers() {
     assert_eq!(spec.op(OpId(99)), None);
     assert_eq!(spec.op_named("fetch"), Some(&fetch));
     assert_eq!(spec.op_named("missing"), None);
+
+    // Module-level and op-level grants are deduplicated in declaration order.
+    let echo_grants: Vec<&str> = spec.required_grants(&echo).collect();
+    assert_eq!(echo_grants, vec!["sample.access", "echo.read"]);
+    let fetch_grants: Vec<&str> = spec.required_grants(&fetch).collect();
+    assert_eq!(fetch_grants, vec!["sample.access", "echo.read"]);
 
     assert!(spec.supports_platform(Platform::Android));
     assert!(!spec.supports_platform(Platform::Ios));
