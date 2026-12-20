@@ -186,7 +186,7 @@ impl Sandbox {
         }
         let denied = lua.create_buffer([0u8])?;
         lua.load(GUARD)
-            .set_name("=guard")
+            .set_name("=@perigee/guard")
             .set_mode(ChunkMode::Text)
             .call::<()>((denied.clone(), globals.clone()))?;
         lua.sandbox(true)?;
@@ -268,12 +268,16 @@ impl Sandbox {
 }
 
 /// Compiles and runs one module. Only text is accepted: Luau trusts bytecode without checking it.
-pub fn evaluate(lua: &Lua, name: &str, source: &str, env: Table) -> mlua::Result<Value> {
+pub fn evaluate(
+    lua: &Lua,
+    name: &str,
+    source: &str,
+    env: Table,
+    argument: Option<&Table>,
+) -> mlua::Result<Value> {
     let chunk = lua.load(source).set_mode(ChunkMode::Text);
-    chunk
-        .set_name(format!("={name}"))
-        .set_environment(env)
-        .eval()
+    let chunk = chunk.set_name(format!("={name}")).set_environment(env);
+    chunk.call(argument)
 }
 
 /// Keeps line numbers and function names for error messages.
@@ -323,7 +327,7 @@ mod tests {
         fn run(&self, source: &str) -> Result<Value, Stop> {
             self.sandbox.enter(|lua| {
                 let env = self.sandbox.environment(&[("command", &self.command)])?;
-                evaluate(lua, "test.luau", source, env)
+                evaluate(lua, "test.luau", source, env, None)
             })
         }
 

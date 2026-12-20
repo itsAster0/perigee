@@ -1,0 +1,260 @@
+//! A real context over a real tree, one turn at a time.
+
+#![allow(dead_code)]
+
+use std::sync::Arc;
+
+use perigee_builtins::components::{button, text};
+use perigee_luau::LuauFactory;
+use perigee_sdk::limits::Pool;
+use perigee_test::{ManualClock, Mirror};
+use perigee_types::error::Diagnostic;
+use perigee_types::pack::Program;
+use perigee_types::schema::ComponentTable;
+use perigee_types::wire::{Changes, NodeRecord, Op};
+use perigee_types::{
+    ComponentId, EventId, EventSet, Fault, NodeId, OwnerId, PropId, PropValue, Value,
+};
+use perigee_ui::{Tree, Txn, UiFault, UiLimits};
+use perigee_vm::{Host, HostError, ScriptInput, ScriptVm, VmConfig, VmFactory, VmFault};
+
+pub struct Screen {
+    vm: Box<dyn ScriptVm>,
+    pub tree: Tree,
+    mirror: Mirror,
+    notes: Notes,
+}
+
+#[derive(Default)]
+pub struct Notes {
+    pub reports: Vec<(Fault, Diagnostic)>,
+    pub warnings: Vec<String>,
+    pub again: bool,
+}
+
+struct Turn<'a, 'b> {
+    txn: &'a mut Txn<'b>,
+    notes: &'a mut Notes,
+}
+
+fn refused<T>(result: Result<T, UiFault>) -> Result<T, HostError> {
+    result.map_err(|fault| HostError::new(fault.code, fault.message))
+}
+
+impl Host for Turn<'_, '_> {
+    fn open_owner(&mut self, parent: OwnerId) -> Result<OwnerId, HostError> {
+        refused(self.txn.open_owner(parent))
+    }
+    fn release_owner(&mut self, owner: OwnerId) -> Result<(), HostError> {
+        refused(self.txn.release_owner(owner))
+    }
+    fn create(&mut self, owner: OwnerId, kind: ComponentId) -> Result<NodeId, HostError> {
+        refused(self.txn.create(owner, kind))
+    }
+    fn set(&mut self, id: NodeId, prop: PropId, value: &Value) -> Result<(), HostError> {
+        refused(self.txn.set(id, prop, value))
+    }
+    fn reset(&mut self, id: NodeId, prop: PropId) -> Result<(), HostError> {
+        refused(self.txn.reset(id, prop))
+    }
+    fn bind(&mut self, id: NodeId, events: EventSet) -> Result<(), HostError> {
+        refused(self.txn.bind(id, events))
+    }
+    fn place(
+        &mut self,
+        parent: NodeId,
+        id: NodeId,
+        before: Option<NodeId>,
+    ) -> Result<(), HostError> {
+        refused(self.txn.place(parent, id, before))
+    }
+    fn remove(&mut self, id: NodeId) -> Result<(), HostError> {
+        refused(self.txn.remove(id))
+    }
+    fn report(&mut self, fault: Fault, diagnostic: Diagnostic) {
+        self.notes.reports.push((fault, diagnostic));
+    }
+    fn warn(&mut self, message: &str) {
+        self.notes.warnings.push(message.to_owned());
+    }
+    fn request_turn(&mut self) {
+        self.notes.again = true;
+    }
+}
+
+impl Screen {
+    /// Not mounted yet.
+    pub fn new(debug: bool) -> Self {
+        let components = perigee_builtins::components::components();
+        let components = Arc::new(ComponentTable::new(components).expect("unique names"));
+        let heap = Pool::new(8 << 20).reserve(8 << 20).expect("room");
+        let script = perigee_builtins::components::SCRIPT.into();
+        let vm = LuauFactory::new().create(VmConfig {
+            heap,
+            turn_ms: 1_000,
+            clock: Arc::new(ManualClock::new()),
+            components: components.clone(),
+            scripts: Arc::new([("@perigee/builtins".to_owned(), script)].into()),
+            debug,
+        });
+        let limits = UiLimits {
+            nodes: 5_000,
+            depth: 50,
+        };
+        Self {
+            vm: vm.expect("a context"),
+            tree: Tree::new(components, limits),
+            mirror: Mirror::default(),
+            notes: Notes::default(),
+        }
+    }
+
+    /// Each file by its path. The entry is `main.luau`.
+    pub fn mount(files: &[(&str, &str)]) -> Result<Self, VmFault> {
+        Self::mount_with(files, None)
+    }
+
+    pub fn mount_with(files: &[(&str, &str)], data: Option<Value>) -> Result<Self, VmFault> {
+        let mut screen = Self::new(true);
+        if let Some(data) = data {
+            screen.dispatch(&ScriptInput::Data(data))?;
+        }
+        screen.start(files)?;
+        Ok(screen)
+    }
+
+    /// The body of a setup function, with `ui` in reach.
+    pub fn of(body: &str) -> Self {
+        Self::try_of(body).unwrap_or_else(|fault| panic!("{}", fault.diagnostic.message()))
+    }
+
+    pub fn try_of(body: &str) -> Result<Self, VmFault> {
+        Self::mount(&[("main.luau", &setup(body))])
+    }
+
+    pub fn start(&mut self, files: &[(&str, &str)]) -> Result<Changes, VmFault> {
+        let program = Program {
+            pack: "test".into(),
+            entry: "main.luau".into(),
+            sources: (files.iter())
+                .map(|(path, source)| ((*path).to_owned(), (*source).into()))
+                .collect(),
+            modules: vec![],
+        };
+        self.turn(|vm, host| vm.mount(&program, host))
+    }
+
+    fn turn(
+        &mut self,
+        work: impl FnOnce(&mut dyn ScriptVm, &mut dyn Host) -> Result<(), VmFault>,
+    ) -> Result<Changes, VmFault> {
+        let mut txn = self.tree.begin();
+        let mut turn = Turn {
+            txn: &mut txn,
+            notes: &mut self.notes,
+        };
+        work(&mut *self.vm, &mut turn)?;
+        let changes = txn.commit();
+        self.mirror.apply(&changes.ops);
+        assert_eq!(self.mirror.records(), self.tree.snapshot());
+        Ok(changes)
+    }
+
+    pub fn dispatch(&mut self, input: &ScriptInput) -> Result<Changes, VmFault> {
+        self.turn(|vm, host| vm.dispatch(input, host))
+    }
+
+    pub fn dispose(&mut self) -> Changes {
+        self.turn(|vm, host| {
+            vm.dispose(host);
+            Ok(())
+        })
+        .expect("disposal never fails")
+    }
+
+    /// Presses the button or view with this text in it.
+    pub fn press(&mut self, label: &str) -> Vec<Op> {
+        self.try_press(label)
+            .unwrap_or_else(|fault| panic!("{}", fault.diagnostic.message()))
+    }
+
+    pub fn try_press(&mut self, label: &str) -> Result<Vec<Op>, VmFault> {
+        let node = self.find(label).expect("a node with this label");
+        self.press_node(node)
+    }
+
+    pub fn press_node(&mut self, node: NodeId) -> Result<Vec<Op>, VmFault> {
+        let event = ScriptInput::Event {
+            node,
+            event: EventId(1),
+            payload: Value::Null,
+        };
+        Ok(self.dispatch(&event)?.ops)
+    }
+
+    /// The turn that scripts asked for, if they did.
+    pub fn again(&mut self) -> Result<Vec<Op>, VmFault> {
+        assert!(std::mem::take(&mut self.notes.again), "nobody asked");
+        Ok(self.dispatch(&ScriptInput::Again)?.ops)
+    }
+
+    pub fn records(&self) -> Vec<NodeRecord> {
+        self.tree.snapshot()
+    }
+
+    pub fn find(&self, label: &str) -> Option<NodeId> {
+        let records = self.records();
+        let found = records.iter().find(|node| words(node) == Some(label))?;
+        Some(found.id)
+    }
+
+    /// Every text and label in order.
+    pub fn texts(&self) -> Vec<String> {
+        let records = self.records();
+        let all = records.iter().filter_map(words);
+        all.map(str::to_owned).collect()
+    }
+
+    pub fn prop(&self, label: &str, prop: PropId) -> Option<PropValue> {
+        let id = self.find(label)?;
+        let records = self.records();
+        let node = records.iter().find(|node| node.id == id)?;
+        node.props.get(&prop).cloned()
+    }
+
+    /// What was reported since the last time, as `code in phase: message`.
+    pub fn reports(&mut self) -> Vec<String> {
+        let reports = std::mem::take(&mut self.notes.reports);
+        let show = |(fault, diagnostic): (Fault, Diagnostic)| {
+            assert_eq!(fault.incident, diagnostic.incident);
+            let (code, phase) = (fault.code.name(), fault.phase.name());
+            format!("{code} in {phase}: {}", diagnostic.message())
+        };
+        reports.into_iter().map(show).collect()
+    }
+
+    pub fn warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes.warnings)
+    }
+}
+
+pub fn setup(body: &str) -> String {
+    // On one line, so that messages count lines from the body.
+    format!("local ui = require('@perigee/std') return function(input) {body}\nend")
+}
+
+fn words(node: &NodeRecord) -> Option<&str> {
+    // Texts and buttons both keep it in their first prop.
+    assert_eq!(text::TEXT, button::LABEL);
+    match node.props.get(&text::TEXT) {
+        Some(PropValue::Str(text)) => Some(text),
+        _ => None,
+    }
+}
+
+/// `code in phase: message`.
+pub fn ending<T>(result: Result<T, VmFault>) -> String {
+    let fault = result.err().expect("the mount ended");
+    let (code, phase) = (fault.fault.code.name(), fault.fault.phase.name());
+    format!("{code} in {phase}: {}", fault.diagnostic.message())
+}

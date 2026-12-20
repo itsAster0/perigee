@@ -3,6 +3,11 @@
 
 local builtins = require("@perigee/builtins")
 local component = require("@perigee/component")
+local environment = require("@perigee/env")
+local flow = require("@perigee/flow")
+local owner = require("@perigee/owner")
+local signals = require("@perigee/signals")
+local theme = require("@perigee/theme")
 
 export type Node = component.Node
 export type Value<T> = component.Value<T>
@@ -38,9 +43,8 @@ export type CatchProps = {
 	read fallback: (fault: Fault, reset: () -> ()) -> Node,
 }
 
-local function pending(): any
-	error("the runtime needs the engine")
-end
+-- What a pack's entry module returns. `input` reads what the host shows on the screen.
+export type Screen<T> = (input: () -> T) -> Node
 
 local function pair(role: string): Pair
 	local fill: Color = { kind = "color", role = role, part = "fill" }
@@ -53,62 +57,25 @@ local function space(id: string): Space
 	return table.freeze(found)
 end
 
-local function signal<T>(_initial: T): (() -> T, (T) -> ())
-	return pending()
-end
-
-local function computed<T>(_compute: () -> T): () -> T
-	return pending()
-end
-
-local function effect(_run: () -> ())
-	pending()
-end
-
-local function batch(_run: () -> ())
-	pending()
-end
-
-local function untrack<T>(_read: () -> T): T
-	return pending()
-end
-
-local function on_cleanup(_run: () -> ())
-	pending()
-end
-
-local function Theme(_props: ThemeProps): Node
-	return pending()
-end
-
-local function Show(_props: ShowProps): Node
-	return pending()
-end
-
-local function For<T>(_props: ForProps<T>): Node
-	return pending()
-end
-
-local function Catch(_props: CatchProps): Node
-	return pending()
-end
-
 return table.freeze({
-	signal = signal,
-	computed = computed,
-	effect = effect,
-	batch = batch,
-	untrack = untrack,
-	on_cleanup = on_cleanup,
+	signal = signals.signal,
+	computed = signals.computed,
+	effect = signals.effect,
+	batch = signals.batch,
+	untrack = signals.untrack,
+	on_cleanup = owner.on_cleanup,
+	env = environment.env,
 
 	View = builtins.View,
 	Text = builtins.Text,
 	Button = builtins.Button,
 	Scroll = builtins.Scroll,
-	Theme = Theme,
-	Show = Show,
-	For = For,
-	Catch = Catch,
+	Theme = theme.Theme :: (ThemeProps) -> Node,
+	Show = flow.Show :: (ShowProps) -> Node,
+	For = flow.For :: <T>(ForProps<T>) -> Node,
+	Catch = flow.Catch :: (CatchProps) -> Node,
+	-- Combines styles. Later ones win, field by field.
+	merge = theme.merge :: <S>(S, ...S?) -> S,
 
 	surface = pair("surface"),
 	accent = pair("accent"),

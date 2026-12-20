@@ -19,6 +19,8 @@ pub enum Change {
 pub struct RecordingHost {
     pub changes: Vec<Change>,
     pub reports: Vec<(Fault, Diagnostic)>,
+    pub warnings: Vec<String>,
+    pub requested_turns: usize,
     /// The next change fails with this, once.
     pub refuse: Option<(FaultCode, &'static str)>,
     nodes: u64,
@@ -81,5 +83,13 @@ impl Host for RecordingHost {
 
     fn report(&mut self, fault: Fault, diagnostic: Diagnostic) {
         self.reports.push((fault, diagnostic));
+    }
+
+    fn warn(&mut self, message: &str) {
+        self.warnings.push(message.to_owned());
+    }
+
+    fn request_turn(&mut self) {
+        self.requested_turns += 1;
     }
 }

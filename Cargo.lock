@@ -273,6 +273,7 @@ dependencies = [
  "argh",
  "blake3",
  "perigee-builtins",
+ "perigee-luau",
  "perigee-types",
  "serde",
  "serde_json",
@@ -299,6 +300,7 @@ dependencies = [
  "perigee-sdk",
  "perigee-test",
  "perigee-types",
+ "perigee-ui",
  "perigee-vm",
 ]
 

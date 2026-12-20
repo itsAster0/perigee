@@ -1,0 +1,309 @@
+--!strict
+-- Who owns what, what is running now, and where failures go.
+
+local host = require("@perigee/ui")
+
+export type Phase = "setup" | "getter" | "effect" | "event"
+
+-- Anything that went wrong, in a form that can travel and be reported once.
+export type Failure = {
+	read code: string,
+	read phase: Phase,
+	read message: string,
+	-- The runtime wrote the message, so it holds no values from the app.
+	read safe: boolean,
+	incident: string?,
+}
+
+-- Where the failures of a scope end up.
+export type Boundary = { read fail: (Failure) -> () }
+
+-- Something that can be read and tells its readers when it changes.
+export type Source = { subs: { [Reader]: true }, [string]: any }
+
+-- Something that runs again when what it read has changed.
+export type Reader = {
+	state: number,
+	deps: { Source },
+	closed: boolean,
+	[string]: any,
+}
+
+export type Scope = {
+	read boundary: Boundary,
+	parent: Scope?,
+	-- Children, newest first.
+	last: Scope?,
+	prev: Scope?,
+	next: Scope?,
+	-- The engine's number for it, once it has nodes.
+	host: number?,
+	closed: boolean,
+	cleanups: { () -> () },
+	readers: { Reader },
+	-- Nodes with event handlers.
+	bound: { number },
+}
+
+export type Handler = { read call: (...any) -> (), read boundary: Boundary }
+
+-- What is running. `run` sets it and puts it back.
+local now = {
+	scope = nil :: Scope?,
+	reader = nil :: Reader?,
+	-- Inside a calculation, which must not change anything.
+	pure = false,
+	phase = "setup" :: Phase,
+	-- Reads on purpose without following.
+	untracked = false,
+	-- The failure that ends the mount.
+	fatal = nil :: Failure?,
+}
+
+local handlers: { [number]: { [number]: Handler } } = {}
+
+-- Failures
+
+local known: { [any]: true } = setmetatable({}, { __mode = "k" }) :: any
+
+local function new_failure(code: string, phase: Phase, message: string, safe: boolean): Failure
+	local failure: Failure = { code = code, phase = phase, message = message, safe = safe }
+	known[failure] = true
+	return failure
+end
+
+-- Stops with a message that starts with the line to look at. `site` is the function whose
+-- result is wrong. Without it, that is the line of the pack that is running.
+local function raise(code: string, message: string, site: any?): never
+	local where = host.where(site) or host.where()
+	local text = if where then `{where}: {message}` else message
+	error(new_failure(code, now.phase, text, true), 0)
+end
+
+-- For answers from the engine.
+local function expect(code: string?, message: string?, site: any?)
+	if code then
+		raise(code, message or "refused", site)
+	end
+end
+
+local function to_failure(err: any, phase: Phase): Failure
+	if known[err] then
+		return err
+	elseif type(err) == "string" then
+		return new_failure("script", phase, err, false)
+	elseif type(err) == "userdata" then
+		-- Only Rust makes these, so describing one runs no script.
+		return new_failure("script", phase, tostring(err), false)
+	end
+	-- A table could have a `__tostring` that fails or tells too much.
+	return new_failure("script", phase, `threw a {type(err)}`, true)
+end
+
+-- Several readers can meet the same failure. It is one incident.
+local function report(failure: Failure): string
+	local incident = failure.incident
+		or host.report(failure.code, failure.phase, failure.message, failure.safe)
+	failure.incident = incident
+	return incident
+end
+
+local terminal: Boundary = {
+	fail = function(failure)
+		now.fatal = now.fatal or failure
+	end,
+}
+
+-- Running code of the app
+
+-- Inside a coroutine of the app, a yield would leave our own functions half finished. Another
+-- coroutine in between catches it.
+local function protect(fn: (...any) -> any, ...: any): (boolean, any)
+	if not coroutine.isyieldable() then
+		return pcall(fn, ...)
+	end
+	local thread = coroutine.create(fn)
+	local ok, result = coroutine.resume(thread, ...)
+	if ok and coroutine.status(thread) ~= "dead" then
+		coroutine.close(thread)
+		return false, "can't yield here"
+	end
+	return ok, result
+end
+
+export type Context = {
+	scope: Scope?,
+	reader: Reader?,
+	pure: boolean?,
+	untracked: boolean?,
+	phase: Phase,
+}
+
+-- Returns `true` and the result, or `false` and the failure. Both can be nil or false.
+local function run(context: Context, fn: (...any) -> any, ...: any): (boolean, any)
+	local scope, reader, pure = now.scope, now.reader, now.pure
+	local phase, untracked = now.phase, now.untracked
+	now.scope, now.reader, now.pure = context.scope, context.reader, context.pure or false
+	now.phase, now.untracked = context.phase, context.untracked or false
+	local ok, result = protect(fn, ...)
+	if not ok then
+		result = to_failure(result, context.phase)
+	end
+	now.scope, now.reader, now.pure = scope, reader, pure
+	now.phase, now.untracked = phase, untracked
+	return ok, result
+end
+
+-- Scopes
+
+local function open(parent: Scope?, boundary: Boundary?): Scope
+	if parent and parent.closed then
+		raise("stale_handle", "this part of the screen is gone")
+	end
+	local scope: Scope = {
+		boundary = boundary or (if parent then parent.boundary else terminal),
+		parent = parent,
+		closed = false,
+		cleanups = {},
+		readers = {},
+		bound = {},
+	}
+	if parent then
+		local prev = parent.last
+		if prev then
+			prev.next = scope
+			scope.prev = prev
+		end
+		parent.last = scope
+	end
+	return scope
+end
+
+local function current(what: string): Scope
+	local scope = now.scope
+	if now.pure then
+		return raise("invalid_argument", `{what} can't be used in a getter or computed`)
+	elseif not scope then
+		return raise("invalid_argument", `{what} needs a component, an effect or a branch around it`)
+	elseif scope.closed then
+		return raise("stale_handle", "this part of the screen is gone")
+	end
+	return scope
+end
+
+-- The engine's number of a scope. Most scopes never need one.
+local function host_owner(scope: Scope): number
+	if scope.host then
+		return scope.host
+	end
+	local parent = if scope.parent then host_owner(scope.parent) else 0
+	local id, code, message = host.open_owner(parent)
+	if not id then
+		return raise(code or "internal", message or "refused")
+	end
+	scope.host = id
+	return id
+end
+
+local function unlink(reader: Reader)
+	for _, source in reader.deps do
+		source.subs[reader] = nil
+	end
+	table.clear(reader.deps)
+end
+
+-- Nothing in the scope can be called any more, before the first cleanup runs.
+local function retire(scope: Scope)
+	scope.closed = true
+	for _, reader in scope.readers do
+		unlink(reader)
+		reader.closed = true
+	end
+	for _, id in scope.bound do
+		handlers[id] = nil
+	end
+	local child = scope.last
+	while child do
+		retire(child)
+		child = child.prev
+	end
+end
+
+local REPORTED_CLEANUPS = 4
+
+local function clean(scope: Scope, failures: { Failure })
+	local child = scope.last
+	while child do
+		clean(child, failures)
+		child = child.prev
+	end
+	for at = #scope.cleanups, 1, -1 do
+		local ok, failure = run({ phase = "effect" }, scope.cleanups[at])
+		if not ok then
+			table.insert(failures, failure)
+		end
+	end
+end
+
+-- Runs every cleanup, whatever the others do. Returns the first failure and reports the rest.
+local function dispose(scope: Scope): Failure?
+	if scope.closed then
+		return nil
+	end
+	retire(scope)
+	local failures: { Failure } = {}
+	clean(scope, failures)
+	for at = 2, math.min(#failures, REPORTED_CLEANUPS) do
+		report(failures[at])
+	end
+	local parent = scope.parent
+	if parent then
+		if parent.last == scope then
+			parent.last = scope.prev
+		end
+		if scope.prev then
+			scope.prev.next = scope.next
+		end
+		if scope.next then
+			scope.next.prev = scope.prev
+		end
+	end
+	if scope.host then
+		expect(host.release_owner(scope.host))
+	end
+	return failures[1]
+end
+
+-- For branches that end normally. A failed cleanup is noted and changes nothing.
+local function close(scope: Scope)
+	local failure = dispose(scope)
+	if failure then
+		report(failure)
+	end
+end
+
+local function on_cleanup(fn: () -> ())
+	local scope = current("on_cleanup")
+	if type(fn) ~= "function" then
+		raise("invalid_argument", `on_cleanup expects a function, received {type(fn)}`)
+	end
+	table.insert(scope.cleanups, fn)
+end
+
+return {
+	now = now,
+	handlers = handlers,
+	terminal = terminal,
+	new_failure = new_failure,
+	raise = raise,
+	expect = expect,
+	report = report,
+	run = run,
+	open = open,
+	current = current,
+	host_owner = host_owner,
+	unlink = unlink,
+	dispose = dispose,
+	close = close,
+	on_cleanup = on_cleanup,
+}

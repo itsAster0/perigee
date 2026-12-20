@@ -20,6 +20,25 @@ pub enum FaultCode {
 }
 
 impl FaultCode {
+    const ALL: [Self; 12] = [
+        Self::Script,
+        Self::InvalidProp,
+        Self::InvalidChild,
+        Self::DuplicateKey,
+        Self::Limit,
+        Self::Denied,
+        Self::InvalidArgument,
+        Self::StaleHandle,
+        Self::Cancelled,
+        Self::Deadline,
+        Self::Unavailable,
+        Self::Internal,
+    ];
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|code| code.name() == name)
+    }
+
     /// The stable name that scripts see.
     pub fn name(self) -> &'static str {
         match self {
@@ -53,6 +72,21 @@ pub enum Phase {
 }
 
 impl Phase {
+    const ALL: [Self; 8] = [
+        Self::Setup,
+        Self::Getter,
+        Self::Effect,
+        Self::Event,
+        Self::Task,
+        Self::Subscription,
+        Self::Layout,
+        Self::Renderer,
+    ];
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|phase| phase.name() == name)
+    }
+
     /// The stable name that scripts see.
     pub fn name(self) -> &'static str {
         match self {

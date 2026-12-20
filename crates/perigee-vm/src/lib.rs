@@ -61,9 +61,13 @@ pub enum ScriptInput {
         event: EventId,
         payload: Value,
     },
-    /// The host's newest data for this mount.
+    /// The host's newest data for this mount. It may also come before `mount`, so that the
+    /// first screen already has it.
     Data(Value),
+    /// Like `Data`, it may come first.
     Env(Arc<Env>),
+    /// The turn that `Host::request_turn` asked for.
+    Again,
 }
 
 /// The tree, as scripts may change it. Nothing is visible until the engine commits the turn.
@@ -91,6 +95,12 @@ pub trait Host {
 
     /// A failure that a script boundary contained. The mount goes on.
     fn report(&mut self, fault: Fault, diagnostic: Diagnostic);
+
+    /// Advice for the author, in debug contexts only.
+    fn warn(&mut self, message: &str);
+
+    /// Asks for a [`ScriptInput::Again`] once this turn is committed.
+    fn request_turn(&mut self);
 }
 
 /// A refused change. Nothing happened.

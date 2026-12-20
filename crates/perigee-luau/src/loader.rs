@@ -12,23 +12,45 @@ use perigee_types::pack::Program;
 
 use crate::sandbox::{Sandbox, evaluate};
 
-/// The scripts that ship with the engine, and whether anyone else may import them.
-const RUNTIME: &[(&str, bool, &str)] = &[
-    (
-        "@perigee/component",
-        true,
-        include_str!("../../../lua/std/component.luau"),
-    ),
-    (INIT, false, include_str!("../../../lua/std/init.luau")),
-    (
-        "@perigee/std",
-        true,
-        include_str!("../../../lua/std/std.luau"),
-    ),
-];
+/// A script that ships with the engine.
+#[derive(Clone, Copy, Debug)]
+pub struct RuntimeModule {
+    pub name: &'static str,
+    pub source: &'static str,
+    /// Packs and plugins may import it.
+    pub public: bool,
+}
+
+macro_rules! runtime {
+    ($($public:literal $name:literal)*) => {
+        &[$(RuntimeModule {
+            name: concat!("@perigee/", $name),
+            source: include_str!(concat!("../../../lua/std/", $name, ".luau")),
+            public: $public,
+        }),*]
+    };
+}
+
+/// Every script that ships with the engine.
+pub const RUNTIME: &[RuntimeModule] = runtime! {
+    true "component"
+    false "env"
+    false "flow"
+    false "init"
+    false "nodes"
+    false "owner"
+    false "signals"
+    true "std"
+    false "theme"
+    false "ui"
+};
 const INIT: &str = "@perigee/init";
-/// Made in Rust, so it has no source.
+/// It gets the functions that Rust provides.
 const UI: &str = "@perigee/ui";
+
+fn runtime(name: &str) -> Option<&'static RuntimeModule> {
+    RUNTIME.iter().find(|module| module.name == name)
+}
 
 /// Whose code is asking. It decides what there is to find.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -56,24 +78,29 @@ enum State {
 pub struct Loader {
     sandbox: Rc<Sandbox>,
     scripts: Arc<Scripts>,
+    host: Table,
     pack: RefCell<BTreeMap<String, Arc<str>>>,
     modules: RefCell<BTreeMap<Module, State>>,
 }
 
 impl Loader {
-    /// `ui` is what the runtime gets for the private module.
-    pub fn new(sandbox: Rc<Sandbox>, scripts: Arc<Scripts>, ui: &Table) -> Result<Rc<Self>, Error> {
+    /// `host` holds the functions for the runtime.
+    pub fn new(
+        sandbox: Rc<Sandbox>,
+        scripts: Arc<Scripts>,
+        host: Table,
+    ) -> Result<Rc<Self>, Error> {
         for name in scripts.keys() {
-            if name == UI || RUNTIME.iter().any(|(reserved, ..)| name == reserved) {
+            if runtime(name).is_some() {
                 return Err(Error::runtime(format!("a plugin can't be called {name}")));
             }
         }
-        let ui = State::Ready(Value::Table(ui.clone()));
         Ok(Rc::new(Self {
             sandbox,
             scripts,
+            host,
             pack: RefCell::default(),
-            modules: RefCell::new(BTreeMap::from([(Module::Runtime(UI.to_owned()), ui)])),
+            modules: RefCell::default(),
         }))
     }
 
@@ -100,12 +127,9 @@ impl Loader {
         let refuse = |why: &str| Err(Error::runtime(format!("can't import `{name}`: {why}")));
         if name.starts_with('@') {
             let inside = matches!(from, Module::Runtime(_));
-            let private = || refuse("it is private to the engine");
-            return match RUNTIME.iter().find(|(known, ..)| *known == name) {
-                _ if name == UI && !inside => private(),
-                Some((_, false, _)) if !inside => private(),
-                Some(_) => Ok(Module::Runtime(name.to_owned())),
-                None if name == UI => Ok(Module::Runtime(name.to_owned())),
+            return match runtime(name) {
+                Some(module) if module.public || inside => Ok(Module::Runtime(name.to_owned())),
+                Some(_) => refuse("it is private to the engine"),
                 None if self.scripts.contains_key(name) => Ok(Module::Plugin(name.to_owned())),
                 None => refuse("this app doesn't have it"),
             };
@@ -124,10 +148,7 @@ impl Loader {
 
     fn source(&self, module: &Module) -> Option<Arc<str>> {
         match module {
-            Module::Runtime(name) => {
-                let found = RUNTIME.iter().find(|(known, ..)| known == name)?;
-                Some(found.2.into())
-            }
+            Module::Runtime(name) => runtime(name).map(|module| module.source.into()),
             Module::Plugin(name) => self.scripts.get(name).cloned(),
             Module::Pack(path) => self.pack.borrow().get(path).cloned(),
         }
@@ -165,7 +186,8 @@ impl Loader {
             loader.load(lua, loader.resolve(&from, &name)?)
         })?;
         let env = self.sandbox.environment(&[("require", &require)])?;
-        let value = evaluate(lua, module.name(), source, env)?;
+        let host = (*module == Module::Runtime(UI.to_owned())).then_some(&self.host);
+        let value = evaluate(lua, module.name(), source, env, host)?;
         match &value {
             Value::Nil => {
                 let name = module.name();
