@@ -1,0 +1,240 @@
+package dev.perigee.builtins
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorProducer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign as ComposeTextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
+import dev.perigee.api.ColorPart
+import dev.perigee.api.ColorRole
+import dev.perigee.api.ColorValue
+import dev.perigee.api.ControlMetrics
+import dev.perigee.api.Edges
+import dev.perigee.api.Flow
+import dev.perigee.api.TextRecipe
+import dev.perigee.api.TypeRole
+import dev.perigee.builtins.generated.ButtonCodec
+import dev.perigee.builtins.generated.ButtonProps
+import dev.perigee.builtins.generated.ButtonVariant
+import dev.perigee.builtins.generated.ScrollAxis
+import dev.perigee.builtins.generated.ScrollCodec
+import dev.perigee.builtins.generated.ScrollProps
+import dev.perigee.builtins.generated.TextAlign
+import dev.perigee.builtins.generated.TextCodec
+import dev.perigee.builtins.generated.TextDirection
+import dev.perigee.builtins.generated.TextProps
+import dev.perigee.builtins.generated.TextRole
+import dev.perigee.builtins.generated.ViewCodec
+import dev.perigee.builtins.generated.ViewProps
+import dev.perigee.compose.Children
+import dev.perigee.compose.ComponentBinding
+import dev.perigee.compose.LocalTextEnvironment
+import dev.perigee.compose.LocalTheme
+import dev.perigee.compose.NodeScope
+import dev.perigee.compose.PerigeePlugin
+import dev.perigee.compose.PlatformRegistrar
+import dev.perigee.compose.ThemeScope
+import dev.perigee.compose.annotated
+import dev.perigee.compose.exactly
+import dev.perigee.compose.overflow
+import dev.perigee.compose.textStyleFor
+
+/** Material 3 controls for the built-in components. */
+object BuiltinsPlatformPlugin : PerigeePlugin {
+    const val DESIGN: String = "@perigee/material"
+    override val id: String = "@perigee/builtins"
+
+    override fun register(registrar: PlatformRegistrar) {
+        registrar.component(ViewBinding)
+        registrar.component(TextBinding)
+        registrar.component(MaterialButtonBinding)
+        registrar.component(ScrollBinding)
+    }
+}
+
+internal object ViewBinding : ComponentBinding<ViewProps> {
+    override val codec = ViewCodec
+    override val id = "@perigee/compose-view"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("accessible_name", "disabled", "focus", "keyboard", "press")
+
+    @Composable
+    override fun Render(node: NodeScope<ViewProps>, modifier: Modifier) {
+        val emitter = node.emitter
+        val press = if (emitter.handles(ViewCodec.ON_PRESS)) {
+            Modifier.clickable(enabled = !node.props.disabled, role = Role.Button) { emitter.emit(ViewCodec.onPress()) }
+        } else {
+            Modifier
+        }
+        Children(node, modifier.then(press))
+    }
+}
+
+internal fun TextProps.recipe() = TextRecipe(
+    role = when (role) {
+        TextRole.Body -> TypeRole.Body
+        TextRole.Title -> TypeRole.Title
+    },
+    size = size,
+    weight = weight,
+    tracking = tracking,
+    leading = leading,
+    direction = when (direction) {
+        TextDirection.Content -> Flow.Content
+        TextDirection.Ltr -> Flow.Ltr
+        TextDirection.Rtl -> Flow.Rtl
+    },
+)
+
+private val INK = ColorValue.Role(ColorRole.Surface, ColorPart.Ink)
+
+internal object TextBinding : ComponentBinding<TextProps> {
+    override val codec = TextCodec
+    override val id = "@perigee/compose-text"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("accessible_name")
+
+    @Composable
+    override fun Render(node: NodeScope<TextProps>, modifier: Modifier) {
+        val props = node.props
+        val theme = LocalTheme.current
+        val environment = LocalTextEnvironment.current()
+        val style = remember(props.copy(text = EMPTY, color = null), environment) {
+            textStyleFor(props.recipe(), environment).copy(
+                textAlign = when (props.align) {
+                    TextAlign.Start -> ComposeTextAlign.Start
+                    TextAlign.Center -> ComposeTextAlign.Center
+                    TextAlign.End -> ComposeTextAlign.End
+                    TextAlign.Justify -> ComposeTextAlign.Justify
+                },
+            )
+        }
+        BasicText(
+            text = annotated(props.text.spans, theme::resolve),
+            modifier = modifier,
+            style = style,
+            overflow = overflow(props.ellipsis),
+            maxLines = props.maxLines ?: Int.MAX_VALUE,
+            // Asked while drawing.
+            color = ColorProducer { theme.resolve(props.color ?: INK) },
+        )
+    }
+
+    private val EMPTY = dev.perigee.api.RichText("")
+}
+
+private fun PaddingValues.metrics(minWidth: Dp, minHeight: Dp) = ControlMetrics(
+    Edges(
+        calculateStartPadding(LayoutDirection.Ltr).value, calculateTopPadding().value,
+        calculateEndPadding(LayoutDirection.Ltr).value, calculateBottomPadding().value,
+    ),
+    minWidth.value, minHeight.value,
+)
+
+/** The metric that the descriptor names for a variant. */
+internal fun ButtonVariant.metric() = "button.${name.lowercase()}"
+
+internal fun ButtonVariant.recipe() = TextRecipe(TypeRole.Label, control = metric())
+
+internal object MaterialButtonBinding : ComponentBinding<ButtonProps> {
+    override val codec = ButtonCodec
+    override val id = "@perigee/material-button"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("accessible_name", "disabled", "focus", "keyboard", "press")
+    override val variants = ButtonVariant.entries.map { it.name.lowercase() }
+
+    private fun padding(variant: ButtonVariant) =
+        if (variant == ButtonVariant.Plain) ButtonDefaults.TextButtonContentPadding else ButtonDefaults.ContentPadding
+
+    override val metrics = ButtonVariant.entries.associate {
+        it.metric() to padding(it).metrics(ButtonDefaults.MinWidth, ButtonDefaults.MinHeight)
+    }
+
+    @Composable
+    override fun Render(node: NodeScope<ButtonProps>, modifier: Modifier) {
+        val props = node.props
+        val emitter = node.emitter
+        val environment = LocalTextEnvironment.current()
+        val look = look(props, LocalTheme.current)
+        // The engine has decided the size. The touch area still reaches beyond a small button.
+        CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+            Button(
+                onClick = { emitter.emit(ButtonCodec.onPress()) },
+                modifier = modifier,
+                enabled = !props.disabled,
+                colors = ButtonDefaults.buttonColors(containerColor = look.fill, contentColor = look.ink),
+                elevation = null,
+                border = look.border?.let { BorderStroke(ButtonDefaults.outlinedButtonBorder().width, it) },
+                contentPadding = padding(props.variant),
+            ) {
+                Text(props.label, style = remember(props.variant, environment) {
+                    textStyleFor(props.variant.recipe(), environment)
+                })
+            }
+        }
+    }
+}
+
+internal class ButtonLook(val fill: Color, val ink: Color, val border: Color?)
+
+internal fun look(props: ButtonProps, theme: ThemeScope): ButtonLook {
+    val role = if (props.destructive) ColorRole.Critical else ColorRole.Accent
+    val fill = theme.resolve(role, ColorPart.Fill)
+    val ink = theme.resolve(role, ColorPart.Ink)
+    val palette = theme.palette
+    return when (props.variant) {
+        ButtonVariant.Filled -> ButtonLook(fill, ink, null)
+        ButtonVariant.Tonal -> when {
+            // A theme gives one pair for each role, so use it as it is.
+            theme.overrides(role) -> ButtonLook(fill, ink, null)
+            props.destructive -> ButtonLook(palette.criticalTonal, palette.criticalTonalInk, null)
+            else -> ButtonLook(palette.tonal, palette.tonalInk, null)
+        }
+        ButtonVariant.Outlined -> ButtonLook(Color.Transparent, fill, palette.outline)
+        ButtonVariant.Plain -> ButtonLook(Color.Transparent, fill, null)
+    }
+}
+
+internal object ScrollBinding : ComponentBinding<ScrollProps> {
+    override val codec = ScrollCodec
+    override val id = "@perigee/compose-scroll"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = emptyList<String>()
+
+    @Composable
+    override fun Render(node: NodeScope<ScrollProps>, modifier: Modifier) {
+        // The platform owns the offset. It belongs to the node, so a repair keeps it.
+        val state = rememberScrollState()
+        val scroll = when (node.props.axis) {
+            ScrollAxis.Vertical -> Modifier.verticalScroll(state)
+            ScrollAxis.Horizontal -> Modifier.horizontalScroll(state)
+        }
+        val extent = Modifier.layout { measurable, constraints ->
+            val content = node.node.place.content
+            val width = content?.width ?: constraints.minWidth
+            val height = content?.height ?: constraints.minHeight
+            val placeable = measurable.measure(exactly(width, height))
+            layout(width, height) { placeable.place(0, 0) }
+        }
+        Children(node, modifier.then(scroll).then(extent))
+    }
+}

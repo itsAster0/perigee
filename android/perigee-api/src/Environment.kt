@@ -1,0 +1,33 @@
+package dev.perigee.api
+
+public data class Edges<T>(val start: T, val top: T, val end: T, val bottom: T)
+
+public enum class Contrast { Standard, Medium, High }
+
+/** The size of one native control, in logical units. */
+public data class ControlMetrics(
+    val inset: Edges<Float> = Edges(0f, 0f, 0f, 0f),
+    val minWidth: Float = 0f,
+    val minHeight: Float = 0f,
+)
+
+/** One value never changes after it is published. A change gets a new `generation`. */
+public data class Metrics(val generation: Int, val controls: Map<String, ControlMetrics>)
+
+/** What the engine needs to know about its surroundings. */
+public data class Environment(
+    val width: Int,
+    val height: Int,
+    val insets: Edges<Int>,
+    val density: Float,
+    val fontScale: Float,
+    val locale: String,
+    val rtl: Boolean,
+    val contrast: Contrast,
+    val reducedMotion: Boolean,
+    val reducedTransparency: Boolean,
+    val differentiateWithoutColor: Boolean,
+    val fontRevision: Int,
+    val themeRevision: Int,
+    val metrics: Metrics,
+)

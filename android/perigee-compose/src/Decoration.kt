@@ -1,0 +1,90 @@
+package dev.perigee.compose
+
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.unit.dp
+import dev.perigee.api.Checked
+import dev.perigee.api.ColorPart
+import dev.perigee.api.ColorRole
+import dev.perigee.api.ColorValue
+import dev.perigee.api.Live
+import dev.perigee.api.RoleOverride
+import dev.perigee.api.SharedProps
+
+/** What any component can have, whoever draws it. */
+internal fun Modifier.shared(props: SharedProps, theme: ThemeScope): Modifier {
+    if (props === NONE || props == NONE) return this
+    var result = this
+    if (props.opacity < 1.0) result = result.graphicsLayer { alpha = props.opacity.toFloat() }
+    if (props.background != null || props.borderWidth > 0) result = result.drawBehind { decorate(props, theme) }
+    if (props.clip) result = result.clip(RoundedCornerShape(props.radius.dp))
+    return result.accessible(props)
+}
+
+private val NONE = SharedProps()
+
+/** Colours are looked up here, while drawing, so a new palette composes and measures nothing. */
+private fun DrawScope.decorate(props: SharedProps, theme: ThemeScope) {
+    val radius = props.radius.dp.toPx().coerceAtMost(size.minDimension / 2)
+    props.background?.let { drawRoundRect(theme.resolve(it), cornerRadius = CornerRadius(radius)) }
+    val border = props.borderWidth.dp.roundToPx().toFloat()
+    if (border > 0) {
+        val color = props.borderColor ?: ColorValue.Role(ColorRole.Surface, ColorPart.Ink)
+        drawRoundRect(
+            theme.resolve(color),
+            topLeft = Offset(border / 2, border / 2),
+            size = Size(size.width - border, size.height - border),
+            cornerRadius = CornerRadius((radius - border / 2).coerceAtLeast(0f)),
+            style = Stroke(border),
+        )
+    }
+}
+
+private fun Modifier.accessible(props: SharedProps): Modifier {
+    if (props.hidden) return clearAndSetSemantics {}
+    val plain = props.label == null && props.value == null && props.role == RoleOverride.Auto && !props.selected &&
+        props.checked == Checked.None && !props.group && props.live == Live.Off
+    if (plain) return this
+    return semantics(mergeDescendants = props.group) {
+        props.label?.let { contentDescription = it }
+        props.value?.let { stateDescription = it }
+        when (props.role) {
+            RoleOverride.Button, RoleOverride.Link -> role = Role.Button
+            RoleOverride.Image -> role = Role.Image
+            RoleOverride.Heading -> heading()
+            RoleOverride.Auto, RoleOverride.None -> {}
+        }
+        if (props.selected) selected = true
+        when (props.checked) {
+            Checked.None -> {}
+            Checked.Off -> toggleableState = ToggleableState.Off
+            Checked.On -> toggleableState = ToggleableState.On
+            Checked.Mixed -> toggleableState = ToggleableState.Indeterminate
+        }
+        when (props.live) {
+            Live.Off -> {}
+            Live.Polite -> liveRegion = LiveRegionMode.Polite
+            Live.Assertive -> liveRegion = LiveRegionMode.Assertive
+        }
+    }
+}

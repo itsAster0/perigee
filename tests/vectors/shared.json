@@ -1,0 +1,272 @@
+[
+  {
+    "group": "container",
+    "id": 32769,
+    "kind": "one of its choices",
+    "name": "direction"
+  },
+  {
+    "group": "container",
+    "id": 32770,
+    "kind": "boolean",
+    "name": "wrap"
+  },
+  {
+    "group": "container",
+    "id": 32771,
+    "kind": "length",
+    "name": "row_gap"
+  },
+  {
+    "group": "container",
+    "id": 32772,
+    "kind": "length",
+    "name": "column_gap"
+  },
+  {
+    "group": "container",
+    "id": 32773,
+    "kind": "length",
+    "name": "padding_start"
+  },
+  {
+    "group": "container",
+    "id": 32774,
+    "kind": "length",
+    "name": "padding_top"
+  },
+  {
+    "group": "container",
+    "id": 32775,
+    "kind": "length",
+    "name": "padding_end"
+  },
+  {
+    "group": "container",
+    "id": 32776,
+    "kind": "length",
+    "name": "padding_bottom"
+  },
+  {
+    "group": "container",
+    "id": 32777,
+    "kind": "one of its choices",
+    "name": "align"
+  },
+  {
+    "group": "container",
+    "id": 32778,
+    "kind": "one of its choices",
+    "name": "justify"
+  },
+  {
+    "group": "item",
+    "id": 33025,
+    "kind": "length",
+    "name": "margin_start"
+  },
+  {
+    "group": "item",
+    "id": 33026,
+    "kind": "length",
+    "name": "margin_top"
+  },
+  {
+    "group": "item",
+    "id": 33027,
+    "kind": "length",
+    "name": "margin_end"
+  },
+  {
+    "group": "item",
+    "id": 33028,
+    "kind": "length",
+    "name": "margin_bottom"
+  },
+  {
+    "group": "item",
+    "id": 33029,
+    "kind": "one of its choices",
+    "name": "align_self"
+  },
+  {
+    "group": "item",
+    "id": 33030,
+    "kind": "number",
+    "name": "grow"
+  },
+  {
+    "group": "item",
+    "id": 33031,
+    "kind": "number",
+    "name": "shrink"
+  },
+  {
+    "group": "item",
+    "id": 33032,
+    "kind": "length",
+    "name": "basis"
+  },
+  {
+    "group": "item",
+    "id": 33033,
+    "kind": "length",
+    "name": "width"
+  },
+  {
+    "group": "item",
+    "id": 33034,
+    "kind": "length",
+    "name": "height"
+  },
+  {
+    "group": "item",
+    "id": 33035,
+    "kind": "length",
+    "name": "min_width"
+  },
+  {
+    "group": "item",
+    "id": 33036,
+    "kind": "length",
+    "name": "min_height"
+  },
+  {
+    "group": "item",
+    "id": 33037,
+    "kind": "length",
+    "name": "max_width"
+  },
+  {
+    "group": "item",
+    "id": 33038,
+    "kind": "length",
+    "name": "max_height"
+  },
+  {
+    "group": "item",
+    "id": 33039,
+    "kind": "number",
+    "name": "aspect"
+  },
+  {
+    "group": "item",
+    "id": 33040,
+    "kind": "one of its choices",
+    "name": "position"
+  },
+  {
+    "group": "item",
+    "id": 33041,
+    "kind": "length",
+    "name": "inset_start"
+  },
+  {
+    "group": "item",
+    "id": 33042,
+    "kind": "length",
+    "name": "inset_top"
+  },
+  {
+    "group": "item",
+    "id": 33043,
+    "kind": "length",
+    "name": "inset_end"
+  },
+  {
+    "group": "item",
+    "id": 33044,
+    "kind": "length",
+    "name": "inset_bottom"
+  },
+  {
+    "group": "decoration",
+    "id": 33281,
+    "kind": "color",
+    "name": "background"
+  },
+  {
+    "group": "decoration",
+    "id": 33282,
+    "kind": "number",
+    "name": "border_width"
+  },
+  {
+    "group": "decoration",
+    "id": 33283,
+    "kind": "color",
+    "name": "border_color"
+  },
+  {
+    "group": "decoration",
+    "id": 33284,
+    "kind": "number",
+    "name": "radius"
+  },
+  {
+    "group": "decoration",
+    "id": 33285,
+    "kind": "number",
+    "name": "opacity"
+  },
+  {
+    "group": "decoration",
+    "id": 33286,
+    "kind": "boolean",
+    "name": "clip"
+  },
+  {
+    "group": "a11y",
+    "id": 36865,
+    "kind": "string",
+    "name": "label"
+  },
+  {
+    "group": "a11y",
+    "id": 36866,
+    "kind": "string",
+    "name": "value"
+  },
+  {
+    "group": "a11y",
+    "id": 36867,
+    "kind": "one of its choices",
+    "name": "role"
+  },
+  {
+    "group": "a11y",
+    "id": 36868,
+    "kind": "boolean",
+    "name": "selected"
+  },
+  {
+    "group": "a11y",
+    "id": 36869,
+    "kind": "one of its choices",
+    "name": "checked"
+  },
+  {
+    "group": "a11y",
+    "id": 36870,
+    "kind": "boolean",
+    "name": "hidden"
+  },
+  {
+    "group": "a11y",
+    "id": 36871,
+    "kind": "boolean",
+    "name": "group"
+  },
+  {
+    "group": "a11y",
+    "id": 36872,
+    "kind": "one of its choices",
+    "name": "live"
+  },
+  {
+    "group": "theme",
+    "id": 40961,
+    "kind": "theme overrides",
+    "name": "theme"
+  }
+]

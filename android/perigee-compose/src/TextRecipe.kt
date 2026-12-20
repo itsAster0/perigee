@@ -1,0 +1,57 @@
+package dev.perigee.compose
+
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.sp
+import dev.perigee.api.ColorValue
+import dev.perigee.api.Flow
+import dev.perigee.api.TextRecipe
+import dev.perigee.api.TextSpan
+import dev.perigee.api.TypeRole
+import androidx.compose.ui.graphics.Color
+
+/** The final style for a text, without its colour. Whoever measures or draws gets it from here. */
+fun textStyleFor(recipe: TextRecipe, text: TextEnvironment): TextStyle {
+    val role = when (recipe.role) {
+        TypeRole.Body -> text.styles.body
+        TypeRole.Title -> text.styles.title
+        TypeRole.Label -> text.styles.label
+    }
+    return role.copy(
+        fontSize = recipe.size.sp(role.fontSize),
+        // A fixed line height from the role would squeeze a larger size.
+        lineHeight = recipe.leading.sp(if (recipe.size == null) role.lineHeight else TextUnit.Unspecified),
+        letterSpacing = recipe.tracking.sp(role.letterSpacing),
+        fontWeight = recipe.weight?.let(::FontWeight) ?: role.fontWeight,
+        textDirection = when (recipe.direction) {
+            Flow.Content -> TextDirection.Content
+            Flow.Ltr -> TextDirection.Ltr
+            Flow.Rtl -> TextDirection.Rtl
+        },
+    )
+}
+
+private fun Double?.sp(otherwise: TextUnit): TextUnit = this?.sp ?: otherwise
+
+/** The text with its spans. [paint] is left out for measuring, because no colour changes a size. */
+internal fun annotated(spans: List<TextSpan>, paint: ((ColorValue) -> Color)? = null): AnnotatedString {
+    spans.singleOrNull()?.takeIf { it == TextSpan(it.text) }?.let { return AnnotatedString(it.text) }
+    return buildAnnotatedString {
+        for (span in spans) {
+            val style = SpanStyle(
+                color = span.color?.let { color -> paint?.invoke(color) } ?: Color.Unspecified,
+                fontSize = span.size.sp(TextUnit.Unspecified),
+                fontWeight = span.weight?.let(::FontWeight),
+                fontStyle = if (span.italic) FontStyle.Italic else null,
+            )
+            withStyle(style) { append(span.text) }
+        }
+    }
+}

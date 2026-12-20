@@ -1,0 +1,218 @@
+package dev.perigee.boltffi
+
+import dev.perigee.api.Attachment
+import dev.perigee.api.ComponentChoice
+import dev.perigee.api.ControlKind
+import dev.perigee.api.ControlSpec
+import dev.perigee.api.Environment
+import dev.perigee.api.ErrorCode
+import dev.perigee.api.EventPayload
+import dev.perigee.api.MessageListener
+import dev.perigee.api.MountEvent
+import dev.perigee.api.MountEventKind
+import dev.perigee.api.MountId
+import dev.perigee.api.MountListener
+import dev.perigee.api.PerigeeEngine
+import dev.perigee.api.PerigeeException
+import dev.perigee.api.Protocol
+import dev.perigee.api.Target
+import dev.perigee.api.TextPort
+import dev.perigee.api.TextUnavailableException
+import dev.perigee.api.ToEngine
+import dev.perigee.boltffi.generated.FfiException
+import dev.perigee.boltffi.generated.PerigeeControl
+import dev.perigee.boltffi.generated.PerigeeEntry
+import dev.perigee.boltffi.generated.PerigeeError
+import dev.perigee.boltffi.generated.PerigeeErrorCode
+import dev.perigee.boltffi.generated.PerigeeEvent
+import dev.perigee.boltffi.generated.PerigeeEventKind
+import dev.perigee.boltffi.generated.PerigeeHost
+import dev.perigee.boltffi.generated.PerigeeHostError
+import dev.perigee.boltffi.generated.PerigeeMount
+import dev.perigee.boltffi.generated.PerigeeRenderer
+import dev.perigee.boltffi.generated.PerigeeSink
+import dev.perigee.boltffi.generated.PerigeeTextPort
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.thread
+import kotlin.concurrent.write
+import dev.perigee.boltffi.generated.PerigeeEngine as NativeEngine
+
+/** The generated function that an app's bridge exports, with the app's own arguments filled in. */
+typealias BridgeStart = (PerigeeRenderer, PerigeeTextPort, PerigeeSink, PerigeeHost) -> NativeEngine
+
+/**
+ * [PerigeeEngine] over the generated bindings. No generated type gets past it, and nobody else may
+ * close the native object, because a call on another thread could still be using it.
+ */
+class BoltFfiEngine(
+    private val text: TextPort,
+    controls: List<ControlSpec>,
+    design: String? = null,
+    overrides: Map<String, String> = emptyMap(),
+    start: BridgeStart,
+) : PerigeeEngine {
+    private val listeners = CopyOnWriteArrayList<MountListener>()
+    private val routes = ConcurrentHashMap<Target, MessageListener>()
+    private val attachments = AtomicLong()
+    private val closed = AtomicBoolean()
+
+    /** Held for reading during each call, so that the native object outlives all of them. */
+    private val lock = ReentrantReadWriteLock()
+    private var released = false
+
+    private val native: NativeEngine = translated {
+        start(renderer(controls, design, overrides), ::measure, ::deliver, ::notify)
+    }
+
+    override val components: List<ComponentChoice> =
+        call { it.components() }.map { ComponentChoice(it.name, it.control) }
+
+    private inline fun <T> call(work: (NativeEngine) -> T): T = lock.read {
+        if (released) throw PerigeeException(ErrorCode.Stopped, "the engine is closed")
+        translated { work(native) }
+    }
+
+    override fun loadBundle(targeting: Map<String, String>): String = call { it.loadBundle(entries(targeting)) }
+
+    override fun mount(surface: Int, environment: Environment, input: Any?, headless: Boolean): MountId {
+        val data = input?.let(Protocol::encodeData)
+        return call { it.mount(surface.toUInt(), headless, Protocol.encode(environment), data) }.api()
+    }
+
+    override fun updateInput(mount: MountId, value: Any?) {
+        val data = Protocol.encodeData(value)
+        call { it.updateInput(mount.generated(), data) }
+    }
+
+    override fun dispose(mount: MountId) = call { it.dispose(mount.generated()) }
+
+    private fun send(message: ToEngine) {
+        val bytes = Protocol.encode(message)
+        call { it.receive(bytes) }
+    }
+
+    override fun attach(mount: MountId, listener: MessageListener): Attachment {
+        val target = Target(mount.surface, mount.generation, attachments.incrementAndGet())
+        // The answer may arrive before the call returns.
+        routes[target] = listener
+        try {
+            send(ToEngine.Control(target, ControlKind.Attach, 0))
+        } catch (error: PerigeeException) {
+            routes.remove(target)
+            throw error
+        }
+        routes.keys.removeAll { it.mount == mount && it.attachment < target.attachment }
+        return Connection(target)
+    }
+
+    private inner class Connection(override val target: Target) : Attachment {
+        override fun environment(revision: Long, environment: Environment) =
+            send(ToEngine.Surroundings(target, revision, environment))
+
+        override fun event(
+            node: Long, bindingGeneration: Int, observed: Long, sequence: Long, payload: EventPayload,
+        ) = send(
+            ToEngine.Event(target, node, bindingGeneration, observed, payload.event, sequence, payload.fields),
+        )
+
+        override fun ack(revision: Long) = send(ToEngine.Ack(target, revision))
+        override fun resync(seen: Long) = send(ToEngine.Control(target, ControlKind.Resync, seen))
+        override fun confirmHealthy(seen: Long) = send(ToEngine.Control(target, ControlKind.ConfirmHealthy, seen))
+
+        override fun detach() {
+            routes.remove(target)
+            send(ToEngine.Control(target, ControlKind.Detach, 0))
+        }
+    }
+
+    override fun addListener(listener: MountListener) {
+        listeners += listener
+    }
+
+    override fun removeListener(listener: MountListener) {
+        listeners -= listener
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        call { it.stop() }
+        thread(name = "perigee-close", isDaemon = true) {
+            // Callbacks may still call in meanwhile. They get a typed error.
+            runCatching { native.join() }
+            lock.write {
+                released = true
+                native.close()
+            }
+            routes.clear()
+            listeners.clear()
+        }
+    }
+
+    // The rest runs on the engine thread. Anything that isn't a `PerigeeHostError` is turned into one.
+
+    private fun measure(request: ByteArray): ByteArray = answered {
+        Protocol.encode(text.measure(Protocol.decodeTextRequest(request)))
+    }
+
+    private fun deliver(target: PerigeeTarget, message: ByteArray) = answered {
+        // Without a route it has just been detached, and the engine is about to hear of it.
+        routes[target.api()]?.onMessage(message) ?: Unit
+    }
+
+    private fun notify(event: PerigeeEvent) = answered {
+        val heard = event.api()
+        if (heard.kind == MountEventKind.Failed || heard.kind == MountEventKind.Disposed) {
+            routes.keys.removeAll { it.mount == heard.mount }
+        }
+        var first: Throwable? = null
+        for (listener in listeners) {
+            // Each one hears it, whatever the others do.
+            runCatching { listener.onMountEvent(heard) }.onFailure { first = first ?: it }
+        }
+        first?.let { throw it }
+        Unit
+    }
+}
+
+private typealias PerigeeTarget = dev.perigee.boltffi.generated.PerigeeTarget
+
+private inline fun <T> translated(work: () -> T): T = try {
+    work()
+} catch (error: PerigeeError) {
+    throw PerigeeException(error.code.api(), error.reason)
+} catch (error: FfiException) {
+    throw PerigeeException(ErrorCode.Panicked, error.message.orEmpty())
+}
+
+private inline fun <T> answered(work: () -> T): T = try {
+    work()
+} catch (_: TextUnavailableException) {
+    throw PerigeeHostError.Unavailable
+} catch (error: Throwable) {
+    throw PerigeeHostError.Failed(error.toString())
+}
+
+private fun renderer(controls: List<ControlSpec>, design: String?, overrides: Map<String, String>) =
+    PerigeeRenderer(
+        controls.map {
+            PerigeeControl(it.id, it.design, it.component, it.fingerprint.toULong(), it.behaviors, it.variants)
+        },
+        design, entries(overrides),
+    )
+
+private fun entries(map: Map<String, String>) = map.map { (key, value) -> PerigeeEntry(key, value) }
+
+// The numbers are the same on both sides. `NamesTest` compares the names.
+internal fun PerigeeErrorCode.api() = ErrorCode.entries[value]
+internal fun PerigeeEventKind.api() = MountEventKind.entries[value]
+
+private fun MountId.generated() = PerigeeMount(surface.toUInt(), generation.toUInt())
+private fun PerigeeMount.api() = MountId(surface.toInt(), mountGen.toInt())
+private fun PerigeeTarget.api() = Target(mount.surface.toInt(), mount.mountGen.toInt(), attachment.toLong())
+private fun PerigeeEvent.api() =
+    MountEvent(mount.api(), kind.api(), code, phase, incident.toLong(), message, count.toInt())

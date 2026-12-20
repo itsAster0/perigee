@@ -1,0 +1,5 @@
+# The Compose reference and the experiments are projects of their own.
+modules:
+  - android/perigee-api
+  - android/perigee-boltffi
+  - android/perigee-compose

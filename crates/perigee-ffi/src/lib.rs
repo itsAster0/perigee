@@ -15,8 +15,8 @@ pub use boltffi::{__dart_sync_ffi, __private};
 pub use boltffi::{data, error, export, scaffolding};
 pub use callbacks::{PerigeeHost, PerigeeHostError, PerigeeSink, PerigeeTextPort};
 pub use convert::{
-    PerigeeControl, PerigeeEntry, PerigeeError, PerigeeErrorCode, PerigeeEvent, PerigeeEventKind,
-    PerigeeMount, PerigeeRenderer, PerigeeTarget, PerigeeUsage,
+    PerigeeComponent, PerigeeControl, PerigeeEntry, PerigeeError, PerigeeErrorCode, PerigeeEvent,
+    PerigeeEventKind, PerigeeMount, PerigeeRenderer, PerigeeTarget, PerigeeUsage,
 };
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -98,6 +98,17 @@ impl PerigeeEngine {
             let targeting = convert::entries(targeting);
             let bundle = self.handle.load_bundle(&targeting)?;
             Ok(bundle.hash().to_string())
+        })
+    }
+
+    /// The first one has the number 1 in every message.
+    pub fn components(&self) -> Result<Vec<PerigeeComponent>, PerigeeError> {
+        guard(|| {
+            let component = |(name, control): (&str, Option<&str>)| PerigeeComponent {
+                name: name.to_owned(),
+                control: control.map(str::to_owned),
+            };
+            Ok(self.handle.components().map(component).collect())
         })
     }
 
