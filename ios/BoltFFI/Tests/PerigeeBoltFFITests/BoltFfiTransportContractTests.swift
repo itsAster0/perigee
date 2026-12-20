@@ -651,5 +651,25 @@ final class BoltFfiTransportContractTests: XCTestCase {
         XCTAssertThrowsError(try engine.memoryPressure(.critical))
         freshAtt.detach()
     }
+
+    func testHostConfigStartupThroughPublicApi() throws {
+        let config = HostConfig(
+            dataDir: "/var/mobile/ApplicationSupport",
+            cacheDir: "/var/mobile/Caches",
+            entries: ["z": "last", "a": "first"]
+        )
+        let bundle = try loadBundle("samples/cards/android/assets/cards.bundle")
+        let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()], design: BuiltinsUIKitPlugin.design)
+        let engine = try BoltFfiEngine(
+            bundle: bundle,
+            debug: false,
+            text: TextKit2Port(),
+            controls: registry.controls,
+            design: registry.design,
+            hostConfig: config
+        )
+        defer { engine.closeAndWait() }
+        XCTAssertFalse(try engine.loadBundle().isEmpty)
+    }
 }
 #endif

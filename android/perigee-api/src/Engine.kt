@@ -13,6 +13,13 @@ public enum class ErrorCode {
 /** Compare the [code]. A shrinker may rename or merge classes. */
 public class PerigeeException(public val code: ErrorCode, reason: String) : Exception("$code: $reason")
 
+/** Host-supplied startup paths and key-value configuration forwarded to an app's native bridge. */
+public data class HostConfig(
+    val dataDir: String? = null,
+    val cacheDir: String? = null,
+    val entries: Map<String, String> = emptyMap(),
+)
+
 /** The component with this position, counted from 1, and the ID of the control that draws it. */
 public data class ComponentChoice(val name: String, val control: String?)
 

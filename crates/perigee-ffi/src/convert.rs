@@ -398,6 +398,37 @@ pub struct PerigeeEntry {
     pub value: String,
 }
 
+/// Host-supplied startup paths and key-value configuration passed into an app's bridge.
+#[data]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PerigeeHostConfig {
+    /// App-private persistent storage directory (e.g. Android `filesDir`, iOS `Application Support`).
+    pub data_dir: Option<String>,
+    /// App-private cache directory (e.g. Android `cacheDir`, iOS `Caches`).
+    pub cache_dir: Option<String>,
+    /// Optional app-defined startup entries.
+    pub entries: Vec<PerigeeEntry>,
+}
+
+impl PerigeeHostConfig {
+    /// Converts `entries` into a sorted key-value map.
+    pub fn entries_map(&self) -> BTreeMap<String, String> {
+        self.entries
+            .iter()
+            .map(|entry| (entry.key.clone(), entry.value.clone()))
+            .collect()
+    }
+
+    /// Returns the last value registered under `key`, if any.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|entry| entry.key == key)
+            .map(|entry| entry.value.as_str())
+    }
+}
+
 pub(crate) fn entries(entries: Vec<PerigeeEntry>) -> BTreeMap<String, String> {
     let pair = |entry: PerigeeEntry| (entry.key, entry.value);
     entries.into_iter().map(pair).collect()

@@ -1,6 +1,7 @@
 package dev.perigee.boltffi
 
 import dev.perigee.api.ErrorCode
+import dev.perigee.api.HostConfig
 import dev.perigee.api.MemoryPressure
 import dev.perigee.api.MountId
 import dev.perigee.api.PerigeeException
@@ -372,5 +373,20 @@ class BoltFfiEngineTest {
             textCallback.measureBatch(emptyBatch)
         }
         engine.close()
+    }
+
+    @Test
+    fun host_config_converts_paths_and_sorted_entries() {
+        val generated = HostConfig(
+            dataDir = "/data/user/0/app/files",
+            cacheDir = "/data/user/0/app/cache",
+            entries = mapOf("z" to "last", "a" to "first"),
+        ).generated()
+        assertEquals("/data/user/0/app/files", generated.dataDir)
+        assertEquals("/data/user/0/app/cache", generated.cacheDir)
+        assertEquals(
+            listOf(PerigeeEntry("a", "first"), PerigeeEntry("z", "last")),
+            generated.entries,
+        )
     }
 }

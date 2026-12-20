@@ -7,6 +7,7 @@ import dev.perigee.api.ControlSpec
 import dev.perigee.api.Environment
 import dev.perigee.api.ErrorCode
 import dev.perigee.api.EventPayload
+import dev.perigee.api.HostConfig
 import dev.perigee.api.MemoryPressure
 import dev.perigee.api.MessageListener
 import dev.perigee.api.MountEvent
@@ -30,6 +31,7 @@ import dev.perigee.boltffi.generated.PerigeeErrorCode
 import dev.perigee.boltffi.generated.PerigeeEvent
 import dev.perigee.boltffi.generated.PerigeeEventKind
 import dev.perigee.boltffi.generated.PerigeeHost
+import dev.perigee.boltffi.generated.PerigeeHostConfig
 import dev.perigee.boltffi.generated.PerigeeHostError
 import dev.perigee.boltffi.generated.PerigeeMount
 import dev.perigee.boltffi.generated.PerigeeRenderer
@@ -115,8 +117,17 @@ class BoltFfiEngine internal constructor(
         overrides: Map<String, String> = emptyMap(),
         bundle: ByteArray,
         debug: Boolean,
+        hostConfig: HostConfig = HostConfig(),
     ) : this(text, controls, design, overrides, start = { renderer, port, sink, host ->
-        dev.perigee.boltffi.generated.perigeeEngine(renderer, bundle, debug, port, sink, host)
+        dev.perigee.boltffi.generated.perigeeEngine(
+            renderer,
+            bundle,
+            debug,
+            hostConfig.generated(),
+            port,
+            sink,
+            host,
+        )
     })
 
     internal constructor(
@@ -344,6 +355,8 @@ private fun renderer(controls: List<ControlSpec>, design: String?, overrides: Ma
 
 private fun entries(map: Map<String, String>) =
     map.entries.sortedBy { it.key }.map { (key, value) -> PerigeeEntry(key, value) }
+
+internal fun HostConfig.generated() = PerigeeHostConfig(dataDir, cacheDir, entries(entries))
 
 // The numbers are the same on both sides. `NamesTest` compares the names.
 internal fun PerigeeErrorCode.api() = ErrorCode.entries[value]

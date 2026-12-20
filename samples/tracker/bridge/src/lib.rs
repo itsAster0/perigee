@@ -12,8 +12,8 @@ use std::sync::Arc;
 use perigee_builtins::{BundledAssets, Components};
 use perigee_core::{Admission, EngineBuilder, EngineConfig, GrantPolicy, Limits};
 use perigee_ffi::{
-    Callbacks, PerigeeEngine, PerigeeError, PerigeeErrorCode, PerigeeHost, PerigeeRenderer,
-    PerigeeSink, PerigeeTextPort, export, guard, platform,
+    Callbacks, PerigeeEngine, PerigeeError, PerigeeErrorCode, PerigeeHost, PerigeeHostConfig,
+    PerigeeRenderer, PerigeeSink, PerigeeTextPort, export, guard, platform,
 };
 use perigee_luau::LuauFactory;
 use tracker_repo::TrackerRepoPlugin;
@@ -24,6 +24,7 @@ pub fn perigee_engine(
     renderer: PerigeeRenderer,
     bundle: Vec<u8>,
     debug: bool,
+    _host_config: PerigeeHostConfig,
     text: Arc<dyn PerigeeTextPort>,
     sink: Arc<dyn PerigeeSink>,
     host: Arc<dyn PerigeeHost>,

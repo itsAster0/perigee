@@ -723,8 +723,8 @@ use std::sync::Arc;
 use perigee_builtins::{{BundledAssets, Components}};
 use perigee_core::{{Admission, EngineBuilder, EngineConfig, Limits}};
 use perigee_ffi::{{
-    Callbacks, PerigeeEngine, PerigeeError, PerigeeErrorCode, PerigeeHost, PerigeeRenderer,
-    PerigeeSink, PerigeeTextPort, export, guard, platform,
+    Callbacks, PerigeeEngine, PerigeeError, PerigeeErrorCode, PerigeeHost, PerigeeHostConfig,
+    PerigeeRenderer, PerigeeSink, PerigeeTextPort, export, guard, platform,
 }};
 use perigee_luau::LuauFactory;
 
@@ -734,11 +734,13 @@ pub fn perigee_engine(
     renderer: PerigeeRenderer,
     bundle: Vec<u8>,
     debug: bool,
+    host_config: PerigeeHostConfig,
     text: Arc<dyn PerigeeTextPort>,
     sink: Arc<dyn PerigeeSink>,
     host: Arc<dyn PerigeeHost>,
 ) -> Result<PerigeeEngine, PerigeeError> {{
     guard(|| {{
+        let _ = &host_config;
         let admission = Admission::new(Limits::default())
             .map_err(|error| PerigeeError::new(PerigeeErrorCode::Invalid, &error))?;
         let builder = EngineBuilder::new(EngineConfig {{
@@ -908,6 +910,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.View
+import dev.perigee.api.HostConfig
 import dev.perigee.api.MountEventKind
 import dev.perigee.api.PerigeeEngine
 import dev.perigee.api.PerigeeException
@@ -960,6 +963,10 @@ class MainActivity : Activity() {{
                 )
                 val textPort = ViewTextPort(appContext)
                 val bundle = appContext.assets.open(BUNDLE_ASSET).use {{ it.readBytes() }}
+                val hostConfig = HostConfig(
+                    dataDir = appContext.filesDir.absolutePath,
+                    cacheDir = appContext.cacheDir.absolutePath,
+                )
                 val started = BoltFfiEngine(
                     textPort,
                     registry.controls,
@@ -967,6 +974,7 @@ class MainActivity : Activity() {{
                     registry.overrides,
                     bundle = bundle,
                     debug = isDebuggable,
+                    hostConfig = hostConfig,
                 )
                 runCatching {{ started.loadBundle() }}.onFailure {{ started.close() }}.getOrThrow()
                 Triple(started, textPort, registry)
@@ -1061,6 +1069,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import dev.perigee.api.HostConfig
 import dev.perigee.api.MountEventKind
 import dev.perigee.api.PerigeeEngine
 import dev.perigee.api.PerigeeException
@@ -1109,6 +1118,10 @@ class MainActivity : ComponentActivity() {{
                 )
                 val textPort = ComposeTextPort(appContext)
                 val bundle = appContext.assets.open(BUNDLE_ASSET).use {{ it.readBytes() }}
+                val hostConfig = HostConfig(
+                    dataDir = appContext.filesDir.absolutePath,
+                    cacheDir = appContext.cacheDir.absolutePath,
+                )
                 val started = BoltFfiEngine(
                     textPort,
                     registry.controls,
@@ -1116,6 +1129,7 @@ class MainActivity : ComponentActivity() {{
                     registry.overrides,
                     bundle = bundle,
                     debug = isDebuggable,
+                    hostConfig = hostConfig,
                 )
                 runCatching {{ started.loadBundle() }}.onFailure {{ started.close() }}.getOrThrow()
                 Triple(started, textPort, registry)
@@ -1441,12 +1455,16 @@ final class MainViewController: UIViewController {{
             plugins: [BuiltinsUIKitPlugin()],
             design: BuiltinsUIKitPlugin.design
         )
+        let fm = FileManager.default
+        let dataDir = try? fm.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true).path
+        let cacheDir = fm.urls(for: .cachesDirectory, in: .userDomainMask).first?.path
         let engine = try BoltFfiEngine(
             bundle: bundle,
             debug: false,
             text: port,
             controls: registry.controls,
-            design: registry.design
+            design: registry.design,
+            hostConfig: HostConfig(dataDir: dataDir, cacheDir: cacheDir)
         )
         do {{
             _ = try engine.loadBundle()

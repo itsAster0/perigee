@@ -16,7 +16,8 @@ pub use boltffi::{data, error, export, scaffolding};
 pub use callbacks::{PerigeeHost, PerigeeHostError, PerigeeSink, PerigeeTextPort};
 pub use convert::{
     PerigeeComponent, PerigeeControl, PerigeeEntry, PerigeeError, PerigeeErrorCode, PerigeeEvent,
-    PerigeeEventKind, PerigeeMount, PerigeeRenderer, PerigeeTarget, PerigeeUsage,
+    PerigeeEventKind, PerigeeHostConfig, PerigeeMount, PerigeeRenderer, PerigeeTarget,
+    PerigeeUsage,
 };
 
 use std::panic::{AssertUnwindSafe, catch_unwind};

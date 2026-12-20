@@ -758,5 +758,17 @@ final class BoltFfiCloseConcurrencyTests: XCTestCase {
             }
         }
     }
+
+    func testMakeNativeHostConfigSortsEntries() {
+        let native = makeNativeHostConfig(HostConfig(
+            dataDir: "/var/mobile/ApplicationSupport",
+            cacheDir: "/var/mobile/Caches",
+            entries: ["z": "last", "a": "first"]
+        ))
+        XCTAssertEqual(native.dataDir, "/var/mobile/ApplicationSupport")
+        XCTAssertEqual(native.cacheDir, "/var/mobile/Caches")
+        XCTAssertEqual(native.entries.map(\.key), ["a", "z"])
+        XCTAssertEqual(native.entries.map(\.value), ["first", "last"])
+    }
 }
 #endif

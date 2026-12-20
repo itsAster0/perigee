@@ -643,3 +643,33 @@ fn headless_exports_validate_channels_data_and_grants() {
         PerigeeErrorCode::Stopped
     );
 }
+
+#[test]
+fn host_config_exposes_paths_and_entries() {
+    let config = perigee_ffi::PerigeeHostConfig {
+        data_dir: Some("/app/data".into()),
+        cache_dir: Some("/app/cache".into()),
+        entries: vec![
+            perigee_ffi::PerigeeEntry {
+                key: "channel".into(),
+                value: "beta".into(),
+            },
+            perigee_ffi::PerigeeEntry {
+                key: "channel".into(),
+                value: "stable".into(),
+            },
+            perigee_ffi::PerigeeEntry {
+                key: "env".into(),
+                value: "prod".into(),
+            },
+        ],
+    };
+    assert_eq!(config.data_dir.as_deref(), Some("/app/data"));
+    assert_eq!(config.cache_dir.as_deref(), Some("/app/cache"));
+    assert_eq!(config.get("channel"), Some("stable"));
+    assert_eq!(config.get("env"), Some("prod"));
+    assert_eq!(config.get("missing"), None);
+    let map = config.entries_map();
+    assert_eq!(map.get("channel").map(String::as_str), Some("stable"));
+    assert_eq!(map.get("env").map(String::as_str), Some("prod"));
+}

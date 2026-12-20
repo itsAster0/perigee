@@ -17,12 +17,14 @@ internal typealias NativeEntry = PerigeeTrackerBridge.PerigeeEntry
 internal typealias NativeTextPort = PerigeeTrackerBridge.PerigeeTextPort
 internal typealias NativeSink = PerigeeTrackerBridge.PerigeeSink
 internal typealias NativeHost = PerigeeTrackerBridge.PerigeeHost
+internal typealias NativeHostConfig = PerigeeTrackerBridge.PerigeeHostConfig
 internal typealias NativeFfiError = PerigeeTrackerBridge.FfiError
 internal typealias NativeUsage = PerigeeTrackerBridge.PerigeeUsage
 private func startNativeBridge(
     renderer: NativeRenderer,
     bundle: Data,
     debug: Bool,
+    hostConfig: NativeHostConfig,
     text: NativeTextPort,
     sink: NativeSink,
     host: NativeHost
@@ -31,6 +33,7 @@ private func startNativeBridge(
         renderer: renderer,
         bundle: bundle,
         debug: debug,
+        hostConfig: hostConfig,
         text: text,
         sink: sink,
         host: host
@@ -53,12 +56,14 @@ internal typealias NativeEntry = PerigeeBridge.PerigeeEntry
 internal typealias NativeTextPort = PerigeeBridge.PerigeeTextPort
 internal typealias NativeSink = PerigeeBridge.PerigeeSink
 internal typealias NativeHost = PerigeeBridge.PerigeeHost
+internal typealias NativeHostConfig = PerigeeBridge.PerigeeHostConfig
 internal typealias NativeFfiError = PerigeeBridge.FfiError
 internal typealias NativeUsage = PerigeeBridge.PerigeeUsage
 private func startNativeBridge(
     renderer: NativeRenderer,
     bundle: Data,
     debug: Bool,
+    hostConfig: NativeHostConfig,
     text: NativeTextPort,
     sink: NativeSink,
     host: NativeHost
@@ -67,6 +72,7 @@ private func startNativeBridge(
         renderer: renderer,
         bundle: bundle,
         debug: debug,
+        hostConfig: hostConfig,
         text: text,
         sink: sink,
         host: host
@@ -527,8 +533,10 @@ public final class BoltFfiEngine: PerigeeAPI.PerigeeEngine, HeadlessEngine, @unc
         text: TextPort,
         controls: [ControlSpec],
         design: String? = nil,
-        overrides: [String: String] = [:]
+        overrides: [String: String] = [:],
+        hostConfig: HostConfig = HostConfig()
     ) throws {
+        let nativeHostConfig = makeNativeHostConfig(hostConfig)
         try self.init(
             text: text,
             controls: controls,
@@ -539,6 +547,7 @@ public final class BoltFfiEngine: PerigeeAPI.PerigeeEngine, HeadlessEngine, @unc
                     renderer: renderer,
                     bundle: bundle,
                     debug: debug,
+                    hostConfig: nativeHostConfig,
                     text: textPort,
                     sink: sink,
                     host: host
@@ -857,6 +866,14 @@ private func makeNativeRenderer(
 
 private func makeEntries(_ map: [String: String]) -> [NativeEntry] {
     map.keys.sorted().map { NativeEntry(key: $0, value: map[$0]!) }
+}
+
+internal func makeNativeHostConfig(_ config: HostConfig) -> NativeHostConfig {
+    NativeHostConfig(
+        dataDir: config.dataDir,
+        cacheDir: config.cacheDir,
+        entries: makeEntries(config.entries)
+    )
 }
 
 internal extension NativeErrorCode {

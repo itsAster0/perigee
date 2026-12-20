@@ -35,6 +35,23 @@ public struct PerigeeError: Error, Equatable, CustomStringConvertible, Sendable 
     }
 }
 
+/// Host-supplied startup paths and key-value configuration forwarded to an app's native bridge.
+public struct HostConfig: Equatable, Hashable, Sendable {
+    public var dataDir: String?
+    public var cacheDir: String?
+    public var entries: [String: String]
+
+    public init(
+        dataDir: String? = nil,
+        cacheDir: String? = nil,
+        entries: [String: String] = [:]
+    ) {
+        self.dataDir = dataDir
+        self.cacheDir = cacheDir
+        self.entries = entries
+    }
+}
+
 /// Component entry in engine numbering order (1-based on the wire) and its selected control ID.
 public struct ComponentChoice: Equatable, Hashable, Sendable {
     public let name: String
