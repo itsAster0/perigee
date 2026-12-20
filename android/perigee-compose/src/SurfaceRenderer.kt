@@ -84,6 +84,7 @@ internal class SurfaceRenderer(
 
         override fun send(node: Long, generation: Int, payload: EventPayload) {
             if (!live || paused) return
+            if (ending && good == 0L) return
             // The store is empty by the time a control cleans up.
             val observed = if (ending) good else store.revision
             val send = {
@@ -277,9 +278,10 @@ internal class SurfaceRenderer(
 
     fun confirmHealthy() {
         val connection = connection ?: return
-        if (!connection.live || presented == 0L) return
+        val revision = presented
+        if (!connection.live || revision == 0L) return
         try {
-            connection.attachment.confirmHealthy(connection.seen)
+            connection.attachment.confirmHealthy(revision)
             allowance.reset()
         } catch (_: PerigeeException) {
             // Too late. Another renderer has to confirm it.

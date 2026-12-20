@@ -250,7 +250,7 @@ internal object ScrollBinding : ComponentBinding<ScrollProps> {
             ScrollAxis.Horizontal -> Modifier.horizontalScroll(state)
         }
         val extent = Modifier.layout { measurable, constraints ->
-            val content = node.node.place.content
+            val content = node.contentSize
             val width = content?.width ?: constraints.minWidth
             val height = content?.height ?: constraints.minHeight
             val placeable = measurable.measure(exactly(width, height))

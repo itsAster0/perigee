@@ -227,6 +227,28 @@ class M2ControlsTest {
         assertEquals(TextRange(0, 2), clamped.selection)
         assertEquals(TextRange(1, 2), clamped.composition)
 
+        // UTF-16 surrogate pair boundary clamping: never land between high and low surrogate of "😀".
+        val emojiText = "A\uD83D\uDE00B" // length 4: 'A'(0), high(1), low(2), 'B'(3)
+        val clampedEmoji = TextInputEditorState.clampSelection(
+            TextFieldValue(
+                text = emojiText,
+                selection = TextRange(2, 2),
+                composition = TextRange(1, 2),
+            ),
+        )
+        assertEquals(TextRange(1, 1), clampedEmoji.selection, "cursor mid-surrogate must step back to 1")
+        assertEquals(TextRange(1, 1), clampedEmoji.composition, "composition mid-surrogate must step back to 1")
+
+        // Reversed TextRange selection normalizes start <= end in EditEmission and clamps mid-surrogate.
+        val emojiState = TextInputEditorState(initialText = emojiText, initialSeq = 0)
+        val reversedEdit = emojiState.onUserValueChange(
+            TextFieldValue(text = emojiText, selection = TextRange(4, 2)),
+        )
+        assertNotNull(reversedEdit)
+        assertEquals(TextRange(4, 1), emojiState.fieldValue.selection)
+        assertEquals(1, reversedEdit.selectionStart, "emitted selectionStart must be normalized min")
+        assertEquals(4, reversedEdit.selectionEnd, "emitted selectionEnd must be normalized max")
+
         // reset() clears local draft, sequence counters and deferred replacement.
         assertFalse(state.applyProgrammatic(text = "x", editSeq = 44))
         state.reset(initialText = "fresh", initialSeq = 0)
@@ -462,8 +484,8 @@ class M2ControlsTest {
             look = Look(ScreenProps(title = "Details", canDismiss = false, routeId = "details"), dev.perigee.api.SharedProps(), emptyList(), stackEmitter),
             place = Place(M2_RECT, null),
         )
-        assertEquals(screenNode, activeStackChild(listOf(screenNode), "details"))
-        assertFalse(effectiveStackCanDismiss(stackNode.look.props as StackProps, screenNode))
+        assertEquals(screenNode.scope, activeStackChild(listOf(screenNode.scope), "details"))
+        assertFalse(effectiveStackCanDismiss(stackNode.look.props as StackProps, screenNode.scope))
 
         val controller = StackBackController()
         // Blocked back emits onBackBlocked only.
@@ -835,10 +857,21 @@ class M2ControlsTest {
 
         // Initial exact placement imposes the 200x48 engine estimate; measureTextInput must
         // measure natural height (132) instead of echoing 48, while keeping outer layout 200x48.
-        val initialResult = measureScope.measureTextInput(inputScope, reporter, fakeField, exactly(200, 48))
+        // Reporting must NOT run synchronously inside measureTextInput; it dispatches on flush.
+        val scheduledFlushes = ArrayDeque<() -> Unit>()
+        fun flushScheduled() {
+            while (scheduledFlushes.isNotEmpty()) scheduledFlushes.removeFirst()()
+        }
+
+        val initialResult = measureScope.measureTextInput(
+            inputScope, reporter, fakeField, exactly(200, 48), schedule = { scheduledFlushes += it },
+        )
         assertEquals(200, initialResult.width)
         assertEquals(48, initialResult.height)
         assertEquals(Constraints(200, 200, 0, Constraints.Infinity), lastChildConstraints)
+        assertEquals(emptyList(), engine.sent, "must not call synchronous FFI during Compose measure")
+        assertEquals(1, scheduledFlushes.size)
+        flushScheduled()
         assertEquals(
             listOf<ToEngine>(
                 ToEngine.IslandReport(target, node = 9, environment = 1, measureRev = 11L, sequence = 1L, widthPx = 200, heightPx = 132),
@@ -847,7 +880,7 @@ class M2ControlsTest {
         )
         engine.sent.clear()
 
-        // Engine adopts 200x132 under the same measureRev: no duplicate report.
+        // Engine adopts 200x132 under the same measureRev: no duplicate report or flush scheduled.
         renderer.receiveForTest(
             ToRenderer.Batch(
                 target = target,
@@ -858,16 +891,29 @@ class M2ControlsTest {
             ),
         )
         engine.sent.clear()
-        val settledResult = measureScope.measureTextInput(inputScope, reporter, fakeField, exactly(200, 132))
+        val settledResult = measureScope.measureTextInput(
+            inputScope, reporter, fakeField, exactly(200, 132), schedule = { scheduledFlushes += it },
+        )
         assertEquals(200, settledResult.width)
         assertEquals(132, settledResult.height)
+        assertEquals(0, scheduledFlushes.size)
+        flushScheduled()
         assertEquals(emptyList(), engine.sent.filterIsInstance<ToEngine.IslandReport>())
 
-        // Multiline edit grows natural height while exact placement is still 200x132.
+        // Multiple measure passes before flush coalesce into a single report with the latest size.
+        naturalHeight = 160
+        measureScope.measureTextInput(
+            inputScope, reporter, fakeField, exactly(200, 132), schedule = { scheduledFlushes += it },
+        )
         naturalHeight = 180
-        val grownResult = measureScope.measureTextInput(inputScope, reporter, fakeField, exactly(200, 132))
+        val grownResult = measureScope.measureTextInput(
+            inputScope, reporter, fakeField, exactly(200, 132), schedule = { scheduledFlushes += it },
+        )
         assertEquals(200, grownResult.width)
         assertEquals(132, grownResult.height)
+        assertEquals(1, scheduledFlushes.size, "multiple measure passes coalesce into one scheduled flush")
+        assertEquals(emptyList(), engine.sent)
+        flushScheduled()
         assertEquals(
             listOf<ToEngine>(
                 ToEngine.IslandReport(target, node = 9, environment = 1, measureRev = 11L, sequence = 2L, widthPx = 200, heightPx = 180),
@@ -878,7 +924,10 @@ class M2ControlsTest {
 
         // Deleting lines shrinks natural height back down despite taller exact placement 200x180.
         naturalHeight = 56
-        measureScope.measureTextInput(inputScope, reporter, fakeField, exactly(200, 180))
+        measureScope.measureTextInput(
+            inputScope, reporter, fakeField, exactly(200, 180), schedule = { scheduledFlushes += it },
+        )
+        flushScheduled()
         assertEquals(
             listOf<ToEngine>(
                 ToEngine.IslandReport(target, node = 9, environment = 1, measureRev = 11L, sequence = 3L, widthPx = 200, heightPx = 56),
@@ -898,7 +947,10 @@ class M2ControlsTest {
             ),
         )
         engine.sent.clear()
-        measureScope.measureTextInput(inputScope, reporter, fakeField, exactly(200, 56))
+        measureScope.measureTextInput(
+            inputScope, reporter, fakeField, exactly(200, 56), schedule = { scheduledFlushes += it },
+        )
+        flushScheduled()
         assertEquals(
             listOf<ToEngine>(
                 ToEngine.IslandReport(target, node = 9, environment = 1, measureRev = 12L, sequence = 1L, widthPx = 200, heightPx = 56),
@@ -908,12 +960,18 @@ class M2ControlsTest {
         engine.sent.clear()
 
         // Repeating the same (measureRev, size) does not duplicate the fresh report.
-        measureScope.measureTextInput(inputScope, reporter, fakeField, exactly(200, 56))
+        measureScope.measureTextInput(
+            inputScope, reporter, fakeField, exactly(200, 56), schedule = { scheduledFlushes += it },
+        )
+        flushScheduled()
         assertEquals(emptyList(), engine.sent.filterIsInstance<ToEngine.IslandReport>())
 
         // Non-positive dimensions or null measureRev are ignored.
         naturalHeight = 0
-        measureScope.measureTextInput(inputScope, reporter, fakeField, exactly(200, 56))
+        measureScope.measureTextInput(
+            inputScope, reporter, fakeField, exactly(200, 56), schedule = { scheduledFlushes += it },
+        )
+        flushScheduled()
         assertEquals(emptyList(), engine.sent.filterIsInstance<ToEngine.IslandReport>())
 
         renderer.stop()

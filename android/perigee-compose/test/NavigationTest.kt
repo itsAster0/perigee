@@ -241,12 +241,13 @@ class NavigationTest {
         assertEquals(PropValue.Whole(7), reconnectEvents[0].payload[1])
         assertEquals(PropValue.Choice(StackOnTransitionPhase.Cancel.ordinal), reconnectEvents[0].payload[2])
 
-        // 4. Removing the Stack node via Op.Remove while a predictive back is active emits Cancel and removes state.
+        // 4. Reconnect also advanced nextToken past orphaned pendingToken (7 -> 8), and removing
+        // the Stack node via Op.Remove while a predictive back is active emits Cancel and removes state.
         @Suppress("UNCHECKED_CAST")
         val scope2 = renderer2.store[1]!!.scope as NodeScope<StackProps>
         val controller2 = StackBinding.controllerFor(scope2)
         engine.sent.clear()
-        assertEquals(1, controller2.beginPredictiveBack(canDismiss = true, scope2.emitter))
+        assertEquals(8, controller2.beginPredictiveBack(canDismiss = true, scope2.emitter))
         renderer2.receiveForTest(
             ToRenderer.Batch(
                 target = target2,
@@ -259,8 +260,133 @@ class NavigationTest {
         assertNull(controller2.activeToken)
         val removeEvents = engine.sent.filterIsInstance<ToEngine.Event>()
         assertEquals(2, removeEvents.size)
+        assertEquals(PropValue.Whole(8), removeEvents[0].payload[1])
+        assertEquals(PropValue.Whole(8), removeEvents[1].payload[1])
         assertEquals(PropValue.Choice(StackOnTransitionPhase.Cancel.ordinal), removeEvents[1].payload[2])
         renderer2.stop()
+    }
+
+    @Test
+    fun stack_back_controller_cancels_in_flight_token_when_active_route_changes_while_predictable() {
+        val link = RecordingLink()
+        val emitter = Emitter(
+            link,
+            node = 10L,
+            binding = Binding(1, navEventMask(StackCodec.ON_BACK_BLOCKED, StackCodec.ON_TRANSITION)),
+        )
+        val controller = StackBackController()
+
+        // Initial route sync registers active route (node 2, "detail") without spurious events.
+        assertNull(controller.syncRoute(activeNodeId = 2L, activeId = "detail", canPredictBack = true, emitter = emitter))
+        assertEquals(emptyList(), link.events)
+
+        // Start predictive back on route (node 2, "detail").
+        assertEquals(1, controller.beginPredictiveBack(canDismiss = true, emitter))
+        // Re-syncing the same route while canPredictBack stays true keeps the active token alive.
+        assertNull(controller.syncRoute(activeNodeId = 2L, activeId = "detail", canPredictBack = true, emitter = emitter))
+        assertEquals(1, controller.activeToken)
+
+        // Changing activeNodeId (2 -> 3) while canPredictBack stays true cancels token 1!
+        assertEquals(1, controller.syncRoute(activeNodeId = 3L, activeId = "detail", canPredictBack = true, emitter = emitter))
+        assertNull(controller.activeToken)
+        assertEquals(
+            listOf(
+                1 to StackOnTransitionPhase.Begin.ordinal,
+                1 to StackOnTransitionPhase.Cancel.ordinal,
+            ),
+            link.events.map {
+                (it.third.fields.getValue(1) as PropValue.Whole).value to
+                    (it.third.fields.getValue(2) as PropValue.Choice).index
+            },
+        )
+        link.events.clear()
+
+        // Changing props.activeId ("detail" -> "settings") while canPredictBack stays true cancels token 2!
+        assertEquals(2, controller.beginPredictiveBack(canDismiss = true, emitter))
+        assertEquals(2, controller.syncRoute(activeNodeId = 3L, activeId = "settings", canPredictBack = true, emitter = emitter))
+        assertNull(controller.activeToken)
+        assertEquals(
+            listOf(
+                2 to StackOnTransitionPhase.Begin.ordinal,
+                2 to StackOnTransitionPhase.Cancel.ordinal,
+            ),
+            link.events.map {
+                (it.third.fields.getValue(1) as PropValue.Whole).value to
+                    (it.third.fields.getValue(2) as PropValue.Choice).index
+            },
+        )
+    }
+
+    @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+    @Test
+    fun sheet_confirmValueChange_respects_updated_dismiss_detent_and_emitter() {
+        val link1 = RecordingLink()
+        val link2 = RecordingLink()
+        val emitter1 = Emitter(
+            link1,
+            node = 5L,
+            binding = Binding(
+                1,
+                navEventMask(
+                    dev.perigee.builtins.generated.SheetCodec.ON_DISMISS,
+                    dev.perigee.builtins.generated.SheetCodec.ON_BACK_BLOCKED,
+                ),
+            ),
+        )
+        val emitter2 = Emitter(
+            link2,
+            node = 5L,
+            binding = Binding(
+                2,
+                navEventMask(
+                    dev.perigee.builtins.generated.SheetCodec.ON_DISMISS,
+                    dev.perigee.builtins.generated.SheetCodec.ON_BACK_BLOCKED,
+                ),
+            ),
+        )
+
+        // Initially dismissible and allowing partial expand.
+        assertTrue(
+            dev.perigee.builtins.confirmSheetValueChange(
+                androidx.compose.material3.SheetValue.Hidden,
+                canDismiss = true,
+                skipPartial = false,
+                emitter = emitter1,
+            ),
+        )
+        assertTrue(
+            dev.perigee.builtins.confirmSheetValueChange(
+                androidx.compose.material3.SheetValue.PartiallyExpanded,
+                canDismiss = true,
+                skipPartial = false,
+                emitter = emitter1,
+            ),
+        )
+
+        // Updated to non-dismissible, skipping partial, and rebound to emitter2.
+        assertEquals(
+            false,
+            dev.perigee.builtins.confirmSheetValueChange(
+                androidx.compose.material3.SheetValue.Hidden,
+                canDismiss = false,
+                skipPartial = true,
+                emitter = emitter2,
+            ),
+        )
+        assertEquals(
+            false,
+            dev.perigee.builtins.confirmSheetValueChange(
+                androidx.compose.material3.SheetValue.PartiallyExpanded,
+                canDismiss = false,
+                skipPartial = true,
+                emitter = emitter2,
+            ),
+        )
+        assertEquals(emptyList(), link1.events)
+        assertEquals(
+            listOf(dev.perigee.builtins.generated.SheetCodec.ON_BACK_BLOCKED),
+            link2.events.map { it.third.event },
+        )
     }
 
     @Test

@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import dev.perigee.api.ControlMetrics
@@ -70,6 +71,7 @@ class SurfaceHost internal constructor(
     internal val themeClock = ThemeClock()
     private var input: Any? = input
     private var disposed = false
+    private var terminalFailure = false
 
     var mount by mutableStateOf<MountId?>(null)
         private set
@@ -103,17 +105,27 @@ class SurfaceHost internal constructor(
         engine.addListener(listener)
     }
 
+    private fun failTerminally(surfaceProblem: SurfaceProblem) {
+        terminalFailure = true
+        problem = surfaceProblem
+        renderer?.stop()
+        renderer = null
+        mount?.let(::end)
+        mount = null
+    }
+
     private fun heard(event: MountEvent) {
         when (event.kind) {
             MountEventKind.Failed, MountEventKind.BlockedFallback -> {
                 problem = SurfaceProblem(event.code, event.message)
                 if (event.kind == MountEventKind.Failed) {
+                    terminalFailure = true
                     mount = null
                     renderer?.stop()
                     renderer = null
                 }
             }
-            MountEventKind.Resumed -> problem = null
+            MountEventKind.Resumed -> if (!terminalFailure) problem = null
             MountEventKind.Disposed -> mount = null
             // Another attachment is all it needs.
             MountEventKind.RendererLost -> renderer?.recover(event.message)
@@ -130,12 +142,12 @@ class SurfaceHost internal constructor(
         fun offer(surroundings: Surroundings) {
             if (ended || host.activeLease !== this) return
             if (surroundings.environment.width <= 0 || surroundings.environment.height <= 0) return
-            if (host.disposed || host.problem != null && host.mount == null) return
+            if (host.disposed || host.terminalFailure || host.problem != null && host.mount == null) return
             host.lastSurroundings = surroundings
             val current = host.renderer ?: run {
                 val mount = host.mount ?: host.start(surroundings) ?: return
                 val made = SurfaceRenderer(
-                    host.engine, mount, host.components, host.post, { host.problem = it }, host.repairAllowance,
+                    host.engine, mount, host.components, host.post, host::failTerminally, host.repairAllowance,
                 )
                 host.renderer = made
                 made.offer(surroundings)
@@ -200,31 +212,33 @@ class SurfaceHost internal constructor(
         if (nextSurroundings != null) lastSurroundings = nextSurroundings
 
         val rollback: (String) -> Unit = rollback@{ reason ->
+            if (disposed || mount != currentMount) return@rollback
             activeDesign = prevDesign
             components = prevComponents
             controls = prevControls
             selectionKey = prevKey
-            if (prevSurroundings != null) lastSurroundings = prevSurroundings
+            val rollbackSurroundings = (lastSurroundings ?: prevSurroundings)?.let {
+                preparedSurroundings(it, prevControls, prevKey)
+            }
+            if (rollbackSurroundings != null) lastSurroundings = rollbackSurroundings
             try {
                 prepare(currentMount, prevDesign, prevComponents)
             } catch (error: PerigeeException) {
-                renderer = null
-                problem = SurfaceProblem(error.code.name.lowercase(), error.message.orEmpty())
+                failTerminally(SurfaceProblem(error.code.name.lowercase(), error.message.orEmpty()))
                 return@rollback
             }
             val restored = SurfaceRenderer(
-                engine, currentMount, prevComponents, post, { problem = it }, repairAllowance,
+                engine, currentMount, prevComponents, post, ::failTerminally, repairAllowance,
             )
             renderer = restored
-            prevSurroundings?.let(restored::offer)
+            rollbackSurroundings?.let(restored::offer)
             if (!restored.start()) {
-                renderer = null
-                problem = SurfaceProblem("renderer", reason)
+                failTerminally(SurfaceProblem("renderer", reason))
             }
         }
 
         val takeover = SurfaceRenderer(
-            engine, currentMount, nextComponents, post, { problem = it }, repairAllowance,
+            engine, currentMount, nextComponents, post, ::failTerminally, repairAllowance,
             onTakeoverFailed = rollback,
         )
         renderer = takeover
@@ -242,7 +256,11 @@ class SurfaceHost internal constructor(
         nextKey: String,
     ): Surroundings {
         val text = textPort.environment(
-            base.text.styles, base.text.density, base.text.typefaces, nextControls, nextKey,
+            base.text.styles,
+            base.text.density,
+            base.text.typefaces,
+            DEFAULT_CONTROL_METRICS + nextControls,
+            nextKey,
         )
         return base.copy(
             environment = base.environment.copy(fontRevision = text.fontRevision, metrics = text.metrics),
@@ -270,6 +288,7 @@ class SurfaceHost internal constructor(
             }
         }
     } catch (error: PerigeeException) {
+        terminalFailure = true
         problem = SurfaceProblem(error.code.name.lowercase(), error.message.orEmpty())
         null
     }
@@ -297,6 +316,7 @@ class SurfaceHost internal constructor(
         mount?.let(::end)
         mount = null
         repairAllowance.reset()
+        terminalFailure = false
         attempt += 1
         problem = null
     }
@@ -330,6 +350,50 @@ private fun postToMain(work: () -> Unit) {
 
 /** The published text environment, as a function so that only its readers follow it. */
 internal val LocalTextEnvironment = staticCompositionLocalOf<() -> TextEnvironment> { error("no Perigee surface") }
+
+/**
+ * Snapshot of Perigee's surface composition context (logical theme, text environment and font
+ * resolver) captured outside a separate window such as a modal dialog or bottom sheet.
+ */
+@Stable
+class PerigeeModalContext internal constructor(
+    private val theme: ThemeScope,
+    private val text: () -> TextEnvironment,
+    private val fonts: FontFamily.Resolver,
+) {
+    @Composable
+    internal fun Provide(content: @Composable () -> Unit) {
+        CompositionLocalProvider(
+            LocalTheme provides theme,
+            LocalTextEnvironment provides text,
+            LocalFontFamilyResolver provides fonts,
+            content = content,
+        )
+    }
+}
+
+/** Captures the active Perigee surface context so it can be re-provided inside a modal window. */
+@Composable
+fun rememberPerigeeModalContext(): PerigeeModalContext {
+    val theme = LocalTheme.current
+    val text = LocalTextEnvironment.current
+    val fonts = LocalFontFamilyResolver.current
+    return remember(theme, text, fonts) { PerigeeModalContext(theme, text, fonts) }
+}
+
+/**
+ * Re-provides Perigee's logical theme, text environment and font resolver inside a separate
+ * window (such as a modal dialog or bottom sheet). Capture [context] with
+ * [rememberPerigeeModalContext] outside the window when nested overrides must cross window
+ * boundaries, or omit it to forward the current composition context.
+ */
+@Composable
+fun ProvidePerigeeModalContext(
+    context: PerigeeModalContext = rememberPerigeeModalContext(),
+    content: @Composable () -> Unit,
+) {
+    context.Provide(content)
+}
 
 /**
  * Shows a mounted screen and fills the space it gets. If there is nothing to show, it shows

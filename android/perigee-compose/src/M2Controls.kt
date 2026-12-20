@@ -2,6 +2,8 @@ package dev.perigee.builtins
 
 import android.content.Context
 import android.graphics.drawable.BitmapDrawable
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -20,6 +22,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -42,7 +45,9 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CollectionInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.collectionInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -75,12 +80,11 @@ import dev.perigee.builtins.generated.SwitchProps
 import dev.perigee.builtins.generated.TextInputCodec
 import dev.perigee.builtins.generated.TextInputProps
 import dev.perigee.compose.ComponentBinding
-import dev.perigee.compose.Draw
 import dev.perigee.compose.LocalTheme
-import dev.perigee.compose.Node
 import dev.perigee.compose.NodeScope
-import dev.perigee.compose.exactly
-import java.util.concurrent.ConcurrentHashMap
+import dev.perigee.compose.RenderChild
+import java.util.Collections
+import java.util.WeakHashMap
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -148,17 +152,21 @@ internal object SliderBinding : ComponentBinding<SliderProps> {
     override val behaviors = listOf("accessible_name", "adjustable", "disabled", "focus", "keyboard")
     override val metrics = mapOf("slider" to SLIDER_METRICS)
 
-    private val resetCounts = ConcurrentHashMap<NodeScope<SliderProps>, androidx.compose.runtime.MutableIntState>()
+    private val resetCounts = Collections.synchronizedMap(
+        WeakHashMap<NodeScope<SliderProps>, androidx.compose.runtime.MutableIntState>(),
+    )
 
     private fun resetStateFor(node: NodeScope<SliderProps>) =
-        resetCounts.computeIfAbsent(node) { mutableIntStateOf(0) }
+        synchronized(resetCounts) { resetCounts.getOrPut(node) { mutableIntStateOf(0) } }
 
-    internal fun resetEpochFor(node: NodeScope<SliderProps>): Int = resetCounts[node]?.intValue ?: 0
+    internal fun resetEpochFor(node: NodeScope<SliderProps>): Int =
+        synchronized(resetCounts) { resetCounts[node]?.intValue ?: 0 }
 
-    internal fun hasStateFor(node: NodeScope<SliderProps>): Boolean = resetCounts.containsKey(node)
+    internal fun hasStateFor(node: NodeScope<SliderProps>): Boolean =
+        synchronized(resetCounts) { resetCounts.containsKey(node) }
 
     override fun connect(node: NodeScope<SliderProps>) {
-        resetCounts.putIfAbsent(node, mutableIntStateOf(0))
+        synchronized(resetCounts) { resetCounts.putIfAbsent(node, mutableIntStateOf(0)) }
     }
 
     override fun reset(node: NodeScope<SliderProps>) {
@@ -166,7 +174,7 @@ internal object SliderBinding : ComponentBinding<SliderProps> {
     }
 
     override fun disconnect(node: NodeScope<SliderProps>) {
-        resetCounts.remove(node)
+        synchronized(resetCounts) { resetCounts.remove(node) }
     }
 
     @Composable
@@ -307,8 +315,8 @@ internal class TextInputEditorState(initialText: String = "", initialSeq: Int = 
             emission = EditEmission(
                 text = clamped.text,
                 seq = localSeq,
-                selectionStart = clamped.selection.start,
-                selectionEnd = clamped.selection.end,
+                selectionStart = minOf(clamped.selection.start, clamped.selection.end),
+                selectionEnd = maxOf(clamped.selection.start, clamped.selection.end),
             )
         }
 
@@ -357,8 +365,8 @@ internal class TextInputEditorState(initialText: String = "", initialSeq: Int = 
             TextRange(text.length)
         } else {
             TextRange(
-                prev.selection.start.coerceIn(0, text.length),
-                prev.selection.end.coerceIn(0, text.length),
+                clampIndex(text, prev.selection.start),
+                clampIndex(text, prev.selection.end),
             )
         }
         fieldValue = TextFieldValue(text = text, selection = selection, composition = null)
@@ -368,12 +376,25 @@ internal class TextInputEditorState(initialText: String = "", initialSeq: Int = 
     }
 
     companion object {
+        private fun clampIndex(text: String, rawIndex: Int): Int {
+            val index = rawIndex.coerceIn(0, text.length)
+            return if (
+                index in 1 until text.length &&
+                Character.isLowSurrogate(text[index]) &&
+                Character.isHighSurrogate(text[index - 1])
+            ) {
+                index - 1
+            } else {
+                index
+            }
+        }
+
         fun clampSelection(value: TextFieldValue): TextFieldValue {
-            val len = value.text.length
-            val start = value.selection.start.coerceIn(0, len)
-            val end = value.selection.end.coerceIn(0, len)
+            val text = value.text
+            val start = clampIndex(text, value.selection.start)
+            val end = clampIndex(text, value.selection.end)
             val comp = value.composition?.let { range ->
-                TextRange(range.start.coerceIn(0, len), range.end.coerceIn(0, len))
+                TextRange(clampIndex(text, range.start), clampIndex(text, range.end))
             }
             return if (start == value.selection.start && end == value.selection.end && comp == value.composition) {
                 value
@@ -410,16 +431,60 @@ internal fun textInputMeasureConstraints(constraints: Constraints): Constraints 
         maxHeight = Constraints.Infinity,
     )
 
+private val mainHandler by lazy { Handler.createAsync(Looper.getMainLooper()) }
+
+private fun postTextInputMeasure(work: () -> Unit) {
+    mainHandler.post(work)
+}
+
 /**
  * Deduplicates island size reports for one [TextInputBinding] node instance by `(measureRev, size)`
  * so natural-size changes and fresh [NodeScope.measureRev] values both emit a fresh report.
  */
 internal class TextInputSizeReporter {
+    private data class PendingMeasurement(val rev: Long, val widthPx: Int, val heightPx: Int)
+
     var lastReportedRev: Long? = null
         private set
 
     var lastReportedSize: IntSize? = null
         private set
+
+    private var pending: PendingMeasurement? = null
+    private var flushScheduled: Boolean = false
+
+    fun scheduleReport(
+        node: NodeScope<TextInputProps>,
+        rev: Long?,
+        widthPx: Int,
+        heightPx: Int,
+        schedule: (() -> Unit) -> Unit = ::postTextInputMeasure,
+    ): Boolean {
+        if (rev == null || widthPx <= 0 || heightPx <= 0) return false
+        val size = IntSize(widthPx, heightPx)
+        if (lastReportedRev == rev && lastReportedSize == size) {
+            pending = null
+            return false
+        }
+        pending = PendingMeasurement(rev, widthPx, heightPx)
+        if (!flushScheduled) {
+            flushScheduled = true
+            schedule { flush(node) }
+        }
+        return true
+    }
+
+    fun flush(node: NodeScope<TextInputProps>): Boolean {
+        flushScheduled = false
+        val next = pending ?: return false
+        pending = null
+        return report(node, next.rev, next.widthPx, next.heightPx)
+    }
+
+    fun cancelPending() {
+        pending = null
+        flushScheduled = false
+    }
 
     fun report(node: NodeScope<TextInputProps>, rev: Long?, widthPx: Int, heightPx: Int): Boolean {
         if (rev == null || widthPx <= 0 || heightPx <= 0) return false
@@ -436,6 +501,8 @@ internal class TextInputSizeReporter {
     fun reset() {
         lastReportedRev = null
         lastReportedSize = null
+        pending = null
+        flushScheduled = false
     }
 }
 
@@ -444,12 +511,14 @@ internal fun MeasureScope.measureTextInput(
     sizeReporter: TextInputSizeReporter,
     measurable: Measurable,
     constraints: Constraints,
+    schedule: (() -> Unit) -> Unit = ::postTextInputMeasure,
 ): MeasureResult {
     // Reading measureRev inside measure registers the snapshot dependency so engine
     // re-measure invalidations re-run this pass even when the placed rect is unchanged.
     val rev = node.measureRev
     val placeable = measurable.measure(textInputMeasureConstraints(constraints))
-    sizeReporter.report(node, rev, placeable.width, placeable.height)
+    // Defer FFI island reporting off Compose's measure phase via a coalesced main callback.
+    sizeReporter.scheduleReport(node, rev, placeable.width, placeable.height, schedule)
     val layoutWidth = constraints.constrainWidth(placeable.width)
     val layoutHeight = constraints.constrainHeight(placeable.height)
     return layout(layoutWidth, layoutHeight) {
@@ -468,10 +537,14 @@ internal object TextInputBinding : ComponentBinding<TextInputProps> {
         val sizeReporter: TextInputSizeReporter = TextInputSizeReporter(),
     )
 
-    private val states = ConcurrentHashMap<NodeScope<TextInputProps>, NodeState>()
+    private val states = Collections.synchronizedMap(
+        WeakHashMap<NodeScope<TextInputProps>, NodeState>(),
+    )
 
     private fun nodeStateFor(node: NodeScope<TextInputProps>): NodeState =
-        states.computeIfAbsent(node) { NodeState(TextInputEditorState(node.props.value, node.props.editSeq)) }
+        synchronized(states) {
+            states.getOrPut(node) { NodeState(TextInputEditorState(node.props.value, node.props.editSeq)) }
+        }
 
     internal fun stateFor(node: NodeScope<TextInputProps>): TextInputEditorState =
         nodeStateFor(node).editor
@@ -480,10 +553,12 @@ internal object TextInputBinding : ComponentBinding<TextInputProps> {
         nodeStateFor(node).sizeReporter
 
     internal fun hasStateFor(node: NodeScope<TextInputProps>): Boolean =
-        states.containsKey(node)
+        synchronized(states) { states.containsKey(node) }
 
     override fun connect(node: NodeScope<TextInputProps>) {
-        states.putIfAbsent(node, NodeState(TextInputEditorState(node.props.value, node.props.editSeq)))
+        synchronized(states) {
+            states.putIfAbsent(node, NodeState(TextInputEditorState(node.props.value, node.props.editSeq)))
+        }
     }
 
     override fun reset(node: NodeScope<TextInputProps>) {
@@ -493,7 +568,8 @@ internal object TextInputBinding : ComponentBinding<TextInputProps> {
     }
 
     override fun disconnect(node: NodeScope<TextInputProps>) {
-        states.remove(node)
+        val removed = synchronized(states) { states.remove(node) }
+        removed?.sizeReporter?.cancelPending()
     }
 
     @Composable
@@ -507,6 +583,9 @@ internal object TextInputBinding : ComponentBinding<TextInputProps> {
 
         LaunchedEffect(node, editor, props.value, props.editSeq) {
             editor.applyProgrammatic(props.value, props.editSeq)
+        }
+        DisposableEffect(node, sizeReporter) {
+            onDispose { sizeReporter.cancelPending() }
         }
 
         val ink = theme.resolve(ColorRole.Surface, ColorPart.Ink)
@@ -617,37 +696,75 @@ internal data class ListWindow(val extentPx: Int?, val originPx: Int, val topPx:
     }
 }
 
+internal fun listCollectionInfo(props: ListProps, childCount: Int): CollectionInfo {
+    val count = if (props.contentExtent != null) -1 else childCount
+    return if (props.axis == ListAxis.Horizontal) {
+        CollectionInfo(rowCount = 1, columnCount = count)
+    } else {
+        CollectionInfo(rowCount = count, columnCount = 1)
+    }
+}
+
 internal object ListBinding : ComponentBinding<ListProps> {
     override val codec = ListCodec
     override val id = "@perigee/compose-list"
     override val design = BuiltinsPlatformPlugin.DESIGN
     override val behaviors = listOf("scroll", "virtualized")
 
+    private val resetCounts = Collections.synchronizedMap(
+        WeakHashMap<NodeScope<ListProps>, androidx.compose.runtime.MutableIntState>(),
+    )
+
+    private fun resetStateFor(node: NodeScope<ListProps>) =
+        synchronized(resetCounts) { resetCounts.getOrPut(node) { mutableIntStateOf(0) } }
+
+    internal fun resetEpochFor(node: NodeScope<ListProps>): Int =
+        synchronized(resetCounts) { resetCounts[node]?.intValue ?: 0 }
+
+    internal fun hasStateFor(node: NodeScope<ListProps>): Boolean =
+        synchronized(resetCounts) { resetCounts.containsKey(node) }
+
+    override fun connect(node: NodeScope<ListProps>) {
+        synchronized(resetCounts) { resetCounts.putIfAbsent(node, mutableIntStateOf(0)) }
+    }
+
+    override fun reset(node: NodeScope<ListProps>) {
+        resetStateFor(node).intValue += 1
+    }
+
+    override fun disconnect(node: NodeScope<ListProps>) {
+        synchronized(resetCounts) { resetCounts.remove(node) }
+    }
+
     @Composable
     override fun Render(node: NodeScope<ListProps>, modifier: Modifier) {
         val props = node.props
         val emitter = node.emitter
-        val children = node.node.look.children
+        val children = node.children
         val density = LocalDensity.current.density
         val window = ListWindow.from(props, density)
         val horizontal = props.axis == ListAxis.Horizontal
-        val state = rememberScrollState(window.topPx)
+        val resetEpoch = resetStateFor(node).intValue
+        val state = key(resetEpoch) { rememberScrollState(window.topPx) }
         val scroll = if (horizontal) Modifier.horizontalScroll(state) else Modifier.verticalScroll(state)
+        val listSemantics = Modifier.semantics {
+            collectionInfo = listCollectionInfo(props, children.size)
+        }
 
         // Luau already selects a bounded set of children, including any distant focused row.
         // Scrolling this full extent keeps a fling independent of window replacement.
         Layout(
-            content = { for (child in children) key(child.id) { Draw(child) } },
-            modifier = modifier.then(scroll),
+            content = { for (child in children) key(child.id) { RenderChild(child) } },
+            modifier = modifier.then(listSemantics).then(scroll),
         ) { measurables, constraints ->
-            val content = node.node.place.content
+            val content = node.contentSize
             val fallback = if (horizontal) content?.width else content?.height
             val extent = window.extentPx ?: (fallback ?: 0).coerceIn(0, ListWindow.MAX_EXTENT)
             val width = if (horizontal) extent else constraints.maxWidth
             val height = if (horizontal) constraints.maxHeight else extent
             val rows = measurables.map { measurable ->
-                val rect = (measurable.layoutId as Node).place.rect
-                measurable.measure(exactly(rect.width, rect.height)) to rect
+                val child = measurable.layoutId as NodeScope<*>
+                measurable.measure(Constraints()) to child.rect
             }
             layout(width, height) {
                 for ((row, rect) in rows) {
@@ -661,9 +778,10 @@ internal object ListBinding : ComponentBinding<ListProps> {
         // anchor correction advances the revision and may move the live native scroll state.
         val revision = props.scrollRevision
         val overscan = props.overscan
+        val hasExtent = window.extentPx != null
         var appliedRevision by remember(node.id, state, horizontal, density) { mutableIntStateOf(-1) }
-        LaunchedEffect(node.id, state, horizontal, density, revision, emitter, overscan) {
-            if (window.extentPx != null && appliedRevision != revision) {
+        LaunchedEffect(node.id, state, horizontal, density, revision, emitter, overscan, hasExtent) {
+            if (hasExtent && appliedRevision != revision) {
                 // A prepend at the end may put the corrected offset past the old scroll limit.
                 snapshotFlow {
                     val extent = ListWindow.from(node.props, density).extentPx
@@ -678,7 +796,7 @@ internal object ListBinding : ComponentBinding<ListProps> {
             val throttle = ViewportThrottle()
             var lastCross = 0
             snapshotFlow {
-                val rect = node.node.place.rect
+                val rect = node.rect
                 val cross = if (horizontal) rect.height else rect.width
                 Triple(state.value, state.viewportSize, cross) to state.isScrollInProgress
             }.collect { (viewport, moving) ->

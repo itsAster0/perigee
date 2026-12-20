@@ -21,8 +21,8 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -46,12 +46,12 @@ import dev.perigee.builtins.generated.TabsCodec
 import dev.perigee.builtins.generated.TabsProps
 import dev.perigee.compose.Children
 import dev.perigee.compose.ComponentBinding
-import dev.perigee.compose.Draw
 import dev.perigee.compose.Emitter
-import dev.perigee.compose.LocalTextEnvironment
 import dev.perigee.compose.LocalTheme
-import dev.perigee.compose.Node
 import dev.perigee.compose.NodeScope
+import dev.perigee.compose.ProvidePerigeeModalContext
+import dev.perigee.compose.RenderChild
+import dev.perigee.compose.rememberPerigeeModalContext
 import java.util.Collections
 import java.util.WeakHashMap
 
@@ -72,6 +72,29 @@ internal class StackBackController {
     var activeToken: Int? = null
         private set
     private var activeEmitter: Emitter? = null
+    private var activeRouteKey: Pair<Long?, String?>? = null
+
+    fun advancePast(token: Int) {
+        if (token >= nextToken && token < Int.MAX_VALUE) {
+            nextToken = token + 1
+        }
+    }
+
+    fun syncRoute(
+        activeNodeId: Long?,
+        activeId: String?,
+        canPredictBack: Boolean,
+        emitter: Emitter,
+    ): Int? {
+        val nextKey = activeNodeId to activeId
+        val changed = activeRouteKey != null && activeRouteKey != nextKey
+        activeRouteKey = nextKey
+        return if (!canPredictBack || changed) {
+            cancelPredictiveBack(emitter)
+        } else {
+            null
+        }
+    }
 
     fun handleBack(canDismiss: Boolean, emitter: Emitter): BackOutcome {
         if (!canDismiss) {
@@ -125,21 +148,22 @@ internal class StackBackController {
         cancelPredictiveBack(emitter)
         activeToken = null
         activeEmitter = null
+        activeRouteKey = null
     }
 
     private fun allocateToken(): Int = nextToken++
 }
 
-internal fun activeStackChild(children: List<Node>, activeId: String?): Node? {
+internal fun activeStackChild(children: List<NodeScope<*>>, activeId: String?): NodeScope<*>? {
     if (children.isEmpty()) return null
     if (!activeId.isNullOrEmpty()) {
-        children.firstOrNull { (it.look.props as? ScreenProps)?.routeId == activeId }?.let { return it }
+        children.firstOrNull { (it.props as? ScreenProps)?.routeId == activeId }?.let { return it }
     }
     return children.last()
 }
 
-internal fun effectiveStackCanDismiss(stackProps: StackProps, activeChild: Node?): Boolean {
-    val childDismissible = (activeChild?.look?.props as? ScreenProps)?.canDismiss ?: true
+internal fun effectiveStackCanDismiss(stackProps: StackProps, activeChild: NodeScope<*>?): Boolean {
+    val childDismissible = (activeChild?.props as? ScreenProps)?.canDismiss ?: true
     return stackProps.canDismiss && childDismissible
 }
 
@@ -178,7 +202,9 @@ private fun SystemBackHandler(
             }
         }
     }
-    callback.isEnabled = enabled
+    SideEffect {
+        callback.isEnabled = enabled
+    }
     DisposableEffect(owner, callback) {
         owner.onBackPressedDispatcher.addCallback(callback)
         onDispose {
@@ -206,8 +232,11 @@ internal object StackBinding : ComponentBinding<StackProps> {
     override fun connect(node: NodeScope<StackProps>) {
         val controller = controllerFor(node)
         val pending = node.props.pendingToken
-        if (pending > 0 && controller.activeToken == null) {
-            node.emitter.emit(StackCodec.onTransition(pending, StackOnTransitionPhase.Cancel))
+        if (pending > 0) {
+            controller.advancePast(pending)
+            if (controller.activeToken == null) {
+                node.emitter.emit(StackCodec.onTransition(pending, StackOnTransitionPhase.Cancel))
+            }
         }
     }
 
@@ -226,20 +255,20 @@ internal object StackBinding : ComponentBinding<StackProps> {
         val props = node.props
         val emitter = node.emitter
         val currentEmitter by rememberUpdatedState(emitter)
-        val children = node.node.look.children
+        val children = node.children
         val active = activeStackChild(children, props.activeId)
         val canDismiss = effectiveStackCanDismiss(props, active)
         val controller = controllerFor(node)
         val handlesBack = emitter.handles(StackCodec.ON_BACK_BLOCKED) ||
             emitter.handles(StackCodec.ON_TRANSITION) ||
-            (active?.look?.emitter?.handles(ScreenCodec.ON_BACK_BLOCKED) == true)
+            (active?.emitter?.handles(ScreenCodec.ON_BACK_BLOCKED) == true)
         val canPredictBack = handlesBack && children.size > 1 && canDismiss
 
-        DisposableEffect(node, canPredictBack) {
-            if (!canPredictBack) {
+        DisposableEffect(node, canPredictBack, active?.id, props.activeId) {
+            controller.syncRoute(active?.id, props.activeId, canPredictBack, currentEmitter)
+            onDispose {
                 controller.cancelPredictiveBack(currentEmitter)
             }
-            onDispose {}
         }
 
         SystemBackHandler(
@@ -252,9 +281,9 @@ internal object StackBinding : ComponentBinding<StackProps> {
             onBack = {
                 if (!canDismiss) {
                     active?.let { screen ->
-                        val screenProps = screen.look.props as? ScreenProps
+                        val screenProps = screen.props as? ScreenProps
                         if (screenProps?.canDismiss == false) {
-                            screen.look.emitter.emit(ScreenCodec.onBackBlocked())
+                            screen.emitter.emit(ScreenCodec.onBackBlocked())
                         }
                     }
                     controller.handleBack(false, currentEmitter)
@@ -268,7 +297,7 @@ internal object StackBinding : ComponentBinding<StackProps> {
         )
 
         if (active != null && children.size > 1) {
-            Box(modifier) { Draw(active) }
+            Box(modifier) { RenderChild(active) }
         } else {
             Children(node, modifier)
         }
@@ -430,6 +459,22 @@ internal fun handleSheetDismissAttempt(canDismiss: Boolean, emitter: Emitter): B
     }
 }
 
+/** Evaluates a sheet state transition against the current dismissibility and detent rules. */
+@OptIn(ExperimentalMaterial3Api::class)
+internal fun confirmSheetValueChange(
+    target: SheetValue,
+    canDismiss: Boolean,
+    skipPartial: Boolean,
+    emitter: Emitter,
+): Boolean = when {
+    target == SheetValue.Hidden && !canDismiss -> {
+        emitter.emit(SheetCodec.onBackBlocked())
+        false
+    }
+    target == SheetValue.PartiallyExpanded && skipPartial -> false
+    else -> true
+}
+
 internal object SheetBinding : ComponentBinding<SheetProps> {
     override val codec = SheetCodec
     override val id = "@perigee/material-sheet"
@@ -443,35 +488,28 @@ internal object SheetBinding : ComponentBinding<SheetProps> {
         val emitter = node.emitter
         // Capture logical theme and text environment so the modal window inherits nested overrides.
         val currentTheme = LocalTheme.current
-        val currentTextEnv = LocalTextEnvironment.current
+        val modalContext = rememberPerigeeModalContext()
 
         Box(modifier)
 
         if (props.open) {
             val skipPartial = props.detent == SheetDetent.Large || props.detent == SheetDetent.Fit
+            val currentCanDismiss by rememberUpdatedState(props.canDismiss)
+            val currentSkipPartial by rememberUpdatedState(skipPartial)
+            val currentEmitter by rememberUpdatedState(emitter)
             val sheetState = rememberBottomSheetState(
                 initialValue = SheetValue.Hidden,
                 confirmValueChange = { target ->
-                    when {
-                        target == SheetValue.Hidden && !props.canDismiss -> {
-                            emitter.emit(SheetCodec.onBackBlocked())
-                            false
-                        }
-                        target == SheetValue.PartiallyExpanded && skipPartial -> false
-                        else -> true
-                    }
+                    confirmSheetValueChange(target, currentCanDismiss, currentSkipPartial, currentEmitter)
                 },
             )
             ModalBottomSheet(
-                onDismissRequest = { handleSheetDismissAttempt(props.canDismiss, emitter) },
+                onDismissRequest = { handleSheetDismissAttempt(currentCanDismiss, currentEmitter) },
                 sheetState = sheetState,
                 containerColor = currentTheme.resolve(ColorRole.Surface, ColorPart.Fill),
                 contentColor = currentTheme.resolve(ColorRole.Surface, ColorPart.Ink),
             ) {
-                CompositionLocalProvider(
-                    LocalTheme provides currentTheme,
-                    LocalTextEnvironment provides currentTextEnv,
-                ) {
+                ProvidePerigeeModalContext(modalContext) {
                     Children(node, Modifier.fillMaxWidth())
                 }
             }

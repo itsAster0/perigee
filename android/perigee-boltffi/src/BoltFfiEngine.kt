@@ -274,7 +274,8 @@ private fun renderer(controls: List<ControlSpec>, design: String?, overrides: Ma
         design, entries(overrides),
     )
 
-private fun entries(map: Map<String, String>) = map.map { (key, value) -> PerigeeEntry(key, value) }
+private fun entries(map: Map<String, String>) =
+    map.entries.sortedBy { it.key }.map { (key, value) -> PerigeeEntry(key, value) }
 
 // The numbers are the same on both sides. `NamesTest` compares the names.
 internal fun PerigeeErrorCode.api() = ErrorCode.entries[value]

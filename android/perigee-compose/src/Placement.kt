@@ -7,6 +7,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.MeasurePolicy
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.unit.Constraints
 
@@ -14,6 +15,20 @@ import androidx.compose.ui.unit.Constraints
 @Composable
 fun Children(node: NodeScope<*>, modifier: Modifier = Modifier) {
     Placed(node.node.look.children, modifier)
+}
+
+/**
+ * Renders a single child [NodeScope] at its engine-resolved pixel constraints, preserving its
+ * shared decorations and nested theme overrides.
+ */
+@Composable
+fun RenderChild(child: NodeScope<*>, modifier: Modifier = Modifier) {
+    val sized = modifier.layout { measurable, _ ->
+        val rect = child.rect
+        val placeable = measurable.measure(exactly(rect.width, rect.height))
+        layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+    }
+    Draw(child.node, sized)
 }
 
 @Composable
@@ -28,7 +43,7 @@ internal fun Placed(children: List<Node>, modifier: Modifier) {
 /** Reads each place while measuring, so a batch that only moves things composes nothing. */
 private val AtEngineRects = MeasurePolicy { measurables, constraints ->
     val placed = measurables.map { measurable ->
-        val rect = (measurable.layoutId as Node).place.rect
+        val rect = (measurable.layoutId as NodeScope<*>).rect
         measurable.measure(exactly(rect.width, rect.height)) to rect
     }
     layout(constraints.maxWidth, constraints.maxHeight) {
@@ -41,20 +56,20 @@ private val AtEngineRects = MeasurePolicy { measurables, constraints ->
 internal fun exactly(width: Int, height: Int) = Constraints.fitPrioritizingWidth(width, width, height, height)
 
 @Composable
-internal fun Draw(node: Node) {
+internal fun Draw(node: Node, modifier: Modifier = Modifier) {
     val shared = node.look.shared
     if (shared.scopes.isEmpty()) {
-        Themed(node)
+        Themed(node, modifier)
     } else {
         val outer = LocalTheme.current
         val theme = remember(outer, shared.scopes) { outer.nested(shared.scopes) }
-        CompositionLocalProvider(LocalTheme provides theme) { Themed(node) }
+        CompositionLocalProvider(LocalTheme provides theme) { Themed(node, modifier) }
     }
 }
 
 @Composable
-private fun Themed(node: Node) {
+private fun Themed(node: Node, modifier: Modifier) {
     @Suppress("UNCHECKED_CAST")
     val binding = node.binding as ComponentBinding<Any>
-    binding.Render(node.scope, Modifier.layoutId(node).shared(node.look.shared, LocalTheme.current))
+    binding.Render(node.scope, modifier.layoutId(node.scope).shared(node.look.shared, LocalTheme.current))
 }

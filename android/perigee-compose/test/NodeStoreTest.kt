@@ -293,6 +293,133 @@ class NodeStoreTest {
     }
 
     @Test
+    fun confirmHealthy_confirms_presented_revision_not_unapplied_seen() {
+        val rig = Rig().ready()
+        rig.renderer.drawn(1L)
+        // A gapped batch advances `seen` to 5 without being applied or drawn.
+        rig.receive(batch(say("two"), base = 4, revision = 5))
+        rig.engine.sent.clear()
+        rig.renderer.confirmHealthy()
+        assertEquals(
+            listOf<ToEngine>(ToEngine.Control(target(), ControlKind.ConfirmHealthy, 1L)),
+            rig.replies,
+            "confirmHealthy must confirm presented revision, not unapplied seen revision",
+        )
+    }
+
+    @Test
+    fun cleanup_on_failed_first_frame_does_not_emit_observed_zero() {
+        val rig = Rig()
+        var connects = 0
+        rig.pad.onConnect = {
+            connects += 1
+            if (connects == 2) error("second node broke first frame")
+        }
+        rig.pad.onDisconnect = { pad ->
+            // Cleanup tries to emit an event while good == 0L.
+            pad.emitter.emit(TAP)
+        }
+        rig.start()
+        val firstFrame = ToRenderer.Snapshot(
+            target(1), revision = 1, environment = 1,
+            nodes = listOf(
+                record(1, VIEW, parent = null),
+                record(2, PAD, generation = 1),
+                record(3, PAD, generation = 1),
+            ),
+        )
+        rig.receive(firstFrame)
+        val events = rig.engine.sent.filterIsInstance<ToEngine.Event>()
+        assertEquals(emptyList(), events, "cleanup after unapplied first frame must not emit observed = 0")
+    }
+
+    @Test
+    fun rotation_after_terminal_renderer_fail_does_not_start_zombie_renderer_while_retry_recovers() {
+        val pad = PadBinding()
+        var failConnect = true
+        pad.onConnect = { if (failConnect) error("broken") }
+        val choices = listOf(
+            ComponentChoice("@perigee/button", "@perigee/material-button"),
+            ComponentChoice("@perigee/scroll", "@perigee/compose-scroll"),
+            ComponentChoice("@perigee/text", "@perigee/compose-text"),
+            ComponentChoice("@perigee/view", "@perigee/compose-view"),
+            ComponentChoice("@test/pad", pad.id),
+        )
+        val engine = FakeEngine(choices)
+        val registry = PlatformRegistry(listOf(BuiltinsPlatformPlugin(), TestPlugin(pad)))
+        val waiting = ArrayDeque<() -> Unit>()
+        val host = SurfaceHost(engine, ComposeTextPort(noFonts), registry, 1, null, {}, { waiting += it })
+
+        val lease1 = host.attach()
+        lease1.offer(surroundings())
+        // First failure spends the one repair allowance (attachment 1 -> 2).
+        host.renderer!!.receiveForTest(snapshot(attachment = 1, environment = 1))
+        assertNull(host.problem)
+        assertEquals(2, engine.listeners.size)
+        // Second failure exhausts allowance -> terminal SurfaceRenderer.fail().
+        host.renderer!!.receiveForTest(snapshot(attachment = 2, environment = 2))
+        assertEquals("renderer", host.problem?.code)
+        assertNull(host.renderer)
+
+        // Simulate rotation after terminal failure: MUST NOT attach a zombie renderer!
+        lease1.end()
+        val lease2 = host.attach()
+        lease2.offer(surroundings(width = 800, height = 400))
+        assertEquals(2, engine.listeners.size, "rotation after terminal fail() must not start a new attachment")
+        assertNull(host.renderer, "rotation after terminal fail() must not recreate renderer")
+        assertEquals("renderer", host.problem?.code)
+
+        // Explicit retry() recovers cleanly and allows attaching again.
+        failConnect = false
+        host.retry()
+        assertNull(host.problem)
+        lease2.end()
+        val lease3 = host.attach()
+        lease3.offer(surroundings(width = 800, height = 400))
+        assertEquals(3, engine.listeners.size, "retry() must allow fresh attachment")
+        assertNotNull(host.renderer)
+        host.renderer!!.receiveForTest(snapshot(attachment = 3, environment = 1))
+        assertEquals(1L, host.renderer!!.store.revision)
+
+        // Recoverable BlockedFallback keeps mount attached across rotation and clears on Resumed.
+        engine.emitMountEvent(
+            dev.perigee.api.MountEvent(
+                host.mount!!,
+                dev.perigee.api.MountEventKind.BlockedFallback,
+                "blocked",
+                "render",
+                1L,
+                "temporarily blocked",
+                1,
+            ),
+        )
+        while (waiting.isNotEmpty()) waiting.removeFirst()()
+        assertEquals("blocked", host.problem?.code)
+        assertNotNull(host.mount, "BlockedFallback keeps mount alive")
+
+        lease3.end()
+        val lease4 = host.attach()
+        lease4.offer(surroundings(width = 400, height = 800))
+        assertEquals(4, engine.listeners.size, "BlockedFallback allows reattach on rotation")
+        engine.emitMountEvent(
+            dev.perigee.api.MountEvent(
+                host.mount!!,
+                dev.perigee.api.MountEventKind.Resumed,
+                "",
+                "",
+                1L,
+                "resumed",
+                0,
+            ),
+        )
+        while (waiting.isNotEmpty()) waiting.removeFirst()()
+        assertNull(host.problem, "Resumed clears BlockedFallback problem")
+
+        lease4.end()
+        host.dispose()
+    }
+
+    @Test
     fun registry_refuses_what_it_cannot_tell_apart_or_draw() {
         assertFailsWith<IllegalArgumentException> {
             PlatformRegistry(listOf(TestPlugin(PadBinding(), PadBinding())))

@@ -37,7 +37,11 @@ internal data class Look(
     val shared: SharedProps,
     val children: List<Node>,
     val emitter: Emitter,
-)
+) {
+    val childScopes: List<NodeScope<*>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        if (children.isEmpty()) emptyList() else children.map { it.scope }
+    }
+}
 
 /** Where a node is. Only layout reads it, so moving a node composes nothing. */
 internal data class Place(val rect: PxRect, val content: PxSize?, val measureRev: Long? = null)
@@ -85,6 +89,15 @@ class NodeScope<P : Any> internal constructor(internal val node: Node) {
     val props: P get() = node.look.props as P
     val shared: SharedProps get() = node.look.shared
     val emitter: Emitter get() = node.look.emitter
+
+    /** Laid-out rectangle in physical pixels, relative to the parent. Reading in layout follows moves. */
+    val rect: PxRect get() = node.place.rect
+
+    /** Laid-out scrollable content extent in physical pixels, or null if not a scroll container. */
+    val contentSize: PxSize? get() = node.place.content
+
+    /** Read-only child scopes in engine order. Reading in composition follows child changes. */
+    val children: List<NodeScope<*>> get() = node.look.childScopes
 
     /** Engine-issued measurement revision for island nodes, or null for non-islands. */
     val measureRev: Long? get() = node.place.measureRev

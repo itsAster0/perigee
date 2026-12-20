@@ -131,16 +131,26 @@ class FakeEngine(override val components: List<ComponentChoice> = emptyList()) :
     override fun loadBundle(targeting: Map<String, String>) = ""
     override fun mount(surface: Int, environment: Environment, input: Any?, headless: Boolean) = MountId(surface, 1)
     val prepared = mutableListOf<Map<String, String>>()
+    var prepareError: PerigeeException? = null
     var inputError: PerigeeException? = null
+    val mountListeners = ArrayList<MountListener>()
     override fun prepareDesign(mount: MountId, design: String?, overrides: Map<String, String>) {
+        prepareError?.let { throw it }
         prepared += overrides
     }
     override fun updateInput(mount: MountId, value: Any?) {
         inputError?.let { throw it }
     }
     override fun dispose(mount: MountId) = Unit
-    override fun addListener(listener: MountListener) = Unit
-    override fun removeListener(listener: MountListener) = Unit
+    override fun addListener(listener: MountListener) {
+        mountListeners += listener
+    }
+    override fun removeListener(listener: MountListener) {
+        mountListeners -= listener
+    }
+    fun emitMountEvent(event: dev.perigee.api.MountEvent) {
+        mountListeners.toList().forEach { it.onMountEvent(event) }
+    }
     override fun close() = Unit
 }
 

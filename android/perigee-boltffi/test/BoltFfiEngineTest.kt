@@ -28,6 +28,7 @@ class BoltFfiEngineTest {
     private class FakeNative(
         private val onComponents: () -> List<PerigeeComponent> = { emptyList() },
         private val onStop: () -> Unit = {},
+        private val onPrepareDesign: (PerigeeMount, String?, List<PerigeeEntry>) -> Unit = { _, _, _ -> },
         private val onReloadCandidate: (ByteArray) -> String = { "0".repeat(64) },
         private val onInspect: (UInt) -> String = { """{"surface":1,"reload_state":"fresh"}""" },
     ) : NativeHandle {
@@ -36,13 +37,17 @@ class BoltFfiEngineTest {
         var closed = false
         var lastReloadBytes: ByteArray? = null
         var lastInspectedSurface: UInt? = null
+        val preparedCalls = ArrayList<Triple<PerigeeMount, String?, List<PerigeeEntry>>>()
 
         override fun loadBundle(targeting: List<PerigeeEntry>) = "hash"
         override fun components() = onComponents()
         override fun mount(surface: UInt, headless: Boolean, environment: ByteArray, input: ByteArray?) =
             PerigeeMount(surface, 1u)
         override fun receive(message: ByteArray) = Unit
-        override fun prepareDesign(mount: PerigeeMount, design: String?, overrides: List<PerigeeEntry>) = Unit
+        override fun prepareDesign(mount: PerigeeMount, design: String?, overrides: List<PerigeeEntry>) {
+            preparedCalls += Triple(mount, design, overrides)
+            onPrepareDesign(mount, design, overrides)
+        }
         override fun updateInput(mount: PerigeeMount, value: ByteArray) = Unit
         override fun dispose(mount: PerigeeMount) = Unit
         override fun reloadCandidate(candidate: ByteArray): String {
@@ -171,5 +176,63 @@ class BoltFfiEngineTest {
         engine.close()
         assertEquals(ErrorCode.Stopped, assertFailsWith<PerigeeException> { engine.reloadCandidate(candidate) }.code)
         assertEquals(ErrorCode.Stopped, assertFailsWith<PerigeeException> { engine.inspect(1) }.code)
+    }
+
+    @Test
+    fun prepare_design_records_mount_nullable_design_sorted_overrides_translates_errors_and_rejects_after_close() {
+        val native = FakeNative(
+            onPrepareDesign = { mount, design, _ ->
+                if (design == "broken") throw PerigeeError(PerigeeErrorCode.INVALID, "unknown design")
+                if (mount.surface == 99u) throw PerigeeError(PerigeeErrorCode.NO_MOUNT, "missing mount")
+            },
+        )
+        val engine = BoltFfiEngine(
+            unusedText, emptyList(),
+            openHandle = { _, _, _, _ -> native },
+            spawnClose = { it() },
+        )
+
+        engine.prepareDesign(
+            MountId(2, 5),
+            "@perigee/material",
+            linkedMapOf(
+                "@perigee/text" to "@custom/text",
+                "@perigee/button" to "@perigee/foundation-button",
+                "@perigee/slider" to "@custom/slider",
+            ),
+        )
+        engine.prepareDesign(MountId(2, 5), null, emptyMap())
+
+        assertEquals(2, native.preparedCalls.size)
+        val first = native.preparedCalls[0]
+        assertEquals(PerigeeMount(2u, 5u), first.first)
+        assertEquals("@perigee/material", first.second)
+        assertEquals(
+            listOf(
+                PerigeeEntry("@perigee/button", "@perigee/foundation-button"),
+                PerigeeEntry("@perigee/slider", "@custom/slider"),
+                PerigeeEntry("@perigee/text", "@custom/text"),
+            ),
+            first.third,
+        )
+        val second = native.preparedCalls[1]
+        assertEquals(PerigeeMount(2u, 5u), second.first)
+        assertEquals(null, second.second)
+        assertEquals(emptyList(), second.third)
+
+        val invalid = assertFailsWith<PerigeeException> {
+            engine.prepareDesign(MountId(2, 5), "broken", emptyMap())
+        }
+        assertEquals(ErrorCode.Invalid, invalid.code)
+        val missing = assertFailsWith<PerigeeException> {
+            engine.prepareDesign(MountId(99, 1), null, emptyMap())
+        }
+        assertEquals(ErrorCode.NoMount, missing.code)
+
+        engine.close()
+        val afterClose = assertFailsWith<PerigeeException> {
+            engine.prepareDesign(MountId(2, 5), "@perigee/material", emptyMap())
+        }
+        assertEquals(ErrorCode.Stopped, afterClose.code)
     }
 }

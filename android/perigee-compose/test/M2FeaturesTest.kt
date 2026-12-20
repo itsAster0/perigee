@@ -451,4 +451,163 @@ class M2FeaturesTest {
         lease.end()
         host.dispose()
     }
+
+    @Test
+    fun surfaceHost_selectDesign_preparedSurroundings_includes_defaults_resumes_on_prepare_error_and_preserves_viewport_on_rollback() {
+        val journal = ArrayList<String>()
+        val primaryPad = AltPadBinding("@test/flat-pad", "@test/flat", journal = journal)
+        val crashingPad = AltPadBinding("@test/crash-pad", "@test/crash", journal = journal).apply {
+            onConnect = { error("takeover connect failed") }
+        }
+        val choices = listOf(
+            ComponentChoice("@perigee/button", "@perigee/material-button"),
+            ComponentChoice("@perigee/scroll", "@perigee/compose-scroll"),
+            ComponentChoice("@perigee/text", "@perigee/compose-text"),
+            ComponentChoice("@perigee/view", "@perigee/compose-view"),
+            ComponentChoice("@test/pad", primaryPad.id),
+        )
+        val engine = FakeEngine(choices)
+        val registry = PlatformRegistry(
+            listOf(
+                BuiltinsPlatformPlugin(),
+                FoundationButtonPlugin(),
+                TestPlugin(primaryPad, crashingPad),
+            ),
+            design = "@perigee/material",
+        )
+        val waiting = ArrayDeque<() -> Unit>()
+        val port = ComposeTextPort(noFonts)
+        val host = SurfaceHost(engine, port, registry, 1, null, {}, { waiting += it })
+
+        val lease = host.attach()
+        lease.offer(surroundings(width = 400, height = 800, port = port))
+        host.renderer!!.receiveForTest(
+            ToRenderer.Snapshot(
+                Target(1, 1, 1), revision = 1, environment = 1,
+                nodes = listOf(
+                    NodeRecord(1, VIEW, null, emptyMap(), Binding.None, RECT, null),
+                    NodeRecord(2, PAD, 1, emptyMap(), Binding(1, 1), RECT, null),
+                ),
+            ),
+        )
+
+        // (b) prepareDesign failure MUST resume input on the live attachment.
+        engine.prepareError = PerigeeException(ErrorCode.Invalid, "prepare refused")
+        val error = assertFailsWith<PerigeeException> {
+            host.selectDesign(
+                design = "@perigee/material",
+                overrides = mapOf("@perigee/button" to "@perigee/foundation-button", "@test/pad" to primaryPad.id),
+            )
+        }
+        assertEquals(ErrorCode.Invalid, error.code)
+        engine.prepareError = null
+
+        engine.sent.clear()
+        host.renderer!!.store[2]!!.look.emitter.emit(EventPayload.of(1))
+        assertEquals(
+            1,
+            engine.sent.filterIsInstance<ToEngine.Event>().size,
+            "input must resume after prepareDesign failure",
+        )
+
+        // (a) preparedSurroundings merges DEFAULT_CONTROL_METRICS + nextControls.
+        engine.sent.clear()
+        host.selectDesign(
+            design = "@perigee/material",
+            overrides = mapOf(
+                "@perigee/button" to "@perigee/foundation-button",
+                "@test/pad" to crashingPad.id,
+            ),
+        )
+        val takeoverEnv = engine.sent.last { it is ToEngine.Surroundings } as ToEngine.Surroundings
+        for (metricKey in DEFAULT_CONTROL_METRICS.keys) {
+            assertTrue(
+                metricKey in takeoverEnv.environment.metrics.controls,
+                "preparedSurroundings must include default metric $metricKey",
+            )
+        }
+        assertTrue("pad.plain" in takeoverEnv.environment.metrics.controls)
+
+        // (c) Resize occurs while takeover is in flight; rollback preserves latest viewport (900x500)!
+        lease.offer(surroundings(width = 900, height = 500, port = port))
+        engine.sent.clear()
+        host.renderer!!.receiveForTest(
+            ToRenderer.Snapshot(
+                Target(1, 1, 2), revision = 2, environment = 2,
+                nodes = listOf(
+                    NodeRecord(1, VIEW, null, emptyMap(), Binding.None, RECT, null),
+                    NodeRecord(2, PAD, 1, emptyMap(), Binding(1, 1), RECT, null),
+                ),
+            ),
+        )
+        assertNull(host.problem)
+        val rollbackEnv = engine.sent.last { it is ToEngine.Surroundings } as ToEngine.Surroundings
+        assertEquals(900, rollbackEnv.environment.width, "rollback must preserve resized width")
+        assertEquals(500, rollbackEnv.environment.height, "rollback must preserve resized height")
+        for (metricKey in DEFAULT_CONTROL_METRICS.keys) {
+            assertTrue(metricKey in rollbackEnv.environment.metrics.controls)
+        }
+
+        // Complete rollback snapshot on attachment #3 so surface is healthy again.
+        host.renderer!!.receiveForTest(
+            ToRenderer.Snapshot(
+                Target(1, 1, 3), revision = 3, environment = 1,
+                nodes = listOf(
+                    NodeRecord(1, VIEW, null, emptyMap(), Binding.None, RECT, null),
+                    NodeRecord(2, PAD, 1, emptyMap(), Binding(1, 1), RECT, null),
+                ),
+            ),
+        )
+
+        // (c2) Disposal during takeover prevents rollback from creating a zombie renderer.
+        host.selectDesign(
+            design = "@perigee/material",
+            overrides = mapOf("@test/pad" to crashingPad.id),
+        )
+        val takeoverRenderer = host.renderer!!
+        val listenersBeforeDispose = engine.listeners.size
+        host.dispose()
+        // Even if a stale takeover message fires on the old renderer, disposed host stays disposed.
+        takeoverRenderer.receiveForTest(
+            ToRenderer.Snapshot(
+                Target(1, 1, 4), revision = 4, environment = 1,
+                nodes = listOf(
+                    NodeRecord(1, VIEW, null, emptyMap(), Binding.None, RECT, null),
+                    NodeRecord(2, PAD, 1, emptyMap(), Binding(1, 1), RECT, null),
+                ),
+            ),
+        )
+        assertEquals(listenersBeforeDispose, engine.listeners.size)
+        assertNull(host.renderer)
+        assertNull(host.mount)
+        lease.end()
+    }
+
+    @Test
+    fun nodeScope_exposes_public_read_only_rect_contentSize_and_children() {
+        val rig = Rig().start()
+        val target = Target(1, 1, 1)
+        val rootRect = PxRect(0, 0, 360, 640)
+        val childRect = PxRect(12, 24, 180, 48)
+        val contentSize = dev.perigee.api.PxSize(360, 1200)
+        rig.renderer.receiveForTest(
+            ToRenderer.Snapshot(
+                target = target,
+                revision = 1,
+                environment = 1,
+                nodes = listOf(
+                    NodeRecord(1, VIEW, null, emptyMap(), Binding.None, rootRect, contentSize),
+                    NodeRecord(2, PAD, 1, emptyMap(), Binding(1, 1), childRect, null),
+                ),
+            ),
+        )
+        val rootScope: NodeScope<*> = rig.node(1).scope
+        assertEquals(rootRect, rootScope.rect)
+        assertEquals(contentSize, rootScope.contentSize)
+        assertEquals(listOf(2L), rootScope.children.map { it.id })
+        val childScope = rootScope.children.single()
+        assertEquals(childRect, childScope.rect)
+        assertNull(childScope.contentSize)
+        assertEquals(emptyList(), childScope.children)
+    }
 }
