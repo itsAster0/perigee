@@ -473,7 +473,7 @@ internal object ViewButtonBinding : ViewComponentBinding<ButtonProps> {
         variant.metricKey() to ControlMetrics(
             inset = Edges(horizontal, 8f, horizontal, 8f),
             minWidth = 58f,
-            minHeight = 40f,
+            minHeight = 48f,
         )
     }
 

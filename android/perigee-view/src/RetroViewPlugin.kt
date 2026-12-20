@@ -220,7 +220,7 @@ internal object RetroButtonBinding : ViewComponentBinding<ButtonProps> {
         variant.metricKey() to ControlMetrics(
             inset = Edges(18f, 10f, 18f, 10f),
             minWidth = 72f,
-            minHeight = 44f,
+            minHeight = 52f,
         )
     }
 

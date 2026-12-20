@@ -194,3 +194,26 @@ set -eu
 diff -r android/perigee-boltffi/src/generated/dev build/tracker/fixture-bindings/dev
 kotlin build -m tracker-android -v debug
 """
+
+[tasks.cards-view-build]
+description = "Build the zero-Compose retained View Cards release APK"
+depends = ["bindings", "cards-assets", "android-dev"]
+run = """
+set -eu
+mkdir -p samples/cards/view-android/assets samples/cards/view-android/jniLibs
+cp -R samples/cards/android/assets/. samples/cards/view-android/assets/
+cp -R samples/cards/android/jniLibs/. samples/cards/view-android/jniLibs/
+kotlin build -m view-android -v release
+"""
+
+[tasks.check-ios]
+description = "Build and test the transport-independent Swift PerigeeAPI package on macOS"
+run = "swift test --package-path ios"
+
+[tasks.ios-bridge]
+description = "Build arm64 iOS simulator XCFrameworks and Swift BoltFFI bindings for Cards and Tracker"
+run = """
+set -eu
+(cd samples/cards/bridge && boltffi pack apple --release --simulator-only)
+(cd samples/tracker/bridge && boltffi pack apple --release --simulator-only)
+"""

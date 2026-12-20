@@ -7,6 +7,8 @@
 /android/perigee-boltffi/src/generated/
 /samples/cards/android/jniLibs/
 /samples/cards/android/assets/
+/samples/cards/view-android/jniLibs/
+/samples/cards/view-android/assets/
 /samples/cards/checks/jniLibs/
 /samples/cards/checks/assets/
 /samples/*/bridge/target/

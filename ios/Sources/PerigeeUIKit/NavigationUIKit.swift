@@ -136,7 +136,11 @@ public final class ScreenUIKitBinding: UIKitComponentBinding {
     public let codec = ScreenCodec.shared
     public let id: String
     public let design: String
-    public let behaviors = ["navigation"]
+    public let behaviors = ["navigation", "top_bar"]
+    public let metrics: [String: ControlMetrics] = [
+        "screen.bar": ControlMetrics(inset: Edges(start: 0, top: 44, end: 0, bottom: 0), minWidth: 0, minHeight: 44),
+        "screen.bar.large_title": ControlMetrics(inset: Edges(start: 0, top: 96, end: 0, bottom: 0), minWidth: 0, minHeight: 96),
+    ]
     private let retro: Bool
 
     public init(id: String = "@perigee/uikit-screen", design: String = BuiltinsUIKitPlugin.design, retro: Bool = false) {
@@ -188,7 +192,7 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate {
     func configure(props: TabsProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
         self.emitter = emitter
         let parsed = props.labels
-            .split(separator: ",")
+            .split { $0 == "|" || $0 == "," }
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
         tabKeys = parsed
@@ -225,6 +229,9 @@ public final class TabsUIKitBinding: UIKitComponentBinding {
     public let id: String
     public let design: String
     public let behaviors = ["navigation", "tabs"]
+    public let metrics: [String: ControlMetrics] = [
+        "tabs.bar": ControlMetrics(inset: Edges(start: 0, top: 0, end: 0, bottom: 49), minWidth: 0, minHeight: 49),
+    ]
 
     public init(id: String = "@perigee/uikit-tabs", design: String = BuiltinsUIKitPlugin.design) {
         self.id = id

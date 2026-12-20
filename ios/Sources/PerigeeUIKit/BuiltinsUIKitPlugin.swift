@@ -70,12 +70,12 @@ public final class ViewUIKitBinding: UIKitComponentBinding {
     public func updateView(_ view: UIView, scope: UIKitNodeScope<ViewProps>) {
         guard let container = view as? PerigeeContainerView else { return }
         let emitter = scope.emitter
-        let pressable = emitter.handles(ViewCodec.onPressEvent) && !scope.props.disabled
+        let pressable = emitter.handles(ViewEvents.onPress) && !scope.props.disabled
         container.isUserInteractionEnabled = !scope.props.disabled
         container.onTap = pressable ? { emitter.emit(ViewCodec.onPress()) } : nil
 
         var defaultTraits: UIAccessibilityTraits = []
-        if emitter.handles(ViewCodec.onPressEvent) {
+        if emitter.handles(ViewEvents.onPress) {
             defaultTraits.insert(.button)
         }
         if scope.props.disabled {
@@ -96,6 +96,25 @@ public final class ViewUIKitBinding: UIKitComponentBinding {
 }
 
 // MARK: - 2. Text (TextKit 2 layout reuse, zero relayout on color-only switch)
+
+public extension TextProps {
+    var textStyle: PerigeeAPI.TextStyle {
+        PerigeeAPI.TextStyle(
+            role: role == .title ? .title : .body,
+            size: size,
+            weight: weight.map { UInt16(clamping: $0) },
+            tracking: tracking,
+            leading: leading,
+            direction: {
+                switch direction {
+                case .content: return .content
+                case .ltr: return .ltr
+                case .rtl: return .rtl
+                }
+            }()
+        )
+    }
+}
 
 public final class PerigeeTextView: UIView {
     public private(set) var layoutPassCount: Int = 0
@@ -337,6 +356,12 @@ public final class PerigeeButtonView: UIButton {
         )
     }
 
+    /// Triggers the button's press handler directly (useful in hostless XCTest environments where `UIApp` is nil).
+    public func triggerPress() {
+        guard isEnabled else { return }
+        handleTouchUpInside()
+    }
+
     @objc private func handleTouchUpInside() {
         pressHandler?()
     }
@@ -433,6 +458,9 @@ public final class ImageUIKitBinding: UIKitComponentBinding {
     public let id: String
     public let design: String
     public let behaviors = ["accessible_name"]
+    public let metrics: [String: ControlMetrics] = [
+        "image": ControlMetrics(inset: Edges(start: 0, top: 0, end: 0, bottom: 0), minWidth: 24, minHeight: 24),
+    ]
 
     public init(id: String = "@perigee/uikit-image", design: String = BuiltinsUIKitPlugin.design) {
         self.id = id
@@ -530,7 +558,10 @@ public final class SwitchUIKitBinding: UIKitComponentBinding {
     public let codec = SwitchCodec.shared
     public let id: String
     public let design: String
-    public let behaviors = ["accessible_name", "disabled", "focus", "keyboard", "toggle"]
+    public let behaviors = ["accessible_name", "checked", "disabled", "focus", "keyboard", "toggle"]
+    public let metrics: [String: ControlMetrics] = [
+        "switch": ControlMetrics(inset: Edges(start: 0, top: 0, end: 0, bottom: 0), minWidth: 51, minHeight: 44),
+    ]
 
     public init(id: String = "@perigee/uikit-switch", design: String = BuiltinsUIKitPlugin.design) {
         self.id = id
@@ -613,7 +644,10 @@ public final class SliderUIKitBinding: UIKitComponentBinding {
     public let codec = SliderCodec.shared
     public let id: String
     public let design: String
-    public let behaviors = ["accessible_name", "disabled", "focus", "keyboard", "range"]
+    public let behaviors = ["accessible_name", "adjustable", "disabled", "focus", "keyboard"]
+    public let metrics: [String: ControlMetrics] = [
+        "slider": ControlMetrics(inset: Edges(start: 0, top: 0, end: 0, bottom: 0), minWidth: 120, minHeight: 44),
+    ]
 
     public init(id: String = "@perigee/uikit-slider", design: String = BuiltinsUIKitPlugin.design) {
         self.id = id
@@ -753,7 +787,7 @@ public final class TextInputUIKitBinding: UIKitComponentBinding {
     public let codec = TextInputCodec.shared
     public let id: String
     public let design: String
-    public let behaviors = ["accessible_name", "disabled", "focus", "ime", "keyboard", "text_input"]
+    public let behaviors = ["accessible_name", "disabled", "editable", "focus", "ime", "keyboard"]
 
     public init(id: String = "@perigee/uikit-text-input", design: String = BuiltinsUIKitPlugin.design) {
         self.id = id

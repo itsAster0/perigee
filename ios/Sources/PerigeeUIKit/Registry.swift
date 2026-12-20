@@ -264,6 +264,17 @@ public final class UIKitPlatformRegistry {
         bindings[id]
     }
 
+    /// Merges the control metrics declared by a set of active component bindings.
+    public static func controlMetrics(for components: [AnyUIKitComponentBinding]) -> [String: ControlMetrics] {
+        var result: [String: ControlMetrics] = [:]
+        for component in components {
+            for (key, value) in component.metrics {
+                result[key] = value
+            }
+        }
+        return result
+    }
+
     /// Maps engine component choices (1-based on wire) into retained bindings.
     public func select(_ components: [ComponentChoice]) throws -> [AnyUIKitComponentBinding] {
         try components.map { choice in

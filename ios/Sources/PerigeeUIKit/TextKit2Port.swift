@@ -564,7 +564,7 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
     }
 
     private func resolveFont(
-        role: TextRole,
+        role: PerigeeAPI.TextRole,
         size: Double?,
         weight: UInt16?,
         italic: Bool,

@@ -3,7 +3,27 @@ name = "perigee-bridge"
 crate = "perigee-bridge"
 
 [targets.apple]
-enabled = false
+enabled = true
+output = "../../../build/tracker/apple"
+deployment_target = "17.0"
+include_macos = false
+ios_architectures = []
+simulator_architectures = ["arm64"]
+
+[targets.apple.swift]
+module_name = "PerigeeTrackerBridge"
+ffi_module_name = "PerigeeTrackerBridgeFFI"
+output = "../../../ios/Sources/PerigeeBoltFFI/generated/tracker"
+tools_version = "5.10"
+error_style = "throwing"
+
+[targets.apple.xcframework]
+output = "../../../ios/Frameworks"
+name = "PerigeeTrackerBridge"
+
+[targets.apple.spm]
+layout = "split"
+skip_package_swift = true
 
 [targets.android]
 output = "../../../build/tracker/android"

@@ -63,6 +63,16 @@ internal class ViewSurfaceRenderer(
     var presented: Long = 0L
         private set
 
+    /** Monotonic counter of palette-only updates applied on this attachment. */
+    var paletteRevision: Long = 0L
+        private set
+
+    /** The newest palette-only revision actually drawn on screen since the last attach. */
+    var palettePresented: Long = 0L
+        private set
+
+    private var paletteNoted: Long = 0L
+
     private inner class Connection : ViewLink {
         lateinit var attachment: Attachment
         override val attachmentId: Long
@@ -201,6 +211,9 @@ internal class ViewSurfaceRenderer(
         check(connection == null) { "already started" }
         store = ViewNodeStore(components, mountAdapter)
         presented = 0L
+        paletteRevision = 0L
+        palettePresented = 0L
+        paletteNoted = 0L
         val next = Connection()
         connection = next
         try {
@@ -253,6 +266,7 @@ internal class ViewSurfaceRenderer(
 
     /** Re-tints all live views for a palette-only change with zero engine layout. */
     fun applyPaletteOnly(palette: ViewPalette) {
+        paletteRevision += 1L
         store.applyPaletteOnly(palette)
     }
 
@@ -271,6 +285,17 @@ internal class ViewSurfaceRenderer(
         active.noted = revision
         post {
             if (connection === active && active.live) drawn(revision)
+        }
+    }
+
+    fun onPaletteDrawn(revision: Long) {
+        val active = connection ?: return
+        if (!active.live || revision <= paletteNoted) return
+        paletteNoted = revision
+        post {
+            if (connection === active && active.live && revision > palettePresented) {
+                palettePresented = revision
+            }
         }
     }
 

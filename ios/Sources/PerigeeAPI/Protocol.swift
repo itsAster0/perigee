@@ -68,12 +68,32 @@ public enum PerigeeProtocol {
         try read(bytes) { try $0.readTextRequest() }
     }
 
+    public static func decodeTextRequests(_ bytes: Data) throws -> [TextRequest] {
+        try read(bytes) { try $0.list(smallest: 51, limit: maxTextBatch) { try $0.readTextRequest() } }
+    }
+
     public static func encode(_ metrics: TextMetrics) throws -> Data {
         try write { try $0.writeTextMetrics(metrics) }
     }
 
+    public static func encodeTextMetricsBatch(_ metrics: [TextMetrics]) throws -> Data {
+        if metrics.count > maxTextBatch {
+            throw ProtocolError(.tooLarge, "text batch over its limit")
+        }
+        return try write { writer in
+            writer.u32(UInt32(metrics.count))
+            for item in metrics {
+                try writer.writeTextMetrics(item)
+            }
+        }
+    }
+
     public static func decodeTextMetrics(_ bytes: Data) throws -> TextMetrics {
         try read(bytes) { try $0.readTextMetrics() }
+    }
+
+    public static func decodeTextMetricsBatch(_ bytes: Data) throws -> [TextMetrics] {
+        try read(bytes) { try $0.list(smallest: 21, limit: maxTextBatch) { try $0.readTextMetrics() } }
     }
 
     public static func encodeData(_ value: PerigeeData) throws -> Data {
@@ -117,6 +137,7 @@ public enum PerigeeProtocol {
 }
 
 private let maxTextBytes = 64 * 1024
+private let maxTextBatch = 4096
 private let maxDataDepth = 32
 private let maxDataEntries = 10_000
 private let maxDataBytes = 2 * 1024 * 1024

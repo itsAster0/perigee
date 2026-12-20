@@ -76,6 +76,9 @@ class PerigeeViewHost internal constructor(
     /** The newest revision drawn on screen since the current surface attached, or 0. */
     val presented: Long get() = renderer?.presented ?: 0L
 
+    /** The newest palette-only revision drawn on screen since the current surface attached, or 0. */
+    val palettePresented: Long get() = renderer?.palettePresented ?: 0L
+
     /** The active bindings currently serving this surface. */
     val activeBindings: List<ViewComponentBinding<*>> get() = components
 
@@ -453,6 +456,7 @@ internal class AndroidViewMountAdapter(
             val binding = node.binding as ViewComponentBinding<Any>
             binding.updatePalette(view, node.scope)
         }
+        rootGroup.invalidate()
     }
 
     override fun onNodeRemoved(node: ViewNode) {
@@ -494,6 +498,7 @@ class PerigeeViewSurface @JvmOverloads constructor(
     private var lastInsets: Edges<Int> = Edges(0, 0, 0, 0)
     private var reducedMotion: Boolean = readReducedMotion(context)
     private var textStyles: ViewTextStyles = ViewTextStyles.Default
+    private var fontScaleOverride: Float? = null
     private var motionObserver: ContentObserver? = null
 
     private val hostStateListener: () -> Unit = { syncFallback() }
@@ -565,12 +570,23 @@ class PerigeeViewSurface @JvmOverloads constructor(
         offerCurrentSurroundings(width, height)
     }
 
+    /** Overrides the system font scale for testing/benchmarking and re-offers surroundings. */
+    fun setFontScaleOverride(scale: Float?) {
+        if (fontScaleOverride == scale) return
+        fontScaleOverride = scale
+        offerCurrentSurroundings(width, height)
+    }
+
     override fun dispatchDraw(canvas: Canvas) {
         super.dispatchDraw(canvas)
         val activeRenderer = host?.renderer ?: return
         val rev = activeRenderer.store.revision
         if (rev > 0L) {
             activeRenderer.onDrawn(rev)
+        }
+        val pRev = activeRenderer.paletteRevision
+        if (pRev > 0L) {
+            activeRenderer.onPaletteDrawn(pRev)
         }
     }
 
@@ -592,10 +608,11 @@ class PerigeeViewSurface @JvmOverloads constructor(
         val contrast = hostContrast(context)
         val palette = ViewPalette.fromContext(context)
         val mergedControls = DEFAULT_VIEW_CONTROL_METRICS + activeHost.controls
+        val effectiveFontScale = fontScaleOverride ?: config.fontScale
         val textEnv = activeHost.textPort.environment(
             styles = textStyles,
             density = dm.density,
-            fontScale = config.fontScale,
+            fontScale = effectiveFontScale,
             typefaces = emptyList(),
             controls = mergedControls,
             selectionKey = activeHost.selectionKey,
@@ -609,7 +626,7 @@ class PerigeeViewSurface @JvmOverloads constructor(
             height = h,
             insets = lastInsets,
             density = dm.density,
-            fontScale = config.fontScale,
+            fontScale = effectiveFontScale,
             locale = locale,
             rtl = rtl,
             contrast = contrast,

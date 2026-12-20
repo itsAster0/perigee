@@ -6,6 +6,7 @@ modules:
   - android/perigee-view
   - samples/cards/android
   - samples/cards/checks
+  - samples/cards/view-android
   - samples/tracker/tracker-android
   - tests/extension-host/chip-host
   - tests/external-plugin/chip

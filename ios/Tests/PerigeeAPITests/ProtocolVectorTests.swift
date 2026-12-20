@@ -187,6 +187,64 @@ final class ProtocolVectorTests: XCTestCase {
         XCTAssertEqual(try PerigeeProtocol.decodeTextMetrics(encoded), metrics)
     }
 
+    func testTextBatchDecodeAndEncodeRoundTrip() throws {
+        let all = try loadVectors("messages.json")
+        let reqVectors = all.filter { ($0["type"] as? String) == "text_request" && $0["value"] != nil }
+        XCTAssertEqual(reqVectors.count, 3)
+
+        // Assemble exact wire format: u16 version + u32 count + encoded item bodies.
+        var batchBytes = Data()
+        var version = PerigeeProtocol.version.littleEndian
+        withUnsafeBytes(of: &version) { batchBytes.append(contentsOf: $0) }
+        var count = UInt32(reqVectors.count).littleEndian
+        withUnsafeBytes(of: &count) { batchBytes.append(contentsOf: $0) }
+
+        var expectedRequests: [TextRequest] = []
+        for vector in reqVectors {
+            let raw = dataFromHex(vector["bytes"] as! String)
+            expectedRequests.append(try PerigeeProtocol.decodeTextRequest(raw))
+            batchBytes.append(raw.dropFirst(2)) // strip single-message u16 version prefix
+        }
+
+        let decodedRequests = try PerigeeProtocol.decodeTextRequests(batchBytes)
+        XCTAssertEqual(decodedRequests, expectedRequests)
+
+        // Empty batch round-trip.
+        var emptyBytes = Data()
+        var emptyVer = PerigeeProtocol.version.littleEndian
+        var emptyCount = UInt32(0).littleEndian
+        withUnsafeBytes(of: &emptyVer) { emptyBytes.append(contentsOf: $0) }
+        withUnsafeBytes(of: &emptyCount) { emptyBytes.append(contentsOf: $0) }
+        XCTAssertEqual(try PerigeeProtocol.decodeTextRequests(emptyBytes), [])
+        let encodedEmptyMetrics = try PerigeeProtocol.encodeTextMetricsBatch([])
+        XCTAssertEqual(encodedEmptyMetrics, emptyBytes)
+        XCTAssertEqual(try PerigeeProtocol.decodeTextMetricsBatch(encodedEmptyMetrics), [])
+
+        // Non-empty TextMetrics batch matches single-item vector bodies byte-for-byte.
+        let metricsVector = try XCTUnwrap(all.first { ($0["type"] as? String) == "text_metrics" && $0["value"] != nil })
+        let singleRaw = dataFromHex(metricsVector["bytes"] as! String)
+        let singleBody = singleRaw.dropFirst(2)
+        let m1 = TextMetrics(width: 310, height: 88, baselines: [30.25, 74.25], lineEnds: [3, 6], lines: 2, overflow: true)
+        let m2 = TextMetrics(width: 120, height: 24, baselines: [18.0], lineEnds: [5], lines: 1, overflow: false)
+
+        let encodedBatch = try PerigeeProtocol.encodeTextMetricsBatch([m1, m2])
+        // Verify prefix (version + count=2) and exact m1 body match.
+        XCTAssertEqual(encodedBatch.prefix(2), singleRaw.prefix(2))
+        XCTAssertEqual(Array(encodedBatch[2..<6]), [2, 0, 0, 0])
+        XCTAssertEqual(encodedBatch[6..<(6 + singleBody.count)], singleBody)
+        XCTAssertEqual(try PerigeeProtocol.decodeTextMetricsBatch(encodedBatch), [m1, m2])
+
+        // Rejects oversized count > 4096.
+        var hugeBatch = Data()
+        var hugeVer = PerigeeProtocol.version.littleEndian
+        var hugeCount = UInt32(4097).littleEndian
+        withUnsafeBytes(of: &hugeVer) { hugeBatch.append(contentsOf: $0) }
+        withUnsafeBytes(of: &hugeCount) { hugeBatch.append(contentsOf: $0) }
+        XCTAssertThrowsError(try PerigeeProtocol.decodeTextRequests(hugeBatch)) { err in
+            XCTAssertEqual((err as? ProtocolError)?.reason, .tooLarge)
+        }
+    }
+
     func testHostDataVectorAndUTF8Sorting() throws {
         let all = try loadVectors("messages.json")
         let valueVector = try XCTUnwrap(all.first { ($0["type"] as? String) == "value" && $0["value"] != nil })

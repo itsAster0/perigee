@@ -1,0 +1,4 @@
+module PerigeeBridgeFFI {
+    header "ffi.h"
+    export *
+}

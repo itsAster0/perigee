@@ -19,6 +19,7 @@ DEVICE = DEFAULT_DEVICE
 OUT = ROOT / "build/bench"
 TARGETS = {
     "cards": {"dir": ROOT / "samples/cards/android", "package": "dev.perigee.cards"},
+    "view": {"dir": ROOT / "samples/cards/view-android", "package": "dev.perigee.cards.view"},
     "reference": {"dir": ROOT / "samples/cards-reference", "package": "dev.perigee.cards.reference"},
 }
 ADD = (707, 168)  # Centre of the Add button in pixels. `cold` checks it.
@@ -171,7 +172,7 @@ def build(target):
     (t["dir"] / "assets").mkdir(exist_ok=True)
     shutil.copy(ROOT / "samples/data/cards.json", t["dir"] / "assets/cards.json")
     subprocess.run(["kotlin", "build", "-v", "release"], cwd=t["dir"], check=True)
-    project = ROOT if target == "cards" else t["dir"]
+    project = ROOT if target in ("cards", "view") else t["dir"]
     built = list((project / "build/tasks").glob(f"_{t['dir'].name}_buildAndroidRelease/*-unsigned.apk"))
     assert len(built) == 1, built
     shutil.copy(built[0], apk(target))
