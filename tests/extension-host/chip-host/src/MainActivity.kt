@@ -33,12 +33,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        val registry = PlatformRegistry(plugins(), design = "@perigee/material")
+        val checks = ChipChecks(window.decorView)
+        val testing = intent.getBooleanExtra("failFirst", false)
+        val providers = plugins().map { if (testing && it.id == "@example/chips") checks.wrap(it) else it }
+        val registry = PlatformRegistry(providers, design = "@perigee/material")
         val text = ComposeTextPort(applicationContext)
         thread(name = "chip-start") {
             val result = runCatching {
                 val bundle = assets.open("chip.bundle").use { it.readBytes() }
-                val started = BoltFfiEngine(text, registry.controls, registry.design, registry.overrides) {
+                val started = BoltFfiEngine(if (testing) checks.observe(text) else text, registry.controls, registry.design, registry.overrides) {
                     renderer, port, sink, callbacks -> cardsEngine(renderer, bundle, true, port, sink, callbacks)
                 }
                 runCatching { started.loadBundle() }.onFailure { started.close() }.getOrThrow()
@@ -48,7 +51,7 @@ class MainActivity : ComponentActivity() {
                 val started = result.getOrElse { status = it.toString(); return@runOnUiThread }
                 if (isDestroyed || isFinishing) return@runOnUiThread started.close()
                 engine = started
-                val linked = if (intent.getBooleanExtra("failFirst", false)) FailFirst(started) else started
+                val linked = if (testing) FailFirst(started) else started
                 host = SurfaceHost(linked, text, registry)
             }
         }

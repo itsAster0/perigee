@@ -21,5 +21,13 @@ Three presses produced three increments across theme changes, removal and recrea
 The chip uses the public typography helper, an accent pair and a fixed icon inset.
 The host supplies an optional accent override and uses the standard pair otherwise.
 
-Still open are direct baseline and pixel checks, stale emitter and listener accounting,
-and replay of the complete renderer suite through the external host.
+The external host test receiver replayed all four shared sessions against the
+generated registry. Tree checkpoints and reply bytes matched. The registry passed
+the generated provider fixtures for the built-ins and chip.
+
+On the API 37 emulator at 420 dpi the chip had a 12 dp outer inset and a 48 dp
+touch target. The measured label baseline matched the drawn text. Pixels changed
+to the brand fill and back to the host accent. Replacing the item under the same
+key reset its binding once. Removal and recreation gave two connections and two
+disconnections. Replaying the retired emitters after reset and recreation added
+no presses. These checks use the linked adapter separately from the recorded replay.
