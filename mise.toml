@@ -29,6 +29,8 @@ if echo "$features" | grep -q dev-tools; then echo "perigee-bridge enables dev-t
 perigee() { cargo run --quiet --locked -p perigee-cli -- "$@"; }
 perigee generate --plugin crates/perigee-builtins --check
 perigee generate --plugin crates/perigee-plugin-ota --check
+perigee generate --plugin crates/perigee-plugin-storage --check
+perigee generate --plugin crates/perigee-plugin-http --check
 perigee generate --app tests/luau-tools
 perigee check tests/luau-tools/valid
 perigee generate --app samples/cards
@@ -64,6 +66,8 @@ set -eu
 perigee() { cargo run --quiet -p perigee-cli -- "$@"; }
 perigee generate --plugin crates/perigee-builtins
 perigee generate --plugin crates/perigee-plugin-ota
+perigee generate --plugin crates/perigee-plugin-storage
+perigee generate --plugin crates/perigee-plugin-http
 perigee generate --plugin tests/external-plugin
 perigee generate --app tests/extension-host
 perigee generate --app tests/luau-tools

@@ -686,10 +686,39 @@ dependencies = [
 ]
 
 [[package]]
+name = "perigee-plugin-http"
+version = "0.0.0"
+dependencies = [
+ "perigee-builtins",
+ "perigee-core",
+ "perigee-luau",
+ "perigee-pack",
+ "perigee-sdk",
+ "perigee-test",
+ "perigee-types",
+ "serde",
+]
+
+[[package]]
 name = "perigee-plugin-ota"
 version = "0.0.0"
 dependencies = [
  "blake3",
+ "perigee-builtins",
+ "perigee-core",
+ "perigee-luau",
+ "perigee-pack",
+ "perigee-sdk",
+ "perigee-test",
+ "perigee-types",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "perigee-plugin-storage"
+version = "0.0.0"
+dependencies = [
  "perigee-builtins",
  "perigee-core",
  "perigee-luau",

@@ -1,0 +1,515 @@
+//! End-to-end tests for `perigee-plugin-http` (`@perigee/http`) against real `perigee-core`,
+//! `perigee-luau`, and `perigee-pack`.
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use perigee_builtins::{BundledAssets, Components, components};
+use perigee_core::{
+    Admission, BatchSink, EngineBuilder, EngineConfig, GrantPolicy, GrantSet, Limits, Manual,
+    MountEvent, MountId, MountKind, MountRequest, Observer as MountObserver, Renderer, SinkError,
+};
+use perigee_luau::LuauFactory;
+use perigee_pack::{PackSource, bundle};
+use perigee_plugin_http::{
+    CookieStore, DefaultHttpPolicy, HttpMethod, HttpPlugin, HttpPolicy, HttpPolicyRequest,
+    MemoryCookieStore, MockHttpTransport, ParsedUrl, TransportResponse, decode_base64,
+    encode_base64, encode_form_urlencoded, format_cookie_header,
+};
+use perigee_sdk::SDK_VERSION;
+use perigee_test::{FakeMeasurer, ManualClock};
+use perigee_types::env::{ControlMetrics, Metrics};
+use perigee_types::pack::{PackKind, PackManifest};
+use perigee_types::schema::{ComponentSpec, Kind, Platform, ProviderSpec};
+use perigee_types::wire::{Control, ControlKind, EnvUpdate, Target, ToEngine, ToRenderer};
+use perigee_types::{AttachmentId, Env, EnvRev, PropValue, Rev, SurfaceId, Version, VersionRange};
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Default)]
+struct Sink {
+    messages: Mutex<Vec<(Target, Vec<u8>)>>,
+}
+
+impl BatchSink for Sink {
+    fn deliver(&self, target: Target, message: Vec<u8>) -> Result<(), SinkError> {
+        lock(&self.messages).push((target, message));
+        Ok(())
+    }
+}
+
+impl Sink {
+    fn take(&self, target: Target) -> Vec<ToRenderer> {
+        let mut messages = lock(&self.messages);
+        let (mine, others): (Vec<_>, Vec<_>) =
+            messages.drain(..).partition(|(to, _)| *to == target);
+        *messages = others;
+        mine.into_iter()
+            .map(|(_, bytes)| ToRenderer::decode(&bytes).expect("valid wire message"))
+            .collect()
+    }
+}
+
+struct NoopObserver;
+
+impl MountObserver for NoopObserver {
+    fn notify(&self, _mount: MountId, _event: MountEvent) {}
+}
+
+fn default_renderer() -> Renderer {
+    let specs = components::components();
+    let control = |spec: &ComponentSpec| ProviderSpec {
+        id: format!("{}.test", spec.name).into(),
+        design: "@test/design".into(),
+        component: spec.name.clone(),
+        fingerprint: spec.fingerprint,
+        behaviors: spec.behaviors.clone(),
+        variants: match &spec.variants {
+            Some(variants) => {
+                let prop = spec.props.iter().find(|prop| prop.id == variants.prop);
+                match prop.map(|prop| &prop.kind) {
+                    Some(Kind::Choice(names)) => names.clone(),
+                    _ => vec![],
+                }
+            }
+            None => vec![],
+        },
+    };
+    Renderer {
+        controls: specs.iter().map(control).collect(),
+        design: Some("@test/design".into()),
+        overrides: BTreeMap::new(),
+    }
+}
+
+fn env() -> Env {
+    Env {
+        viewport_px: (390, 844),
+        metrics: Arc::new(Metrics {
+            generation: 1,
+            controls: BTreeMap::from([(
+                "image".to_owned(),
+                ControlMetrics {
+                    min_width: 48.0,
+                    min_height: 48.0,
+                    ..ControlMetrics::default()
+                },
+            )]),
+        }),
+        ..Env::default()
+    }
+}
+
+fn build_pack(source: &str, grants: &[&str]) -> Vec<u8> {
+    let manifest = PackManifest {
+        id: "@test/app".to_owned(),
+        version: Version::new(1, 0),
+        kind: PackKind::Code,
+        entry: Some("main.luau".to_owned()),
+        api: "0.1..1.0".parse().expect("range"),
+        sdk: VersionRange::compatible(SDK_VERSION),
+        std: "0.1..1.0".parse().expect("range"),
+        components: BTreeMap::from([
+            (
+                "@perigee/view".to_owned(),
+                VersionRange::compatible(Version::new(1, 0)),
+            ),
+            (
+                "@perigee/text".to_owned(),
+                VersionRange::compatible(Version::new(1, 0)),
+            ),
+        ]),
+        modules: BTreeMap::from([(
+            "@perigee/http".to_owned(),
+            VersionRange::compatible(Version::new(1, 0)),
+        )]),
+        optional: BTreeMap::new(),
+        grants: grants.iter().map(|g| (*g).to_owned()).collect(),
+        files: vec![],
+    };
+    let files = vec![("main.luau".to_owned(), source.as_bytes().to_vec())];
+    bundle("@test/app", vec![PackSource { manifest, files }]).encode()
+}
+
+fn run_luau_until_text(
+    http: HttpPlugin,
+    source: &str,
+    grants: &[&str],
+    expected_prefix: &str,
+) -> String {
+    let pack_bytes = build_pack(source, grants);
+    let sink = Arc::new(Sink::default());
+    let policy = GrantPolicy::deny_all().allow("@test/app", grants.iter().copied());
+    let admission = Admission::new(Limits::default()).expect("limits");
+    let engine = EngineBuilder::new(EngineConfig {
+        admission,
+        platform: Platform::Android,
+        renderer: Some(default_renderer()),
+        debug: false,
+    })
+    .grant_policy(policy)
+    .vm_factory(LuauFactory::new())
+    .text_port(Arc::new(FakeMeasurer::default()))
+    .batch_sink(sink.clone())
+    .observer(Arc::new(NoopObserver))
+    .clock(Arc::new(ManualClock::new()))
+    .plugin(Components)
+    .plugin(BundledAssets::new(pack_bytes))
+    .plugin(http)
+    .provider("@perigee/bundled")
+    .build()
+    .expect("build engine");
+    let mut manual: Manual = engine.manual();
+    let loaded = manual
+        .handle
+        .load_bundle(&BTreeMap::new())
+        .expect("load bundle");
+    let grant_set = GrantSet::try_from_iter(grants.iter().copied()).expect("grants");
+    let mount = manual
+        .handle
+        .mount_with_grants(
+            MountRequest {
+                surface: SurfaceId(1),
+                kind: MountKind::Ui,
+                bundle: loaded,
+                env: env(),
+                input: None,
+            },
+            grant_set,
+        )
+        .expect("mount");
+    let target = Target {
+        surface: mount.surface,
+        mount_gen: mount.mount_gen,
+        attachment: AttachmentId(1),
+    };
+    manual
+        .handle
+        .send(ToEngine::Control(Control {
+            target,
+            kind: ControlKind::Attach,
+            seen: Rev(0),
+        }))
+        .expect("attach");
+    manual
+        .handle
+        .send(ToEngine::Env(EnvUpdate {
+            target,
+            env_rev: EnvRev(1),
+            env: env(),
+        }))
+        .expect("env");
+
+    let mut latest = String::new();
+    for _ in 0..50_000 {
+        manual.settle();
+        for msg in sink.take(target) {
+            match msg {
+                ToRenderer::Snapshot(snap) => {
+                    for node in snap.nodes {
+                        if let Some(PropValue::Str(s)) = node.props.get(&components::text::TEXT) {
+                            latest = s.to_string();
+                        }
+                    }
+                }
+                ToRenderer::Batch(batch) => {
+                    for op in batch.ops {
+                        if let perigee_types::wire::Op::Set { props, .. } = op
+                            && let Some(PropValue::Str(s)) = props.get(&components::text::TEXT)
+                        {
+                            latest = s.to_string();
+                        }
+                    }
+                }
+            }
+        }
+        if latest.starts_with(expected_prefix) {
+            return latest;
+        }
+        std::thread::yield_now();
+    }
+    panic!("timed out waiting for `{expected_prefix}`, latest was `{latest}`");
+}
+
+#[test]
+fn session_cookies_redirects_form_and_base64_round_trip() {
+    let transport = Arc::new(MockHttpTransport::new(|req, _cancel| {
+        if req.url.ends_with("/login") {
+            assert_eq!(req.method, HttpMethod::Post);
+            assert!(!req.follow_redirects);
+            let body_str = String::from_utf8_lossy(&req.body);
+            assert!(body_str.contains("user=alice"), "form body was {body_str}");
+            Ok(TransportResponse {
+                status: 302,
+                final_url: req.url.clone(),
+                headers: vec![
+                    ("Location".to_owned(), "/dashboard".to_owned()),
+                    (
+                        "Set-Cookie".to_owned(),
+                        "SID=abc123; Path=/; Secure; HttpOnly".to_owned(),
+                    ),
+                ],
+                body: Vec::new(),
+            })
+        } else if req.url.ends_with("/dashboard") {
+            let cookie = req
+                .headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("cookie"))
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            Ok(TransportResponse {
+                status: 200,
+                final_url: req.url.clone(),
+                headers: vec![(
+                    "Content-Type".to_owned(),
+                    "application/octet-stream".to_owned(),
+                )],
+                body: format!("cookie={cookie}").into_bytes(),
+            })
+        } else {
+            Ok(TransportResponse {
+                status: 404,
+                final_url: req.url.clone(),
+                headers: vec![],
+                body: b"not found".to_vec(),
+            })
+        }
+    }));
+
+    let plugin = HttpPlugin::builder(transport.clone())
+        .allow_host("*.example.edu")
+        .require_https(true)
+        .build();
+
+    let script = r#"
+local ui = require("@perigee/std")
+local http = require("@perigee/http")
+
+return function()
+    local result, set_result = ui.signal("pending")
+
+    ui.spawn(function()
+        local sess = http.create_session({
+            default_headers = { ["User-Agent"] = "PerigeeTest/1.0" },
+        })
+        local r1 = ui.await(http.request({
+            session = sess,
+            method = "post",
+            url = "https://portal.example.edu/login",
+            form = { user = "alice", pass = "p@ss" },
+            follow_redirects = false,
+        }))
+        local loc = r1.headers["location"] or ""
+        local r2 = ui.await(http.request({
+            session = sess,
+            method = "get",
+            url = "https://portal.example.edu/dashboard",
+            response_encoding = "base64",
+        }))
+        local exported = http.export_cookies({ session = sess })
+        local count_after_export = #exported
+        http.clear_cookies({ session = sess })
+        local after_clear = #http.export_cookies({ session = sess })
+        local imported = http.import_cookies({ session = sess, cookies = exported })
+        http.close_session({ session = sess })
+
+        -- Using closed session handle must fail.
+        local ok_closed, _ = pcall(function()
+            return http.export_cookies({ session = sess })
+        end)
+
+        set_result(string.format(
+            "DONE:%d:%s:%d:%s:%s:%d:%d:%d:%s",
+            r1.status,
+            loc,
+            r2.status,
+            tostring(r2.is_base64),
+            r2.body,
+            count_after_export,
+            after_clear,
+            imported,
+            tostring(not ok_closed)
+        ))
+    end)
+
+    return ui.View({
+        ui.Text({ text = result }),
+    })
+end
+"#;
+
+    let out = run_luau_until_text(plugin, script, &["http.request", "http.cookies"], "DONE:");
+    let parts: Vec<&str> = out.split(':').collect();
+    assert_eq!(parts[0], "DONE");
+    assert_eq!(parts[1], "302");
+    assert_eq!(parts[2], "/dashboard");
+    assert_eq!(parts[3], "200");
+    assert_eq!(parts[4], "true");
+    let decoded = String::from_utf8(decode_base64(parts[5]).unwrap()).unwrap();
+    assert_eq!(decoded, "cookie=SID=abc123");
+    assert_eq!(parts[6], "1");
+    assert_eq!(parts[7], "0");
+    assert_eq!(parts[8], "1");
+    assert_eq!(parts[9], "true");
+    assert_eq!(transport.recorded_requests().len(), 2);
+}
+
+#[test]
+fn policy_rejects_disallowed_hosts_plain_http_and_oversized_responses() {
+    let transport = Arc::new(MockHttpTransport::new(|req, _cancel| {
+        Ok(TransportResponse {
+            status: 200,
+            final_url: req.url.clone(),
+            headers: vec![],
+            body: vec![b'x'; 2048],
+        })
+    }));
+
+    let plugin = HttpPlugin::builder(transport.clone())
+        .allow_host("allowed.example.com")
+        .require_https(true)
+        .max_response_bytes(512)
+        .max_sessions(1)
+        .build();
+
+    let script = r#"
+local ui = require("@perigee/std")
+local http = require("@perigee/http")
+
+return function()
+    local status, set_status = ui.signal("pending")
+
+    ui.spawn(function()
+        local s1 = http.create_session({})
+        local ok_s2, _ = pcall(function() return http.create_session({}) end)
+        local ok_host, _ = pcall(function()
+            return ui.await(http.request({
+                session = s1,
+                method = "get",
+                url = "https://evil.example.org/secret",
+            }))
+        end)
+        local ok_http, _ = pcall(function()
+            return ui.await(http.request({
+                session = s1,
+                method = "get",
+                url = "http://allowed.example.com/plain",
+            }))
+        end)
+        local ok_big, _ = pcall(function()
+            return ui.await(http.request({
+                session = s1,
+                method = "get",
+                url = "https://allowed.example.com/big",
+            }))
+        end)
+        local ok_cookies, _ = pcall(function()
+            return http.export_cookies({ session = s1 })
+        end)
+        set_status(string.format(
+            "POLICY:%s:%s:%s:%s:%s",
+            tostring(not ok_s2),
+            tostring(not ok_host),
+            tostring(not ok_http),
+            tostring(not ok_big),
+            tostring(not ok_cookies)
+        ))
+    end)
+
+    return ui.View({ ui.Text({ text = status }) })
+end
+"#;
+
+    // Only grant http.request (no http.cookies).
+    let out = run_luau_until_text(plugin, script, &["http.request"], "POLICY:");
+    assert_eq!(out, "POLICY:true:true:true:true:true");
+    // Only the oversized response reached the transport; disallowed host & plain HTTP were blocked pre-flight.
+    assert_eq!(transport.recorded_requests().len(), 1);
+}
+
+#[test]
+fn cookie_store_url_parser_form_encoding_and_policy_unit_checks() {
+    let url = ParsedUrl::parse("https://Portal.Example.EDU:8443/app/login?x=1").unwrap();
+    assert!(url.is_https());
+    assert_eq!(url.host, "portal.example.edu");
+    assert_eq!(url.port, Some(8443));
+    assert_eq!(url.path, "/app/login");
+
+    assert!(ParsedUrl::parse("ftp://example.com/a").is_err());
+    assert!(ParsedUrl::parse("https://user:pass@example.com/").is_err());
+    assert!(ParsedUrl::parse("https://example.com/bad url").is_err());
+    let ipv6 = ParsedUrl::parse("http://[::1]:8080/health").unwrap();
+    assert!(ipv6.is_localhost());
+    assert_eq!(ipv6.port, Some(8080));
+
+    let store = MemoryCookieStore::default();
+    store.store_set_cookies(
+        &url,
+        &[
+            "SID=tok1; Domain=example.edu; Path=/app; Secure; HttpOnly".to_owned(),
+            "TEMP=gone; Path=/".to_owned(),
+        ],
+    );
+    let sub_https = ParsedUrl::parse("https://api.example.edu/app/me").unwrap();
+    let sub_http = ParsedUrl::parse("http://api.example.edu/app/me").unwrap();
+    let other_path = ParsedUrl::parse("https://api.example.edu/other").unwrap();
+
+    assert_eq!(
+        format_cookie_header(&store.cookies_for_url(&sub_https)).as_deref(),
+        Some("SID=tok1")
+    );
+    // Secure cookie must not leak over plain HTTP or unrelated paths.
+    assert!(store.cookies_for_url(&sub_http).is_empty());
+    assert!(store.cookies_for_url(&other_path).is_empty());
+
+    // Max-Age=0 deletes an existing cookie.
+    store.store_set_cookies(&url, &["TEMP=; Path=/; Max-Age=0".to_owned()]);
+    assert_eq!(store.export_all().len(), 1);
+
+    let form = encode_form_urlencoded(&BTreeMap::from([
+        ("a b".to_owned(), "1+2=3".to_owned()),
+        ("k".to_owned(), "v".to_owned()),
+    ]));
+    assert_eq!(String::from_utf8(form).unwrap(), "a+b=1%2B2%3D3&k=v");
+    assert_eq!(
+        decode_base64(&encode_base64(b"hello world")).unwrap(),
+        b"hello world"
+    );
+
+    let policy = DefaultHttpPolicy {
+        allow_hosts: vec!["*.example.edu".to_owned(), "localhost".to_owned()],
+        allow_http_localhost: true,
+        ..DefaultHttpPolicy::default()
+    };
+    let local_http = ParsedUrl::parse("http://localhost:3000/ping").unwrap();
+    assert!(
+        policy
+            .validate_request(&HttpPolicyRequest {
+                method: HttpMethod::Get,
+                url: &local_http,
+                headers: &[("Accept".to_owned(), "application/json".to_owned())],
+                body_bytes: 0,
+                timeout_ms: 5_000,
+                follow_redirects: true,
+            })
+            .is_ok()
+    );
+    // Blocked hop-by-hop / framing headers must be rejected.
+    assert!(
+        policy
+            .validate_request(&HttpPolicyRequest {
+                method: HttpMethod::Get,
+                url: &local_http,
+                headers: &[("Host".to_owned(), "evil.com".to_owned())],
+                body_bytes: 0,
+                timeout_ms: 5_000,
+                follow_redirects: true,
+            })
+            .is_err()
+    );
+}

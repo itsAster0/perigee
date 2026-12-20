@@ -1,0 +1,142 @@
+{
+  "module": "@perigee/http",
+  "version": "1.0",
+  "doc": "Pluggable handle-scoped HTTP client with cookie jar, policy enforcement, and cancellation.",
+  "grants": ["http.request"],
+  "ops": [
+    {
+      "id": 1,
+      "name": "create_session",
+      "mode": "sync",
+      "doc": "Opens a handle-scoped HTTP session with its own cookie jar and optional default headers.",
+      "args": {
+        "default_headers": { "optional": { "map": "string" } }
+      },
+      "result": {
+        "type": "handle",
+        "provider": "@perigee/http",
+        "resource": "session"
+      }
+    },
+    {
+      "id": 2,
+      "name": "close_session",
+      "mode": "sync",
+      "doc": "Closes an HTTP session handle and releases its cookie jar.",
+      "args": {
+        "session": {
+          "type": "handle",
+          "provider": "@perigee/http",
+          "resource": "session"
+        }
+      },
+      "result": "bool"
+    },
+    {
+      "id": 3,
+      "name": "request",
+      "mode": "async",
+      "doc": "Executes an HTTP request through the pluggable transport using the session's cookie jar and configured policy.",
+      "args": {
+        "session": {
+          "type": "handle",
+          "provider": "@perigee/http",
+          "resource": "session"
+        },
+        "method": {
+          "choice": ["get", "post", "put", "patch", "delete", "head"]
+        },
+        "url": "string",
+        "headers": { "optional": { "map": "string" } },
+        "body": { "optional": "string" },
+        "body_base64": { "optional": "string" },
+        "form": { "optional": { "map": "string" } },
+        "follow_redirects": { "optional": "bool" },
+        "timeout_ms": { "optional": "int" },
+        "response_encoding": {
+          "optional": {
+            "choice": ["utf8", "base64"]
+          }
+        }
+      },
+      "result": {
+        "record": {
+          "status": "int",
+          "final_url": "string",
+          "headers": { "map": "string" },
+          "set_cookies": { "list": "string" },
+          "body": "string",
+          "is_base64": "bool"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "export_cookies",
+      "mode": "sync",
+      "doc": "Exports all cookies currently stored in the session's cookie jar.",
+      "grants": ["http.cookies"],
+      "args": {
+        "session": {
+          "type": "handle",
+          "provider": "@perigee/http",
+          "resource": "session"
+        }
+      },
+      "result": {
+        "list": {
+          "record": {
+            "name": "string",
+            "value": "string",
+            "domain": "string",
+            "path": "string",
+            "secure": "bool",
+            "http_only": "bool"
+          }
+        }
+      }
+    },
+    {
+      "id": 5,
+      "name": "import_cookies",
+      "mode": "sync",
+      "doc": "Imports cookies into the session's cookie jar and returns how many were stored.",
+      "grants": ["http.cookies"],
+      "args": {
+        "session": {
+          "type": "handle",
+          "provider": "@perigee/http",
+          "resource": "session"
+        },
+        "cookies": {
+          "list": {
+            "record": {
+              "name": "string",
+              "value": "string",
+              "domain": "string",
+              "path": "string",
+              "secure": "bool",
+              "http_only": "bool"
+            }
+          }
+        }
+      },
+      "result": "int"
+    },
+    {
+      "id": 6,
+      "name": "clear_cookies",
+      "mode": "sync",
+      "doc": "Clears all cookies stored in the session's cookie jar.",
+      "grants": ["http.cookies"],
+      "args": {
+        "session": {
+          "type": "handle",
+          "provider": "@perigee/http",
+          "resource": "session"
+        }
+      },
+      "result": "bool"
+    }
+  ]
+}

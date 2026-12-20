@@ -1,0 +1,123 @@
+{
+  "module": "@perigee/storage",
+  "version": "1.0",
+  "doc": "Pluggable multi-store key-value storage supporting plain and encrypted/secure stores.",
+  "grants": ["storage.read"],
+  "ops": [
+    {
+      "id": 1,
+      "name": "get",
+      "mode": "sync",
+      "doc": "Reads a string value from a plain named store (default: `default`).",
+      "args": {
+        "key": "string",
+        "store": { "optional": "string" }
+      },
+      "result": { "optional": "string" }
+    },
+    {
+      "id": 2,
+      "name": "set",
+      "mode": "sync",
+      "doc": "Writes a string value to a plain named store (default: `default`).",
+      "grants": ["storage.write"],
+      "args": {
+        "key": "string",
+        "value": "string",
+        "store": { "optional": "string" }
+      },
+      "result": "bool"
+    },
+    {
+      "id": 3,
+      "name": "delete",
+      "mode": "sync",
+      "doc": "Deletes a key from a plain named store (default: `default`). Returns true if it existed.",
+      "grants": ["storage.write"],
+      "args": {
+        "key": "string",
+        "store": { "optional": "string" }
+      },
+      "result": "bool"
+    },
+    {
+      "id": 4,
+      "name": "keys",
+      "mode": "sync",
+      "doc": "Lists sorted keys in a plain named store (default: `default`), optionally filtered by prefix.",
+      "args": {
+        "prefix": { "optional": "string" },
+        "store": { "optional": "string" }
+      },
+      "result": { "list": "string" }
+    },
+    {
+      "id": 5,
+      "name": "clear",
+      "mode": "sync",
+      "doc": "Removes all keys from a plain named store (default: `default`).",
+      "grants": ["storage.write"],
+      "args": {
+        "store": { "optional": "string" }
+      },
+      "result": "bool"
+    },
+    {
+      "id": 6,
+      "name": "stores",
+      "mode": "sync",
+      "doc": "Returns the sorted names of all configured stores.",
+      "args": {},
+      "result": { "list": "string" }
+    },
+    {
+      "id": 7,
+      "name": "secure_get",
+      "mode": "sync",
+      "doc": "Reads a string value from a secure/encrypted named store (default: `secure`).",
+      "grants": ["storage.secure_read"],
+      "args": {
+        "key": "string",
+        "store": { "optional": "string" }
+      },
+      "result": { "optional": "string" }
+    },
+    {
+      "id": 8,
+      "name": "secure_set",
+      "mode": "sync",
+      "doc": "Writes a string value to a secure/encrypted named store (default: `secure`).",
+      "grants": ["storage.secure_write"],
+      "args": {
+        "key": "string",
+        "value": "string",
+        "store": { "optional": "string" }
+      },
+      "result": "bool"
+    },
+    {
+      "id": 9,
+      "name": "secure_delete",
+      "mode": "sync",
+      "doc": "Deletes a key from a secure/encrypted named store (default: `secure`).",
+      "grants": ["storage.secure_write"],
+      "args": {
+        "key": "string",
+        "store": { "optional": "string" }
+      },
+      "result": "bool"
+    },
+    {
+      "id": 10,
+      "name": "secure_keys",
+      "mode": "sync",
+      "doc": "Lists sorted keys in a secure/encrypted named store (default: `secure`).",
+      "grants": ["storage.secure_read"],
+      "args": {
+        "prefix": { "optional": "string" },
+        "store": { "optional": "string" }
+      },
+      "result": { "list": "string" }
+    }
+  ]
+}

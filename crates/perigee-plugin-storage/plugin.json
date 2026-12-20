@@ -1,0 +1,5 @@
+{
+  "id": "@perigee/storage",
+  "version": "1.0",
+  "rust": "perigee_plugin_storage::StoragePlugin"
+}
