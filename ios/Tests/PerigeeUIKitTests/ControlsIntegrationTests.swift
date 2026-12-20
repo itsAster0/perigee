@@ -1632,5 +1632,109 @@ final class ControlsIntegrationTests: XCTestCase {
         XCTAssertEqual(engine.sent.filter { if case let .event(e) = $0, e.node == 6, e.event == ChipEvents.onPress { return true }; return false }.count, 1)
         XCTAssertEqual(engine.sent.filter { if case let .event(e) = $0, e.node == 6, e.event == ChipEvents.onDismiss { return true }; return false }.count, 1)
     }
+
+    @MainActor
+    func testDialogSnackbarSearchBarMenuPickerAndNavRailRenderAndEmit() throws {
+        let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()], design: BuiltinsUIKitPlugin.design)
+        XCTAssertEqual(registry.controls.count, 30)
+        let components = [
+            ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view"),
+            ComponentChoice(name: "@perigee/dialog", control: "@perigee/uikit-dialog"),
+            ComponentChoice(name: "@perigee/snackbar", control: "@perigee/uikit-snackbar"),
+            ComponentChoice(name: "@perigee/search-bar", control: "@perigee/uikit-search-bar"),
+            ComponentChoice(name: "@perigee/menu", control: "@perigee/uikit-menu"),
+            ComponentChoice(name: "@perigee/picker", control: "@perigee/uikit-picker"),
+            ComponentChoice(name: "@perigee/nav-rail", control: "@perigee/uikit-nav-rail"),
+        ]
+        let engine = FakeEngine(components: components)
+        let replay = try SurfaceReplay(engine: engine, registry: registry)
+        replay.attach(
+            environment: makeEnvironment(density: 2.0, themeRevision: 1),
+            palette: .defaultLight,
+            textPort: TextKit2Port()
+        )
+        let target = Target(surface: 1, mountGeneration: 1, attachment: 1)
+
+        replay.deliver(.snapshot(Snapshot(
+            target: target,
+            revision: 1,
+            environment: 1,
+            nodes: [
+                NodeRecord(id: 1, kind: 1, parent: nil, props: [:], binding: .none, rect: PxRect(left: 0, top: 0, width: 800, height: 1200), content: nil),
+                NodeRecord(
+                    id: 2, kind: 2, parent: 1,
+                    props: [1: .bool(true), 2: .string("Confirm"), 3: .bool(true)],
+                    binding: Binding(generation: 1, events: eventMask(DialogEvents.onDismiss)),
+                    rect: PxRect(left: 0, top: 0, width: 800, height: 1200),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 3, kind: 3, parent: 1,
+                    props: [1: .bool(true), 2: .string("Saved"), 3: .string("Undo"), 4: .whole(0)],
+                    binding: Binding(generation: 1, events: eventMask(SnackbarEvents.onAction)),
+                    rect: PxRect(left: 0, top: 0, width: 800, height: 1200),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 4, kind: 4, parent: 1,
+                    props: [1: .string(""), 2: .string("Search courses")],
+                    binding: Binding(generation: 1, events: eventMask(SearchBarEvents.onEdit, SearchBarEvents.onSubmit)),
+                    rect: PxRect(left: 16, top: 16, width: 400, height: 112),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 5, kind: 5, parent: 1,
+                    props: [1: .bool(true), 2: .string("Edit|Delete"), 3: .string("sparkles|x"), 4: .string("Edit")],
+                    binding: Binding(generation: 1, events: eventMask(MenuEvents.onSelect, MenuEvents.onDismiss)),
+                    rect: PxRect(left: 0, top: 0, width: 800, height: 1200),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 6, kind: 6, parent: 1,
+                    props: [1: .choice(PickerMode.date.rawValue), 2: .string("2026-12-20"), 6: .string("Exam Date")],
+                    binding: Binding(generation: 1, events: eventMask(PickerEvents.onChange)),
+                    rect: PxRect(left: 16, top: 160, width: 360, height: 96),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 7, kind: 7, parent: 1,
+                    props: [1: .string("Home"), 2: .string("Home|Schedule"), 3: .string("home|calendar"), 4: .string("|3"), 5: .bool(true)],
+                    binding: Binding(generation: 1, events: eventMask(NavRailEvents.onSelect)),
+                    rect: PxRect(left: 0, top: 0, width: 800, height: 1200),
+                    content: nil
+                ),
+            ]
+        )))
+
+        let dialog = try XCTUnwrap(replay.node(2)?.view as? PerigeeDialogView)
+        dialog.scrimButton.sendActions(for: .touchUpInside)
+
+        let snackbar = try XCTUnwrap(replay.node(3)?.view as? PerigeeSnackbarView)
+        snackbar.actionButton.sendActions(for: .touchUpInside)
+
+        let search = try XCTUnwrap(replay.node(4)?.view as? PerigeeSearchBarView)
+        search.searchBar(search.searchBar, textDidChange: "CS101")
+        search.searchBar.text = "CS101"
+        search.searchBarSearchButtonClicked(search.searchBar)
+
+        let menu = try XCTUnwrap(replay.node(5)?.view as? PerigeeMenuView)
+        XCTAssertEqual(menu.rowButtons.count, 2)
+        menu.rowButtons[1].sendActions(for: .touchUpInside)
+
+        let picker = try XCTUnwrap(replay.node(6)?.view as? PerigeePickerView)
+        picker.datePicker.sendActions(for: .valueChanged)
+
+        let rail = try XCTUnwrap(replay.node(7)?.view as? PerigeeNavRailView)
+        XCTAssertEqual(rail.itemButtons.count, 2)
+        rail.itemButtons[1].sendActions(for: .touchUpInside)
+
+        XCTAssertEqual(engine.sent.filter { if case let .event(e) = $0, e.node == 2, e.event == DialogEvents.onDismiss { return true }; return false }.count, 1)
+        XCTAssertEqual(engine.sent.filter { if case let .event(e) = $0, e.node == 3, e.event == SnackbarEvents.onAction { return true }; return false }.count, 1)
+        XCTAssertEqual(engine.sent.filter { if case let .event(e) = $0, e.node == 4, e.event == SearchBarEvents.onEdit { return true }; return false }.count, 1)
+        XCTAssertEqual(engine.sent.filter { if case let .event(e) = $0, e.node == 4, e.event == SearchBarEvents.onSubmit { return true }; return false }.count, 1)
+        XCTAssertEqual(engine.sent.filter { if case let .event(e) = $0, e.node == 5, e.event == MenuEvents.onSelect { return true }; return false }.count, 1)
+        XCTAssertEqual(engine.sent.filter { if case let .event(e) = $0, e.node == 6, e.event == PickerEvents.onChange { return true }; return false }.count, 1)
+        XCTAssertEqual(engine.sent.filter { if case let .event(e) = $0, e.node == 7, e.event == NavRailEvents.onSelect { return true }; return false }.count, 1)
+    }
 }
 #endif

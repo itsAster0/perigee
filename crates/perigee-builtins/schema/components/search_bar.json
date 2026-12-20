@@ -1,0 +1,35 @@
+{
+  "component": "@perigee/search-bar",
+  "luau": "SearchBar",
+  "version": "1.0",
+  "doc": "A native pill search field with leading search icon and clear action.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": { "fixed": { "metric": "search_bar" } },
+  "a11y": { "role": "text_field" },
+  "behaviors": ["accessible_name", "disabled", "editable", "focus", "ime", "keyboard"],
+  "props": [
+    { "id": 1, "name": "value", "type": "string", "default": "", "effect": "paint" },
+    { "id": 2, "name": "placeholder", "type": "string", "default": "Search", "effect": "paint" },
+    { "id": 3, "name": "disabled", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 4, "name": "edit_seq", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Last edit sequence acknowledged by script; stale replacements are ignored." }
+  ],
+  "events": [
+    {
+      "id": 1,
+      "name": "on_edit",
+      "payload": [
+        { "id": 1, "name": "text", "type": "string", "required": true },
+        { "id": 2, "name": "seq", "type": { "int": { "min": 0 } }, "required": true }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "on_submit",
+      "payload": [
+        { "id": 1, "name": "text", "type": "string", "required": true }
+      ]
+    },
+    { "id": 3, "name": "on_clear" }
+  ]
+}

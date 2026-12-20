@@ -12,7 +12,7 @@ pub const SCRIPT: &str = include_str!("../luau/builtins.luau");
 
 /// Every component of this plugin.
 pub fn components() -> Vec<ComponentSpec> {
-    vec![button::spec(), checkbox::spec(), chip::spec(), fab::spec(), floating_toolbar::spec(), icon::spec(), icon_button::spec(), image::spec(), list::spec(), loading_indicator::spec(), progress::spec(), radio::spec(), screen::spec(), scroll::spec(), segmented::spec(), sheet::spec(), slider::spec(), split_button::spec(), stack::spec(), switch::spec(), tabs::spec(), text::spec(), text_input::spec(), view::spec()]
+    vec![button::spec(), checkbox::spec(), chip::spec(), dialog::spec(), fab::spec(), floating_toolbar::spec(), icon::spec(), icon_button::spec(), image::spec(), list::spec(), loading_indicator::spec(), menu::spec(), nav_rail::spec(), picker::spec(), progress::spec(), radio::spec(), screen::spec(), scroll::spec(), search_bar::spec(), segmented::spec(), sheet::spec(), slider::spec(), snackbar::spec(), split_button::spec(), stack::spec(), switch::spec(), tabs::spec(), text::spec(), text_input::spec(), view::spec()]
 }
 
 /// The platform's own button.
@@ -125,6 +125,43 @@ pub mod chip {
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "disabled".into(), "focus".into(), "keyboard".into(), "press".into()],
             variants: Some(Variants { prop: PropId(2), fallbacks: vec![] }),
+            grants: vec![],
+        }
+    }
+}
+
+/// A native modal dialog overlay.
+pub mod dialog {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/dialog";
+    pub const OPEN: PropId = PropId(1);
+    pub const TITLE: PropId = PropId(2);
+    pub const CAN_DISMISS: PropId = PropId(3);
+    pub const ON_DISMISS: EventId = EventId(1);
+    pub const ON_BACK_BLOCKED: EventId = EventId(2);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x3e4c525754e6324f,
+            groups: vec![Group::Container, Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "open", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(2, "title", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(3, "can_dismiss", Kind::Bool).paint().default(PropValue::Bool(true)),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_dismiss".into(), payload: vec![], positional: false },
+                EventSpec { id: EventId(2), name: "on_back_blocked".into(), payload: vec![], positional: false },
+            ],
+            children: ChildRule::Many,
+            measure: Measure::Overlay,
+            a11y: A11ySpec { role: A11yRole::None, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["dialog".into(), "modal".into()],
+            variants: None,
             grants: vec![],
         }
     }
@@ -391,6 +428,125 @@ pub mod loading_indicator {
     }
 }
 
+/// A native modal action menu overlay.
+pub mod menu {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/menu";
+    pub const OPEN: PropId = PropId(1);
+    pub const ITEMS: PropId = PropId(2);
+    pub const ICONS: PropId = PropId(3);
+    pub const SELECTED: PropId = PropId(4);
+    pub const ON_SELECT: EventId = EventId(1);
+    pub const ON_DISMISS: EventId = EventId(2);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x064dc0a88ef5cbd1,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "open", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(2, "items", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(3, "icons", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(4, "selected", Kind::Str).paint().default(PropValue::Str("".into())),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_select".into(), payload: vec![PropSpec::new(1, "value", Kind::Str).required(), PropSpec::new(2, "index", Kind::Int { min: 0, max: i32::MAX }).required()], positional: false },
+                EventSpec { id: EventId(2), name: "on_dismiss".into(), payload: vec![], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Overlay,
+            a11y: A11ySpec { role: A11yRole::None, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["menu".into(), "modal".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
+/// An adaptive side navigation rail container with collapsed and expanded modes.
+pub mod nav_rail {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/nav-rail";
+    pub const SELECTED: PropId = PropId(1);
+    pub const LABELS: PropId = PropId(2);
+    pub const ICONS: PropId = PropId(3);
+    pub const BADGES: PropId = PropId(4);
+    pub const EXPANDED: PropId = PropId(5);
+    pub const ON_SELECT: EventId = EventId(1);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x50945e94d2799611,
+            groups: vec![Group::Container, Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "selected", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(2, "labels", Kind::Str).default(PropValue::Str("".into())),
+                PropSpec::new(3, "icons", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(4, "badges", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(5, "expanded", Kind::Bool).default(PropValue::Bool(false)),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_select".into(), payload: vec![PropSpec::new(1, "tab", Kind::Str).required()], positional: false },
+            ],
+            children: ChildRule::Many,
+            measure: Measure::FramedContainer(ContainerFrame { metric: "nav_rail.bar".into(), when: Some(FrameWhen::Delimited { prop: PropId(2), delimiters: vec!["|".into(), ",".into()] }), by: Some(PropId(5)) }),
+            a11y: A11ySpec { role: A11yRole::None, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["nav_rail".into(), "navigation".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
+/// A native date or time picker control.
+pub mod picker {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/picker";
+    pub const MODE: PropId = PropId(1);
+    pub const VALUE: PropId = PropId(2);
+    pub const MIN: PropId = PropId(3);
+    pub const MAX: PropId = PropId(4);
+    pub const DISABLED: PropId = PropId(5);
+    pub const LABEL: PropId = PropId(6);
+    pub const ON_CHANGE: EventId = EventId(1);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x245c1601fc41628b,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "mode", Kind::Choice(vec!["date".into(), "time".into()])).paint().default(PropValue::Choice(0)),
+                PropSpec::new(2, "value", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(3, "min", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(4, "max", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(5, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(6, "label", Kind::Str).paint().default(PropValue::Str("".into())),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_change".into(), payload: vec![PropSpec::new(1, "value", Kind::Str).required()], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Fixed("picker".into()),
+            a11y: A11ySpec { role: A11yRole::Button, name_from: Some(PropId(6)) },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into(), "disabled".into(), "focus".into(), "keyboard".into(), "picker".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
 /// A native determinate or indeterminate linear or circular progress indicator.
 pub mod progress {
     use super::*;
@@ -533,6 +689,47 @@ pub mod scroll {
     }
 }
 
+/// A native pill search field with leading search icon and clear action.
+pub mod search_bar {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/search-bar";
+    pub const VALUE: PropId = PropId(1);
+    pub const PLACEHOLDER: PropId = PropId(2);
+    pub const DISABLED: PropId = PropId(3);
+    pub const EDIT_SEQ: PropId = PropId(4);
+    pub const ON_EDIT: EventId = EventId(1);
+    pub const ON_SUBMIT: EventId = EventId(2);
+    pub const ON_CLEAR: EventId = EventId(3);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x0d09a2600385186e,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "value", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(2, "placeholder", Kind::Str).paint().default(PropValue::Str("Search".into())),
+                PropSpec::new(3, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(4, "edit_seq", Kind::Int { min: 0, max: i32::MAX }).paint().default(PropValue::Int(0)),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_edit".into(), payload: vec![PropSpec::new(1, "text", Kind::Str).required(), PropSpec::new(2, "seq", Kind::Int { min: 0, max: i32::MAX }).required()], positional: false },
+                EventSpec { id: EventId(2), name: "on_submit".into(), payload: vec![PropSpec::new(1, "text", Kind::Str).required()], positional: false },
+                EventSpec { id: EventId(3), name: "on_clear".into(), payload: vec![], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Fixed("search_bar".into()),
+            a11y: A11ySpec { role: A11yRole::TextField, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into(), "disabled".into(), "editable".into(), "focus".into(), "ime".into(), "keyboard".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
 /// A native segmented or connected single-choice control.
 pub mod segmented {
     use super::*;
@@ -646,6 +843,45 @@ pub mod slider {
             a11y: A11ySpec { role: A11yRole::Slider, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "adjustable".into(), "disabled".into(), "focus".into(), "keyboard".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
+/// A transient floating status bar with an optional action.
+pub mod snackbar {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/snackbar";
+    pub const OPEN: PropId = PropId(1);
+    pub const MESSAGE: PropId = PropId(2);
+    pub const ACTION_LABEL: PropId = PropId(3);
+    pub const DURATION_MS: PropId = PropId(4);
+    pub const ON_ACTION: EventId = EventId(1);
+    pub const ON_DISMISS: EventId = EventId(2);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x17dba95540cfbc45,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "open", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(2, "message", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(3, "action_label", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(4, "duration_ms", Kind::Int { min: 0, max: i32::MAX }).paint().default(PropValue::Int(4000)),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_action".into(), payload: vec![], positional: false },
+                EventSpec { id: EventId(2), name: "on_dismiss".into(), payload: vec![], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Overlay,
+            a11y: A11ySpec { role: A11yRole::None, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["overlay".into(), "snackbar".into()],
             variants: None,
             grants: vec![],
         }

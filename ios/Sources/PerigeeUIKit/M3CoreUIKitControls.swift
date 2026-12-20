@@ -42,6 +42,7 @@ public enum PerigeeIcons {
         case "minus": ("minus", "minus")
         case "chevron-right": ("chevron.right", "chevron.right")
         case "chevron-down": ("chevron.down", "chevron.down")
+        case "chevron-left": ("chevron.left", "chevron.left")
         case "chevron-up": ("chevron.up", "chevron.up")
         case "arrow-left", "back": ("arrow.left", "arrow.left")
         case "arrow-right", "forward": ("arrow.right", "arrow.right")
@@ -76,6 +77,13 @@ public enum PerigeeIcons {
         case "copy": ("doc.on.doc", "doc.on.doc.fill")
         case "send": ("paperplane", "paperplane.fill")
         case "bookmark": ("bookmark", "bookmark.fill")
+        case "map-pin": ("mappin.and.ellipse", "mappin.and.ellipse")
+        case "briefcase": ("briefcase", "briefcase.fill")
+        case "flask": ("flask", "flask.fill")
+        case "flame": ("flame", "flame.fill")
+        case "camera": ("camera", "camera.fill")
+        case "list": ("list.bullet", "list.bullet")
+        case "bed": ("bed.double", "bed.double.fill")
         default: nil
         }
         guard let pair else { return nil }

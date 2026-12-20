@@ -10,6 +10,8 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.graphics.drawable.ShapeDrawable
+import android.graphics.drawable.shapes.PathShape
 import android.text.TextPaint
 import android.view.MotionEvent
 import android.view.View
@@ -17,6 +19,7 @@ import dev.perigee.api.ColorPart
 import dev.perigee.api.ColorRole
 import dev.perigee.api.ControlMetrics
 import dev.perigee.api.Edges
+import dev.perigee.api.ShapeKind
 import dev.perigee.builtins.generated.ButtonCodec
 import dev.perigee.builtins.generated.ButtonProps
 import dev.perigee.builtins.generated.ButtonVariant
@@ -60,6 +63,12 @@ class Material3ViewPlugin : PerigeeViewPlugin {
         registrar.component(Material3CheckboxBinding)
         registrar.component(Material3RadioBinding)
         registrar.component(Material3ChipBinding)
+        registrar.component(ViewDialogBinding(DIALOG, DESIGN) { Material3DialogView(it) })
+        registrar.component(ViewSnackbarBinding(SNACKBAR, DESIGN) { Material3SnackbarView(it) })
+        registrar.component(ViewSearchBarBinding(SEARCH_BAR, DESIGN) { Material3SearchBarView(it) })
+        registrar.component(ViewMenuBinding(MENU, DESIGN) { Material3MenuView(it) })
+        registrar.component(ViewPickerBinding(PICKER, DESIGN) { Material3PickerView(it) })
+        registrar.component(ViewNavRailBinding(NAV_RAIL, DESIGN) { Material3NavRailView(it) })
     }
 
     companion object {
@@ -82,6 +91,12 @@ class Material3ViewPlugin : PerigeeViewPlugin {
         const val CHECKBOX: String = "@perigee/m3-checkbox"
         const val RADIO: String = "@perigee/m3-radio"
         const val CHIP: String = "@perigee/m3-chip"
+        const val DIALOG: String = "@perigee/m3-dialog"
+        const val SNACKBAR: String = "@perigee/m3-snackbar"
+        const val SEARCH_BAR: String = "@perigee/m3-search-bar"
+        const val MENU: String = "@perigee/m3-menu"
+        const val PICKER: String = "@perigee/m3-picker"
+        const val NAV_RAIL: String = "@perigee/m3-nav-rail"
 
         /** Material 3 Expressive shape corner scale in dp (`ShapeTokens.kt`). */
         const val CORNER_EXTRA_SMALL_DP: Float = Material3ShapeScale.EXTRA_SMALL_DP
@@ -123,12 +138,30 @@ private fun makeRipple(rippleColor: Int, cornerRadiusPx: Float): RippleDrawable 
 
 // --- Material 3 Surface (`@perigee/view`) ---
 
+/** M3 tonal surface tint alpha for elevation levels; strictly 0 for flat `elevation <= 0`. */
+internal fun material3ElevationTintAlpha(elevationDp: Double, dark: Boolean): Float {
+    if (elevationDp <= 0.0) return 0f
+    val base = when {
+        elevationDp < 2.0 -> 0.05f
+        elevationDp < 5.0 -> 0.08f
+        elevationDp < 7.0 -> 0.11f
+        elevationDp < 10.0 -> 0.12f
+        else -> 0.14f
+    }
+    return if (dark) base else base * 0.7f
+}
+
 /** Material 3 tonal surface container with platform `RippleDrawable` state layer when clickable. */
 class Material3SurfaceView(context: Context) : PerigeeBoxView(context) {
     private val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val tintRect = RectF()
+    private val tintPath = Path()
+    private val rippleMaskPath = Path()
     private var rippleInteractive: Boolean = false
     private var rippleRadiusPx: Float = -1f
+    private var rippleShape: ShapeKind = ShapeKind.Rect
+    private var rippleW: Int = -1
+    private var rippleH: Int = -1
     private var rippleInk: Int = 0
 
     fun bindMaterial3Surface(node: ViewNodeScope<ViewProps>) {
@@ -141,6 +174,13 @@ class Material3SurfaceView(context: Context) : PerigeeBoxView(context) {
         refreshSharedPalette()
     }
 
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (rippleInteractive && (sharedProps.shape != ShapeKind.Rect || sharedProps.radius > 0.0)) {
+            syncRipple()
+        }
+    }
+
     private fun syncRipple() {
         val interactive = isClickable && isEnabled
         val theme = themeScope
@@ -151,30 +191,66 @@ class Material3SurfaceView(context: Context) : PerigeeBoxView(context) {
             }
             return
         }
-        val radiusPx = (sharedProps.radius.toFloat() * hostDensity).coerceAtLeast(0f)
+        val shape = sharedProps.shape
+        val w = width
+        val h = height
+        val radiusPx = when (shape) {
+            ShapeKind.Pill -> if (w > 0 && h > 0) min(w, h) * 0.5f else 9999f
+            ShapeKind.Rect -> {
+                val raw = (sharedProps.radius.toFloat() * hostDensity).coerceAtLeast(0f)
+                if (w > 0 && h > 0) raw.coerceAtMost(min(w, h) * 0.5f) else raw
+            }
+            else -> 0f
+        }
         val ink = argbWithAlpha(theme.resolve(ColorRole.Surface, ColorPart.Ink), 0.12f)
+        val sizeMatters = shape != ShapeKind.Rect
+        val sizeChanged = sizeMatters && (rippleW != w || rippleH != h)
         // Replacing a foreground requests layout. A palette change only needs new ink.
         val ripple = foreground as? RippleDrawable
-        if (ripple != null && rippleInteractive && rippleRadiusPx == radiusPx) {
+        if (ripple != null && rippleInteractive && rippleShape == shape && rippleRadiusPx == radiusPx && !sizeChanged) {
             if (rippleInk != ink) ripple.setColor(ColorStateList.valueOf(ink))
             rippleInk = ink
         } else {
-            foreground = makeRipple(ink, radiusPx)
+            foreground = makeShapeRipple(ink, shape, radiusPx, w, h)
             rippleInteractive = true
+            rippleShape = shape
             rippleRadiusPx = radiusPx
+            rippleW = w
+            rippleH = h
             rippleInk = ink
         }
+    }
+
+    private fun makeShapeRipple(ink: Int, shape: ShapeKind, radiusPx: Float, w: Int, h: Int): RippleDrawable {
+        if (shape != ShapeKind.Rect && shape != ShapeKind.Pill && w > 0 && h > 0 &&
+            Material3ExpressiveShapes.buildOrganicShapePath(shape, 0f, 0f, w.toFloat(), h.toFloat(), rippleMaskPath)
+        ) {
+            val mask = ShapeDrawable(PathShape(Path(rippleMaskPath), w.toFloat(), h.toFloat())).apply {
+                paint.color = 0xFFFFFFFF.toInt()
+            }
+            return RippleDrawable(ColorStateList.valueOf(ink), null, mask)
+        }
+        return makeRipple(ink, radiusPx)
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val theme = themeScope ?: return
         if (sharedProps.background == null || width <= 0 || height <= 0) return
-        // Subtle M3 tonal elevation overlay (level 1 = 5% primary tint).
+        val tintAlpha = material3ElevationTintAlpha(sharedProps.elevation, theme.palette.dark)
+        if (tintAlpha <= 0f) return
         val w = width.toFloat()
         val h = height.toFloat()
-        val radiusPx = (sharedProps.radius.toFloat() * hostDensity).coerceAtMost(min(w, h) / 2f).coerceAtLeast(0f)
-        tintPaint.color = argbWithAlpha(theme.resolve(ColorRole.Accent, ColorPart.Fill), if (theme.palette.dark) 0.08f else 0.04f)
+        tintPaint.color = argbWithAlpha(theme.resolve(ColorRole.Accent, ColorPart.Fill), tintAlpha)
+        if (Material3ExpressiveShapes.buildOrganicShapePath(sharedProps.shape, 0f, 0f, w, h, tintPath)) {
+            canvas.drawPath(tintPath, tintPaint)
+            return
+        }
+        val radiusPx = if (sharedProps.shape == ShapeKind.Pill) {
+            min(w, h) * 0.5f
+        } else {
+            (sharedProps.radius.toFloat() * hostDensity).coerceAtMost(min(w, h) * 0.5f).coerceAtLeast(0f)
+        }
         tintRect.set(0f, 0f, w, h)
         if (radiusPx > 0f) canvas.drawRoundRect(tintRect, radiusPx, radiusPx, tintPaint)
         else canvas.drawRect(tintRect, tintPaint)

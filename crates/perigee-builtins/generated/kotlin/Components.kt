@@ -131,6 +131,40 @@ public object ChipCodec : ComponentCodec<ChipProps> {
     public fun onDismiss(): EventPayload = EventPayload.of(ON_DISMISS)
 }
 
+/** A native modal dialog overlay. */
+public data class DialogProps(
+    val open: Boolean = false,
+    val title: String = "",
+    val canDismiss: Boolean = true,
+)
+
+public object DialogCodec : ComponentCodec<DialogProps> {
+    override val name: String = "@perigee/dialog"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 4489053463621546575L
+    override val initial: DialogProps = DialogProps()
+    public const val ON_DISMISS: Int = 1
+    public const val ON_BACK_BLOCKED: Int = 2
+
+    override fun set(props: DialogProps, id: Int, value: PropValue): DialogProps = when (id) {
+        1 -> props.copy(open = value.bool())
+        2 -> props.copy(title = value.string())
+        3 -> props.copy(canDismiss = value.bool())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: DialogProps, id: Int): DialogProps = when (id) {
+        1 -> props.copy(open = initial.open)
+        2 -> props.copy(title = initial.title)
+        3 -> props.copy(canDismiss = initial.canDismiss)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onDismiss(): EventPayload = EventPayload.of(ON_DISMISS)
+
+    public fun onBackBlocked(): EventPayload = EventPayload.of(ON_BACK_BLOCKED)
+}
+
 public enum class FabSize { Small, Medium, Large }
 
 public enum class FabVariant { Primary, Secondary, Tertiary, Surface }
@@ -384,6 +418,122 @@ public object LoadingIndicatorCodec : ComponentCodec<LoadingIndicatorProps> {
     }
 }
 
+/** A native modal action menu overlay. */
+public data class MenuProps(
+    val open: Boolean = false,
+    val items: String = "",
+    val icons: String = "",
+    val selected: String = "",
+)
+
+public object MenuCodec : ComponentCodec<MenuProps> {
+    override val name: String = "@perigee/menu"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 454230967619800017L
+    override val initial: MenuProps = MenuProps()
+    public const val ON_SELECT: Int = 1
+    public const val ON_DISMISS: Int = 2
+
+    override fun set(props: MenuProps, id: Int, value: PropValue): MenuProps = when (id) {
+        1 -> props.copy(open = value.bool())
+        2 -> props.copy(items = value.string())
+        3 -> props.copy(icons = value.string())
+        4 -> props.copy(selected = value.string())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: MenuProps, id: Int): MenuProps = when (id) {
+        1 -> props.copy(open = initial.open)
+        2 -> props.copy(items = initial.items)
+        3 -> props.copy(icons = initial.icons)
+        4 -> props.copy(selected = initial.selected)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onSelect(value: String, index: Int): EventPayload = EventPayload.of(ON_SELECT, 1 to value, 2 to index)
+
+    public fun onDismiss(): EventPayload = EventPayload.of(ON_DISMISS)
+}
+
+/** An adaptive side navigation rail container with collapsed and expanded modes. */
+public data class NavRailProps(
+    val selected: String = "",
+    val labels: String = "",
+    val icons: String = "",
+    val badges: String = "",
+    val expanded: Boolean = false,
+)
+
+public object NavRailCodec : ComponentCodec<NavRailProps> {
+    override val name: String = "@perigee/nav-rail"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 5806369812866766353L
+    override val initial: NavRailProps = NavRailProps()
+    public const val ON_SELECT: Int = 1
+
+    override fun set(props: NavRailProps, id: Int, value: PropValue): NavRailProps = when (id) {
+        1 -> props.copy(selected = value.string())
+        2 -> props.copy(labels = value.string())
+        3 -> props.copy(icons = value.string())
+        4 -> props.copy(badges = value.string())
+        5 -> props.copy(expanded = value.bool())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: NavRailProps, id: Int): NavRailProps = when (id) {
+        1 -> props.copy(selected = initial.selected)
+        2 -> props.copy(labels = initial.labels)
+        3 -> props.copy(icons = initial.icons)
+        4 -> props.copy(badges = initial.badges)
+        5 -> props.copy(expanded = initial.expanded)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onSelect(tab: String): EventPayload = EventPayload.of(ON_SELECT, 1 to tab)
+}
+
+public enum class PickerMode { Date, Time }
+
+/** A native date or time picker control. */
+public data class PickerProps(
+    val mode: PickerMode = PickerMode.Date,
+    val value: String = "",
+    val min: String = "",
+    val max: String = "",
+    val disabled: Boolean = false,
+    val label: String = "",
+)
+
+public object PickerCodec : ComponentCodec<PickerProps> {
+    override val name: String = "@perigee/picker"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 2619993281005707915L
+    override val initial: PickerProps = PickerProps()
+    public const val ON_CHANGE: Int = 1
+
+    override fun set(props: PickerProps, id: Int, value: PropValue): PickerProps = when (id) {
+        1 -> props.copy(mode = value.choice(PickerMode.entries))
+        2 -> props.copy(value = value.string())
+        3 -> props.copy(min = value.string())
+        4 -> props.copy(max = value.string())
+        5 -> props.copy(disabled = value.bool())
+        6 -> props.copy(label = value.string())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: PickerProps, id: Int): PickerProps = when (id) {
+        1 -> props.copy(mode = initial.mode)
+        2 -> props.copy(value = initial.value)
+        3 -> props.copy(min = initial.min)
+        4 -> props.copy(max = initial.max)
+        5 -> props.copy(disabled = initial.disabled)
+        6 -> props.copy(label = initial.label)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onChange(value: String): EventPayload = EventPayload.of(ON_CHANGE, 1 to value)
+}
+
 public enum class ProgressVariant { Linear, Circular }
 
 /** A native determinate or indeterminate linear or circular progress indicator. */
@@ -515,6 +665,46 @@ public object ScrollCodec : ComponentCodec<ScrollProps> {
     }
 }
 
+/** A native pill search field with leading search icon and clear action. */
+public data class SearchBarProps(
+    val value: String = "",
+    val placeholder: String = "Search",
+    val disabled: Boolean = false,
+    val editSeq: Int = 0,
+)
+
+public object SearchBarCodec : ComponentCodec<SearchBarProps> {
+    override val name: String = "@perigee/search-bar"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 939460530543073390L
+    override val initial: SearchBarProps = SearchBarProps()
+    public const val ON_EDIT: Int = 1
+    public const val ON_SUBMIT: Int = 2
+    public const val ON_CLEAR: Int = 3
+
+    override fun set(props: SearchBarProps, id: Int, value: PropValue): SearchBarProps = when (id) {
+        1 -> props.copy(value = value.string())
+        2 -> props.copy(placeholder = value.string())
+        3 -> props.copy(disabled = value.bool())
+        4 -> props.copy(editSeq = value.int())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: SearchBarProps, id: Int): SearchBarProps = when (id) {
+        1 -> props.copy(value = initial.value)
+        2 -> props.copy(placeholder = initial.placeholder)
+        3 -> props.copy(disabled = initial.disabled)
+        4 -> props.copy(editSeq = initial.editSeq)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onEdit(text: String, seq: Int): EventPayload = EventPayload.of(ON_EDIT, 1 to text, 2 to seq)
+
+    public fun onSubmit(text: String): EventPayload = EventPayload.of(ON_SUBMIT, 1 to text)
+
+    public fun onClear(): EventPayload = EventPayload.of(ON_CLEAR)
+}
+
 /** A native segmented or connected single-choice control. */
 public data class SegmentedProps(
     val options: String = "",
@@ -629,6 +819,43 @@ public object SliderCodec : ComponentCodec<SliderProps> {
     public fun onChange(value: Double): EventPayload = EventPayload.of(ON_CHANGE, 1 to value)
 
     public fun onCommit(value: Double): EventPayload = EventPayload.of(ON_COMMIT, 1 to value)
+}
+
+/** A transient floating status bar with an optional action. */
+public data class SnackbarProps(
+    val open: Boolean = false,
+    val message: String = "",
+    val actionLabel: String = "",
+    val durationMs: Int = 4000,
+)
+
+public object SnackbarCodec : ComponentCodec<SnackbarProps> {
+    override val name: String = "@perigee/snackbar"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 1719153866396646469L
+    override val initial: SnackbarProps = SnackbarProps()
+    public const val ON_ACTION: Int = 1
+    public const val ON_DISMISS: Int = 2
+
+    override fun set(props: SnackbarProps, id: Int, value: PropValue): SnackbarProps = when (id) {
+        1 -> props.copy(open = value.bool())
+        2 -> props.copy(message = value.string())
+        3 -> props.copy(actionLabel = value.string())
+        4 -> props.copy(durationMs = value.int())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: SnackbarProps, id: Int): SnackbarProps = when (id) {
+        1 -> props.copy(open = initial.open)
+        2 -> props.copy(message = initial.message)
+        3 -> props.copy(actionLabel = initial.actionLabel)
+        4 -> props.copy(durationMs = initial.durationMs)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onAction(): EventPayload = EventPayload.of(ON_ACTION)
+
+    public fun onDismiss(): EventPayload = EventPayload.of(ON_DISMISS)
 }
 
 public enum class SplitButtonVariant { Filled, Tonal, Outlined }

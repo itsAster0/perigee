@@ -54,6 +54,12 @@ class CardsViewHostTest {
         ComponentChoice("@perigee/checkbox", ViewBuiltinsPlugin.CHECKBOX),
         ComponentChoice("@perigee/radio", ViewBuiltinsPlugin.RADIO),
         ComponentChoice("@perigee/chip", ViewBuiltinsPlugin.CHIP),
+        ComponentChoice("@perigee/dialog", ViewBuiltinsPlugin.DIALOG),
+        ComponentChoice("@perigee/snackbar", ViewBuiltinsPlugin.SNACKBAR),
+        ComponentChoice("@perigee/search-bar", ViewBuiltinsPlugin.SEARCH_BAR),
+        ComponentChoice("@perigee/menu", ViewBuiltinsPlugin.MENU),
+        ComponentChoice("@perigee/picker", ViewBuiltinsPlugin.PICKER),
+        ComponentChoice("@perigee/nav-rail", ViewBuiltinsPlugin.NAV_RAIL),
     )
 
     @Test
@@ -96,6 +102,12 @@ class CardsViewHostTest {
         assertEquals(Material3ViewPlugin.CHECKBOX, material3["@perigee/checkbox"])
         assertEquals(Material3ViewPlugin.RADIO, material3["@perigee/radio"])
         assertEquals(Material3ViewPlugin.CHIP, material3["@perigee/chip"])
+        assertEquals(Material3ViewPlugin.DIALOG, material3["@perigee/dialog"])
+        assertEquals(Material3ViewPlugin.SNACKBAR, material3["@perigee/snackbar"])
+        assertEquals(Material3ViewPlugin.SEARCH_BAR, material3["@perigee/search-bar"])
+        assertEquals(Material3ViewPlugin.MENU, material3["@perigee/menu"])
+        assertEquals(Material3ViewPlugin.PICKER, material3["@perigee/picker"])
+        assertEquals(Material3ViewPlugin.NAV_RAIL, material3["@perigee/nav-rail"])
         assertEquals(ViewBuiltinsPlugin.ICON, material3["@perigee/icon"])
         assertEquals(ViewBuiltinsPlugin.TEXT, material3["@perigee/text"])
         assertEquals(ViewBuiltinsPlugin.SCROLL, material3["@perigee/scroll"])

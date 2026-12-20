@@ -232,6 +232,69 @@ public struct ChipCodec: ComponentCodec {
     }
 }
 
+public enum DialogEvents {
+    public static let onDismiss: UInt8 = 1
+    public static let onBackBlocked: UInt8 = 2
+}
+
+/// A native modal dialog overlay.
+public struct DialogProps: Equatable, Hashable, Sendable {
+    public var `open`: Bool
+    public var title: String
+    public var canDismiss: Bool
+
+    public init(
+        `open`: Bool = false,
+        title: String = "",
+        canDismiss: Bool = true
+    ) {
+        self.`open` = `open`
+        self.title = title
+        self.canDismiss = canDismiss
+    }
+}
+
+public struct DialogCodec: ComponentCodec {
+    public static let shared = DialogCodec()
+
+    public let name: String = "@perigee/dialog"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 4489053463621546575
+    public let initial: DialogProps = DialogProps()
+
+    public init() {}
+
+    public func set(_ props: DialogProps, id: UInt16, value: PropValue) throws -> DialogProps {
+        var copy = props
+        switch id {
+        case 1: copy.`open` = try value.boolValue()
+        case 2: copy.title = try value.stringValue()
+        case 3: copy.canDismiss = try value.boolValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: DialogProps, id: UInt16) throws -> DialogProps {
+        var copy = props
+        switch id {
+        case 1: copy.`open` = initial.`open`
+        case 2: copy.title = initial.title
+        case 3: copy.canDismiss = initial.canDismiss
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onDismiss() -> EventPayload {
+        EventPayload.unchecked(event: DialogEvents.onDismiss)
+    }
+
+    public static func onBackBlocked() -> EventPayload {
+        EventPayload.unchecked(event: DialogEvents.onBackBlocked)
+    }
+}
+
 public enum FabSize: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case small = 0
     case medium = 1
@@ -728,6 +791,236 @@ public struct LoadingIndicatorCodec: ComponentCodec {
     }
 }
 
+public enum MenuEvents {
+    public static let onSelect: UInt8 = 1
+    public static let onDismiss: UInt8 = 2
+}
+
+/// A native modal action menu overlay.
+public struct MenuProps: Equatable, Hashable, Sendable {
+    public var `open`: Bool
+    /// Pipe-delimited (`|`) or comma-delimited menu item labels.
+    public var items: String
+    /// Optional pipe/comma-delimited icon names aligned with items.
+    public var icons: String
+    /// Optional selected item label to highlight.
+    public var selected: String
+
+    public init(
+        `open`: Bool = false,
+        items: String = "",
+        icons: String = "",
+        selected: String = ""
+    ) {
+        self.`open` = `open`
+        self.items = items
+        self.icons = icons
+        self.selected = selected
+    }
+}
+
+public struct MenuCodec: ComponentCodec {
+    public static let shared = MenuCodec()
+
+    public let name: String = "@perigee/menu"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 454230967619800017
+    public let initial: MenuProps = MenuProps()
+
+    public init() {}
+
+    public func set(_ props: MenuProps, id: UInt16, value: PropValue) throws -> MenuProps {
+        var copy = props
+        switch id {
+        case 1: copy.`open` = try value.boolValue()
+        case 2: copy.items = try value.stringValue()
+        case 3: copy.icons = try value.stringValue()
+        case 4: copy.selected = try value.stringValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: MenuProps, id: UInt16) throws -> MenuProps {
+        var copy = props
+        switch id {
+        case 1: copy.`open` = initial.`open`
+        case 2: copy.items = initial.items
+        case 3: copy.icons = initial.icons
+        case 4: copy.selected = initial.selected
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onSelect(value: String, index: Int32) -> EventPayload {
+        EventPayload.unchecked(event: MenuEvents.onSelect, fields: [
+            1: .string(value),
+            2: .whole(index),
+        ])
+    }
+
+    public static func onDismiss() -> EventPayload {
+        EventPayload.unchecked(event: MenuEvents.onDismiss)
+    }
+}
+
+public enum NavRailEvents {
+    public static let onSelect: UInt8 = 1
+}
+
+/// An adaptive side navigation rail container with collapsed and expanded modes.
+public struct NavRailProps: Equatable, Hashable, Sendable {
+    public var selected: String
+    /// Delimited destination labels shown in the rail.
+    public var labels: String
+    /// Optional pipe/comma-delimited icon names aligned with labels.
+    public var icons: String
+    /// Optional pipe/comma-delimited badge texts or dots aligned with labels.
+    public var badges: String
+    /// Whether the rail renders in wide expanded mode.
+    public var expanded: Bool
+
+    public init(
+        selected: String = "",
+        labels: String = "",
+        icons: String = "",
+        badges: String = "",
+        expanded: Bool = false
+    ) {
+        self.selected = selected
+        self.labels = labels
+        self.icons = icons
+        self.badges = badges
+        self.expanded = expanded
+    }
+}
+
+public struct NavRailCodec: ComponentCodec {
+    public static let shared = NavRailCodec()
+
+    public let name: String = "@perigee/nav-rail"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 5806369812866766353
+    public let initial: NavRailProps = NavRailProps()
+
+    public init() {}
+
+    public func set(_ props: NavRailProps, id: UInt16, value: PropValue) throws -> NavRailProps {
+        var copy = props
+        switch id {
+        case 1: copy.selected = try value.stringValue()
+        case 2: copy.labels = try value.stringValue()
+        case 3: copy.icons = try value.stringValue()
+        case 4: copy.badges = try value.stringValue()
+        case 5: copy.expanded = try value.boolValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: NavRailProps, id: UInt16) throws -> NavRailProps {
+        var copy = props
+        switch id {
+        case 1: copy.selected = initial.selected
+        case 2: copy.labels = initial.labels
+        case 3: copy.icons = initial.icons
+        case 4: copy.badges = initial.badges
+        case 5: copy.expanded = initial.expanded
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onSelect(tab: String) -> EventPayload {
+        EventPayload.unchecked(event: NavRailEvents.onSelect, fields: [
+            1: .string(tab),
+        ])
+    }
+}
+
+public enum PickerMode: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case date = 0
+    case time = 1
+}
+
+public enum PickerEvents {
+    public static let onChange: UInt8 = 1
+}
+
+/// A native date or time picker control.
+public struct PickerProps: Equatable, Hashable, Sendable {
+    public var mode: PickerMode
+    /// ISO date (`YYYY-MM-DD`) or 24-hour time (`HH:MM`).
+    public var value: String
+    public var min: String
+    public var max: String
+    public var disabled: Bool
+    /// Visible and accessible label for the picker.
+    public var label: String
+
+    public init(
+        mode: PickerMode = PickerMode.date,
+        value: String = "",
+        min: String = "",
+        max: String = "",
+        disabled: Bool = false,
+        label: String = ""
+    ) {
+        self.mode = mode
+        self.value = value
+        self.min = min
+        self.max = max
+        self.disabled = disabled
+        self.label = label
+    }
+}
+
+public struct PickerCodec: ComponentCodec {
+    public static let shared = PickerCodec()
+
+    public let name: String = "@perigee/picker"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 2619993281005707915
+    public let initial: PickerProps = PickerProps()
+
+    public init() {}
+
+    public func set(_ props: PickerProps, id: UInt16, value: PropValue) throws -> PickerProps {
+        var copy = props
+        switch id {
+        case 1: copy.mode = try value.choiceValue(PickerMode.allCases)
+        case 2: copy.value = try value.stringValue()
+        case 3: copy.min = try value.stringValue()
+        case 4: copy.max = try value.stringValue()
+        case 5: copy.disabled = try value.boolValue()
+        case 6: copy.label = try value.stringValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: PickerProps, id: UInt16) throws -> PickerProps {
+        var copy = props
+        switch id {
+        case 1: copy.mode = initial.mode
+        case 2: copy.value = initial.value
+        case 3: copy.min = initial.min
+        case 4: copy.max = initial.max
+        case 5: copy.disabled = initial.disabled
+        case 6: copy.label = initial.label
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onChange(value: String) -> EventPayload {
+        EventPayload.unchecked(event: PickerEvents.onChange, fields: [
+            1: .string(value),
+        ])
+    }
+}
+
 public enum ProgressVariant: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case linear = 0
     case circular = 1
@@ -975,6 +1268,85 @@ public struct ScrollCodec: ComponentCodec {
     }
 }
 
+public enum SearchBarEvents {
+    public static let onEdit: UInt8 = 1
+    public static let onSubmit: UInt8 = 2
+    public static let onClear: UInt8 = 3
+}
+
+/// A native pill search field with leading search icon and clear action.
+public struct SearchBarProps: Equatable, Hashable, Sendable {
+    public var value: String
+    public var placeholder: String
+    public var disabled: Bool
+    /// Last edit sequence acknowledged by script; stale replacements are ignored.
+    public var editSeq: Int32
+
+    public init(
+        value: String = "",
+        placeholder: String = "Search",
+        disabled: Bool = false,
+        editSeq: Int32 = 0
+    ) {
+        self.value = value
+        self.placeholder = placeholder
+        self.disabled = disabled
+        self.editSeq = editSeq
+    }
+}
+
+public struct SearchBarCodec: ComponentCodec {
+    public static let shared = SearchBarCodec()
+
+    public let name: String = "@perigee/search-bar"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 939460530543073390
+    public let initial: SearchBarProps = SearchBarProps()
+
+    public init() {}
+
+    public func set(_ props: SearchBarProps, id: UInt16, value: PropValue) throws -> SearchBarProps {
+        var copy = props
+        switch id {
+        case 1: copy.value = try value.stringValue()
+        case 2: copy.placeholder = try value.stringValue()
+        case 3: copy.disabled = try value.boolValue()
+        case 4: copy.editSeq = try value.intValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: SearchBarProps, id: UInt16) throws -> SearchBarProps {
+        var copy = props
+        switch id {
+        case 1: copy.value = initial.value
+        case 2: copy.placeholder = initial.placeholder
+        case 3: copy.disabled = initial.disabled
+        case 4: copy.editSeq = initial.editSeq
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onEdit(text: String, seq: Int32) -> EventPayload {
+        EventPayload.unchecked(event: SearchBarEvents.onEdit, fields: [
+            1: .string(text),
+            2: .whole(seq),
+        ])
+    }
+
+    public static func onSubmit(text: String) -> EventPayload {
+        EventPayload.unchecked(event: SearchBarEvents.onSubmit, fields: [
+            1: .string(text),
+        ])
+    }
+
+    public static func onClear() -> EventPayload {
+        EventPayload.unchecked(event: SearchBarEvents.onClear)
+    }
+}
+
 public enum SegmentedEvents {
     public static let onChange: UInt8 = 1
 }
@@ -1200,6 +1572,75 @@ public struct SliderCodec: ComponentCodec {
         EventPayload.unchecked(event: SliderEvents.onCommit, fields: [
             1: .number(value),
         ])
+    }
+}
+
+public enum SnackbarEvents {
+    public static let onAction: UInt8 = 1
+    public static let onDismiss: UInt8 = 2
+}
+
+/// A transient floating status bar with an optional action.
+public struct SnackbarProps: Equatable, Hashable, Sendable {
+    public var `open`: Bool
+    public var message: String
+    public var actionLabel: String
+    /// Auto-dismiss delay in milliseconds; 0 disables auto-dismiss.
+    public var durationMs: Int32
+
+    public init(
+        `open`: Bool = false,
+        message: String = "",
+        actionLabel: String = "",
+        durationMs: Int32 = 4000
+    ) {
+        self.`open` = `open`
+        self.message = message
+        self.actionLabel = actionLabel
+        self.durationMs = durationMs
+    }
+}
+
+public struct SnackbarCodec: ComponentCodec {
+    public static let shared = SnackbarCodec()
+
+    public let name: String = "@perigee/snackbar"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 1719153866396646469
+    public let initial: SnackbarProps = SnackbarProps()
+
+    public init() {}
+
+    public func set(_ props: SnackbarProps, id: UInt16, value: PropValue) throws -> SnackbarProps {
+        var copy = props
+        switch id {
+        case 1: copy.`open` = try value.boolValue()
+        case 2: copy.message = try value.stringValue()
+        case 3: copy.actionLabel = try value.stringValue()
+        case 4: copy.durationMs = try value.intValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: SnackbarProps, id: UInt16) throws -> SnackbarProps {
+        var copy = props
+        switch id {
+        case 1: copy.`open` = initial.`open`
+        case 2: copy.message = initial.message
+        case 3: copy.actionLabel = initial.actionLabel
+        case 4: copy.durationMs = initial.durationMs
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onAction() -> EventPayload {
+        EventPayload.unchecked(event: SnackbarEvents.onAction)
+    }
+
+    public static func onDismiss() -> EventPayload {
+        EventPayload.unchecked(event: SnackbarEvents.onDismiss)
     }
 }
 
@@ -1744,6 +2185,7 @@ public enum BuiltinsComponents {
         ButtonCodec.shared,
         CheckboxCodec.shared,
         ChipCodec.shared,
+        DialogCodec.shared,
         FabCodec.shared,
         FloatingToolbarCodec.shared,
         IconCodec.shared,
@@ -1751,13 +2193,18 @@ public enum BuiltinsComponents {
         ImageCodec.shared,
         ListCodec.shared,
         LoadingIndicatorCodec.shared,
+        MenuCodec.shared,
+        NavRailCodec.shared,
+        PickerCodec.shared,
         ProgressCodec.shared,
         RadioCodec.shared,
         ScreenCodec.shared,
         ScrollCodec.shared,
+        SearchBarCodec.shared,
         SegmentedCodec.shared,
         SheetCodec.shared,
         SliderCodec.shared,
+        SnackbarCodec.shared,
         SplitButtonCodec.shared,
         StackCodec.shared,
         SwitchCodec.shared,

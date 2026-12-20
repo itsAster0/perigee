@@ -1,0 +1,20 @@
+{
+  "component": "@perigee/dialog",
+  "luau": "Dialog",
+  "version": "1.0",
+  "doc": "A native modal dialog overlay.",
+  "style": ["container", "item", "decoration"],
+  "children": "many",
+  "measure": "overlay",
+  "a11y": { "role": "none" },
+  "behaviors": ["dialog", "modal"],
+  "props": [
+    { "id": 1, "name": "open", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 2, "name": "title", "type": "string", "default": "", "effect": "paint" },
+    { "id": 3, "name": "can_dismiss", "type": "bool", "default": true, "effect": "paint" }
+  ],
+  "events": [
+    { "id": 1, "name": "on_dismiss" },
+    { "id": 2, "name": "on_back_blocked" }
+  ]
+}

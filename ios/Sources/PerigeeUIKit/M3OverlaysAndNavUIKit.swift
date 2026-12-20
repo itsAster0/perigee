@@ -1,0 +1,761 @@
+#if canImport(UIKit)
+import Foundation
+import PerigeeAPI
+import UIKit
+
+private func parseDelimitedItems(_ raw: String) -> [String] {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if trimmed.isEmpty { return [] }
+    let sep: Character = trimmed.contains("|") ? "|" : ","
+    return trimmed
+        .split(separator: sep, omittingEmptySubsequences: true)
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        .filter { !$0.isEmpty }
+}
+
+private func parseDelimitedPreserveEmpty(_ raw: String) -> [String] {
+    if raw.isEmpty { return [] }
+    let sep: Character = raw.contains("|") ? "|" : ","
+    return raw
+        .split(separator: sep, omittingEmptySubsequences: false)
+        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+}
+
+// MARK: - 25. Dialog
+
+public final class PerigeeDialogView: UIView {
+    public let scrimButton = UIButton(type: .custom)
+    public let cardView = UIView()
+    public let titleLabel = UILabel()
+    public let contentContainer = UIView()
+    private var currentProps: DialogProps = DialogCodec.shared.initial
+    private var dismissHandler: (() -> Void)?
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        scrimButton.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+        scrimButton.addAction(UIAction { [weak self] _ in self?.dismissHandler?() }, for: .touchUpInside)
+        addSubview(scrimButton)
+
+        cardView.layer.cornerRadius = 28
+        cardView.layer.masksToBounds = false
+        cardView.layer.shadowColor = UIColor.black.cgColor
+        cardView.layer.shadowOpacity = 0.22
+        cardView.layer.shadowRadius = 16
+        cardView.layer.shadowOffset = CGSize(width: 0, height: 8)
+        addSubview(cardView)
+
+        titleLabel.font = UIFont.systemFont(ofSize: 22, weight: .semibold)
+        titleLabel.numberOfLines = 2
+        cardView.addSubview(titleLabel)
+        cardView.addSubview(contentContainer)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(props: DialogProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
+        currentProps = props
+        isHidden = !props.open
+        titleLabel.text = props.title
+        titleLabel.isHidden = props.title.isEmpty
+        dismissHandler = {
+            if props.canDismiss {
+                emitter.emit(DialogCodec.onDismiss())
+            } else {
+                emitter.emit(DialogCodec.onBackBlocked())
+            }
+        }
+        applyTheme(theme)
+        SharedViewStyle.applyAccessibility(
+            to: self,
+            shared: shared,
+            node: node,
+            defaultLabel: props.title.isEmpty ? nil : props.title,
+            defaultTraits: []
+        )
+        setNeedsLayout()
+    }
+
+    func updateAppearanceOnly(theme: UIKitTheme) {
+        applyTheme(theme)
+    }
+
+    private func applyTheme(_ theme: UIKitTheme) {
+        cardView.backgroundColor = theme.resolve(.surfaceHigh, .fill)
+        titleLabel.textColor = theme.resolve(.surface, .ink)
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        scrimButton.frame = bounds
+        let maxW = min(max(bounds.width - 48, 240), 540)
+        let cardW = min(maxW, max(bounds.width - 32, 0))
+        let pad: CGFloat = 24
+        let titleH: CGFloat = currentProps.title.isEmpty ? 0 : 34
+        let titleGap: CGFloat = currentProps.title.isEmpty ? 0 : 12
+        var maxChildBottom: CGFloat = 0
+        for sub in contentContainer.subviews {
+            maxChildBottom = max(maxChildBottom, sub.frame.maxY)
+        }
+        let desiredH = min(max(titleH + titleGap + maxChildBottom + pad * 2, 120), max(bounds.height - 64, 120))
+        cardView.frame = CGRect(
+            x: (bounds.width - cardW) * 0.5,
+            y: (bounds.height - desiredH) * 0.5,
+            width: cardW,
+            height: desiredH
+        )
+        titleLabel.frame = CGRect(x: pad, y: pad, width: max(cardW - pad * 2, 0), height: titleH)
+        let contentTop = pad + titleH + titleGap
+        contentContainer.frame = CGRect(
+            x: pad,
+            y: contentTop,
+            width: max(cardW - pad * 2, 0),
+            height: max(desiredH - contentTop - pad, 0)
+        )
+    }
+}
+
+public final class DialogUIKitBinding: UIKitComponentBinding {
+    public let codec = DialogCodec.shared
+    public let id: String
+    public let design: String
+    public let behaviors = ["dialog", "modal"]
+
+    public init(id: String = "@perigee/uikit-dialog", design: String = BuiltinsUIKitPlugin.design) {
+        self.id = id
+        self.design = design
+    }
+
+    public func makeView(scope: UIKitNodeScope<DialogProps>) -> UIView { PerigeeDialogView() }
+    public func childContainer(for view: UIView) -> UIView {
+        (view as? PerigeeDialogView)?.contentContainer ?? view
+    }
+    public func updateView(_ view: UIView, scope: UIKitNodeScope<DialogProps>) {
+        (view as? PerigeeDialogView)?.configure(props: scope.props, theme: scope.theme, emitter: scope.emitter, shared: scope.shared, node: scope.node)
+    }
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<DialogProps>) {
+        (view as? PerigeeDialogView)?.updateAppearanceOnly(theme: scope.theme)
+    }
+}
+
+// MARK: - 26. Snackbar
+
+public final class PerigeeSnackbarView: UIView {
+    public let barView = UIView()
+    public let messageLabel = UILabel()
+    public let actionButton = UIButton(type: .system)
+    private var currentProps: SnackbarProps = SnackbarCodec.shared.initial
+    private var actionHandler: (() -> Void)?
+    private var dismissHandler: (() -> Void)?
+    private var dismissWork: DispatchWorkItem?
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        barView.layer.cornerRadius = 12
+        barView.layer.shadowColor = UIColor.black.cgColor
+        barView.layer.shadowOpacity = 0.2
+        barView.layer.shadowRadius = 10
+        barView.layer.shadowOffset = CGSize(width: 0, height: 4)
+        addSubview(barView)
+
+        messageLabel.font = UIFont.systemFont(ofSize: 14, weight: .regular)
+        messageLabel.numberOfLines = 2
+        barView.addSubview(messageLabel)
+
+        actionButton.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .semibold)
+        actionButton.addAction(UIAction { [weak self] _ in
+            self?.cancelTimer()
+            self?.actionHandler?()
+        }, for: .touchUpInside)
+        barView.addSubview(actionButton)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(props: SnackbarProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
+        let wasOpen = currentProps.open
+        let changed = currentProps.message != props.message || currentProps.durationMs != props.durationMs
+        currentProps = props
+        isHidden = !props.open
+        messageLabel.text = props.message
+        actionButton.setTitle(props.actionLabel, for: .normal)
+        actionButton.isHidden = props.actionLabel.isEmpty
+        actionHandler = { emitter.emit(SnackbarCodec.onAction()) }
+        dismissHandler = { emitter.emit(SnackbarCodec.onDismiss()) }
+        applyTheme(theme)
+        if !props.open {
+            cancelTimer()
+        } else if !wasOpen || changed {
+            scheduleTimer(durationMs: props.durationMs)
+        }
+        SharedViewStyle.applyAccessibility(
+            to: self,
+            shared: shared,
+            node: node,
+            defaultLabel: props.message.isEmpty ? nil : props.message,
+            defaultTraits: []
+        )
+        setNeedsLayout()
+    }
+
+    func updateAppearanceOnly(theme: UIKitTheme) {
+        applyTheme(theme)
+    }
+
+    private func applyTheme(_ theme: UIKitTheme) {
+        barView.backgroundColor = theme.resolve(.surface, .ink)
+        messageLabel.textColor = theme.resolve(.surface, .fill)
+        actionButton.setTitleColor(theme.resolve(.accent, .fill), for: .normal)
+    }
+
+    private func cancelTimer() {
+        dismissWork?.cancel()
+        dismissWork = nil
+    }
+
+    private func scheduleTimer(durationMs: Int32) {
+        cancelTimer()
+        guard durationMs > 0 else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.currentProps.open else { return }
+            self.dismissHandler?()
+        }
+        dismissWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(durationMs)), execute: work)
+    }
+
+    public override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil { cancelTimer() }
+    }
+
+    public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard !isHidden else { return nil }
+        let barPoint = convert(point, to: barView)
+        if barView.bounds.contains(barPoint) {
+            return super.hitTest(point, with: event)
+        }
+        return nil
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        let marginX: CGFloat = 16
+        let barW = min(max(bounds.width - marginX * 2, 0), 520)
+        let barH: CGFloat = 48
+        let bottomInset = safeAreaInsets.bottom
+        let left = (bounds.width - barW) * 0.5
+        let bottom = max(bounds.height - bottomInset - 16, barH)
+        barView.frame = CGRect(x: left, y: bottom - barH, width: barW, height: barH)
+
+        let padX: CGFloat = 16
+        var actionW: CGFloat = 0
+        if !currentProps.actionLabel.isEmpty {
+            actionW = max(actionButton.sizeThatFits(CGSize(width: barW * 0.45, height: barH)).width + 8, 44)
+            actionButton.frame = CGRect(x: barW - padX - actionW, y: 0, width: actionW, height: barH)
+        }
+        let msgW = max(barW - padX * 2 - (actionW > 0 ? actionW + 12 : 0), 0)
+        messageLabel.frame = CGRect(x: padX, y: 0, width: msgW, height: barH)
+    }
+}
+
+public final class SnackbarUIKitBinding: UIKitComponentBinding {
+    public let codec = SnackbarCodec.shared
+    public let id: String
+    public let design: String
+    public let behaviors = ["overlay", "snackbar"]
+
+    public init(id: String = "@perigee/uikit-snackbar", design: String = BuiltinsUIKitPlugin.design) {
+        self.id = id
+        self.design = design
+    }
+
+    public func makeView(scope: UIKitNodeScope<SnackbarProps>) -> UIView { PerigeeSnackbarView() }
+    public func updateView(_ view: UIView, scope: UIKitNodeScope<SnackbarProps>) {
+        (view as? PerigeeSnackbarView)?.configure(props: scope.props, theme: scope.theme, emitter: scope.emitter, shared: scope.shared, node: scope.node)
+    }
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<SnackbarProps>) {
+        (view as? PerigeeSnackbarView)?.updateAppearanceOnly(theme: scope.theme)
+    }
+}
+
+// MARK: - 27. SearchBar
+
+public final class PerigeeSearchBarView: UIView, UISearchBarDelegate {
+    public let searchBar = UISearchBar()
+    private var currentProps: SearchBarProps = SearchBarCodec.shared.initial
+    private var emitter: UIKitEmitter?
+    private var localSeq: Int32 = 0
+    private var suppressing = false
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        searchBar.searchBarStyle = .minimal
+        searchBar.delegate = self
+        addSubview(searchBar)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(props: SearchBarProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
+        currentProps = props
+        self.emitter = emitter
+        searchBar.placeholder = props.placeholder
+        searchBar.isUserInteractionEnabled = !props.disabled
+        alpha = props.disabled ? 0.5 : CGFloat(max(0, min(1, shared.opacity)))
+        if props.editSeq >= localSeq {
+            localSeq = props.editSeq
+            if (searchBar.text ?? "") != props.value {
+                suppressing = true
+                searchBar.text = props.value
+                suppressing = false
+            }
+        }
+        applyTheme(theme)
+        SharedViewStyle.applyAccessibility(
+            to: self,
+            shared: shared,
+            node: node,
+            defaultLabel: props.placeholder.isEmpty ? "Search" : props.placeholder,
+            defaultTraits: props.disabled ? [.notEnabled] : []
+        )
+    }
+
+    func updateAppearanceOnly(theme: UIKitTheme) {
+        applyTheme(theme)
+    }
+
+    private func applyTheme(_ theme: UIKitTheme) {
+        searchBar.tintColor = theme.resolve(.accent, .fill)
+        searchBar.searchTextField.textColor = theme.resolve(.surface, .ink)
+        searchBar.searchTextField.backgroundColor = theme.resolve(.surfaceHigh, .fill)
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        searchBar.frame = bounds
+    }
+
+    public func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+        if suppressing { return }
+        localSeq += 1
+        emitter?.emit(SearchBarCodec.onEdit(text: searchText, seq: localSeq))
+        if searchText.isEmpty {
+            emitter?.emit(SearchBarCodec.onClear())
+        }
+    }
+
+    public func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+        emitter?.emit(SearchBarCodec.onSubmit(text: searchBar.text ?? ""))
+    }
+}
+
+public final class SearchBarUIKitBinding: UIKitComponentBinding {
+    public let codec = SearchBarCodec.shared
+    public let id: String
+    public let design: String
+    public let behaviors = ["accessible_name", "disabled", "editable", "focus", "ime", "keyboard"]
+    public let metrics: [String: ControlMetrics] = [
+        "search_bar": ControlMetrics(inset: Edges(start: 0, top: 0, end: 0, bottom: 0), minWidth: 200, minHeight: 56),
+    ]
+
+    public init(id: String = "@perigee/uikit-search-bar", design: String = BuiltinsUIKitPlugin.design) {
+        self.id = id
+        self.design = design
+    }
+
+    public func makeView(scope: UIKitNodeScope<SearchBarProps>) -> UIView { PerigeeSearchBarView() }
+    public func updateView(_ view: UIView, scope: UIKitNodeScope<SearchBarProps>) {
+        (view as? PerigeeSearchBarView)?.configure(props: scope.props, theme: scope.theme, emitter: scope.emitter, shared: scope.shared, node: scope.node)
+    }
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<SearchBarProps>) {
+        (view as? PerigeeSearchBarView)?.updateAppearanceOnly(theme: scope.theme)
+    }
+}
+
+// MARK: - 28. Menu
+
+public final class PerigeeMenuView: UIView {
+    public let scrimButton = UIButton(type: .custom)
+    public let cardView = UIView()
+    public private(set) var rowButtons: [UIButton] = []
+    private var currentProps: MenuProps = MenuCodec.shared.initial
+    private var items: [String] = []
+    private var icons: [String] = []
+    private var dismissHandler: (() -> Void)?
+    private var selectHandler: ((String, Int32) -> Void)?
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        scrimButton.backgroundColor = UIColor.black.withAlphaComponent(0.32)
+        scrimButton.addAction(UIAction { [weak self] _ in self?.dismissHandler?() }, for: .touchUpInside)
+        addSubview(scrimButton)
+
+        cardView.layer.cornerRadius = 16
+        cardView.layer.shadowColor = UIColor.black.cgColor
+        cardView.layer.shadowOpacity = 0.18
+        cardView.layer.shadowRadius = 12
+        cardView.layer.shadowOffset = CGSize(width: 0, height: 6)
+        addSubview(cardView)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(props: MenuProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
+        currentProps = props
+        items = parseDelimitedItems(props.items)
+        icons = parseDelimitedPreserveEmpty(props.icons)
+        isHidden = !props.open || items.isEmpty
+        dismissHandler = { emitter.emit(MenuCodec.onDismiss()) }
+        selectHandler = { value, idx in emitter.emit(MenuCodec.onSelect(value: value, index: idx)) }
+        rebuildRows(theme: theme)
+        applyTheme(theme)
+        SharedViewStyle.applyAccessibility(to: self, shared: shared, node: node, defaultLabel: nil, defaultTraits: [])
+        setNeedsLayout()
+    }
+
+    func updateAppearanceOnly(theme: UIKitTheme) {
+        applyTheme(theme)
+    }
+
+    private func rebuildRows(theme: UIKitTheme) {
+        for btn in rowButtons { btn.removeFromSuperview() }
+        rowButtons.removeAll()
+        for (idx, label) in items.enumerated() {
+            let btn = UIButton(type: .system)
+            btn.contentHorizontalAlignment = .leading
+            btn.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .regular)
+            btn.layer.cornerRadius = 10
+            var config = UIButton.Configuration.plain()
+            config.title = label
+            config.imagePadding = 10
+            config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
+            let isSelected = !currentProps.selected.isEmpty && label == currentProps.selected
+            if idx < icons.count && !icons[idx].isEmpty {
+                config.image = PerigeeIcons.uiImage(named: icons[idx], filled: isSelected, pointSize: 18)
+            }
+            btn.configuration = config
+            btn.addAction(UIAction { [weak self] _ in
+                self?.selectHandler?(label, Int32(idx))
+            }, for: .touchUpInside)
+            cardView.addSubview(btn)
+            rowButtons.append(btn)
+        }
+    }
+
+    private func applyTheme(_ theme: UIKitTheme) {
+        cardView.backgroundColor = theme.resolve(.surfaceContainer, .fill)
+        let normalInk = theme.resolve(.surface, .ink)
+        let selFill = theme.resolve(.secondary, .fill)
+        let selInk = theme.resolve(.secondary, .ink)
+        for (idx, btn) in rowButtons.enumerated() {
+            let isSelected = idx < items.count && !currentProps.selected.isEmpty && items[idx] == currentProps.selected
+            btn.backgroundColor = isSelected ? selFill : .clear
+            btn.tintColor = isSelected ? selInk : normalInk
+        }
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        scrimButton.frame = bounds
+        let rowH: CGFloat = 46
+        let vPad: CGFloat = 8
+        let cardW = min(max(bounds.width - 48, 180), 280)
+        let cardH = min(CGFloat(rowButtons.count) * rowH + vPad * 2, max(bounds.height - 64, rowH))
+        cardView.frame = CGRect(
+            x: (bounds.width - cardW) * 0.5,
+            y: (bounds.height - cardH) * 0.5,
+            width: cardW,
+            height: cardH
+        )
+        for (idx, btn) in rowButtons.enumerated() {
+            btn.frame = CGRect(x: 8, y: vPad + CGFloat(idx) * rowH, width: max(cardW - 16, 0), height: rowH - 2)
+        }
+    }
+}
+
+public final class MenuUIKitBinding: UIKitComponentBinding {
+    public let codec = MenuCodec.shared
+    public let id: String
+    public let design: String
+    public let behaviors = ["menu", "modal"]
+
+    public init(id: String = "@perigee/uikit-menu", design: String = BuiltinsUIKitPlugin.design) {
+        self.id = id
+        self.design = design
+    }
+
+    public func makeView(scope: UIKitNodeScope<MenuProps>) -> UIView { PerigeeMenuView() }
+    public func updateView(_ view: UIView, scope: UIKitNodeScope<MenuProps>) {
+        (view as? PerigeeMenuView)?.configure(props: scope.props, theme: scope.theme, emitter: scope.emitter, shared: scope.shared, node: scope.node)
+    }
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<MenuProps>) {
+        (view as? PerigeeMenuView)?.updateAppearanceOnly(theme: scope.theme)
+    }
+}
+
+// MARK: - 29. Picker
+
+public final class PerigeePickerView: UIView {
+    public let labelView = UILabel()
+    public let datePicker = UIDatePicker()
+    private var currentProps: PickerProps = PickerCodec.shared.initial
+    private var changeHandler: ((String) -> Void)?
+    private var suppressing = false
+
+    private static let dateFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f
+    }()
+
+    private static let timeFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        labelView.font = UIFont.systemFont(ofSize: 14, weight: .medium)
+        addSubview(labelView)
+
+        datePicker.preferredDatePickerStyle = .compact
+        datePicker.addAction(UIAction { [weak self] _ in
+            guard let self, !self.suppressing else { return }
+            let formatted: String
+            if self.currentProps.mode == .date {
+                formatted = Self.dateFormatter.string(from: self.datePicker.date)
+            } else {
+                formatted = Self.timeFormatter.string(from: self.datePicker.date)
+            }
+            self.changeHandler?(formatted)
+        }, for: .valueChanged)
+        addSubview(datePicker)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(props: PickerProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
+        currentProps = props
+        changeHandler = { value in emitter.emit(PickerCodec.onChange(value: value)) }
+        labelView.text = props.label
+        labelView.isHidden = props.label.isEmpty
+        datePicker.isEnabled = !props.disabled
+        alpha = props.disabled ? 0.5 : CGFloat(max(0, min(1, shared.opacity)))
+        datePicker.datePickerMode = props.mode == .date ? .date : .time
+
+        let formatter = props.mode == .date ? Self.dateFormatter : Self.timeFormatter
+        suppressing = true
+        if !props.value.isEmpty, let date = formatter.date(from: props.value) {
+            datePicker.date = date
+        }
+        datePicker.minimumDate = props.min.isEmpty ? nil : formatter.date(from: props.min)
+        datePicker.maximumDate = props.max.isEmpty ? nil : formatter.date(from: props.max)
+        suppressing = false
+
+        applyTheme(theme)
+        SharedViewStyle.applyAccessibility(
+            to: self,
+            shared: shared,
+            node: node,
+            defaultLabel: props.label.isEmpty ? (props.mode == .date ? "Date" : "Time") : props.label,
+            defaultTraits: props.disabled ? [.button, .notEnabled] : [.button]
+        )
+        setNeedsLayout()
+    }
+
+    func updateAppearanceOnly(theme: UIKitTheme) {
+        applyTheme(theme)
+    }
+
+    private func applyTheme(_ theme: UIKitTheme) {
+        labelView.textColor = theme.resolve(.surface, .ink)
+        datePicker.tintColor = theme.resolve(.accent, .fill)
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        let pickerSize = datePicker.sizeThatFits(bounds.size)
+        if currentProps.label.isEmpty {
+            datePicker.frame = CGRect(
+                x: 0,
+                y: (bounds.height - pickerSize.height) * 0.5,
+                width: min(bounds.width, max(pickerSize.width, 120)),
+                height: min(bounds.height, max(pickerSize.height, 36))
+            )
+        } else {
+            let pw = min(bounds.width * 0.6, max(pickerSize.width, 110))
+            let lw = max(bounds.width - pw - 8, 0)
+            labelView.frame = CGRect(x: 0, y: 0, width: lw, height: bounds.height)
+            datePicker.frame = CGRect(
+                x: bounds.width - pw,
+                y: (bounds.height - min(bounds.height, max(pickerSize.height, 36))) * 0.5,
+                width: pw,
+                height: min(bounds.height, max(pickerSize.height, 36))
+            )
+        }
+    }
+}
+
+public final class PickerUIKitBinding: UIKitComponentBinding {
+    public let codec = PickerCodec.shared
+    public let id: String
+    public let design: String
+    public let behaviors = ["accessible_name", "disabled", "focus", "keyboard", "picker"]
+    public let metrics: [String: ControlMetrics] = [
+        "picker": ControlMetrics(inset: Edges(start: 0, top: 0, end: 0, bottom: 0), minWidth: 180, minHeight: 48),
+    ]
+
+    public init(id: String = "@perigee/uikit-picker", design: String = BuiltinsUIKitPlugin.design) {
+        self.id = id
+        self.design = design
+    }
+
+    public func makeView(scope: UIKitNodeScope<PickerProps>) -> UIView { PerigeePickerView() }
+    public func updateView(_ view: UIView, scope: UIKitNodeScope<PickerProps>) {
+        (view as? PerigeePickerView)?.configure(props: scope.props, theme: scope.theme, emitter: scope.emitter, shared: scope.shared, node: scope.node)
+    }
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<PickerProps>) {
+        (view as? PerigeePickerView)?.updateAppearanceOnly(theme: scope.theme)
+    }
+}
+
+// MARK: - 30. NavRail
+
+public final class PerigeeNavRailView: UIView {
+    public let contentContainer = UIView()
+    public let railContainer = UIView()
+    public private(set) var itemButtons: [UIButton] = []
+    private var currentProps: NavRailProps = NavRailCodec.shared.initial
+    private var labels: [String] = []
+    private var icons: [String] = []
+    private var badges: [String] = []
+    private var selectHandler: ((String) -> Void)?
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        addSubview(contentContainer)
+        addSubview(railContainer)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(props: NavRailProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
+        currentProps = props
+        labels = parseDelimitedItems(props.labels)
+        icons = parseDelimitedPreserveEmpty(props.icons)
+        badges = parseDelimitedPreserveEmpty(props.badges)
+        selectHandler = { tab in emitter.emit(NavRailCodec.onSelect(tab: tab)) }
+        rebuildItems()
+        applyTheme(theme)
+        updateChildVisibility()
+        SharedViewStyle.applyAccessibility(to: self, shared: shared, node: node, defaultLabel: nil, defaultTraits: [])
+        setNeedsLayout()
+    }
+
+    func updateAppearanceOnly(theme: UIKitTheme) {
+        applyTheme(theme)
+    }
+
+    private func selectedIndex() -> Int {
+        if let idx = labels.firstIndex(of: currentProps.selected) { return idx }
+        return 0
+    }
+
+    private func updateChildVisibility() {
+        let idx = selectedIndex()
+        for (i, sub) in contentContainer.subviews.enumerated() {
+            sub.isHidden = (i != idx)
+        }
+    }
+
+    private func rebuildItems() {
+        for btn in itemButtons { btn.removeFromSuperview() }
+        itemButtons.removeAll()
+        let activeIdx = selectedIndex()
+        for (idx, label) in labels.enumerated() {
+            let btn = UIButton(type: .system)
+            let isSelected = idx == activeIdx
+            var config = UIButton.Configuration.plain()
+            let badge = idx < badges.count ? badges[idx] : ""
+            config.title = badge.isEmpty ? label : "\(label) (\(badge))"
+            config.imagePlacement = currentProps.expanded ? .leading : .top
+            config.imagePadding = currentProps.expanded ? 10 : 4
+            if idx < icons.count && !icons[idx].isEmpty {
+                config.image = PerigeeIcons.uiImage(named: icons[idx], filled: isSelected, pointSize: 18)
+            }
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var out = incoming
+                out.font = UIFont.systemFont(ofSize: self.currentProps.expanded ? 14 : 11, weight: isSelected ? .semibold : .regular)
+                return out
+            }
+            btn.configuration = config
+            btn.contentHorizontalAlignment = currentProps.expanded ? .leading : .center
+            btn.layer.cornerRadius = 16
+            btn.addAction(UIAction { [weak self] _ in
+                self?.selectHandler?(label)
+            }, for: .touchUpInside)
+            railContainer.addSubview(btn)
+            itemButtons.append(btn)
+        }
+    }
+
+    private func applyTheme(_ theme: UIKitTheme) {
+        railContainer.backgroundColor = theme.resolve(.surfaceContainer, .fill)
+        let accentFill = theme.resolve(.accent, .fill)
+        let accentInk = theme.resolve(.accent, .ink)
+        let surfaceInk = theme.resolve(.surface, .ink)
+        let activeIdx = selectedIndex()
+        for (idx, btn) in itemButtons.enumerated() {
+            let isSelected = idx == activeIdx
+            btn.backgroundColor = isSelected ? accentFill : .clear
+            btn.tintColor = isSelected ? accentInk : surfaceInk
+        }
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        updateChildVisibility()
+        let railW: CGFloat = labels.isEmpty ? 0 : (currentProps.expanded ? 220 : 80)
+        railContainer.frame = CGRect(x: 0, y: 0, width: railW, height: bounds.height)
+        contentContainer.frame = bounds
+        let rowH: CGFloat = currentProps.expanded ? 48 : 58
+        var y: CGFloat = safeAreaInsets.top + 16
+        for btn in itemButtons {
+            btn.frame = CGRect(x: 8, y: y, width: max(railW - 16, 0), height: rowH)
+            y += rowH + 6
+        }
+    }
+}
+
+public final class NavRailUIKitBinding: UIKitComponentBinding {
+    public let codec = NavRailCodec.shared
+    public let id: String
+    public let design: String
+    public let behaviors = ["nav_rail", "navigation"]
+    public let metrics: [String: ControlMetrics] = [
+        "nav_rail.bar": ControlMetrics(inset: Edges(start: 80, top: 0, end: 0, bottom: 0), minWidth: 80, minHeight: 0),
+        "nav_rail.bar.expanded": ControlMetrics(inset: Edges(start: 220, top: 0, end: 0, bottom: 0), minWidth: 220, minHeight: 0),
+    ]
+
+    public init(id: String = "@perigee/uikit-nav-rail", design: String = BuiltinsUIKitPlugin.design) {
+        self.id = id
+        self.design = design
+    }
+
+    public func makeView(scope: UIKitNodeScope<NavRailProps>) -> UIView { PerigeeNavRailView() }
+    public func childContainer(for view: UIView) -> UIView {
+        (view as? PerigeeNavRailView)?.contentContainer ?? view
+    }
+    public func updateView(_ view: UIView, scope: UIKitNodeScope<NavRailProps>) {
+        (view as? PerigeeNavRailView)?.configure(props: scope.props, theme: scope.theme, emitter: scope.emitter, shared: scope.shared, node: scope.node)
+    }
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<NavRailProps>) {
+        (view as? PerigeeNavRailView)?.updateAppearanceOnly(theme: scope.theme)
+    }
+}
+#endif

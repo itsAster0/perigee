@@ -40,12 +40,12 @@ internal object ViewVectorIcons {
         "home", "calendar", "calendar-days", "clock", "book-open", "bar-chart", "graduation-cap",
         "users", "user", "user-check", "layout-grid", "bell", "settings", "search", "filter",
         "sparkles", "file-text", "folder", "globe", "mail", "phone", "lock", "eye", "eye-off",
-        "check", "x", "plus", "minus", "chevron-right", "chevron-down", "chevron-up",
+        "check", "x", "plus", "minus", "chevron-left", "chevron-right", "chevron-down", "chevron-up",
         "arrow-left", "arrow-right", "refresh", "rotate-ccw", "sun", "moon", "coffee",
         "door-open", "fingerprint", "utensils", "calculator", "history", "info", "alert-circle",
         "shield", "palette", "sliders", "log-out", "external-link", "download", "upload",
         "share", "star", "heart", "message-square", "plug", "edit", "menu", "more", "trash",
-        "copy", "send", "bookmark",
+        "copy", "send", "bookmark", "map-pin", "briefcase", "flask", "flame", "camera", "list", "bed",
     )
 
     fun draw(
@@ -688,6 +688,111 @@ internal object ViewVectorIcons {
                 path.lineTo(px(6f), py(20.5f))
                 path.close()
                 solidIfFilled()
+            }
+            "chevron-left" -> {
+                path.moveTo(px(15f), py(6f))
+                path.lineTo(px(9f), py(12f))
+                path.lineTo(px(15f), py(18f))
+                strokePath()
+            }
+            "map-pin" -> {
+                path.moveTo(px(12f), py(21f))
+                path.cubicTo(px(12f), py(21f), px(5.5f), py(14.5f), px(5.5f), py(9.5f))
+                path.cubicTo(px(5.5f), py(5.9f), px(8.4f), py(3f), px(12f), py(3f))
+                path.cubicTo(px(15.6f), py(3f), px(18.5f), py(5.9f), px(18.5f), py(9.5f))
+                path.cubicTo(px(18.5f), py(14.5f), px(12f), py(21f), px(12f), py(21f))
+                path.close()
+                fillOrStroke(0.24f)
+                paint.style = Paint.Style.STROKE
+                canvas.drawCircle(px(12f), py(9.5f), 2.4f * scale, paint)
+            }
+            "briefcase" -> {
+                rect.set(px(3.5f), py(7.5f), px(20.5f), py(19.5f))
+                if (filled) {
+                    paint.style = Paint.Style.FILL
+                    paint.color = argbWithAlpha(color, 0.24f)
+                    canvas.drawRoundRect(rect, 2f * scale, 2f * scale, paint)
+                    paint.color = color
+                }
+                paint.style = Paint.Style.STROKE
+                canvas.drawRoundRect(rect, 2f * scale, 2f * scale, paint)
+                path.moveTo(px(8.5f), py(7.5f))
+                path.lineTo(px(8.5f), py(5.5f))
+                path.quadTo(px(8.5f), py(4f), px(10f), py(4f))
+                path.lineTo(px(14f), py(4f))
+                path.quadTo(px(15.5f), py(4f), px(15.5f), py(5.5f))
+                path.lineTo(px(15.5f), py(7.5f))
+                path.moveTo(px(3.5f), py(12.5f))
+                path.lineTo(px(20.5f), py(12.5f))
+                strokePath()
+            }
+            "flask" -> {
+                path.moveTo(px(9f), py(3.5f))
+                path.lineTo(px(15f), py(3.5f))
+                path.moveTo(px(10f), py(3.5f))
+                path.lineTo(px(10f), py(9.5f))
+                path.lineTo(px(5f), py(18.5f))
+                path.quadTo(px(4.3f), py(20f), px(6f), py(20f))
+                path.lineTo(px(18f), py(20f))
+                path.quadTo(px(19.7f), py(20f), px(19f), py(18.5f))
+                path.lineTo(px(14f), py(9.5f))
+                path.lineTo(px(14f), py(3.5f))
+                fillOrStroke(0.24f)
+                path.reset()
+                path.moveTo(px(7.2f), py(15f))
+                path.lineTo(px(16.8f), py(15f))
+                strokePath()
+            }
+            "flame" -> {
+                path.moveTo(px(12f), py(3f))
+                path.cubicTo(px(16.5f), py(7.5f), px(18.5f), py(10.5f), px(18.5f), py(14.5f))
+                path.cubicTo(px(18.5f), py(18.1f), px(15.6f), py(21f), px(12f), py(21f))
+                path.cubicTo(px(8.4f), py(21f), px(5.5f), py(18.1f), px(5.5f), py(14.5f))
+                path.cubicTo(px(5.5f), py(12f), px(6.8f), py(9.5f), px(8.8f), py(7.5f))
+                path.cubicTo(px(8.8f), py(9.5f), px(9.8f), py(10.8f), px(11f), py(10.8f))
+                path.cubicTo(px(10.2f), py(7.8f), px(11f), py(5.2f), px(12f), py(3f))
+                path.close()
+                solidIfFilled()
+            }
+            "camera" -> {
+                path.moveTo(px(4f), py(8f))
+                path.lineTo(px(7.5f), py(8f))
+                path.lineTo(px(9f), py(5.5f))
+                path.lineTo(px(15f), py(5.5f))
+                path.lineTo(px(16.5f), py(8f))
+                path.lineTo(px(20f), py(8f))
+                path.quadTo(px(21f), py(8f), px(21f), py(9.5f))
+                path.lineTo(px(21f), py(18f))
+                path.quadTo(px(21f), py(19.5f), px(19.5f), py(19.5f))
+                path.lineTo(px(4.5f), py(19.5f))
+                path.quadTo(px(3f), py(19.5f), px(3f), py(18f))
+                path.lineTo(px(3f), py(9.5f))
+                path.quadTo(px(3f), py(8f), px(4f), py(8f))
+                path.close()
+                fillOrStroke(0.24f)
+                paint.style = Paint.Style.STROKE
+                canvas.drawCircle(px(12f), py(13.5f), 3.2f * scale, paint)
+            }
+            "list" -> {
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(px(4.8f), py(7f), 1.2f * scale, paint)
+                canvas.drawCircle(px(4.8f), py(12f), 1.2f * scale, paint)
+                canvas.drawCircle(px(4.8f), py(17f), 1.2f * scale, paint)
+                path.moveTo(px(8.5f), py(7f)); path.lineTo(px(20f), py(7f))
+                path.moveTo(px(8.5f), py(12f)); path.lineTo(px(20f), py(12f))
+                path.moveTo(px(8.5f), py(17f)); path.lineTo(px(20f), py(17f))
+                strokePath()
+            }
+            "bed" -> {
+                path.moveTo(px(3.5f), py(7.5f)); path.lineTo(px(3.5f), py(19f))
+                path.moveTo(px(3.5f), py(15.5f)); path.lineTo(px(20.5f), py(15.5f))
+                path.moveTo(px(20.5f), py(12f)); path.lineTo(px(20.5f), py(19f))
+                path.moveTo(px(3.5f), py(12f)); path.lineTo(px(18.5f), py(12f))
+                path.quadTo(px(20.5f), py(12f), px(20.5f), py(14f))
+                strokePath()
+                rect.set(px(6f), py(9f), px(10.5f), py(12f))
+                paint.style = if (filled) Paint.Style.FILL else Paint.Style.STROKE
+                canvas.drawRoundRect(rect, 1.2f * scale, 1.2f * scale, paint)
             }
             else -> {
                 val glyph = name.trim().take(2).ifEmpty { "•" }

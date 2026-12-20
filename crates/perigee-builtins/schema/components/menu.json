@@ -1,0 +1,28 @@
+{
+  "component": "@perigee/menu",
+  "luau": "Menu",
+  "version": "1.0",
+  "doc": "A native modal action menu overlay.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": "overlay",
+  "a11y": { "role": "none" },
+  "behaviors": ["menu", "modal"],
+  "props": [
+    { "id": 1, "name": "open", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 2, "name": "items", "type": "string", "default": "", "effect": "paint", "doc": "Pipe-delimited (`|`) or comma-delimited menu item labels." },
+    { "id": 3, "name": "icons", "type": "string", "default": "", "effect": "paint", "doc": "Optional pipe/comma-delimited icon names aligned with items." },
+    { "id": 4, "name": "selected", "type": "string", "default": "", "effect": "paint", "doc": "Optional selected item label to highlight." }
+  ],
+  "events": [
+    {
+      "id": 1,
+      "name": "on_select",
+      "payload": [
+        { "id": 1, "name": "value", "type": "string", "required": true },
+        { "id": 2, "name": "index", "type": { "int": { "min": 0 } }, "required": true }
+      ]
+    },
+    { "id": 2, "name": "on_dismiss" }
+  ]
+}

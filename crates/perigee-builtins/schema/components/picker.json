@@ -1,0 +1,28 @@
+{
+  "component": "@perigee/picker",
+  "luau": "Picker",
+  "version": "1.0",
+  "doc": "A native date or time picker control.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": { "fixed": { "metric": "picker" } },
+  "a11y": { "role": "button", "name_from": "label" },
+  "behaviors": ["accessible_name", "disabled", "focus", "keyboard", "picker"],
+  "props": [
+    { "id": 1, "name": "mode", "type": { "choice": ["date", "time"] }, "default": "date", "effect": "paint" },
+    { "id": 2, "name": "value", "type": "string", "default": "", "effect": "paint", "doc": "ISO date (`YYYY-MM-DD`) or 24-hour time (`HH:MM`)." },
+    { "id": 3, "name": "min", "type": "string", "default": "", "effect": "paint" },
+    { "id": 4, "name": "max", "type": "string", "default": "", "effect": "paint" },
+    { "id": 5, "name": "disabled", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 6, "name": "label", "type": "string", "default": "", "effect": "paint", "doc": "Visible and accessible label for the picker." }
+  ],
+  "events": [
+    {
+      "id": 1,
+      "name": "on_change",
+      "payload": [
+        { "id": 1, "name": "value", "type": "string", "required": true }
+      ]
+    }
+  ]
+}

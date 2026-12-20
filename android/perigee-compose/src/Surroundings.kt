@@ -81,6 +81,10 @@ internal val DEFAULT_CONTROL_METRICS: Map<String, ControlMetrics> = mapOf(
     "chip.filter" to ControlMetrics(Edges(28f, 8f, 16f, 8f), 56f, 40f),
     "chip.input" to ControlMetrics(Edges(16f, 8f, 30f, 8f), 56f, 40f),
     "chip.suggestion" to ControlMetrics(Edges(16f, 8f, 16f, 8f), 56f, 40f),
+    "search_bar" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 200f, 56f),
+    "picker" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 180f, 48f),
+    "nav_rail.bar" to ControlMetrics(Edges(80f, 0f, 0f, 0f), 80f, 0f),
+    "nav_rail.bar.expanded" to ControlMetrics(Edges(220f, 0f, 0f, 0f), 220f, 0f),
 )
 
 /** Follows everything in the host that a surface depends on. */

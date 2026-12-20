@@ -36,7 +36,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Pure Android View built-in controls for all 24 standard Perigee components (zero Compose, zero Material).
+ * Pure Android View built-in controls for all 30 standard Perigee components (zero Compose, zero Material).
  * Uses the exact same public [PerigeeViewPlugin] / [ViewComponentBinding] API as external plugins.
  */
 class ViewBuiltinsPlugin : PerigeeViewPlugin {
@@ -67,6 +67,12 @@ class ViewBuiltinsPlugin : PerigeeViewPlugin {
         registrar.component(ViewCheckboxBinding)
         registrar.component(ViewRadioBinding)
         registrar.component(ViewChipBinding)
+        registrar.component(ViewDialogBinding())
+        registrar.component(ViewSnackbarBinding())
+        registrar.component(ViewSearchBarBinding())
+        registrar.component(ViewMenuBinding())
+        registrar.component(ViewPickerBinding())
+        registrar.component(ViewNavRailBinding())
     }
 
     companion object {
@@ -95,6 +101,12 @@ class ViewBuiltinsPlugin : PerigeeViewPlugin {
         const val CHECKBOX: String = "@perigee/view-checkbox"
         const val RADIO: String = "@perigee/view-radio"
         const val CHIP: String = "@perigee/view-chip"
+        const val DIALOG: String = "@perigee/view-dialog"
+        const val SNACKBAR: String = "@perigee/view-snackbar"
+        const val SEARCH_BAR: String = "@perigee/view-search-bar"
+        const val MENU: String = "@perigee/view-menu"
+        const val PICKER: String = "@perigee/view-picker"
+        const val NAV_RAIL: String = "@perigee/view-nav-rail"
     }
 }
 

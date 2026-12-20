@@ -1,0 +1,21 @@
+{
+  "component": "@perigee/snackbar",
+  "luau": "Snackbar",
+  "version": "1.0",
+  "doc": "A transient floating status bar with an optional action.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": "overlay",
+  "a11y": { "role": "none" },
+  "behaviors": ["overlay", "snackbar"],
+  "props": [
+    { "id": 1, "name": "open", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 2, "name": "message", "type": "string", "default": "", "effect": "paint" },
+    { "id": 3, "name": "action_label", "type": "string", "default": "", "effect": "paint" },
+    { "id": 4, "name": "duration_ms", "type": { "int": { "min": 0 } }, "default": 4000, "effect": "paint", "doc": "Auto-dismiss delay in milliseconds; 0 disables auto-dismiss." }
+  ],
+  "events": [
+    { "id": 1, "name": "on_action" },
+    { "id": 2, "name": "on_dismiss" }
+  ]
+}

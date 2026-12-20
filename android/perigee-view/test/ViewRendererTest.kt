@@ -1339,7 +1339,7 @@ class ViewRendererTest {
         )
         assertEquals("tnum", resolved.fontFeatureSettings)
 
-        // Full 24-control registry swaps cleanly to Material 3 Expressive and back.
+        // Full 30-control registry swaps cleanly to Material 3 Expressive and back.
         val registry = ViewPlatformRegistry(
             plugins = listOf(ViewBuiltinsPlugin(), Material3ViewPlugin(), RetroViewPlugin()),
             design = ViewBuiltinsPlugin.DESIGN,
@@ -1348,7 +1348,7 @@ class ViewRendererTest {
             .filter { it.design == ViewBuiltinsPlugin.DESIGN }
             .sortedBy { it.component }
             .map { ComponentChoice(it.component, it.id) }
-        assertEquals(24, choices.size)
+        assertEquals(30, choices.size)
 
         val m3 = registry.resolve(choices, design = Material3ViewPlugin.DESIGN).associate { it.codec.name to it.id }
         assertEquals(Material3ViewPlugin.VIEW, m3["@perigee/view"])
@@ -1369,13 +1369,37 @@ class ViewRendererTest {
         assertEquals(Material3ViewPlugin.CHECKBOX, m3["@perigee/checkbox"])
         assertEquals(Material3ViewPlugin.RADIO, m3["@perigee/radio"])
         assertEquals(Material3ViewPlugin.CHIP, m3["@perigee/chip"])
+        assertEquals(Material3ViewPlugin.DIALOG, m3["@perigee/dialog"])
+        assertEquals(Material3ViewPlugin.SNACKBAR, m3["@perigee/snackbar"])
+        assertEquals(Material3ViewPlugin.SEARCH_BAR, m3["@perigee/search-bar"])
+        assertEquals(Material3ViewPlugin.MENU, m3["@perigee/menu"])
+        assertEquals(Material3ViewPlugin.PICKER, m3["@perigee/picker"])
+        assertEquals(Material3ViewPlugin.NAV_RAIL, m3["@perigee/nav-rail"])
         assertEquals(ViewBuiltinsPlugin.ICON, m3["@perigee/icon"])
         assertEquals(ViewBuiltinsPlugin.TEXT, m3["@perigee/text"])
 
+        // Pure ISO date/time parser & formatter for Picker.
+        assertEquals(ParsedDate(2026, 12, 20), parseIsoDate("2026-12-20"))
+        assertEquals("2026-12-20", formatIsoDate(2026, 12, 20))
+        assertEquals(ParsedTime(9, 5), parseIsoTime("09:05"))
+        assertEquals("09:05", formatIsoTime(9, 5))
+        assertEquals(null, parseIsoDate("invalid"))
+        assertEquals(null, parseIsoTime("25:99"))
+
         // Standard vector icon names & aliases resolve cleanly.
-        for (icon in listOf("home", "calendar-days", "graduation-cap", "sparkles", "fingerprint", "utensils", "log-out", "plug", "add", "close")) {
+        for (icon in listOf(
+            "home", "calendar-days", "graduation-cap", "sparkles", "fingerprint", "utensils",
+            "log-out", "plug", "add", "close", "chevron-left", "map-pin", "briefcase",
+            "flask", "flame", "camera", "list", "bed",
+        )) {
             assertTrue(ViewVectorIcons.isKnown(icon), "expected built-in vector icon $icon")
         }
+        // Material3SurfaceView skips tonal overlay completely when elevation <= 0 and scales when > 0.
+        assertEquals(0f, material3ElevationTintAlpha(0.0, dark = false))
+        assertEquals(0f, material3ElevationTintAlpha(0.0, dark = true))
+        assertEquals(0f, material3ElevationTintAlpha(-1.0, dark = true))
+        assertTrue(material3ElevationTintAlpha(1.0, dark = false) > 0f)
+        assertTrue(material3ElevationTintAlpha(6.0, dark = true) > material3ElevationTintAlpha(1.0, dark = true))
         assertEquals(dev.perigee.builtins.generated.CheckboxOnChangeChecked.On, nextCheckboxState(dev.perigee.builtins.generated.CheckboxChecked.Off))
         assertEquals(dev.perigee.builtins.generated.CheckboxOnChangeChecked.Off, nextCheckboxState(dev.perigee.builtins.generated.CheckboxChecked.On))
         assertEquals(dev.perigee.builtins.generated.CheckboxOnChangeChecked.On, nextCheckboxState(dev.perigee.builtins.generated.CheckboxChecked.Mixed))

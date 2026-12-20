@@ -5,7 +5,7 @@ import ImageIO
 import PerigeeAPI
 import UIKit
 
-/// Built-in UIKit plugin providing all 24 standard controls with VoiceOver accessibility,
+/// Built-in UIKit plugin providing all 30 standard controls with VoiceOver accessibility,
 /// TextKit 2 layout reuse, direct Taffy framing, and Liquid Glass chrome on iOS 26+.
 public final class BuiltinsUIKitPlugin: UIKitPerigeePlugin {
     public static let design: String = "@perigee/uikit"
@@ -39,6 +39,12 @@ public final class BuiltinsUIKitPlugin: UIKitPerigeePlugin {
         registrar.component(CheckboxUIKitBinding())
         registrar.component(RadioUIKitBinding())
         registrar.component(ChipUIKitBinding())
+        registrar.component(DialogUIKitBinding())
+        registrar.component(SnackbarUIKitBinding())
+        registrar.component(SearchBarUIKitBinding())
+        registrar.component(MenuUIKitBinding())
+        registrar.component(PickerUIKitBinding())
+        registrar.component(NavRailUIKitBinding())
     }
 }
 

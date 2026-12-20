@@ -105,6 +105,12 @@ class BuiltinsPlatformPlugin : PerigeePlugin {
         registrar.component(CheckboxBinding)
         registrar.component(RadioBinding)
         registrar.component(ChipBinding)
+        registrar.component(DialogBinding)
+        registrar.component(SnackbarBinding)
+        registrar.component(SearchBarBinding)
+        registrar.component(MenuBinding)
+        registrar.component(PickerBinding)
+        registrar.component(NavRailBinding)
     }
 
     companion object {
