@@ -1156,11 +1156,18 @@ public final class PerigeeSheetView: UIView, UISheetPresentationControllerDelega
         syncPresentation()
     }
 
-    /// Computes the fitted sheet height from visible rendered children (falling back to the node's own bounds height).
+    /// Computes the fitted sheet height from visible rendered children (honoring scroll intrinsic
+    /// content height and falling back to the node's own bounds height).
     public func measuredFitHeight(maximumDetentValue: CGFloat) -> CGFloat {
         var maxChildY: CGFloat = 0
         for sub in contentContainer.subviews where !sub.isHidden {
-            maxChildY = max(maxChildY, sub.frame.maxY)
+            let childExtent: CGFloat
+            if let scroll = sub as? UIScrollView, scroll.contentSize.height > 0 {
+                childExtent = sub.frame.minY + scroll.contentSize.height
+            } else {
+                childExtent = sub.frame.maxY
+            }
+            maxChildY = max(maxChildY, childExtent)
         }
         let desired = maxChildY > 0 ? maxChildY : bounds.height
         return min(maximumDetentValue, max(160, desired))

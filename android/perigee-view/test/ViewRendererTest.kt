@@ -2448,6 +2448,70 @@ class ViewRendererTest {
         )
         assertEquals(PxRect(0, 144, 400, 756), largeClamped)
 
+        // Fit detent follows measured child extent (plus drag handle + bottom inset), capped to
+        // available viewport height below top inset rather than reserving a fixed 45%.
+        val fitShortTop = computeSheetBaseTopPx(
+            parentHeight = 900,
+            detent = dev.perigee.builtins.generated.SheetDetent.Fit,
+            handleReservePx = 36,
+            fitContentHeightPx = 120,
+            topInsetPx = 24,
+            bottomInsetPx = 24,
+        )
+        assertEquals(720, fitShortTop) // 900 - (36 + 120 + 24)
+        val fitShortFrame = computeSheetContentFrame(
+            parentHeight = 900,
+            detent = dev.perigee.builtins.generated.SheetDetent.Fit,
+            handleReservePx = 36,
+            childRect = PxRect(0, 0, 400, 120),
+            fitContentHeightPx = 120,
+            topInsetPx = 24,
+            bottomInsetPx = 24,
+        )
+        assertEquals(PxRect(0, 756, 400, 120), fitShortFrame)
+
+        val fitTallTop = computeSheetBaseTopPx(
+            parentHeight = 900,
+            detent = dev.perigee.builtins.generated.SheetDetent.Fit,
+            handleReservePx = 36,
+            fitContentHeightPx = 600,
+            topInsetPx = 24,
+            bottomInsetPx = 24,
+        )
+        assertEquals(240, fitTallTop) // 900 - (36 + 600 + 24)
+        val fitTallFrame = computeSheetContentFrame(
+            parentHeight = 900,
+            detent = dev.perigee.builtins.generated.SheetDetent.Fit,
+            handleReservePx = 36,
+            childRect = PxRect(0, 0, 400, 600),
+            fitContentHeightPx = 600,
+            topInsetPx = 24,
+            bottomInsetPx = 24,
+        )
+        assertEquals(PxRect(0, 276, 400, 600), fitTallFrame)
+
+        // Oversized Scroll intrinsic content inside a Fit sheet caps cleanly at topInsetPx and
+        // clamps the scroll viewport between handle and bottom inset.
+        val fitOverflowTop = computeSheetBaseTopPx(
+            parentHeight = 900,
+            detent = dev.perigee.builtins.generated.SheetDetent.Fit,
+            handleReservePx = 36,
+            fitContentHeightPx = 1200,
+            topInsetPx = 24,
+            bottomInsetPx = 24,
+        )
+        assertEquals(24, fitOverflowTop)
+        val fitOverflowScroll = computeSheetContentFrame(
+            parentHeight = 900,
+            detent = dev.perigee.builtins.generated.SheetDetent.Fit,
+            handleReservePx = 36,
+            childRect = PxRect(0, 0, 400, 900),
+            fitContentHeightPx = 1200,
+            topInsetPx = 24,
+            bottomInsetPx = 24,
+        )
+        assertEquals(PxRect(0, 60, 400, 816), fitOverflowScroll)
+
         // Back dispatcher LIFO + single active-state bridge dismisses ONLY the topmost sheet
         // (whether nested or two open siblings), leaving earlier open sheets untouched.
         val backDisp = LocalViewBackDispatcher()

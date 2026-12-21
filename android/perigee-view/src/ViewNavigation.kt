@@ -1134,6 +1134,40 @@ internal class ViewSheetBackHandler(
 }
 
 /**
+ * Computes the resting top edge (px from the top of the sheet viewport) for a modal sheet surface.
+ *
+ * For [SheetDetent.Fit], follows the measured child content extent (`fitContentHeightPx`) plus
+ * drag-handle reserve and bottom system inset, capped to the available height below `topInsetPx`.
+ */
+internal fun computeSheetBaseTopPx(
+    parentHeight: Int,
+    detent: SheetDetent,
+    handleReservePx: Int = 0,
+    fitContentHeightPx: Int = 0,
+    topInsetPx: Int = 0,
+    bottomInsetPx: Int = 0,
+): Int {
+    if (parentHeight <= 0) return 0
+    val safeTop = topInsetPx.coerceIn(0, parentHeight)
+    val safeBottom = bottomInsetPx.coerceAtLeast(0)
+    val safeHandle = handleReservePx.coerceAtLeast(0)
+    return when (detent) {
+        SheetDetent.Large -> (parentHeight * 0.12f).roundToInt().coerceIn(safeTop, parentHeight)
+        SheetDetent.Medium -> (parentHeight * 0.45f).roundToInt().coerceIn(safeTop, parentHeight)
+        SheetDetent.Fit -> {
+            val maxSheetH = (parentHeight - safeTop).coerceAtLeast(0)
+            val desiredH = if (fitContentHeightPx > 0) {
+                safeHandle + fitContentHeightPx + safeBottom
+            } else {
+                (parentHeight * 0.45f).roundToInt()
+            }
+            val sheetH = desiredH.coerceIn(0, maxSheetH)
+            (parentHeight - sheetH).coerceIn(safeTop, parentHeight)
+        }
+    }
+}
+
+/**
  * Computes the clamped visible content frame inside a modal sheet surface below its drag handle so
  * children (including `ui.Scroll({ style = { grow = 1 } })`) size to the visible sheet viewport
  * rather than extending below the bottom of the screen.
@@ -1143,15 +1177,22 @@ internal fun computeSheetContentFrame(
     detent: SheetDetent,
     handleReservePx: Int,
     childRect: PxRect,
+    fitContentHeightPx: Int = 0,
+    topInsetPx: Int = 0,
+    bottomInsetPx: Int = 0,
 ): PxRect {
     if (parentHeight <= 0) return childRect
-    val baseTop = when (detent) {
-        SheetDetent.Large -> (parentHeight * 0.12f).roundToInt()
-        SheetDetent.Medium -> (parentHeight * 0.45f).roundToInt()
-        SheetDetent.Fit -> (parentHeight * 0.55f).roundToInt()
-    }.coerceIn(0, parentHeight)
+    val baseTop = computeSheetBaseTopPx(
+        parentHeight = parentHeight,
+        detent = detent,
+        handleReservePx = handleReservePx,
+        fitContentHeightPx = fitContentHeightPx,
+        topInsetPx = topInsetPx,
+        bottomInsetPx = bottomInsetPx,
+    )
     val contentTop = (baseTop + handleReservePx.coerceAtLeast(0)).coerceIn(0, parentHeight)
-    val availableH = (parentHeight - contentTop).coerceAtLeast(0)
+    val contentBottom = (parentHeight - bottomInsetPx.coerceAtLeast(0)).coerceIn(contentTop, parentHeight)
+    val availableH = (contentBottom - contentTop).coerceAtLeast(0)
     val clampedY = childRect.y.coerceIn(0, availableH)
     val clampedH = childRect.height.coerceAtMost((availableH - clampedY).coerceAtLeast(0))
     return PxRect(childRect.x, contentTop + clampedY, childRect.width, clampedH)
@@ -1166,6 +1207,7 @@ open class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
     private var predictiveProgress: Float = 0f
     private var openProgress: Float = 0f
     private var expandedToLarge: Boolean = false
+    private var lastFitContentHeightPx: Int = 0
     private var dragOffsetPx: Float = 0f
     private var dragStartY: Float = -1f
     private var interceptDownY: Float = -1f
@@ -1274,16 +1316,95 @@ open class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
 
     protected open fun contentHandleReserveDp(): Float = 20f
 
+    private fun readTopSystemInsetPx(): Int {
+        val insets = runCatching { rootWindowInsets }.getOrNull() ?: return 0
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            insets.getInsets(android.view.WindowInsets.Type.systemBars()).top.coerceAtLeast(0)
+        } else {
+            @Suppress("DEPRECATION")
+            insets.systemWindowInsetTop.coerceAtLeast(0)
+        }
+    }
+
+    private fun readBottomSystemInsetPx(): Int {
+        val insets = runCatching { rootWindowInsets }.getOrNull() ?: return 0
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            insets.getInsets(android.view.WindowInsets.Type.systemBars()).bottom.coerceAtLeast(0)
+        } else {
+            @Suppress("DEPRECATION")
+            insets.systemWindowInsetBottom.coerceAtLeast(0)
+        }
+    }
+
+    private fun measureChildIntrinsicExtentPx(child: View, rect: PxRect, viewportHeight: Int): Int {
+        if (child is PerigeeScrollView) {
+            val intrinsic = child.intrinsicContentHeightPx()
+            if (intrinsic > 0) return intrinsic
+        }
+        if (child is PerigeeCanvasGroup && viewportHeight > 0 && rect.height >= viewportHeight) {
+            var nestedScrollFound = false
+            var maxExtent = 0
+            for (i in 0 until child.childCount) {
+                val gc = child.getChildAt(i)
+                if (gc.visibility == View.GONE) continue
+                val gLp = gc.layoutParams as? LayoutParams ?: continue
+                if (gc is PerigeeScrollView) nestedScrollFound = true
+                val gBottom = gLp.rect.y + measureChildIntrinsicExtentPx(gc, gLp.rect, viewportHeight)
+                if (gBottom > maxExtent) maxExtent = gBottom
+            }
+            if (nestedScrollFound && maxExtent > 0) {
+                return maxExtent
+            }
+        }
+        return rect.height.coerceAtLeast(0)
+    }
+
+    private fun measureFitContentHeightPx(parentHeight: Int): Int {
+        var maxBottom = 0
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (child.visibility == View.GONE) continue
+            val lp = child.layoutParams as? LayoutParams ?: continue
+            val childH = measureChildIntrinsicExtentPx(child, lp.rect, parentHeight)
+            val bottom = (lp.rect.y + childH).coerceAtLeast(0)
+            if (bottom > maxBottom) maxBottom = bottom
+        }
+        val inlineList = boundNode?.children
+        if (maxBottom == 0 && inlineList != null) {
+            for (childScope in inlineList) {
+                val contentH = childScope.contentSize?.height?.takeIf { it > 0 } ?: childScope.rect.height
+                val bottom = (childScope.rect.y + contentH).coerceAtLeast(0)
+                if (bottom > maxBottom) maxBottom = bottom
+            }
+        }
+        return maxBottom
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(0)
         val h = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(0)
         setMeasuredDimension(w, h)
         val handleReservePx = (contentHandleReserveDp() * hostDensity).roundToInt()
         val detent = effectiveDetent()
+        val topInset = readTopSystemInsetPx()
+        val bottomInset = readBottomSystemInsetPx()
+        val fitH = if (detent == SheetDetent.Fit) measureFitContentHeightPx(h) else 0
+        if (fitH != lastFitContentHeightPx) {
+            lastFitContentHeightPx = fitH
+            invalidate()
+        }
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             val lp = child.layoutParams as? LayoutParams ?: continue
-            val constrained = computeSheetContentFrame(h, detent, handleReservePx, lp.rect)
+            val constrained = computeSheetContentFrame(
+                parentHeight = h,
+                detent = detent,
+                handleReservePx = handleReservePx,
+                childRect = lp.rect,
+                fitContentHeightPx = fitH,
+                topInsetPx = topInset,
+                bottomInsetPx = bottomInset,
+            )
             val cw = constrained.width.coerceAtLeast(0)
             val ch = constrained.height.coerceAtLeast(0)
             if (lp.needsNativeMeasure || child.measuredWidth != cw || child.measuredHeight != ch || child.isLayoutRequested) {
@@ -1298,11 +1419,26 @@ open class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
     override fun layoutManagedChildren(parentWidth: Int) {
         val handleReservePx = (contentHandleReserveDp() * hostDensity).roundToInt()
         val detent = effectiveDetent()
+        val topInset = readTopSystemInsetPx()
+        val bottomInset = readBottomSystemInsetPx()
+        val fitH = if (detent == SheetDetent.Fit) measureFitContentHeightPx(height) else 0
+        if (fitH != lastFitContentHeightPx) {
+            lastFitContentHeightPx = fitH
+            invalidate()
+        }
         val verticalShift = sheetVerticalOffsetPx()
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             val lp = child.layoutParams as? LayoutParams ?: continue
-            val constrained = computeSheetContentFrame(height, detent, handleReservePx, lp.rect)
+            val constrained = computeSheetContentFrame(
+                parentHeight = height,
+                detent = detent,
+                handleReservePx = handleReservePx,
+                childRect = lp.rect,
+                fitContentHeightPx = fitH,
+                topInsetPx = topInset,
+                bottomInsetPx = bottomInset,
+            )
             val bounds = resolveChildBounds(constrained, parentWidth, rtlMirror)
             child.layout(bounds.left, bounds.top, bounds.right, bounds.bottom)
             if (child.translationY != verticalShift) {
@@ -1350,12 +1486,21 @@ open class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
     }
 
     protected fun baseSheetTopPx(): Float {
-        val h = height.toFloat()
-        return when (effectiveDetent()) {
-            SheetDetent.Large -> h * 0.12f
-            SheetDetent.Medium -> h * 0.45f
-            SheetDetent.Fit -> h * 0.55f
+        val detent = effectiveDetent()
+        val handleReservePx = (contentHandleReserveDp() * hostDensity).roundToInt()
+        val fitH = if (detent == SheetDetent.Fit) {
+            lastFitContentHeightPx.takeIf { it > 0 } ?: measureFitContentHeightPx(height)
+        } else {
+            0
         }
+        return computeSheetBaseTopPx(
+            parentHeight = height,
+            detent = detent,
+            handleReservePx = handleReservePx,
+            fitContentHeightPx = fitH,
+            topInsetPx = readTopSystemInsetPx(),
+            bottomInsetPx = readBottomSystemInsetPx(),
+        ).toFloat()
     }
 
     protected fun predictiveShiftPx(): Float {
