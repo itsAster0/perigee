@@ -15,6 +15,7 @@ import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.animation.LinearInterpolator
 import android.widget.OverScroller
 import dev.perigee.api.ColorPart
@@ -190,6 +191,8 @@ internal fun View.bindClickAction(clickable: Boolean, action: (() -> Unit)?) {
 
 /** Retained View for `@perigee/view`: box decoration, clip, tap press and TalkBack accessibility. */
 open class PerigeeBoxView(context: Context) : PerigeeCanvasGroup(context), View.OnClickListener {
+    override val acceptsInlineChildren: Boolean get() = true
+
     private var boundEmitter: ViewEmitter? = null
     private var clickBound: Boolean = false
     private var lastA11y: ViewAccessibilityMetadata? = null
@@ -270,6 +273,17 @@ internal object ViewBoxBinding : ViewComponentBinding<ViewProps> {
     override fun updatePalette(view: View, node: ViewNodeScope<ViewProps>) {
         (view as PerigeeBoxView).refreshSharedPalette()
     }
+
+    override val recycleLimit: Int get() = 32
+
+    override fun recycleView(view: View): Boolean {
+        val box = view as? PerigeeBoxView ?: return false
+        box.resetForRecycle()
+        return true
+    }
+
+    override fun updateEmitter(view: View, node: ViewNodeScope<ViewProps>): Boolean =
+        (view as? PerigeeBoxView)?.tryUpdateEmitterOnly(node.emitter) == true
 }
 
 /**
@@ -414,11 +428,7 @@ class PerigeeTextView(context: Context) : View(context) {
         val targetAlpha = sharedProps.opacity.toFloat().coerceIn(0f, 1f)
         if (alpha != targetAlpha) alpha = targetAlpha
 
-        val a11y = resolveAccessibilityMetadata(
-            shared = sharedProps,
-            defaultLabel = props.text.plain.takeIf { it.isNotEmpty() },
-            density = node.density,
-        )
+        val a11y = textAccessibility(props, sharedProps, node.density)
         if (a11y != lastA11y) {
             lastA11y = a11y
             applyViewAccessibility(this, a11y)
@@ -492,7 +502,7 @@ class PerigeeTextView(context: Context) : View(context) {
 
 /**
  * Resolves a cached or freshly shaped Android [Layout] for drawing a [TextProps] node.
- * Shared between [PerigeeTextView] and flattened leaf-text drawing inside [PerigeeCanvasGroup].
+ * Shared between [PerigeeTextView] and [TextInlineDrawing].
  */
 internal fun resolveTextDrawLayout(
     props: TextProps,
@@ -571,41 +581,60 @@ internal fun resolveTextDrawLayout(
         .build()
 }
 
-/** Draws flattened leaf [ViewTextBinding] children directly onto their parent [PerigeeCanvasGroup] canvas. */
-internal fun drawFlattenedTexts(
-    canvas: Canvas,
-    parentWidth: Int,
-    children: List<ViewNode>,
-    rtlMirror: Boolean,
-) {
-    for (i in children.indices) {
-        val child = children[i]
-        val rect = child.place.rect
-        val cw = rect.width
-        val ch = rect.height
-        if (cw <= 0 || ch <= 0) continue
-        val textProps = child.props as? TextProps ?: continue
-        var layout = child.flattenedLayout
-        if (layout == null || child.flattenedLayoutWidth != cw) {
-            val env = child.textEnvironment ?: continue
-            layout = resolveTextDrawLayout(
-                props = textProps,
+/** What TalkBack hears for a Text node, whether it has its own View or is drawn inline. */
+internal fun textAccessibility(props: TextProps, shared: SharedProps, density: Float): ViewAccessibilityMetadata =
+    resolveAccessibilityMetadata(
+        shared = shared,
+        defaultLabel = props.text.plain.takeIf { it.isNotEmpty() },
+        density = density,
+    )
+
+/** A Text node drawn on its container's canvas, with the layout cached per width. */
+internal class TextInlineDrawing(private val node: ViewNodeScope<TextProps>) : ViewInlineDrawing {
+    private var layout: Layout? = null
+    private var layoutWidth: Int = -1
+    private var coloredSpans: Boolean = false
+
+    /** The node's props or environment changed: shape again on the next draw. */
+    fun invalidate() {
+        layout = null
+        layoutWidth = -1
+        coloredSpans = node.props.text.spans.any { it.color != null }
+    }
+
+    init {
+        invalidate()
+    }
+
+    override fun draw(canvas: Canvas, widthPx: Int, heightPx: Int) {
+        val props = node.props
+        var current = layout
+        if (current == null || layoutWidth != widthPx) {
+            val env = node.textEnvironment ?: return
+            current = resolveTextDrawLayout(
+                props = props,
                 env = env,
-                theme = child.theme,
-                rtl = child.rtl,
-                widthPx = cw,
-                hasColoredSpans = child.flattenedSpansColored,
-            ) ?: continue
-            child.flattenedLayout = layout
-            child.flattenedLayoutWidth = cw
+                theme = node.theme,
+                rtl = node.rtl,
+                widthPx = widthPx,
+                hasColoredSpans = coloredSpans,
+            ) ?: return
+            layout = current
+            layoutWidth = widthPx
         }
-        val left = (if (rtlMirror) parentWidth - rect.x - cw else rect.x).toFloat()
-        val top = rect.y.toFloat()
-        val ink = child.theme.resolve(textProps.color ?: DEFAULT_INK)
-        layout.paint.color = ink
-        canvas.translate(left, top)
-        layout.draw(canvas)
-        canvas.translate(-left, -top)
+        current.paint.color = node.theme.resolve(props.color ?: DEFAULT_INK)
+        current.draw(canvas)
+    }
+
+    override fun describe(info: AccessibilityNodeInfo) {
+        applyAccessibilityMetadata(info, textAccessibility(node.props, node.shared, node.density))
+    }
+
+    override fun refreshPalette() {
+        if (coloredSpans) {
+            layout = null
+            layoutWidth = -1
+        }
     }
 }
 
@@ -623,6 +652,19 @@ internal object ViewTextBinding : ViewComponentBinding<TextProps> {
 
     override fun updatePalette(view: View, node: ViewNodeScope<TextProps>) {
         (view as PerigeeTextView).refreshPalette(node.theme)
+    }
+
+    override val drawsInline: Boolean get() = true
+
+    override fun inlineDrawing(node: ViewNodeScope<TextProps>, previous: ViewInlineDrawing?): ViewInlineDrawing =
+        (previous as? TextInlineDrawing)?.also { it.invalidate() } ?: TextInlineDrawing(node)
+
+    override val recycleLimit: Int get() = 64
+
+    override fun recycleView(view: View): Boolean {
+        val text = view as? PerigeeTextView ?: return false
+        text.resetForRecycle()
+        return true
     }
 }
 

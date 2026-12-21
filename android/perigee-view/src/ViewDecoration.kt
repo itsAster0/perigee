@@ -11,8 +11,11 @@ import android.graphics.RectF
 import android.os.Build
 import android.view.View
 import android.view.ViewGroup
+import android.view.MotionEvent
 import android.view.ViewOutlineProvider
+import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityNodeProvider
 import dev.perigee.api.BorderStyle
 import dev.perigee.api.Checked
 import dev.perigee.api.ColorPart
@@ -172,26 +175,30 @@ class PerigeeAccessibilityDelegate(
 ) : View.AccessibilityDelegate() {
     override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
         super.onInitializeAccessibilityNodeInfo(host, info)
-        val m = metadata
-        if (m.isHidden) {
-            info.isVisibleToUser = false
-            return
-        }
-        m.className?.let { info.className = it }
-        m.contentDescription?.let { info.contentDescription = it }
-        if (Build.VERSION.SDK_INT >= 30 && m.stateDescription != null) {
-            info.stateDescription = m.stateDescription
-        }
-        info.isHeading = m.isHeading
-        info.isSelected = m.isSelected
-        if (m.isCheckable) {
-            info.isCheckable = true
-            @Suppress("DEPRECATION")
-            info.isChecked = m.isChecked
-        }
-        info.isEnabled = m.isEnabled
-        info.isClickable = m.isClickable
+        applyAccessibilityMetadata(info, metadata)
     }
+}
+
+/** Writes [m] onto [info]; shared by real Views and the virtual nodes of inline children. */
+internal fun applyAccessibilityMetadata(info: AccessibilityNodeInfo, m: ViewAccessibilityMetadata) {
+    if (m.isHidden) {
+        info.isVisibleToUser = false
+        return
+    }
+    m.className?.let { info.className = it }
+    m.contentDescription?.let { info.contentDescription = it }
+    if (Build.VERSION.SDK_INT >= 30 && m.stateDescription != null) {
+        info.stateDescription = m.stateDescription
+    }
+    info.isHeading = m.isHeading
+    info.isSelected = m.isSelected
+    if (m.isCheckable) {
+        info.isCheckable = true
+        @Suppress("DEPRECATION")
+        info.isChecked = m.isChecked
+    }
+    info.isEnabled = m.isEnabled
+    info.isClickable = m.isClickable
 }
 
 private const val TAG_ACCESSIBILITY_DELEGATE = 0x50455201
@@ -460,71 +467,87 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
     private var outlineClipActive: Boolean = false
     private var childrenLayoutDirty: Boolean = true
     private var lastLayoutWidth: Int = -1
-    internal var flattenedTexts: List<ViewNode>? = null
     internal var needsDeferredInvalidate: Boolean = false
 
-    internal val hasFlattenedTexts: Boolean get() = flattenedTexts != null
+    /**
+     * Whether this container may draw leaf children itself through [ViewInlineDrawing]. Only
+     * containers that place children at their engine rects without their own layout logic opt in.
+     */
+    open val acceptsInlineChildren: Boolean get() = false
 
-    internal fun setFlattenedTexts(nodes: List<ViewNode>, rtl: Boolean, revision: Long) {
+    /** Children drawn on this canvas instead of as Views, in paint order; null when there are none. */
+    internal var inlineChildren: List<ViewNode>? = null
+        private set
+    private var inlineAccessibility: InlineAccessibilityProvider? = null
+
+    internal val hasInlineChildren: Boolean get() = inlineChildren != null
+
+    internal fun setInlineChildren(nodes: List<ViewNode>, rtl: Boolean, revision: Long) {
         if (childCount > 0) {
             removeAllViews()
         }
         rtlMirror = rtl
         layoutRevision = revision
-        flattenedTexts = nodes
+        inlineChildren = nodes
         if (willNotDraw()) {
             setWillNotDraw(false)
         }
-        invalidateFlattenedOrDefer()
+        inlineAccessibility?.childrenChanged()
+        notifyInlineAccessibilityChanged()
+        invalidateInlineOrDefer()
     }
 
-    internal fun clearFlattenedTexts() {
-        if (flattenedTexts == null) return
-        flattenedTexts = null
+    internal fun clearInlineChildren() {
+        if (inlineChildren == null) return
+        inlineChildren = null
+        inlineAccessibility?.childrenChanged()
         val needsOwnDraw = sharedProps.background != null
         if (willNotDraw() == needsOwnDraw) {
             setWillNotDraw(!needsOwnDraw)
         }
+        notifyInlineAccessibilityChanged()
         invalidate()
     }
 
-    internal fun invalidateFlattenedOrDefer() {
-        if (isAttachedToWindow) {
-            var cur = parent
-            var sv: PerigeeScrollView? = null
-            while (cur is View) {
-                if (cur is PerigeeScrollView) {
-                    sv = cur
-                    break
-                }
-                cur = cur.parent
-            }
-            if (sv != null) {
-                val vw = sv.width
-                val vh = sv.height
-                if (vw > 0 && vh > 0) {
-                    var x = left
-                    var y = top
-                    var p = parent
-                    while (p is View && p !== sv) {
-                        x += p.left - p.scrollX
-                        y += p.top - p.scrollY
-                        p = p.parent
-                    }
-                    val minX = sv.scrollX - vw / 2
-                    val maxX = sv.scrollX + vw + vw / 2
-                    val minY = sv.scrollY - (vh * 3) / 4
-                    val maxY = sv.scrollY + vh + (vh * 3) / 4
-                    if ((x + width) <= minX || x >= maxX || (y + height) <= minY || y >= maxY) {
-                        needsDeferredInvalidate = true
-                        invalidateCount += 1L
-                        sv.noteDeferredTextView()
-                        return
-                    }
-                }
-            }
+    /** An inline child changed: redraw now, or later if it is far outside the scroll viewport. */
+    internal fun invalidateInlineOrDefer() {
+        notifyInlineAccessibilityChanged()
+        val sv = enclosingScrollView()
+        if (sv != null && isAttachedToWindow && !isNearViewport(sv)) {
+            needsDeferredInvalidate = true
+            invalidateCount += 1L
+            sv.noteDeferredTextView()
+            return
         }
         invalidate()
+    }
+
+    private fun enclosingScrollView(): PerigeeScrollView? {
+        var cur = parent
+        while (cur is View) {
+            if (cur is PerigeeScrollView) return cur
+            cur = cur.parent
+        }
+        return null
+    }
+
+    private fun isNearViewport(sv: PerigeeScrollView): Boolean {
+        val vw = sv.width
+        val vh = sv.height
+        if (vw <= 0 || vh <= 0) return true
+        var x = left
+        var y = top
+        var p = parent
+        while (p is View && p !== sv) {
+            x += p.left - p.scrollX
+            y += p.top - p.scrollY
+            p = p.parent
+        }
+        val minX = sv.scrollX - vw / 2
+        val maxX = sv.scrollX + vw + vw / 2
+        val minY = sv.scrollY - (vh * 3) / 4
+        val maxY = sv.scrollY + vh + (vh * 3) / 4
+        return (x + width) > minX && x < maxX && (y + height) > minY && y < maxY
     }
 
     internal fun flushDeferredInvalidateIfNeeded() {
@@ -533,29 +556,57 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
         super.invalidate()
     }
 
-    internal fun flattenedAccessibilityText(): String? {
-        val list = flattenedTexts ?: return null
-        if (list.isEmpty()) return null
-        var sb: StringBuilder? = null
-        for (i in list.indices) {
-            val plain = (list[i].props as? dev.perigee.builtins.generated.TextProps)?.text?.plain?.trim()
-            if (!plain.isNullOrEmpty()) {
-                if (sb == null) {
-                    sb = StringBuilder(plain)
-                } else {
-                    sb.append(", ").append(plain)
-                }
-            }
-        }
-        return sb?.toString()
+    /** Where [node] sits in this container, mirrored for RTL like real child Views. */
+    internal fun inlineBounds(node: ViewNode, out: Rect) {
+        val r = node.place.rect
+        val left = if (rtlMirror) width - r.x - r.width else r.x
+        out.set(left, r.y, left + r.width, r.y + r.height)
     }
 
-    override fun getContentDescription(): CharSequence? =
-        super.getContentDescription() ?: flattenedAccessibilityText()
+    /** Draws inline children; containers call it after their own background. */
+    protected fun drawInlineChildren(canvas: Canvas) {
+        val list = inlineChildren ?: return
+        val w = width
+        for (i in list.indices) {
+            val child = list[i]
+            val drawing = child.inline ?: continue
+            val r = child.place.rect
+            if (r.width <= 0 || r.height <= 0) continue
+            val left = (if (rtlMirror) w - r.x - r.width else r.x).toFloat()
+            val top = r.y.toFloat()
+            canvas.translate(left, top)
+            drawing.draw(canvas, r.width, r.height)
+            canvas.translate(-left, -top)
+        }
+    }
+
+    // Inline children have no Views, so accessibility services reach them through virtual nodes,
+    // with the same text and bounds their own Views would report.
+    override fun getAccessibilityNodeProvider(): AccessibilityNodeProvider? {
+        if (inlineChildren == null) return super.getAccessibilityNodeProvider()
+        return inlineAccessibility ?: InlineAccessibilityProvider(this).also { inlineAccessibility = it }
+    }
+
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean {
+        val provider = inlineAccessibility
+        if (inlineChildren != null && provider != null && provider.onHover(event)) return true
+        return super.dispatchHoverEvent(event)
+    }
+
+    private fun notifyInlineAccessibilityChanged() {
+        if (inlineAccessibility == null) return
+        val group = parent as? ViewGroup ?: return
+        group.notifySubtreeAccessibilityStateChanged(
+            this,
+            this,
+            AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE,
+        )
+    }
 
     internal open fun resetForRecycle() {
         if (childCount > 0) removeAllViews()
-        flattenedTexts = null
+        inlineChildren = null
+        inlineAccessibility = null
         needsDeferredInvalidate = false
         sharedProps = SharedProps()
         themeScope = null
@@ -725,6 +776,8 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
             if (dx != 0) child.offsetLeftAndRight(dx)
             if (dy != 0) child.offsetTopAndBottom(dy)
         }
+        // Moved children may now be near the viewport with a redraw still deferred.
+        enclosingScrollView()?.flushDeferredTextViewsIfNeeded()
         return true
     }
 
@@ -993,7 +1046,7 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
         val targetElevation = (shared.elevation.toFloat() * density).coerceAtLeast(0f)
         if (elevation != targetElevation) elevation = targetElevation
 
-        val needsOwnDraw = shared.background != null || flattenedTexts != null
+        val needsOwnDraw = shared.background != null || inlineChildren != null
         if (willNotDraw() == needsOwnDraw) {
             setWillNotDraw(!needsOwnDraw)
         }
@@ -1031,17 +1084,13 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
     }
 
     internal fun refreshSharedPalette() {
-        val flat = flattenedTexts
-        if (flat != null) {
-            for (i in flat.indices) {
-                val child = flat[i]
-                if (child.flattenedSpansColored) {
-                    child.flattenedLayout = null
-                    child.flattenedLayoutWidth = -1
-                }
+        val inline = inlineChildren
+        if (inline != null) {
+            for (i in inline.indices) {
+                inline[i].inline?.refreshPalette()
             }
         }
-        if (sharedProps.background != null || sharedProps.borderWidth > 0.0 || flat != null) {
+        if (sharedProps.background != null || sharedProps.borderWidth > 0.0 || inline != null) {
             invalidate()
         }
     }
@@ -1061,10 +1110,7 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
                 hostDensity,
             )
         }
-        val flat = flattenedTexts
-        if (flat != null && flat.isNotEmpty()) {
-            drawFlattenedTexts(canvas, w, flat, rtlMirror)
-        }
+        drawInlineChildren(canvas)
     }
 
     override fun dispatchDraw(canvas: Canvas) {

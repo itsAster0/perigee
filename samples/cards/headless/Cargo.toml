@@ -18,3 +18,8 @@ perigee-test.workspace = true
 perigee-types.workspace = true
 perigee-vm.workspace = true
 serde_json.workspace = true
+
+[[bench]]
+name = "perf_bench"
+harness = false
+test = false

@@ -36,7 +36,10 @@ import dev.perigee.builtins.generated.SheetCodec
 import dev.perigee.builtins.generated.StackCodec
 import dev.perigee.builtins.generated.StackOnTransitionPhase
 import dev.perigee.builtins.generated.TextAlign
+import android.content.Context
 import android.text.Layout
+import android.view.View
+import dev.perigee.builtins.generated.ViewCodec
 import dev.perigee.api.ControlKind
 import dev.perigee.api.Target
 import kotlin.test.Test
@@ -1769,53 +1772,135 @@ class ViewRendererTest {
         assertEquals(96f, M3_NAV_RAIL_COLLAPSED_METRICS.inset.start)
     }
 
+    private val silentLink = object : ViewLink {
+        override fun send(node: Long, generation: Int, payload: dev.perigee.api.EventPayload) {}
+        override fun reportIsland(node: Long, envRev: Long, measureRev: Long, sequence: Long, widthPx: Int, heightPx: Int) {}
+    }
+
+    private fun leaf(id: Long, binding: ViewComponentBinding<*>, props: Any, shared: SharedProps = SharedProps()) = ViewNode(
+        id = id,
+        binding = binding,
+        props = props,
+        shared = shared,
+        place = ViewPlace(PxRect(12, 12, 200, 24), null),
+        emitter = ViewEmitter(silentLink, id, Binding.None),
+        theme = ViewTheme.root { ViewPalette.Light },
+    )
+
     @Test
-    fun leaf_text_flattening_gate_accepts_plain_text_and_rejects_decorated_or_semantic_text() {
-        val fakeLink = object : ViewLink {
-            override fun send(node: Long, generation: Int, payload: dev.perigee.api.EventPayload) {}
-            override fun reportIsland(node: Long, envRev: Long, measureRev: Long, sequence: Long, widthPx: Int, heightPx: Int) {}
+    fun inline_text_is_offered_only_when_shared_props_need_no_view() {
+        val text = dev.perigee.builtins.generated.TextCodec.initial
+        assertNotNull(inlineDrawingFor(leaf(10L, ViewTextBinding, text)))
+        assertNull(inlineDrawingFor(leaf(11L, ViewTextBinding, text, SharedProps(role = RoleOverride.Heading))))
+        assertNull(
+            inlineDrawingFor(
+                leaf(12L, ViewTextBinding, text, SharedProps(background = ColorValue.Role(ColorRole.Surface, ColorPart.Fill))),
+            ),
+        )
+        assertNull(inlineDrawingFor(leaf(13L, ViewTextBinding, text, SharedProps(live = Live.Polite))))
+        assertNull(inlineDrawingFor(leaf(14L, ViewTextBinding, text, SharedProps(opacity = 0.5))))
+        assertNull(inlineDrawingFor(leaf(15L, ViewBoxBinding, ViewCodec.initial)), "View draws no inline content")
+    }
+
+    @Test
+    fun inline_text_reports_the_same_accessibility_as_its_own_view() {
+        val props = dev.perigee.builtins.generated.TextCodec.initial
+        val metadata = textAccessibility(props, SharedProps(), density = 2f)
+        assertEquals(props.text.plain.takeIf { it.isNotEmpty() }, metadata.contentDescription)
+        assertFalse(metadata.isFocusable, "plain text is read in context, like a TextView")
+        assertFalse(metadata.isHidden)
+        assertFalse(needsOwnView(SharedProps()))
+    }
+
+    /** An outside control using the public hooks gets the same inline drawing and recycling. */
+    private class InlinePadBinding(private val inline: Boolean, override val recycleLimit: Int) :
+        ViewComponentBinding<PadProps> {
+        override val codec = PadCodec
+        override val id = "@test/inline-pad"
+        override val design = "@test/design"
+        override val behaviors = emptyList<String>()
+        override val drawsInline: Boolean get() = inline
+        val offered = ArrayList<ViewInlineDrawing?>()
+        var accept = true
+
+        override fun createView(context: Context): View = error("not created in JVM tests")
+        override fun updateView(view: View, node: ViewNodeScope<PadProps>) = Unit
+
+        override fun inlineDrawing(node: ViewNodeScope<PadProps>, previous: ViewInlineDrawing?): ViewInlineDrawing {
+            offered += previous
+            return previous ?: object : ViewInlineDrawing {
+                override fun draw(canvas: android.graphics.Canvas, widthPx: Int, heightPx: Int) = Unit
+                override fun describe(info: android.view.accessibility.AccessibilityNodeInfo) = Unit
+            }
         }
-        val theme = ViewTheme.root { ViewPalette.Light }
-        val plainNode = ViewNode(
-            id = 10L,
-            binding = ViewTextBinding,
-            props = dev.perigee.builtins.generated.TextCodec.initial,
-            shared = SharedProps(),
-            place = ViewPlace(PxRect(12, 12, 200, 24), null),
-            emitter = ViewEmitter(fakeLink, 10L, Binding.None),
-            theme = theme,
+    }
+
+    @Test
+    fun outside_controls_draw_inline_through_the_public_hook() {
+        val binding = InlinePadBinding(inline = true, recycleLimit = 0)
+        val node = leaf(20L, binding, PadProps())
+        val first = assertNotNull(inlineDrawingFor(node))
+        node.inline = first
+        assertSame(first, inlineDrawingFor(node), "the drawing it holds is offered back for reuse")
+        assertEquals(listOf(null, first), binding.offered)
+        assertNull(inlineDrawingFor(leaf(21L, binding, PadProps(), SharedProps(label = "Pad"))))
+        assertNull(inlineDrawingFor(leaf(22L, InlinePadBinding(inline = false, recycleLimit = 0), PadProps())))
+    }
+
+    @Test
+    fun recycle_pools_are_per_control_bounded_and_ask_the_control_first() {
+        val pools = ViewRecyclePools<String>()
+        val outside = InlinePadBinding(inline = false, recycleLimit = 2)
+        val off = InlinePadBinding(inline = false, recycleLimit = 0)
+        val cleared = ArrayList<String>()
+        val recycle = { view: String -> cleared += view; view != "broken" }
+        assertTrue(pools.offer(outside, "a", recycle))
+        assertFalse(pools.offer(outside, "broken", recycle), "the control may refuse a view")
+        assertTrue(pools.offer(outside, "b", recycle))
+        assertFalse(pools.offer(outside, "c", recycle), "pool is full at the control's limit")
+        assertFalse(pools.offer(off, "d", recycle), "a limit of 0 keeps nothing")
+        assertEquals(listOf("a", "broken", "b"), cleared)
+        assertEquals(2, pools.size(outside))
+        assertEquals("b", pools.take(outside))
+        assertNull(pools.take(off))
+        pools.clear()
+        assertNull(pools.take(outside))
+        assertEquals(64, ViewTextBinding.recycleLimit)
+        assertEquals(32, ViewBoxBinding.recycleLimit)
+    }
+
+    @Test
+    fun text_port_close_clears_cache_and_still_shapes_without_workers() {
+        val port = ViewTextPort.headless()
+        val env = port.environment(density = 2f, fontScale = 1f)
+        val recipe = dev.perigee.builtins.generated.TextCodec.initial.toTextRecipe()
+        val batch = List(12) { i ->
+            TextRequest(
+                spans = listOf(TextSpan("Card title $i")),
+                recipe = recipe,
+                ellipsis = false,
+                maxLines = null,
+                density = if (i % 2 == 0) 2.0 else 3.0,
+                fontScale = 1.0,
+                fontRevision = env.fontRevision,
+                generation = env.metrics.generation,
+                locale = "en",
+                rtl = false,
+                width = TextWidth.Definite(300),
+            )
+        }
+        val first = port.measureBatchRequests(batch)
+        assertEquals(12, first.size)
+        assertTrue(first[1].height > first[0].height, "batch requests honor per-request density")
+        assertTrue(port.layoutCache.definiteSize > 0)
+
+        port.close()
+        assertEquals(0, port.layoutCache.definiteSize, "close releases cached layouts")
+        val afterClose = port.measureBatchRequests(batch)
+        assertEquals(
+            first.map { listOf(it.width, it.height, it.lines, it.overflow, it.baselines.toList(), it.lineEnds.toList()) },
+            afterClose.map { listOf(it.width, it.height, it.lines, it.overflow, it.baselines.toList(), it.lineEnds.toList()) },
+            "closed port falls back cleanly without spawning workers",
         )
-        val headingNode = ViewNode(
-            id = 11L,
-            binding = ViewTextBinding,
-            props = dev.perigee.builtins.generated.TextCodec.initial,
-            shared = SharedProps(role = RoleOverride.Heading),
-            place = ViewPlace(PxRect(12, 12, 200, 24), null),
-            emitter = ViewEmitter(fakeLink, 11L, Binding.None),
-            theme = theme,
-        )
-        val bgNode = ViewNode(
-            id = 12L,
-            binding = ViewTextBinding,
-            props = dev.perigee.builtins.generated.TextCodec.initial,
-            shared = SharedProps(background = ColorValue.Role(ColorRole.Surface, ColorPart.Fill)),
-            place = ViewPlace(PxRect(12, 12, 200, 24), null),
-            emitter = ViewEmitter(fakeLink, 12L, Binding.None),
-            theme = theme,
-        )
-        val liveNode = ViewNode(
-            id = 13L,
-            binding = ViewTextBinding,
-            props = dev.perigee.builtins.generated.TextCodec.initial,
-            shared = SharedProps(live = Live.Polite),
-            place = ViewPlace(PxRect(12, 12, 200, 24), null),
-            emitter = ViewEmitter(fakeLink, 13L, Binding.None),
-            theme = theme,
-        )
-        // Eligibility check for shared props (independent of Android Context in JVM tests).
-        assertTrue(AndroidViewMountAdapter.isFlattenableTextProps(plainNode))
-        assertFalse(AndroidViewMountAdapter.isFlattenableTextProps(headingNode))
-        assertFalse(AndroidViewMountAdapter.isFlattenableTextProps(bgNode))
-        assertFalse(AndroidViewMountAdapter.isFlattenableTextProps(liveNode))
     }
 }

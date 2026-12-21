@@ -41,6 +41,17 @@ public protocol UIKitComponentBinding: AnyObject {
     /// Returns the subview that hosts child `UIView`s (defaults to `view`).
     func childContainer(for view: UIView) -> UIView
 
+    /// How many detached views of this control the renderer may keep for reuse. 0 turns reuse off.
+    var recycleLimit: Int { get }
+
+    /// Clears a detached `view` so another node of this control can reuse it.
+    /// Return false to discard it instead.
+    func recycleView(_ view: UIView) -> Bool
+
+    /// Applies a change to the node's handlers alone, without a full `updateView`.
+    /// Return false to fall back to `updateView`.
+    func updateEmitter(_ view: UIView, scope: UIKitNodeScope<Props>) -> Bool
+
     func connect(scope: UIKitNodeScope<Props>)
     func reset(scope: UIKitNodeScope<Props>)
     func disconnect(scope: UIKitNodeScope<Props>)
@@ -55,6 +66,9 @@ public extension UIKitComponentBinding {
     }
 
     func childContainer(for view: UIView) -> UIView { view }
+    var recycleLimit: Int { 0 }
+    func recycleView(_ view: UIView) -> Bool { false }
+    func updateEmitter(_ view: UIView, scope: UIKitNodeScope<Props>) -> Bool { false }
     func connect(scope: UIKitNodeScope<Props>) {}
     func reset(scope: UIKitNodeScope<Props>) {}
     func disconnect(scope: UIKitNodeScope<Props>) {}
@@ -71,6 +85,7 @@ public final class AnyUIKitComponentBinding {
     public let variants: [String]
     public let metrics: [String: ControlMetrics]
     public let initialProps: Any
+    public let recycleLimit: Int
 
     private let _setProp: (Any, UInt16, PropValue) throws -> Any
     private let _resetProp: (Any, UInt16) throws -> Any
@@ -79,6 +94,8 @@ public final class AnyUIKitComponentBinding {
     private let _updateView: (UIView, UIKitNode) -> Void
     private let _updateAppearance: (UIView, UIKitNode) -> Void
     private let _childContainer: (UIView) -> UIView
+    private let _recycleView: (UIView) -> Bool
+    private let _updateEmitter: (UIView, UIKitNode) -> Bool
     private let _connect: (UIKitNode) -> Void
     private let _reset: (UIKitNode) -> Void
     private let _disconnect: (UIKitNode) -> Void
@@ -93,6 +110,7 @@ public final class AnyUIKitComponentBinding {
         self.variants = binding.variants
         self.metrics = binding.metrics
         self.initialProps = binding.codec.initial
+        self.recycleLimit = binding.recycleLimit
 
         self._setProp = { props, id, value in
             let typed = props as! B.Props
@@ -117,6 +135,12 @@ public final class AnyUIKitComponentBinding {
         }
         self._childContainer = { view in
             binding.childContainer(for: view)
+        }
+        self._recycleView = { view in
+            binding.recycleView(view)
+        }
+        self._updateEmitter = { view, node in
+            binding.updateEmitter(view, scope: UIKitNodeScope<B.Props>(node: node))
         }
         self._connect = { node in
             binding.connect(scope: UIKitNodeScope<B.Props>(node: node))
@@ -155,6 +179,14 @@ public final class AnyUIKitComponentBinding {
 
     func childContainer(for view: UIView) -> UIView {
         _childContainer(view)
+    }
+
+    func recycleView(_ view: UIView) -> Bool {
+        _recycleView(view)
+    }
+
+    func updateEmitter(_ view: UIView, for node: UIKitNode) -> Bool {
+        _updateEmitter(view, node)
     }
 
     func connect(node: UIKitNode) {

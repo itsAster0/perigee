@@ -980,39 +980,26 @@ public final class UIKitNodeStore {
     }
 
     private var hasThemeScopes: Bool = false
-    private var containerPool: [PerigeeContainerView] = []
-    private var textPool: [PerigeeTextView] = []
-    private static let maxPooledContainers = 32
-    private static let maxPooledTexts = 64
+    /// Detached views kept for reuse, per control, up to its `recycleLimit`.
+    private var recyclePools: [ObjectIdentifier: [UIView]] = [:]
 
     private func recycleDisconnectedViews(_ disconnected: [UIKitNode]) {
         for old in disconnected {
             guard let view = old.view else { continue }
-            if let container = view as? PerigeeContainerView,
-               old.binding.id == "@perigee/uikit-view",
-               containerPool.count < Self.maxPooledContainers
-            {
-                view.removeFromSuperview()
-                container.resetForRecycle()
-                containerPool.append(container)
-                old.view = nil
-            } else if let textView = view as? PerigeeTextView,
-                      old.binding.id == "@perigee/uikit-text",
-                      textPool.count < Self.maxPooledTexts
-            {
-                view.removeFromSuperview()
-                textView.resetForRecycle()
-                textPool.append(textView)
-                old.view = nil
-            }
+            let binding = old.binding
+            guard binding.recycleLimit > 0 else { continue }
+            let key = ObjectIdentifier(binding)
+            guard recyclePools[key, default: []].count < binding.recycleLimit else { continue }
+            view.removeFromSuperview()
+            guard binding.recycleView(view) else { continue }
+            recyclePools[key, default: []].append(view)
+            old.view = nil
         }
     }
 
     private func acquireView(for node: UIKitNode) -> UIView {
-        if node.binding.id == "@perigee/uikit-view", let pooled = containerPool.popLast() {
-            return pooled
-        }
-        if node.binding.id == "@perigee/uikit-text", let pooled = textPool.popLast() {
+        let key = ObjectIdentifier(node.binding)
+        if let pooled = recyclePools[key]?.popLast() {
             return pooled
         }
         return node.binding.makeView(for: node)
@@ -1245,9 +1232,7 @@ public final class UIKitNodeStore {
             if isNew || draft.propsChanged || sharedChanged || sizeOrContentChanged || childrenChanged {
                 fullUpdateSet.insert(node.id)
             } else if emitterChanged {
-                if let container = node.view as? PerigeeContainerView,
-                   container.tryUpdateEmitterOnly(emitter)
-                {
+                if let view = node.view, node.binding.updateEmitter(view, for: node) {
                     if placeChanged {
                         frameOnlySet.insert(node.id)
                     }
@@ -1637,8 +1622,7 @@ public final class UIKitNodeStore {
         let all = Array(nodes.values)
         nodes.removeAll()
         roots.removeAll()
-        containerPool.removeAll()
-        textPool.removeAll()
+        recyclePools.removeAll()
         revision = 0
         palette = nil
         surroundings = nil

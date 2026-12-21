@@ -11,11 +11,13 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.graphics.Rect
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -60,6 +62,7 @@ private class WarmViewEngine(
 
     override fun close() {
         engine.close()
+        textPort.close()
     }
 }
 
@@ -601,6 +604,31 @@ private fun collectViewA11yNodes(view: View, density: Float, out: MutableList<Vi
             collectViewA11yNodes(view.getChildAt(i), density, out)
         }
     }
+    collectVirtualA11yNodes(view, density, out)
+}
+
+private fun collectVirtualA11yNodes(view: View, density: Float, out: MutableList<ViewA11yAuditNode>) {
+    val provider = view.accessibilityNodeProvider ?: return
+    val hostInfo = provider.createAccessibilityNodeInfo(View.NO_ID) ?: return
+    val virtualCount = hostInfo.childCount
+    val bounds = Rect()
+    for (i in 0 until virtualCount) {
+        val childInfo = provider.createAccessibilityNodeInfo(i) ?: continue
+        val label = (childInfo.contentDescription ?: childInfo.text)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        val isHeading = childInfo.isHeading
+        val isClickable = childInfo.isClickable
+        @Suppress("DEPRECATION")
+        childInfo.getBoundsInParent(bounds)
+        if (isHeading || isClickable || label != null) {
+            out += ViewA11yAuditNode(
+                label = label,
+                isHeading = isHeading,
+                isClickable = isClickable,
+                widthDp = bounds.width() / density,
+                heightDp = bounds.height() / density,
+            )
+        }
+    }
 }
 
 private fun collectDescendantLabel(group: ViewGroup): String? {
@@ -620,8 +648,34 @@ private fun collectDescendantLabel(group: ViewGroup): String? {
         if (view is ViewGroup) {
             for (i in 0 until view.childCount) visit(view.getChildAt(i))
         }
+        val provider = view.accessibilityNodeProvider
+        if (provider != null) {
+            val hostInfo = provider.createAccessibilityNodeInfo(View.NO_ID)
+            val virtualCount = hostInfo?.childCount ?: 0
+            for (i in 0 until virtualCount) {
+                val childInfo = provider.createAccessibilityNodeInfo(i) ?: continue
+                val childLabel = (childInfo.contentDescription ?: childInfo.text)
+                    ?.toString()
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                if (childLabel != null) parts += childLabel
+            }
+        }
     }
     for (i in 0 until group.childCount) visit(group.getChildAt(i))
+    val ownProvider = group.accessibilityNodeProvider
+    if (ownProvider != null) {
+        val hostInfo = ownProvider.createAccessibilityNodeInfo(View.NO_ID)
+        val virtualCount = hostInfo?.childCount ?: 0
+        for (i in 0 until virtualCount) {
+            val childInfo = ownProvider.createAccessibilityNodeInfo(i) ?: continue
+            val childLabel = (childInfo.contentDescription ?: childInfo.text)
+                ?.toString()
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            if (childLabel != null) parts += childLabel
+        }
+    }
     return parts.joinToString(", ").takeIf { it.isNotEmpty() }
 }
 

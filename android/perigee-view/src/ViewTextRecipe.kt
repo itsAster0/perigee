@@ -519,12 +519,8 @@ internal fun canAttemptBoringLayout(
     text: CharSequence,
     heuristicIsRtl: Boolean? = null,
 ): Boolean {
-    // Note: StaticLayout.setLineSpacing(spacingAdd, 1f) only applies extra spacing *between* lines,
-    // never on a 1-line paragraph — so single-line plain LTR text matches BoringLayout identically
-    // regardless of `leadingPx`.
-    @Suppress("UNUSED_VARIABLE")
-    val unusedLeading = leadingPx
-    if (!isPlainString || alignment != Layout.Alignment.ALIGN_NORMAL) {
+    // A line height is drawn by PerigeeLineHeightSpan, which BoringLayout ignores.
+    if (!isPlainString || leadingPx != null || alignment != Layout.Alignment.ALIGN_NORMAL) {
         return false
     }
     if (direction == Flow.Rtl) return false

@@ -18,8 +18,9 @@ import dev.perigee.api.TextUnavailableException
 import dev.perigee.api.TextWidth
 import dev.perigee.builtins.generated.TextAlign
 import java.util.concurrent.CountDownLatch
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -153,6 +154,7 @@ class ViewTextLayoutCache(maxEntries: Int = MAX_CACHED_LAYOUTS) {
             definiteKey.maxLines,
             definiteKey.rtl,
             definiteKey.align,
+            definiteKey.densityBits,
         )
         natural[naturalKey]?.let { nat ->
             if (nat.fitsNatural(definiteKey.widthPx, definiteKey.rtl)) return nat
@@ -490,20 +492,57 @@ internal object HeadlessViewTextShaper : ViewTextShaper {
 class ViewTextPort internal constructor(
     private val shaper: ViewTextShaper,
     private val defaultDisplayMetrics: DisplayMetrics? = null,
-) : TextPort {
+) : TextPort, AutoCloseable {
     constructor(context: Context) : this(
         shaper = AndroidViewTextShaper,
         defaultDisplayMetrics = runCatching { context.applicationContext.resources.displayMetrics }.getOrNull(),
     )
 
     private val lock = Any()
+    private val poolLock = Any()
     private val known = ArrayDeque<ViewTextEnvironment>()
 
     @Volatile
     private var latest: ViewTextEnvironment? = null
     private var generation = 0
 
+    @Volatile
+    private var closed = false
+    private var shapePool: ThreadPoolExecutor? = null
+
     val layoutCache: ViewTextLayoutCache = ViewTextLayoutCache()
+
+    private fun acquireShapePool(): ThreadPoolExecutor? {
+        if (closed) return null
+        shapePool?.let { if (!it.isShutdown) return it }
+        return synchronized(poolLock) {
+            if (closed) return null
+            shapePool?.takeIf { !it.isShutdown } ?: ThreadPoolExecutor(
+                SHAPE_WORKERS - 1,
+                SHAPE_WORKERS - 1,
+                SHAPE_IDLE_KEEP_ALIVE_SECONDS,
+                TimeUnit.SECONDS,
+                LinkedBlockingQueue(),
+            ) { runnable ->
+                Thread(runnable, "perigee-text-shape-${workerSeq.incrementAndGet()}").apply {
+                    isDaemon = true
+                }
+            }.apply {
+                allowCoreThreadTimeOut(true)
+                shapePool = this
+            }
+        }
+    }
+
+    /** Releases retained layout entries and shuts down this port's idle-expiring shaping workers. */
+    override fun close() {
+        val pool = synchronized(poolLock) {
+            closed = true
+            shapePool.also { shapePool = null }
+        }
+        pool?.shutdownNow()
+        layoutCache.clear()
+    }
 
     private val measureCounter = AtomicLong(0L)
     private val cacheHitCounter = AtomicLong(0L)
@@ -600,7 +639,7 @@ class ViewTextPort internal constructor(
             layoutCache.withLock {
                 for (i in 0 until size) {
                     val request = requests[i]
-                    val env = if (request.generation == cachedGen && cachedEnv != null) {
+                    val baseEnv = if (request.generation == cachedGen && cachedEnv != null) {
                         cachedEnv
                     } else {
                         find(request.generation).also {
@@ -608,6 +647,9 @@ class ViewTextPort internal constructor(
                             cachedEnv = it
                         }
                     }
+                    val reqDensity = request.density.toFloat().takeIf { it.isFinite() && it > 0f } ?: baseEnv.density
+                    val env = baseEnv.withDensity(reqDensity)
+                    val densityBits = env.density.toBits()
                     envs[i] = env
                     val spans = stripSpanColors(request.spans)
                     normSpans[i] = spans
@@ -622,6 +664,7 @@ class ViewTextPort internal constructor(
                                 maxLines = request.maxLines,
                                 rtl = request.rtl,
                                 widthPx = widthPx,
+                                densityBits = densityBits,
                             )
                             val cached = layoutCache.lookupDefiniteUnlocked(key)
                             if (cached != null) {
@@ -652,6 +695,7 @@ class ViewTextPort internal constructor(
                                 ellipsis = request.ellipsis,
                                 maxLines = request.maxLines,
                                 rtl = request.rtl,
+                                densityBits = densityBits,
                             )
                             val cached = layoutCache.lookupNaturalUnlocked(key)
                             if (cached != null) {
@@ -670,6 +714,7 @@ class ViewTextPort internal constructor(
                                 ellipsis = request.ellipsis,
                                 maxLines = request.maxLines,
                                 rtl = request.rtl,
+                                densityBits = densityBits,
                             )
                             val cached = layoutCache.lookupMinUnlocked(key)
                             if (cached != null) {
@@ -695,7 +740,8 @@ class ViewTextPort internal constructor(
             // the map before Pass 3 publishes layouts to the UI thread).
             val shapedList = arrayOfNulls<ViewShapedText>(size)
             measureCounter.addAndGet(misses.toLong())
-            if (misses < 8) {
+            val pool = if (misses >= 8) acquireShapePool() else null
+            if (pool == null) {
                 val localPaints = HashMap<TextPaintTemplateKey, TextPaint>(4)
                 for (m in 0 until misses) {
                     val idx = missIndices[m]
@@ -721,7 +767,7 @@ class ViewTextPort internal constructor(
                 for (w in 1 until workers) {
                     val start = w * chunk
                     val end = minOf(misses, start + chunk)
-                    shapePool.execute {
+                    pool.execute {
                         val workerPaints = HashMap<TextPaintTemplateKey, TextPaint>(4)
                         try {
                             for (m in start until end) {
@@ -916,6 +962,7 @@ class ViewTextPort internal constructor(
                     ellipsis = request.ellipsis,
                     maxLines = request.maxLines,
                     rtl = request.rtl,
+                    densityBits = densityBits,
                 ),
                 shaped.metrics,
             )
@@ -985,15 +1032,9 @@ class ViewTextPort internal constructor(
 
     companion object {
         private const val KEPT_ENVIRONMENTS = 16
+        private const val SHAPE_IDLE_KEEP_ALIVE_SECONDS = 30L
         private val SHAPE_WORKERS: Int = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
         private val workerSeq = AtomicInteger(0)
-        private val shapePool: ExecutorService by lazy {
-            Executors.newFixedThreadPool(SHAPE_WORKERS - 1) { runnable ->
-                Thread(runnable, "perigee-text-shape-${workerSeq.incrementAndGet()}").apply {
-                    isDaemon = true
-                }
-            }
-        }
 
         /** Creates a headless [ViewTextPort] suitable for JVM unit tests without an Android runtime. */
         internal fun headless(): ViewTextPort = ViewTextPort(HeadlessViewTextShaper)

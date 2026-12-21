@@ -424,7 +424,9 @@ return Preview
 - **Pixel snapping:** the engine snaps absolute edges to physical pixels once, using the
   environment's density. Each node's width is the difference of its snapped edges, and text is
   measured at exactly that width and drawn at it. Rounding a measured size up isn't enough, because
-  a one-pixel difference moves a word to the next line.
+  a one-pixel difference moves a word to the next line. Integer and half-dp spacing values
+  (`padding`, `margin`, `gap`) also snap to whole physical pixels before Taffy so stacked items at
+  fractional densities keep uniform heights across reorders.
 - Limit relayout to two passes. On nonconvergence discard the candidate and disable affected
   actions. Keep a coherent previous frame only while its data, grants and environment remain
   valid. Otherwise show native recovery. Allow island estimates only by explicit contract.
@@ -470,8 +472,11 @@ test vectors remain readable build inputs.
   Reject retired traffic before changing state. Mount-owned inputs and headless jobs remain
   independent of renderer lifetime.
 - **Engine → native:** `Batch { protocol, surface, mount_gen, attachment, base_rev, rev, env_rev, ops }` with ops
-  `Create { id, kind }`, `Set { id, props }`, `Reset { id, prop }`, `Insert { parent, id, index }`,
-  `Move`, `Remove { id }`, `Bind { id, binding_gen }`, `Place { id, rect }`.
+  `Create { id, kind }`, `Set { id, props }`, `SetText { id, prop, text }`, `Reset { id, prop }`,
+  `Insert { parent, id, index }`, `Move`, `Remove { id }`, `Bind { id, binding_gen, events }`,
+  `Place { id, rect, content?, measure_rev? }`, and `ShiftChildren { parent, start, count, dx, dy }`.
+  `SetText` encodes a single string prop change without a `PropSet` map header, and `ShiftChildren`
+  translates a contiguous range of unchanged-size siblings in place.
   - Native validates the entire batch before committing one coherent revision on the UI thread.
     Queue listener callbacks until publication completes. Acknowledge commit separately from
     frame presentation.
@@ -545,13 +550,19 @@ and IME sessions is outside this contract. See [renderer compatibility](../../AR
   `TextStyle`.
 - **Android (View, milestone 4):** one retained `View`/`ViewGroup` per UI node placed directly at
   its Taffy pixel rect (`view.layout(l, t, r, b)`), avoiding Compose's slot table and recomposition
-  overhead. The text measurer and renderer share `StaticLayout`/`BoringLayout` instances so drawing
+  overhead. Controls may also opt in through public `ViewComponentBinding` hooks to draw plain leaf
+  nodes inline onto an accepting container's `Canvas` (exposing virtual accessibility nodes via
+  `AccessibilityNodeProvider` so roles, names and bounds stay identical to retained views), to
+  recycle detached views up to a per-control bound, and to apply handler-only `Bind` updates in
+  place. The text measurer and renderer share `StaticLayout`/`BoringLayout` instances so drawing
   reuses measured layouts without re-measuring. Palette switches update drawables and paint colors
   with `invalidate()` only, skipping relayout. Visual designs (Material 3, Retro, or minimal
   `Canvas`-drawn controls) plug in as `PerigeePlugin` control sets through `selectDesign`, letting
   apps switch themes live or omit Material Components and Compose completely when unused.
 - **iOS (UIKit, milestone 4):** one view/layer node per UI node placed directly at its Taffy
-  rect, avoiding a second declarative layout graph. The text measurer and the renderer share
+  rect, avoiding a second declarative layout graph. Controls may opt in through public
+  `UIKitComponentBinding` hooks to recycle detached views up to a per-control bound and apply
+  handler-only `Bind` updates in place. The text measurer and the renderer share
   one TextKit 2 (`NSTextLayoutManager`) typography recipe and reuse off-thread layouts for
   drawing, avoiding colour-only relayout passes and supporting exact line height from iOS 17.
   Controls use native UIKit primitives (`UIButton.Configuration`, `UIScrollView`, iOS 26

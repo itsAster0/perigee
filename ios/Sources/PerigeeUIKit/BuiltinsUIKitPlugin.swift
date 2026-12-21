@@ -230,6 +230,18 @@ public final class ViewUIKitBinding: UIKitComponentBinding {
         PerigeeContainerView()
     }
 
+    public var recycleLimit: Int { 32 }
+
+    public func recycleView(_ view: UIView) -> Bool {
+        guard let container = view as? PerigeeContainerView else { return false }
+        container.resetForRecycle()
+        return true
+    }
+
+    public func updateEmitter(_ view: UIView, scope: UIKitNodeScope<ViewProps>) -> Bool {
+        (view as? PerigeeContainerView)?.tryUpdateEmitterOnly(scope.emitter) ?? false
+    }
+
     public func updateView(_ view: UIView, scope: UIKitNodeScope<ViewProps>) {
         guard let container = view as? PerigeeContainerView else { return }
         let emitter = scope.emitter
@@ -592,6 +604,14 @@ public final class TextUIKitBinding: UIKitComponentBinding {
 
     public func makeView(scope: UIKitNodeScope<TextProps>) -> UIView {
         PerigeeTextView()
+    }
+
+    public var recycleLimit: Int { 64 }
+
+    public func recycleView(_ view: UIView) -> Bool {
+        guard let textView = view as? PerigeeTextView else { return false }
+        textView.resetForRecycle()
+        return true
     }
 
     public func updateView(_ view: UIView, scope: UIKitNodeScope<TextProps>) {

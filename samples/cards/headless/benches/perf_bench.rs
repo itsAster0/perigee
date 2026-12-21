@@ -1,10 +1,11 @@
 //! Headless release-mode engine micro/macro benchmark for Perigee Cards.
 //!
 //! Run with:
-//! `PERIGEE_BUNDLE=samples/cards/android/assets/cards.bundle cargo test --release -p cards-headless --test perf_bench -- --ignored --nocapture`
+//! `PERIGEE_BUNDLE=samples/cards/android/assets/cards.bundle cargo bench -p cards-headless --bench perf_bench`
 
 #![forbid(unsafe_code)]
 
+#[path = "../tests/common/mod.rs"]
 mod common;
 
 use std::collections::BTreeMap;
@@ -167,11 +168,9 @@ fn median_us(mut samples: Vec<f64>) -> (f64, f64, f64) {
     (med, p95, min)
 }
 
-#[test]
-#[ignore]
 #[expect(
     clippy::disallowed_methods,
-    reason = "wall-clock benchmark timer for ignored perf suite"
+    reason = "wall-clock benchmark timer for headless perf bench target"
 )]
 fn bench_engine_suite() {
     let bytes = bundle_bytes();
@@ -476,11 +475,9 @@ fn virtual_list_bundle_bytes() -> Vec<u8> {
     built.encode()
 }
 
-#[test]
-#[ignore]
 #[expect(
     clippy::disallowed_methods,
-    reason = "wall-clock benchmark timer for ignored perf suite"
+    reason = "wall-clock benchmark timer for headless perf bench target"
 )]
 fn bench_virtual_list_suite() {
     use perigee_builtins::components::list;
@@ -606,5 +603,20 @@ fn bench_virtual_list_suite() {
     for (name, samples) in rows {
         let (med, p95, min) = median_us(samples);
         println!("{:<18} {:>10.1} {:>10.1} {:>10.1}", name, med, p95, min);
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|arg| arg != "--bench")
+        .collect();
+    let run_engine = args.is_empty() || args.iter().any(|arg| arg.contains("engine"));
+    let run_vlist = args.is_empty() || args.iter().any(|arg| arg.contains("virtual"));
+    if run_engine {
+        bench_engine_suite();
+    }
+    if run_vlist {
+        bench_virtual_list_suite();
     }
 }

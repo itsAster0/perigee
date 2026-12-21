@@ -16,7 +16,7 @@ Builds Luau from the pinned upstream `luau0-src 0.18.3+luau709` archive bundled 
 1. **C++-side interrupt stride (`lstate.h`, `lstate.cpp`, `lvmexecute.cpp`, `CodeGenA64.cpp`, `EmitCommonX64.cpp`, `CodeGenUtils.*`, `NativeState.*`):**
    Adds `uint32_t interrupt_ticks` to `global_State` (kept near `cb` for cache locality and A64
    immediate offsets). Both interpreter `VM_INTERRUPT()` and native codegen `emitInterrupt`
-   invoke `cb.interrupt(L, -1)` once every 64 loop/call ticks instead of crossing C++ -> `mlua`
+   invoke `cb.interrupt(L, -1)` once every 256 loop/call ticks instead of crossing C++ -> `mlua`
    -> Rust on every back-edge. Resets to `0` at `luau_execute` entry and after every C/host
    function call (`LOP_CALL`, `luau_precall`, `callEpilogC`, and `callFallback`), keeping
    host-driven turn time limits exact.

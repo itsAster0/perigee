@@ -1,7 +1,9 @@
 package dev.perigee.view
 
 import android.content.Context
+import android.graphics.Canvas
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import dev.perigee.api.ComponentChoice
 import dev.perigee.api.ComponentCodec
 import dev.perigee.api.ControlMetrics
@@ -15,6 +17,25 @@ interface PerigeeViewPlugin {
 
 interface ViewPlatformRegistrar {
     fun component(binding: ViewComponentBinding<*>)
+}
+
+/**
+ * A leaf node drawn on its container's canvas instead of by a View of its own. Saves one View per
+ * node in large trees. Accessibility services still see the node as a virtual child of the
+ * container, described by [describe].
+ */
+interface ViewInlineDrawing {
+    /** Draws the node with its top-left corner at the canvas origin. */
+    fun draw(canvas: Canvas, widthPx: Int, heightPx: Int)
+
+    /**
+     * Fills the virtual accessibility node with what the node's own View would report. The
+     * container has already set its bounds, parent and package.
+     */
+    fun describe(info: AccessibilityNodeInfo)
+
+    /** Drops paint that depends on the palette. The container redraws afterwards. */
+    fun refreshPalette() {}
 }
 
 /**
@@ -52,6 +73,36 @@ interface ViewComponentBinding<P : Any> {
 
     /** Optional hook to expose the [PerigeeCanvasGroup] that hosts this node's children. */
     fun childContainer(view: View): PerigeeCanvasGroup? = view as? PerigeeCanvasGroup
+
+    /**
+     * True when [inlineDrawing] may return a drawing. The renderer then waits for layout before
+     * creating this node's View, because its container may draw it instead.
+     */
+    val drawsInline: Boolean get() = false
+
+    /**
+     * Draws a leaf node on its container's canvas instead of creating a View. The renderer asks
+     * only when the container accepts inline children and the node's shared props need no View
+     * of their own (no decoration, semantics, clip, opacity or elevation). It asks again after
+     * every update, passing the drawing it holds as [previous] so it can be reused. Return null to
+     * give the node a View.
+     */
+    fun inlineDrawing(node: ViewNodeScope<P>, previous: ViewInlineDrawing?): ViewInlineDrawing? = null
+
+    /** How many detached views of this control the renderer may keep for reuse. 0 turns reuse off. */
+    val recycleLimit: Int get() = 0
+
+    /**
+     * Clears a detached [view], after [destroyView], so another node of this control can reuse
+     * it. Return false to discard it instead.
+     */
+    fun recycleView(view: View): Boolean = false
+
+    /**
+     * Applies a change to the node's handlers alone, without a full [updateView]. Return false to
+     * fall back to [updateView].
+     */
+    fun updateEmitter(view: View, node: ViewNodeScope<P>): Boolean = false
 
     /** Releases any native view resources when [view] is permanently removed from the surface. */
     fun destroyView(view: View, node: ViewNodeScope<P>) {}

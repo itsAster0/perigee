@@ -58,10 +58,8 @@ internal class ViewNode(
     var textEnvironment: ViewTextEnvironment? = null
     var density: Float = 1f
     var rtl: Boolean = false
-    internal var isFlattenedText: Boolean = false
-    internal var flattenedLayout: Layout? = null
-    internal var flattenedLayoutWidth: Int = -1
-    internal var flattenedSpansColored: Boolean = false
+    /** Set while the parent's container draws this node instead of a View. */
+    internal var inline: ViewInlineDrawing? = null
     private var connected = false
     val scope: ViewNodeScope<Any> = ViewNodeScope(this)
 

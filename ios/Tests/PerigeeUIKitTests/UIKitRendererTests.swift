@@ -201,6 +201,85 @@ final class UIKitRendererTests: XCTestCase {
         host.dispose()
     }
 
+    func testOutsideBindingRecyclesViewsAndTakesEmitterOnlyUpdates() throws {
+        final class PooledPad: UIKitComponentBinding {
+            let codec = PadCodec.shared
+            let id = "@test/pooled-pad"
+            let design = "@test/design"
+            let behaviors: [String] = []
+            var made = 0
+            var recycled = 0
+            var emitterOnly = 0
+            var updates = 0
+
+            var recycleLimit: Int { 1 }
+
+            func makeView(scope: UIKitNodeScope<PadProps>) -> UIView {
+                made += 1
+                return UIView()
+            }
+
+            func updateView(_ view: UIView, scope: UIKitNodeScope<PadProps>) {
+                updates += 1
+            }
+
+            func recycleView(_ view: UIView) -> Bool {
+                recycled += 1
+                return true
+            }
+
+            func updateEmitter(_ view: UIView, scope: UIKitNodeScope<PadProps>) -> Bool {
+                emitterOnly += 1
+                return true
+            }
+        }
+
+        let pad = PooledPad()
+        let registry = try UIKitPlatformRegistry(plugins: [SinglePlugin { $0.component(pad) }])
+        let engine = FakeEngine(components: [ComponentChoice(name: "@test/pad", control: pad.id)])
+        let replay = try SurfaceReplay(engine: engine, registry: registry)
+        replay.attach(environment: sampleEnvironment(), palette: .defaultLight)
+        let target = Target(surface: 1, mountGeneration: 1, attachment: 1)
+        let rect = PxRect(left: 0, top: 0, width: 100, height: 100)
+        replay.deliver(.snapshot(Snapshot(
+            target: target, revision: 1, environment: 1,
+            nodes: [
+                NodeRecord(id: 10, kind: 1, parent: nil, props: [:], binding: .none, rect: rect, content: nil),
+                NodeRecord(id: 11, kind: 1, parent: nil, props: [:], binding: .none, rect: rect, content: nil),
+            ]
+        )))
+        XCTAssertEqual(pad.made, 2)
+        let originals = [try XCTUnwrap(replay.node(10)?.view), try XCTUnwrap(replay.node(11)?.view)]
+
+        // Two removals fill a pool of one; the next creation reuses the kept view.
+        replay.deliver(.batch(Batch(
+            target: target, base: 1, revision: 2, environment: 1,
+            ops: [.remove(id: 10), .remove(id: 11)]
+        )))
+        XCTAssertEqual(pad.recycled, 1)
+        replay.deliver(.batch(Batch(
+            target: target, base: 2, revision: 3, environment: 1,
+            ops: [
+                .create(id: 12, kind: 1),
+                .insert(id: 12, parent: 0, index: 0),
+                .place(id: 12, rect: rect, content: nil, measureRev: nil),
+            ]
+        )))
+        XCTAssertEqual(pad.made, 2, "a pooled view is reused before a new one is made")
+        let reused = try XCTUnwrap(replay.node(12)?.view)
+        XCTAssertTrue(originals.contains { $0 === reused })
+
+        // A handler change alone goes through the binding's emitter hook.
+        let updatesBefore = pad.updates
+        replay.deliver(.batch(Batch(
+            target: target, base: 3, revision: 4, environment: 1,
+            ops: [.bind(id: 12, binding: Binding(generation: 2, events: 1))]
+        )))
+        XCTAssertEqual(pad.emitterOnly, 1)
+        XCTAssertEqual(pad.updates, updatesBefore)
+        replay.detach()
+    }
+
     func testControllerLeaseBindingRotationAndCleanup() throws {
         let leases = ControllerLeaseRegistry()
         let kindHash = handleKindHash("@test/video", "surface")

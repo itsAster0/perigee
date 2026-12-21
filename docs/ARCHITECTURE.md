@@ -171,6 +171,7 @@ start with these configurable limits. Enforce the first applicable limit reached
 | Engine | 1 MiB queued data, 16 separate control slots | Preserve persistent disposal and cancellation flags even when full |
 | Engine repair | One in flight per surface, 2 MiB shared wire buffers | Keep a dirty marker while waiting, route oversized repair to native recovery |
 | Engine text cache | 1,024 entries or 2 MiB estimated retention | Evict obsolete metric generations then least recently used entries |
+| Native view pools & text shaping | Bounded per-control `recycleLimit`; port-owned idle-expiring shaping workers (capped at 5) | Discard excess detached views; clear pools on surface clear and shut down workers on port close or idle timeout |
 | Worker pool | Four shared running jobs, two per plugin | Bound queued requests and results by count and bytes, charge until actual return |
 
 - Reserve before accepting, copying or decoding. Check arithmetic, dimensions, depth, node
@@ -495,15 +496,19 @@ A component is a schema plus platform code:
   `Button`. Test the platform metrics against the actual control at each font scale. Consider
   bounded Rust calculations over `TextPort` and immutable metrics only if a real component needs
   more. Never expose an unrestricted synchronous callback into the platform.
-- **Android:** a Kotlin `ComponentBinding`:
+- **Android:** a Kotlin `ComponentBinding` (Compose) or `ViewComponentBinding` (retained Views):
   - decodes props,
-  - draws (`@Composable`),
+  - draws (`@Composable`, retained `View`, or optional `ViewInlineDrawing` on an accepting
+    container's canvas with virtual `AccessibilityNodeInfo` nodes),
   - supplies fixed sizes per environment,
-  - connects and disconnects listeners,
-  - resets state when reused.
-- **iOS (later):** the same contract in Swift.
-- **Built-ins** (`View`, `Text`, `Button`, ...) register through this same registry. If the built-ins
-  can't be written with the public API, the API is incomplete.
+  - connects and disconnects listeners, with optional fast-path `updateEmitter` for handler-only
+    `Bind` updates,
+  - resets state when reused, with optional bounded per-control view recycling (`recycleLimit` /
+    `recycleView`).
+- **iOS:** the same `UIKitComponentBinding` contract in Swift, including optional `recycleLimit` /
+  `recycleView` and `updateEmitter`.
+- **Built-ins** (`View`, `Text`, `Button`, ...) register through this same registry and use only
+  these public hooks. If the built-ins can't be written with the public API, the API is incomplete.
 
 #### Island measurement
 
