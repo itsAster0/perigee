@@ -264,7 +264,7 @@ public data class IconProps(
 public object IconCodec : ComponentCodec<IconProps> {
     override val name: String = "@perigee/icon"
     override val version: String = "1.0"
-    override val fingerprint: Long = 229366528826492045L
+    override val fingerprint: Long = 2416627814496473052L
     override val initial: IconProps = IconProps()
 
     override fun set(props: IconProps, id: Int, value: PropValue): IconProps = when (id) {
@@ -1114,7 +1114,7 @@ public data class TextProps(
 public object TextCodec : ComponentCodec<TextProps> {
     override val name: String = "@perigee/text"
     override val version: String = "1.0"
-    override val fingerprint: Long = 4474380164673360353L
+    override val fingerprint: Long = 2230835754451703563L
     override val initial: TextProps = TextProps()
 
     override fun set(props: TextProps, id: Int, value: PropValue): TextProps = when (id) {

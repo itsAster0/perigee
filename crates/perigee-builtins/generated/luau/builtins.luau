@@ -2153,7 +2153,7 @@ return table.freeze({
 	}) :: (FloatingToolbarProps) -> component.Node,
 	Icon = component.define({
 		name = "@perigee/icon",
-		fingerprint = "032edfa48a11448d",
+		fingerprint = "2189963185640fdc",
 		children = "none",
 		props = {
 			name = { 1 },
@@ -2499,7 +2499,7 @@ return table.freeze({
 	}) :: (TabsProps) -> component.Node,
 	Text = component.define({
 		name = "@perigee/text",
-		fingerprint = "3e18310db168d1e1",
+		fingerprint = "1ef5854c9855970b",
 		children = "none",
 		props = {
 			text = { 1 },

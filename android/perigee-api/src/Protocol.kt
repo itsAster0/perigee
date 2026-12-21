@@ -28,7 +28,7 @@ public object Protocol {
     public fun encode(environment: Environment): ByteArray = write { environment(environment) }
     public fun decodeTextRequest(bytes: ByteArray): TextRequest = read(bytes) { textRequest() }
     public fun decodeTextRequests(bytes: ByteArray): List<TextRequest> =
-        read(bytes) { list(51, MAX_TEXT_BATCH) { textRequest() } }
+        read(bytes) { list(52, MAX_TEXT_BATCH) { textRequest() } }
     public fun encode(metrics: TextMetrics): ByteArray = write { metrics(metrics) }
     public fun encodeTextMetricsBatch(metrics: List<TextMetrics>): ByteArray = write {
         if (metrics.size > MAX_TEXT_BATCH) fail(Malformed.TooLarge, "text batch over its limit")
@@ -368,6 +368,7 @@ private class Reader(val input: ByteBuffer) {
         val leading = optional { f64() }
         val direction = entry(Flow.entries, "direction", first = 0)
         val ellipsis = bool()
+        val tabularNums = bool()
         val maxLines = optional { i32() }
         val density = f64()
         val fontScale = f64()
@@ -383,7 +384,7 @@ private class Reader(val input: ByteBuffer) {
             else -> tag("width")
         }
         return TextRequest(
-            spans, TextRecipe(role, control, size, weight, tracking, leading, direction), ellipsis, maxLines,
+            spans, TextRecipe(role, control, size, weight, tracking, leading, direction, tabularNums), ellipsis, maxLines,
             density = density, fontScale = fontScale, fontRevision = fontRevision, generation = generation,
             locale = locale, rtl = rtl, width = width, selection = selection,
         )

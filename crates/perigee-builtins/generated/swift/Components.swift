@@ -502,7 +502,7 @@ public struct IconCodec: ComponentCodec {
 
     public let name: String = "@perigee/icon"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 229366528826492045
+    public let fingerprint: UInt64 = 2416627814496473052
     public let initial: IconProps = IconProps()
 
     public init() {}
@@ -2197,7 +2197,7 @@ public struct TextCodec: ComponentCodec {
 
     public let name: String = "@perigee/text"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 4474380164673360353
+    public let fingerprint: UInt64 = 2230835754451703563
     public let initial: TextProps = TextProps()
 
     public init() {}

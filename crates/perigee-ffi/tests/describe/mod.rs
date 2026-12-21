@@ -326,6 +326,7 @@ pub fn text(request: &TextRequest) -> Json {
             TextDirection::Rtl => "rtl",
         },
         "ellipsis": style.ellipsis,
+        "tabular_nums": style.tabular_nums,
         "max_lines": content.max_lines,
         "density": key.density.get(),
         "font_scale": key.font_scale.get(),

@@ -68,7 +68,7 @@ public enum PerigeeProtocol {
     }
 
     public static func decodeTextRequests(_ bytes: Data) throws -> [TextRequest] {
-        try read(bytes) { try $0.list(smallest: 51, limit: maxTextBatch) { try $0.readTextRequest() } }
+        try read(bytes) { try $0.list(smallest: 52, limit: maxTextBatch) { try $0.readTextRequest() } }
     }
 
     public static func encode(_ metrics: TextMetrics) throws -> Data {
@@ -718,6 +718,7 @@ private struct Reader {
             throw ProtocolError(.unknownTag, "unknown direction")
         }
         let ellipsis = try bool()
+        let tabularNums = try bool()
         let maxLines = try optional { try $0.i32() }
         let density = try f64()
         let fontScale = try f64()
@@ -742,7 +743,8 @@ private struct Reader {
                 weight: weight,
                 tracking: tracking,
                 leading: leading,
-                direction: direction
+                direction: direction,
+                tabularNums: tabularNums
             ),
             ellipsis: ellipsis,
             maxLines: maxLines,

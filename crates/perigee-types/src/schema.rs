@@ -215,6 +215,7 @@ pub struct TextRecipe {
     pub direction: Option<PropId>,
     pub max_lines: Option<PropId>,
     pub ellipsis: Option<PropId>,
+    pub tabular_nums: Option<PropId>,
     pub frame: Option<Frame>,
 }
 
@@ -235,6 +236,11 @@ pub enum Measure {
     Text(TextRecipe),
     /// A size from `Metrics`.
     Fixed(Name),
+    /// A square leaf sized by a numeric prop in logical units, falling back to `metric` from `Metrics`.
+    FixedProp {
+        metric: Name,
+        size: PropId,
+    },
     /// Native reports the size later. Until then it gets this width and height in logical units.
     /// Without them nothing is shown before the report.
     Island(Option<(f32, f32)>),

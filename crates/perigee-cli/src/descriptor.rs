@@ -329,6 +329,7 @@ enum FixedJson {
 #[serde(deny_unknown_fields)]
 struct FixedObjectJson {
     metric: String,
+    size: Option<String>,
 }
 
 impl FixedJson {
@@ -336,6 +337,13 @@ impl FixedJson {
         match self {
             Self::Name(name) => name,
             Self::Object(obj) => &obj.metric,
+        }
+    }
+
+    fn size(&self) -> Option<&str> {
+        match self {
+            Self::Name(_) => None,
+            Self::Object(obj) => obj.size.as_deref(),
         }
     }
 }
@@ -389,6 +397,7 @@ struct TextJson {
     direction: Option<String>,
     max_lines: Option<String>,
     ellipsis: Option<String>,
+    tabular_nums: Option<String>,
     frame: Option<FrameJson>,
 }
 
@@ -1050,7 +1059,16 @@ impl Find<'_> {
                 if metric.trim().is_empty() {
                     return Err("a fixed metric name cannot be empty".to_owned());
                 }
-                Measure::Fixed(metric.to_owned().into())
+                match fixed.size() {
+                    Some(prop_name) => {
+                        let prop = self.prop(prop_name, "number", is_number)?;
+                        Measure::FixedProp {
+                            metric: metric.to_owned().into(),
+                            size: prop.id,
+                        }
+                    }
+                    None => Measure::Fixed(metric.to_owned().into()),
+                }
             }
             MeasureJson::Scroll(scroll) => {
                 let axis = self.prop(&scroll.axis, "choice", is_choice)?;
@@ -1097,6 +1115,9 @@ impl Find<'_> {
                 direction: self.optional(text.direction.as_ref(), "choice", is_choice)?,
                 max_lines: self.optional(text.max_lines.as_ref(), "whole number", is_int)?,
                 ellipsis: self.optional(text.ellipsis.as_ref(), "boolean", |kind| {
+                    matches!(kind, Kind::Bool)
+                })?,
+                tabular_nums: self.optional(text.tabular_nums.as_ref(), "boolean", |kind| {
                     matches!(kind, Kind::Bool)
                 })?,
                 frame: match &text.frame {

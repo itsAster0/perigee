@@ -125,6 +125,14 @@ fn env_with_insets() -> Env {
                         ..ControlMetrics::default()
                     },
                 ),
+                (
+                    "icon".to_owned(),
+                    ControlMetrics {
+                        min_width: 24.0,
+                        min_height: 24.0,
+                        ..ControlMetrics::default()
+                    },
+                ),
             ]),
         }),
         ..Env::default()
@@ -167,6 +175,10 @@ fn build_pack(source: &str) -> Vec<u8> {
             ),
             (
                 "@perigee/button".to_owned(),
+                VersionRange::compatible(Version::new(1, 0)),
+            ),
+            (
+                "@perigee/icon".to_owned(),
                 VersionRange::compatible(Version::new(1, 0)),
             ),
         ]),
@@ -814,4 +826,136 @@ end
         }
     }
     assert_eq!(latest_round, "round:120");
+}
+
+#[test]
+fn icon_size_drives_layout_and_text_tabular_nums_reaches_text_port() {
+    use perigee_types::text::{MeasureError, TextMetrics, TextPort, TextRequest};
+
+    struct RecordingMeasurer {
+        inner: FakeMeasurer,
+        seen: Mutex<Vec<(String, bool)>>,
+    }
+    impl TextPort for RecordingMeasurer {
+        fn measure(&self, request: &TextRequest) -> Result<TextMetrics, MeasureError> {
+            let plain: String = request
+                .content
+                .spans
+                .iter()
+                .map(|s| s.text.as_str())
+                .collect();
+            lock(&self.seen).push((plain, request.content.style.tabular_nums));
+            self.inner.measure(request)
+        }
+    }
+
+    let measurer = Arc::new(RecordingMeasurer {
+        inner: FakeMeasurer::default(),
+        seen: Mutex::new(Vec::new()),
+    });
+    let sink = Arc::new(Sink::default());
+    let source = r#"
+local ui = require("@perigee/std")
+
+return function()
+    return ui.View({
+        style = { direction = "column" },
+        ui.View({
+            style = { direction = "row" },
+            ui.Icon({ name = "clock", size = 44 }),
+            ui.Text({ text = "34/39", size = 14, tabular_nums = true }),
+        }),
+        ui.View({
+            style = { direction = "row", align = "center" },
+            ui.Icon({ name = "clock", size = 12 }),
+            ui.Text({ text = "plain", size = 14 }),
+        }),
+    })
+end
+"#;
+
+    let engine = EngineBuilder::new(EngineConfig {
+        admission: Admission::new(Limits::default()).expect("limits"),
+        platform: Platform::Android,
+        renderer: Some(default_renderer()),
+        debug: false,
+    })
+    .grant_policy(GrantPolicy::deny_all())
+    .vm_factory(LuauFactory::new())
+    .text_port(measurer.clone())
+    .batch_sink(sink.clone())
+    .observer(Arc::new(NoopObserver))
+    .clock(Arc::new(ManualClock::new()))
+    .plugin(Components)
+    .plugin(BundledAssets::new(build_pack(source)))
+    .provider(BundledAssets::PROVIDER)
+    .build()
+    .expect("build engine");
+
+    let mut manual: Manual = engine.manual();
+    let loaded = manual
+        .handle
+        .load_bundle(&BTreeMap::new())
+        .expect("load bundle");
+    let mount = manual
+        .handle
+        .mount_with_grants(
+            MountRequest {
+                surface: SurfaceId(1),
+                kind: MountKind::Ui,
+                bundle: loaded,
+                env: env_with_insets(),
+                input: None,
+            },
+            GrantSet::default(),
+        )
+        .expect("mount");
+    let target = Target {
+        surface: mount.surface,
+        mount_gen: mount.mount_gen,
+        attachment: AttachmentId(1),
+    };
+    manual
+        .handle
+        .send(ToEngine::Control(Control {
+            target,
+            kind: ControlKind::Attach,
+            seen: Rev(0),
+        }))
+        .expect("attach");
+    manual
+        .handle
+        .send(ToEngine::Env(EnvUpdate {
+            target,
+            env_rev: EnvRev(1),
+            env: env_with_insets(),
+        }))
+        .expect("env");
+    manual.settle();
+
+    let snap = sink
+        .take(target)
+        .into_iter()
+        .find_map(|m| match m {
+            ToRenderer::Snapshot(s) => Some(s),
+            _ => None,
+        })
+        .expect("expected snapshot");
+    // Root(0), Row1(1), Icon44(2), Text1(3), Row2(4), Icon12(5), Text2(6).
+    assert_eq!(snap.nodes.len(), 7);
+    // At density 2.0: size=44 -> 88x88px, size=12 -> 24x24px, sibling Text starts at x=88 and x=24.
+    assert_eq!((snap.nodes[2].rect.w, snap.nodes[2].rect.h), (88, 88));
+    assert_eq!(snap.nodes[3].rect.x, 88);
+    assert_eq!((snap.nodes[5].rect.w, snap.nodes[5].rect.h), (24, 24));
+    assert_eq!(snap.nodes[6].rect.x, 24);
+
+    let seen = lock(&measurer.seen);
+    assert!(
+        seen.iter().any(|(text, tnum)| text == "34/39" && *tnum),
+        "expected tabular_nums=true in TextPort request for 34/39, got {seen:?}"
+    );
+    assert!(
+        seen.iter().any(|(text, tnum)| text == "plain" && !*tnum),
+        "expected tabular_nums=false in TextPort request for plain, got {seen:?}"
+    );
 }

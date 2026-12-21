@@ -490,6 +490,21 @@ impl Layout {
                 let (width, height) = (size.0 as f32, size.1 as f32);
                 (Some(LeafKind::Sized(width, height)), Edges::default())
             }
+            Measure::FixedProp { metric, size } => {
+                let fallback = controls.find(metric)?.min;
+                let side_px = props
+                    .number(*size)
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .map(|dp| {
+                        let scaled = (dp * f64::from(now.density)).clamp(0.0, snap::MAX_PX);
+                        snap::nearest(scaled) as f32
+                    });
+                let (width, height) = match side_px {
+                    Some(px) => (px, px),
+                    None => (fallback.0 as f32, fallback.1 as f32),
+                };
+                (Some(LeafKind::Sized(width, height)), Edges::default())
+            }
             Measure::Island(estimate) => {
                 let px = |length: f32| {
                     let scaled = f64::from(length) * f64::from(now.density);
@@ -1246,6 +1261,7 @@ impl Controls<'_> {
                     _ => TextDirection::Content,
                 },
                 ellipsis: recipe.ellipsis.is_none_or(|id| props.flag(id)),
+                tabular_nums: recipe.tabular_nums.is_some_and(|id| props.flag(id)),
             },
             max_lines: int(recipe.max_lines),
             key: self.now.key.clone(),

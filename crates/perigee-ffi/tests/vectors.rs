@@ -296,6 +296,7 @@ fn text_request() -> TextRequest {
                 leading: None,
                 direction: TextDirection::Rtl,
                 ellipsis: true,
+                tabular_nums: false,
             },
             max_lines: Some(2),
             key: Arc::new(MetricsKey {

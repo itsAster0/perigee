@@ -156,6 +156,7 @@ mod tests {
                     leading: None,
                     direction: TextDirection::Content,
                     ellipsis: true,
+                    tabular_nums: false,
                 },
                 max_lines: None,
                 key: Arc::new(MetricsKey {

@@ -392,7 +392,7 @@ wire_structs! {
         reduced_transparency, differentiate_without_color, font_rev, theme_rev, metrics
     }
     MetricSpan { text, size, weight, italic }
-    TextStyle { role, control, size, weight, tracking, leading, direction, ellipsis }
+    TextStyle { role, control, size, weight, tracking, leading, direction, ellipsis, tabular_nums }
     MetricsKey { density, font_scale, font_rev, generation, locale, rtl, selection }
     TextContent { spans, style, max_lines, key }
     TextRequest { content, width }
@@ -741,7 +741,7 @@ impl Listed for u32 {
 
 impl Listed for TextRequest {
     const LIMIT: usize = MAX_TEXT_BATCH;
-    const SMALLEST: usize = 51;
+    const SMALLEST: usize = 52;
 }
 
 impl Listed for TextMetrics {

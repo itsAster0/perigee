@@ -102,7 +102,7 @@ fun describe(request: TextRequest): Map<String, Any?> = mapOf(
     "role" to request.recipe.role.name.lowercase(), "control" to request.recipe.control,
     "size" to request.recipe.size, "weight" to num(request.recipe.weight), "tracking" to request.recipe.tracking,
     "leading" to request.recipe.leading, "direction" to request.recipe.direction.name.lowercase(),
-    "ellipsis" to request.ellipsis, "max_lines" to num(request.maxLines), "density" to request.density,
+    "ellipsis" to request.ellipsis, "tabular_nums" to request.recipe.tabularNums, "max_lines" to num(request.maxLines), "density" to request.density,
     "font_scale" to request.fontScale, "font_rev" to num(request.fontRevision),
     "generation" to num(request.generation), "locale" to request.locale, "rtl" to request.rtl,
     "selection" to request.selection.toString(),

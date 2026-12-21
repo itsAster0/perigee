@@ -1557,5 +1557,34 @@ class ViewRendererTest {
         assertEquals(1, computeSnappedPage(scrollPosPx = 310, pageStridePx = 400, velocityPxPerSec = 0f, minFlingVelocity = 200, currentPage = 0, pageCount = 3))
         assertEquals(2, computeSnappedPage(scrollPosPx = 420, pageStridePx = 400, velocityPxPerSec = 500f, minFlingVelocity = 200, currentPage = 1, pageCount = 3))
         assertEquals(0, computeSnappedPage(scrollPosPx = 380, pageStridePx = 400, velocityPxPerSec = -500f, minFlingVelocity = 200, currentPage = 1, pageCount = 3))
+
+        // Text.tabular_nums flows into TextRecipe, ResolvedTextStyle, and shared measure/draw cache key.
+        val tnumProps = dev.perigee.builtins.generated.TextProps(
+            text = dev.perigee.api.RichText(listOf(TextSpan("34/39"))),
+            size = 14.0,
+            tabularNums = true,
+        )
+        val tnumRecipe = tnumProps.toTextRecipe()
+        assertTrue(tnumRecipe.tabularNums)
+        assertEquals("tnum", resolveTextStyle(tnumRecipe, ViewTextStyles.Default).fontFeatureSettings)
+        assertEquals(null, resolveTextStyle(tnumRecipe.copy(tabularNums = false), ViewTextStyles.Default).fontFeatureSettings)
+        val tnumPort = ViewTextPort.headless()
+        val tnumEnv = tnumPort.environment(ViewTextStyles.Default, density = 2f, fontScale = 1f)
+        val tnumSpans = listOf(TextSpan("34/39"))
+        val measuredTnum = tnumPort.measure(
+            TextRequest(tnumSpans, tnumRecipe, true, null, 2.0, 1.0, tnumEnv.fontRevision, tnumEnv.metrics.generation, "en", false, TextWidth.Max),
+        )
+        val callsAfterMeasure = tnumPort.measureCalls
+        val drawReused = tnumPort.resolveForDraw(
+            environment = tnumEnv,
+            spans = tnumSpans,
+            recipe = tnumRecipe,
+            ellipsis = true,
+            maxLines = null,
+            rtl = false,
+            widthPx = measuredTnum.width,
+        )
+        assertEquals(callsAfterMeasure, tnumPort.measureCalls, "tabular_nums draw must reuse exact measured cache entry")
+        assertEquals(measuredTnum.width, drawReused.metrics.width)
     }
 }

@@ -2115,6 +2115,41 @@ final class ControlsIntegrationTests: XCTestCase {
         pager.layoutIfNeeded()
         let page1 = try XCTUnwrap(batch2Replay.node(7)?.view)
         XCTAssertEqual(page1.frame.minX, 212, accuracy: 0.5)
+
+        // TextStyle.tabularNums is respected during TextKit2Port.measure and reused on draw.
+        let tnumPort = TextKit2Port()
+        tnumPort.update(traitCollection: UITraitCollection(preferredContentSizeCategory: .large), generation: 1)
+        let tnumStyle = TextStyle(role: .body, size: 14, tabularNums: true)
+        let tnumSpans = [MetricSpan(text: "34/39")]
+        let tnumMetrics = try tnumPort.measure(TextRequest(
+            spans: tnumSpans,
+            style: tnumStyle,
+            ellipsis: true,
+            maxLines: nil,
+            density: 2.0,
+            fontScale: 1.0,
+            fontRevision: 1,
+            generation: 1,
+            locale: "en-US",
+            rtl: false,
+            width: .max
+        ))
+        let measuresBeforeDraw = tnumPort.measureCalls
+        _ = tnumPort.layoutForDrawing(
+            spans: tnumSpans,
+            style: tnumStyle,
+            ellipsis: true,
+            maxLines: nil,
+            density: 2.0,
+            fontScale: 1.0,
+            fontRevision: 1,
+            locale: "en-US",
+            rtl: false,
+            widthPx: tnumMetrics.width,
+            align: .start,
+            generation: 1
+        )
+        XCTAssertEqual(tnumPort.measureCalls, measuresBeforeDraw, "tabularNums draw must reuse measured TextKit2 layout")
     }
 }
 #endif

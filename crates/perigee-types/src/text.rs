@@ -77,6 +77,7 @@ pub struct TextStyle {
     pub leading: Option<Finite>,
     pub direction: TextDirection,
     pub ellipsis: bool,
+    pub tabular_nums: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]

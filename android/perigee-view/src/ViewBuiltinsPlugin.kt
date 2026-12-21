@@ -350,7 +350,7 @@ class PerigeeTextView(context: Context) : View(context) {
         val recipe = props.toTextRecipe()
         val spans = props.text.spans
 
-        if (!cachedSpansColored && !props.emphasized && !props.tabularNums) {
+        if (!cachedSpansColored && !props.emphasized) {
             val shaped = env.port?.resolveForDraw(
                 environment = env,
                 spans = spans,

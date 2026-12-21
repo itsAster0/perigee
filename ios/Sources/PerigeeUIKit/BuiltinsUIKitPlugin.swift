@@ -246,7 +246,8 @@ public extension TextProps {
                 case .ltr: return .ltr
                 case .rtl: return .rtl
                 }
-            }()
+            }(),
+            tabularNums: tabularNums
         )
     }
 }

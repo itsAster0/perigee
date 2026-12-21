@@ -56,7 +56,7 @@ public struct TextLayoutKey: Hashable, Sendable {
         request: TextRequest,
         align: TextAlign = .start,
         contentSizeCategory: String = UIContentSizeCategory.large.rawValue,
-        tabularNums: Bool = false
+        tabularNums: Bool? = nil
     ) {
         self.init(
             spans: request.spans,
@@ -71,7 +71,7 @@ public struct TextLayoutKey: Hashable, Sendable {
             width: request.width,
             align: align,
             contentSizeCategory: contentSizeCategory,
-            tabularNums: tabularNums
+            tabularNums: tabularNums ?? request.style.tabularNums
         )
     }
 
@@ -456,8 +456,9 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         align: TextAlign,
         generation: Int32? = nil,
         traitCollection overrideTraits: UITraitCollection? = nil,
-        tabularNums: Bool = false
+        tabularNums: Bool? = nil
     ) -> CachedTextLayout {
+        let resolvedTabularNums = tabularNums ?? style.tabularNums
         let traits: UITraitCollection
         if let overrideTraits, overrideTraits.preferredContentSizeCategory != .unspecified {
             traits = overrideTraits
@@ -486,7 +487,7 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
             width: .definite(clampedWidth),
             align: align,
             contentSizeCategory: category,
-            tabularNums: tabularNums
+            tabularNums: resolvedTabularNums
         )
         if let cached = cache.get(key) {
             lock.lock()
@@ -509,7 +510,7 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
                 width: .definite(clampedWidth),
                 align: .start,
                 contentSizeCategory: category,
-                tabularNums: tabularNums
+                tabularNums: resolvedTabularNums
             )
             if let cached = cache.get(startKey), cached.fitsNatural(widthPx: clampedWidth, rtl: rtl) {
                 lock.lock()

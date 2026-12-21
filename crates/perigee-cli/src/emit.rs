@@ -304,6 +304,10 @@ fn rust_measure(measure: &Measure) -> String {
             rust_id(frame.edge_to_edge),
         ),
         Measure::Fixed(metric) => format!("Measure::Fixed({metric:?}.into())"),
+        Measure::FixedProp { metric, size } => format!(
+            "Measure::FixedProp {{ metric: {metric:?}.into(), size: PropId({}) }}",
+            size.0
+        ),
         Measure::Scroll { axis } => format!("Measure::Scroll {{ axis: PropId({}) }}", axis.0),
         Measure::Island(estimate) => format!("Measure::Island({estimate:?})"),
         Measure::Text(recipe) => rust_recipe(recipe),
@@ -334,6 +338,7 @@ fn rust_recipe(recipe: &TextRecipe) -> String {
         ("direction", recipe.direction),
         ("max_lines", recipe.max_lines),
         ("ellipsis", recipe.ellipsis),
+        ("tabular_nums", recipe.tabular_nums),
     ] {
         write!(out, "{name}: {}, ", rust_id(id)).expect("write to a string");
     }

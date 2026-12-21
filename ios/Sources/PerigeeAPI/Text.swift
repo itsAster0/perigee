@@ -47,6 +47,7 @@ public struct TextStyle: Equatable, Hashable, Sendable {
     public let tracking: Double?
     public let leading: Double?
     public let direction: TextDirection
+    public let tabularNums: Bool
 
     public init(
         role: TextRole,
@@ -55,7 +56,8 @@ public struct TextStyle: Equatable, Hashable, Sendable {
         weight: UInt16? = nil,
         tracking: Double? = nil,
         leading: Double? = nil,
-        direction: TextDirection = .content
+        direction: TextDirection = .content,
+        tabularNums: Bool = false
     ) {
         self.role = role
         self.control = control
@@ -64,6 +66,7 @@ public struct TextStyle: Equatable, Hashable, Sendable {
         self.tracking = tracking
         self.leading = leading
         self.direction = direction
+        self.tabularNums = tabularNums
     }
 }
 

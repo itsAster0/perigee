@@ -32,6 +32,7 @@ fun textStyleFor(recipe: TextRecipe, text: TextEnvironment): TextStyle {
         lineHeight = recipe.leading.sp(if (recipe.size == null) role.lineHeight else TextUnit.Unspecified),
         letterSpacing = recipe.tracking.sp(if (recipe.size == null) role.letterSpacing else TextUnit.Unspecified),
         fontWeight = recipe.weight?.let(::FontWeight) ?: role.fontWeight,
+        fontFeatureSettings = if (recipe.tabularNums) "tnum" else role.fontFeatureSettings,
         textDirection = when (recipe.direction) {
             Flow.Content -> TextDirection.Content
             Flow.Ltr -> TextDirection.Ltr
