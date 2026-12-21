@@ -115,6 +115,9 @@ class BuiltinsPlatformPlugin : PerigeePlugin {
         registrar.component(PickerBinding)
         registrar.component(NavRailBinding)
         registrar.component(PagerBinding)
+        registrar.component(AppBarBinding)
+        registrar.component(ButtonGroupBinding)
+        registrar.component(FabMenuBinding)
     }
 
     companion object {

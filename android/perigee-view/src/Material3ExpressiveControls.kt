@@ -21,6 +21,7 @@ import android.view.WindowInsets
 import android.view.animation.LinearInterpolator
 import dev.perigee.api.ColorPart
 import dev.perigee.api.ColorRole
+import dev.perigee.api.ControlLabel
 import dev.perigee.api.ControlMetrics
 import dev.perigee.api.Edges
 import dev.perigee.api.TextRecipe
@@ -43,6 +44,7 @@ import dev.perigee.builtins.generated.SheetCodec
 import dev.perigee.builtins.generated.SheetProps
 import dev.perigee.builtins.generated.SplitButtonCodec
 import dev.perigee.builtins.generated.SplitButtonProps
+import dev.perigee.builtins.generated.SplitButtonSize
 import dev.perigee.builtins.generated.SplitButtonVariant
 import dev.perigee.builtins.generated.TabsBarStyle
 import dev.perigee.builtins.generated.TabsCodec
@@ -1673,12 +1675,13 @@ internal object Material3LoadingIndicatorBinding : ViewComponentBinding<LoadingI
 /**
  * Material 3 Expressive floating toolbar (`FloatingToolbarTokens`): a full-pill `surfaceContainer`
  * (or vibrant `primaryContainer`) container with no outline, lifted by a level 3 (6dp) shadow.
+ * Docked (`DockedToolbarTokens`), it is a flat `surfaceContainer` bar with square corners.
  */
 class Material3FloatingToolbarView(context: Context) : PerigeeFloatingToolbarView(context) {
     init {
         outlineProvider = object : android.view.ViewOutlineProvider() {
             override fun getOutline(view: View, outline: android.graphics.Outline) {
-                val radius = min(view.width, view.height) / 2f
+                val radius = if (props.docked) 0f else min(view.width, view.height) / 2f
                 outline.setRoundRect(0, 0, view.width, view.height, radius)
             }
         }
@@ -1686,7 +1689,8 @@ class Material3FloatingToolbarView(context: Context) : PerigeeFloatingToolbarVie
 
     override fun bindToolbar(node: ViewNodeScope<FloatingToolbarProps>) {
         super.bindToolbar(node)
-        elevation = 6f * node.density
+        elevation = if (props.docked) 0f else 6f * node.density
+        invalidateOutline()
     }
 
     override fun resolveToolbarColors(theme: ViewTheme): Pair<Int, Int> {
@@ -1786,15 +1790,16 @@ class Material3SplitButtonView(context: Context) : PerigeeSplitButtonView(contex
 
         val colors = resolveSplitButtonColors(props.variant, themeScope)
         val fade = if (props.disabled) 0.38f else 1f
-        val visualH = (40f * hostDensity).coerceAtMost(h)
+        val spec = Material3SplitButtonSizeSpec.of(props.size)
+        val visualH = (spec.heightDp * hostDensity).coerceAtMost(h)
         val top = (h - visualH) / 2f
         val bottom = top + visualH
         val gap = 2f * hostDensity
         val trailingW = trailingWidthPx()
         val leadingW = (w - trailingW - gap).coerceAtLeast(1f)
         val outerR = visualH / 2f
-        val restInnerR = Material3ShapeScale.EXTRA_SMALL_DP * hostDensity
-        val pressedInnerR = (Material3ShapeScale.MEDIUM_DP * hostDensity).coerceAtMost(outerR)
+        val restInnerR = spec.innerCornerDp * hostDensity
+        val pressedInnerR = (spec.pressedInnerCornerDp * hostDensity).coerceAtMost(outerR)
 
         val leadInner = if (pressedHalf == 1) {
             restInnerR + (pressedInnerR - restInnerR) * pressProgress
@@ -1828,13 +1833,19 @@ class Material3SplitButtonView(context: Context) : PerigeeSplitButtonView(contex
         drawSplitHalf(canvas, trailLeft, top, trailRight, bottom, trailRadii, colors, fade, pressedHalf == 2 || props.expanded)
 
         val env = textEnv
-        val style = resolveTextStyle(TextRecipe(TypeRole.Label), env?.styles ?: Material3ViewPlugin.TEXT_STYLES)
+        val style = resolveTextStyle(
+            TextRecipe(TypeRole.Label, control = material3SplitButtonMetricKey(props.variant, props.size)),
+            env?.styles ?: Material3ViewPlugin.TEXT_STYLES,
+            env?.metrics?.controls ?: Material3SplitButtonBinding.metrics,
+        )
         labelPaint.textSize = spToPx(style.fontSizeSp, hostDensity, env?.fontScale ?: 1f, env?.displayMetrics)
         labelPaint.typeface = resolvedLabelTypeface(env, style.fontWeight)
+        labelPaint.letterSpacing = if (style.fontSizeSp > 0f) style.letterSpacingSp / style.fontSizeSp else 0f
         labelPaint.color = argbWithAlpha(colors.ink, fade)
         val fm = labelPaint.fontMetrics
         val baseline = top + visualH / 2f - (fm.ascent + fm.descent) / 2f
-        val drawn = TextUtils.ellipsize(props.label, labelPaint, (leadingW - 16f * hostDensity).coerceAtLeast(0f), TextUtils.TruncateAt.END).toString()
+        val sidePad = (spec.leadingStartDp + spec.leadingEndDp) * hostDensity
+        val drawn = TextUtils.ellipsize(props.label, labelPaint, (leadingW - sidePad).coerceAtLeast(0f), TextUtils.TruncateAt.END).toString()
         canvas.drawText(drawn, (leadLeft + leadRight) / 2f, baseline, labelPaint)
 
         drawChevron(
@@ -1843,9 +1854,73 @@ class Material3SplitButtonView(context: Context) : PerigeeSplitButtonView(contex
             cy = top + visualH / 2f,
             color = argbWithAlpha(colors.ink, fade),
             rotationDeg = 180f * expandProgress,
+            scale = spec.trailingIconDp / 22f,
         )
     }
+
+    override fun trailingWidthPx(): Float =
+        (Material3SplitButtonSizeSpec.of(props.size).trailingWidthDp * hostDensity).coerceAtMost(width * 0.5f)
 }
+
+/**
+ * One Material 3 Expressive split button size (`SplitButtonXSmallTokens` … `SplitButtonXLargeTokens`):
+ * container height, leading button spaces, the trailing button's spaces around its icon and the
+ * inner corners at rest and pressed. Labels follow the button size scale.
+ */
+internal data class Material3SplitButtonSizeSpec(
+    val heightDp: Float,
+    val leadingStartDp: Float,
+    val leadingEndDp: Float,
+    val trailingSpaceDp: Float,
+    val trailingIconDp: Float,
+    val innerCornerDp: Float,
+    val pressedInnerCornerDp: Float,
+    val label: ControlLabel?,
+) {
+    val trailingWidthDp: Float get() = trailingSpaceDp * 2f + trailingIconDp
+
+    fun metrics(): ControlMetrics {
+        val line = label?.lineHeightSp ?: 20f
+        val vertical = ((heightDp - line) / 2f).coerceAtLeast(6f)
+        val end = leadingEndDp + BETWEEN_DP + trailingWidthDp
+        return ControlMetrics(
+            inset = Edges(leadingStartDp, vertical, end, vertical),
+            minWidth = leadingStartDp + end,
+            minHeight = heightDp.coerceAtLeast(48f),
+            label = label,
+        )
+    }
+
+    companion object {
+        const val BETWEEN_DP: Float = 2f
+        private val XSmall = Material3SplitButtonSizeSpec(32f, 12f, 10f, 13f, 22f, Material3ShapeScale.EXTRA_SMALL_DP, Material3ShapeScale.SMALL_DP, null)
+        private val Small = Material3SplitButtonSizeSpec(40f, 16f, 12f, 13f, 22f, Material3ShapeScale.EXTRA_SMALL_DP, Material3ShapeScale.MEDIUM_DP, null)
+        private val Medium = Material3SplitButtonSizeSpec(
+            56f, 24f, 24f, 15f, 26f, Material3ShapeScale.EXTRA_SMALL_DP, Material3ShapeScale.MEDIUM_DP,
+            ControlLabel(sizeSp = 16f, lineHeightSp = 24f, trackingSp = 0.15f, weight = 500),
+        )
+        private val Large = Material3SplitButtonSizeSpec(
+            96f, 48f, 48f, 29f, 38f, Material3ShapeScale.SMALL_DP, Material3ShapeScale.LARGE_INCREASED_DP,
+            ControlLabel(sizeSp = 24f, lineHeightSp = 32f, trackingSp = 0f, weight = 400),
+        )
+        private val XLarge = Material3SplitButtonSizeSpec(
+            136f, 64f, 64f, 43f, 50f, Material3ShapeScale.MEDIUM_DP, Material3ShapeScale.LARGE_INCREASED_DP,
+            ControlLabel(sizeSp = 32f, lineHeightSp = 40f, trackingSp = 0f, weight = 400),
+        )
+
+        fun of(size: SplitButtonSize): Material3SplitButtonSizeSpec = when (size) {
+            SplitButtonSize.Xsmall -> XSmall
+            SplitButtonSize.Small -> Small
+            SplitButtonSize.Medium -> Medium
+            SplitButtonSize.Large -> Large
+            SplitButtonSize.Xlarge -> XLarge
+        }
+    }
+}
+
+/** `split_button.<variant>` for the default size, `split_button.<variant>.<size>` for the others. */
+internal fun material3SplitButtonMetricKey(variant: SplitButtonVariant, size: SplitButtonSize): String =
+    if (size == SplitButtonSize.Small) variant.metricKey() else "${variant.metricKey()}.${size.name.lowercase()}"
 
 internal object Material3SplitButtonBinding : ViewComponentBinding<SplitButtonProps> {
     override val codec = SplitButtonCodec
@@ -1853,7 +1928,17 @@ internal object Material3SplitButtonBinding : ViewComponentBinding<SplitButtonPr
     override val design = Material3ViewPlugin.DESIGN
     override val behaviors = listOf("accessible_name", "disabled", "focus", "keyboard", "press", "toggle")
     override val variants = SplitButtonVariant.entries.map { it.name.lowercase() }
-    override val metrics = VIEW_SPLIT_BUTTON_METRICS
+
+    /** The shared small frames, plus `split_button.<variant>.<size>` frames and label type. */
+    override val metrics: Map<String, ControlMetrics> = buildMap {
+        putAll(VIEW_SPLIT_BUTTON_METRICS)
+        for (variant in SplitButtonVariant.entries) {
+            for (size in SplitButtonSize.entries) {
+                val key = material3SplitButtonMetricKey(variant, size)
+                if (key != variant.metricKey()) put(key, Material3SplitButtonSizeSpec.of(size).metrics())
+            }
+        }
+    }
 
     override fun createView(context: Context): View = Material3SplitButtonView(context)
 

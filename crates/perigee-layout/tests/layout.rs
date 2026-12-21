@@ -7,7 +7,9 @@ mod common;
 use std::sync::Arc;
 
 use common::{SURFACE, Stage, button, controls, env, n, node, row, text, view};
-use perigee_builtins::components::{button as button_spec, scroll, text as text_spec};
+use perigee_builtins::components::{
+    button as button_spec, scroll, slider as slider_spec, text as text_spec,
+};
 use perigee_layout::{
     CacheLimits, IslandOutcome, IslandReport, LayoutFault, MAX_ISLAND_PX, Recovery,
 };
@@ -531,6 +533,73 @@ fn a_size_metric_narrows_the_variant_and_falls_back() {
             .expect("valid")
     });
     assert_eq!(stage.rect(press).3, 40);
+}
+
+#[test]
+fn a_set_icon_widens_the_button_frame_when_the_host_has_one() {
+    let mut stage = Stage::new(env(400, 400, 1.0));
+    let (plain, with_icon) = stage.build(|txn| {
+        let root = view(txn, SURFACE, &[(id::ALIGN, "start".into())]);
+        let plain = button(txn, root, "Save", &[]);
+        let with_icon = button(txn, root, "Save", &[(button_spec::ICON, "plus".into())]);
+        (plain, with_icon)
+    });
+    // No `button.filled.icon`: the icon changes nothing.
+    assert_eq!(stage.rect(plain).2, stage.rect(with_icon).2);
+
+    let mut metrics = (*controls(2)).clone();
+    let mut wide = metrics.controls["button.filled"];
+    wide.inset.start += 28.0;
+    metrics
+        .controls
+        .insert("button.filled.icon".to_owned(), wide);
+    stage.env.metrics = Arc::new(metrics);
+    stage.again().expect("a layout");
+    assert_eq!(stage.rect(with_icon).2, stage.rect(plain).2 + 28);
+
+    // A blank icon is no icon.
+    stage.build(|txn| {
+        txn.set(with_icon, button_spec::ICON, &"  ".into())
+            .expect("valid")
+    });
+    assert_eq!(stage.rect(with_icon).2, stage.rect(plain).2);
+}
+
+#[test]
+fn a_fixed_size_narrows_by_choice_and_falls_back() {
+    let mut stage = Stage::new(env(400, 400, 1.0));
+    let mut metrics = (*controls(2)).clone();
+    let size = |min_width, min_height| ControlMetrics {
+        inset: Edges::default(),
+        min_width,
+        min_height,
+    };
+    metrics
+        .controls
+        .insert("slider".to_owned(), size(128.0, 48.0));
+    metrics
+        .controls
+        .insert("slider.xlarge".to_owned(), size(128.0, 108.0));
+    stage.env.metrics = Arc::new(metrics);
+    let (small, large, xlarge) = stage.build(|txn| {
+        let root = view(txn, SURFACE, &[(id::ALIGN, "start".into())]);
+        let slider = |txn: &mut perigee_ui::Txn<'_>, size: &str| {
+            node(
+                txn,
+                root,
+                slider_spec::NAME,
+                &[(slider_spec::SIZE, size.into())],
+            )
+        };
+        (
+            slider(txn, "small"),
+            slider(txn, "large"),
+            slider(txn, "xlarge"),
+        )
+    });
+    assert_eq!(stage.rect(small).3, 48);
+    assert_eq!(stage.rect(large).3, 48, "no `slider.large`: the base size");
+    assert_eq!(stage.rect(xlarge).3, 108);
 }
 
 #[test]

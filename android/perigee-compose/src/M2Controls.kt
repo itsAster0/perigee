@@ -147,7 +147,8 @@ private val SPLIT_BUTTON_METRICS = SplitButtonVariant.entries.associate { varian
 }
 private val FAB_METRICS = mapOf(
     "fab.small" to ControlMetrics(Edges(16f, 8f, 16f, 8f), 40f, 40f),
-    "fab.medium" to ControlMetrics(Edges(16f, 12f, 16f, 12f), 56f, 56f),
+    "fab.baseline" to ControlMetrics(Edges(16f, 12f, 16f, 12f), 56f, 56f),
+    "fab.medium" to ControlMetrics(Edges(26f, 20f, 26f, 20f), 80f, 80f),
     "fab.large" to ControlMetrics(Edges(24f, 16f, 24f, 16f), 96f, 96f),
 )
 
@@ -1190,7 +1191,8 @@ internal object FabBinding : ComponentBinding<FabProps> {
         val theme = LocalTheme.current
         val corner = when (props.size) {
             FabSize.Small -> 12.dp
-            FabSize.Medium -> 16.dp
+            FabSize.Baseline -> 16.dp
+            FabSize.Medium -> 20.dp
             FabSize.Large -> 28.dp
         }
         val shape = RoundedCornerShape(corner)

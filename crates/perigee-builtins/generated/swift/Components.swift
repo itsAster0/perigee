@@ -3,6 +3,120 @@
 import Foundation
 import PerigeeAPI
 
+public enum AppBarSize: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case small = 0
+    case medium = 1
+    case large = 2
+}
+
+public enum AppBarEvents {
+    public static let onNavigate: UInt8 = 1
+    public static let onAction: UInt8 = 2
+}
+
+/// A top app bar: small, or a medium or large flexible bar with the title below its actions.
+public struct AppBarProps: Equatable, Hashable, Sendable {
+    public var title: String
+    /// Optional line under the title. A host publishes `app_bar.<size>.subtitle` metrics for the taller bar.
+    public var subtitle: String
+    /// Small is 64 high. Medium (112) and large (120) are the flexible bars.
+    public var size: AppBarSize
+    public var titleLines: Int32
+    /// Center the title. Applies to every size.
+    public var centered: Bool
+    /// Optional leading icon name, such as `back`, `close` or `menu`.
+    public var navigation: String
+    /// Accessible name for the leading icon.
+    public var navigationLabel: String
+    /// Pipe-delimited (`|`) trailing action icon names.
+    public var actions: String
+    /// Pipe-delimited accessible names aligned with `actions`.
+    public var actionLabels: String
+    /// Content is scrolled under the bar: use the raised container color.
+    public var scrolled: Bool
+
+    public init(
+        title: String = "",
+        subtitle: String = "",
+        size: AppBarSize = AppBarSize.small,
+        titleLines: Int32 = 1,
+        centered: Bool = false,
+        navigation: String = "",
+        navigationLabel: String = "",
+        actions: String = "",
+        actionLabels: String = "",
+        scrolled: Bool = false
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.size = size
+        self.titleLines = titleLines
+        self.centered = centered
+        self.navigation = navigation
+        self.navigationLabel = navigationLabel
+        self.actions = actions
+        self.actionLabels = actionLabels
+        self.scrolled = scrolled
+    }
+}
+
+public struct AppBarCodec: ComponentCodec {
+    public static let shared = AppBarCodec()
+
+    public let name: String = "@perigee/app-bar"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 3794835049389089560
+    public let initial: AppBarProps = AppBarProps()
+
+    public init() {}
+
+    public func set(_ props: AppBarProps, id: UInt16, value: PropValue) throws -> AppBarProps {
+        var copy = props
+        switch id {
+        case 1: copy.title = try value.stringValue()
+        case 2: copy.subtitle = try value.stringValue()
+        case 3: copy.size = try value.choiceValue(AppBarSize.allCases)
+        case 4: copy.titleLines = try value.intValue()
+        case 5: copy.centered = try value.boolValue()
+        case 6: copy.navigation = try value.stringValue()
+        case 7: copy.navigationLabel = try value.stringValue()
+        case 8: copy.actions = try value.stringValue()
+        case 9: copy.actionLabels = try value.stringValue()
+        case 10: copy.scrolled = try value.boolValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: AppBarProps, id: UInt16) throws -> AppBarProps {
+        var copy = props
+        switch id {
+        case 1: copy.title = initial.title
+        case 2: copy.subtitle = initial.subtitle
+        case 3: copy.size = initial.size
+        case 4: copy.titleLines = initial.titleLines
+        case 5: copy.centered = initial.centered
+        case 6: copy.navigation = initial.navigation
+        case 7: copy.navigationLabel = initial.navigationLabel
+        case 8: copy.actions = initial.actions
+        case 9: copy.actionLabels = initial.actionLabels
+        case 10: copy.scrolled = initial.scrolled
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onNavigate() -> EventPayload {
+        EventPayload.unchecked(event: AppBarEvents.onNavigate)
+    }
+
+    public static func onAction(index: Int32) -> EventPayload {
+        EventPayload.unchecked(event: AppBarEvents.onAction, fields: [
+            1: .whole(index),
+        ])
+    }
+}
+
 public enum ButtonVariant: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case filled = 0
     case tonal = 1
@@ -38,7 +152,7 @@ public struct ButtonProps: Equatable, Hashable, Sendable {
     public var size: ButtonSize
     /// Resting shape: round (pill) or square (rounded corner scale).
     public var shape: ButtonShape
-    /// Optional leading vector icon name.
+    /// Optional leading vector icon name. A host that sizes the icon publishes `button.<variant>[.<size>].icon` metrics.
     public var icon: String
     /// Toggle checked state with expressive shape and color morph.
     public var checked: Bool
@@ -73,7 +187,7 @@ public struct ButtonCodec: ComponentCodec {
 
     public let name: String = "@perigee/button"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 3591995659833300239
+    public let fingerprint: UInt64 = 5549574137795498198
     public let initial: ButtonProps = ButtonProps()
 
     public init() {}
@@ -114,6 +228,69 @@ public struct ButtonCodec: ComponentCodec {
 
     public static func onPress() -> EventPayload {
         EventPayload.unchecked(event: ButtonEvents.onPress)
+    }
+}
+
+public enum ButtonGroupEvents {
+    public static let onOverflow: UInt8 = 1
+}
+
+/// A row of buttons. Connected groups join their buttons; with overflow, buttons that don't fit move behind a menu button.
+public struct ButtonGroupProps: Equatable, Hashable, Sendable {
+    /// Join the buttons with small inner corners. Give the group `gap = 2`; a standard group uses `gap = 12`.
+    public var connected: Bool
+    /// Hide the buttons that don't fit and show a trailing menu button instead.
+    public var overflow: Bool
+    /// Accessible name for the menu button.
+    public var overflowLabel: String
+
+    public init(
+        connected: Bool = false,
+        overflow: Bool = false,
+        overflowLabel: String = ""
+    ) {
+        self.connected = connected
+        self.overflow = overflow
+        self.overflowLabel = overflowLabel
+    }
+}
+
+public struct ButtonGroupCodec: ComponentCodec {
+    public static let shared = ButtonGroupCodec()
+
+    public let name: String = "@perigee/button-group"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 806098477576820087
+    public let initial: ButtonGroupProps = ButtonGroupProps()
+
+    public init() {}
+
+    public func set(_ props: ButtonGroupProps, id: UInt16, value: PropValue) throws -> ButtonGroupProps {
+        var copy = props
+        switch id {
+        case 1: copy.connected = try value.boolValue()
+        case 2: copy.overflow = try value.boolValue()
+        case 3: copy.overflowLabel = try value.stringValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: ButtonGroupProps, id: UInt16) throws -> ButtonGroupProps {
+        var copy = props
+        switch id {
+        case 1: copy.connected = initial.connected
+        case 2: copy.overflow = initial.overflow
+        case 3: copy.overflowLabel = initial.overflowLabel
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onOverflow(first: Int32) -> EventPayload {
+        EventPayload.unchecked(event: ButtonGroupEvents.onOverflow, fields: [
+            1: .whole(first),
+        ])
     }
 }
 
@@ -340,8 +517,9 @@ public struct DialogCodec: ComponentCodec {
 
 public enum FabSize: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case small = 0
-    case medium = 1
-    case large = 2
+    case baseline = 1
+    case medium = 2
+    case large = 3
 }
 
 public enum FabVariant: UInt16, CaseIterable, Equatable, Hashable, Sendable {
@@ -355,12 +533,13 @@ public enum FabEvents {
     public static let onPress: UInt8 = 1
 }
 
-/// A floating action button in small, medium, large, or extended form.
+/// A floating action button in small, baseline (56), medium (80), large (96), or extended form.
 public struct FabProps: Equatable, Hashable, Sendable {
     /// Optional label; when non-empty renders an extended FAB.
     public var label: String
     /// Icon name (add, edit, check, close, search, share, menu) or short glyph.
     public var icon: String
+    /// Baseline is the 56 unit FAB; medium is the 80 unit Material 3 Expressive FAB.
     public var size: FabSize
     public var variant: FabVariant
     public var disabled: Bool
@@ -368,7 +547,7 @@ public struct FabProps: Equatable, Hashable, Sendable {
     public init(
         label: String = "",
         icon: String = "+",
-        size: FabSize = FabSize.medium,
+        size: FabSize = FabSize.baseline,
         variant: FabVariant = FabVariant.primary,
         disabled: Bool = false
     ) {
@@ -385,7 +564,7 @@ public struct FabCodec: ComponentCodec {
 
     public let name: String = "@perigee/fab"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 889398931039984805
+    public let fingerprint: UInt64 = 5177461344028433227
     public let initial: FabProps = FabProps()
 
     public init() {}
@@ -421,27 +600,124 @@ public struct FabCodec: ComponentCodec {
     }
 }
 
+public enum FabMenuVariant: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case primary = 0
+    case secondary = 1
+    case tertiary = 2
+}
+
+public enum FabMenuEvents {
+    public static let onToggle: UInt8 = 1
+    public static let onSelect: UInt8 = 2
+}
+
+/// A toggle FAB that opens a column of labelled actions above it.
+public struct FabMenuProps: Equatable, Hashable, Sendable {
+    public var `open`: Bool
+    /// Pipe-delimited (`|`) item labels, listed from the top.
+    public var items: String
+    /// Optional pipe-delimited icon names aligned with items.
+    public var icons: String
+    /// Icon of the closed button. Open, it shows `close`.
+    public var icon: String
+    /// Accessible name for the toggle button.
+    public var label: String
+    public var variant: FabMenuVariant
+
+    public init(
+        `open`: Bool = false,
+        items: String = "",
+        icons: String = "",
+        icon: String = "add",
+        label: String = "",
+        variant: FabMenuVariant = FabMenuVariant.primary
+    ) {
+        self.`open` = `open`
+        self.items = items
+        self.icons = icons
+        self.icon = icon
+        self.label = label
+        self.variant = variant
+    }
+}
+
+public struct FabMenuCodec: ComponentCodec {
+    public static let shared = FabMenuCodec()
+
+    public let name: String = "@perigee/fab-menu"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 6863405263512956397
+    public let initial: FabMenuProps = FabMenuProps()
+
+    public init() {}
+
+    public func set(_ props: FabMenuProps, id: UInt16, value: PropValue) throws -> FabMenuProps {
+        var copy = props
+        switch id {
+        case 1: copy.`open` = try value.boolValue()
+        case 2: copy.items = try value.stringValue()
+        case 3: copy.icons = try value.stringValue()
+        case 4: copy.icon = try value.stringValue()
+        case 5: copy.label = try value.stringValue()
+        case 6: copy.variant = try value.choiceValue(FabMenuVariant.allCases)
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: FabMenuProps, id: UInt16) throws -> FabMenuProps {
+        var copy = props
+        switch id {
+        case 1: copy.`open` = initial.`open`
+        case 2: copy.items = initial.items
+        case 3: copy.icons = initial.icons
+        case 4: copy.icon = initial.icon
+        case 5: copy.label = initial.label
+        case 6: copy.variant = initial.variant
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onToggle(`open`: Bool) -> EventPayload {
+        EventPayload.unchecked(event: FabMenuEvents.onToggle, fields: [
+            1: .bool(`open`),
+        ])
+    }
+
+    public static func onSelect(value: String, index: Int32) -> EventPayload {
+        EventPayload.unchecked(event: FabMenuEvents.onSelect, fields: [
+            1: .string(value),
+            2: .whole(index),
+        ])
+    }
+}
+
 public enum FloatingToolbarOrientation: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case horizontal = 0
     case vertical = 1
 }
 
-/// A floating pill toolbar container for contextual actions.
+/// A floating pill toolbar, or a docked bar, for contextual actions.
 public struct FloatingToolbarProps: Equatable, Hashable, Sendable {
     public var orientation: FloatingToolbarOrientation
     /// Use vibrant primary-container emphasis instead of standard tonal surface.
     public var vibrant: Bool
     /// Whether secondary toolbar actions are expanded.
     public var expanded: Bool
+    /// Draw as a docked toolbar: a flat, full-width bar with square corners and no shadow. Give it the full width and a height of 64.
+    public var docked: Bool
 
     public init(
         orientation: FloatingToolbarOrientation = FloatingToolbarOrientation.horizontal,
         vibrant: Bool = false,
-        expanded: Bool = true
+        expanded: Bool = true,
+        docked: Bool = false
     ) {
         self.orientation = orientation
         self.vibrant = vibrant
         self.expanded = expanded
+        self.docked = docked
     }
 }
 
@@ -450,7 +726,7 @@ public struct FloatingToolbarCodec: ComponentCodec {
 
     public let name: String = "@perigee/floating-toolbar"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 2547807686961133373
+    public let fingerprint: UInt64 = 3176239525163851109
     public let initial: FloatingToolbarProps = FloatingToolbarProps()
 
     public init() {}
@@ -461,6 +737,7 @@ public struct FloatingToolbarCodec: ComponentCodec {
         case 1: copy.orientation = try value.choiceValue(FloatingToolbarOrientation.allCases)
         case 2: copy.vibrant = try value.boolValue()
         case 3: copy.expanded = try value.boolValue()
+        case 4: copy.docked = try value.boolValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -472,6 +749,7 @@ public struct FloatingToolbarCodec: ComponentCodec {
         case 1: copy.orientation = initial.orientation
         case 2: copy.vibrant = initial.vibrant
         case 3: copy.expanded = initial.expanded
+        case 4: copy.docked = initial.docked
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -853,23 +1131,27 @@ public enum MenuEvents {
 /// A native modal action menu overlay.
 public struct MenuProps: Equatable, Hashable, Sendable {
     public var `open`: Bool
-    /// Pipe-delimited (`|`) or comma-delimited menu item labels.
+    /// Pipe-delimited (`|`) or comma-delimited menu item labels. An item that is only `-` starts a new group.
     public var items: String
     /// Optional pipe/comma-delimited icon names aligned with items.
     public var icons: String
     /// Optional selected item label to highlight.
     public var selected: String
+    /// Use the vibrant tertiary container colors.
+    public var vibrant: Bool
 
     public init(
         `open`: Bool = false,
         items: String = "",
         icons: String = "",
-        selected: String = ""
+        selected: String = "",
+        vibrant: Bool = false
     ) {
         self.`open` = `open`
         self.items = items
         self.icons = icons
         self.selected = selected
+        self.vibrant = vibrant
     }
 }
 
@@ -878,7 +1160,7 @@ public struct MenuCodec: ComponentCodec {
 
     public let name: String = "@perigee/menu"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 454230967619800017
+    public let fingerprint: UInt64 = 2491054214613903008
     public let initial: MenuProps = MenuProps()
 
     public init() {}
@@ -890,6 +1172,7 @@ public struct MenuCodec: ComponentCodec {
         case 2: copy.items = try value.stringValue()
         case 3: copy.icons = try value.stringValue()
         case 4: copy.selected = try value.stringValue()
+        case 5: copy.vibrant = try value.boolValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -902,6 +1185,7 @@ public struct MenuCodec: ComponentCodec {
         case 2: copy.items = initial.items
         case 3: copy.icons = initial.icons
         case 4: copy.selected = initial.selected
+        case 5: copy.vibrant = initial.vibrant
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1690,12 +1974,21 @@ public struct SheetCodec: ComponentCodec {
     }
 }
 
+public enum SliderSize: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case xsmall = 0
+    case small = 1
+    case medium = 2
+    case large = 3
+    case xlarge = 4
+}
+
 public enum SliderEvents {
     public static let onChange: UInt8 = 1
     public static let onCommit: UInt8 = 2
+    public static let onRangeChange: UInt8 = 3
 }
 
-/// A native continuous or stepped value slider.
+/// A native continuous, stepped, centered or range slider.
 public struct SliderProps: Equatable, Hashable, Sendable {
     public var value: Double
     public var min: Double
@@ -1703,19 +1996,31 @@ public struct SliderProps: Equatable, Hashable, Sendable {
     /// Optional step interval between min and max.
     public var step: Double?
     public var disabled: Bool
+    /// Material 3 Expressive track size. A host that sizes sliders publishes `slider.<size>` metrics.
+    public var size: SliderSize
+    /// Fill the active track from the middle of the range.
+    public var centered: Bool
+    /// Set to make a range slider: the low end of the selected range. `value` is the high end.
+    public var start: Double?
 
     public init(
         value: Double = 0.0,
         min: Double = 0.0,
         max: Double = 1.0,
         step: Double? = nil,
-        disabled: Bool = false
+        disabled: Bool = false,
+        size: SliderSize = SliderSize.xsmall,
+        centered: Bool = false,
+        start: Double? = nil
     ) {
         self.value = value
         self.min = min
         self.max = max
         self.step = step
         self.disabled = disabled
+        self.size = size
+        self.centered = centered
+        self.start = start
     }
 }
 
@@ -1724,7 +2029,7 @@ public struct SliderCodec: ComponentCodec {
 
     public let name: String = "@perigee/slider"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 3176876573324466660
+    public let fingerprint: UInt64 = 8106388813602981249
     public let initial: SliderProps = SliderProps()
 
     public init() {}
@@ -1737,6 +2042,9 @@ public struct SliderCodec: ComponentCodec {
         case 3: copy.max = try value.numberValue()
         case 4: copy.step = try value.numberValue()
         case 5: copy.disabled = try value.boolValue()
+        case 6: copy.size = try value.choiceValue(SliderSize.allCases)
+        case 7: copy.centered = try value.boolValue()
+        case 8: copy.start = try value.numberValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1750,6 +2058,9 @@ public struct SliderCodec: ComponentCodec {
         case 3: copy.max = initial.max
         case 4: copy.step = initial.step
         case 5: copy.disabled = initial.disabled
+        case 6: copy.size = initial.size
+        case 7: copy.centered = initial.centered
+        case 8: copy.start = initial.start
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1764,6 +2075,13 @@ public struct SliderCodec: ComponentCodec {
     public static func onCommit(value: Double) -> EventPayload {
         EventPayload.unchecked(event: SliderEvents.onCommit, fields: [
             1: .number(value),
+        ])
+    }
+
+    public static func onRangeChange(start: Double, value: Double) -> EventPayload {
+        EventPayload.unchecked(event: SliderEvents.onRangeChange, fields: [
+            1: .number(start),
+            2: .number(value),
         ])
     }
 }
@@ -1843,6 +2161,14 @@ public enum SplitButtonVariant: UInt16, CaseIterable, Equatable, Hashable, Senda
     case outlined = 2
 }
 
+public enum SplitButtonSize: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case xsmall = 0
+    case small = 1
+    case medium = 2
+    case large = 3
+    case xlarge = 4
+}
+
 public enum SplitButtonEvents {
     public static let onPress: UInt8 = 1
     public static let onToggle: UInt8 = 2
@@ -1857,19 +2183,23 @@ public struct SplitButtonProps: Equatable, Hashable, Sendable {
     public var disabled: Bool
     /// Accessible name for the trailing menu toggle.
     public var toggleLabel: String?
+    /// Material 3 Expressive size scale. A host that sizes split buttons publishes `split_button.<variant>.<size>` metrics.
+    public var size: SplitButtonSize
 
     public init(
         label: String = "",
         variant: SplitButtonVariant = SplitButtonVariant.filled,
         expanded: Bool = false,
         disabled: Bool = false,
-        toggleLabel: String? = nil
+        toggleLabel: String? = nil,
+        size: SplitButtonSize = SplitButtonSize.small
     ) {
         self.label = label
         self.variant = variant
         self.expanded = expanded
         self.disabled = disabled
         self.toggleLabel = toggleLabel
+        self.size = size
     }
 }
 
@@ -1878,7 +2208,7 @@ public struct SplitButtonCodec: ComponentCodec {
 
     public let name: String = "@perigee/split-button"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 4564715952169097816
+    public let fingerprint: UInt64 = 7698345267994927123
     public let initial: SplitButtonProps = SplitButtonProps()
 
     public init() {}
@@ -1891,6 +2221,7 @@ public struct SplitButtonCodec: ComponentCodec {
         case 3: copy.expanded = try value.boolValue()
         case 4: copy.disabled = try value.boolValue()
         case 5: copy.toggleLabel = try value.stringValue()
+        case 6: copy.size = try value.choiceValue(SplitButtonSize.allCases)
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1904,6 +2235,7 @@ public struct SplitButtonCodec: ComponentCodec {
         case 3: copy.expanded = initial.expanded
         case 4: copy.disabled = initial.disabled
         case 5: copy.toggleLabel = initial.toggleLabel
+        case 6: copy.size = initial.size
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2431,11 +2763,14 @@ public struct ViewCodec: ComponentCodec {
 public enum BuiltinsComponents {
     public static let pluginId: String = "@perigee/builtins"
     public static let all: [any ComponentCodec] = [
+        AppBarCodec.shared,
         ButtonCodec.shared,
+        ButtonGroupCodec.shared,
         CheckboxCodec.shared,
         ChipCodec.shared,
         DialogCodec.shared,
         FabCodec.shared,
+        FabMenuCodec.shared,
         FloatingToolbarCodec.shared,
         IconCodec.shared,
         IconButtonCodec.shared,

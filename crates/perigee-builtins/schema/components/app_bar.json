@@ -1,0 +1,40 @@
+{
+  "component": "@perigee/app-bar",
+  "luau": "AppBar",
+  "version": "1.0",
+  "doc": "A top app bar: small, or a medium or large flexible bar with the title below its actions.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": {
+    "text": {
+      "text": "title",
+      "role": { "fixed": "title" },
+      "max_lines": "title_lines",
+      "frame": { "metric": "app_bar", "by": "size", "with": "subtitle" }
+    }
+  },
+  "a11y": { "role": "text", "name_from": "title" },
+  "behaviors": ["accessible_name", "toolbar"],
+  "props": [
+    { "id": 1, "name": "title", "type": "string", "required": true },
+    { "id": 2, "name": "subtitle", "type": "string", "default": "", "doc": "Optional line under the title. A host publishes `app_bar.<size>.subtitle` metrics for the taller bar." },
+    { "id": 3, "name": "size", "type": { "choice": ["small", "medium", "large"] }, "default": "small", "doc": "Small is 64 high. Medium (112) and large (120) are the flexible bars." },
+    { "id": 4, "name": "title_lines", "type": { "int": { "min": 1, "max": 3 } }, "default": 1 },
+    { "id": 5, "name": "centered", "type": "bool", "default": false, "effect": "paint", "doc": "Center the title. Applies to every size." },
+    { "id": 6, "name": "navigation", "type": "string", "default": "", "effect": "paint", "doc": "Optional leading icon name, such as `back`, `close` or `menu`." },
+    { "id": 7, "name": "navigation_label", "type": "string", "default": "", "effect": "paint", "doc": "Accessible name for the leading icon." },
+    { "id": 8, "name": "actions", "type": "string", "default": "", "effect": "paint", "doc": "Pipe-delimited (`|`) trailing action icon names." },
+    { "id": 9, "name": "action_labels", "type": "string", "default": "", "effect": "paint", "doc": "Pipe-delimited accessible names aligned with `actions`." },
+    { "id": 10, "name": "scrolled", "type": "bool", "default": false, "effect": "paint", "doc": "Content is scrolled under the bar: use the raised container color." }
+  ],
+  "events": [
+    { "id": 1, "name": "on_navigate" },
+    {
+      "id": 2,
+      "name": "on_action",
+      "payload": [
+        { "id": 1, "name": "index", "type": { "int": { "min": 0 } }, "required": true }
+      ]
+    }
+  ]
+}

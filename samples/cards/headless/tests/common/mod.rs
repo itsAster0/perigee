@@ -157,11 +157,7 @@ pub fn press(rig: &mut Rig, client: &mut Client, what: &str) -> Vec<Op> {
     while node.binding_gen.0 == 0 {
         node = record(client, node.parent.expect("something takes it")).expect("a parent");
     }
-    let event = Event {
-        node: node.id,
-        binding_gen: node.binding_gen,
-        ..client.event(components::button::NAME)
-    };
+    let event = client.press_node(&node);
     client.send(event).expect("room");
     turn(rig, client)
 }

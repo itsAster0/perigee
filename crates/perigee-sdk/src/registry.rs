@@ -652,7 +652,9 @@ impl DesignSelection {
 
 fn collect_required_metrics(spec: &ComponentSpec, out: &mut BTreeSet<String>) {
     match &spec.measure {
-        Measure::Fixed(metric) | Measure::FixedProp { metric, .. } => {
+        Measure::Fixed(metric)
+        | Measure::FixedBy { metric, .. }
+        | Measure::FixedProp { metric, .. } => {
             out.insert(metric.to_string());
         }
         Measure::FramedContainer(frame) => match frame.by {

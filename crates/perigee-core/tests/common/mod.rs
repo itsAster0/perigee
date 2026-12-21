@@ -742,14 +742,14 @@ impl Client {
         }
     }
 
-    /// A press on what is on screen now.
-    pub fn event(&mut self, name: &str) -> Event {
-        let node = self.find(name);
+    /// A press on a specific node on screen.
+    pub fn press_node(&mut self, node: &NodeRecord) -> Event {
+        self.event_on(node, PropSet::new())
+    }
+
+    /// An event on a specific node on screen.
+    pub fn event_on(&mut self, node: &NodeRecord, payload: PropSet) -> Event {
         self.seq += 1;
-        let payload = match name {
-            PAD => [1, 2].map(|id| (PropId(id), PropValue::Number(5.0))).into(),
-            _ => PropSet::new(),
-        };
         Event {
             target: self.target,
             node: node.id,
@@ -759,6 +759,16 @@ impl Client {
             seq: self.seq,
             payload,
         }
+    }
+
+    /// A press on what is on screen now.
+    pub fn event(&mut self, name: &str) -> Event {
+        let node = self.find(name);
+        let payload = match name {
+            PAD => [1, 2].map(|id| (PropId(id), PropValue::Number(5.0))).into(),
+            _ => PropSet::new(),
+        };
+        self.event_on(&node, payload)
     }
 
     pub fn send(&self, event: Event) -> Result<(), Refused> {

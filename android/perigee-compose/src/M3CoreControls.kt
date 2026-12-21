@@ -61,7 +61,7 @@ private val CHIP_METRICS = ChipVariant.entries.associate { variant ->
     "chip.${variant.name.lowercase()}" to ControlMetrics(Edges(extraStart, 8f, extraEnd, 8f), 56f, 40f)
 }
 
-private fun composeIconGlyph(name: String): String = when (name.trim().lowercase().replace('_', '-')) {
+internal fun composeIconGlyph(name: String): String = when (name.trim().lowercase().replace('_', '-')) {
     "+", "add", "plus" -> "+"
     "minus" -> "-"
     "x", "close" -> "×"
@@ -73,7 +73,9 @@ private fun composeIconGlyph(name: String): String = when (name.trim().lowercase
     "arrow-right", "forward" -> "→"
     "star" -> "★"
     "heart" -> "♥"
-    "more" -> "⋯"
+    "more", "more-horizontal" -> "⋯"
+    "more-vertical" -> "⋮"
+    "menu" -> "≡"
     else -> name.trim().take(2).ifEmpty { "•" }
 }
 

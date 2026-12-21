@@ -59,7 +59,8 @@ internal val VIEW_SPLIT_BUTTON_METRICS: Map<String, ControlMetrics> = SplitButto
 
 internal val VIEW_FAB_METRICS: Map<String, ControlMetrics> = mapOf(
     FabSize.Small.metricKey() to ControlMetrics(Edges(16f, 8f, 16f, 8f), 40f, 40f),
-    FabSize.Medium.metricKey() to ControlMetrics(Edges(16f, 12f, 16f, 12f), 56f, 56f),
+    FabSize.Baseline.metricKey() to ControlMetrics(Edges(16f, 12f, 16f, 12f), 56f, 56f),
+    FabSize.Medium.metricKey() to ControlMetrics(Edges(26f, 20f, 26f, 20f), 80f, 80f),
     FabSize.Large.metricKey() to ControlMetrics(Edges(24f, 16f, 24f, 16f), 96f, 96f),
 )
 
@@ -726,7 +727,7 @@ open class PerigeeFloatingToolbarView(context: Context) : PerigeeCanvasGroup(con
     open fun bindToolbar(node: ViewNodeScope<FloatingToolbarProps>) {
         props = node.props
         applySharedStyle(node.shared, node.theme, node.density)
-        elevation = 4f * node.density
+        elevation = if (props.docked) 0f else 4f * node.density
         applyViewAccessibility(
             this,
             resolveAccessibilityMetadata(node.shared, defaultRoleClassName = "android.widget.Toolbar", density = node.density),
@@ -745,7 +746,8 @@ open class PerigeeFloatingToolbarView(context: Context) : PerigeeCanvasGroup(con
         val h = height.toFloat()
         val theme = themeScope
         if (theme != null && w > 0f && h > 0f) {
-            val radius = (min(w, h) / 2f).coerceAtLeast(0f)
+            // A docked toolbar is a flat bar with square corners.
+            val radius = if (props.docked) 0f else (min(w, h) / 2f).coerceAtLeast(0f)
             val (fill, rim) = resolveToolbarColors(theme)
             pillPaint.color = fill
             pillRect.set(0f, 0f, w, h)
@@ -859,7 +861,7 @@ open class PerigeeSplitButtonView(context: Context) : View(context) {
         invalidate()
     }
 
-    protected fun trailingWidthPx(): Float = (44f * hostDensity).coerceAtMost(width * 0.42f)
+    protected open fun trailingWidthPx(): Float = (44f * hostDensity).coerceAtMost(width * 0.42f)
 
     protected fun hitHalf(x: Float): Int {
         val trailingW = trailingWidthPx()
@@ -908,8 +910,8 @@ open class PerigeeSplitButtonView(context: Context) : View(context) {
         return super.onKeyUp(keyCode, event)
     }
 
-    protected fun drawChevron(canvas: Canvas, cx: Float, cy: Float, color: Int, rotationDeg: Float) {
-        val s = 4.5f * hostDensity
+    protected fun drawChevron(canvas: Canvas, cx: Float, cy: Float, color: Int, rotationDeg: Float, scale: Float = 1f) {
+        val s = 4.5f * hostDensity * scale
         canvas.save()
         canvas.rotate(rotationDeg, cx, cy)
         chevronPath.reset()
@@ -1029,14 +1031,16 @@ internal object ViewSplitButtonBinding : ViewComponentBinding<SplitButtonProps> 
 
 internal fun fabCornerRadiusDp(size: FabSize): Float = when (size) {
     FabSize.Small -> Material3ShapeScale.MEDIUM_DP       // 12dp
-    FabSize.Medium -> Material3ShapeScale.LARGE_DP       // 16dp
+    FabSize.Baseline -> Material3ShapeScale.LARGE_DP     // 16dp
+    FabSize.Medium -> Material3ShapeScale.LARGE_INCREASED_DP // 20dp
     FabSize.Large -> Material3ShapeScale.EXTRA_LARGE_DP  // 28dp
 }
 
-/** `FabSmallTokens`, `FabBaselineTokens` and `FabLargeTokens` icon sizes. */
+/** `FabSmallTokens`, `FabBaselineTokens`, `FabMediumTokens` and `FabLargeTokens` icon sizes. */
 internal fun fabIconSizeDp(size: FabSize): Float = when (size) {
     FabSize.Small -> 24f
-    FabSize.Medium -> 24f
+    FabSize.Baseline -> 24f
+    FabSize.Medium -> 28f
     FabSize.Large -> 32f
 }
 

@@ -28,10 +28,12 @@ import dev.perigee.builtins.generated.ButtonSize
 import dev.perigee.builtins.generated.ButtonVariant
 import dev.perigee.builtins.generated.SliderCodec
 import dev.perigee.builtins.generated.SliderProps
+import dev.perigee.builtins.generated.SliderSize
 import dev.perigee.builtins.generated.SwitchCodec
 import dev.perigee.builtins.generated.SwitchProps
 import dev.perigee.builtins.generated.ViewCodec
 import dev.perigee.builtins.generated.ViewProps
+import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -72,6 +74,9 @@ class Material3ViewPlugin : PerigeeViewPlugin {
         registrar.component(ViewMenuBinding(MENU, DESIGN) { Material3MenuView(it) })
         registrar.component(ViewPickerBinding(PICKER, DESIGN) { Material3PickerView(it) })
         registrar.component(ViewNavRailBinding(NAV_RAIL, DESIGN, { Material3NavRailView(it) }, M3_NAV_RAIL_COLLAPSED_METRICS))
+        registrar.component(ViewAppBarBinding(APP_BAR, DESIGN))
+        registrar.component(ViewButtonGroupBinding(BUTTON_GROUP, DESIGN))
+        registrar.component(ViewFabMenuBinding(FAB_MENU, DESIGN))
     }
 
     companion object {
@@ -100,6 +105,9 @@ class Material3ViewPlugin : PerigeeViewPlugin {
         const val MENU: String = "@perigee/m3-menu"
         const val PICKER: String = "@perigee/m3-picker"
         const val NAV_RAIL: String = "@perigee/m3-nav-rail"
+        const val APP_BAR: String = "@perigee/m3-app-bar"
+        const val BUTTON_GROUP: String = "@perigee/m3-button-group"
+        const val FAB_MENU: String = "@perigee/m3-fab-menu"
 
         /** Material 3 Expressive shape corner scale in dp (`ShapeTokens.kt`). */
         const val CORNER_EXTRA_SMALL_DP: Float = Material3ShapeScale.EXTRA_SMALL_DP
@@ -394,7 +402,9 @@ class Material3ButtonView(context: Context) : View(context) {
     }
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconPath = Path()
+    private val shapePath = Path()
     private val rectF = RectF()
+    private var rtlMirror: Boolean = false
     private var lastRippleColor: Int = 0
     private var lastRippleRadius: Float = -1f
 
@@ -408,6 +418,7 @@ class Material3ButtonView(context: Context) : View(context) {
         themeScope = node.theme
         textEnv = node.textEnvironment
         hostDensity = node.density
+        rtlMirror = node.rtl
         onPressCallback = { node.emit(ButtonCodec.onPress()) }
 
         isEnabled = !props.disabled
@@ -528,16 +539,29 @@ class Material3ButtonView(context: Context) : View(context) {
         val restRadius = if (isSquareResting) (spec.squareCornerDp * hostDensity).coerceAtMost(visualH * 0.5f) else visualH * 0.5f
         val pressedRadius = (spec.pressedCornerDp * hostDensity).coerceAtMost(restRadius)
         val radius = restRadius + (pressedRadius - restRadius) * pressMorphProgress.coerceIn(0f, 1f)
+        // In a connected group only the outer corners stay round.
+        val connected = (parent as? PerigeeButtonGroupView)?.connectedPosition(this)?.let { position ->
+            connectedButtonRadii(position, visualH, hostDensity, pressMorphProgress, props.checked, rtlMirror)
+        }
+        fun drawShape(paint: Paint) {
+            if (connected == null) {
+                canvas.drawRoundRect(rectF, radius, radius, paint)
+            } else {
+                shapePath.reset()
+                shapePath.addRoundRect(rectF, connected, Path.Direction.CW)
+                canvas.drawPath(shapePath, paint)
+            }
+        }
 
         if (colors.fill != 0) {
             fillPaint.color = argbWithAlpha(colors.fill, if (props.disabled) 0.12f else 1f)
             rectF.set(0f, top, w, bottom)
-            canvas.drawRoundRect(rectF, radius, radius, fillPaint)
+            drawShape(fillPaint)
         }
         if (pressedVisual && !props.disabled) {
             fillPaint.color = argbWithAlpha(colors.ink, 0.12f)
             rectF.set(0f, top, w, bottom)
-            canvas.drawRoundRect(rectF, radius, radius, fillPaint)
+            drawShape(fillPaint)
         }
 
         val border = when {
@@ -547,11 +571,18 @@ class Material3ButtonView(context: Context) : View(context) {
         }
         if (border != null) {
             val (bw, bc) = border
-            computeBorderGeometry(w, visualH, bw, radius)?.let { g ->
+            if (connected != null) {
                 strokePaint.color = bc
-                strokePaint.strokeWidth = g.strokeWidth
-                rectF.set(g.left, top + g.top, g.right, top + g.bottom)
-                canvas.drawRoundRect(rectF, g.cornerRadius, g.cornerRadius, strokePaint)
+                strokePaint.strokeWidth = bw
+                rectF.set(bw / 2f, top + bw / 2f, w - bw / 2f, bottom - bw / 2f)
+                drawShape(strokePaint)
+            } else {
+                computeBorderGeometry(w, visualH, bw, radius)?.let { g ->
+                    strokePaint.color = bc
+                    strokePaint.strokeWidth = g.strokeWidth
+                    rectF.set(g.left, top + g.top, g.right, top + g.bottom)
+                    canvas.drawRoundRect(rectF, g.cornerRadius, g.cornerRadius, strokePaint)
+                }
             }
         }
 
@@ -600,15 +631,17 @@ internal object Material3ButtonBinding : ViewComponentBinding<ButtonProps> {
     override val metrics: Map<String, ControlMetrics> = buildMap {
         for (variant in ButtonVariant.entries) {
             val horizontal = if (variant == ButtonVariant.Plain) 12f else 24f
-            put(
-                variant.metricKey(),
-                ControlMetrics(inset = Edges(horizontal, 10f, horizontal, 10f), minWidth = 64f, minHeight = 48f),
-            )
+            val small = Material3ButtonSizeSpec.of(ButtonSize.Small)
+            val base = ControlMetrics(inset = Edges(horizontal, 10f, horizontal, 10f), minWidth = 64f, minHeight = 48f)
+            put(variant.metricKey(), base)
+            put("${variant.metricKey()}.icon", base.withLeadingIcon(small.iconDp + small.iconGapDp))
             for (size in ButtonSize.entries) {
                 val spec = Material3ButtonSizeSpec.of(size)
                 val key = material3ButtonMetricKey(variant, size)
                 if (key == variant.metricKey()) continue
-                put(key, spec.metrics())
+                val sized = spec.metrics()
+                put(key, sized)
+                put("$key.icon", sized.withLeadingIcon(spec.iconDp + spec.iconGapDp))
             }
         }
     }
@@ -806,16 +839,53 @@ internal object Material3SwitchBinding : ViewComponentBinding<SwitchProps> {
 
 // --- Material 3 Slider (`@perigee/slider`) ---
 
-private val M3_SLIDER_METRICS = ControlMetrics(Edges(0f, 0f, 0f, 0f), 128f, 48f)
+/**
+ * One Material 3 Expressive slider size: track height, handle height and the track's outer corner.
+ * XSmall is the `SliderTokens` default; the larger sizes follow the Expressive slider scale.
+ */
+internal data class Material3SliderSizeSpec(val trackDp: Float, val handleDp: Float, val cornerDp: Float) {
+    fun metrics(): ControlMetrics = ControlMetrics(Edges(0f, 0f, 0f, 0f), 128f, handleDp.coerceAtLeast(48f))
 
-/** Material 3 slider with rounded active/inactive tracks, discrete stop dots, and vertical pill handle. */
+    companion object {
+        private val XSmall = Material3SliderSizeSpec(16f, 44f, 8f)
+        private val Small = Material3SliderSizeSpec(24f, 44f, 8f)
+        private val Medium = Material3SliderSizeSpec(40f, 52f, 12f)
+        private val Large = Material3SliderSizeSpec(56f, 68f, 16f)
+        private val XLarge = Material3SliderSizeSpec(96f, 108f, 28f)
+
+        fun of(size: SliderSize): Material3SliderSizeSpec = when (size) {
+            SliderSize.Xsmall -> XSmall
+            SliderSize.Small -> Small
+            SliderSize.Medium -> Medium
+            SliderSize.Large -> Large
+            SliderSize.Xlarge -> XLarge
+        }
+    }
+}
+
+private val M3_SLIDER_METRICS: Map<String, ControlMetrics> = buildMap {
+    put("slider", Material3SliderSizeSpec.of(SliderSize.Xsmall).metrics())
+    for (size in SliderSize.entries) {
+        if (size != SliderSize.Xsmall) put("slider.${size.name.lowercase()}", Material3SliderSizeSpec.of(size).metrics())
+    }
+}
+
+/**
+ * Material 3 slider with rounded active/inactive tracks, discrete stop dots and vertical pill
+ * handles. Sizes, a centered active track and a two-handle range follow the Expressive slider.
+ */
 class Material3SliderView(context: Context) : View(context) {
     private var props: SliderProps = SliderCodec.initial
     private var themeScope: ViewTheme = ViewTheme.root { ViewPalette.Material3Light }
     private var hostDensity: Float = 1f
     private var draggingValue: Double? = null
+    private var draggingStart: Double? = null
+
+    /** 0 while idle, 1 when dragging the start handle of a range, 2 for the value handle. */
+    private var dragHandle: Int = 0
     private var onChangeCallback: ((Double) -> Unit)? = null
     private var onCommitCallback: ((Double) -> Unit)? = null
+    private var onRangeCallback: ((Double, Double) -> Unit)? = null
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val rectF = RectF()
 
@@ -829,6 +899,7 @@ class Material3SliderView(context: Context) : View(context) {
         hostDensity = node.density
         onChangeCallback = { v -> node.emit(SliderCodec.onChange(v)) }
         onCommitCallback = { v -> node.emit(SliderCodec.onCommit(v)) }
+        onRangeCallback = { start, value -> node.emit(SliderCodec.onRangeChange(start, value)) }
         isEnabled = !props.disabled
         applyViewAccessibility(
             this,
@@ -848,6 +919,8 @@ class Material3SliderView(context: Context) : View(context) {
         invalidate()
     }
 
+    private val isRange: Boolean get() = props.start?.isFinite() == true
+
     private fun valueForX(x: Float): Double {
         val pad = 2f * hostDensity // half the 4dp handle, matching the drawn track
         val usable = (width - pad * 2f).coerceAtLeast(1f)
@@ -858,19 +931,57 @@ class Material3SliderView(context: Context) : View(context) {
         return lo + (snapped.toDouble() / intervals.toDouble()) * (hi - lo)
     }
 
+    private fun xForValue(value: Double): Float {
+        val (lo, hi) = viewSliderRange(props.min, props.max)
+        val fraction = ((value.coerceIn(lo, hi) - lo) / (hi - lo)).toFloat().coerceIn(0f, 1f)
+        val pad = 2f * hostDensity
+        return pad + fraction * (width - pad * 2f).coerceAtLeast(0f)
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (props.disabled) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
                 val next = valueForX(event.x)
-                draggingValue = next
-                onChangeCallback?.invoke(next)
+                if (isRange) {
+                    val start = draggingStart ?: props.start ?: props.min
+                    val end = draggingValue ?: props.value
+                    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                        // Take the nearer handle; on a tie, the side the touch is on.
+                        val toStart = abs(event.x - xForValue(start))
+                        val toEnd = abs(event.x - xForValue(end))
+                        dragHandle = when {
+                            toStart < toEnd -> 1
+                            toEnd < toStart -> 2
+                            event.x < xForValue(end) -> 1
+                            else -> 2
+                        }
+                    }
+                    if (dragHandle == 1) {
+                        draggingStart = next.coerceAtMost(end)
+                        draggingValue = end
+                    } else {
+                        draggingValue = next.coerceAtLeast(start)
+                        draggingStart = start
+                    }
+                    onRangeCallback?.invoke(draggingStart ?: start, draggingValue ?: end)
+                } else {
+                    dragHandle = 2
+                    draggingValue = next
+                    onChangeCallback?.invoke(next)
+                }
                 invalidate()
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val committed = draggingValue ?: valueForX(event.x)
+                val committed = if (dragHandle == 1) {
+                    draggingStart ?: props.start ?: props.min
+                } else {
+                    draggingValue ?: valueForX(event.x)
+                }
                 draggingValue = null
+                draggingStart = null
+                dragHandle = 0
                 onCommitCallback?.invoke(committed)
                 invalidate()
                 return true
@@ -886,67 +997,109 @@ class Material3SliderView(context: Context) : View(context) {
 
         val fade = if (props.disabled) 0.38f else 1f
         val (lo, hi) = viewSliderRange(props.min, props.max)
-        val current = (draggingValue ?: props.value).coerceIn(lo, hi)
-        val fraction = ((current - lo) / (hi - lo)).toFloat().coerceIn(0f, 1f)
+        fun fractionOf(value: Double): Float = ((value.coerceIn(lo, hi) - lo) / (hi - lo)).toFloat().coerceIn(0f, 1f)
+        val endFraction = fractionOf(draggingValue ?: props.value)
+        val startFraction = when {
+            isRange -> fractionOf(draggingStart ?: props.start ?: lo).coerceAtMost(endFraction)
+            props.centered -> 0.5f
+            else -> 0f
+        }
 
-        // `SliderTokens`: 16dp track, 4×44dp handle (2dp while dragged), 6dp handle gap, 2dp
-        // inside corners next to the handle and a 4dp stop indicator at the track end.
+        // `SliderTokens`: 4dp handle (2dp while dragged), 6dp handle gap, 2dp inside corners next
+        // to a handle and a 4dp stop indicator; the size sets the track, handle and outer corner.
+        val spec = Material3SliderSizeSpec.of(props.size)
         val handleWRest = 4f * hostDensity
         val trackStart = handleWRest / 2f
         val trackEnd = (w - handleWRest / 2f).coerceAtLeast(trackStart)
         val trackCenterY = h / 2f
-        val trackH = (16f * hostDensity).coerceAtMost(h)
-        val trackR = trackH / 2f
+        val trackH = (spec.trackDp * hostDensity).coerceAtMost(h)
+        val half = trackH / 2f
+        val outerR = (spec.cornerDp * hostDensity).coerceAtMost(half)
         val insideR = 2f * hostDensity
-        val handleW = if (draggingValue != null) 2f * hostDensity else handleWRest
-        val handleH = (44f * hostDensity).coerceAtMost(h)
+        val handleH = (spec.handleDp * hostDensity).coerceAtMost(h)
         val gap = 6f * hostDensity
-        val handleCx = trackStart + fraction * (trackEnd - trackStart)
+        fun xOf(fraction: Float): Float = trackStart + fraction * (trackEnd - trackStart)
+        fun handleW(handle: Int): Float = if (dragHandle == handle) 2f * hostDensity else handleWRest
 
         val tokens = Material3ColorTokens.resolve(themeScope)
         val accent = tokens.primary
         val tonal = tokens.secondaryContainer
         val tickR = 2f * hostDensity
 
-        // Active track segment (left of handle gap): full outer corners, small inside corners.
-        val activeRight = (handleCx - handleW / 2f - gap).coerceAtLeast(trackStart)
-        if (activeRight > trackStart) {
-            paint.color = argbWithAlpha(accent, fade)
-            drawTrackSegment(canvas, trackStart, activeRight, trackCenterY, trackR, trackR, insideR)
+        // Handles: the value handle always, and the start handle of a range. A centered slider
+        // has one handle, with the active track between it and the middle.
+        val endX = xOf(endFraction)
+        val startX = if (isRange) xOf(startFraction) else Float.NaN
+        val activeFrom = if (isRange) startX else xOf(startFraction)
+        val activeLo = min(activeFrom, endX)
+        val activeHi = maxOf(activeFrom, endX)
+        val endGap = handleW(2) / 2f + gap
+        val startGap = handleW(1) / 2f + gap
+
+        // Segments of the track: inactive before, active between and inactive after.
+        data class Segment(val left: Float, val right: Float, val active: Boolean, val startR: Float, val endR: Float)
+        val segments = ArrayList<Segment>(3)
+        if (isRange) {
+            segments += Segment(trackStart, startX - startGap, false, outerR, insideR)
+            segments += Segment(startX + startGap, endX - endGap, true, insideR, insideR)
+            segments += Segment(endX + endGap, trackEnd, false, insideR, outerR)
+        } else if (props.centered) {
+            val mid = xOf(0.5f)
+            if (endX >= mid) {
+                segments += Segment(trackStart, mid, false, outerR, 0f)
+                segments += Segment(mid, endX - endGap, true, 0f, insideR)
+                segments += Segment(endX + endGap, trackEnd, false, insideR, outerR)
+            } else {
+                segments += Segment(trackStart, endX - endGap, false, outerR, insideR)
+                segments += Segment(endX + endGap, mid, true, insideR, 0f)
+                segments += Segment(mid, trackEnd, false, 0f, outerR)
+            }
+        } else {
+            segments += Segment(trackStart, endX - endGap, true, outerR, insideR)
+            segments += Segment(endX + endGap, trackEnd, false, insideR, outerR)
+        }
+        for (segment in segments) {
+            if (segment.right - segment.left <= 0.5f) continue
+            paint.color = argbWithAlpha(if (segment.active) accent else tonal, fade)
+            drawTrackSegment(canvas, segment.left, segment.right, trackCenterY, half, segment.startR, segment.endR)
         }
 
-        // Inactive track segment (right of handle gap).
-        val inactiveLeft = (handleCx + handleW / 2f + gap).coerceAtMost(trackEnd)
-        if (trackEnd > inactiveLeft) {
-            paint.color = argbWithAlpha(tonal, fade)
-            drawTrackSegment(canvas, inactiveLeft, trackEnd, trackCenterY, trackR, insideR, trackR)
-        }
-
-        // Ticks: `secondaryContainer` on the active track and `primary` on the inactive one.
+        // Ticks: `secondaryContainer` on the active track and `primary` on the inactive one,
+        // hidden next to a handle.
+        fun nearHandle(x: Float): Boolean =
+            abs(x - endX) < endGap + tickR || (isRange && abs(x - startX) < startGap + tickR)
         val step = props.step
-        val hiddenNearHandle = handleW / 2f + gap + tickR
         if (step != null && step.isFinite() && step > 0.0) {
             val intervals = viewSliderIntervals(props.min, props.max, step).coerceAtMost(24)
-            val inset = trackR
+            val inset = half
             for (i in 0..intervals) {
                 val x = trackStart + inset + (i.toFloat() / intervals.toFloat()) * (trackEnd - trackStart - inset * 2f)
-                if (kotlin.math.abs(x - handleCx) < hiddenNearHandle) continue
-                paint.color = argbWithAlpha(if (x < handleCx) tonal else accent, fade)
+                if (nearHandle(x)) continue
+                val onActive = x in activeLo..activeHi
+                paint.color = argbWithAlpha(if (onActive) tonal else accent, fade)
                 canvas.drawCircle(x, trackCenterY, tickR, paint)
             }
         } else {
-            // Continuous sliders keep one stop indicator at the end of the track.
-            val stopX = trackEnd - trackR
-            if (stopX - handleCx >= hiddenNearHandle) {
+            // Continuous sliders keep a stop indicator at each inactive end of the track.
+            val stops = buildList {
+                add(trackEnd - half)
+                if (isRange || props.centered) add(trackStart + half)
+            }
+            for (x in stops) {
+                if (nearHandle(x) || x in activeLo..activeHi) continue
                 paint.color = argbWithAlpha(accent, fade)
-                canvas.drawCircle(stopX, trackCenterY, tickR, paint)
+                canvas.drawCircle(x, trackCenterY, tickR, paint)
             }
         }
 
-        // Material 3 vertical pill handle.
+        // Material 3 vertical pill handles.
         paint.color = argbWithAlpha(accent, fade)
-        rectF.set(handleCx - handleW / 2f, trackCenterY - handleH / 2f, handleCx + handleW / 2f, trackCenterY + handleH / 2f)
-        canvas.drawRoundRect(rectF, handleW / 2f, handleW / 2f, paint)
+        fun drawHandle(cx: Float, handleWidth: Float) {
+            rectF.set(cx - handleWidth / 2f, trackCenterY - handleH / 2f, cx + handleWidth / 2f, trackCenterY + handleH / 2f)
+            canvas.drawRoundRect(rectF, handleWidth / 2f, handleWidth / 2f, paint)
+        }
+        if (isRange) drawHandle(startX, handleW(1))
+        drawHandle(endX, handleW(2))
     }
 
     private val trackPath = Path()
@@ -980,7 +1133,7 @@ internal object Material3SliderBinding : ViewComponentBinding<SliderProps> {
     override val id = Material3ViewPlugin.SLIDER
     override val design = Material3ViewPlugin.DESIGN
     override val behaviors = listOf("accessible_name", "adjustable", "disabled", "focus", "keyboard")
-    override val metrics = mapOf("slider" to M3_SLIDER_METRICS)
+    override val metrics = M3_SLIDER_METRICS
 
     override fun createView(context: Context): View = Material3SliderView(context)
 

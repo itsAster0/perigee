@@ -1375,7 +1375,7 @@ class ViewRendererTest {
         )
         assertEquals("tnum", resolved.fontFeatureSettings)
 
-        // Full 30-control registry swaps cleanly to Material 3 Expressive and back.
+        // Full 34-control registry swaps cleanly to Material 3 Expressive and back.
         val registry = ViewPlatformRegistry(
             plugins = listOf(ViewBuiltinsPlugin(), Material3ViewPlugin(), RetroViewPlugin()),
             design = ViewBuiltinsPlugin.DESIGN,
@@ -1384,9 +1384,12 @@ class ViewRendererTest {
             .filter { it.design == ViewBuiltinsPlugin.DESIGN }
             .sortedBy { it.component }
             .map { ComponentChoice(it.component, it.id) }
-        assertEquals(31, choices.size)
+        assertEquals(34, choices.size)
 
         val m3 = registry.resolve(choices, design = Material3ViewPlugin.DESIGN).associate { it.codec.name to it.id }
+        assertEquals(Material3ViewPlugin.APP_BAR, m3["@perigee/app-bar"])
+        assertEquals(Material3ViewPlugin.BUTTON_GROUP, m3["@perigee/button-group"])
+        assertEquals(Material3ViewPlugin.FAB_MENU, m3["@perigee/fab-menu"])
         assertEquals(ViewBuiltinsPlugin.PAGER, m3["@perigee/pager"])
         assertEquals(Material3ViewPlugin.VIEW, m3["@perigee/view"])
         assertEquals(Material3ViewPlugin.BUTTON, m3["@perigee/button"])

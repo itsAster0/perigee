@@ -19,12 +19,25 @@ import androidx.compose.ui.graphics.Color
 
 /** The final style for a text, without its colour. Whoever measures or draws gets it from here. */
 fun textStyleFor(recipe: TextRecipe, text: TextEnvironment): TextStyle {
-    val role = when (recipe.role) {
+    val base = when (recipe.role) {
         TypeRole.Body -> text.styles.body
         TypeRole.Title -> text.styles.title
         TypeRole.Label -> text.styles.label
         TypeRole.Display -> text.styles.display
         TypeRole.Headline -> text.styles.headline
+    }
+    // A control that draws its label in its own type, such as a large button or app bar, keeps
+    // the role's family and features but takes its size, line height, tracking and weight.
+    val label = recipe.control?.let { text.metrics.controls[it]?.label }
+    val role = if (label == null) {
+        base
+    } else {
+        base.copy(
+            fontSize = label.sizeSp.sp,
+            lineHeight = label.lineHeightSp.sp,
+            letterSpacing = label.trackingSp.sp,
+            fontWeight = FontWeight(label.weight),
+        )
     }
     return role.copy(
         fontSize = recipe.size.sp(role.fontSize),

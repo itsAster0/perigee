@@ -280,8 +280,9 @@ internal object MenuBinding : ComponentBinding<MenuProps> {
     @Composable
     override fun Render(node: NodeScope<MenuProps>, modifier: Modifier) {
         val props = node.props
+        // An item that is only `-` starts a new group; indices count it, so they match `icons`.
         val items = splitDelimited(props.items)
-        if (!props.open || items.isEmpty()) return
+        if (!props.open || items.none { it != "-" }) return
         val theme = LocalTheme.current
         Box(
             modifier = modifier
@@ -300,6 +301,18 @@ internal object MenuBinding : ComponentBinding<MenuProps> {
             ) {
                 Column(modifier = Modifier.padding(vertical = 8.dp)) {
                     items.forEachIndexed { idx, label ->
+                        if (label == "-") {
+                            if (idx > 0 && idx < items.lastIndex) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp)
+                                        .height(1.dp)
+                                        .background(theme.resolve(ColorRole.Outline, ColorPart.Fill).copy(alpha = 0.4f)),
+                                )
+                            }
+                            return@forEachIndexed
+                        }
                         val isSelected = label == props.selected && props.selected.isNotEmpty()
                         val rowBg = if (isSelected) theme.resolve(ColorRole.Secondary, ColorPart.Fill) else Color.Transparent
                         val rowInk = if (isSelected) theme.resolve(ColorRole.Secondary, ColorPart.Ink) else theme.resolve(ColorRole.Surface, ColorPart.Ink)

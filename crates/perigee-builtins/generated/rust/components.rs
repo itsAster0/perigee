@@ -12,7 +12,58 @@ pub const SCRIPT: &str = include_str!("../luau/builtins.luau");
 
 /// Every component of this plugin.
 pub fn components() -> Vec<ComponentSpec> {
-    vec![button::spec(), checkbox::spec(), chip::spec(), dialog::spec(), fab::spec(), floating_toolbar::spec(), icon::spec(), icon_button::spec(), image::spec(), list::spec(), loading_indicator::spec(), menu::spec(), nav_rail::spec(), pager::spec(), picker::spec(), progress::spec(), radio::spec(), screen::spec(), scroll::spec(), search_bar::spec(), segmented::spec(), sheet::spec(), slider::spec(), snackbar::spec(), split_button::spec(), stack::spec(), switch::spec(), tabs::spec(), text::spec(), text_input::spec(), view::spec()]
+    vec![app_bar::spec(), button::spec(), button_group::spec(), checkbox::spec(), chip::spec(), dialog::spec(), fab::spec(), fab_menu::spec(), floating_toolbar::spec(), icon::spec(), icon_button::spec(), image::spec(), list::spec(), loading_indicator::spec(), menu::spec(), nav_rail::spec(), pager::spec(), picker::spec(), progress::spec(), radio::spec(), screen::spec(), scroll::spec(), search_bar::spec(), segmented::spec(), sheet::spec(), slider::spec(), snackbar::spec(), split_button::spec(), stack::spec(), switch::spec(), tabs::spec(), text::spec(), text_input::spec(), view::spec()]
+}
+
+/// A top app bar: small, or a medium or large flexible bar with the title below its actions.
+pub mod app_bar {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/app-bar";
+    pub const TITLE: PropId = PropId(1);
+    pub const SUBTITLE: PropId = PropId(2);
+    pub const SIZE: PropId = PropId(3);
+    pub const TITLE_LINES: PropId = PropId(4);
+    pub const CENTERED: PropId = PropId(5);
+    pub const NAVIGATION: PropId = PropId(6);
+    pub const NAVIGATION_LABEL: PropId = PropId(7);
+    pub const ACTIONS: PropId = PropId(8);
+    pub const ACTION_LABELS: PropId = PropId(9);
+    pub const SCROLLED: PropId = PropId(10);
+    pub const ON_NAVIGATE: EventId = EventId(1);
+    pub const ON_ACTION: EventId = EventId(2);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x34a9f65f1c09e318,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "title", Kind::Str).required(),
+                PropSpec::new(2, "subtitle", Kind::Str).default(PropValue::Str("".into())),
+                PropSpec::new(3, "size", Kind::Choice(vec!["small".into(), "medium".into(), "large".into()])).default(PropValue::Choice(0)),
+                PropSpec::new(4, "title_lines", Kind::Int { min: 1, max: 3 }).default(PropValue::Int(1)),
+                PropSpec::new(5, "centered", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(6, "navigation", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(7, "navigation_label", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(8, "actions", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(9, "action_labels", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(10, "scrolled", Kind::Bool).paint().default(PropValue::Bool(false)),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_navigate".into(), payload: vec![], positional: false },
+                EventSpec { id: EventId(2), name: "on_action".into(), payload: vec![PropSpec::new(1, "index", Kind::Int { min: 0, max: i32::MAX }).required()], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Title), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: Some(PropId(4)), ellipsis: None, tabular_nums: None, frame: Some(Frame { metric: "app_bar".into(), by: Some(PropId(3)), refine: None, with: Some(PropId(2)) }) }),
+            a11y: A11ySpec { role: A11yRole::Text, name_from: Some(PropId(1)) },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into(), "toolbar".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
 }
 
 /// The platform's own button.
@@ -35,7 +86,7 @@ pub mod button {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x31d955057b1bd50f,
+            fingerprint: 0x4d040c4681fed0d6,
             groups: vec![Group::Item],
             props: vec![
                 PropSpec::new(1, "label", Kind::Str).required(),
@@ -44,7 +95,7 @@ pub mod button {
                 PropSpec::new(4, "destructive", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(5, "size", Kind::Choice(vec!["xsmall".into(), "small".into(), "medium".into(), "large".into(), "xlarge".into()])).default(PropValue::Choice(1)),
                 PropSpec::new(6, "shape", Kind::Choice(vec!["round".into(), "square".into()])).paint().default(PropValue::Choice(0)),
-                PropSpec::new(7, "icon", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(7, "icon", Kind::Str).default(PropValue::Str("".into())),
                 PropSpec::new(8, "checked", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(9, "toggle", Kind::Bool).paint().default(PropValue::Bool(false)),
             ],
@@ -52,11 +103,46 @@ pub mod button {
                 EventSpec { id: EventId(1), name: "on_press".into(), payload: vec![], positional: false },
             ],
             children: ChildRule::None,
-            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, tabular_nums: None, frame: Some(Frame { metric: "button".into(), by: Some(PropId(2)), refine: Some(PropId(5)) }) }),
+            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, tabular_nums: None, frame: Some(Frame { metric: "button".into(), by: Some(PropId(2)), refine: Some(PropId(5)), with: Some(PropId(7)) }) }),
             a11y: A11ySpec { role: A11yRole::Button, name_from: Some(PropId(1)) },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "disabled".into(), "focus".into(), "keyboard".into(), "press".into()],
             variants: Some(Variants { prop: PropId(2), fallbacks: vec![("outlined".into(), "tonal".into())] }),
+            grants: vec![],
+        }
+    }
+}
+
+/// A row of buttons. Connected groups join their buttons; with overflow, buttons that don't fit move behind a menu button.
+pub mod button_group {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/button-group";
+    pub const CONNECTED: PropId = PropId(1);
+    pub const OVERFLOW: PropId = PropId(2);
+    pub const OVERFLOW_LABEL: PropId = PropId(3);
+    pub const ON_OVERFLOW: EventId = EventId(1);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x0b2fd64b61f31577,
+            groups: vec![Group::Container, Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "connected", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(2, "overflow", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(3, "overflow_label", Kind::Str).paint().default(PropValue::Str("".into())),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_overflow".into(), payload: vec![PropSpec::new(1, "first", Kind::Int { min: 0, max: i32::MAX }).required()], positional: false },
+            ],
+            children: ChildRule::Many,
+            measure: Measure::Container,
+            a11y: A11ySpec { role: A11yRole::None, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into(), "toolbar".into()],
+            variants: None,
             grants: vec![],
         }
     }
@@ -130,7 +216,7 @@ pub mod chip {
                 EventSpec { id: EventId(2), name: "on_dismiss".into(), payload: vec![], positional: false },
             ],
             children: ChildRule::None,
-            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, tabular_nums: None, frame: Some(Frame { metric: "chip".into(), by: Some(PropId(2)), refine: None }) }),
+            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, tabular_nums: None, frame: Some(Frame { metric: "chip".into(), by: Some(PropId(2)), refine: None, with: None }) }),
             a11y: A11ySpec { role: A11yRole::Button, name_from: Some(PropId(1)) },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "disabled".into(), "focus".into(), "keyboard".into(), "press".into()],
@@ -177,7 +263,7 @@ pub mod dialog {
     }
 }
 
-/// A floating action button in small, medium, large, or extended form.
+/// A floating action button in small, baseline (56), medium (80), large (96), or extended form.
 pub mod fab {
     use super::*;
 
@@ -193,12 +279,12 @@ pub mod fab {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x0c57c79d94401ca5,
+            fingerprint: 0x47da09a939219b4b,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "label", Kind::Str).default(PropValue::Str("".into())),
                 PropSpec::new(2, "icon", Kind::Str).paint().default(PropValue::Str("+".into())),
-                PropSpec::new(3, "size", Kind::Choice(vec!["small".into(), "medium".into(), "large".into()])).default(PropValue::Choice(1)),
+                PropSpec::new(3, "size", Kind::Choice(vec!["small".into(), "baseline".into(), "medium".into(), "large".into()])).default(PropValue::Choice(1)),
                 PropSpec::new(4, "variant", Kind::Choice(vec!["primary".into(), "secondary".into(), "tertiary".into(), "surface".into()])).paint().default(PropValue::Choice(0)),
                 PropSpec::new(5, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
             ],
@@ -206,7 +292,7 @@ pub mod fab {
                 EventSpec { id: EventId(1), name: "on_press".into(), payload: vec![], positional: false },
             ],
             children: ChildRule::None,
-            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, tabular_nums: None, frame: Some(Frame { metric: "fab".into(), by: Some(PropId(3)), refine: None }) }),
+            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, tabular_nums: None, frame: Some(Frame { metric: "fab".into(), by: Some(PropId(3)), refine: None, with: None }) }),
             a11y: A11ySpec { role: A11yRole::Button, name_from: Some(PropId(1)) },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "disabled".into(), "focus".into(), "keyboard".into(), "press".into()],
@@ -216,7 +302,50 @@ pub mod fab {
     }
 }
 
-/// A floating pill toolbar container for contextual actions.
+/// A toggle FAB that opens a column of labelled actions above it.
+pub mod fab_menu {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/fab-menu";
+    pub const OPEN: PropId = PropId(1);
+    pub const ITEMS: PropId = PropId(2);
+    pub const ICONS: PropId = PropId(3);
+    pub const ICON: PropId = PropId(4);
+    pub const LABEL: PropId = PropId(5);
+    pub const VARIANT: PropId = PropId(6);
+    pub const ON_TOGGLE: EventId = EventId(1);
+    pub const ON_SELECT: EventId = EventId(2);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x5f3fb6b9293c6ded,
+            groups: vec![Group::Item],
+            props: vec![
+                PropSpec::new(1, "open", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(2, "items", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(3, "icons", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(4, "icon", Kind::Str).paint().default(PropValue::Str("add".into())),
+                PropSpec::new(5, "label", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(6, "variant", Kind::Choice(vec!["primary".into(), "secondary".into(), "tertiary".into()])).paint().default(PropValue::Choice(0)),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_toggle".into(), payload: vec![PropSpec::new(1, "open", Kind::Bool).required()], positional: false },
+                EventSpec { id: EventId(2), name: "on_select".into(), payload: vec![PropSpec::new(1, "value", Kind::Str).required(), PropSpec::new(2, "index", Kind::Int { min: 0, max: i32::MAX }).required()], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Fixed("fab_menu".into()),
+            a11y: A11ySpec { role: A11yRole::Button, name_from: Some(PropId(5)) },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into(), "menu".into(), "press".into(), "toggle".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
+/// A floating pill toolbar, or a docked bar, for contextual actions.
 pub mod floating_toolbar {
     use super::*;
 
@@ -224,17 +353,19 @@ pub mod floating_toolbar {
     pub const ORIENTATION: PropId = PropId(1);
     pub const VIBRANT: PropId = PropId(2);
     pub const EXPANDED: PropId = PropId(3);
+    pub const DOCKED: PropId = PropId(4);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x235ba197a953f73d,
+            fingerprint: 0x2c1445050af25d65,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "orientation", Kind::Choice(vec!["horizontal".into(), "vertical".into()])).default(PropValue::Choice(0)),
                 PropSpec::new(2, "vibrant", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(3, "expanded", Kind::Bool).paint().default(PropValue::Bool(true)),
+                PropSpec::new(4, "docked", Kind::Bool).paint().default(PropValue::Bool(false)),
             ],
             events: vec![
             ],
@@ -451,6 +582,7 @@ pub mod menu {
     pub const ITEMS: PropId = PropId(2);
     pub const ICONS: PropId = PropId(3);
     pub const SELECTED: PropId = PropId(4);
+    pub const VIBRANT: PropId = PropId(5);
     pub const ON_SELECT: EventId = EventId(1);
     pub const ON_DISMISS: EventId = EventId(2);
 
@@ -458,13 +590,14 @@ pub mod menu {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x064dc0a88ef5cbd1,
+            fingerprint: 0x2292009c2a4d26a0,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "open", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(2, "items", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(3, "icons", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(4, "selected", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(5, "vibrant", Kind::Bool).paint().default(PropValue::Bool(false)),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_select".into(), payload: vec![PropSpec::new(1, "value", Kind::Str).required(), PropSpec::new(2, "index", Kind::Int { min: 0, max: i32::MAX }).required()], positional: false },
@@ -877,7 +1010,7 @@ pub mod sheet {
     }
 }
 
-/// A native continuous or stepped value slider.
+/// A native continuous, stepped, centered or range slider.
 pub mod slider {
     use super::*;
 
@@ -887,14 +1020,18 @@ pub mod slider {
     pub const MAX: PropId = PropId(3);
     pub const STEP: PropId = PropId(4);
     pub const DISABLED: PropId = PropId(5);
+    pub const SIZE: PropId = PropId(6);
+    pub const CENTERED: PropId = PropId(7);
+    pub const START: PropId = PropId(8);
     pub const ON_CHANGE: EventId = EventId(1);
     pub const ON_COMMIT: EventId = EventId(2);
+    pub const ON_RANGE_CHANGE: EventId = EventId(3);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x2c1688696043d9e4,
+            fingerprint: 0x707fadad2e018581,
             groups: vec![Group::Item],
             props: vec![
                 PropSpec::new(1, "value", Kind::Number { min: f64::MIN, max: f64::MAX }).paint().default(PropValue::Number(0.0)),
@@ -902,13 +1039,17 @@ pub mod slider {
                 PropSpec::new(3, "max", Kind::Number { min: f64::MIN, max: f64::MAX }).paint().default(PropValue::Number(1.0)),
                 PropSpec::new(4, "step", Kind::Number { min: 0.0, max: f64::MAX }).paint(),
                 PropSpec::new(5, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(6, "size", Kind::Choice(vec!["xsmall".into(), "small".into(), "medium".into(), "large".into(), "xlarge".into()])).default(PropValue::Choice(0)),
+                PropSpec::new(7, "centered", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(8, "start", Kind::Number { min: f64::MIN, max: f64::MAX }).paint(),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_change".into(), payload: vec![PropSpec::new(1, "value", Kind::Number { min: f64::MIN, max: f64::MAX }).required()], positional: false },
                 EventSpec { id: EventId(2), name: "on_commit".into(), payload: vec![PropSpec::new(1, "value", Kind::Number { min: f64::MIN, max: f64::MAX }).required()], positional: false },
+                EventSpec { id: EventId(3), name: "on_range_change".into(), payload: vec![PropSpec::new(1, "start", Kind::Number { min: f64::MIN, max: f64::MAX }).required(), PropSpec::new(2, "value", Kind::Number { min: f64::MIN, max: f64::MAX }).required()], positional: false },
             ],
             children: ChildRule::None,
-            measure: Measure::Fixed("slider".into()),
+            measure: Measure::FixedBy { metric: "slider".into(), by: PropId(6) },
             a11y: A11ySpec { role: A11yRole::Slider, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "adjustable".into(), "disabled".into(), "focus".into(), "keyboard".into()],
@@ -967,6 +1108,7 @@ pub mod split_button {
     pub const EXPANDED: PropId = PropId(3);
     pub const DISABLED: PropId = PropId(4);
     pub const TOGGLE_LABEL: PropId = PropId(5);
+    pub const SIZE: PropId = PropId(6);
     pub const ON_PRESS: EventId = EventId(1);
     pub const ON_TOGGLE: EventId = EventId(2);
 
@@ -974,7 +1116,7 @@ pub mod split_button {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x3f5920f93d991a58,
+            fingerprint: 0x6ad6043bd125a013,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "label", Kind::Str).required(),
@@ -982,13 +1124,14 @@ pub mod split_button {
                 PropSpec::new(3, "expanded", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(4, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(5, "toggle_label", Kind::Str).paint(),
+                PropSpec::new(6, "size", Kind::Choice(vec!["xsmall".into(), "small".into(), "medium".into(), "large".into(), "xlarge".into()])).default(PropValue::Choice(1)),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_press".into(), payload: vec![], positional: false },
                 EventSpec { id: EventId(2), name: "on_toggle".into(), payload: vec![PropSpec::new(1, "expanded", Kind::Bool).required()], positional: false },
             ],
             children: ChildRule::None,
-            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, tabular_nums: None, frame: Some(Frame { metric: "split_button".into(), by: Some(PropId(2)), refine: None }) }),
+            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, tabular_nums: None, frame: Some(Frame { metric: "split_button".into(), by: Some(PropId(2)), refine: Some(PropId(6)), with: None }) }),
             a11y: A11ySpec { role: A11yRole::Button, name_from: Some(PropId(1)) },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "disabled".into(), "focus".into(), "keyboard".into(), "press".into(), "toggle".into()],

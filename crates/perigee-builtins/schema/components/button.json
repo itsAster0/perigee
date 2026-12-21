@@ -9,7 +9,7 @@
     "text": {
       "text": "label",
       "role": { "fixed": "label" },
-      "frame": { "metric": "button", "by": "variant", "refine": "size" }
+      "frame": { "metric": "button", "by": "variant", "refine": "size", "with": "icon" }
     }
   },
   "a11y": { "role": "button", "name_from": "label" },
@@ -22,7 +22,7 @@
     { "id": 4, "name": "destructive", "type": "bool", "default": false, "effect": "paint", "doc": "The action deletes or can't be undone. Any variant can be destructive." },
     { "id": 5, "name": "size", "type": { "choice": ["xsmall", "small", "medium", "large", "xlarge"] }, "default": "small", "doc": "Material 3 Expressive button size scale. A host that sizes buttons publishes `button.<variant>.<size>` metrics." },
     { "id": 6, "name": "shape", "type": { "choice": ["round", "square"] }, "default": "round", "effect": "paint", "doc": "Resting shape: round (pill) or square (rounded corner scale)." },
-    { "id": 7, "name": "icon", "type": "string", "default": "", "effect": "paint", "doc": "Optional leading vector icon name." },
+    { "id": 7, "name": "icon", "type": "string", "default": "", "doc": "Optional leading vector icon name. A host that sizes the icon publishes `button.<variant>[.<size>].icon` metrics." },
     { "id": 8, "name": "checked", "type": "bool", "default": false, "effect": "paint", "doc": "Toggle checked state with expressive shape and color morph." },
     { "id": 9, "name": "toggle", "type": "bool", "default": false, "effect": "paint", "doc": "Draw as a toggle button. Unchecked, it uses the neutral container; `checked` selects it." }
   ],

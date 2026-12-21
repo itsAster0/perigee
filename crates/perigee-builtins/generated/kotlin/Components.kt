@@ -15,6 +15,63 @@ import dev.perigee.api.Space
 import dev.perigee.api.TextSpan
 import dev.perigee.api.UnknownPropException
 
+public enum class AppBarSize { Small, Medium, Large }
+
+/** A top app bar: small, or a medium or large flexible bar with the title below its actions. */
+public data class AppBarProps(
+    val title: String = "",
+    val subtitle: String = "",
+    val size: AppBarSize = AppBarSize.Small,
+    val titleLines: Int = 1,
+    val centered: Boolean = false,
+    val navigation: String = "",
+    val navigationLabel: String = "",
+    val actions: String = "",
+    val actionLabels: String = "",
+    val scrolled: Boolean = false,
+)
+
+public object AppBarCodec : ComponentCodec<AppBarProps> {
+    override val name: String = "@perigee/app-bar"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 3794835049389089560L
+    override val initial: AppBarProps = AppBarProps()
+    public const val ON_NAVIGATE: Int = 1
+    public const val ON_ACTION: Int = 2
+
+    override fun set(props: AppBarProps, id: Int, value: PropValue): AppBarProps = when (id) {
+        1 -> props.copy(title = value.string())
+        2 -> props.copy(subtitle = value.string())
+        3 -> props.copy(size = value.choice(AppBarSize.entries))
+        4 -> props.copy(titleLines = value.int())
+        5 -> props.copy(centered = value.bool())
+        6 -> props.copy(navigation = value.string())
+        7 -> props.copy(navigationLabel = value.string())
+        8 -> props.copy(actions = value.string())
+        9 -> props.copy(actionLabels = value.string())
+        10 -> props.copy(scrolled = value.bool())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: AppBarProps, id: Int): AppBarProps = when (id) {
+        1 -> props.copy(title = initial.title)
+        2 -> props.copy(subtitle = initial.subtitle)
+        3 -> props.copy(size = initial.size)
+        4 -> props.copy(titleLines = initial.titleLines)
+        5 -> props.copy(centered = initial.centered)
+        6 -> props.copy(navigation = initial.navigation)
+        7 -> props.copy(navigationLabel = initial.navigationLabel)
+        8 -> props.copy(actions = initial.actions)
+        9 -> props.copy(actionLabels = initial.actionLabels)
+        10 -> props.copy(scrolled = initial.scrolled)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onNavigate(): EventPayload = EventPayload.of(ON_NAVIGATE)
+
+    public fun onAction(index: Int): EventPayload = EventPayload.of(ON_ACTION, 1 to index)
+}
+
 public enum class ButtonVariant { Filled, Tonal, Outlined, Plain }
 
 public enum class ButtonSize { Xsmall, Small, Medium, Large, Xlarge }
@@ -37,7 +94,7 @@ public data class ButtonProps(
 public object ButtonCodec : ComponentCodec<ButtonProps> {
     override val name: String = "@perigee/button"
     override val version: String = "1.0"
-    override val fingerprint: Long = 3591995659833300239L
+    override val fingerprint: Long = 5549574137795498198L
     override val initial: ButtonProps = ButtonProps()
     public const val ON_PRESS: Int = 1
 
@@ -68,6 +125,37 @@ public object ButtonCodec : ComponentCodec<ButtonProps> {
     }
 
     public fun onPress(): EventPayload = EventPayload.of(ON_PRESS)
+}
+
+/** A row of buttons. Connected groups join their buttons; with overflow, buttons that don't fit move behind a menu button. */
+public data class ButtonGroupProps(
+    val connected: Boolean = false,
+    val overflow: Boolean = false,
+    val overflowLabel: String = "",
+)
+
+public object ButtonGroupCodec : ComponentCodec<ButtonGroupProps> {
+    override val name: String = "@perigee/button-group"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 806098477576820087L
+    override val initial: ButtonGroupProps = ButtonGroupProps()
+    public const val ON_OVERFLOW: Int = 1
+
+    override fun set(props: ButtonGroupProps, id: Int, value: PropValue): ButtonGroupProps = when (id) {
+        1 -> props.copy(connected = value.bool())
+        2 -> props.copy(overflow = value.bool())
+        3 -> props.copy(overflowLabel = value.string())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: ButtonGroupProps, id: Int): ButtonGroupProps = when (id) {
+        1 -> props.copy(connected = initial.connected)
+        2 -> props.copy(overflow = initial.overflow)
+        3 -> props.copy(overflowLabel = initial.overflowLabel)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onOverflow(first: Int): EventPayload = EventPayload.of(ON_OVERFLOW, 1 to first)
 }
 
 public enum class CheckboxChecked { Off, On, Mixed }
@@ -184,15 +272,15 @@ public object DialogCodec : ComponentCodec<DialogProps> {
     public fun onBackBlocked(): EventPayload = EventPayload.of(ON_BACK_BLOCKED)
 }
 
-public enum class FabSize { Small, Medium, Large }
+public enum class FabSize { Small, Baseline, Medium, Large }
 
 public enum class FabVariant { Primary, Secondary, Tertiary, Surface }
 
-/** A floating action button in small, medium, large, or extended form. */
+/** A floating action button in small, baseline (56), medium (80), large (96), or extended form. */
 public data class FabProps(
     val label: String = "",
     val icon: String = "+",
-    val size: FabSize = FabSize.Medium,
+    val size: FabSize = FabSize.Baseline,
     val variant: FabVariant = FabVariant.Primary,
     val disabled: Boolean = false,
 )
@@ -200,7 +288,7 @@ public data class FabProps(
 public object FabCodec : ComponentCodec<FabProps> {
     override val name: String = "@perigee/fab"
     override val version: String = "1.0"
-    override val fingerprint: Long = 889398931039984805L
+    override val fingerprint: Long = 5177461344028433227L
     override val initial: FabProps = FabProps()
     public const val ON_PRESS: Int = 1
 
@@ -225,25 +313,72 @@ public object FabCodec : ComponentCodec<FabProps> {
     public fun onPress(): EventPayload = EventPayload.of(ON_PRESS)
 }
 
+public enum class FabMenuVariant { Primary, Secondary, Tertiary }
+
+/** A toggle FAB that opens a column of labelled actions above it. */
+public data class FabMenuProps(
+    val open: Boolean = false,
+    val items: String = "",
+    val icons: String = "",
+    val icon: String = "add",
+    val label: String = "",
+    val variant: FabMenuVariant = FabMenuVariant.Primary,
+)
+
+public object FabMenuCodec : ComponentCodec<FabMenuProps> {
+    override val name: String = "@perigee/fab-menu"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 6863405263512956397L
+    override val initial: FabMenuProps = FabMenuProps()
+    public const val ON_TOGGLE: Int = 1
+    public const val ON_SELECT: Int = 2
+
+    override fun set(props: FabMenuProps, id: Int, value: PropValue): FabMenuProps = when (id) {
+        1 -> props.copy(open = value.bool())
+        2 -> props.copy(items = value.string())
+        3 -> props.copy(icons = value.string())
+        4 -> props.copy(icon = value.string())
+        5 -> props.copy(label = value.string())
+        6 -> props.copy(variant = value.choice(FabMenuVariant.entries))
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: FabMenuProps, id: Int): FabMenuProps = when (id) {
+        1 -> props.copy(open = initial.open)
+        2 -> props.copy(items = initial.items)
+        3 -> props.copy(icons = initial.icons)
+        4 -> props.copy(icon = initial.icon)
+        5 -> props.copy(label = initial.label)
+        6 -> props.copy(variant = initial.variant)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onToggle(open: Boolean): EventPayload = EventPayload.of(ON_TOGGLE, 1 to open)
+
+    public fun onSelect(value: String, index: Int): EventPayload = EventPayload.of(ON_SELECT, 1 to value, 2 to index)
+}
+
 public enum class FloatingToolbarOrientation { Horizontal, Vertical }
 
-/** A floating pill toolbar container for contextual actions. */
+/** A floating pill toolbar, or a docked bar, for contextual actions. */
 public data class FloatingToolbarProps(
     val orientation: FloatingToolbarOrientation = FloatingToolbarOrientation.Horizontal,
     val vibrant: Boolean = false,
     val expanded: Boolean = true,
+    val docked: Boolean = false,
 )
 
 public object FloatingToolbarCodec : ComponentCodec<FloatingToolbarProps> {
     override val name: String = "@perigee/floating-toolbar"
     override val version: String = "1.0"
-    override val fingerprint: Long = 2547807686961133373L
+    override val fingerprint: Long = 3176239525163851109L
     override val initial: FloatingToolbarProps = FloatingToolbarProps()
 
     override fun set(props: FloatingToolbarProps, id: Int, value: PropValue): FloatingToolbarProps = when (id) {
         1 -> props.copy(orientation = value.choice(FloatingToolbarOrientation.entries))
         2 -> props.copy(vibrant = value.bool())
         3 -> props.copy(expanded = value.bool())
+        4 -> props.copy(docked = value.bool())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -251,6 +386,7 @@ public object FloatingToolbarCodec : ComponentCodec<FloatingToolbarProps> {
         1 -> props.copy(orientation = initial.orientation)
         2 -> props.copy(vibrant = initial.vibrant)
         3 -> props.copy(expanded = initial.expanded)
+        4 -> props.copy(docked = initial.docked)
         else -> throw UnknownPropException(name, id)
     }
 }
@@ -449,12 +585,13 @@ public data class MenuProps(
     val items: String = "",
     val icons: String = "",
     val selected: String = "",
+    val vibrant: Boolean = false,
 )
 
 public object MenuCodec : ComponentCodec<MenuProps> {
     override val name: String = "@perigee/menu"
     override val version: String = "1.0"
-    override val fingerprint: Long = 454230967619800017L
+    override val fingerprint: Long = 2491054214613903008L
     override val initial: MenuProps = MenuProps()
     public const val ON_SELECT: Int = 1
     public const val ON_DISMISS: Int = 2
@@ -464,6 +601,7 @@ public object MenuCodec : ComponentCodec<MenuProps> {
         2 -> props.copy(items = value.string())
         3 -> props.copy(icons = value.string())
         4 -> props.copy(selected = value.string())
+        5 -> props.copy(vibrant = value.bool())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -472,6 +610,7 @@ public object MenuCodec : ComponentCodec<MenuProps> {
         2 -> props.copy(items = initial.items)
         3 -> props.copy(icons = initial.icons)
         4 -> props.copy(selected = initial.selected)
+        5 -> props.copy(vibrant = initial.vibrant)
         else -> throw UnknownPropException(name, id)
     }
 
@@ -871,22 +1010,28 @@ public object SheetCodec : ComponentCodec<SheetProps> {
     public fun onBackBlocked(): EventPayload = EventPayload.of(ON_BACK_BLOCKED)
 }
 
-/** A native continuous or stepped value slider. */
+public enum class SliderSize { Xsmall, Small, Medium, Large, Xlarge }
+
+/** A native continuous, stepped, centered or range slider. */
 public data class SliderProps(
     val value: Double = 0.0,
     val min: Double = 0.0,
     val max: Double = 1.0,
     val step: Double? = null,
     val disabled: Boolean = false,
+    val size: SliderSize = SliderSize.Xsmall,
+    val centered: Boolean = false,
+    val start: Double? = null,
 )
 
 public object SliderCodec : ComponentCodec<SliderProps> {
     override val name: String = "@perigee/slider"
     override val version: String = "1.0"
-    override val fingerprint: Long = 3176876573324466660L
+    override val fingerprint: Long = 8106388813602981249L
     override val initial: SliderProps = SliderProps()
     public const val ON_CHANGE: Int = 1
     public const val ON_COMMIT: Int = 2
+    public const val ON_RANGE_CHANGE: Int = 3
 
     override fun set(props: SliderProps, id: Int, value: PropValue): SliderProps = when (id) {
         1 -> props.copy(value = value.number())
@@ -894,6 +1039,9 @@ public object SliderCodec : ComponentCodec<SliderProps> {
         3 -> props.copy(max = value.number())
         4 -> props.copy(step = value.number())
         5 -> props.copy(disabled = value.bool())
+        6 -> props.copy(size = value.choice(SliderSize.entries))
+        7 -> props.copy(centered = value.bool())
+        8 -> props.copy(start = value.number())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -903,12 +1051,17 @@ public object SliderCodec : ComponentCodec<SliderProps> {
         3 -> props.copy(max = initial.max)
         4 -> props.copy(step = initial.step)
         5 -> props.copy(disabled = initial.disabled)
+        6 -> props.copy(size = initial.size)
+        7 -> props.copy(centered = initial.centered)
+        8 -> props.copy(start = initial.start)
         else -> throw UnknownPropException(name, id)
     }
 
     public fun onChange(value: Double): EventPayload = EventPayload.of(ON_CHANGE, 1 to value)
 
     public fun onCommit(value: Double): EventPayload = EventPayload.of(ON_COMMIT, 1 to value)
+
+    public fun onRangeChange(start: Double, value: Double): EventPayload = EventPayload.of(ON_RANGE_CHANGE, 1 to start, 2 to value)
 }
 
 /** A transient floating status bar with an optional action. */
@@ -950,6 +1103,8 @@ public object SnackbarCodec : ComponentCodec<SnackbarProps> {
 
 public enum class SplitButtonVariant { Filled, Tonal, Outlined }
 
+public enum class SplitButtonSize { Xsmall, Small, Medium, Large, Xlarge }
+
 /** A connected primary action button paired with a trailing menu toggle button. */
 public data class SplitButtonProps(
     val label: String = "",
@@ -957,12 +1112,13 @@ public data class SplitButtonProps(
     val expanded: Boolean = false,
     val disabled: Boolean = false,
     val toggleLabel: String? = null,
+    val size: SplitButtonSize = SplitButtonSize.Small,
 )
 
 public object SplitButtonCodec : ComponentCodec<SplitButtonProps> {
     override val name: String = "@perigee/split-button"
     override val version: String = "1.0"
-    override val fingerprint: Long = 4564715952169097816L
+    override val fingerprint: Long = 7698345267994927123L
     override val initial: SplitButtonProps = SplitButtonProps()
     public const val ON_PRESS: Int = 1
     public const val ON_TOGGLE: Int = 2
@@ -973,6 +1129,7 @@ public object SplitButtonCodec : ComponentCodec<SplitButtonProps> {
         3 -> props.copy(expanded = value.bool())
         4 -> props.copy(disabled = value.bool())
         5 -> props.copy(toggleLabel = value.string())
+        6 -> props.copy(size = value.choice(SplitButtonSize.entries))
         else -> throw UnknownPropException(name, id)
     }
 
@@ -982,6 +1139,7 @@ public object SplitButtonCodec : ComponentCodec<SplitButtonProps> {
         3 -> props.copy(expanded = initial.expanded)
         4 -> props.copy(disabled = initial.disabled)
         5 -> props.copy(toggleLabel = initial.toggleLabel)
+        6 -> props.copy(size = initial.size)
         else -> throw UnknownPropException(name, id)
     }
 

@@ -1636,7 +1636,7 @@ final class ControlsIntegrationTests: XCTestCase {
     @MainActor
     func testDialogSnackbarSearchBarMenuPickerAndNavRailRenderAndEmit() throws {
         let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()], design: BuiltinsUIKitPlugin.design)
-        XCTAssertEqual(registry.controls.count, 31)
+        XCTAssertEqual(registry.controls.count, 34)
         let components = [
             ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view"),
             ComponentChoice(name: "@perigee/dialog", control: "@perigee/uikit-dialog"),

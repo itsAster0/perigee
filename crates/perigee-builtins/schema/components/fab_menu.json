@@ -1,0 +1,36 @@
+{
+  "component": "@perigee/fab-menu",
+  "luau": "FabMenu",
+  "version": "1.0",
+  "doc": "A toggle FAB that opens a column of labelled actions above it.",
+  "style": ["item"],
+  "children": "none",
+  "measure": { "fixed": { "metric": "fab_menu" } },
+  "a11y": { "role": "button", "name_from": "label" },
+  "behaviors": ["accessible_name", "menu", "press", "toggle"],
+  "props": [
+    { "id": 1, "name": "open", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 2, "name": "items", "type": "string", "default": "", "effect": "paint", "doc": "Pipe-delimited (`|`) item labels, listed from the top." },
+    { "id": 3, "name": "icons", "type": "string", "default": "", "effect": "paint", "doc": "Optional pipe-delimited icon names aligned with items." },
+    { "id": 4, "name": "icon", "type": "string", "default": "add", "effect": "paint", "doc": "Icon of the closed button. Open, it shows `close`." },
+    { "id": 5, "name": "label", "type": "string", "default": "", "effect": "paint", "doc": "Accessible name for the toggle button." },
+    { "id": 6, "name": "variant", "type": { "choice": ["primary", "secondary", "tertiary"] }, "default": "primary", "effect": "paint" }
+  ],
+  "events": [
+    {
+      "id": 1,
+      "name": "on_toggle",
+      "payload": [
+        { "id": 1, "name": "open", "type": "bool", "required": true }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "on_select",
+      "payload": [
+        { "id": 1, "name": "value", "type": "string", "required": true },
+        { "id": 2, "name": "index", "type": { "int": { "min": 0 } }, "required": true }
+      ]
+    }
+  ]
+}

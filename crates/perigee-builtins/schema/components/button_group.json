@@ -1,0 +1,25 @@
+{
+  "component": "@perigee/button-group",
+  "luau": "ButtonGroup",
+  "version": "1.0",
+  "doc": "A row of buttons. Connected groups join their buttons; with overflow, buttons that don't fit move behind a menu button.",
+  "style": ["container", "item", "decoration"],
+  "children": "many",
+  "measure": "container",
+  "a11y": { "role": "none" },
+  "behaviors": ["accessible_name", "toolbar"],
+  "props": [
+    { "id": 1, "name": "connected", "type": "bool", "default": false, "effect": "paint", "doc": "Join the buttons with small inner corners. Give the group `gap = 2`; a standard group uses `gap = 12`." },
+    { "id": 2, "name": "overflow", "type": "bool", "default": false, "effect": "paint", "doc": "Hide the buttons that don't fit and show a trailing menu button instead." },
+    { "id": 3, "name": "overflow_label", "type": "string", "default": "", "effect": "paint", "doc": "Accessible name for the menu button." }
+  ],
+  "events": [
+    {
+      "id": 1,
+      "name": "on_overflow",
+      "payload": [
+        { "id": 1, "name": "first", "type": { "int": { "min": 0 } }, "required": true }
+      ]
+    }
+  ]
+}

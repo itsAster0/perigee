@@ -2250,3 +2250,85 @@ fn container_frame_delimited_when_emits_schema_predicate_and_validates_inputs() 
         );
     }
 }
+
+#[test]
+fn narrower_control_metrics_emit_and_validate_their_props() {
+    let props = || {
+        json!([
+            { "id": 1, "name": "label", "type": "string", "required": true },
+            { "id": 2, "name": "icon", "type": "string", "default": "" },
+            { "id": 3, "name": "size", "type": { "choice": ["small", "large"] }, "default": "small" },
+            { "id": 4, "name": "tint", "type": "string", "default": "", "effect": "paint" },
+            { "id": 5, "name": "zoom", "type": "number", "default": 1 },
+        ])
+    };
+    let component = |measure: Value| {
+        json!({
+            "component": "@acme/badge",
+            "luau": "Badge",
+            "version": "1.0",
+            "style": ["item"],
+            "children": "none",
+            "measure": measure,
+            "a11y": { "role": "none" },
+            "props": props()
+        })
+        .to_string()
+    };
+    let labelled = |with: &str| {
+        component(json!({
+            "text": {
+                "text": "label",
+                "role": { "fixed": "label" },
+                "frame": { "metric": "badge", "refine": "size", "with": with }
+            }
+        }))
+    };
+    let dial = |fixed: Value| component(json!({ "fixed": fixed }));
+
+    let root = folder("narrower-metrics");
+    plugin(&root, "@acme/badges");
+    write(
+        &root.join("schema/components/badge.json"),
+        &labelled("icon"),
+    );
+    generate("--plugin", &root).expect("generate badge");
+    checked(&root).expect("no drift");
+    let rust = files(&root.join("generated"))["rust/components.rs"].clone();
+    assert!(
+        rust.contains(r#"Some(Frame { metric: "badge".into(), by: None, refine: Some(PropId(3)), with: Some(PropId(2)) })"#),
+        "unexpected emitted frame:\n{rust}"
+    );
+
+    write(
+        &root.join("schema/components/badge.json"),
+        &dial(json!({ "metric": "dial", "by": "size" })),
+    );
+    generate("--plugin", &root).expect("generate dial");
+    let rust = files(&root.join("generated"))["rust/components.rs"].clone();
+    assert!(
+        rust.contains(r#"Measure::FixedBy { metric: "dial".into(), by: PropId(3) }"#),
+        "unexpected emitted measure:\n{rust}"
+    );
+
+    let invalid = [
+        (labelled("tint"), "must have geometry effect"),
+        (labelled("zoom"), "string or boolean"),
+        (dial(json!({ "metric": "dial", "by": "icon" })), "choice"),
+        (
+            dial(json!({ "metric": "dial", "by": "tint" })),
+            "must be a choice",
+        ),
+        (
+            dial(json!({ "metric": "dial", "by": "size", "size": "zoom" })),
+            "not both",
+        ),
+    ];
+    for (schema, expected) in invalid {
+        let bad = folder("narrower-metrics-invalid");
+        plugin(&bad, "@acme/badges");
+        write(&bad.join("schema/components/badge.json"), &schema);
+        let err = generate("--plugin", &bad).expect_err("must reject");
+        assert!(err.contains(expected), "expected `{expected}`, got: {err}");
+    }
+}

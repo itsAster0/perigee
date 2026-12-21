@@ -2,7 +2,7 @@
   "component": "@perigee/fab",
   "luau": "Fab",
   "version": "1.0",
-  "doc": "A floating action button in small, medium, large, or extended form.",
+  "doc": "A floating action button in small, baseline (56), medium (80), large (96), or extended form.",
   "style": ["item", "decoration"],
   "children": "none",
   "measure": {
@@ -18,7 +18,7 @@
   "props": [
     { "id": 1, "name": "label", "type": "string", "default": "", "doc": "Optional label; when non-empty renders an extended FAB." },
     { "id": 2, "name": "icon", "type": "string", "default": "+", "effect": "paint", "doc": "Icon name (add, edit, check, close, search, share, menu) or short glyph." },
-    { "id": 3, "name": "size", "type": { "choice": ["small", "medium", "large"] }, "default": "medium" },
+    { "id": 3, "name": "size", "type": { "choice": ["small", "baseline", "medium", "large"] }, "default": "baseline", "doc": "Baseline is the 56 unit FAB; medium is the 80 unit Material 3 Expressive FAB." },
     { "id": 4, "name": "variant", "type": { "choice": ["primary", "secondary", "tertiary", "surface"] }, "default": "primary", "effect": "paint" },
     { "id": 5, "name": "disabled", "type": "bool", "default": false, "effect": "paint" }
   ],

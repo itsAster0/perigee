@@ -2,7 +2,7 @@
   "component": "@perigee/floating-toolbar",
   "luau": "FloatingToolbar",
   "version": "1.0",
-  "doc": "A floating pill toolbar container for contextual actions.",
+  "doc": "A floating pill toolbar, or a docked bar, for contextual actions.",
   "style": ["container", "item", "decoration"],
   "children": "many",
   "measure": "container",
@@ -11,6 +11,7 @@
   "props": [
     { "id": 1, "name": "orientation", "type": { "choice": ["horizontal", "vertical"] }, "default": "horizontal" },
     { "id": 2, "name": "vibrant", "type": "bool", "default": false, "effect": "paint", "doc": "Use vibrant primary-container emphasis instead of standard tonal surface." },
-    { "id": 3, "name": "expanded", "type": "bool", "default": true, "effect": "paint", "doc": "Whether secondary toolbar actions are expanded." }
+    { "id": 3, "name": "expanded", "type": "bool", "default": true, "effect": "paint", "doc": "Whether secondary toolbar actions are expanded." },
+    { "id": 4, "name": "docked", "type": "bool", "default": false, "effect": "paint", "doc": "Draw as a docked toolbar: a flat, full-width bar with square corners and no shadow. Give it the full width and a height of 64." }
   ]
 }

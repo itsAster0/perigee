@@ -9,7 +9,7 @@
     "text": {
       "text": "label",
       "role": { "fixed": "label" },
-      "frame": { "metric": "split_button", "by": "variant" }
+      "frame": { "metric": "split_button", "by": "variant", "refine": "size" }
     }
   },
   "a11y": { "role": "button", "name_from": "label" },
@@ -20,7 +20,8 @@
     { "id": 2, "name": "variant", "type": { "choice": ["filled", "tonal", "outlined"] }, "default": "filled" },
     { "id": 3, "name": "expanded", "type": "bool", "default": false, "effect": "paint", "doc": "Marks the trailing menu toggle as expanded and rotates its chevron." },
     { "id": 4, "name": "disabled", "type": "bool", "default": false, "effect": "paint" },
-    { "id": 5, "name": "toggle_label", "type": "string", "effect": "paint", "doc": "Accessible name for the trailing menu toggle." }
+    { "id": 5, "name": "toggle_label", "type": "string", "effect": "paint", "doc": "Accessible name for the trailing menu toggle." },
+    { "id": 6, "name": "size", "type": { "choice": ["xsmall", "small", "medium", "large", "xlarge"] }, "default": "small", "doc": "Material 3 Expressive size scale. A host that sizes split buttons publishes `split_button.<variant>.<size>` metrics." }
   ],
   "events": [
     { "id": 1, "name": "on_press" },

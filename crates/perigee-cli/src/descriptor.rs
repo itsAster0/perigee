@@ -332,6 +332,7 @@ enum FixedJson {
 struct FixedObjectJson {
     metric: String,
     size: Option<String>,
+    by: Option<String>,
 }
 
 impl FixedJson {
@@ -346,6 +347,13 @@ impl FixedJson {
         match self {
             Self::Name(_) => None,
             Self::Object(obj) => obj.size.as_deref(),
+        }
+    }
+
+    fn by(&self) -> Option<&str> {
+        match self {
+            Self::Name(_) => None,
+            Self::Object(obj) => obj.by.as_deref(),
         }
     }
 }
@@ -416,6 +424,7 @@ struct FrameJson {
     metric: String,
     by: Option<String>,
     refine: Option<String>,
+    with: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1088,15 +1097,30 @@ impl Find<'_> {
                 if metric.trim().is_empty() {
                     return Err("a fixed metric name cannot be empty".to_owned());
                 }
-                match fixed.size() {
-                    Some(prop_name) => {
+                match (fixed.size(), fixed.by()) {
+                    (Some(_), Some(_)) => {
+                        return Err("a fixed size takes `size` or `by`, not both".to_owned());
+                    }
+                    (Some(prop_name), None) => {
                         let prop = self.prop(prop_name, "number", is_number)?;
                         Measure::FixedProp {
                             metric: metric.to_owned().into(),
                             size: prop.id,
                         }
                     }
-                    None => Measure::Fixed(metric.to_owned().into()),
+                    (None, Some(prop_name)) => {
+                        let prop = self.prop(prop_name, "choice", is_choice)?;
+                        if prop.effect != Effect::Geometry {
+                            return Err(format!(
+                                "`{prop_name}` narrows a fixed size and must have geometry effect"
+                            ));
+                        }
+                        Measure::FixedBy {
+                            metric: metric.to_owned().into(),
+                            by: prop.id,
+                        }
+                    }
+                    (None, None) => Measure::Fixed(metric.to_owned().into()),
                 }
             }
             MeasureJson::Scroll(scroll) => {
@@ -1159,6 +1183,20 @@ impl Find<'_> {
                                 if prop.effect != Effect::Geometry {
                                     return Err(format!(
                                         "`{name}` refines control metrics and must have geometry effect"
+                                    ));
+                                }
+                                Some(prop.id)
+                            }
+                            None => None,
+                        },
+                        with: match &frame.with {
+                            Some(name) => {
+                                let prop = self.prop(name, "string or boolean", |kind| {
+                                    matches!(kind, Kind::Str | Kind::Bool)
+                                })?;
+                                if prop.effect != Effect::Geometry {
+                                    return Err(format!(
+                                        "`{name}` selects control metrics and must have geometry effect"
                                     ));
                                 }
                                 Some(prop.id)

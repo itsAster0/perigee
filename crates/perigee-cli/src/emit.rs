@@ -306,6 +306,10 @@ fn rust_measure(measure: &Measure) -> String {
             rust_id(frame.refine),
         ),
         Measure::Fixed(metric) => format!("Measure::Fixed({metric:?}.into())"),
+        Measure::FixedBy { metric, by } => format!(
+            "Measure::FixedBy {{ metric: {metric:?}.into(), by: PropId({}) }}",
+            by.0
+        ),
         Measure::FixedProp { metric, size } => format!(
             "Measure::FixedProp {{ metric: {metric:?}.into(), size: PropId({}) }}",
             size.0
@@ -324,8 +328,9 @@ fn rust_recipe(recipe: &TextRecipe) -> String {
     let frame = recipe.frame.as_ref().map_or("None".to_owned(), |frame| {
         let by = rust_id(frame.by);
         let refine = rust_id(frame.refine);
+        let with = rust_id(frame.with);
         format!(
-            "Some(Frame {{ metric: {:?}.into(), by: {by}, refine: {refine} }})",
+            "Some(Frame {{ metric: {:?}.into(), by: {by}, refine: {refine}, with: {with} }})",
             frame.metric
         )
     });

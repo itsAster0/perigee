@@ -46,6 +46,9 @@ public final class BuiltinsUIKitPlugin: UIKitPerigeePlugin {
         registrar.component(PickerUIKitBinding())
         registrar.component(NavRailUIKitBinding())
         registrar.component(PagerUIKitBinding())
+        registrar.component(AppBarUIKitBinding())
+        registrar.component(ButtonGroupUIKitBinding())
+        registrar.component(FabMenuUIKitBinding())
     }
 }
 
@@ -2997,7 +3000,8 @@ public final class PerigeeFabView: UIButton {
         let requestedRadius: CGFloat
         switch currentProps.size {
         case .small: requestedRadius = 12
-        case .medium: requestedRadius = 16
+        case .baseline: requestedRadius = 16
+        case .medium: requestedRadius = 20
         case .large: requestedRadius = 28
         }
         let cr = SharedViewStyle.clampedCornerRadius(Double(requestedRadius), boundsSize: bounds.size)
@@ -3026,7 +3030,8 @@ public final class PerigeeFabView: UIButton {
         let iconPt: CGFloat
         switch props.size {
         case .small: iconPt = 18
-        case .medium: iconPt = 22
+        case .baseline: iconPt = 22
+        case .medium: iconPt = 26
         case .large: iconPt = 30
         }
         if let image = PerigeeIcons.uiImage(named: props.icon, filled: false, pointSize: iconPt) {
@@ -3102,10 +3107,11 @@ public final class FabUIKitBinding: UIKitComponentBinding {
     public let id: String
     public let design: String
     public let behaviors = ["accessible_name", "disabled", "focus", "keyboard", "press"]
-    public let variants = ["small", "medium", "large"]
+    public let variants = ["small", "baseline", "medium", "large"]
     public let metrics: [String: ControlMetrics] = [
         "fab.small": ControlMetrics(inset: Edges(start: 16, top: 8, end: 16, bottom: 8), minWidth: 40, minHeight: 40),
-        "fab.medium": ControlMetrics(inset: Edges(start: 16, top: 12, end: 16, bottom: 12), minWidth: 56, minHeight: 56),
+        "fab.baseline": ControlMetrics(inset: Edges(start: 16, top: 12, end: 16, bottom: 12), minWidth: 56, minHeight: 56),
+        "fab.medium": ControlMetrics(inset: Edges(start: 26, top: 20, end: 26, bottom: 20), minWidth: 80, minHeight: 80),
         "fab.large": ControlMetrics(inset: Edges(start: 24, top: 16, end: 24, bottom: 16), minWidth: 96, minHeight: 96),
     ]
 

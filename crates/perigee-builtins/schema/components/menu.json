@@ -10,9 +10,10 @@
   "behaviors": ["menu", "modal"],
   "props": [
     { "id": 1, "name": "open", "type": "bool", "default": false, "effect": "paint" },
-    { "id": 2, "name": "items", "type": "string", "default": "", "effect": "paint", "doc": "Pipe-delimited (`|`) or comma-delimited menu item labels." },
+    { "id": 2, "name": "items", "type": "string", "default": "", "effect": "paint", "doc": "Pipe-delimited (`|`) or comma-delimited menu item labels. An item that is only `-` starts a new group." },
     { "id": 3, "name": "icons", "type": "string", "default": "", "effect": "paint", "doc": "Optional pipe/comma-delimited icon names aligned with items." },
-    { "id": 4, "name": "selected", "type": "string", "default": "", "effect": "paint", "doc": "Optional selected item label to highlight." }
+    { "id": 4, "name": "selected", "type": "string", "default": "", "effect": "paint", "doc": "Optional selected item label to highlight." },
+    { "id": 5, "name": "vibrant", "type": "bool", "default": false, "effect": "paint", "doc": "Use the vibrant tertiary container colors." }
   ],
   "events": [
     {

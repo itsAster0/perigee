@@ -46,7 +46,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Pure Android View built-in controls for all 31 standard Perigee components (zero Compose, zero Material).
+ * Pure Android View built-in controls for all 34 standard Perigee components (zero Compose, zero Material).
  * Uses the exact same public [PerigeeViewPlugin] / [ViewComponentBinding] API as external plugins.
  */
 class ViewBuiltinsPlugin : PerigeeViewPlugin {
@@ -84,6 +84,9 @@ class ViewBuiltinsPlugin : PerigeeViewPlugin {
         registrar.component(ViewPickerBinding())
         registrar.component(ViewNavRailBinding())
         registrar.component(ViewPagerBinding)
+        registrar.component(ViewAppBarBinding())
+        registrar.component(ViewButtonGroupBinding())
+        registrar.component(ViewFabMenuBinding())
     }
 
     companion object {
@@ -119,6 +122,9 @@ class ViewBuiltinsPlugin : PerigeeViewPlugin {
         const val PICKER: String = "@perigee/view-picker"
         const val NAV_RAIL: String = "@perigee/view-nav-rail"
         const val PAGER: String = "@perigee/view-pager"
+        const val APP_BAR: String = "@perigee/view-app-bar"
+        const val BUTTON_GROUP: String = "@perigee/view-button-group"
+        const val FAB_MENU: String = "@perigee/view-fab-menu"
     }
 }
 
@@ -590,13 +596,18 @@ internal object ViewButtonBinding : ViewComponentBinding<ButtonProps> {
     override val behaviors = listOf("accessible_name", "disabled", "focus", "keyboard", "press")
     override val variants = ButtonVariant.entries.map { it.name.lowercase() }
 
-    override val metrics: Map<String, ControlMetrics> = ButtonVariant.entries.associate { variant ->
-        val horizontal = if (variant == ButtonVariant.Plain) 12f else 24f
-        variant.metricKey() to ControlMetrics(
-            inset = Edges(horizontal, 8f, horizontal, 8f),
-            minWidth = 58f,
-            minHeight = 48f,
-        )
+    override val metrics: Map<String, ControlMetrics> = buildMap {
+        for (variant in ButtonVariant.entries) {
+            val horizontal = if (variant == ButtonVariant.Plain) 12f else 24f
+            val plain = ControlMetrics(
+                inset = Edges(horizontal, 8f, horizontal, 8f),
+                minWidth = 58f,
+                minHeight = 48f,
+            )
+            put(variant.metricKey(), plain)
+            // An 18dp leading icon and its 6dp gap.
+            put("${variant.metricKey()}.icon", plain.withLeadingIcon(18f + 6f))
+        }
     }
 
     override fun createView(context: Context): View = PerigeeButtonView(context)
@@ -1432,3 +1443,7 @@ internal object ViewPagerBinding : ViewComponentBinding<PagerProps> {
 
     override fun childContainer(view: View): PerigeeCanvasGroup = (view as PerigeePagerView).contentGroup
 }
+
+/** The same frame with room for a leading icon and its gap, in dp, before the label. */
+internal fun ControlMetrics.withLeadingIcon(extraDp: Float): ControlMetrics =
+    copy(inset = inset.copy(start = inset.start + extraDp))

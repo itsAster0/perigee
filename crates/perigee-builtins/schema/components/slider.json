@@ -2,10 +2,10 @@
   "component": "@perigee/slider",
   "luau": "Slider",
   "version": "1.0",
-  "doc": "A native continuous or stepped value slider.",
+  "doc": "A native continuous, stepped, centered or range slider.",
   "style": ["item"],
   "children": "none",
-  "measure": { "fixed": { "metric": "slider" } },
+  "measure": { "fixed": { "metric": "slider", "by": "size" } },
   "a11y": { "role": "slider" },
   "behaviors": ["accessible_name", "adjustable", "disabled", "focus", "keyboard"],
   "props": [
@@ -13,7 +13,10 @@
     { "id": 2, "name": "min", "type": "number", "default": 0, "effect": "paint" },
     { "id": 3, "name": "max", "type": "number", "default": 1, "effect": "paint" },
     { "id": 4, "name": "step", "type": { "number": { "min": 0 } }, "effect": "paint", "doc": "Optional step interval between min and max." },
-    { "id": 5, "name": "disabled", "type": "bool", "default": false, "effect": "paint" }
+    { "id": 5, "name": "disabled", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 6, "name": "size", "type": { "choice": ["xsmall", "small", "medium", "large", "xlarge"] }, "default": "xsmall", "doc": "Material 3 Expressive track size. A host that sizes sliders publishes `slider.<size>` metrics." },
+    { "id": 7, "name": "centered", "type": "bool", "default": false, "effect": "paint", "doc": "Fill the active track from the middle of the range." },
+    { "id": 8, "name": "start", "type": "number", "effect": "paint", "doc": "Set to make a range slider: the low end of the selected range. `value` is the high end." }
   ],
   "events": [
     {
@@ -28,6 +31,14 @@
       "name": "on_commit",
       "payload": [
         { "id": 1, "name": "value", "type": "number", "required": true }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "on_range_change",
+      "payload": [
+        { "id": 1, "name": "start", "type": "number", "required": true },
+        { "id": 2, "name": "value", "type": "number", "required": true }
       ]
     }
   ]

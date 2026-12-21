@@ -490,6 +490,22 @@ impl Layout {
                 let (width, height) = (size.0 as f32, size.1 as f32);
                 (Some(LeafKind::Sized(width, height)), Edges::default())
             }
+            Measure::FixedBy { metric, by } => {
+                let choice = match props.spec.prop(*by).map(|p| &p.kind) {
+                    Some(Kind::Choice(names)) => names.get(usize::from(props.choice(*by))),
+                    _ => None,
+                };
+                // A narrower metric such as `slider.large` wins when the host has one.
+                let narrow = choice.map(|choice| format!("{metric}.{choice}"));
+                let size = match narrow {
+                    Some(narrow) if now.metrics.controls.contains_key(narrow.as_str()) => {
+                        controls.find(&narrow)?.min
+                    }
+                    _ => controls.find(metric)?.min,
+                };
+                let (width, height) = (size.0 as f32, size.1 as f32);
+                (Some(LeafKind::Sized(width, height)), Edges::default())
+            }
             Measure::FixedProp { metric, size } => {
                 let fallback = controls.find(metric)?.min;
                 let side_px = props
@@ -1240,7 +1256,7 @@ impl Controls<'_> {
                 None => frame.metric.clone().into_owned(),
             };
             // A narrower metric such as `button.filled.large` wins when the host has one.
-            match frame.refine {
+            let refined = match frame.refine {
                 Some(refine) => {
                     let narrow = format!("{base}.{}", name(refine));
                     if self.now.metrics.controls.contains_key(narrow.as_str()) {
@@ -1250,6 +1266,20 @@ impl Controls<'_> {
                     }
                 }
                 None => base,
+            };
+            // So does one for a set extra, such as `button.filled.large.icon`.
+            let set = frame.with.and_then(|id| {
+                let on = match props.get(id) {
+                    Some(PropValue::Str(text)) => !text.trim().is_empty(),
+                    Some(PropValue::Bool(on)) => *on,
+                    _ => false,
+                };
+                let prop = props.spec.prop(id)?;
+                on.then(|| format!("{refined}.{}", prop.name))
+            });
+            match set {
+                Some(wider) if self.now.metrics.controls.contains_key(wider.as_str()) => wider,
+                _ => refined,
             }
         });
         let frame = (control.as_deref()).map(|metric| self.find(metric));

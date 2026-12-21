@@ -14,6 +14,75 @@ export type A11y = {
 	read live: ("off" | "polite" | "assertive")?,
 }
 
+export type AppBarStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
+	read margin: (number | component.Space)?,
+	read margin_x: (number | component.Space)?,
+	read margin_y: (number | component.Space)?,
+	read margin_start: (number | component.Space)?,
+	read margin_top: (number | component.Space)?,
+	read margin_end: (number | component.Space)?,
+	read margin_bottom: (number | component.Space)?,
+	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
+	read grow: number?,
+	read shrink: number?,
+	read basis: (number | string | component.Space)?,
+	read width: (number | string | component.Space)?,
+	read height: (number | string | component.Space)?,
+	read min_width: (number | string | component.Space)?,
+	read min_height: (number | string | component.Space)?,
+	read max_width: (number | string | component.Space)?,
+	read max_height: (number | string | component.Space)?,
+	read aspect: number?,
+	read position: ("relative" | "absolute")?,
+	read inset_start: (number | string | component.Space)?,
+	read inset_top: (number | string | component.Space)?,
+	read inset_end: (number | string | component.Space)?,
+	read inset_bottom: (number | string | component.Space)?,
+	read background: component.Color?,
+	read border_width: number?,
+	read border_color: component.Color?,
+	read radius: number?,
+	read opacity: number?,
+	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
+}
+
+-- A top app bar: small, or a medium or large flexible bar with the title below its actions.
+export type AppBarProps = {
+	read title: component.Value<string>,
+	-- Optional line under the title. A host publishes `app_bar.<size>.subtitle` metrics for the taller bar.
+	read subtitle: component.Value<string>?,
+	-- Small is 64 high. Medium (112) and large (120) are the flexible bars.
+	read size: component.Value<"small" | "medium" | "large">?,
+	read title_lines: component.Value<number>?,
+	-- Center the title. Applies to every size.
+	read centered: component.Value<boolean>?,
+	-- Optional leading icon name, such as `back`, `close` or `menu`.
+	read navigation: component.Value<string>?,
+	-- Accessible name for the leading icon.
+	read navigation_label: component.Value<string>?,
+	-- Pipe-delimited (`|`) trailing action icon names.
+	read actions: component.Value<string>?,
+	-- Pipe-delimited accessible names aligned with `actions`.
+	read action_labels: component.Value<string>?,
+	-- Content is scrolled under the bar: use the raised container color.
+	read scrolled: component.Value<boolean>?,
+	read on_navigate: (() -> ())?,
+	read on_action: (({ read index: (number) }) -> ())?,
+	read style: component.Value<AppBarStyle>?,
+	read a11y: component.Value<A11y>?,
+}
+
 export type ButtonStyle = {
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
@@ -51,7 +120,7 @@ export type ButtonProps = {
 	read size: component.Value<"xsmall" | "small" | "medium" | "large" | "xlarge">?,
 	-- Resting shape: round (pill) or square (rounded corner scale).
 	read shape: component.Value<"round" | "square">?,
-	-- Optional leading vector icon name.
+	-- Optional leading vector icon name. A host that sizes the icon publishes `button.<variant>[.<size>].icon` metrics.
 	read icon: component.Value<string>?,
 	-- Toggle checked state with expressive shape and color morph.
 	read checked: component.Value<boolean>?,
@@ -60,6 +129,77 @@ export type ButtonProps = {
 	read on_press: (() -> ())?,
 	read style: component.Value<ButtonStyle>?,
 	read a11y: component.Value<A11y>?,
+}
+
+export type ButtonGroupStyle = {
+	read gap: (number | component.Space)?,
+	read padding: (number | component.Space)?,
+	read padding_x: (number | component.Space)?,
+	read padding_y: (number | component.Space)?,
+	read radius_top: number?,
+	read radius_bottom: number?,
+	read margin: (number | component.Space)?,
+	read margin_x: (number | component.Space)?,
+	read margin_y: (number | component.Space)?,
+	read direction: ("column" | "row")?,
+	read wrap: boolean?,
+	read row_gap: (number | component.Space)?,
+	read column_gap: (number | component.Space)?,
+	read padding_start: (number | component.Space)?,
+	read padding_top: (number | component.Space)?,
+	read padding_end: (number | component.Space)?,
+	read padding_bottom: (number | component.Space)?,
+	read align: ("stretch" | "start" | "center" | "end" | "baseline")?,
+	read justify: ("start" | "center" | "end" | "between" | "around" | "evenly")?,
+	read margin_start: (number | component.Space)?,
+	read margin_top: (number | component.Space)?,
+	read margin_end: (number | component.Space)?,
+	read margin_bottom: (number | component.Space)?,
+	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
+	read grow: number?,
+	read shrink: number?,
+	read basis: (number | string | component.Space)?,
+	read width: (number | string | component.Space)?,
+	read height: (number | string | component.Space)?,
+	read min_width: (number | string | component.Space)?,
+	read min_height: (number | string | component.Space)?,
+	read max_width: (number | string | component.Space)?,
+	read max_height: (number | string | component.Space)?,
+	read aspect: number?,
+	read position: ("relative" | "absolute")?,
+	read inset_start: (number | string | component.Space)?,
+	read inset_top: (number | string | component.Space)?,
+	read inset_end: (number | string | component.Space)?,
+	read inset_bottom: (number | string | component.Space)?,
+	read background: component.Color?,
+	read border_width: number?,
+	read border_color: component.Color?,
+	read radius: number?,
+	read opacity: number?,
+	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
+}
+
+-- A row of buttons. Connected groups join their buttons; with overflow, buttons that don't fit move behind a menu button.
+export type ButtonGroupProps = {
+	-- Join the buttons with small inner corners. Give the group `gap = 2`; a standard group uses `gap = 12`.
+	read connected: component.Value<boolean>?,
+	-- Hide the buttons that don't fit and show a trailing menu button instead.
+	read overflow: component.Value<boolean>?,
+	-- Accessible name for the menu button.
+	read overflow_label: component.Value<string>?,
+	read on_overflow: (({ read first: (number) }) -> ())?,
+	read style: component.Value<ButtonGroupStyle>?,
+	read a11y: component.Value<A11y>?,
+	read [number]: component.Node,
 }
 
 export type CheckboxStyle = {
@@ -285,17 +425,62 @@ export type FabStyle = {
 	read border_gap: number?,
 }
 
--- A floating action button in small, medium, large, or extended form.
+-- A floating action button in small, baseline (56), medium (80), large (96), or extended form.
 export type FabProps = {
 	-- Optional label; when non-empty renders an extended FAB.
 	read label: component.Value<string>?,
 	-- Icon name (add, edit, check, close, search, share, menu) or short glyph.
 	read icon: component.Value<string>?,
-	read size: component.Value<"small" | "medium" | "large">?,
+	-- Baseline is the 56 unit FAB; medium is the 80 unit Material 3 Expressive FAB.
+	read size: component.Value<"small" | "baseline" | "medium" | "large">?,
 	read variant: component.Value<"primary" | "secondary" | "tertiary" | "surface">?,
 	read disabled: component.Value<boolean>?,
 	read on_press: (() -> ())?,
 	read style: component.Value<FabStyle>?,
+	read a11y: component.Value<A11y>?,
+}
+
+export type FabMenuStyle = {
+	read margin: (number | component.Space)?,
+	read margin_x: (number | component.Space)?,
+	read margin_y: (number | component.Space)?,
+	read margin_start: (number | component.Space)?,
+	read margin_top: (number | component.Space)?,
+	read margin_end: (number | component.Space)?,
+	read margin_bottom: (number | component.Space)?,
+	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
+	read grow: number?,
+	read shrink: number?,
+	read basis: (number | string | component.Space)?,
+	read width: (number | string | component.Space)?,
+	read height: (number | string | component.Space)?,
+	read min_width: (number | string | component.Space)?,
+	read min_height: (number | string | component.Space)?,
+	read max_width: (number | string | component.Space)?,
+	read max_height: (number | string | component.Space)?,
+	read aspect: number?,
+	read position: ("relative" | "absolute")?,
+	read inset_start: (number | string | component.Space)?,
+	read inset_top: (number | string | component.Space)?,
+	read inset_end: (number | string | component.Space)?,
+	read inset_bottom: (number | string | component.Space)?,
+}
+
+-- A toggle FAB that opens a column of labelled actions above it.
+export type FabMenuProps = {
+	read open: component.Value<boolean>?,
+	-- Pipe-delimited (`|`) item labels, listed from the top.
+	read items: component.Value<string>?,
+	-- Optional pipe-delimited icon names aligned with items.
+	read icons: component.Value<string>?,
+	-- Icon of the closed button. Open, it shows `close`.
+	read icon: component.Value<string>?,
+	-- Accessible name for the toggle button.
+	read label: component.Value<string>?,
+	read variant: component.Value<"primary" | "secondary" | "tertiary">?,
+	read on_toggle: (({ read open: (boolean) }) -> ())?,
+	read on_select: (({ read value: (string), read index: (number) }) -> ())?,
+	read style: component.Value<FabMenuStyle>?,
 	read a11y: component.Value<A11y>?,
 }
 
@@ -356,13 +541,15 @@ export type FloatingToolbarStyle = {
 	read border_gap: number?,
 }
 
--- A floating pill toolbar container for contextual actions.
+-- A floating pill toolbar, or a docked bar, for contextual actions.
 export type FloatingToolbarProps = {
 	read orientation: component.Value<"horizontal" | "vertical">?,
 	-- Use vibrant primary-container emphasis instead of standard tonal surface.
 	read vibrant: component.Value<boolean>?,
 	-- Whether secondary toolbar actions are expanded.
 	read expanded: component.Value<boolean>?,
+	-- Draw as a docked toolbar: a flat, full-width bar with square corners and no shadow. Give it the full width and a height of 64.
+	read docked: component.Value<boolean>?,
 	read style: component.Value<FloatingToolbarStyle>?,
 	read a11y: component.Value<A11y>?,
 	read [number]: component.Node,
@@ -716,12 +903,14 @@ export type MenuStyle = {
 -- A native modal action menu overlay.
 export type MenuProps = {
 	read open: component.Value<boolean>?,
-	-- Pipe-delimited (`|`) or comma-delimited menu item labels.
+	-- Pipe-delimited (`|`) or comma-delimited menu item labels. An item that is only `-` starts a new group.
 	read items: component.Value<string>?,
 	-- Optional pipe/comma-delimited icon names aligned with items.
 	read icons: component.Value<string>?,
 	-- Optional selected item label to highlight.
 	read selected: component.Value<string>?,
+	-- Use the vibrant tertiary container colors.
+	read vibrant: component.Value<boolean>?,
 	read on_select: (({ read value: (string), read index: (number) }) -> ())?,
 	read on_dismiss: (() -> ())?,
 	read style: component.Value<MenuStyle>?,
@@ -1411,7 +1600,7 @@ export type SliderStyle = {
 	read inset_bottom: (number | string | component.Space)?,
 }
 
--- A native continuous or stepped value slider.
+-- A native continuous, stepped, centered or range slider.
 export type SliderProps = {
 	read value: component.Value<number>?,
 	read min: component.Value<number>?,
@@ -1419,8 +1608,15 @@ export type SliderProps = {
 	-- Optional step interval between min and max.
 	read step: component.Value<number>?,
 	read disabled: component.Value<boolean>?,
+	-- Material 3 Expressive track size. A host that sizes sliders publishes `slider.<size>` metrics.
+	read size: component.Value<"xsmall" | "small" | "medium" | "large" | "xlarge">?,
+	-- Fill the active track from the middle of the range.
+	read centered: component.Value<boolean>?,
+	-- Set to make a range slider: the low end of the selected range. `value` is the high end.
+	read start: component.Value<number>?,
 	read on_change: (({ read value: (number) }) -> ())?,
 	read on_commit: (({ read value: (number) }) -> ())?,
+	read on_range_change: (({ read start: (number), read value: (number) }) -> ())?,
 	read style: component.Value<SliderStyle>?,
 	read a11y: component.Value<A11y>?,
 }
@@ -1533,6 +1729,8 @@ export type SplitButtonProps = {
 	read disabled: component.Value<boolean>?,
 	-- Accessible name for the trailing menu toggle.
 	read toggle_label: component.Value<string>?,
+	-- Material 3 Expressive size scale. A host that sizes split buttons publishes `split_button.<variant>.<size>` metrics.
+	read size: component.Value<"xsmall" | "small" | "medium" | "large" | "xlarge">?,
 	read on_press: (() -> ())?,
 	read on_toggle: (({ read expanded: (boolean) }) -> ())?,
 	read style: component.Value<SplitButtonStyle>?,
@@ -1938,32 +2136,6 @@ local _a11y: { [string]: { number } } = {
 }
 table.freeze(_a11y)
 local _style_0: { [string]: { number } } = {
-	margin = { 33025, 33026, 33027, 33028 },
-	margin_x = { 33025, 33027 },
-	margin_y = { 33026, 33028 },
-	margin_start = { 33025 },
-	margin_top = { 33026 },
-	margin_end = { 33027 },
-	margin_bottom = { 33028 },
-	align_self = { 33029 },
-	grow = { 33030 },
-	shrink = { 33031 },
-	basis = { 33032 },
-	width = { 33033 },
-	height = { 33034 },
-	min_width = { 33035 },
-	min_height = { 33036 },
-	max_width = { 33037 },
-	max_height = { 33038 },
-	aspect = { 33039 },
-	position = { 33040 },
-	inset_start = { 33041 },
-	inset_top = { 33042 },
-	inset_end = { 33043 },
-	inset_bottom = { 33044 },
-}
-table.freeze(_style_0)
-local _style_1: { [string]: { number } } = {
 	radius_top = { 33289, 33290 },
 	radius_bottom = { 33291, 33292 },
 	margin = { 33025, 33026, 33027, 33028 },
@@ -2004,6 +2176,32 @@ local _style_1: { [string]: { number } } = {
 	border_style = { 33293 },
 	border_dash = { 33294 },
 	border_gap = { 33295 },
+}
+table.freeze(_style_0)
+local _style_1: { [string]: { number } } = {
+	margin = { 33025, 33026, 33027, 33028 },
+	margin_x = { 33025, 33027 },
+	margin_y = { 33026, 33028 },
+	margin_start = { 33025 },
+	margin_top = { 33026 },
+	margin_end = { 33027 },
+	margin_bottom = { 33028 },
+	align_self = { 33029 },
+	grow = { 33030 },
+	shrink = { 33031 },
+	basis = { 33032 },
+	width = { 33033 },
+	height = { 33034 },
+	min_width = { 33035 },
+	min_height = { 33036 },
+	max_width = { 33037 },
+	max_height = { 33038 },
+	aspect = { 33039 },
+	position = { 33040 },
+	inset_start = { 33041 },
+	inset_top = { 33042 },
+	inset_end = { 33043 },
+	inset_bottom = { 33044 },
 }
 table.freeze(_style_1)
 local _style_2: { [string]: { number } } = {
@@ -2065,9 +2263,30 @@ local _style_2: { [string]: { number } } = {
 table.freeze(_style_2)
 
 return table.freeze({
+	AppBar = component.define({
+		name = "@perigee/app-bar",
+		fingerprint = "34a9f65f1c09e318",
+		children = "none",
+		props = {
+			title = { 1 },
+			subtitle = { 2 },
+			size = { 3 },
+			title_lines = { 4 },
+			centered = { 5 },
+			navigation = { 6 },
+			navigation_label = { 7 },
+			actions = { 8 },
+			action_labels = { 9 },
+			scrolled = { 10 },
+		},
+		required = { "title" },
+		style = _style_0,
+		a11y = _a11y,
+		events = { on_navigate = 1, on_action = 2 },
+	}) :: (AppBarProps) -> component.Node,
 	Button = component.define({
 		name = "@perigee/button",
-		fingerprint = "31d955057b1bd50f",
+		fingerprint = "4d040c4681fed0d6",
 		children = "none",
 		props = {
 			label = { 1 },
@@ -2081,10 +2300,24 @@ return table.freeze({
 			toggle = { 9 },
 		},
 		required = { "label" },
-		style = _style_0,
+		style = _style_1,
 		a11y = _a11y,
 		events = { on_press = 1 },
 	}) :: (ButtonProps) -> component.Node,
+	ButtonGroup = component.define({
+		name = "@perigee/button-group",
+		fingerprint = "0b2fd64b61f31577",
+		children = "many",
+		props = {
+			connected = { 1 },
+			overflow = { 2 },
+			overflow_label = { 3 },
+		},
+		required = {  },
+		style = _style_2,
+		a11y = _a11y,
+		events = { on_overflow = 1 },
+	}) :: (ButtonGroupProps) -> component.Node,
 	Checkbox = component.define({
 		name = "@perigee/checkbox",
 		fingerprint = "27a7ed08d6e1b569",
@@ -2095,7 +2328,7 @@ return table.freeze({
 			label = { 3 },
 		},
 		required = {  },
-		style = _style_1,
+		style = _style_0,
 		a11y = _a11y,
 		events = { on_change = 1 },
 	}) :: (CheckboxProps) -> component.Node,
@@ -2112,7 +2345,7 @@ return table.freeze({
 			disabled = { 6 },
 		},
 		required = { "label" },
-		style = _style_1,
+		style = _style_0,
 		a11y = _a11y,
 		events = { on_press = 1, on_dismiss = 2 },
 	}) :: (ChipProps) -> component.Node,
@@ -2132,7 +2365,7 @@ return table.freeze({
 	}) :: (DialogProps) -> component.Node,
 	Fab = component.define({
 		name = "@perigee/fab",
-		fingerprint = "0c57c79d94401ca5",
+		fingerprint = "47da09a939219b4b",
 		children = "none",
 		props = {
 			label = { 1 },
@@ -2142,18 +2375,36 @@ return table.freeze({
 			disabled = { 5 },
 		},
 		required = {  },
-		style = _style_1,
+		style = _style_0,
 		a11y = _a11y,
 		events = { on_press = 1 },
 	}) :: (FabProps) -> component.Node,
+	FabMenu = component.define({
+		name = "@perigee/fab-menu",
+		fingerprint = "5f3fb6b9293c6ded",
+		children = "none",
+		props = {
+			open = { 1 },
+			items = { 2 },
+			icons = { 3 },
+			icon = { 4 },
+			label = { 5 },
+			variant = { 6 },
+		},
+		required = {  },
+		style = _style_1,
+		a11y = _a11y,
+		events = { on_toggle = 1, on_select = 2 },
+	}) :: (FabMenuProps) -> component.Node,
 	FloatingToolbar = component.define({
 		name = "@perigee/floating-toolbar",
-		fingerprint = "235ba197a953f73d",
+		fingerprint = "2c1445050af25d65",
 		children = "many",
 		props = {
 			orientation = { 1 },
 			vibrant = { 2 },
 			expanded = { 3 },
+			docked = { 4 },
 		},
 		required = {  },
 		style = _style_2,
@@ -2172,7 +2423,7 @@ return table.freeze({
 			label = { 5 },
 		},
 		required = { "name" },
-		style = _style_1,
+		style = _style_0,
 		a11y = _a11y,
 		events = {  },
 	}) :: (IconProps) -> component.Node,
@@ -2188,7 +2439,7 @@ return table.freeze({
 			label = { 5 },
 		},
 		required = { "icon" },
-		style = _style_1,
+		style = _style_0,
 		a11y = _a11y,
 		events = { on_press = 1 },
 	}) :: (IconButtonProps) -> component.Node,
@@ -2203,7 +2454,7 @@ return table.freeze({
 			alt = { 4 },
 		},
 		required = { "source" },
-		style = _style_1,
+		style = _style_0,
 		a11y = _a11y,
 		events = {  },
 	}) :: (ImageProps) -> component.Node,
@@ -2237,22 +2488,23 @@ return table.freeze({
 			label = { 3 },
 		},
 		required = {  },
-		style = _style_1,
+		style = _style_0,
 		a11y = _a11y,
 		events = {  },
 	}) :: (LoadingIndicatorProps) -> component.Node,
 	Menu = component.define({
 		name = "@perigee/menu",
-		fingerprint = "064dc0a88ef5cbd1",
+		fingerprint = "2292009c2a4d26a0",
 		children = "none",
 		props = {
 			open = { 1 },
 			items = { 2 },
 			icons = { 3 },
 			selected = { 4 },
+			vibrant = { 5 },
 		},
 		required = {  },
-		style = _style_1,
+		style = _style_0,
 		a11y = _a11y,
 		events = { on_select = 1, on_dismiss = 2 },
 	}) :: (MenuProps) -> component.Node,
@@ -2300,7 +2552,7 @@ return table.freeze({
 			label = { 6 },
 		},
 		required = {  },
-		style = _style_1,
+		style = _style_0,
 		a11y = _a11y,
 		events = { on_change = 1 },
 	}) :: (PickerProps) -> component.Node,
@@ -2320,7 +2572,7 @@ return table.freeze({
 			stroke_width = { 9 },
 		},
 		required = {  },
-		style = _style_1,
+		style = _style_0,
 		a11y = _a11y,
 		events = {  },
 	}) :: (ProgressProps) -> component.Node,
@@ -2334,7 +2586,7 @@ return table.freeze({
 			label = { 3 },
 		},
 		required = {  },
-		style = _style_1,
+		style = _style_0,
 		a11y = _a11y,
 		events = { on_select = 1 },
 	}) :: (RadioProps) -> component.Node,
@@ -2381,7 +2633,7 @@ return table.freeze({
 			edit_seq = { 4 },
 		},
 		required = {  },
-		style = _style_1,
+		style = _style_0,
 		a11y = _a11y,
 		events = { on_edit = 1, on_submit = 2, on_clear = 3 },
 	}) :: (SearchBarProps) -> component.Node,
@@ -2398,7 +2650,7 @@ return table.freeze({
 			show_check = { 6 },
 		},
 		required = { "options" },
-		style = _style_1,
+		style = _style_0,
 		a11y = _a11y,
 		events = { on_change = 1 },
 	}) :: (SegmentedProps) -> component.Node,
@@ -2418,7 +2670,7 @@ return table.freeze({
 	}) :: (SheetProps) -> component.Node,
 	Slider = component.define({
 		name = "@perigee/slider",
-		fingerprint = "2c1688696043d9e4",
+		fingerprint = "707fadad2e018581",
 		children = "none",
 		props = {
 			value = { 1 },
@@ -2426,11 +2678,14 @@ return table.freeze({
 			max = { 3 },
 			step = { 4 },
 			disabled = { 5 },
+			size = { 6 },
+			centered = { 7 },
+			start = { 8 },
 		},
 		required = {  },
-		style = _style_0,
+		style = _style_1,
 		a11y = _a11y,
-		events = { on_change = 1, on_commit = 2 },
+		events = { on_change = 1, on_commit = 2, on_range_change = 3 },
 	}) :: (SliderProps) -> component.Node,
 	Snackbar = component.define({
 		name = "@perigee/snackbar",
@@ -2443,13 +2698,13 @@ return table.freeze({
 			duration_ms = { 4 },
 		},
 		required = {  },
-		style = _style_1,
+		style = _style_0,
 		a11y = _a11y,
 		events = { on_action = 1, on_dismiss = 2 },
 	}) :: (SnackbarProps) -> component.Node,
 	SplitButton = component.define({
 		name = "@perigee/split-button",
-		fingerprint = "3f5920f93d991a58",
+		fingerprint = "6ad6043bd125a013",
 		children = "none",
 		props = {
 			label = { 1 },
@@ -2457,9 +2712,10 @@ return table.freeze({
 			expanded = { 3 },
 			disabled = { 4 },
 			toggle_label = { 5 },
+			size = { 6 },
 		},
 		required = { "label" },
-		style = _style_1,
+		style = _style_0,
 		a11y = _a11y,
 		events = { on_press = 1, on_toggle = 2 },
 	}) :: (SplitButtonProps) -> component.Node,
@@ -2487,7 +2743,7 @@ return table.freeze({
 			label = { 3 },
 		},
 		required = {  },
-		style = _style_0,
+		style = _style_1,
 		a11y = _a11y,
 		events = { on_change = 1 },
 	}) :: (SwitchProps) -> component.Node,
@@ -2529,7 +2785,7 @@ return table.freeze({
 			tabular_nums = { 13 },
 		},
 		required = { "text" },
-		style = _style_1,
+		style = _style_0,
 		a11y = _a11y,
 		events = {  },
 	}) :: (TextProps) -> component.Node,
@@ -2549,7 +2805,7 @@ return table.freeze({
 			leading_icon = { 9 },
 		},
 		required = {  },
-		style = _style_1,
+		style = _style_0,
 		a11y = _a11y,
 		events = { on_edit = 1, on_submit = 2 },
 	}) :: (TextInputProps) -> component.Node,

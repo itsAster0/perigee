@@ -214,13 +214,20 @@ internal object RetroButtonBinding : ViewComponentBinding<ButtonProps> {
     override val behaviors = listOf("accessible_name", "disabled", "focus", "keyboard", "press")
     override val variants = ButtonVariant.entries.map { it.name.lowercase() }
 
-    /** Distinct retro button proportions so live `selectDesign("retro")` triggers fresh engine metrics. */
-    override val metrics: Map<String, ControlMetrics> = ButtonVariant.entries.associate { variant ->
-        variant.metricKey() to ControlMetrics(
-            inset = Edges(18f, 10f, 18f, 10f),
-            minWidth = 72f,
-            minHeight = 52f,
-        )
+    /**
+     * Distinct retro button proportions so live `selectDesign("retro")` triggers fresh engine
+     * metrics. Retro buttons draw no icon, so a button with one keeps the same frame.
+     */
+    override val metrics: Map<String, ControlMetrics> = buildMap {
+        for (variant in ButtonVariant.entries) {
+            val frame = ControlMetrics(
+                inset = Edges(18f, 10f, 18f, 10f),
+                minWidth = 72f,
+                minHeight = 52f,
+            )
+            put(variant.metricKey(), frame)
+            put("${variant.metricKey()}.icon", frame)
+        }
     }
 
     override fun createView(context: Context): View = RetroButtonView(context)

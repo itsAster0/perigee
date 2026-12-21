@@ -694,14 +694,29 @@ internal class ViewSearchBarBinding(
 
 // --- 4. Menu (@perigee/menu) ---
 
-/** Retained View for `@perigee/menu` rendering a modal overlay menu list. */
+/** Colors of one menu: container, label and icon inks, and the selected row. */
+data class ViewMenuColors(
+    val container: Int,
+    val ink: Int,
+    val iconInk: Int,
+    val selectedFill: Int,
+    val selectedInk: Int,
+)
+
+/**
+ * Retained View for `@perigee/menu` rendering a modal overlay menu list. An item that is only `-`
+ * starts a new group: this design separates groups with a divider inside one card.
+ */
 open class PerigeeMenuView(context: Context) : View(context) {
     protected var props: MenuProps = MenuCodec.initial
     protected var themeScope: ViewTheme = ViewTheme.root { ViewPalette.Light }
     protected var hostDensity: Float = 1f
     private var boundNode: ViewNodeScope<MenuProps>? = null
-    private var items: List<String> = emptyList()
+    private var entries: List<String> = emptyList()
     private var icons: List<String> = emptyList()
+
+    /** Indices into the entries for each group, in order. Separators are not in any group. */
+    protected var groups: List<List<Int>> = emptyList()
     private val backDispatcher = AndroidViewBackDispatcher(this)
     private val backHandler = ViewOverlayBackHandler(
         isOpen = { props.open },
@@ -711,29 +726,49 @@ open class PerigeeMenuView(context: Context) : View(context) {
         style = Paint.Style.FILL
         color = 0x52000000
     }
-    private val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    protected val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val selectedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.LEFT }
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconPath = Path()
-    private val cardRect = RectF()
+    protected val cardRect = RectF()
     private val rowRect = RectF()
+    protected val groupPath = Path()
+
+    /** Top of each entry's row in px, relative to the card; separators keep `NaN`. */
+    private var rowTops: FloatArray = FloatArray(0)
 
     protected open val cardCornerDp: Float get() = 12f
+
+    /** Space between two groups: the divider and the space around it. */
+    protected open val groupGapDp: Float get() = 17f
+
+    /** Space above and below the rows of one group. */
+    protected open val groupPaddingDp: Float get() = 8f
+
+    protected open fun resolveMenuColors(tokens: Material3ColorTokens): ViewMenuColors =
+        if (props.vibrant) {
+            ViewMenuColors(tokens.tertiaryContainer, tokens.onTertiaryContainer, tokens.onTertiaryContainer, tokens.tertiary, tokens.onTertiary)
+        } else {
+            ViewMenuColors(tokens.surfaceContainer, tokens.onSurface, tokens.onSurface, tokens.secondaryContainer, tokens.onSecondaryContainer)
+        }
 
     open fun bind(node: ViewNodeScope<MenuProps>) {
         boundNode = node
         props = node.props
         themeScope = node.theme
         hostDensity = node.density
-        items = parseDelimitedList(props.items)
+        entries = parseDelimitedList(props.items)
         icons = parseDelimitedListPreserveEmpty(props.icons)
-        visibility = if (props.open && items.isNotEmpty()) VISIBLE else GONE
+        groups = menuGroups(entries)
+        val shown = props.open && groups.isNotEmpty()
+        visibility = if (shown) VISIBLE else GONE
         isClickable = props.open
         elevation = if (props.open) 12f * hostDensity else 0f
         textPaint.textSize = 15f * hostDensity
         textPaint.typeface = resolvedLabelTypeface(node.textEnvironment, 400)
-        backHandler.sync(props.open && items.isNotEmpty(), backDispatcher, isAttachedToWindow)
+        backHandler.sync(shown, backDispatcher, isAttachedToWindow)
         invalidate()
     }
 
@@ -748,7 +783,7 @@ open class PerigeeMenuView(context: Context) : View(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        backHandler.sync(props.open && items.isNotEmpty(), backDispatcher, true)
+        backHandler.sync(props.open && groups.isNotEmpty(), backDispatcher, true)
     }
 
     override fun onDetachedFromWindow() {
@@ -758,63 +793,105 @@ open class PerigeeMenuView(context: Context) : View(context) {
 
     private fun computeCardBounds(w: Float, h: Float) {
         val rowH = 48f * hostDensity
-        val vPad = 8f * hostDensity
+        val pad = groupPaddingDp * hostDensity
+        val gap = groupGapDp * hostDensity
+        rowTops = FloatArray(entries.size) { Float.NaN }
+        var y = 0f
+        groups.forEachIndexed { g, rows ->
+            if (g > 0) y += gap
+            y += pad
+            for (index in rows) {
+                rowTops[index] = y
+                y += rowH
+            }
+            y += pad
+        }
         val cardW = (w - 48f * hostDensity).coerceIn(180f * hostDensity, 280f * hostDensity)
-        val cardH = (items.size * rowH + vPad * 2f).coerceAtMost((h - 64f * hostDensity).coerceAtLeast(rowH))
+        val cardH = y.coerceAtMost((h - 64f * hostDensity).coerceAtLeast(rowH))
         val left = (w - cardW) * 0.5f
         val top = (h - cardH) * 0.5f
         cardRect.set(left, top, left + cardW, top + cardH)
     }
 
+    /** The bounds of group [g] relative to the window, in px. */
+    protected fun groupBounds(g: Int, out: RectF) {
+        val rows = groups[g]
+        val pad = groupPaddingDp * hostDensity
+        val rowH = 48f * hostDensity
+        val top = cardRect.top + rowTops[rows.first()] - pad
+        val bottom = cardRect.top + rowTops[rows.last()] + rowH + pad
+        out.set(cardRect.left, top, cardRect.right, bottom.coerceAtMost(cardRect.bottom))
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!props.open || items.isEmpty()) return false
+        if (!props.open || groups.isEmpty()) return false
         if (event.actionMasked == MotionEvent.ACTION_UP) {
             if (!cardRect.contains(event.x, event.y)) {
                 boundNode?.emitter?.emit(MenuCodec.onDismiss())
                 return true
             }
             val rowH = 48f * hostDensity
-            val vPad = 8f * hostDensity
-            val idx = ((event.y - (cardRect.top + vPad)) / rowH).toInt()
-            if (idx in items.indices) {
-                boundNode?.emitter?.emit(MenuCodec.onSelect(items[idx], idx))
+            val y = event.y - cardRect.top
+            val idx = rowTops.indices.firstOrNull { i ->
+                val top = rowTops[i]
+                !top.isNaN() && y >= top && y < top + rowH
+            }
+            if (idx != null) {
+                boundNode?.emitter?.emit(MenuCodec.onSelect(entries[idx], idx))
             }
         }
         return true
     }
 
+    /** Draws the containers. This design draws one card with dividers between the groups. */
+    protected open fun drawContainers(canvas: Canvas, colors: ViewMenuColors, tokens: Material3ColorTokens) {
+        cardPaint.color = colors.container
+        val radius = cardCornerDp * hostDensity
+        canvas.drawRoundRect(cardRect, radius, radius, cardPaint)
+        dividerPaint.color = tokens.outlineVariant
+        val gap = groupGapDp * hostDensity
+        for (g in 1 until groups.size) {
+            groupBounds(g, rowRect)
+            val y = rowRect.top - gap * 0.5f
+            canvas.drawRect(cardRect.left, y - 0.5f * hostDensity, cardRect.right, y + 0.5f * hostDensity, dividerPaint)
+        }
+    }
+
     override fun onDraw(canvas: Canvas) {
-        if (!props.open || items.isEmpty()) return
+        if (!props.open || groups.isEmpty()) return
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
         computeCardBounds(w, h)
         val tokens = Material3ColorTokens.resolve(themeScope)
+        val colors = resolveMenuColors(tokens)
         canvas.drawRect(0f, 0f, w, h, scrimPaint)
-        cardPaint.color = tokens.surfaceContainer
-        val radius = cardCornerDp * hostDensity
-        canvas.drawRoundRect(cardRect, radius, radius, cardPaint)
+        canvas.save()
+        canvas.clipRect(cardRect)
+        drawContainers(canvas, colors, tokens)
 
         val rowH = 48f * hostDensity
-        val vPad = 8f * hostDensity
         val hInset = 8f * hostDensity
         val fm = textPaint.fontMetrics
-        for (i in items.indices) {
-            val label = items[i]
+        for (i in entries.indices) {
+            val rowTop = rowTops[i]
+            if (rowTop.isNaN()) continue
+            val label = entries[i]
             val selected = label == props.selected && props.selected.isNotEmpty()
-            val top = cardRect.top + vPad + i * rowH
+            val top = cardRect.top + rowTop
             val cy = top + rowH * 0.5f
             if (selected) {
-                selectedPaint.color = tokens.secondaryContainer
+                selectedPaint.color = colors.selectedFill
                 rowRect.set(cardRect.left + hInset, top + 2f * hostDensity, cardRect.right - hInset, top + rowH - 2f * hostDensity)
                 canvas.drawRoundRect(rowRect, 12f * hostDensity, 12f * hostDensity, selectedPaint)
             }
-            val ink = if (selected) tokens.onSecondaryContainer else tokens.onSurface
+            val ink = if (selected) colors.selectedInk else colors.ink
             val iconName = icons.getOrNull(i)?.takeIf { it.isNotEmpty() }
             var textX = cardRect.left + 16f * hostDensity
             if (iconName != null) {
                 ViewVectorIcons.draw(
-                    canvas, iconName, cardRect.left + 26f * hostDensity, cy, 20f * hostDensity, ink, selected,
+                    canvas, iconName, cardRect.left + 26f * hostDensity, cy, 20f * hostDensity,
+                    if (selected) colors.selectedInk else colors.iconInk, selected,
                     iconPaint, textPaint, iconPath, rowRect,
                 )
                 textX = cardRect.left + 48f * hostDensity
@@ -824,12 +901,63 @@ open class PerigeeMenuView(context: Context) : View(context) {
             val maxW = (cardRect.right - textX - 16f * hostDensity).coerceAtLeast(0f)
             canvas.drawText(ellipsizePaintText(label, textPaint, maxW), textX, baseline, textPaint)
         }
+        canvas.restore()
     }
 }
 
-/** Material 3 Expressive Menu with 16dp expressive card corners. */
+/** Splits menu entries into groups at entries that are only `-`. Empty groups are dropped. */
+internal fun menuGroups(entries: List<String>): List<List<Int>> {
+    val groups = ArrayList<List<Int>>()
+    var current = ArrayList<Int>()
+    entries.forEachIndexed { i, entry ->
+        if (entry == "-") {
+            if (current.isNotEmpty()) groups += current
+            current = ArrayList()
+        } else {
+            current += i
+        }
+    }
+    if (current.isNotEmpty()) groups += current
+    return groups
+}
+
+/**
+ * Material 3 Expressive menu (`StandardMenuTokens`, `VibrantMenuTokens`, `SegmentedMenuTokens`):
+ * a `surfaceContainerLow` (or vibrant `tertiaryContainer`) container with `tertiaryContainer`
+ * selection. Groups are separate containers 2dp apart: the first has large top and small bottom
+ * corners, middle ones small corners and the last small top and large bottom corners.
+ */
 class Material3MenuView(context: Context) : PerigeeMenuView(context) {
-    override val cardCornerDp: Float get() = 16f
+    override val cardCornerDp: Float get() = Material3ShapeScale.LARGE_DP
+    override val groupGapDp: Float get() = 2f
+
+    override fun resolveMenuColors(tokens: Material3ColorTokens): ViewMenuColors =
+        if (props.vibrant) {
+            ViewMenuColors(tokens.tertiaryContainer, tokens.onTertiaryContainer, tokens.onTertiaryContainer, tokens.tertiary, tokens.onTertiary)
+        } else {
+            ViewMenuColors(tokens.surfaceContainerLow, tokens.onSurface, tokens.onSurfaceVariant, tokens.tertiaryContainer, tokens.onTertiaryContainer)
+        }
+
+    private val groupRect = RectF()
+
+    override fun drawContainers(canvas: Canvas, colors: ViewMenuColors, tokens: Material3ColorTokens) {
+        cardPaint.color = colors.container
+        val large = Material3ShapeScale.LARGE_DP * hostDensity
+        val small = Material3ShapeScale.SMALL_DP * hostDensity
+        val count = groups.size
+        for (g in 0 until count) {
+            groupBounds(g, groupRect)
+            val topR = if (g == 0) large else small
+            val bottomR = if (g == count - 1) large else small
+            groupPath.reset()
+            groupPath.addRoundRect(
+                groupRect,
+                floatArrayOf(topR, topR, topR, topR, bottomR, bottomR, bottomR, bottomR),
+                Path.Direction.CW,
+            )
+            canvas.drawPath(groupPath, cardPaint)
+        }
+    }
 }
 
 internal class ViewMenuBinding(

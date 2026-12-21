@@ -147,6 +147,9 @@ pub struct Frame {
     /// An optional choice that narrows the metric further, as in `button.filled.large`. A host
     /// that lacks the narrower metric falls back to the one without it.
     pub refine: Option<PropId>,
+    /// An optional string or bool prop. When it is set (non-blank or `true`), a host metric named
+    /// after it, as in `button.filled.icon`, wins over the one without it.
+    pub with: Option<PropId>,
 }
 
 /// Predicate deciding when a container's native chrome inset applies.
@@ -244,6 +247,12 @@ pub enum Measure {
     Text(TextRecipe),
     /// A size from `Metrics`.
     Fixed(Name),
+    /// A size from `Metrics`, narrowed by a choice as in `slider.large`. A host that lacks the
+    /// narrower metric falls back to `metric`.
+    FixedBy {
+        metric: Name,
+        by: PropId,
+    },
     /// A square leaf sized by a numeric prop in logical units, falling back to `metric` from `Metrics`.
     FixedProp {
         metric: Name,
