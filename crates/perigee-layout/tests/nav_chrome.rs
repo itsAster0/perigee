@@ -250,6 +250,7 @@ fn custom_framed_container_supports_choice_variants_and_unconditional_chrome() {
             when: None,
             by: Some(PropId(1)),
             edge_to_edge: None,
+            visible: None,
         }),
         a11y: A11ySpec {
             role: A11yRole::None,
@@ -392,6 +393,7 @@ fn custom_delimited_framed_container_uses_schema_predicate_without_metric_specia
             }),
             by: None,
             edge_to_edge: None,
+            visible: None,
         }),
         a11y: A11ySpec {
             role: A11yRole::None,
@@ -421,6 +423,7 @@ fn custom_delimited_framed_container_uses_schema_predicate_without_metric_specia
             when: Some(FrameWhen::Present(PropId(1))),
             by: None,
             edge_to_edge: None,
+            visible: None,
         }),
         a11y: A11ySpec {
             role: A11yRole::None,

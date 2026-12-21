@@ -133,6 +133,19 @@ fn env_with_insets() -> Env {
                         ..ControlMetrics::default()
                     },
                 ),
+                (
+                    "tabs.bar".to_owned(),
+                    ControlMetrics {
+                        inset: Edges {
+                            start: 0.0,
+                            top: 0.0,
+                            end: 0.0,
+                            bottom: 56.0,
+                        },
+                        min_width: 0.0,
+                        min_height: 56.0,
+                    },
+                ),
             ]),
         }),
         ..Env::default()
@@ -179,6 +192,10 @@ fn build_pack(source: &str) -> Vec<u8> {
             ),
             (
                 "@perigee/icon".to_owned(),
+                VersionRange::compatible(Version::new(1, 0)),
+            ),
+            (
+                "@perigee/tabs".to_owned(),
                 VersionRange::compatible(Version::new(1, 0)),
             ),
         ]),
@@ -958,4 +975,174 @@ end
         seen.iter().any(|(text, tnum)| text == "plain" && !*tnum),
         "expected tabular_nums=false in TextPort request for plain, got {seen:?}"
     );
+}
+
+#[test]
+fn tabs_bar_visible_hides_chrome_without_unmounting_scroll_content() {
+    let sink = Arc::new(Sink::default());
+    let source = r#"
+local ui = require("@perigee/std")
+
+return function()
+    local bar_visible, set_bar_visible = ui.signal(true)
+    return ui.Tabs({
+        labels = "A|B",
+        selected = "A",
+        bar_visible = bar_visible,
+        style = { grow = 1, width = "100%", height = "100%" },
+        ui.Scroll({
+            style = { grow = 1, width = "100%" },
+            on_scroll = function(_e) end,
+            ui.View({
+                style = { height = 2000 },
+                ui.Button({
+                    label = "ToggleBar",
+                    on_press = function()
+                        set_bar_visible(not bar_visible())
+                    end,
+                }),
+            }),
+        }),
+    })
+end
+"#;
+
+    let engine = EngineBuilder::new(EngineConfig {
+        admission: Admission::new(Limits::default()).expect("limits"),
+        platform: Platform::Android,
+        renderer: Some(default_renderer()),
+        debug: false,
+    })
+    .grant_policy(GrantPolicy::deny_all())
+    .vm_factory(LuauFactory::new())
+    .text_port(Arc::new(FakeMeasurer::default()))
+    .batch_sink(sink.clone())
+    .observer(Arc::new(NoopObserver))
+    .clock(Arc::new(ManualClock::new()))
+    .plugin(Components)
+    .plugin(BundledAssets::new(build_pack(source)))
+    .provider(BundledAssets::PROVIDER)
+    .build()
+    .expect("build engine");
+
+    let mut manual: Manual = engine.manual();
+    let loaded = manual
+        .handle
+        .load_bundle(&BTreeMap::new())
+        .expect("load bundle");
+    let mount = manual
+        .handle
+        .mount_with_grants(
+            MountRequest {
+                surface: SurfaceId(1),
+                kind: MountKind::Ui,
+                bundle: loaded,
+                env: env_with_insets(),
+                input: None,
+            },
+            GrantSet::default(),
+        )
+        .expect("mount");
+    let target = Target {
+        surface: mount.surface,
+        mount_gen: mount.mount_gen,
+        attachment: AttachmentId(1),
+    };
+    manual
+        .handle
+        .send(ToEngine::Control(Control {
+            target,
+            kind: ControlKind::Attach,
+            seen: Rev(0),
+        }))
+        .expect("attach");
+    manual
+        .handle
+        .send(ToEngine::Env(EnvUpdate {
+            target,
+            env_rev: EnvRev(1),
+            env: env_with_insets(),
+        }))
+        .expect("env");
+    manual.settle();
+
+    let snap = sink
+        .take(target)
+        .into_iter()
+        .find_map(|m| match m {
+            ToRenderer::Snapshot(s) => Some(s),
+            _ => None,
+        })
+        .expect("initial snapshot");
+    let tabs_id = snap.nodes[0].id;
+    let scroll_id = snap.nodes[1].id;
+    let initial_tabs_h = snap.nodes[0].rect.h;
+    let initial_scroll_h = snap.nodes[1].rect.h;
+    // With tabs.bar bottom inset = 56dp (112px at density 2.0), Scroll sits 112px shorter than Tabs.
+    assert_eq!(initial_tabs_h - initial_scroll_h, 112);
+    let button = snap
+        .nodes
+        .iter()
+        .find(|n| n.events.contains(components::button::ON_PRESS))
+        .expect("toggle button");
+    let (button_id, button_gen) = (button.id, button.binding_gen);
+
+    manual
+        .handle
+        .send(ToEngine::Ack(Ack {
+            target,
+            rev: snap.rev,
+        }))
+        .expect("ack");
+    manual.settle();
+
+    // Press ToggleBar -> bar_visible becomes false.
+    manual
+        .handle
+        .send(ToEngine::Event(perigee_types::wire::Event {
+            target,
+            node: button_id,
+            binding_gen: button_gen,
+            observed_rev: snap.rev,
+            seq: 1,
+            name: components::button::ON_PRESS,
+            payload: BTreeMap::new(),
+        }))
+        .expect("press toggle");
+    manual.settle();
+
+    let batch = sink
+        .take(target)
+        .into_iter()
+        .find_map(|m| match m {
+            ToRenderer::Batch(b) => Some(b),
+            _ => None,
+        })
+        .expect("expected incremental batch, not remount");
+
+    // Verify no nodes were destroyed/recreated, bar_visible=false was set on Tabs, and Scroll expanded by 112px.
+    assert!(
+        !batch
+            .ops
+            .iter()
+            .any(|op| matches!(op, Op::Create { .. } | Op::Remove { .. })),
+        "toggling bar_visible must never unmount/recreate content: {:?}",
+        batch.ops
+    );
+    assert!(batch.ops.iter().any(|op| {
+        matches!(
+            op,
+            Op::Set { id, props }
+                if *id == tabs_id && props.get(&components::tabs::BAR_VISIBLE) == Some(&PropValue::Bool(false))
+        )
+    }));
+    let new_scroll_rect = batch
+        .ops
+        .iter()
+        .find_map(|op| match op {
+            Op::Place { id, rect, .. } if *id == scroll_id => Some(*rect),
+            _ => None,
+        })
+        .expect("expected updated scroll rect");
+    assert_eq!(new_scroll_rect.h, initial_tabs_h);
 }

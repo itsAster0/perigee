@@ -1586,5 +1586,18 @@ class ViewRendererTest {
         )
         assertEquals(callsAfterMeasure, tnumPort.measureCalls, "tabular_nums draw must reuse exact measured cache entry")
         assertEquals(measuredTnum.width, drawReused.metrics.width)
+
+        // Reactive Tabs.bar_visible (default true) gates tab bar hit-testing, clipping, and codec prop 5.
+        assertTrue(dev.perigee.builtins.generated.TabsCodec.initial.barVisible)
+        val hiddenTabs = dev.perigee.builtins.generated.TabsCodec.set(
+            dev.perigee.builtins.generated.TabsCodec.initial,
+            5,
+            PropValue.Bool(false),
+        )
+        assertFalse(hiddenTabs.barVisible)
+        assertTrue(tabsBarInteractive(barVisible = true, tabCount = 2))
+        assertFalse(tabsBarInteractive(barVisible = false, tabCount = 2))
+        assertFalse(tabsBarInteractive(barVisible = true, tabCount = 0))
+        assertEquals(1600f, tabsContentClipBottomPx(1600, 112f, tabsBarInteractive(barVisible = false, tabCount = 2)))
     }
 }

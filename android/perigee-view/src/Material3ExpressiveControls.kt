@@ -178,6 +178,8 @@ internal fun resolveMaterial3TabActivePillStyle(
  * - Clips child content cleanly above the bottom system navigation inset while allowing content
  *   to scroll underneath the floating pill.
  */
+internal fun tabsBarInteractive(barVisible: Boolean, tabCount: Int): Boolean = barVisible && tabCount > 0
+
 class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
     private var props: TabsProps = TabsCodec.initial
     private var tabs: List<String> = emptyList()
@@ -189,6 +191,8 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
     private var animatedTabIndex: Float = -1f
     private var transitionStretch: Float = 0f
     private var tabSlideAnimator: ValueAnimator? = null
+    private var barVisibilityProgress: Float = 1f
+    private var barVisibilityAnimator: ValueAnimator? = null
     private var pressedTabIndex: Int = -1
     private var scrubbing: Boolean = false
     private var touchDownX: Float = 0f
@@ -218,6 +222,7 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
         val nextTabs = parseViewTabLabels(nextProps.labels)
         val prevIndex = tabs.indexOf(props.selected)
         val nextIndex = nextTabs.indexOf(nextProps.selected)
+        val visibilityChanged = nextProps.barVisible != props.barVisible
 
         props = nextProps
         tabs = nextTabs
@@ -228,10 +233,41 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
         applySharedStyle(node.shared, node.theme, node.density)
         applyViewAccessibility(this, resolveAccessibilityMetadata(node.shared, density = node.density))
 
+        if (!nextProps.barVisible) {
+            scrubbing = false
+            pressedTabIndex = -1
+            transitionStretch = 0f
+        }
+        if (visibilityChanged) {
+            animateBarVisibility(nextProps.barVisible)
+        } else if (barVisibilityAnimator == null) {
+            barVisibilityProgress = if (nextProps.barVisible) 1f else 0f
+        }
         if (!scrubbing) {
             animateIndicator(prevIndex, nextIndex)
         }
         invalidate()
+    }
+
+    private fun animateBarVisibility(visible: Boolean) {
+        barVisibilityAnimator?.cancel()
+        barVisibilityAnimator = null
+        val target = if (visible) 1f else 0f
+        if (!isAttachedToWindow || !canRunViewAnimators()) {
+            barVisibilityProgress = target
+            return
+        }
+        val start = barVisibilityProgress
+        val spring = Material3MotionScheme.ExpressiveFastSpatial
+        barVisibilityAnimator = ValueAnimator.ofFloat(start, target).apply {
+            duration = spring.settledDurationMs()
+            interpolator = spring.toInterpolator()
+            addUpdateListener { anim ->
+                barVisibilityProgress = (anim.animatedValue as Float).coerceIn(0f, 1f)
+                invalidate()
+            }
+            start()
+        }
     }
 
     private fun animateIndicator(prevIndex: Int, nextIndex: Int) {
@@ -261,6 +297,8 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
     override fun onDetachedFromWindow() {
         tabSlideAnimator?.cancel()
         tabSlideAnimator = null
+        barVisibilityAnimator?.cancel()
+        barVisibilityAnimator = null
         super.onDetachedFromWindow()
     }
 
@@ -305,7 +343,9 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
             x <= capsule.right + 8f * hostDensity
 
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
-        if (tabs.isEmpty() || width <= 0 || height <= 0) return super.onInterceptTouchEvent(event)
+        if (!tabsBarInteractive(props.barVisible, tabs.size) || width <= 0 || height <= 0) {
+            return super.onInterceptTouchEvent(event)
+        }
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             val capsule = floatingCapsule()
             if (isPointInFloatingBar(event.x, event.y, capsule)) {
@@ -316,7 +356,9 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (tabs.isEmpty() || width <= 0 || height <= 0) return super.onTouchEvent(event)
+        if (!tabsBarInteractive(props.barVisible, tabs.size) || width <= 0 || height <= 0) {
+            return super.onTouchEvent(event)
+        }
         val capsule = floatingCapsule()
         val inBar = isPointInFloatingBar(event.x, event.y, capsule)
         if (inBar || pressedTabIndex >= 0 || scrubbing) {
@@ -389,9 +431,14 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
         canvas.restoreToCount(childSave)
 
         val theme = themeScope
-        if (theme == null || tabs.isEmpty() || width <= 0 || height <= 0) return
+        if (theme == null || tabs.isEmpty() || barVisibilityProgress <= 0.001f || width <= 0 || height <= 0) return
 
         val capsule = computeFloatingPillBounds(width.toFloat(), height.toFloat(), tabs.size, hostDensity, safeBottom)
+        val barSave = canvas.save()
+        if (barVisibilityProgress < 0.999f) {
+            val slidePx = (1f - barVisibilityProgress) * (capsule.height + safeBottom + 24f * hostDensity)
+            canvas.translate(0f, slidePx)
+        }
         val tokens = Material3ColorTokens.resolve(theme)
         pillRect.set(capsule.left, capsule.top, capsule.right, capsule.bottom)
         val pillR = capsule.height / 2f
@@ -540,6 +587,7 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
                 }
             }
         }
+        canvas.restoreToCount(barSave)
     }
 }
 

@@ -2061,17 +2061,21 @@ public struct TabsProps: Equatable, Hashable, Sendable {
     public var icons: String
     /// Optional pipe/comma-delimited badge texts or dots aligned with labels.
     public var badges: String
+    /// Shows or hides the bottom navigation tab bar without unmounting selected content or resetting scroll offset.
+    public var barVisible: Bool
 
     public init(
         selected: String = "",
         labels: String = "",
         icons: String = "",
-        badges: String = ""
+        badges: String = "",
+        barVisible: Bool = true
     ) {
         self.selected = selected
         self.labels = labels
         self.icons = icons
         self.badges = badges
+        self.barVisible = barVisible
     }
 }
 
@@ -2080,7 +2084,7 @@ public struct TabsCodec: ComponentCodec {
 
     public let name: String = "@perigee/tabs"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 7507386995365707921
+    public let fingerprint: UInt64 = 2044363041043698362
     public let initial: TabsProps = TabsProps()
 
     public init() {}
@@ -2092,6 +2096,7 @@ public struct TabsCodec: ComponentCodec {
         case 2: copy.labels = try value.stringValue()
         case 3: copy.icons = try value.stringValue()
         case 4: copy.badges = try value.stringValue()
+        case 5: copy.barVisible = try value.boolValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2104,6 +2109,7 @@ public struct TabsCodec: ComponentCodec {
         case 2: copy.labels = initial.labels
         case 3: copy.icons = initial.icons
         case 4: copy.badges = initial.badges
+        case 5: copy.barVisible = initial.barVisible
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy

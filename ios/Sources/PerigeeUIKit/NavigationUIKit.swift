@@ -742,10 +742,14 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
         setNeedsLayout()
     }
 
+    private var isBarShown: Bool {
+        !tabKeys.isEmpty && currentProps.barVisible
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
         let barHeight: CGFloat
-        if tabKeys.isEmpty {
+        if !isBarShown {
             barHeight = 0
         } else {
             let bottomSafe = safeAreaInsets.bottom
@@ -755,7 +759,9 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
         }
         tabBar.frame = CGRect(x: 0, y: max(0, bounds.height - barHeight), width: bounds.width, height: barHeight)
         contentContainer.frame = bounds
-        bringSubviewToFront(tabBar)
+        if isBarShown {
+            bringSubviewToFront(tabBar)
+        }
     }
 
     /// Parses tab labels using `|` when present (preserving commas inside labels), otherwise `,`.
@@ -811,7 +817,10 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
         }
 
         tabBar.semanticContentAttribute = isRTL ? .forceRightToLeft : .forceLeftToRight
-        tabBar.isHidden = items.isEmpty
+        let showBar = !items.isEmpty && props.barVisible
+        tabBar.isHidden = !showBar
+        tabBar.isUserInteractionEnabled = showBar
+        tabBar.accessibilityElementsHidden = !showBar
         applyTabAppearance(theme: theme)
         SharedViewStyle.applyAccessibility(to: self, shared: shared, node: node, isContainer: true)
         contentContainer.frame = bounds

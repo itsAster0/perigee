@@ -2180,7 +2180,7 @@ fn container_frame_delimited_when_emits_schema_predicate_and_validates_inputs() 
     let rust = files(&root.join("generated"))["rust/components.rs"].clone();
     assert!(
         rust.contains(
-            r#"Measure::FramedContainer(ContainerFrame { metric: "ribbon.strip".into(), when: Some(FrameWhen::Delimited { prop: PropId(1), delimiters: vec!["|".into(), ",".into()] }), by: None, edge_to_edge: None })"#
+            r#"Measure::FramedContainer(ContainerFrame { metric: "ribbon.strip".into(), when: Some(FrameWhen::Delimited { prop: PropId(1), delimiters: vec!["|".into(), ",".into()] }), by: None, edge_to_edge: None, visible: None })"#
         ),
         "unexpected emitted measure:\n{rust}"
     );
@@ -2203,7 +2203,7 @@ fn container_frame_delimited_when_emits_schema_predicate_and_validates_inputs() 
     let rust3 = files(&root.join("generated"))["rust/components.rs"].clone();
     assert!(
         rust3.contains(
-            r#"Measure::FramedContainer(ContainerFrame { metric: "ribbon.strip".into(), when: Some(FrameWhen::Present(PropId(1))), by: None, edge_to_edge: None })"#
+            r#"Measure::FramedContainer(ContainerFrame { metric: "ribbon.strip".into(), when: Some(FrameWhen::Present(PropId(1))), by: None, edge_to_edge: None, visible: None })"#
         ),
         "unexpected emitted present measure:\n{rust3}"
     );

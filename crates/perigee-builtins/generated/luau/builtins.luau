@@ -1710,6 +1710,8 @@ export type TabsProps = {
 	read icons: component.Value<string>?,
 	-- Optional pipe/comma-delimited badge texts or dots aligned with labels.
 	read badges: component.Value<string>?,
+	-- Shows or hides the bottom navigation tab bar without unmounting selected content or resetting scroll offset.
+	read bar_visible: component.Value<boolean>?,
 	read on_select: (({ read tab: (string) }) -> ())?,
 	read style: component.Value<TabsStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -2484,13 +2486,14 @@ return table.freeze({
 	}) :: (SwitchProps) -> component.Node,
 	Tabs = component.define({
 		name = "@perigee/tabs",
-		fingerprint = "682f98b24a290091",
+		fingerprint = "1c5f095ab558d2ba",
 		children = "many",
 		props = {
 			selected = { 1 },
 			labels = { 2 },
 			icons = { 3 },
 			badges = { 4 },
+			bar_visible = { 5 },
 		},
 		required = {  },
 		style = _style_2,

@@ -431,32 +431,34 @@ internal object TabsBinding : ComponentBinding<TabsProps> {
         val accentInk = theme.resolve(ColorRole.Accent, ColorPart.Ink)
 
         Box(modifier) {
-            // Children already carry Rust-resolved rects sized above the bottom navigation bar.
+            // Keep Children in a stable slot so toggling barVisible never unmounts content or resets scroll state.
             Children(node, Modifier.fillMaxSize())
-            NavigationBar(
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .height(TAB_BAR_HEIGHT_DP.dp),
-                containerColor = surface,
-                contentColor = ink,
-                windowInsets = WindowInsets(0, 0, 0, 0),
-            ) {
-                for (tab in tabs) {
-                    val isSelected = tab == props.selected
-                    NavigationBarItem(
-                        selected = isSelected,
-                        onClick = { emitter.emit(TabsCodec.onSelect(tab)) },
-                        icon = {},
-                        label = { Text(tab) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedTextColor = accent,
-                            unselectedTextColor = ink,
-                            indicatorColor = accent.copy(alpha = 0.16f),
-                            selectedIconColor = accentInk,
-                            unselectedIconColor = ink,
-                        ),
-                    )
+            if (props.barVisible) {
+                NavigationBar(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .height(TAB_BAR_HEIGHT_DP.dp),
+                    containerColor = surface,
+                    contentColor = ink,
+                    windowInsets = WindowInsets(0, 0, 0, 0),
+                ) {
+                    for (tab in tabs) {
+                        val isSelected = tab == props.selected
+                        NavigationBarItem(
+                            selected = isSelected,
+                            onClick = { emitter.emit(TabsCodec.onSelect(tab)) },
+                            icon = {},
+                            label = { Text(tab) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedTextColor = accent,
+                                unselectedTextColor = ink,
+                                indicatorColor = accent.copy(alpha = 0.16f),
+                                selectedIconColor = accentInk,
+                                unselectedIconColor = ink,
+                            ),
+                        )
+                    }
                 }
             }
         }

@@ -2150,6 +2150,75 @@ final class ControlsIntegrationTests: XCTestCase {
             generation: 1
         )
         XCTAssertEqual(tnumPort.measureCalls, measuresBeforeDraw, "tabularNums draw must reuse measured TextKit2 layout")
+
+        // Reactive Tabs.bar_visible hides UITabBar (visual, hit-testing, a11y) while keeping content mounted & scroll offset unchanged.
+        let tabsEngine = FakeEngine(components: [
+            ComponentChoice(name: "@perigee/tabs", control: "@perigee/uikit-tabs"),
+            ComponentChoice(name: "@perigee/scroll", control: "@perigee/uikit-scroll"),
+        ])
+        let tabsReplay = try SurfaceReplay(engine: tabsEngine, registry: registry)
+        tabsReplay.attach(environment: makeEnvironment(density: 2.0), palette: .defaultLight)
+        let tabsTarget = Target(surface: 1, mountGeneration: 1, attachment: 1)
+        tabsReplay.deliver(.snapshot(Snapshot(
+            target: tabsTarget,
+            revision: 1,
+            environment: 1,
+            nodes: [
+                NodeRecord(
+                    id: 1, kind: 1, parent: nil,
+                    props: [1: .string("A"), 2: .string("A|B")],
+                    binding: Binding(generation: 1, events: eventMask(TabsEvents.onSelect)),
+                    rect: PxRect(left: 0, top: 0, width: 400, height: 800),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 2, kind: 2, parent: 1,
+                    props: [:],
+                    binding: .none,
+                    rect: PxRect(left: 0, top: 0, width: 400, height: 676),
+                    content: PxSize(width: 400, height: 4000)
+                ),
+            ]
+        )))
+        let tabsView = try XCTUnwrap(tabsReplay.node(1)?.view as? PerigeeTabsView)
+        let scrollChild = try XCTUnwrap(tabsReplay.node(2)?.view as? PerigeeScrollView)
+        tabsView.layoutIfNeeded()
+        scrollChild.contentOffset = CGPoint(x: 0, y: 250)
+        XCTAssertFalse(tabsView.tabBar.isHidden)
+        XCTAssertTrue(tabsView.tabBar.isUserInteractionEnabled)
+        XCTAssertFalse(tabsView.tabBar.accessibilityElementsHidden)
+        XCTAssertGreaterThan(tabsView.tabBar.frame.height, 0)
+
+        // Hide bar via reactive prop 5 (bar_visible = false).
+        tabsReplay.deliver(.batch(Batch(
+            target: tabsTarget,
+            base: 1,
+            revision: 2,
+            environment: 1,
+            ops: [.set(id: 1, props: [5: .bool(false)])]
+        )))
+        tabsView.layoutIfNeeded()
+        XCTAssertTrue(tabsView.tabBar.isHidden)
+        XCTAssertFalse(tabsView.tabBar.isUserInteractionEnabled)
+        XCTAssertTrue(tabsView.tabBar.accessibilityElementsHidden)
+        XCTAssertEqual(tabsView.tabBar.frame.height, 0, accuracy: 0.1)
+        XCTAssertTrue(tabsView.activeChildView === scrollChild)
+        XCTAssertEqual(scrollChild.contentOffset.y, 250, accuracy: 0.5)
+
+        // Restore bar (bar_visible = true).
+        tabsReplay.deliver(.batch(Batch(
+            target: tabsTarget,
+            base: 2,
+            revision: 3,
+            environment: 1,
+            ops: [.set(id: 1, props: [5: .bool(true)])]
+        )))
+        tabsView.layoutIfNeeded()
+        XCTAssertFalse(tabsView.tabBar.isHidden)
+        XCTAssertTrue(tabsView.tabBar.isUserInteractionEnabled)
+        XCTAssertFalse(tabsView.tabBar.accessibilityElementsHidden)
+        XCTAssertGreaterThan(tabsView.tabBar.frame.height, 0)
+        XCTAssertEqual(scrollChild.contentOffset.y, 250, accuracy: 0.5)
     }
 }
 #endif

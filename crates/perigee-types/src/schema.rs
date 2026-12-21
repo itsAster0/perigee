@@ -200,6 +200,8 @@ pub struct ContainerFrame {
     /// Optional geometry bool prop opting the surface root into full-viewport edge-to-edge layout
     /// (bypassing automatic `env.insets_px` subtraction so the screen manages insets via `ui.insets()`).
     pub edge_to_edge: Option<PropId>,
+    /// Optional geometry bool prop that hides the chrome inset when `false` while keeping content mounted.
+    pub visible: Option<PropId>,
 }
 
 /// Which props decide the size of some text. Break strategy and hyphenation are missing on

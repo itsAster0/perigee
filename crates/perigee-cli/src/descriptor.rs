@@ -281,6 +281,7 @@ struct ContainerFrameJson {
     when: Option<FrameWhenJson>,
     by: Option<String>,
     edge_to_edge: Option<String>,
+    visible: Option<String>,
 }
 
 enum FrameWhenJson {
@@ -1047,11 +1048,24 @@ impl Find<'_> {
                     }
                     None => None,
                 };
+                let visible = match &frame.visible {
+                    Some(name) => {
+                        let prop = self.prop(name, "boolean", |kind| matches!(kind, Kind::Bool))?;
+                        if prop.effect != Effect::Geometry {
+                            return Err(format!(
+                                "`{name}` controls container chrome visibility and must have geometry effect"
+                            ));
+                        }
+                        Some(prop.id)
+                    }
+                    None => None,
+                };
                 Measure::FramedContainer(ContainerFrame {
                     metric: frame.metric.clone().into(),
                     when,
                     by,
                     edge_to_edge,
+                    visible,
                 })
             }
             MeasureJson::Fixed(fixed) => {

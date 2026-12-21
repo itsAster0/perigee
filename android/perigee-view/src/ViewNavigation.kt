@@ -699,16 +699,19 @@ class PerigeeTabsView(context: Context) : PerigeeCanvasGroup(context) {
         clipChildren = true
     }
 
+    private fun isBarShown(): Boolean = tabsBarInteractive(props.barVisible, tabs.size)
+
     fun bindTabs(node: ViewNodeScope<TabsProps>) {
         props = node.props
         tabs = parseViewTabLabels(props.labels)
         onSelectCallback = { tab -> node.emit(TabsCodec.onSelect(tab)) }
         applySharedStyle(node.shared, node.theme, node.density)
         applyViewAccessibility(this, resolveAccessibilityMetadata(node.shared, density = node.density))
+        invalidate()
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (tabs.isEmpty() || width <= 0 || height <= 0) return super.onTouchEvent(event)
+        if (!isBarShown() || width <= 0 || height <= 0) return super.onTouchEvent(event)
         val barPx = VIEW_TAB_BAR_HEIGHT_DP * hostDensity
         val barTop = height - barPx
         if (event.y >= barTop) {
@@ -724,9 +727,10 @@ class PerigeeTabsView(context: Context) : PerigeeCanvasGroup(context) {
     }
 
     override fun dispatchDraw(canvas: Canvas) {
+        val barShown = isBarShown()
         val barPx = VIEW_TAB_BAR_HEIGHT_DP * hostDensity
-        val barTop = tabsContentClipBottomPx(height, barPx, tabs.isNotEmpty())
-        val save = if (tabs.isNotEmpty() && width > 0 && height > 0) {
+        val barTop = tabsContentClipBottomPx(height, barPx, barShown)
+        val save = if (barShown && width > 0 && height > 0) {
             canvas.save().also { canvas.clipRect(0f, 0f, width.toFloat(), barTop) }
         } else {
             -1
@@ -736,7 +740,7 @@ class PerigeeTabsView(context: Context) : PerigeeCanvasGroup(context) {
             canvas.restoreToCount(save)
         }
         val theme = themeScope
-        if (tabs.isEmpty() || theme == null || width <= 0 || height <= 0) return
+        if (!barShown || theme == null || width <= 0 || height <= 0) return
 
         barPaint.color = theme.resolve(ColorRole.Surface, ColorPart.Fill)
         canvas.drawRect(0f, barTop, width.toFloat(), height.toFloat(), barPaint)

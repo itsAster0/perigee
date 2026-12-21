@@ -1174,6 +1174,9 @@ impl Controls<'_> {
     }
 
     fn container_frame(&self, props: &Props<'_>, frame: &ContainerFrame) -> Result<Edges<i32>> {
+        if frame.visible.is_some_and(|id| !props.flag(id)) {
+            return Ok(Edges::default());
+        }
         let active = match &frame.when {
             None => true,
             Some(when) => when.is_active(props.get(when.prop())),
