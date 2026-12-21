@@ -70,20 +70,44 @@ impl Txn<'_> {
         ops: &mut Vec<Op>,
         geometry: &mut BTreeSet<NodeId>,
     ) {
-        let mut props = PropSet::new();
         let mut moves = false;
         let spec = self.tree.components.get(now.kind);
         let mut note = |prop| {
             let prop = spec.and_then(|spec| spec.prop(prop));
             moves |= prop.is_none_or(|prop| prop.effect == Effect::Geometry);
         };
+        let mut single_text: Option<(perigee_types::PropId, &str)> = None;
+        let mut props: Option<PropSet> = None;
         for (prop, value) in &*now.props {
             if before.props.get(prop) != Some(value) {
                 note(*prop);
-                props.insert(*prop, value.clone());
+                if props.is_none()
+                    && single_text.is_none()
+                    && let perigee_types::PropValue::Str(text) = value
+                {
+                    single_text = Some((*prop, text.as_str()));
+                } else {
+                    let map = props.get_or_insert_with(|| {
+                        let mut m = PropSet::new();
+                        if let Some((prev_prop, prev_text)) = single_text.take() {
+                            m.insert(
+                                prev_prop,
+                                perigee_types::PropValue::Str(prev_text.to_owned()),
+                            );
+                        }
+                        m
+                    });
+                    map.insert(*prop, value.clone());
+                }
             }
         }
-        if !props.is_empty() {
+        if let Some((prop, text)) = single_text {
+            ops.push(Op::SetText {
+                id,
+                prop,
+                text: text.to_owned(),
+            });
+        } else if let Some(props) = props {
             ops.push(Op::Set { id, props });
         }
         for prop in before.props.keys() {
@@ -120,7 +144,15 @@ impl Txn<'_> {
             node.published = true;
             let kind = node.kind;
             ops.push(Op::Create { id, kind });
-            if !node.props.is_empty() {
+            if node.props.len() == 1
+                && let Some((&prop, perigee_types::PropValue::Str(text))) = node.props.iter().next()
+            {
+                ops.push(Op::SetText {
+                    id,
+                    prop,
+                    text: text.clone(),
+                });
+            } else if !node.props.is_empty() {
                 let props = (*node.props).clone();
                 ops.push(Op::Set { id, props });
             }

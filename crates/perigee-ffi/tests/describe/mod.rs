@@ -158,6 +158,24 @@ fn op(op: &Op) -> Json {
             "content": content,
             "measure_rev": measure_rev.map(|rev| rev.0),
         }),
+        Op::ShiftChildren {
+            parent,
+            start,
+            count,
+            dx,
+            dy,
+        } => json!({
+            "shift_children": parent.0,
+            "start": start,
+            "count": count,
+            "dx": dx,
+            "dy": dy,
+        }),
+        Op::SetText { id, prop, text } => json!({
+            "set_text": id.0,
+            "prop": prop.0,
+            "text": text,
+        }),
     }
 }
 

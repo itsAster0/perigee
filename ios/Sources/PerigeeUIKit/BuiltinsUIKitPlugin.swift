@@ -365,13 +365,14 @@ public final class PerigeeTextView: UIView {
         return CGRect(origin: origin, size: frame.size).intersects(prefetch)
     }
 
-    internal func requestDisplayOrDefer() {
+    internal func requestDisplayOrDefer(knownInViewport: Bool? = nil) {
         displayInvalidateCount += 1
         if window == nil {
             needsDeferredDisplay = true
             return
         }
-        if isWithinScrollPrefetchViewport() {
+        let inViewport = knownInViewport ?? isWithinScrollPrefetchViewport()
+        if inViewport {
             needsDeferredDisplay = false
             setNeedsDisplay()
         } else {
@@ -441,18 +442,25 @@ public final class PerigeeTextView: UIView {
         lastSurroundings = surroundings
         lastWidthPx = widthPx
 
+        var knownInViewport: Bool? = nil
         if geometryChanged {
             // If attached to a window and currently outside the enclosing scroll viewport's
             // prefetch band, defer layout cache lookup until scroll/draw brings this view near
             // the viewport — saving main-thread key hashing & lock traffic during bulk updates.
-            if window != nil && !isWithinScrollPrefetchViewport() {
-                cachedLayout = nil
+            if window != nil {
+                let inViewport = isWithinScrollPrefetchViewport()
+                knownInViewport = inViewport
+                if !inViewport {
+                    cachedLayout = nil
+                } else {
+                    resolveCachedLayout(props: props, surroundings: surroundings, widthPx: widthPx)
+                }
             } else {
                 resolveCachedLayout(props: props, surroundings: surroundings, widthPx: widthPx)
             }
         }
         if geometryChanged || colorChanged {
-            requestDisplayOrDefer()
+            requestDisplayOrDefer(knownInViewport: knownInViewport)
         }
     }
 

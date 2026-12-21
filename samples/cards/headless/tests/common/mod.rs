@@ -164,7 +164,7 @@ pub fn press(rig: &mut Rig, client: &mut Client, what: &str) -> Vec<Op> {
 
 pub fn sets(ops: &[Op]) -> Vec<NodeId> {
     let set = |op: &Op| match op {
-        Op::Set { id, .. } => Some(*id),
+        Op::Set { id, .. } | Op::SetText { id, .. } => Some(*id),
         _ => None,
     };
     ops.iter().filter_map(set).collect()
@@ -172,6 +172,15 @@ pub fn sets(ops: &[Op]) -> Vec<NodeId> {
 
 /// No change to the tree, only to properties and places.
 pub fn assert_kept(ops: &[Op]) {
-    let kept = |op: &Op| matches!(op, Op::Set { .. } | Op::Reset { .. } | Op::Place { .. });
+    let kept = |op: &Op| {
+        matches!(
+            op,
+            Op::Set { .. }
+                | Op::SetText { .. }
+                | Op::Reset { .. }
+                | Op::Place { .. }
+                | Op::ShiftChildren { .. }
+        )
+    };
     assert!(ops.iter().all(kept), "{ops:?}");
 }

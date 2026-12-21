@@ -347,6 +347,30 @@ internal class NodeStore(private val components: List<ComponentBinding<*>>) {
                     draft.handlers = op.binding
                 }
                 is Op.Place -> draft(op.id).place = Place(op.rect, op.content, op.measureRev)
+                is Op.SetText -> {
+                    val draft = draft(op.id)
+                    @Suppress("UNCHECKED_CAST")
+                    val binding = draft.binding as ComponentBinding<Any>
+                    val value = PropValue.Str(op.text)
+                    checked(op.id) {
+                        if (op.prop < SharedProps.FIRST) draft.props = binding.codec.set(draft.props, op.prop, value)
+                        else draft.shared = draft.shared.set(op.prop, value)
+                    }
+                }
+                is Op.ShiftChildren -> {
+                    val kids = children(op.parent)
+                    val end = op.start + op.count
+                    if (op.start < 0 || op.count < 0 || end > kids.size) {
+                        throw Refusal.Gap("shift range ${op.start}..$end out of bounds for ${op.parent}")
+                    }
+                    if (op.dx != 0 || op.dy != 0) {
+                        for (i in op.start until end) {
+                            val d = draft(kids[i])
+                            val r = d.place.rect
+                            d.place = Place(PxRect(r.x + op.dx, r.y + op.dy, r.width, r.height), d.place.content, d.place.measureRev)
+                        }
+                    }
+                }
             }
         }
 

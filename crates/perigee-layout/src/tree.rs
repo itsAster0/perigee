@@ -24,7 +24,8 @@ use crate::measure::{Island, Leaf, LeafKind, Measurer, Text};
 use crate::snap::Edge;
 use crate::style::{Flow, Parent, Props};
 use crate::{
-    FastMap, IslandOutcome, IslandReport, LayoutFault, MAX_ISLAND_PX, Recovery, Stats, snap,
+    FastMap, FastSet, IslandOutcome, IslandReport, LayoutFault, MAX_ISLAND_PX, Recovery, Stats,
+    snap,
 };
 
 type Taffy = taffy::TaffyTree<Leaf>;
@@ -248,6 +249,19 @@ impl Layout {
                 let moving = props.iter().filter(|(prop, _)| moves(prop));
                 (node.props).extend(moving.map(|(prop, value)| (*prop, value.clone())));
             }
+            Op::SetText { id, prop, text } => {
+                let node = self
+                    .nodes
+                    .get_mut(id)
+                    .ok_or(LayoutFault::UnknownNode(*id))?;
+                let spec = self.components.get(node.kind);
+                let moves = spec
+                    .and_then(|spec| spec.prop(*prop))
+                    .is_none_or(|p| p.effect == Effect::Geometry);
+                if moves {
+                    node.props.insert(*prop, PropValue::Str(text.clone()));
+                }
+            }
             Op::Reset { id, prop } => {
                 self.node_mut(*id)?.props.remove(prop);
             }
@@ -260,7 +274,7 @@ impl Layout {
                 self.detach(*id)?;
                 self.drop_branch(*id);
             }
-            Op::Bind { .. } | Op::Place { .. } => {}
+            Op::Bind { .. } | Op::Place { .. } | Op::ShiftChildren { .. } => {}
         }
         Ok(())
     }
@@ -1331,26 +1345,118 @@ impl Layout {
     }
 
     fn publish(&mut self, places: &[(NodeId, Placed)]) -> Vec<Op> {
-        let mut ops = Vec::new();
-        for (id, place) in places {
-            let node = self.nodes.get_mut(id).expect("it was just placed");
-            if node.placed != Some(*place) {
-                node.placed = Some(*place);
-                let (
-                    id,
-                    Placed {
-                        rect,
-                        content,
-                        measure_rev,
-                    },
-                ) = (*id, *place);
-                ops.push(Op::Place {
-                    id,
-                    rect,
-                    content,
-                    measure_rev,
-                });
+        let mut deltas: FastMap<NodeId, (Option<Placed>, Placed)> = FastMap::default();
+        let mut changed_order: Vec<NodeId> = Vec::new();
+        for &(id, place) in places {
+            let node = self.nodes.get_mut(&id).expect("it was just placed");
+            if node.placed != Some(place) {
+                let prev = node.placed;
+                node.placed = Some(place);
+                deltas.insert(id, (prev, place));
+                changed_order.push(id);
             }
+        }
+        if changed_order.is_empty() {
+            return Vec::new();
+        }
+        // Compress consecutive runs of >= 4 children of the same parent that only translated by an
+        // identical (dx, dy) into a single `Op::ShiftChildren` (collapsing ~200 Place ops on list
+        // reorder or line-wrapping edit into one 24-byte op).
+        let mut ops = Vec::with_capacity(changed_order.len().min(32));
+        let mut emitted: FastSet<NodeId> = FastSet::default();
+        let mut checked_parents: FastSet<NodeId> = FastSet::default();
+        for &id in &changed_order {
+            if emitted.contains(&id) {
+                continue;
+            }
+            let parent = self.nodes[&id].parent;
+            if checked_parents.insert(parent) {
+                let siblings: &[NodeId] = if parent == NodeId::SURFACE {
+                    &self.roots
+                } else {
+                    &self.nodes[&parent].children
+                };
+                if siblings.len() >= 4 {
+                    let mut i = 0;
+                    while i < siblings.len() {
+                        let sid = siblings[i];
+                        let shift = deltas.get(&sid).and_then(|(prev, next)| {
+                            let old = (*prev)?;
+                            if old.rect.w == next.rect.w
+                                && old.rect.h == next.rect.h
+                                && old.content == next.content
+                                && old.measure_rev == next.measure_rev
+                            {
+                                let dx = next.rect.x.checked_sub(old.rect.x)?;
+                                let dy = next.rect.y.checked_sub(old.rect.y)?;
+                                (dx != 0 || dy != 0).then_some((dx, dy))
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some((dx, dy)) = shift {
+                            let start = i;
+                            let mut end = i + 1;
+                            while end < siblings.len() {
+                                let eid = siblings[end];
+                                let same_shift = deltas.get(&eid).is_some_and(|(prev, next)| {
+                                    prev.is_some_and(|old| {
+                                        old.rect.w == next.rect.w
+                                            && old.rect.h == next.rect.h
+                                            && old.content == next.content
+                                            && old.measure_rev == next.measure_rev
+                                            && next.rect.x.checked_sub(old.rect.x) == Some(dx)
+                                            && next.rect.y.checked_sub(old.rect.y) == Some(dy)
+                                    })
+                                });
+                                if !same_shift {
+                                    break;
+                                }
+                                end += 1;
+                            }
+                            let count = end - start;
+                            if count >= 4 {
+                                // Emit the parent's own Place first if it also changed.
+                                if parent != NodeId::SURFACE
+                                    && emitted.insert(parent)
+                                    && let Some(&(_, p_place)) = deltas.get(&parent)
+                                {
+                                    ops.push(Op::Place {
+                                        id: parent,
+                                        rect: p_place.rect,
+                                        content: p_place.content,
+                                        measure_rev: p_place.measure_rev,
+                                    });
+                                }
+                                for &cid in &siblings[start..end] {
+                                    emitted.insert(cid);
+                                }
+                                ops.push(Op::ShiftChildren {
+                                    parent,
+                                    start: start as u32,
+                                    count: count as u32,
+                                    dx,
+                                    dy,
+                                });
+                            }
+                            i = end;
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    if emitted.contains(&id) {
+                        continue;
+                    }
+                }
+            }
+            let &(_, place) = deltas.get(&id).expect("in changed_order");
+            emitted.insert(id);
+            ops.push(Op::Place {
+                id,
+                rect: place.rect,
+                content: place.content,
+                measure_rev: place.measure_rev,
+            });
         }
         ops
     }

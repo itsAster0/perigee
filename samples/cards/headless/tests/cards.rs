@@ -68,7 +68,12 @@ fn assert_no_tree_change(ops: &[Op]) {
     let allowed = |op: &Op| {
         matches!(
             op,
-            Op::Set { .. } | Op::Reset { .. } | Op::Bind { .. } | Op::Place { .. }
+            Op::Set { .. }
+                | Op::SetText { .. }
+                | Op::Reset { .. }
+                | Op::Bind { .. }
+                | Op::Place { .. }
+                | Op::ShiftChildren { .. }
         )
     };
     assert!(ops.iter().all(allowed), "{ops:?}");

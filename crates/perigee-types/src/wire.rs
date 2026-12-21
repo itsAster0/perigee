@@ -26,7 +26,7 @@ use crate::value::{
 };
 
 /// Leads every message. Increase it with every change to the bytes. A renderer with another number is refused.
-pub const PROTOCOL_VERSION: u16 = 3;
+pub const PROTOCOL_VERSION: u16 = 4;
 
 /// One encoded message.
 pub const MAX_MESSAGE: usize = 8 * 1024 * 1024;
@@ -84,6 +84,21 @@ pub enum Op {
         content: Option<(i32, i32)>,
         /// Engine-issued measurement revision for island nodes (`None` for non-islands).
         measure_rev: Option<MeasureRev>,
+    },
+    /// Shifts `place.rect` by `(dx, dy)` on `parent`'s children `start .. start + count` without
+    /// changing their sizes, scroll content extents, or island measurement revisions.
+    ShiftChildren {
+        parent: NodeId,
+        start: u32,
+        count: u32,
+        dx: i32,
+        dy: i32,
+    },
+    /// Sets a single string prop without encoding a `PropSet` map header.
+    SetText {
+        id: NodeId,
+        prop: PropId,
+        text: String,
     },
 }
 
@@ -439,6 +454,8 @@ wire_enums! {
         6 => Remove { id },
         7 => Bind { id, binding_gen, events },
         8 => Place { id, rect, content, measure_rev },
+        9 => ShiftChildren { parent, start, count, dx, dy },
+        10 => SetText { id, prop, text },
     }
     TextRole, "text role" { 1 => Body, 2 => Title, 3 => Label, 4 => Display, 5 => Headline, }
     TextDirection, "direction" { 0 => Content, 1 => Ltr, 2 => Rtl, }

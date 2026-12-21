@@ -82,8 +82,14 @@ fn counter_update_touches_one_node() {
     );
     assert_eq!(screen.texts(), ["Count 0", "other", "Add"]);
     let id = screen.find("Count 0").expect("the counter");
-    let props = [(text::TEXT, PropValue::Str("Count 1".into()))].into();
-    assert_eq!(screen.press("Add"), [Op::Set { id, props }]);
+    assert_eq!(
+        screen.press("Add"),
+        [Op::SetText {
+            id,
+            prop: text::TEXT,
+            text: "Count 1".into(),
+        }]
+    );
     assert_eq!(screen.warnings(), [""; 0]);
 }
 

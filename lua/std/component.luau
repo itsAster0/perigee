@@ -446,6 +446,32 @@ local function compile_component(descriptor: Descriptor): (any) -> Node
 				end
 			end
 
+			-- Fast path: fold a single dynamic scalar prop's initial value directly into
+			-- `host.create_node(...)` with zero closures and zero follow-up `host.set` FFI call.
+			local folded_reader: any = nil
+			local folded_getter: any = nil
+			if dyn_count == 1 then
+				local dkey = batch_dyn_keys[1]
+				local ids = props[dkey]
+				if ids then
+					local dval = batch_dyn_vals[1]
+					local prop_num = ids[1]
+					-- Snapshot static arrays only if re-entrancy could clobber scratch; scalar
+					-- getters are pure reads, never constructing nodes, so scratch stays intact.
+					local reader, initial =
+						signals.bind_prop_initial(dval, dkey, prop_num, put_field)
+					folded_reader = reader
+					folded_getter = dval
+					dyn_count = 0
+					if initial ~= nil then
+						prop_count += 1
+						batch_prop_ids[prop_count] = prop_num
+						batch_prop_vals[prop_count] = initial
+						batch_prop_fields[prop_count] = dkey
+					end
+				end
+			end
+
 			local id, code, message, bad_val = host.create_node(
 				owner.host_owner(scope),
 				resolved_kind,
@@ -459,10 +485,13 @@ local function compile_component(descriptor: Descriptor): (any) -> Node
 				batch_place_count
 			)
 			if code then
-				return owner.raise(code, advise(message or "refused", bad_val))
+				return owner.raise(code, advise(message or "refused", bad_val), folded_getter)
 			end
 			if not id then
 				return owner.raise("internal", "refused")
+			end
+			if folded_reader then
+				folded_reader.node_id = id
 			end
 			local node, slot = nodes.new(id)
 			if event_count > 0 then

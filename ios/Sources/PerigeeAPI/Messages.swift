@@ -30,6 +30,8 @@ public enum Op: Equatable, Sendable {
     case remove(id: UInt64)
     case bind(id: UInt64, binding: Binding)
     case place(id: UInt64, rect: PxRect, content: PxSize?, measureRev: UInt64?)
+    case shiftChildren(parent: UInt64, start: UInt32, count: UInt32, dx: Int32, dy: Int32)
+    case setText(id: UInt64, prop: UInt16, text: String)
 
     public var id: UInt64 {
         switch self {
@@ -40,8 +42,11 @@ public enum Op: Equatable, Sendable {
              let .move(id, _, _),
              let .remove(id),
              let .bind(id, _),
-             let .place(id, _, _, _):
+             let .place(id, _, _, _),
+             let .setText(id, _, _):
             return id
+        case let .shiftChildren(parent, _, _, _, _):
+            return parent
         }
     }
 }

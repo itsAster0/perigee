@@ -25,7 +25,7 @@
 +    build.b(skip);
 +
 +    build.setLabel(fire);
-+    build.mov(w3, 63);
++    build.mov(w3, 255);
 +    build.str(w3, mem(x2, offsetof(global_State, interrupt_ticks)));
 +
 +    // Update savedpc; required in case interrupt or luaD_throw errors
@@ -63,7 +63,7 @@
              { \
 -                L->ci->savedpc--; \
 -                return NULL; \
-+                g->interrupt_ticks = 64; \
++                g->interrupt_ticks = 256; \
 +                VM_PROTECT(L->ci->savedpc++; interrupt(L, -1)); \
 +                if (L->status != 0) \
 +                { \
@@ -146,7 +146,7 @@
 +    build.jmp(skip);
 +
 +    build.setLabel(fire);
-+    build.mov(dword[rdx + offsetof(global_State, interrupt_ticks)], 63);
++    build.mov(dword[rdx + offsetof(global_State, interrupt_ticks)], 255);
  
 -    // Update L->ci->savedpc; required in case interrupt errors
 +    // Update L->ci->savedpc; required in case interrupt or luaD_throw errors
@@ -192,40 +192,44 @@
  
 --- a/VM/src/lbaselib.cpp
 +++ b/VM/src/lbaselib.cpp
-@@ -306,6 +306,9 @@
+@@ -306,6 +306,10 @@
  
      int status = luaD_pcall(L, luaB_pcallrun, func, savestack(L, func), 0);
  
++    L->global->interrupt_ticks = 0;
 +    if (status == LUA_ERRMEM || L->global->oom_breached)
 +        luaD_throw(L, LUA_ERRMEM);
 +
      // necessary to accommodate functions that return lots of values
      expandstacklimit(L, L->top);
  
-@@ -331,6 +334,9 @@
+@@ -331,6 +335,10 @@
  
  static int luaB_pcallcont(lua_State* L, int status)
  {
++    L->global->interrupt_ticks = 0;
 +    if (status == LUA_ERRMEM || L->global->oom_breached)
 +        luaD_throw(L, LUA_ERRMEM);
 +
      if (status == 0)
      {
          lua_rawcheckstack(L, 1);
-@@ -366,6 +372,9 @@
+@@ -366,6 +374,10 @@
  
      int status = luaD_pcall(L, luaB_pcallrun, func, savestack(L, func), savestack(L, errf));
  
++    L->global->interrupt_ticks = 0;
 +    if (status == LUA_ERRMEM || L->global->oom_breached)
 +        luaD_throw(L, LUA_ERRMEM);
 +
      // necessary to accommodate functions that return lots of values
      expandstacklimit(L, L->top);
  
-@@ -398,6 +407,9 @@
+@@ -398,6 +410,10 @@
  
  static int luaB_xpcallcont(lua_State* L, int status)
  {
++    L->global->interrupt_ticks = 0;
 +    if (status == LUA_ERRMEM || L->global->oom_breached)
 +        luaD_throw(L, LUA_ERRMEM);
 +
@@ -389,7 +393,7 @@
              { \
 -                L->ci->savedpc--; \
 -                goto exit; \
-+                g->interrupt_ticks = 64; \
++                g->interrupt_ticks = 256; \
 +                VM_PROTECT(L->ci->savedpc++; interrupt(L, -1)); \
 +                if (L->status != 0) \
 +                { \

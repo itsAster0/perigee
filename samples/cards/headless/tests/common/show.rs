@@ -62,6 +62,11 @@ impl Names {
         match op {
             Op::Create { id, kind } => format!("create {} {}", id.0, self.component(*kind).name),
             Op::Set { id, props } => format!("set {}{}", id.0, self.props(kind(*id), props)),
+            Op::SetText { id, prop, text } => {
+                let mut map = perigee_types::schema::PropSet::new();
+                map.insert(*prop, PropValue::Str(text.clone()));
+                format!("set {}{}", id.0, self.props(kind(*id), &map))
+            }
             Op::Reset { id, prop } => format!("reset {} {}", id.0, self.prop(kind(*id), *prop).0),
             Op::Insert { parent, id, index } => {
                 format!("insert {} into {} at {index}", id.0, parent.0)
@@ -74,6 +79,18 @@ impl Names {
             Op::Place {
                 id, rect, content, ..
             } => format!("place {}{}", id.0, place(rect, *content)),
+            Op::ShiftChildren {
+                parent,
+                start,
+                count,
+                dx,
+                dy,
+            } => format!(
+                "shift {}[{}..{}] by ({dx},{dy})",
+                parent.0,
+                start,
+                start + count
+            ),
         }
     }
 }

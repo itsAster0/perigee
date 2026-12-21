@@ -675,6 +675,7 @@ public final class UIKitNodeStore {
         var draftOrder: [UInt64] = []
         var drafts: [UInt64: Draft] = [:]
         var placeOnly: [UInt64: NodePlace] = [:]
+        var shiftOps: [(parent: UInt64, start: Int, count: Int, dx: Int32, dy: Int32)] = []
         var removed: Set<UInt64> = []
         var rootIds: [UInt64]?
 
@@ -777,6 +778,32 @@ public final class UIKitNodeStore {
             return d
         }
 
+        private func currentChildCount(of parent: UInt64) throws -> Int {
+            if parent == perigeeSurfaceRootId {
+                return rootIds?.count ?? currentRoots.count
+            }
+            if let d = drafts[parent] {
+                return d.children?.count ?? d.node?.children.count ?? 0
+            }
+            guard let node = base[parent], !removed.contains(parent) else {
+                throw Refusal.gap("no node \(parent)")
+            }
+            return node.children.count
+        }
+
+        private func setTextProp(_ d: Draft, propId: UInt16, text: String) throws {
+            let value = PropValue.string(text)
+            do {
+                if propId < SharedProps.first {
+                    d.props = try d.binding.setProp(d.props, id: propId, value: value)
+                } else {
+                    d.shared = try d.shared.setting(propId, to: value)
+                }
+            } catch let error as SchemaError {
+                throw Refusal.incompatible("node \(d.id): \(error)")
+            }
+        }
+
         private func setProps(_ d: Draft, _ props: PropSet) throws {
             for (propId, value) in props {
                 do {
@@ -847,6 +874,8 @@ public final class UIKitNodeStore {
                 try create(id: id, kind: kind)
             case let .set(id, props):
                 try setProps(try draft(id), props)
+            case let .setText(id, propId, text):
+                try setTextProp(try draft(id), propId: propId, text: text)
             case let .reset(id, propId):
                 let d = try draft(id)
                 do {
@@ -901,6 +930,16 @@ public final class UIKitNodeStore {
                     } else {
                         placeOnly.removeValue(forKey: id)
                     }
+                }
+            case let .shiftChildren(parent, start, count, dx, dy):
+                let total = try currentChildCount(of: parent)
+                let s = Int(start)
+                let c = Int(count)
+                guard s >= 0 && c >= 0 && s + c <= total else {
+                    throw Refusal.gap("shift range \(s)..<\(s + c) out of bounds for \(parent)")
+                }
+                if dx != 0 || dy != 0 {
+                    shiftOps.append((parent: parent, start: s, count: c, dx: dx, dy: dy))
                 }
             }
         }
@@ -1025,6 +1064,7 @@ public final class UIKitNodeStore {
         let isPaletteOnly = !staged.isSnapshot
             && staged.drafts.isEmpty
             && staged.placeOnly.isEmpty
+            && staged.shiftOps.isEmpty
             && staged.removed.isEmpty
             && staged.rootIds == nil
             && !environmentNeedsRefresh
@@ -1236,6 +1276,59 @@ public final class UIKitNodeStore {
         defer { Self.signposter.endInterval("perigee.layout", layoutState) }
 
         let forceFullRefresh = scaleChanged || fontChanged || rtlChanged || metricsChanged || staged.isSnapshot || anyScopeTouched
+
+        // Apply `Op.shiftChildren` in place without allocating Drafts or traversing shifted subtrees!
+        if !staged.shiftOps.isEmpty {
+            let scale = surroundings.scale
+            let rtl = surroundings.environment.rtl
+            let directFrameShift = !rtl && !forceFullRefresh && !paletteChanged && !rootSizeChanged
+            for op in staged.shiftOps {
+                let kids: [UIKitNode] = (op.parent == perigeeSurfaceRootId)
+                    ? roots
+                    : (nodes[op.parent]?.children ?? [])
+                let end = min(op.start + op.count, kids.count)
+                let dxPt = CGFloat(op.dx) / scale
+                let dyPt = CGFloat(op.dy) / scale
+                for i in op.start..<end {
+                    let child = kids[i]
+                    let prev = child.place
+                    let r = prev.rect
+                    child.place = NodePlace(
+                        rect: PxRect(x: r.x + op.dx, y: r.y + op.dy, width: r.width, height: r.height),
+                        content: prev.content,
+                        measureRev: prev.measureRev
+                    )
+                    child.surroundings = surroundings
+                    if directFrameShift, let view = child.view {
+                        if view.transform == .identity {
+                            var f = view.frame
+                            f.origin.x += dxPt
+                            f.origin.y += dyPt
+                            view.frame = f
+                        } else {
+                            var c = view.center
+                            c.x += dxPt
+                            c.y += dyPt
+                            view.center = c
+                        }
+                    } else {
+                        frameOnlySet.insert(child.id)
+                    }
+                }
+                // Notify enclosing PerigeeChildSyncAware (e.g. PerigeeScrollView) so shifted views
+                // moving into the viewport flush deferred text display immediately.
+                if op.parent != perigeeSurfaceRootId {
+                    var anc: UInt64 = op.parent
+                    while anc != perigeeSurfaceRootId {
+                        if let ancNode = nodes[anc], ancNode.view is PerigeeChildSyncAware {
+                            fullUpdateSet.insert(anc)
+                            break
+                        }
+                        anc = nodes[anc]?.parent ?? perigeeSurfaceRootId
+                    }
+                }
+            }
+        }
 
         // Build ancestor set so incremental batches skip clean subtrees completely instead of
         // walking all 600+ nodes on every single-card edit!

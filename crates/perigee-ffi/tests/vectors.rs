@@ -179,6 +179,18 @@ fn to_renderer() -> Vec<(&'static str, ToRenderer)> {
             content: Some((1080, 9000)),
             measure_rev: Some(MeasureRev(5)),
         },
+        Op::ShiftChildren {
+            parent: root,
+            start: 1,
+            count: 4,
+            dx: 0,
+            dy: 96,
+        },
+        Op::SetText {
+            id: leaf,
+            prop: PropId(1),
+            text: "quick update".to_owned(),
+        },
         Op::Remove { id: leaf },
     ];
     let batch = |ops| {

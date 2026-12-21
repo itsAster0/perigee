@@ -41,7 +41,7 @@ public enum PerigeeData: Equatable, Hashable, Sendable {
 
 /// Perigee Protocol v3 binary encoder and decoder, byte-for-byte compatible with Rust and Kotlin.
 public enum PerigeeProtocol {
-    public static let version: UInt16 = 3
+    public static let version: UInt16 = 4
 
     public static func decode(_ bytes: Data) throws -> ToRenderer {
         try read(bytes) { try $0.readToRenderer() }
@@ -501,6 +501,18 @@ private struct Reader {
             let content = try optional { try $0.readSize() }
             let measureRev = try optional { try $0.u64() }
             return .place(id: id, rect: rect, content: content, measureRev: measureRev)
+        case 9:
+            let parent = try u64()
+            let start = try u32()
+            let count = try u32()
+            let dx = try i32()
+            let dy = try i32()
+            return .shiftChildren(parent: parent, start: start, count: count, dx: dx, dy: dy)
+        case 10:
+            let id = try u64()
+            let prop = try u16()
+            let text = try string()
+            return .setText(id: id, prop: prop, text: text)
         default:
             throw ProtocolError(.unknownTag, "unknown operation")
         }

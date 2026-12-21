@@ -623,6 +623,20 @@ final class ProtocolVectorTests: XCTestCase {
                 "content": content.map { [Int($0.width), Int($0.height)] } as Any? ?? NSNull(),
                 "measure_rev": measureRev.map { Int($0) } as Any? ?? NSNull(),
             ]
+        case let .shiftChildren(parent, start, count, dx, dy):
+            return [
+                "shift_children": Int(parent),
+                "start": Int(start),
+                "count": Int(count),
+                "dx": Int(dx),
+                "dy": Int(dy),
+            ]
+        case let .setText(id, prop, text):
+            return [
+                "set_text": Int(id),
+                "prop": Int(prop),
+                "text": text,
+            ]
         }
     }
 

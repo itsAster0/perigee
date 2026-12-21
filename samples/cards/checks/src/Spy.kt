@@ -109,12 +109,20 @@ class Mirror {
             is ToRenderer.Batch -> for (op in message.ops) when (op) {
                 is Op.Create -> nodes[op.id] = Entry(op.kind, null, emptyMap(), PxRect.Zero, 0)
                 is Op.Set -> nodes.getValue(op.id).let { it.props = it.props + op.props }
+                is Op.SetText -> nodes.getValue(op.id).let { it.props = it.props + (op.prop to dev.perigee.api.PropValue.Str(op.text)) }
                 is Op.Reset -> nodes.getValue(op.id).let { it.props = it.props - op.prop }
                 is Op.Insert -> nodes.getValue(op.id).parent = op.parent
                 is Op.Move -> nodes.getValue(op.id).parent = op.parent
                 is Op.Remove -> nodes.remove(op.id)
                 is Op.Bind -> nodes.getValue(op.id).binding = op.binding.generation
                 is Op.Place -> nodes.getValue(op.id).rect = op.rect
+                is Op.ShiftChildren -> {
+                    val kids = nodes.entries.filter { (_, e) -> (e.parent ?: 0L) == op.parent }.map { it.value }
+                    for (i in op.start until minOf(op.start + op.count, kids.size)) {
+                        val r = kids[i].rect
+                        kids[i].rect = PxRect(r.x + op.dx, r.y + op.dy, r.width, r.height)
+                    }
+                }
             }
         }
     }

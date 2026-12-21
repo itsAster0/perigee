@@ -239,6 +239,8 @@ internal class ViewNodeStore(
             private set
         var packedPlaces: PackedPlaces? = null
             private set
+        var shiftOps: ArrayList<Op.ShiftChildren>? = null
+            private set
         private var _removed: HashSet<Long>? = null
         val removed: Set<Long> get() = _removed ?: emptySet()
         val hasRemoved: Boolean get() = _removed?.isNotEmpty() == true
@@ -272,6 +274,19 @@ internal class ViewNodeStore(
             drafts[id]?.let { return it.parent }
             val node = base[id]?.takeIf { !isRemoved(id) } ?: throw ViewRefusal.Gap("no node $id")
             return node.parent
+        }
+
+        private fun currentChildIds(parent: Long): List<Long> {
+            if (parent == VIEW_SURFACE_ROOT) {
+                return top ?: roots.map { it.id }
+            }
+            val parentDraft = drafts[parent]
+            if (parentDraft != null) {
+                return parentDraft.children ?: parentDraft.node?.children?.map { it.id } ?: emptyList()
+            }
+            val node = base[parent]?.takeIf { !isRemoved(parent) }
+                ?: throw ViewRefusal.Gap("no node $parent")
+            return node.children.map { it.id }
         }
 
         private fun children(parent: Long): MutableList<Long> {
@@ -321,6 +336,17 @@ internal class ViewNodeStore(
             }
         }
 
+        private fun setText(draft: Draft, prop: Int, text: String) = checked(draft.id) {
+            val value = PropValue.Str(text)
+            if (prop < SharedProps.FIRST) {
+                @Suppress("UNCHECKED_CAST")
+                val binding = draft.binding as ViewComponentBinding<Any>
+                draft.props = binding.codec.set(draft.props, prop, value)
+            } else {
+                draft.shared = draft.shared.set(prop, value)
+            }
+        }
+
         private fun insert(draft: Draft, parent: Long, index: Int) {
             if (draft.parent != null) throw ViewRefusal.Gap("node ${draft.id} already has a place")
             var above = parent
@@ -364,6 +390,7 @@ internal class ViewNodeStore(
             when (op) {
                 is Op.Create -> create(op.id, op.kind)
                 is Op.Set -> set(draft(op.id), op.props)
+                is Op.SetText -> setText(draft(op.id), op.prop, op.text)
                 is Op.Reset -> {
                     val draft = draft(op.id)
                     @Suppress("UNCHECKED_CAST")
@@ -418,6 +445,16 @@ internal class ViewNodeStore(
                         } else {
                             placeOnly?.remove(op.id)
                         }
+                    }
+                }
+                is Op.ShiftChildren -> {
+                    val kids = currentChildIds(op.parent)
+                    val end = op.start + op.count
+                    if (op.start < 0 || op.count < 0 || end > kids.size) {
+                        throw ViewRefusal.Gap("shift range ${op.start}..$end out of bounds for ${op.parent}")
+                    }
+                    if (op.dx != 0 || op.dy != 0) {
+                        (shiftOps ?: ArrayList<Op.ShiftChildren>().also { shiftOps = it }).add(op)
                     }
                 }
             }
@@ -526,7 +563,8 @@ internal class ViewNodeStore(
         // Fast path: pure palette-only surroundings update with zero tree mutations -> zero relayout!
         val placeOnly = staged.placeOnly
         val packedPlaces = staged.packedPlaces
-        if (!staged.isSnapshot && staged.drafts.isEmpty() && placeOnly.isNullOrEmpty() && packedPlaces == null && !staged.hasRemoved && !geometryChanged) {
+        val shiftOps = staged.shiftOps
+        if (!staged.isSnapshot && staged.drafts.isEmpty() && placeOnly.isNullOrEmpty() && packedPlaces == null && shiftOps.isNullOrEmpty() && !staged.hasRemoved && !geometryChanged) {
             palette = surroundings.palette
             this.revision = revision
             if (paletteChanged && nodes.isNotEmpty()) {
@@ -719,6 +757,32 @@ internal class ViewNodeStore(
             if (tops != roots) {
                 roots = tops
                 touchedParents += VIEW_SURFACE_ROOT
+                layoutAffected = true
+            }
+        }
+
+        if (shiftOps != null && shiftOps.isNotEmpty()) {
+            for (s in 0 until shiftOps.size) {
+                val op = shiftOps[s]
+                val kids = if (op.parent == VIEW_SURFACE_ROOT) {
+                    roots
+                } else {
+                    (created?.get(op.parent) ?: nodes[op.parent])?.children ?: continue
+                }
+                val start = op.start
+                val end = minOf(start + op.count, kids.size)
+                val dx = op.dx
+                val dy = op.dy
+                for (i in start until end) {
+                    val child = kids[i]
+                    val prev = child.place
+                    val r = prev.rect
+                    child.place = ViewPlace(PxRect(r.x + dx, r.y + dy, r.width, r.height), prev.content, prev.measureRev)
+                    child.textEnvironment = surroundings.text
+                    child.density = nextEnv.density
+                    child.rtl = nextEnv.rtl
+                }
+                touchedParents += op.parent
                 layoutAffected = true
             }
         }

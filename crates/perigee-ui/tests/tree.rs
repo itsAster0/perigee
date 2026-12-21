@@ -51,7 +51,6 @@ fn a_new_tree_is_created_from_the_top() {
     txn.place(root, words, None).expect("room");
     txn.place(SURFACE, root, None).expect("a root");
     let changes = txn.commit();
-    let props = [(text::TEXT, PropValue::Str("hi".into()))].into();
     let expected = [
         Op::Create {
             id: root,
@@ -66,7 +65,11 @@ fn a_new_tree_is_created_from_the_top() {
             id: words,
             kind: kind("@perigee/text"),
         },
-        Op::Set { id: words, props },
+        Op::SetText {
+            id: words,
+            prop: text::TEXT,
+            text: "hi".into(),
+        },
         Op::Insert {
             parent: SURFACE,
             id: root,
@@ -154,8 +157,14 @@ fn a_failed_turn_takes_its_nested_fallback_along() {
         .expect("then the outer part failed");
     txn.set(a, text::TEXT, &"healthy".into()).expect("valid");
     let changes = txn.commit();
-    let props = [(text::TEXT, PropValue::Str("healthy".into()))].into();
-    assert_eq!(changes.ops, [Op::Set { id: a, props }]);
+    assert_eq!(
+        changes.ops,
+        [Op::SetText {
+            id: a,
+            prop: text::TEXT,
+            text: "healthy".into(),
+        }]
+    );
     assert_eq!(tree.len(), before.len());
     let mut txn = tree.begin();
     for owner in [outer, attempt, fallback] {

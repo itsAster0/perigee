@@ -78,6 +78,13 @@ private fun describe(op: Op): Any = when (op) {
         "place" to num(op.id), "rect" to describe(op.rect), "content" to describe(op.content),
         "measure_rev" to num(op.measureRev),
     )
+    is Op.ShiftChildren -> mapOf(
+        "shift_children" to num(op.parent), "start" to num(op.start), "count" to num(op.count),
+        "dx" to num(op.dx), "dy" to num(op.dy),
+    )
+    is Op.SetText -> mapOf(
+        "set_text" to num(op.id), "prop" to num(op.prop), "text" to op.text,
+    )
 }
 
 fun describe(node: NodeRecord) = mapOf(

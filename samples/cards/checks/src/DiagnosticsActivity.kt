@@ -419,7 +419,7 @@ object Checks {
             until("another layout") { s.spy.ops.isNotEmpty() }
             s.settled()
             expect("moved down", s.spy.nodes.rect(below).y > before.y)
-            expect("only places", s.spy.ops.all { it is Op.Place })
+            expect("only places", s.spy.ops.all { it is Op.Place || it is Op.ShiftChildren })
             expect("setups", s.shows("setups 2, command none"))
         }
         check("layout_only_change_does_not_remount") {
@@ -428,7 +428,7 @@ object Checks {
             narrower = 60.dp
             until("another layout") { s.spy.ops.isNotEmpty() }
             s.settled()
-            expect("only places", s.spy.ops.all { it is Op.Place })
+            expect("only places", s.spy.ops.all { it is Op.Place || it is Op.ShiftChildren })
             expect("setups", s.shows("setups 2, command none"))
         }
         check("old_binding_press_is_dropped") {

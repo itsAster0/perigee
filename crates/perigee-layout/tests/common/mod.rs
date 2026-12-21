@@ -140,7 +140,11 @@ impl Stage {
         let places = self.layout.apply(&changes, &self.env, &self.port);
         self.held.extend(changes.ops);
         let places = places?;
-        assert!(places.iter().all(|op| matches!(op, Op::Place { .. })));
+        assert!(
+            places
+                .iter()
+                .all(|op| matches!(op, Op::Place { .. } | Op::ShiftChildren { .. }))
+        );
         self.mirror.apply(&std::mem::take(&mut self.held));
         self.mirror.apply(&places);
         assert_eq!(self.layout.len(), self.tree.len());

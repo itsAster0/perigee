@@ -56,6 +56,11 @@ impl Mirror {
                 assert!(self.nodes.insert(id, record).is_none(), "{id:?} is new");
             }
             Op::Set { id, props } => self.node(id).props.extend(props),
+            Op::SetText { id, prop, text } => {
+                self.node(id)
+                    .props
+                    .insert(prop, perigee_types::PropValue::Str(text));
+            }
             Op::Reset { id, prop } => {
                 let removed = self.node(id).props.remove(&prop);
                 assert!(removed.is_some(), "{id:?} has {prop:?}");
@@ -94,6 +99,26 @@ impl Mirror {
             } => {
                 let node = self.node(id);
                 (node.rect, node.content, node.measure_rev) = (rect, content, measure_rev);
+            }
+            Op::ShiftChildren {
+                parent,
+                start,
+                count,
+                dx,
+                dy,
+            } => {
+                let ids: Vec<NodeId> = {
+                    let list = self.children.get(&parent).expect("parent has children");
+                    let s = start as usize;
+                    let e = s + count as usize;
+                    assert!(e <= list.len(), "shift range out of bounds");
+                    list[s..e].to_vec()
+                };
+                for id in ids {
+                    let node = self.node(id);
+                    node.rect.x += dx;
+                    node.rect.y += dy;
+                }
             }
         }
     }

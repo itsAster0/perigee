@@ -228,10 +228,19 @@ fn run_luau_until_text_with_limits(
                 }
                 ToRenderer::Batch(batch) => {
                     for op in batch.ops {
-                        if let perigee_types::wire::Op::Set { props, .. } = op
-                            && let Some(PropValue::Str(s)) = props.get(&components::text::TEXT)
-                        {
-                            latest = s.to_string();
+                        match op {
+                            perigee_types::wire::Op::Set { props, .. } => {
+                                if let Some(PropValue::Str(s)) = props.get(&components::text::TEXT)
+                                {
+                                    latest = s.to_string();
+                                }
+                            }
+                            perigee_types::wire::Op::SetText { prop, text, .. }
+                                if prop == components::text::TEXT =>
+                            {
+                                latest = text.to_string();
+                            }
+                            _ => {}
                         }
                     }
                 }

@@ -312,6 +312,67 @@ local function effect(fn: () -> ())
 	end)
 end
 
+-- Shared step callback for scalar dynamic props — avoids allocating per-prop closures.
+local function run_prop_step(reader: any)
+	local scope = reader.scope
+	local ok, result = owner.run_in(scope, nil, reader, true, false, "getter", reader.read)
+	if ok then
+		ok, result = owner.run_in(
+			scope,
+			nil,
+			nil,
+			false,
+			false,
+			"getter",
+			reader.apply,
+			reader.node_id,
+			reader.field,
+			reader.prop_num,
+			result,
+			reader.read
+		)
+	end
+	if not ok then
+		scope.boundary.fail(result)
+	end
+end
+
+-- Evaluates a dynamic scalar prop getter once under tracking and returns `(reader, value)` so the
+-- caller can fold the initial value directly into `host.create_node(...)` and set `reader.node_id`
+-- afterwards with zero closures and zero extra host FFI calls.
+local function bind_prop_initial(
+	read: () -> any,
+	field: string,
+	prop_num: number,
+	apply: (number, string, number, any, any?) -> ()
+): (Reader, any)
+	local scope = now.scope :: owner.Scope
+	made += 1
+	local reader: any = {
+		state = CLEAN,
+		deps = {},
+		dep_set = {},
+		closed = false,
+		order = made,
+		step = run_prop_step,
+		boundary = scope.boundary,
+		turn = 0,
+		runs = 0,
+		scope = scope,
+		read = read,
+		field = field,
+		prop_num = prop_num,
+		apply = apply,
+		node_id = 0,
+	}
+	table.insert(scope.readers, reader)
+	local ok, result = owner.run_in(scope, nil, reader, true, false, "getter", read)
+	if not ok then
+		error(result, 0)
+	end
+	return reader, result
+end
+
 -- Runs `read` now and hands the value to `apply`. Does both again after each change.
 local function bind(read: () -> any, apply: (any) -> (), on_track: (({ Source }) -> ())?)
 	local scope = now.scope :: owner.Scope
@@ -421,5 +482,6 @@ return {
 	untrack = untrack,
 	schedule = schedule,
 	bind = bind,
+	bind_prop_initial = bind_prop_initial,
 	flush = flush,
 }

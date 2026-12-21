@@ -62,7 +62,7 @@ public sealed interface CompactMessage {
  * `tests/vectors` pins them.
  */
 public object Protocol {
-    public const val VERSION: Int = 3
+    public const val VERSION: Int = 4
 
     public fun decode(bytes: ByteArray): ToRenderer = read(bytes) { toRenderer() }
     public fun decodeCompact(bytes: ByteArray): CompactMessage = read(bytes) { toRendererCompact() }
@@ -303,6 +303,8 @@ private class Reader(val input: ByteBuffer) {
         6 -> Op.Remove(i64())
         7 -> Op.Bind(i64(), binding())
         8 -> Op.Place(i64(), rect(), optional { size() }, optional { i64() })
+        9 -> Op.ShiftChildren(i64(), i32(), i32(), i32(), i32())
+        10 -> Op.SetText(i64(), u16(), string())
         else -> tag("operation")
     }
 
@@ -406,6 +408,8 @@ private class Reader(val input: ByteBuffer) {
                             5 -> { val parent = i64(); Op.Move(i64(), parent, i32()) }
                             6 -> Op.Remove(i64())
                             7 -> Op.Bind(i64(), binding())
+                            9 -> Op.ShiftChildren(i64(), i32(), i32(), i32(), i32())
+                            10 -> Op.SetText(i64(), u16(), string())
                             else -> tag("operation")
                         }
                     }

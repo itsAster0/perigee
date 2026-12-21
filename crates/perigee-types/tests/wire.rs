@@ -398,7 +398,7 @@ fn bytes_are_pinned() {
         rev: Rev(9),
     });
     let expected = [
-        3, 0, // protocol
+        4, 0, // protocol
         2, // ack
         7, 0, 0, 0, // surface
         3, 0, 0, 0, // mount
@@ -416,7 +416,7 @@ fn bytes_are_pinned() {
         height_px: 180,
     });
     let expected_report = [
-        3, 0, // protocol
+        4, 0, // protocol
         5, // island report
         7, 0, 0, 0, // surface
         3, 0, 0, 0, // mount

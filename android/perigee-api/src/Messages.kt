@@ -43,6 +43,20 @@ public sealed interface Op {
         val content: PxSize?,
         val measureRev: Long? = null,
     ) : Op
+    public data class ShiftChildren(
+        val parent: Long,
+        val start: Int,
+        val count: Int,
+        val dx: Int,
+        val dy: Int,
+    ) : Op {
+        override val id: Long get() = parent
+    }
+    public data class SetText(
+        override val id: Long,
+        val prop: Int,
+        val text: String,
+    ) : Op
 }
 
 public data class NodeRecord(
