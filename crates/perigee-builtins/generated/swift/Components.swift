@@ -2063,19 +2063,23 @@ public struct TabsProps: Equatable, Hashable, Sendable {
     public var badges: String
     /// Shows or hides the bottom navigation tab bar without unmounting selected content or resetting scroll offset.
     public var barVisible: Bool
+    /// Extra bottom margin in logical units between the floating tab bar and the bottom safe-area inset.
+    public var barBottomMargin: Double
 
     public init(
         selected: String = "",
         labels: String = "",
         icons: String = "",
         badges: String = "",
-        barVisible: Bool = true
+        barVisible: Bool = true,
+        barBottomMargin: Double = 10.0
     ) {
         self.selected = selected
         self.labels = labels
         self.icons = icons
         self.badges = badges
         self.barVisible = barVisible
+        self.barBottomMargin = barBottomMargin
     }
 }
 
@@ -2084,7 +2088,7 @@ public struct TabsCodec: ComponentCodec {
 
     public let name: String = "@perigee/tabs"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 2044363041043698362
+    public let fingerprint: UInt64 = 5925326184314635433
     public let initial: TabsProps = TabsProps()
 
     public init() {}
@@ -2097,6 +2101,7 @@ public struct TabsCodec: ComponentCodec {
         case 3: copy.icons = try value.stringValue()
         case 4: copy.badges = try value.stringValue()
         case 5: copy.barVisible = try value.boolValue()
+        case 6: copy.barBottomMargin = try value.numberValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2110,6 +2115,7 @@ public struct TabsCodec: ComponentCodec {
         case 3: copy.icons = initial.icons
         case 4: copy.badges = initial.badges
         case 5: copy.barVisible = initial.barVisible
+        case 6: copy.barBottomMargin = initial.barBottomMargin
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy

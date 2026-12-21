@@ -596,9 +596,15 @@ internal fun viewScreenBarHeightDp(props: ScreenProps): Float = when {
     else -> VIEW_TOP_BAR_HEIGHT_DP
 }
 
+/** Marker for retained Screen views that opt into edge-to-edge drawing behind system bars. */
+internal interface EdgeToEdgeHost {
+    val isEdgeToEdge: Boolean
+}
+
 /** Retained View for `@perigee/screen` drawing a native top bar chrome above Rust-laid-out children. */
-class PerigeeScreenView(context: Context) : PerigeeCanvasGroup(context) {
+class PerigeeScreenView(context: Context) : PerigeeCanvasGroup(context), EdgeToEdgeHost {
     private var props: ScreenProps = ScreenCodec.initial
+    override val isEdgeToEdge: Boolean get() = props.edgeToEdge
     private val barBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -607,12 +613,16 @@ class PerigeeScreenView(context: Context) : PerigeeCanvasGroup(context) {
     private val subtitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
 
     fun bindScreen(node: ViewNodeScope<ScreenProps>) {
+        val edgeChanged = props.edgeToEdge != node.props.edgeToEdge
         props = node.props
         applySharedStyle(node.shared, node.theme, node.density)
         applyViewAccessibility(
             this,
             resolveAccessibilityMetadata(node.shared, defaultLabel = props.title.takeIf { it.isNotBlank() }, density = node.density),
         )
+        if (edgeChanged) {
+            (parent as? View)?.invalidate()
+        }
     }
 
     override fun dispatchDraw(canvas: Canvas) {

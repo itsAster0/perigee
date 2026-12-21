@@ -1061,12 +1061,13 @@ public data class TabsProps(
     val icons: String = "",
     val badges: String = "",
     val barVisible: Boolean = true,
+    val barBottomMargin: Double = 10.0,
 )
 
 public object TabsCodec : ComponentCodec<TabsProps> {
     override val name: String = "@perigee/tabs"
     override val version: String = "1.0"
-    override val fingerprint: Long = 2044363041043698362L
+    override val fingerprint: Long = 5925326184314635433L
     override val initial: TabsProps = TabsProps()
     public const val ON_SELECT: Int = 1
 
@@ -1076,6 +1077,7 @@ public object TabsCodec : ComponentCodec<TabsProps> {
         3 -> props.copy(icons = value.string())
         4 -> props.copy(badges = value.string())
         5 -> props.copy(barVisible = value.bool())
+        6 -> props.copy(barBottomMargin = value.number())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1085,6 +1087,7 @@ public object TabsCodec : ComponentCodec<TabsProps> {
         3 -> props.copy(icons = initial.icons)
         4 -> props.copy(badges = initial.badges)
         5 -> props.copy(barVisible = initial.barVisible)
+        6 -> props.copy(barBottomMargin = initial.barBottomMargin)
         else -> throw UnknownPropException(name, id)
     }
 

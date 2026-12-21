@@ -16,6 +16,7 @@ import android.text.TextUtils
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.animation.LinearInterpolator
 import dev.perigee.api.ColorPart
@@ -103,16 +104,20 @@ internal data class FloatingPillBounds(
     val centerY: Float get() = (top + bottom) * 0.5f
 }
 
+internal const val M3_FLOATING_TAB_BAR_DEFAULT_BOTTOM_MARGIN_DP: Float = 10f
+
 internal fun computeFloatingPillBounds(
     viewWidthPx: Float,
     viewHeightPx: Float,
     tabCount: Int,
     density: Float,
     bottomSafeAreaPx: Float,
+    bottomMarginDp: Float = M3_FLOATING_TAB_BAR_DEFAULT_BOTTOM_MARGIN_DP,
 ): FloatingPillBounds {
     val pillH = 62f * density
     val marginH = 14f * density
-    val floatBottom = 10f * density + bottomSafeAreaPx
+    val marginBottomPx = bottomMarginDp.coerceIn(0f, 64f) * density
+    val floatBottom = marginBottomPx + bottomSafeAreaPx
     val maxAvailW = (viewWidthPx - marginH * 2f).coerceAtLeast(0f)
     val desiredW = (tabCount.coerceAtLeast(1) * 108f * density).coerceIn(200f * density, maxAvailW.coerceAtLeast(200f * density))
     val pillW = desiredW.coerceAtMost(maxAvailW)
@@ -120,6 +125,38 @@ internal fun computeFloatingPillBounds(
     val bottom = (viewHeightPx - floatBottom).coerceAtLeast(pillH)
     val top = (bottom - pillH).coerceAtLeast(0f)
     return FloatingPillBounds(left, top, left + pillW, bottom)
+}
+
+internal fun material3TabsContentClipBottomPx(
+    viewHeightPx: Int,
+    safeBottomPx: Float,
+    edgeToEdge: Boolean,
+): Float =
+    if (edgeToEdge) {
+        viewHeightPx.toFloat().coerceAtLeast(0f)
+    } else {
+        (viewHeightPx.toFloat() - safeBottomPx).coerceAtLeast(0f)
+    }
+
+internal fun isPointInFloatingPill(
+    x: Float,
+    y: Float,
+    capsule: FloatingPillBounds,
+    density: Float,
+): Boolean =
+    y >= capsule.top - 6f * density &&
+        y <= capsule.bottom + 6f * density &&
+        x >= capsule.left - 8f * density &&
+        x <= capsule.right + 8f * density
+
+internal fun hasEdgeToEdgeDescendant(group: ViewGroup): Boolean {
+    for (i in 0 until group.childCount) {
+        val child = group.getChildAt(i) ?: continue
+        if (child.visibility == View.GONE) continue
+        if (child is EdgeToEdgeHost && child.isEdgeToEdge) return true
+        if (child is ViewGroup && hasEdgeToEdgeDescendant(child)) return true
+    }
+    return false
 }
 
 // --- Material 3 Expressive Floating Pill Navigation Bar (`@perigee/tabs`) ---
@@ -315,7 +352,14 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
     }
 
     private fun floatingCapsule(): FloatingPillBounds =
-        computeFloatingPillBounds(width.toFloat(), height.toFloat(), tabs.size, hostDensity, bottomSafeAreaPx())
+        computeFloatingPillBounds(
+            width.toFloat(),
+            height.toFloat(),
+            tabs.size,
+            hostDensity,
+            bottomSafeAreaPx(),
+            props.barBottomMargin.toFloat(),
+        )
 
     private fun tabIndexAt(x: Float, capsule: FloatingPillBounds): Int {
         if (tabs.isEmpty() || capsule.width <= 0f) return -1
@@ -338,9 +382,7 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
     }
 
     private fun isPointInFloatingBar(x: Float, y: Float, capsule: FloatingPillBounds): Boolean =
-        y >= capsule.top - 6f * hostDensity &&
-            x >= capsule.left - 8f * hostDensity &&
-            x <= capsule.right + 8f * hostDensity
+        isPointInFloatingPill(x, y, capsule, hostDensity)
 
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
         if (!tabsBarInteractive(props.barVisible, tabs.size) || width <= 0 || height <= 0) {
@@ -422,9 +464,10 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
 
     override fun dispatchDraw(canvas: Canvas) {
         val safeBottom = bottomSafeAreaPx()
-        // Let scrolled child content span full height beneath the translucent floating capsule,
-        // while clipping strictly above the bottom system navigation-bar safe inset.
-        val childClipBottom = (height - safeBottom).coerceAtLeast(0f)
+        val edgeToEdge = hasEdgeToEdgeDescendant(this)
+        // Edge-to-edge child screens draw behind the bottom gesture navigation area while
+        // non-edge-to-edge content stays clipped above the bottom system navigation inset.
+        val childClipBottom = material3TabsContentClipBottomPx(height, safeBottom, edgeToEdge)
         val childSave = canvas.save()
         canvas.clipRect(0f, 0f, width.toFloat(), childClipBottom)
         super.dispatchDraw(canvas)
@@ -433,7 +476,14 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
         val theme = themeScope
         if (theme == null || tabs.isEmpty() || barVisibilityProgress <= 0.001f || width <= 0 || height <= 0) return
 
-        val capsule = computeFloatingPillBounds(width.toFloat(), height.toFloat(), tabs.size, hostDensity, safeBottom)
+        val capsule = computeFloatingPillBounds(
+            width.toFloat(),
+            height.toFloat(),
+            tabs.size,
+            hostDensity,
+            safeBottom,
+            props.barBottomMargin.toFloat(),
+        )
         val barSave = canvas.save()
         if (barVisibilityProgress < 0.999f) {
             val slidePx = (1f - barVisibilityProgress) * (capsule.height + safeBottom + 24f * hostDensity)
@@ -612,8 +662,9 @@ internal object Material3TabsBinding : ViewComponentBinding<TabsProps> {
 // --- Material 3 Expressive Screen (`@perigee/screen`) ---
 
 /** Material 3 Expressive top app bar with small & large emphasized typography and tonal header surface. */
-class Material3ScreenView(context: Context) : PerigeeCanvasGroup(context) {
+class Material3ScreenView(context: Context) : PerigeeCanvasGroup(context), EdgeToEdgeHost {
     private var props: ScreenProps = ScreenCodec.initial
+    override val isEdgeToEdge: Boolean get() = props.edgeToEdge
     private var textEnv: ViewTextEnvironment? = null
     private val barBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -621,6 +672,7 @@ class Material3ScreenView(context: Context) : PerigeeCanvasGroup(context) {
     private val subtitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
 
     fun bindMaterial3Screen(node: ViewNodeScope<ScreenProps>) {
+        val edgeChanged = props.edgeToEdge != node.props.edgeToEdge
         props = node.props
         textEnv = node.textEnvironment
         applySharedStyle(node.shared, node.theme, node.density)
@@ -632,6 +684,9 @@ class Material3ScreenView(context: Context) : PerigeeCanvasGroup(context) {
                 density = node.density,
             ),
         )
+        if (edgeChanged) {
+            (parent as? View)?.invalidate()
+        }
     }
 
     override fun dispatchDraw(canvas: Canvas) {

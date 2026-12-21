@@ -1646,5 +1646,27 @@ class ViewRendererTest {
         )
         assertEquals(callsBeforeZoomDraw, scalePort.measureCalls, "zoomed draw must reuse measured cache entry")
         assertEquals(mZoom.width, zoomDraw.metrics.width)
+
+        // Material3TabsView edge-to-edge bottom clip, configurable bar_bottom_margin, and safe hit bounds.
+        assertEquals(10.0, dev.perigee.builtins.generated.TabsCodec.initial.barBottomMargin, 1e-6)
+        val customMarginTabs = dev.perigee.builtins.generated.TabsCodec.set(
+            dev.perigee.builtins.generated.TabsCodec.initial,
+            6,
+            PropValue.Number(18.0),
+        )
+        assertEquals(18.0, customMarginTabs.barBottomMargin, 1e-6)
+        // Edge-to-edge child content draws all the way behind bottom gesture inset; non-edge-to-edge clips above it.
+        assertEquals(2400f, material3TabsContentClipBottomPx(viewHeightPx = 2400, safeBottomPx = 72f, edgeToEdge = true), 1e-3f)
+        assertEquals(2328f, material3TabsContentClipBottomPx(viewHeightPx = 2400, safeBottomPx = 72f, edgeToEdge = false), 1e-3f)
+        // Floating pill stays safely above safeBottomPx + barBottomMargin * density.
+        val pillDefault = computeFloatingPillBounds(viewWidthPx = 1080f, viewHeightPx = 2400f, tabCount = 2, density = 3f, bottomSafeAreaPx = 72f)
+        assertEquals(2400f - 72f - 30f, pillDefault.bottom, 1e-3f)
+        val pillCustom = computeFloatingPillBounds(viewWidthPx = 1080f, viewHeightPx = 2400f, tabCount = 2, density = 3f, bottomSafeAreaPx = 72f, bottomMarginDp = 18f)
+        assertEquals(2400f - 72f - 54f, pillCustom.bottom, 1e-3f)
+        assertEquals(pillCustom.bottom - 186f, pillCustom.top, 1e-3f)
+        // Hit target covers floating pill cleanly while allowing touches below the pill (gesture area / edge content) through.
+        assertTrue(isPointInFloatingPill(540f, pillCustom.centerY, pillCustom, density = 3f))
+        assertFalse(isPointInFloatingPill(540f, pillCustom.top - 24f, pillCustom, density = 3f))
+        assertFalse(isPointInFloatingPill(540f, 2390f, pillCustom, density = 3f))
     }
 }

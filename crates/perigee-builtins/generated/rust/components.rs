@@ -1078,13 +1078,14 @@ pub mod tabs {
     pub const ICONS: PropId = PropId(3);
     pub const BADGES: PropId = PropId(4);
     pub const BAR_VISIBLE: PropId = PropId(5);
+    pub const BAR_BOTTOM_MARGIN: PropId = PropId(6);
     pub const ON_SELECT: EventId = EventId(1);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x1c5f095ab558d2ba,
+            fingerprint: 0x523afcc55a6504a9,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "selected", Kind::Str).paint().default(PropValue::Str("".into())),
@@ -1092,6 +1093,7 @@ pub mod tabs {
                 PropSpec::new(3, "icons", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(4, "badges", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(5, "bar_visible", Kind::Bool).default(PropValue::Bool(true)),
+                PropSpec::new(6, "bar_bottom_margin", Kind::Number { min: 0.0, max: 64.0 }).paint().default(PropValue::Number(10.0)),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_select".into(), payload: vec![PropSpec::new(1, "tab", Kind::Str).required()], positional: false },

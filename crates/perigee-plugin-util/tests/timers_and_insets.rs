@@ -1486,3 +1486,114 @@ end
     // 393 / 360 = 1.091667 -> density = 3.275 -> width=100 -> 328px!
     assert_eq!(ios_snap.nodes[0].rect.w, 328);
 }
+
+#[test]
+fn tabs_with_edge_to_edge_screen_spans_full_viewport_and_forwards_bar_bottom_margin() {
+    let source = r##"
+local ui = require("@perigee/std")
+
+return function()
+    return ui.Tabs({
+        labels = "A|B",
+        selected = "A",
+        bar_bottom_margin = 16,
+        style = { grow = 1, width = "100%", height = "100%" },
+        ui.Screen({
+            edge_to_edge = true,
+            style = { grow = 1, width = "100%", height = "100%" },
+            ui.View({ style = { width = "100%", height = "100%" } }),
+        }),
+    })
+end
+"##;
+
+    let mut env = env_with_insets();
+    // Simulate M3 floating tabs overlay (`tabs.bar` reserves 0dp inset).
+    let mut controls = env.metrics.controls.clone();
+    controls.insert("tabs.bar".to_owned(), ControlMetrics::default());
+    env.metrics = Arc::new(Metrics {
+        generation: 2,
+        controls,
+    });
+
+    let sink = Arc::new(Sink::default());
+    let engine = EngineBuilder::new(EngineConfig {
+        admission: Admission::new(Limits::default()).expect("limits"),
+        platform: Platform::Android,
+        renderer: Some(default_renderer()),
+        debug: false,
+    })
+    .grant_policy(GrantPolicy::deny_all())
+    .vm_factory(LuauFactory::new())
+    .text_port(Arc::new(FakeMeasurer::default()))
+    .batch_sink(sink.clone())
+    .observer(Arc::new(NoopObserver))
+    .clock(Arc::new(ManualClock::new()))
+    .plugin(Components)
+    .plugin(BundledAssets::new(build_pack(source)))
+    .provider(BundledAssets::PROVIDER)
+    .build()
+    .expect("build engine");
+
+    let mut manual: Manual = engine.manual();
+    let loaded = manual
+        .handle
+        .load_bundle(&BTreeMap::new())
+        .expect("load bundle");
+    let mount = manual
+        .handle
+        .mount_with_grants(
+            MountRequest {
+                surface: SurfaceId(1),
+                kind: MountKind::Ui,
+                bundle: loaded,
+                env: env.clone(),
+                input: None,
+            },
+            GrantSet::default(),
+        )
+        .expect("mount");
+    let target = Target {
+        surface: mount.surface,
+        mount_gen: mount.mount_gen,
+        attachment: AttachmentId(1),
+    };
+    manual
+        .handle
+        .send(ToEngine::Control(Control {
+            target,
+            kind: ControlKind::Attach,
+            seen: Rev(0),
+        }))
+        .expect("attach");
+    manual
+        .handle
+        .send(ToEngine::Env(EnvUpdate {
+            target,
+            env_rev: EnvRev(1),
+            env,
+        }))
+        .expect("env");
+    manual.settle();
+
+    let snap = sink
+        .take(target)
+        .into_iter()
+        .find_map(|m| match m {
+            ToRenderer::Snapshot(s) => Some(s),
+            _ => None,
+        })
+        .expect("snapshot");
+    // Tabs, Screen(edge_to_edge=true), and View(height="100%") all span the full 800x1600 viewport behind insets.
+    assert_eq!(snap.nodes.len(), 3);
+    for node in &snap.nodes {
+        assert_eq!(node.rect.h, 1600);
+        assert_eq!(node.rect.y, 0);
+    }
+    assert_eq!(
+        snap.nodes[0]
+            .props
+            .get(&components::tabs::BAR_BOTTOM_MARGIN),
+        Some(&PropValue::Number(16.0))
+    );
+}

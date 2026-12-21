@@ -1712,6 +1712,8 @@ export type TabsProps = {
 	read badges: component.Value<string>?,
 	-- Shows or hides the bottom navigation tab bar without unmounting selected content or resetting scroll offset.
 	read bar_visible: component.Value<boolean>?,
+	-- Extra bottom margin in logical units between the floating tab bar and the bottom safe-area inset.
+	read bar_bottom_margin: component.Value<number>?,
 	read on_select: (({ read tab: (string) }) -> ())?,
 	read style: component.Value<TabsStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -2486,7 +2488,7 @@ return table.freeze({
 	}) :: (SwitchProps) -> component.Node,
 	Tabs = component.define({
 		name = "@perigee/tabs",
-		fingerprint = "1c5f095ab558d2ba",
+		fingerprint = "523afcc55a6504a9",
 		children = "many",
 		props = {
 			selected = { 1 },
@@ -2494,6 +2496,7 @@ return table.freeze({
 			icons = { 3 },
 			badges = { 4 },
 			bar_visible = { 5 },
+			bar_bottom_margin = { 6 },
 		},
 		required = {  },
 		style = _style_2,
