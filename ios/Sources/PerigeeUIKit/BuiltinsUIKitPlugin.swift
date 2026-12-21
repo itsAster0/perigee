@@ -49,6 +49,8 @@ public final class BuiltinsUIKitPlugin: UIKitPerigeePlugin {
         registrar.component(AppBarUIKitBinding())
         registrar.component(ButtonGroupUIKitBinding())
         registrar.component(FabMenuUIKitBinding())
+        registrar.component(PdfUIKitBinding())
+        registrar.component(WebUIKitBinding())
     }
 }
 

@@ -1288,3 +1288,27 @@ internal object PagerBinding : ComponentBinding<PagerProps> {
         }
     }
 }
+
+internal object PdfBinding : ComponentBinding<dev.perigee.builtins.generated.PdfProps> {
+    override val codec = dev.perigee.builtins.generated.PdfCodec
+    override val id = "@perigee/material-pdf"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("pdf")
+
+    @Composable
+    override fun Render(node: NodeScope<dev.perigee.builtins.generated.PdfProps>, modifier: Modifier) {
+        Box(modifier)
+    }
+}
+
+internal object WebBinding : ComponentBinding<dev.perigee.builtins.generated.WebProps> {
+    override val codec = dev.perigee.builtins.generated.WebCodec
+    override val id = "@perigee/material-web"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("web")
+
+    @Composable
+    override fun Render(node: NodeScope<dev.perigee.builtins.generated.WebProps>, modifier: Modifier) {
+        Box(modifier)
+    }
+}

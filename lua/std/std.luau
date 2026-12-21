@@ -410,6 +410,56 @@ export type Overrides = {
 	read tertiary_container: Pair?,
 }
 
+export type PdfProps = builtins.PdfProps
+
+export type WebCookie = {
+	read name: string,
+	read value: string,
+	read domain: string?,
+	read path: string?,
+	read secure: boolean?,
+	read http_only: boolean?,
+}
+
+export type WebController = {
+	read back: () -> (),
+	read forward: () -> (),
+	read reload: () -> (),
+	read stop: () -> (),
+	read load: (url: string) -> (),
+	read command: () -> string,
+	read command_seq: () -> number,
+}
+
+export type WebProps = {
+	read style: builtins.WebStyle?,
+	read a11y: A11y?,
+	read url: Value<string>?,
+	read cookies: Value<string | { WebCookie }>?,
+	read user_agent: Value<string>?,
+	read desktop_mode: Value<boolean>?,
+	read command: Value<string>?,
+	read command_seq: Value<number>?,
+	read javascript_enabled: Value<boolean>?,
+	read controller: WebController?,
+	read on_navigate: (({
+		read url: string,
+		read title: string,
+		read loading: boolean,
+		read can_go_back: boolean,
+		read can_go_forward: boolean,
+	}) -> ())?,
+	read on_download: (({
+		read url: string,
+		read mime: string,
+		read filename: string,
+	}) -> ())?,
+	read on_error: (({
+		read url: string,
+		read message: string,
+	}) -> ())?,
+}
+
 export type ThemeProps = {
 	read override: Value<Overrides>?,
 	read display_scale: Value<number>?,
@@ -725,6 +775,99 @@ local function Segmented(props: builtins.SegmentedProps): Node
 	return builtins.Segmented(with_icon_paths(props))
 end
 
+local function serialize_web_cookies(raw: any): string
+	if type(raw) == "string" then
+		return raw
+	end
+	if type(raw) ~= "table" then
+		return ""
+	end
+	local lines: { string } = {}
+	for _, cookie in raw do
+		if type(cookie) == "table" and type(cookie.name) == "string" and cookie.name ~= "" then
+			local parts: { string } = { `{cookie.name}={tostring(cookie.value or "")}` }
+			if type(cookie.domain) == "string" and cookie.domain ~= "" then
+				table.insert(parts, `Domain={cookie.domain}`)
+			end
+			if type(cookie.path) == "string" and cookie.path ~= "" then
+				table.insert(parts, `Path={cookie.path}`)
+			end
+			if cookie.secure == true then
+				table.insert(parts, "Secure")
+			end
+			if cookie.http_only == true then
+				table.insert(parts, "HttpOnly")
+			end
+			table.insert(lines, table.concat(parts, "; "))
+		end
+	end
+	return table.concat(lines, "\n")
+end
+
+local function create_web_controller(): WebController
+	local command, set_command = signals.signal("")
+	local seq, set_seq = signals.signal(0)
+	local function send(cmd: string): ()
+		signals.batch(function()
+			set_command(cmd)
+			set_seq(seq() + 1)
+		end)
+	end
+	return table.freeze({
+		back = function()
+			send("back")
+		end,
+		forward = function()
+			send("forward")
+		end,
+		reload = function()
+			send("reload")
+		end,
+		stop = function()
+			send("stop")
+		end,
+		load = function(url: string)
+			send(`load:{url}`)
+		end,
+		command = command,
+		command_seq = seq,
+	})
+end
+
+local function Web(props: WebProps?): Node
+	if props == nil then
+		return builtins.Web({})
+	end
+	local p: any = props
+	local needs_clone = p.controller ~= nil or (p.cookies ~= nil and type(p.cookies) ~= "string")
+	if not needs_clone then
+		return builtins.Web(p)
+	end
+	local copy: any = table.clone(p)
+	if copy.controller ~= nil then
+		local ctrl = copy.controller :: WebController
+		copy.controller = nil
+		if copy.command == nil then
+			copy.command = ctrl.command
+		end
+		if copy.command_seq == nil then
+			copy.command_seq = ctrl.command_seq
+		end
+	end
+	if copy.cookies ~= nil and type(copy.cookies) ~= "string" then
+		local raw_cookies = copy.cookies
+		if type(raw_cookies) == "function" then
+			local fn = raw_cookies :: () -> any
+			copy.cookies = function(): string
+				return serialize_web_cookies(fn())
+			end
+		else
+			copy.cookies = serialize_web_cookies(raw_cookies)
+		end
+	end
+	return builtins.Web(copy)
+end
+
 return table.freeze({
 	signal = signals.signal,
 	computed = signals.computed,
@@ -770,6 +913,7 @@ return table.freeze({
 	Menu = builtins.Menu,
 	NavRail = builtins.NavRail,
 	Pager = builtins.Pager,
+	Pdf = builtins.Pdf,
 	Picker = builtins.Picker,
 	Progress = builtins.Progress,
 	Radio = builtins.Radio,
@@ -784,6 +928,8 @@ return table.freeze({
 	Switch = builtins.Switch,
 	Tabs = Tabs,
 	TextInput = builtins.TextInput,
+	Web = Web,
+	web_controller = create_web_controller,
 	Scroll = builtins.Scroll,
 	Theme = theme.Theme :: (ThemeProps) -> Node,
 	Show = flow.Show :: (ShowProps) -> Node,

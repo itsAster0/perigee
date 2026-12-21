@@ -695,6 +695,46 @@ public object PagerCodec : ComponentCodec<PagerProps> {
     public fun onPage(page: Int): EventPayload = EventPayload.of(ON_PAGE, 1 to page)
 }
 
+/** A native vertically paged PDF viewer with pinch zoom (Android PdfRenderer / iOS PDFKit). */
+public data class PdfProps(
+    val source: String = "",
+    val page: Int = 0,
+    val zoom: Double = 1.0,
+    val label: String = "",
+)
+
+public object PdfCodec : ComponentCodec<PdfProps> {
+    override val name: String = "@perigee/pdf"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 2584732547896396906L
+    override val initial: PdfProps = PdfProps()
+    public const val ON_PAGE: Int = 1
+    public const val ON_ZOOM: Int = 2
+    public const val ON_ERROR: Int = 3
+
+    override fun set(props: PdfProps, id: Int, value: PropValue): PdfProps = when (id) {
+        1 -> props.copy(source = value.string())
+        2 -> props.copy(page = value.int())
+        3 -> props.copy(zoom = value.number())
+        4 -> props.copy(label = value.string())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: PdfProps, id: Int): PdfProps = when (id) {
+        1 -> props.copy(source = initial.source)
+        2 -> props.copy(page = initial.page)
+        3 -> props.copy(zoom = initial.zoom)
+        4 -> props.copy(label = initial.label)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onPage(page: Int, pageCount: Int): EventPayload = EventPayload.of(ON_PAGE, 1 to page, 2 to pageCount)
+
+    public fun onZoom(zoom: Double): EventPayload = EventPayload.of(ON_ZOOM, 1 to zoom)
+
+    public fun onError(message: String): EventPayload = EventPayload.of(ON_ERROR, 1 to message)
+}
+
 public enum class PickerMode { Date, Time }
 
 /** A native date or time picker control. */
@@ -1408,4 +1448,53 @@ public object ViewCodec : ComponentCodec<ViewProps> {
     }
 
     public fun onPress(): EventPayload = EventPayload.of(ON_PRESS)
+}
+
+/** A native embedded web view with pre-load cookie injection, navigation events, and download handoff. */
+public data class WebProps(
+    val url: String = "",
+    val cookies: String = "",
+    val userAgent: String = "",
+    val desktopMode: Boolean = false,
+    val command: String = "",
+    val commandSeq: Int = 0,
+    val javascriptEnabled: Boolean = true,
+)
+
+public object WebCodec : ComponentCodec<WebProps> {
+    override val name: String = "@perigee/web"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 7334658108359142146L
+    override val initial: WebProps = WebProps()
+    public const val ON_NAVIGATE: Int = 1
+    public const val ON_DOWNLOAD: Int = 2
+    public const val ON_ERROR: Int = 3
+
+    override fun set(props: WebProps, id: Int, value: PropValue): WebProps = when (id) {
+        1 -> props.copy(url = value.string())
+        2 -> props.copy(cookies = value.string())
+        3 -> props.copy(userAgent = value.string())
+        4 -> props.copy(desktopMode = value.bool())
+        5 -> props.copy(command = value.string())
+        6 -> props.copy(commandSeq = value.int())
+        7 -> props.copy(javascriptEnabled = value.bool())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: WebProps, id: Int): WebProps = when (id) {
+        1 -> props.copy(url = initial.url)
+        2 -> props.copy(cookies = initial.cookies)
+        3 -> props.copy(userAgent = initial.userAgent)
+        4 -> props.copy(desktopMode = initial.desktopMode)
+        5 -> props.copy(command = initial.command)
+        6 -> props.copy(commandSeq = initial.commandSeq)
+        7 -> props.copy(javascriptEnabled = initial.javascriptEnabled)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onNavigate(url: String, title: String, loading: Boolean, canGoBack: Boolean, canGoForward: Boolean): EventPayload = EventPayload.of(ON_NAVIGATE, 1 to url, 2 to title, 3 to loading, 4 to canGoBack, 5 to canGoForward)
+
+    public fun onDownload(url: String, mime: String, filename: String): EventPayload = EventPayload.of(ON_DOWNLOAD, 1 to url, 2 to mime, 3 to filename)
+
+    public fun onError(url: String, message: String): EventPayload = EventPayload.of(ON_ERROR, 1 to url, 2 to message)
 }

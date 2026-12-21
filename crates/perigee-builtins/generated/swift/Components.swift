@@ -1357,6 +1357,90 @@ public struct PagerCodec: ComponentCodec {
     }
 }
 
+public enum PdfEvents {
+    public static let onPage: UInt8 = 1
+    public static let onZoom: UInt8 = 2
+    public static let onError: UInt8 = 3
+}
+
+/// A native vertically paged PDF viewer with pinch zoom (Android PdfRenderer / iOS PDFKit).
+public struct PdfProps: Equatable, Hashable, Sendable {
+    /// Opaque stored file ID (resolved via host FileStore) or sandbox file:// URI.
+    public var source: String
+    /// Active 0-based page index.
+    public var page: Int32
+    /// Zoom scale factor (0.5 to 8.0).
+    public var zoom: Double
+    /// Accessible description of the PDF document.
+    public var label: String
+
+    public init(
+        source: String = "",
+        page: Int32 = 0,
+        zoom: Double = 1.0,
+        label: String = ""
+    ) {
+        self.source = source
+        self.page = page
+        self.zoom = zoom
+        self.label = label
+    }
+}
+
+public struct PdfCodec: ComponentCodec {
+    public static let shared = PdfCodec()
+
+    public let name: String = "@perigee/pdf"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 2584732547896396906
+    public let initial: PdfProps = PdfProps()
+
+    public init() {}
+
+    public func set(_ props: PdfProps, id: UInt16, value: PropValue) throws -> PdfProps {
+        var copy = props
+        switch id {
+        case 1: copy.source = try value.stringValue()
+        case 2: copy.page = try value.intValue()
+        case 3: copy.zoom = try value.numberValue()
+        case 4: copy.label = try value.stringValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: PdfProps, id: UInt16) throws -> PdfProps {
+        var copy = props
+        switch id {
+        case 1: copy.source = initial.source
+        case 2: copy.page = initial.page
+        case 3: copy.zoom = initial.zoom
+        case 4: copy.label = initial.label
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onPage(page: Int32, pageCount: Int32) -> EventPayload {
+        EventPayload.unchecked(event: PdfEvents.onPage, fields: [
+            1: .whole(page),
+            2: .whole(pageCount),
+        ])
+    }
+
+    public static func onZoom(zoom: Double) -> EventPayload {
+        EventPayload.unchecked(event: PdfEvents.onZoom, fields: [
+            1: .number(zoom),
+        ])
+    }
+
+    public static func onError(message: String) -> EventPayload {
+        EventPayload.unchecked(event: PdfEvents.onError, fields: [
+            1: .string(message),
+        ])
+    }
+}
+
 public enum PickerMode: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case date = 0
     case time = 1
@@ -2778,6 +2862,114 @@ public struct ViewCodec: ComponentCodec {
     }
 }
 
+public enum WebEvents {
+    public static let onNavigate: UInt8 = 1
+    public static let onDownload: UInt8 = 2
+    public static let onError: UInt8 = 3
+}
+
+/// A native embedded web view with pre-load cookie injection, navigation events, and download handoff.
+public struct WebProps: Equatable, Hashable, Sendable {
+    /// Initial or target HTTP/HTTPS URL to load.
+    public var url: String
+    /// Newline-delimited Set-Cookie headers or JSON cookie list injected before the first load.
+    public var cookies: String
+    /// Optional custom User-Agent string.
+    public var userAgent: String
+    /// Request desktop viewport and User-Agent when true.
+    public var desktopMode: Bool
+    /// Imperative command ('back', 'forward', 'reload', 'stop', or 'load:<url>') triggered when command_seq advances.
+    public var command: String
+    /// Monotonically increasing sequence counter that triggers command once per increment.
+    public var commandSeq: Int32
+    /// Whether JavaScript execution is enabled.
+    public var javascriptEnabled: Bool
+
+    public init(
+        url: String = "",
+        cookies: String = "",
+        userAgent: String = "",
+        desktopMode: Bool = false,
+        command: String = "",
+        commandSeq: Int32 = 0,
+        javascriptEnabled: Bool = true
+    ) {
+        self.url = url
+        self.cookies = cookies
+        self.userAgent = userAgent
+        self.desktopMode = desktopMode
+        self.command = command
+        self.commandSeq = commandSeq
+        self.javascriptEnabled = javascriptEnabled
+    }
+}
+
+public struct WebCodec: ComponentCodec {
+    public static let shared = WebCodec()
+
+    public let name: String = "@perigee/web"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 7334658108359142146
+    public let initial: WebProps = WebProps()
+
+    public init() {}
+
+    public func set(_ props: WebProps, id: UInt16, value: PropValue) throws -> WebProps {
+        var copy = props
+        switch id {
+        case 1: copy.url = try value.stringValue()
+        case 2: copy.cookies = try value.stringValue()
+        case 3: copy.userAgent = try value.stringValue()
+        case 4: copy.desktopMode = try value.boolValue()
+        case 5: copy.command = try value.stringValue()
+        case 6: copy.commandSeq = try value.intValue()
+        case 7: copy.javascriptEnabled = try value.boolValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: WebProps, id: UInt16) throws -> WebProps {
+        var copy = props
+        switch id {
+        case 1: copy.url = initial.url
+        case 2: copy.cookies = initial.cookies
+        case 3: copy.userAgent = initial.userAgent
+        case 4: copy.desktopMode = initial.desktopMode
+        case 5: copy.command = initial.command
+        case 6: copy.commandSeq = initial.commandSeq
+        case 7: copy.javascriptEnabled = initial.javascriptEnabled
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onNavigate(url: String, title: String, loading: Bool, canGoBack: Bool, canGoForward: Bool) -> EventPayload {
+        EventPayload.unchecked(event: WebEvents.onNavigate, fields: [
+            1: .string(url),
+            2: .string(title),
+            3: .bool(loading),
+            4: .bool(canGoBack),
+            5: .bool(canGoForward),
+        ])
+    }
+
+    public static func onDownload(url: String, mime: String, filename: String) -> EventPayload {
+        EventPayload.unchecked(event: WebEvents.onDownload, fields: [
+            1: .string(url),
+            2: .string(mime),
+            3: .string(filename),
+        ])
+    }
+
+    public static func onError(url: String, message: String) -> EventPayload {
+        EventPayload.unchecked(event: WebEvents.onError, fields: [
+            1: .string(url),
+            2: .string(message),
+        ])
+    }
+}
+
 public enum BuiltinsComponents {
     public static let pluginId: String = "@perigee/builtins"
     public static let all: [any ComponentCodec] = [
@@ -2798,6 +2990,7 @@ public enum BuiltinsComponents {
         MenuCodec.shared,
         NavRailCodec.shared,
         PagerCodec.shared,
+        PdfCodec.shared,
         PickerCodec.shared,
         ProgressCodec.shared,
         RadioCodec.shared,
@@ -2815,5 +3008,6 @@ public enum BuiltinsComponents {
         TextCodec.shared,
         TextInputCodec.shared,
         ViewCodec.shared,
+        WebCodec.shared,
     ]
 }

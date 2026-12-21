@@ -12,7 +12,7 @@ pub const SCRIPT: &str = include_str!("../luau/builtins.luau");
 
 /// Every component of this plugin.
 pub fn components() -> Vec<ComponentSpec> {
-    vec![app_bar::spec(), button::spec(), button_group::spec(), checkbox::spec(), chip::spec(), dialog::spec(), fab::spec(), fab_menu::spec(), floating_toolbar::spec(), icon::spec(), icon_button::spec(), image::spec(), list::spec(), loading_indicator::spec(), menu::spec(), nav_rail::spec(), pager::spec(), picker::spec(), progress::spec(), radio::spec(), screen::spec(), scroll::spec(), search_bar::spec(), segmented::spec(), sheet::spec(), slider::spec(), snackbar::spec(), split_button::spec(), stack::spec(), switch::spec(), tabs::spec(), text::spec(), text_input::spec(), view::spec()]
+    vec![app_bar::spec(), button::spec(), button_group::spec(), checkbox::spec(), chip::spec(), dialog::spec(), fab::spec(), fab_menu::spec(), floating_toolbar::spec(), icon::spec(), icon_button::spec(), image::spec(), list::spec(), loading_indicator::spec(), menu::spec(), nav_rail::spec(), pager::spec(), pdf::spec(), picker::spec(), progress::spec(), radio::spec(), screen::spec(), scroll::spec(), search_bar::spec(), segmented::spec(), sheet::spec(), slider::spec(), snackbar::spec(), split_button::spec(), stack::spec(), switch::spec(), tabs::spec(), text::spec(), text_input::spec(), view::spec(), web::spec()]
 }
 
 /// A top app bar: small, or a medium or large flexible bar with the title below its actions.
@@ -686,6 +686,47 @@ pub mod pager {
             a11y: A11ySpec { role: A11yRole::None, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["pager".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
+/// A native vertically paged PDF viewer with pinch zoom (Android PdfRenderer / iOS PDFKit).
+pub mod pdf {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/pdf";
+    pub const SOURCE: PropId = PropId(1);
+    pub const PAGE: PropId = PropId(2);
+    pub const ZOOM: PropId = PropId(3);
+    pub const LABEL: PropId = PropId(4);
+    pub const ON_PAGE: EventId = EventId(1);
+    pub const ON_ZOOM: EventId = EventId(2);
+    pub const ON_ERROR: EventId = EventId(3);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x23ded08eccc14c6a,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "source", Kind::Str).required().paint(),
+                PropSpec::new(2, "page", Kind::Int { min: 0, max: i32::MAX }).paint().default(PropValue::Int(0)),
+                PropSpec::new(3, "zoom", Kind::Number { min: 0.5, max: 8.0 }).paint().default(PropValue::Number(1.0)),
+                PropSpec::new(4, "label", Kind::Str).paint().default(PropValue::Str("".into())),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_page".into(), payload: vec![PropSpec::new(1, "page", Kind::Int { min: 0, max: i32::MAX }).required(), PropSpec::new(2, "page_count", Kind::Int { min: 0, max: i32::MAX }).required()], positional: false },
+                EventSpec { id: EventId(2), name: "on_zoom".into(), payload: vec![PropSpec::new(1, "zoom", Kind::Number { min: 0.5, max: 8.0 }).required()], positional: false },
+                EventSpec { id: EventId(3), name: "on_error".into(), payload: vec![PropSpec::new(1, "message", Kind::Str).required()], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Container,
+            a11y: A11ySpec { role: A11yRole::None, name_from: Some(PropId(4)) },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["pdf".into()],
             variants: None,
             grants: vec![],
         }
@@ -1389,6 +1430,53 @@ pub mod view {
             a11y: A11ySpec { role: A11yRole::None, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "disabled".into(), "focus".into(), "keyboard".into(), "press".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
+/// A native embedded web view with pre-load cookie injection, navigation events, and download handoff.
+pub mod web {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/web";
+    pub const URL: PropId = PropId(1);
+    pub const COOKIES: PropId = PropId(2);
+    pub const USER_AGENT: PropId = PropId(3);
+    pub const DESKTOP_MODE: PropId = PropId(4);
+    pub const COMMAND: PropId = PropId(5);
+    pub const COMMAND_SEQ: PropId = PropId(6);
+    pub const JAVASCRIPT_ENABLED: PropId = PropId(7);
+    pub const ON_NAVIGATE: EventId = EventId(1);
+    pub const ON_DOWNLOAD: EventId = EventId(2);
+    pub const ON_ERROR: EventId = EventId(3);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x65c9f0b059af6b02,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "url", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(2, "cookies", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(3, "user_agent", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(4, "desktop_mode", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(5, "command", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(6, "command_seq", Kind::Int { min: 0, max: i32::MAX }).paint().default(PropValue::Int(0)),
+                PropSpec::new(7, "javascript_enabled", Kind::Bool).paint().default(PropValue::Bool(true)),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_navigate".into(), payload: vec![PropSpec::new(1, "url", Kind::Str).required(), PropSpec::new(2, "title", Kind::Str).required(), PropSpec::new(3, "loading", Kind::Bool).required(), PropSpec::new(4, "can_go_back", Kind::Bool).required(), PropSpec::new(5, "can_go_forward", Kind::Bool).required()], positional: false },
+                EventSpec { id: EventId(2), name: "on_download".into(), payload: vec![PropSpec::new(1, "url", Kind::Str).required(), PropSpec::new(2, "mime", Kind::Str).required(), PropSpec::new(3, "filename", Kind::Str).required()], positional: false },
+                EventSpec { id: EventId(3), name: "on_error".into(), payload: vec![PropSpec::new(1, "url", Kind::Str).required(), PropSpec::new(2, "message", Kind::Str).required()], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Container,
+            a11y: A11ySpec { role: A11yRole::None, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["web".into()],
             variants: None,
             grants: vec![],
         }

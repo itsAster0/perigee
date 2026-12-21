@@ -1771,6 +1771,47 @@
       "accepted": [
         {
           "behaviors": [
+            "pdf"
+          ],
+          "component": "@perigee/pdf",
+          "design": "@fixture/design",
+          "fingerprint": "23ded08eccc14c6a",
+          "id": "@perigee/pdf-fixture",
+          "variants": []
+        }
+      ],
+      "component": "@perigee/pdf",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "pdf"
+            ],
+            "component": "@perigee/pdf",
+            "design": "@fixture/design",
+            "fingerprint": "23ded08eccc14c6b",
+            "id": "@perigee/pdf-fixture",
+            "variants": []
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [],
+            "component": "@perigee/pdf",
+            "design": "@fixture/design",
+            "fingerprint": "23ded08eccc14c6a",
+            "id": "@perigee/pdf-fixture",
+            "variants": []
+          },
+          "why": "behavior pdf"
+        }
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "behaviors": [
             "accessible_name",
             "disabled",
             "focus",
@@ -3488,6 +3529,47 @@
             "variants": []
           },
           "why": "behavior press"
+        }
+      ]
+    },
+    {
+      "accepted": [
+        {
+          "behaviors": [
+            "web"
+          ],
+          "component": "@perigee/web",
+          "design": "@fixture/design",
+          "fingerprint": "65c9f0b059af6b02",
+          "id": "@perigee/web-fixture",
+          "variants": []
+        }
+      ],
+      "component": "@perigee/web",
+      "refused": [
+        {
+          "provider": {
+            "behaviors": [
+              "web"
+            ],
+            "component": "@perigee/web",
+            "design": "@fixture/design",
+            "fingerprint": "65c9f0b059af6b03",
+            "id": "@perigee/web-fixture",
+            "variants": []
+          },
+          "why": "fingerprint"
+        },
+        {
+          "provider": {
+            "behaviors": [],
+            "component": "@perigee/web",
+            "design": "@fixture/design",
+            "fingerprint": "65c9f0b059af6b02",
+            "id": "@perigee/web-fixture",
+            "variants": []
+          },
+          "why": "behavior web"
         }
       ]
     }

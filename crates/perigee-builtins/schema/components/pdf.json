@@ -1,0 +1,41 @@
+{
+  "component": "@perigee/pdf",
+  "luau": "Pdf",
+  "version": "1.0",
+  "doc": "A native vertically paged PDF viewer with pinch zoom (Android PdfRenderer / iOS PDFKit).",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": "container",
+  "a11y": { "role": "none", "name_from": "label" },
+  "behaviors": ["pdf"],
+  "props": [
+    { "id": 1, "name": "source", "type": "string", "required": true, "effect": "paint", "doc": "Opaque stored file ID (resolved via host FileStore) or sandbox file:// URI." },
+    { "id": 2, "name": "page", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Active 0-based page index." },
+    { "id": 3, "name": "zoom", "type": { "number": { "min": 0.5, "max": 8.0 } }, "default": 1.0, "effect": "paint", "doc": "Zoom scale factor (0.5 to 8.0)." },
+    { "id": 4, "name": "label", "type": "string", "default": "", "effect": "paint", "doc": "Accessible description of the PDF document." }
+  ],
+  "events": [
+    {
+      "id": 1,
+      "name": "on_page",
+      "payload": [
+        { "id": 1, "name": "page", "type": { "int": { "min": 0 } }, "required": true },
+        { "id": 2, "name": "page_count", "type": { "int": { "min": 0 } }, "required": true }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "on_zoom",
+      "payload": [
+        { "id": 1, "name": "zoom", "type": { "number": { "min": 0.5, "max": 8.0 } }, "required": true }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "on_error",
+      "payload": [
+        { "id": 1, "name": "message", "type": "string", "required": true }
+      ]
+    }
+  ]
+}

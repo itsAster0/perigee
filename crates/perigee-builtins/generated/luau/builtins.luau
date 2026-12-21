@@ -1066,6 +1066,66 @@ export type PagerProps = {
 	read [number]: component.Node,
 }
 
+export type PdfStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
+	read margin: (number | component.Space)?,
+	read margin_x: (number | component.Space)?,
+	read margin_y: (number | component.Space)?,
+	read margin_start: (number | component.Space)?,
+	read margin_top: (number | component.Space)?,
+	read margin_end: (number | component.Space)?,
+	read margin_bottom: (number | component.Space)?,
+	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
+	read grow: number?,
+	read shrink: number?,
+	read basis: (number | string | component.Space)?,
+	read width: (number | string | component.Space)?,
+	read height: (number | string | component.Space)?,
+	read min_width: (number | string | component.Space)?,
+	read min_height: (number | string | component.Space)?,
+	read max_width: (number | string | component.Space)?,
+	read max_height: (number | string | component.Space)?,
+	read aspect: number?,
+	read position: ("relative" | "absolute")?,
+	read inset_start: (number | string | component.Space)?,
+	read inset_top: (number | string | component.Space)?,
+	read inset_end: (number | string | component.Space)?,
+	read inset_bottom: (number | string | component.Space)?,
+	read background: component.Color?,
+	read border_width: number?,
+	read border_color: component.Color?,
+	read radius: number?,
+	read opacity: number?,
+	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
+}
+
+-- A native vertically paged PDF viewer with pinch zoom (Android PdfRenderer / iOS PDFKit).
+export type PdfProps = {
+	-- Opaque stored file ID (resolved via host FileStore) or sandbox file:// URI.
+	read source: component.Value<string>,
+	-- Active 0-based page index.
+	read page: component.Value<number>?,
+	-- Zoom scale factor (0.5 to 8.0).
+	read zoom: component.Value<number>?,
+	-- Accessible description of the PDF document.
+	read label: component.Value<string>?,
+	read on_page: (({ read page: (number), read page_count: (number) }) -> ())?,
+	read on_zoom: (({ read zoom: (number) }) -> ())?,
+	read on_error: (({ read message: (string) }) -> ())?,
+	read style: component.Value<PdfStyle>?,
+	read a11y: component.Value<A11y>?,
+}
+
 export type PickerStyle = {
 	read radius_top: number?,
 	read radius_bottom: number?,
@@ -2130,6 +2190,72 @@ export type ViewProps = {
 	read [number]: component.Node,
 }
 
+export type WebStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
+	read margin: (number | component.Space)?,
+	read margin_x: (number | component.Space)?,
+	read margin_y: (number | component.Space)?,
+	read margin_start: (number | component.Space)?,
+	read margin_top: (number | component.Space)?,
+	read margin_end: (number | component.Space)?,
+	read margin_bottom: (number | component.Space)?,
+	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
+	read grow: number?,
+	read shrink: number?,
+	read basis: (number | string | component.Space)?,
+	read width: (number | string | component.Space)?,
+	read height: (number | string | component.Space)?,
+	read min_width: (number | string | component.Space)?,
+	read min_height: (number | string | component.Space)?,
+	read max_width: (number | string | component.Space)?,
+	read max_height: (number | string | component.Space)?,
+	read aspect: number?,
+	read position: ("relative" | "absolute")?,
+	read inset_start: (number | string | component.Space)?,
+	read inset_top: (number | string | component.Space)?,
+	read inset_end: (number | string | component.Space)?,
+	read inset_bottom: (number | string | component.Space)?,
+	read background: component.Color?,
+	read border_width: number?,
+	read border_color: component.Color?,
+	read radius: number?,
+	read opacity: number?,
+	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
+}
+
+-- A native embedded web view with pre-load cookie injection, navigation events, and download handoff.
+export type WebProps = {
+	-- Initial or target HTTP/HTTPS URL to load.
+	read url: component.Value<string>?,
+	-- Newline-delimited Set-Cookie headers or JSON cookie list injected before the first load.
+	read cookies: component.Value<string>?,
+	-- Optional custom User-Agent string.
+	read user_agent: component.Value<string>?,
+	-- Request desktop viewport and User-Agent when true.
+	read desktop_mode: component.Value<boolean>?,
+	-- Imperative command ('back', 'forward', 'reload', 'stop', or 'load:<url>') triggered when command_seq advances.
+	read command: component.Value<string>?,
+	-- Monotonically increasing sequence counter that triggers command once per increment.
+	read command_seq: component.Value<number>?,
+	-- Whether JavaScript execution is enabled.
+	read javascript_enabled: component.Value<boolean>?,
+	read on_navigate: (({ read url: (string), read title: (string), read loading: (boolean), read can_go_back: (boolean), read can_go_forward: (boolean) }) -> ())?,
+	read on_download: (({ read url: (string), read mime: (string), read filename: (string) }) -> ())?,
+	read on_error: (({ read url: (string), read message: (string) }) -> ())?,
+	read style: component.Value<WebStyle>?,
+	read a11y: component.Value<A11y>?,
+}
+
 local _a11y: { [string]: { number } } = {
 	label = { 36865 },
 	value = { 36866 },
@@ -2546,6 +2672,21 @@ return table.freeze({
 		a11y = _a11y,
 		events = { on_page = 1 },
 	}) :: (PagerProps) -> component.Node,
+	Pdf = component.define({
+		name = "@perigee/pdf",
+		fingerprint = "23ded08eccc14c6a",
+		children = "none",
+		props = {
+			source = { 1 },
+			page = { 2 },
+			zoom = { 3 },
+			label = { 4 },
+		},
+		required = { "source" },
+		style = _style_0,
+		a11y = _a11y,
+		events = { on_page = 1, on_zoom = 2, on_error = 3 },
+	}) :: (PdfProps) -> component.Node,
 	Picker = component.define({
 		name = "@perigee/picker",
 		fingerprint = "245c1601fc41628b",
@@ -2830,4 +2971,22 @@ return table.freeze({
 		a11y = _a11y,
 		events = { on_press = 1 },
 	}) :: (ViewProps) -> component.Node,
+	Web = component.define({
+		name = "@perigee/web",
+		fingerprint = "65c9f0b059af6b02",
+		children = "none",
+		props = {
+			url = { 1 },
+			cookies = { 2 },
+			user_agent = { 3 },
+			desktop_mode = { 4 },
+			command = { 5 },
+			command_seq = { 6 },
+			javascript_enabled = { 7 },
+		},
+		required = {  },
+		style = _style_0,
+		a11y = _a11y,
+		events = { on_navigate = 1, on_download = 2, on_error = 3 },
+	}) :: (WebProps) -> component.Node,
 })

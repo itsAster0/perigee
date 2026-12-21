@@ -1378,7 +1378,7 @@ class ViewRendererTest {
         )
         assertEquals("tnum", resolved.fontFeatureSettings)
 
-        // Full 34-control registry swaps cleanly to Material 3 Expressive and back.
+        // Full 36-control registry swaps cleanly to Material 3 Expressive and back.
         val registry = ViewPlatformRegistry(
             plugins = listOf(ViewBuiltinsPlugin(), Material3ViewPlugin(), RetroViewPlugin()),
             design = ViewBuiltinsPlugin.DESIGN,
@@ -1387,7 +1387,7 @@ class ViewRendererTest {
             .filter { it.design == ViewBuiltinsPlugin.DESIGN }
             .sortedBy { it.component }
             .map { ComponentChoice(it.component, it.id) }
-        assertEquals(34, choices.size)
+        assertEquals(36, choices.size)
 
         val m3 = registry.resolve(choices, design = Material3ViewPlugin.DESIGN).associate { it.codec.name to it.id }
         assertEquals(Material3ViewPlugin.APP_BAR, m3["@perigee/app-bar"])
@@ -2258,5 +2258,36 @@ class ViewRendererTest {
             outsideFile.delete()
             tempRoot.deleteRecursively()
         }
+
+        // ui.Pdf and ui.Web pure helpers: page layout/visibility, cookie parsing, commands, and host resolver.
+        val tops = computePdfPageTops(intArrayOf(400, 500, 300), gapPx = 10)
+        assertEquals(listOf(10, 420, 930), tops.toList())
+        assertEquals(0, computePdfVisiblePage(0, 600, tops, intArrayOf(400, 500, 300)))
+        assertEquals(1, computePdfVisiblePage(400, 600, tops, intArrayOf(400, 500, 300)))
+        assertEquals(2, computePdfVisiblePage(800, 600, tops, intArrayOf(400, 500, 300)))
+
+        val parsedHeaderCookies = parseWebCookies(
+            "sid=abc; Domain=.example.org; Path=/app; Secure; HttpOnly\ntheme=dark",
+            "https://portal.example.org/home",
+        )
+        assertEquals(2, parsedHeaderCookies.size)
+        assertEquals("https://example.org/app", parsedHeaderCookies[0].url)
+        assertTrue(parsedHeaderCookies[0].secure && parsedHeaderCookies[0].httpOnly)
+        assertEquals("https://portal.example.org/", parsedHeaderCookies[1].url)
+
+        val parsedJsonCookies = parseWebCookies(
+            """[{"name":"jwt","value":"xyz","domain":"example.org","path":"/","secure":true,"http_only":false}]""",
+            "https://example.org/",
+        )
+        assertEquals(1, parsedJsonCookies.size)
+        assertEquals("jwt", parsedJsonCookies[0].name)
+        assertEquals("xyz", parsedJsonCookies[0].value)
+
+        assertEquals(WebCommand.Back, parseWebCommand("back"))
+        assertEquals(WebCommand.Forward, parseWebCommand("forward"))
+        assertEquals(WebCommand.Reload, parseWebCommand("reload"))
+        assertEquals(WebCommand.Stop, parseWebCommand("stop"))
+        assertEquals(WebCommand.Load("https://example.org"), parseWebCommand("load:https://example.org"))
+        assertNull(parseWebCommand("unknown"))
     }
 }

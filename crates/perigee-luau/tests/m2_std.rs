@@ -1150,3 +1150,101 @@ fn a11y_role_accepts_radio_in_strict_luau_and_runtime() {
         Some(&PropValue::Choice(2))
     );
 }
+
+#[test]
+fn pdf_and_web_views_serialize_cookies_and_drive_web_controller() {
+    use perigee_builtins::components::{pdf, web};
+    use perigee_types::PropValue;
+
+    let table = ComponentTable::new(perigee_builtins::components::components()).expect("table");
+    let pdf_id = table.find(pdf::NAME).expect("pdf").0;
+    let web_id = table.find(web::NAME).expect("web").0;
+
+    let mut screen = Screen::of(
+        r#"
+        local ctrl = ui.web_controller()
+        return ui.View {
+            ui.Pdf {
+                source = "f_0001a2",
+                page = 2,
+                zoom = 1.5,
+                label = "Syllabus PDF",
+            },
+            ui.Web {
+                url = "https://example.org/portal",
+                cookies = {
+                    { name = "sid", value = "abc123", domain = "example.org", path = "/", secure = true, http_only = true },
+                },
+                desktop_mode = true,
+                controller = ctrl,
+            },
+            ui.Button {
+                label = "Reload",
+                on_press = function()
+                    ctrl.reload()
+                end,
+            },
+            ui.Button {
+                label = "GoNext",
+                on_press = function()
+                    ctrl.load("https://example.org/next")
+                end,
+            },
+        }
+    "#,
+    );
+
+    let pdf_rec = screen
+        .records()
+        .into_iter()
+        .find(|r| r.kind == pdf_id)
+        .expect("pdf node");
+    assert_eq!(
+        pdf_rec.props.get(&pdf::SOURCE),
+        Some(&PropValue::Str("f_0001a2".into()))
+    );
+    assert_eq!(pdf_rec.props.get(&pdf::PAGE), Some(&PropValue::Int(2)));
+    assert_eq!(pdf_rec.props.get(&pdf::ZOOM), Some(&PropValue::Number(1.5)));
+
+    let web_rec = |s: &Screen| {
+        s.records()
+            .into_iter()
+            .find(|r| r.kind == web_id)
+            .expect("web node")
+    };
+    assert_eq!(
+        web_rec(&screen).props.get(&web::COOKIES),
+        Some(&PropValue::Str(
+            "sid=abc123; Domain=example.org; Path=/; Secure; HttpOnly".into()
+        ))
+    );
+    assert_eq!(
+        web_rec(&screen).props.get(&web::DESKTOP_MODE),
+        Some(&PropValue::Bool(true))
+    );
+    assert_eq!(
+        web_rec(&screen).props.get(&web::COMMAND_SEQ),
+        Some(&PropValue::Int(0))
+    );
+
+    screen.press("Reload");
+    assert_eq!(
+        web_rec(&screen).props.get(&web::COMMAND),
+        Some(&PropValue::Str("reload".into()))
+    );
+    assert_eq!(
+        web_rec(&screen).props.get(&web::COMMAND_SEQ),
+        Some(&PropValue::Int(1))
+    );
+
+    screen.press("GoNext");
+    assert_eq!(
+        web_rec(&screen).props.get(&web::COMMAND),
+        Some(&PropValue::Str("load:https://example.org/next".into()))
+    );
+    assert_eq!(
+        web_rec(&screen).props.get(&web::COMMAND_SEQ),
+        Some(&PropValue::Int(2))
+    );
+    assert!(screen.warnings().is_empty());
+}

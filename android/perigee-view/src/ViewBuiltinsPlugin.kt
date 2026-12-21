@@ -88,6 +88,8 @@ class ViewBuiltinsPlugin : PerigeeViewPlugin {
         registrar.component(ViewAppBarBinding())
         registrar.component(ViewButtonGroupBinding())
         registrar.component(ViewFabMenuBinding())
+        registrar.component(ViewPdfBinding)
+        registrar.component(ViewWebBinding)
     }
 
     companion object {
@@ -126,6 +128,8 @@ class ViewBuiltinsPlugin : PerigeeViewPlugin {
         const val APP_BAR: String = "@perigee/view-app-bar"
         const val BUTTON_GROUP: String = "@perigee/view-button-group"
         const val FAB_MENU: String = "@perigee/view-fab-menu"
+        const val PDF: String = "@perigee/view-pdf"
+        const val WEB: String = "@perigee/view-web"
     }
 }
 

@@ -1,0 +1,50 @@
+{
+  "component": "@perigee/web",
+  "luau": "Web",
+  "version": "1.0",
+  "doc": "A native embedded web view with pre-load cookie injection, navigation events, and download handoff.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": "container",
+  "a11y": { "role": "none" },
+  "behaviors": ["web"],
+  "props": [
+    { "id": 1, "name": "url", "type": "string", "default": "", "effect": "paint", "doc": "Initial or target HTTP/HTTPS URL to load." },
+    { "id": 2, "name": "cookies", "type": "string", "default": "", "effect": "paint", "doc": "Newline-delimited Set-Cookie headers or JSON cookie list injected before the first load." },
+    { "id": 3, "name": "user_agent", "type": "string", "default": "", "effect": "paint", "doc": "Optional custom User-Agent string." },
+    { "id": 4, "name": "desktop_mode", "type": "bool", "default": false, "effect": "paint", "doc": "Request desktop viewport and User-Agent when true." },
+    { "id": 5, "name": "command", "type": "string", "default": "", "effect": "paint", "doc": "Imperative command ('back', 'forward', 'reload', 'stop', or 'load:<url>') triggered when command_seq advances." },
+    { "id": 6, "name": "command_seq", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Monotonically increasing sequence counter that triggers command once per increment." },
+    { "id": 7, "name": "javascript_enabled", "type": "bool", "default": true, "effect": "paint", "doc": "Whether JavaScript execution is enabled." }
+  ],
+  "events": [
+    {
+      "id": 1,
+      "name": "on_navigate",
+      "payload": [
+        { "id": 1, "name": "url", "type": "string", "required": true },
+        { "id": 2, "name": "title", "type": "string", "required": true },
+        { "id": 3, "name": "loading", "type": "bool", "required": true },
+        { "id": 4, "name": "can_go_back", "type": "bool", "required": true },
+        { "id": 5, "name": "can_go_forward", "type": "bool", "required": true }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "on_download",
+      "payload": [
+        { "id": 1, "name": "url", "type": "string", "required": true },
+        { "id": 2, "name": "mime", "type": "string", "required": true },
+        { "id": 3, "name": "filename", "type": "string", "required": true }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "on_error",
+      "payload": [
+        { "id": 1, "name": "url", "type": "string", "required": true },
+        { "id": 2, "name": "message", "type": "string", "required": true }
+      ]
+    }
+  ]
+}

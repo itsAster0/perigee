@@ -1636,7 +1636,7 @@ final class ControlsIntegrationTests: XCTestCase {
     @MainActor
     func testDialogSnackbarSearchBarMenuPickerAndNavRailRenderAndEmit() throws {
         let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()], design: BuiltinsUIKitPlugin.design)
-        XCTAssertEqual(registry.controls.count, 34)
+        XCTAssertEqual(registry.controls.count, 36)
         let components = [
             ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view"),
             ComponentChoice(name: "@perigee/dialog", control: "@perigee/uikit-dialog"),
@@ -2408,6 +2408,23 @@ final class ControlsIntegrationTests: XCTestCase {
         XCTAssertEqual(ringBounds.minY, 2.0, accuracy: 0.25)
         XCTAssertEqual(ringBounds.width, 20.0, accuracy: 0.25)
         XCTAssertEqual(ringBounds.height, 20.0, accuracy: 0.25)
+
+        // ui.Web cookie parser & command parser + BuiltinsUIKitPlugin registers @perigee/pdf and @perigee/web.
+        let parsedCookies = PerigeeWebCookieParser.parse(
+            "sid=abc123; Domain=example.org; Path=/portal; Secure; HttpOnly\ntheme=dark",
+            defaultURL: URL(string: "https://example.org/")
+        )
+        XCTAssertEqual(parsedCookies.count, 2)
+        XCTAssertEqual(parsedCookies[0].name, "sid")
+        XCTAssertEqual(parsedCookies[0].value, "abc123")
+        XCTAssertEqual(parsedCookies[0].path, "/portal")
+        XCTAssertTrue(parsedCookies[0].isSecure)
+        XCTAssertEqual(PerigeeWebCommand.parse("back"), .back)
+        XCTAssertEqual(PerigeeWebCommand.parse("reload"), .reload)
+        XCTAssertEqual(PerigeeWebCommand.parse("load:https://example.org"), .load("https://example.org"))
+        let builtinsReg = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()])
+        XCTAssertTrue(builtinsReg.controls.contains(where: { $0.component == "@perigee/pdf" }))
+        XCTAssertTrue(builtinsReg.controls.contains(where: { $0.component == "@perigee/web" }))
     }
 }
 #endif
