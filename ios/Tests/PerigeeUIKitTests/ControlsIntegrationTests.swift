@@ -2471,6 +2471,23 @@ final class ControlsIntegrationTests: XCTestCase {
         XCTAssertEqual(PerigeeSystemActions.classifyAuthError(cancelErr), "cancelled")
         XCTAssertEqual(PerigeeSystemActions.classifyAuthError(unavailErr), "unavailable")
         XCTAssertEqual(PerigeeSystemActions.classifyAuthError(nil), "unavailable")
+
+        // Expanded M3E shapes (cookie12..heart) produce non-empty CGPaths.
+        let box = CGRect(x: 0, y: 0, width: 48, height: 48)
+        for shape: ShapeKind in [.cookie12, .cookie4, .cookie6, .clover8, .oval, .diamond, .pentagon, .gem, .flower, .burst, .heart] {
+            let p = SharedViewStyle.organicShapePath(for: shape, in: box)
+            XCTAssertNotNil(p, "missing organic path for \(shape)")
+            XCTAssertFalse(p?.isEmpty ?? true, "empty organic path for \(shape)")
+        }
+
+        // Newly added Lucide built-in icons resolve to non-nil UIImages (SF Symbol or Lucide SVG).
+        for icon in [
+            "circle-user", "calendar-range", "bell-ring", "calendar-check", "wrench",
+            "refresh-ccw", "refresh-cw", "bug", "sun-moon", "vibrate", "zoom-in",
+            "sliders-horizontal", "github", "instagram", "radio", "bell-off", "calendar-sync",
+        ] {
+            XCTAssertNotNil(PerigeeIcons.uiImage(named: icon, filled: false), "missing iOS icon \(icon)")
+        }
     }
 }
 #endif

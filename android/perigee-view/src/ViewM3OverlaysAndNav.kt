@@ -170,6 +170,8 @@ open class PerigeeDialogView(context: Context) : PerigeeCanvasGroup(context) {
 
     protected open val cardCornerDp: Float get() = 24f
 
+    override val alwaysDrawsSelf: Boolean get() = true
+
     init {
         setWillNotDraw(false)
         clipChildren = true

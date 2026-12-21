@@ -134,6 +134,9 @@ public struct Environment: Equatable, Hashable, Sendable {
     public let fontRevision: Int32
     public let themeRevision: Int32
     public let metrics: Metrics
+    public let dark: Bool
+    public let appVersionName: String
+    public let appVersionBuild: String
 
     public init(
         width: Int32,
@@ -149,7 +152,10 @@ public struct Environment: Equatable, Hashable, Sendable {
         differentiateWithoutColor: Bool,
         fontRevision: Int32,
         themeRevision: Int32,
-        metrics: Metrics
+        metrics: Metrics,
+        dark: Bool = false,
+        appVersionName: String = "",
+        appVersionBuild: String = ""
     ) {
         self.width = width
         self.height = height
@@ -165,5 +171,8 @@ public struct Environment: Equatable, Hashable, Sendable {
         self.fontRevision = fontRevision
         self.themeRevision = themeRevision
         self.metrics = metrics
+        self.dark = dark
+        self.appVersionName = appVersionName
+        self.appVersionBuild = appVersionBuild
     }
 }

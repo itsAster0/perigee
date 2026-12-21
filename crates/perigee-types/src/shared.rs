@@ -227,7 +227,11 @@ fields! {
         OPACITY = 0x8205 "opacity" paint(number(0.0, 1.0, 1.0));
         CLIP = 0x8206 "clip" paint(flag);
         ELEVATION = 0x8207 "elevation" paint(number(0.0, 24.0, 0.0));
-        SHAPE = 0x8208 "shape" paint(choice(&["rect", "pill", "cookie9", "cookie7", "sunny", "clover4", "soft_burst"]));
+        SHAPE = 0x8208 "shape" paint(choice(&[
+            "rect", "pill", "cookie9", "cookie7", "sunny", "clover4", "soft_burst",
+            "cookie12", "cookie4", "cookie6", "clover8", "oval", "diamond", "pentagon",
+            "gem", "flower", "burst", "heart"
+        ]));
         RADIUS_TOP_START = 0x8209 "radius_top_start" paint(optional_number(0.0, HUGE));
         RADIUS_TOP_END = 0x820A "radius_top_end" paint(optional_number(0.0, HUGE));
         RADIUS_BOTTOM_START = 0x820B "radius_bottom_start" paint(optional_number(0.0, HUGE));

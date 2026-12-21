@@ -66,6 +66,12 @@ class PerigeeCardView(context: Context) : PerigeeCanvasGroup(context) {
     private val cardStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val cardRect = RectF()
 
+    override val alwaysDrawsSelf: Boolean get() = true
+
+    init {
+        setWillNotDraw(false)
+    }
+
     fun bindCard(node: ViewNodeScope<CardProps>) {
         props = node.props
         boundEmitter = node.emitter
@@ -568,6 +574,12 @@ class PerigeeNavigationDrawerView(context: Context) : PerigeeCanvasGroup(context
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconPath = Path()
     private val rectF = RectF()
+
+    override val alwaysDrawsSelf: Boolean get() = true
+
+    init {
+        setWillNotDraw(false)
+    }
 
     fun bindDrawer(node: ViewNodeScope<NavigationDrawerProps>) {
         val wasOpen = props.open

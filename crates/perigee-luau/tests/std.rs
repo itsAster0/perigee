@@ -2101,3 +2101,99 @@ end
             .any(|entry| format!("{entry:?}").contains("SUM:55"))
     );
 }
+
+#[test]
+fn env_exposes_reactive_color_scheme_dark_and_app_version_and_cookie12_shape() {
+    use std::collections::BTreeMap;
+
+    use perigee_luau::LuauFactory;
+    use perigee_sdk::limits::Pool;
+    use perigee_test::{ManualClock, RecordingHost};
+    use perigee_types::Env;
+    use perigee_types::pack::Program;
+    use perigee_types::schema::ComponentTable;
+    use perigee_vm::{ScriptInput, ScriptVm, VmConfig};
+
+    let components = Arc::new(
+        ComponentTable::new(perigee_builtins::components::components()).expect("unique names"),
+    );
+    let scripts = Arc::new(BTreeMap::from([(
+        "@perigee/builtins".to_owned(),
+        perigee_builtins::components::SCRIPT.into(),
+    )]));
+    let mut vm = LuauFactory::new()
+        .create_luau(VmConfig {
+            heap: Pool::new(4 << 20).reserve(4 << 20).expect("room"),
+            turn_ms: 1_000,
+            turn_elapsed_ms: 1_000,
+            clock: Arc::new(ManualClock::new()),
+            components,
+            scripts,
+            debug: true,
+        })
+        .expect("vm");
+
+    let program = Program {
+        pack: "env-test".into(),
+        entry: "main.luau".into(),
+        sources: [(
+            "main.luau".to_owned(),
+            r#"
+local ui = require("@perigee/std")
+return function()
+    return ui.View({
+        style = { width = 48, height = 48, shape = "cookie12", transition = "fast_spatial" },
+        ui.Text({
+            text = function()
+                local ver = ui.env.app_version()
+                return ui.env.color_scheme() .. ":" .. tostring(ui.env.dark()) .. ":" .. ver.name .. "(" .. ver.build .. ")"
+            end,
+        }),
+    })
+end
+"#
+            .into(),
+        )]
+        .into(),
+        ..Program::default()
+    };
+
+    let mut host = RecordingHost::default();
+    let light_env = Arc::new(Env {
+        viewport_px: (800, 1600),
+        density: 2.0,
+        dark: false,
+        app_version_name: "2.4.1".to_owned(),
+        app_version_build: "420".to_owned(),
+        ..Env::default()
+    });
+    vm.dispatch(&ScriptInput::Env(light_env), &mut host)
+        .expect("light env");
+    vm.mount(&program, &mut host).expect("mount");
+    assert!(
+        host.changes
+            .iter()
+            .any(|c| format!("{c:?}").contains("light:false:2.4.1(420)")),
+        "expected light env + version in changes: {:?}",
+        host.changes
+    );
+
+    host.changes.clear();
+    let dark_env = Arc::new(Env {
+        viewport_px: (800, 1600),
+        density: 2.0,
+        dark: true,
+        app_version_name: "2.4.1".to_owned(),
+        app_version_build: "420".to_owned(),
+        ..Env::default()
+    });
+    vm.dispatch(&ScriptInput::Env(dark_env), &mut host)
+        .expect("dark env");
+    assert!(
+        host.changes
+            .iter()
+            .any(|c| format!("{c:?}").contains("dark:true:2.4.1(420)")),
+        "expected reactive dark env update: {:?}",
+        host.changes
+    );
+}

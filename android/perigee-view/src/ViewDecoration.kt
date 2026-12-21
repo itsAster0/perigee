@@ -342,10 +342,27 @@ internal class BoxDecorationPainter {
         density: Float,
         rtl: Boolean = false,
         radiusOverridePx: Float? = null,
+        shapeMorphFrom: ShapeKind? = null,
+        shapeMorphProgress: Float = 1f,
     ) {
         val bg = shared.background ?: return
         if (width <= 0f || height <= 0f) return
         fillPaint.color = theme.resolve(bg)
+        if (shapeMorphFrom != null &&
+            Material3ExpressiveShapes.buildMorphBetween(
+                shapeMorphFrom,
+                shared.shape,
+                shapeMorphProgress,
+                0f,
+                0f,
+                width,
+                height,
+                clipPath,
+            )
+        ) {
+            canvas.drawPath(clipPath, fillPaint)
+            return
+        }
         if (Material3ExpressiveShapes.buildOrganicShapePath(shared.shape, 0f, 0f, width, height, clipPath)) {
             canvas.drawPath(clipPath, fillPaint)
             return
@@ -375,6 +392,8 @@ internal class BoxDecorationPainter {
         density: Float,
         rtl: Boolean = false,
         radiusOverridePx: Float? = null,
+        shapeMorphFrom: ShapeKind? = null,
+        shapeMorphProgress: Float = 1f,
     ) {
         if (shared.borderWidth <= 0.0 || width <= 0f || height <= 0f) return
         val borderPx = (shared.borderWidth.toFloat() * density).roundToInt().toFloat()
@@ -382,6 +401,22 @@ internal class BoxDecorationPainter {
         strokePaint.color = theme.resolve(color)
         syncStrokeEffect(shared, density)
         val inset = borderPx * 0.5f
+        if (shapeMorphFrom != null &&
+            Material3ExpressiveShapes.buildMorphBetween(
+                shapeMorphFrom,
+                shared.shape,
+                shapeMorphProgress,
+                inset,
+                inset,
+                (width - borderPx).coerceAtLeast(1f),
+                (height - borderPx).coerceAtLeast(1f),
+                clipPath,
+            )
+        ) {
+            strokePaint.strokeWidth = borderPx.coerceAtMost(min(width, height))
+            canvas.drawPath(clipPath, strokePaint)
+            return
+        }
         if (Material3ExpressiveShapes.buildOrganicShapePath(
                 shared.shape,
                 inset,
@@ -427,9 +462,26 @@ internal class BoxDecorationPainter {
         density: Float,
         rtl: Boolean = false,
         radiusOverridePx: Float? = null,
+        shapeMorphFrom: ShapeKind? = null,
+        shapeMorphProgress: Float = 1f,
     ): Boolean {
-        val needsOrganicClip = shared.shape != ShapeKind.Rect && shared.shape != ShapeKind.Pill
+        val needsOrganicClip = shapeMorphFrom != null || (shared.shape != ShapeKind.Rect && shared.shape != ShapeKind.Pill)
         if ((!shared.clip && !needsOrganicClip) || width <= 0f || height <= 0f) return false
+        if (shapeMorphFrom != null &&
+            Material3ExpressiveShapes.buildMorphBetween(
+                shapeMorphFrom,
+                shared.shape,
+                shapeMorphProgress,
+                0f,
+                0f,
+                width,
+                height,
+                clipPath,
+            )
+        ) {
+            canvas.clipPath(clipPath)
+            return true
+        }
         if (Material3ExpressiveShapes.buildOrganicShapePath(shared.shape, 0f, 0f, width, height, clipPath)) {
             canvas.clipPath(clipPath)
             return true
@@ -457,6 +509,12 @@ internal class BoxDecorationPainter {
 
 internal fun canUseHardwareOutlineClip(shared: SharedProps): Boolean =
     shared.clip && ((shared.shape == ShapeKind.Rect && !hasPerCornerRadius(shared)) || shared.shape == ShapeKind.Pill)
+
+internal fun computeWillNotDraw(
+    alwaysDrawsSelf: Boolean,
+    shared: SharedProps,
+    hasInlineChildren: Boolean,
+): Boolean = !(alwaysDrawsSelf || shared.background != null || hasInlineChildren)
 
 internal fun shouldMeasureChild(
     needsNativeMeasure: Boolean,
@@ -511,6 +569,9 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
     internal var pressedScaleMultiplier: Float = 1f
     internal var pressedOpacityMultiplier: Float = 1f
     private var transformAnimator: ValueAnimator? = null
+    private var shapeMorphFrom: ShapeKind? = null
+    private var shapeMorphProgress: Float = 1f
+    private var shapeMorphAnimator: ValueAnimator? = null
     private var activeRippleDrawable: RippleDrawable? = null
     private var activeRippleKey: Long = 0L
     private var outlineClipActive: Boolean = false
@@ -523,6 +584,13 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
      * containers that place children at their engine rects without their own layout logic opt in.
      */
     open val acceptsInlineChildren: Boolean get() = false
+
+    /**
+     * Subclasses that paint their own chrome in [onDraw] regardless of `sharedProps.background`
+     * (sheets, dialogs, overlays, cards, floating toolbars, drawers) return `true` so
+     * [applySharedStyle] and [clearInlineChildren] never re-enable `WILL_NOT_DRAW`.
+     */
+    protected open val alwaysDrawsSelf: Boolean get() = false
 
     /** Children drawn on this canvas instead of as Views, in paint order; null when there are none. */
     internal var inlineChildren: List<ViewNode>? = null
@@ -550,9 +618,9 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
         if (inlineChildren == null) return
         inlineChildren = null
         inlineAccessibility?.childrenChanged()
-        val needsOwnDraw = sharedProps.background != null
-        if (willNotDraw() == needsOwnDraw) {
-            setWillNotDraw(!needsOwnDraw)
+        val nextWillNotDraw = computeWillNotDraw(alwaysDrawsSelf, sharedProps, hasInlineChildren = false)
+        if (willNotDraw() != nextWillNotDraw) {
+            setWillNotDraw(nextWillNotDraw)
         }
         notifyInlineAccessibilityChanged()
         invalidate()
@@ -1160,6 +1228,39 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
         }
         if (elevation != targetElevation) elevation = targetElevation
 
+        if (prevShared.shape != shared.shape) {
+            shapeMorphAnimator?.cancel()
+            shapeMorphAnimator = null
+            if (spring != null &&
+                prevTheme != null &&
+                isAttachedToWindow &&
+                canRunViewAnimators() &&
+                Material3ExpressiveShapes.canMorph(prevShared.shape, shared.shape)
+            ) {
+                shapeMorphFrom = prevShared.shape
+                shapeMorphProgress = 0f
+                shapeMorphAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = spring.settledDurationMs().coerceIn(100L, 600L)
+                    interpolator = spring.toInterpolator()
+                    addUpdateListener { anim ->
+                        shapeMorphProgress = anim.animatedValue as Float
+                        invalidate()
+                    }
+                    addListener(object : android.animation.AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: android.animation.Animator) {
+                            shapeMorphFrom = null
+                            shapeMorphProgress = 1f
+                            invalidate()
+                        }
+                    })
+                    start()
+                }
+            } else {
+                shapeMorphFrom = null
+                shapeMorphProgress = 1f
+            }
+        }
+
         if (Build.VERSION.SDK_INT >= 31 && (prevShared.backdropBlur != shared.backdropBlur || prevDensity != density)) {
             val blurPx = (shared.backdropBlur.toFloat() * density).coerceAtLeast(0f)
             setRenderEffect(
@@ -1172,9 +1273,9 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
         }
         syncRippleForeground(shared, theme, density)
 
-        val needsOwnDraw = shared.background != null || inlineChildren != null
-        if (willNotDraw() == needsOwnDraw) {
-            setWillNotDraw(!needsOwnDraw)
+        val nextWillNotDraw = computeWillNotDraw(alwaysDrawsSelf, shared, hasInlineChildren = inlineChildren != null)
+        if (willNotDraw() != nextWillNotDraw) {
+            setWillNotDraw(nextWillNotDraw)
         }
 
         // Use hardware-accelerated ViewOutlineProvider for uniform rectangular/rounded/pill clip;
@@ -1260,6 +1361,16 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
         }
     }
 
+    override fun onDetachedFromWindow() {
+        transformAnimator?.cancel()
+        transformAnimator = null
+        shapeMorphAnimator?.cancel()
+        shapeMorphAnimator = null
+        shapeMorphFrom = null
+        shapeMorphProgress = 1f
+        super.onDetachedFromWindow()
+    }
+
     override fun onDraw(canvas: Canvas) {
         val w = width
         val h = height
@@ -1275,13 +1386,15 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
                 hostDensity,
                 rtlMirror,
                 pressedRadiusOverridePx,
+                shapeMorphFrom,
+                shapeMorphProgress,
             )
         }
         drawInlineChildren(canvas)
     }
 
     override fun dispatchDraw(canvas: Canvas) {
-        val needsOrganicClip = sharedProps.shape != ShapeKind.Rect && sharedProps.shape != ShapeKind.Pill
+        val needsOrganicClip = shapeMorphFrom != null || (sharedProps.shape != ShapeKind.Rect && sharedProps.shape != ShapeKind.Pill)
         val useCanvasClip = needsOrganicClip || (sharedProps.clip && !outlineClipActive)
         val save = if (useCanvasClip) {
             canvas.save().also {
@@ -1293,6 +1406,8 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
                     hostDensity,
                     rtlMirror,
                     pressedRadiusOverridePx,
+                    shapeMorphFrom,
+                    shapeMorphProgress,
                 )
             }
         } else {
@@ -1338,6 +1453,8 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
                 hostDensity,
                 rtlMirror,
                 pressedRadiusOverridePx,
+                shapeMorphFrom,
+                shapeMorphProgress,
             )
         }
     }

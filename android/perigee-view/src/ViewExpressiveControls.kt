@@ -720,7 +720,10 @@ open class PerigeeFloatingToolbarView(context: Context) : PerigeeCanvasGroup(con
     protected val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     protected val pillRect = RectF()
 
+    override val alwaysDrawsSelf: Boolean get() = true
+
     init {
+        setWillNotDraw(false)
         clipChildren = true
     }
 

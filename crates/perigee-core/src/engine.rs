@@ -1382,9 +1382,17 @@ fn check_env(env: &Env) -> Result<(), Refused> {
     const MAX_CONTROL_SIZE: f32 = 100_000.0;
     /// Real tags are far shorter, even with extensions.
     const MAX_LOCALE: usize = 256;
+    const MAX_APP_VERSION: usize = 64;
 
     if env.locale.len() > MAX_LOCALE {
         return Err(Refused::Invalid("the locale is too long"));
+    }
+    if env.app_version_name.len() > MAX_APP_VERSION
+        || env.app_version_build.len() > MAX_APP_VERSION
+        || env.app_version_name.chars().any(char::is_control)
+        || env.app_version_build.chars().any(char::is_control)
+    {
+        return Err(Refused::Invalid("invalid app version metadata"));
     }
     let scale = |number: f32| number.is_finite() && number > 0.0 && number <= 100.0;
     let control_size =

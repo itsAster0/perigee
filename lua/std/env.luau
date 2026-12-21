@@ -5,7 +5,13 @@
 local signals = require("@perigee/signals")
 
 export type Contrast = "standard" | "medium" | "high"
+export type ColorScheme = "light" | "dark"
 export type Platform = "android" | "ios" | "web"
+
+export type AppVersion = {
+	read name: string,
+	read build: string,
+}
 
 export type PlatformChoices<T> = {
 	read android: T?,
@@ -36,6 +42,11 @@ local ZERO_INSETS: Insets = table.freeze({
 	["end"] = 0,
 })
 
+local EMPTY_APP_VERSION: AppVersion = table.freeze({
+	name = "",
+	build = "",
+})
+
 -- Sizes are logical and leave out what system bars and the keyboard cover.
 local width, set_width = signals.signal(0)
 local height, set_height = signals.signal(0)
@@ -52,8 +63,12 @@ local contrast, set_contrast = signals.signal("standard" :: Contrast)
 local reduced_motion, set_reduced_motion = signals.signal(false)
 local reduced_transparency, set_reduced_transparency = signals.signal(false)
 local without_color, set_without_color = signals.signal(false)
+local dark, set_dark = signals.signal(false)
+local color_scheme, set_color_scheme = signals.signal("light" :: ColorScheme)
+local app_version, set_app_version = signals.signal(EMPTY_APP_VERSION)
 
 local current_insets: Insets = ZERO_INSETS
+local current_app_version: AppVersion = EMPTY_APP_VERSION
 local current_platform: Platform = "android"
 
 local function select_platform<T>(choices: PlatformChoices<T>): T
@@ -135,6 +150,27 @@ local function update(env: any)
 	set_reduced_motion(env.reduced_motion)
 	set_reduced_transparency(env.reduced_transparency)
 	set_without_color(env.differentiate_without_color)
+	if env.dark ~= nil then
+		local is_dark = env.dark == true
+		set_dark(is_dark)
+		set_color_scheme(if is_dark then "dark" else "light")
+	elseif env.color_scheme == "dark" or env.color_scheme == "light" then
+		set_color_scheme(env.color_scheme)
+		set_dark(env.color_scheme == "dark")
+	end
+	local raw_ver = env.app_version
+	if type(raw_ver) == "table" then
+		local name = if type(raw_ver.name) == "string" then raw_ver.name else ""
+		local build = if type(raw_ver.build) == "string" then raw_ver.build else ""
+		if name ~= current_app_version.name or build ~= current_app_version.build then
+			local next_ver: AppVersion = table.freeze({
+				name = name,
+				build = build,
+			})
+			current_app_version = next_ver
+			set_app_version(next_ver)
+		end
+	end
 end
 
 return {
@@ -156,5 +192,8 @@ return {
 		reduced_motion = reduced_motion,
 		reduced_transparency = reduced_transparency,
 		differentiate_without_color = without_color,
+		dark = dark,
+		color_scheme = color_scheme,
+		app_version = app_version,
 	}),
 }

@@ -581,6 +581,9 @@ private struct Reader {
                 return ControlMetrics(inset: inset, minWidth: minWidth, minHeight: minHeight)
             }
         )
+        let dark = try bool()
+        let appVersionName = try string()
+        let appVersionBuild = try string()
         return Environment(
             width: width,
             height: height,
@@ -595,7 +598,10 @@ private struct Reader {
             differentiateWithoutColor: differentiateWithoutColor,
             fontRevision: fontRevision,
             themeRevision: themeRevision,
-            metrics: Metrics(generation: generation, controls: controls)
+            metrics: Metrics(generation: generation, controls: controls),
+            dark: dark,
+            appVersionName: appVersionName,
+            appVersionBuild: appVersionBuild
         )
     }
 
@@ -1094,6 +1100,9 @@ private struct Writer {
             try f32(control.minWidth)
             try f32(control.minHeight)
         }
+        try bool(env.dark)
+        try string(env.appVersionName)
+        try string(env.appVersionBuild)
     }
 
     mutating func writeTextMetrics(_ metrics: TextMetrics) throws {

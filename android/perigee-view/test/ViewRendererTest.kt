@@ -2334,5 +2334,68 @@ class ViewRendererTest {
         assertEquals("cancelled", AndroidSystemActions.classifyBiometricError(5))
         assertEquals("cancelled", AndroidSystemActions.classifyBiometricError(13))
         assertEquals("unavailable", AndroidSystemActions.classifyBiometricError(1))
+
+        // Expanded M3E shapes (cookie12 + full MaterialShapes) & circle <-> organic morph support.
+        assertTrue(Material3ExpressiveShapes.canMorph(dev.perigee.api.ShapeKind.Pill, dev.perigee.api.ShapeKind.Cookie12))
+        assertTrue(Material3ExpressiveShapes.canMorph(dev.perigee.api.ShapeKind.Cookie12, dev.perigee.api.ShapeKind.Heart))
+        assertFalse(Material3ExpressiveShapes.canMorph(dev.perigee.api.ShapeKind.Rect, dev.perigee.api.ShapeKind.Pill))
+        for (shape in listOf(
+            dev.perigee.api.ShapeKind.Cookie12,
+            dev.perigee.api.ShapeKind.Cookie4,
+            dev.perigee.api.ShapeKind.Cookie6,
+            dev.perigee.api.ShapeKind.Clover8,
+            dev.perigee.api.ShapeKind.Oval,
+            dev.perigee.api.ShapeKind.Diamond,
+            dev.perigee.api.ShapeKind.Pentagon,
+            dev.perigee.api.ShapeKind.Gem,
+            dev.perigee.api.ShapeKind.Flower,
+            dev.perigee.api.ShapeKind.Burst,
+            dev.perigee.api.ShapeKind.Heart,
+        )) {
+            assertNotNull(Material3ExpressiveShapes.outlineForShape(shape), "missing outline for $shape")
+        }
+
+        // All 17 newly added Lucide built-in icons are known.
+        for (icon in listOf(
+            "circle-user", "calendar-range", "bell-ring", "calendar-check", "wrench",
+            "refresh-ccw", "refresh-cw", "bug", "sun-moon", "vibrate", "zoom-in",
+            "sliders-horizontal", "github", "instagram", "radio", "bell-off", "calendar-sync",
+        )) {
+            assertTrue(ViewVectorIcons.isKnown(icon), "missing built-in icon $icon")
+        }
+
+        // Self-drawing PerigeeCanvasGroup subclasses keep WILL_NOT_DRAW cleared even when
+        // applySharedStyle runs with background == null (regression guard for ui.Sheet SKIP_DRAW).
+        assertFalse(computeWillNotDraw(alwaysDrawsSelf = true, shared = SharedProps(), hasInlineChildren = false))
+        assertTrue(computeWillNotDraw(alwaysDrawsSelf = false, shared = SharedProps(), hasInlineChildren = false))
+        assertFalse(
+            computeWillNotDraw(
+                alwaysDrawsSelf = false,
+                shared = SharedProps(background = ColorValue.Role(ColorRole.Surface, ColorPart.Fill)),
+                hasInlineChildren = false,
+            ),
+        )
+        assertFalse(computeWillNotDraw(alwaysDrawsSelf = false, shared = SharedProps(), hasInlineChildren = true))
+        val baseGetter = PerigeeCanvasGroup::class.java.getDeclaredMethod("getAlwaysDrawsSelf")
+        for (cls in listOf(
+            PerigeeSheetView::class.java,
+            Material3SheetView::class.java,
+            PerigeeDialogView::class.java,
+            PerigeeOverlayView::class.java,
+            PerigeeFloatingToolbarView::class.java,
+            PerigeeCardView::class.java,
+            PerigeeNavigationDrawerView::class.java,
+        )) {
+            var cur: Class<*>? = cls
+            var foundOverride = false
+            while (cur != null && cur != PerigeeCanvasGroup::class.java) {
+                if (cur.declaredMethods.any { it.name == baseGetter.name && it.parameterCount == 0 }) {
+                    foundOverride = true
+                    break
+                }
+                cur = cur.superclass
+            }
+            assertTrue(foundOverride, "${cls.simpleName} must override alwaysDrawsSelf to clear WILL_NOT_DRAW")
+        }
     }
 }

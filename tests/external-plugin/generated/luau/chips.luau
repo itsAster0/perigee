@@ -120,7 +120,7 @@ export type PlayerViewStyle = {
 	read opacity: number?,
 	read clip: boolean?,
 	read elevation: number?,
-	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst" | "cookie12" | "cookie4" | "cookie6" | "clover8" | "oval" | "diamond" | "pentagon" | "gem" | "flower" | "burst" | "heart")?,
 	read radius_top_start: number?,
 	read radius_top_end: number?,
 	read radius_bottom_start: number?,

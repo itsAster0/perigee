@@ -6,7 +6,26 @@ public enum class Checked { None, Off, On, Mixed }
 
 public enum class Live { Off, Polite, Assertive }
 
-public enum class ShapeKind { Rect, Pill, Cookie9, Cookie7, Sunny, Clover4, SoftBurst }
+public enum class ShapeKind {
+    Rect,
+    Pill,
+    Cookie9,
+    Cookie7,
+    Sunny,
+    Clover4,
+    SoftBurst,
+    Cookie12,
+    Cookie4,
+    Cookie6,
+    Clover8,
+    Oval,
+    Diamond,
+    Pentagon,
+    Gem,
+    Flower,
+    Burst,
+    Heart,
+}
 
 public enum class BorderStyle { Solid, Dashed }
 

@@ -1096,6 +1096,12 @@ open class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
     protected val sheetRect = RectF()
     protected val handleRect = RectF()
 
+    override val alwaysDrawsSelf: Boolean get() = true
+
+    init {
+        setWillNotDraw(false)
+    }
+
     open fun bindSheet(node: ViewNodeScope<SheetProps>) {
         val wasOpen = props.open
         val detentChanged = props.detent != node.props.detent || wasOpen != node.props.open

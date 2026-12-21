@@ -48,6 +48,17 @@ private fun composeOrganicPath(shape: ShapeKind, size: Size, inset: Float = 0f):
         ShapeKind.Sunny -> Triple(8, 0.80, 0.30)
         ShapeKind.Clover4 -> Triple(4, 0.66, 0.75)
         ShapeKind.SoftBurst -> Triple(10, 0.78, 0.35)
+        ShapeKind.Cookie12 -> Triple(12, 0.84, 0.68)
+        ShapeKind.Cookie4 -> Triple(4, 0.72, 0.68)
+        ShapeKind.Cookie6 -> Triple(6, 0.76, 0.68)
+        ShapeKind.Clover8 -> Triple(8, 0.72, 0.72)
+        ShapeKind.Oval -> Triple(2, 0.68, 0.80)
+        ShapeKind.Diamond -> Triple(4, 0.68, 0.25)
+        ShapeKind.Pentagon -> Triple(5, 0.82, 0.35)
+        ShapeKind.Gem -> Triple(6, 0.78, 0.30)
+        ShapeKind.Flower -> Triple(8, 0.74, 0.75)
+        ShapeKind.Burst -> Triple(12, 0.72, 0.20)
+        ShapeKind.Heart -> Triple(2, 0.75, 0.65)
         ShapeKind.Rect, ShapeKind.Pill -> return null
     }
     val w = (size.width - inset * 2f).coerceAtLeast(1f)

@@ -458,10 +458,14 @@ private class Reader(val input: ByteBuffer) {
         val controls = map(UTF8_BYTE_ORDER, { string() }) {
             ControlMetrics(Edges(f32(), f32(), f32(), f32()), f32(), f32())
         }
+        val dark = bool()
+        val appVersionName = string()
+        val appVersionBuild = string()
         return Environment(
             width, height, insets, density, fontScale, locale, rtl, contrast,
             reducedMotion, reducedTransparency, differentiateWithoutColor,
             fontRevision, themeRevision, Metrics(generation, controls),
+            dark, appVersionName, appVersionBuild,
         )
     }
 
@@ -769,6 +773,9 @@ private class Writer(initialCapacity: Int = 1024) {
             with(control.inset) { f32(start); f32(top); f32(end); f32(bottom) }
             f32(control.minWidth); f32(control.minHeight)
         }
+        bool(env.dark)
+        string(env.appVersionName)
+        string(env.appVersionBuild)
     }
 
     fun metrics(metrics: TextMetrics) {

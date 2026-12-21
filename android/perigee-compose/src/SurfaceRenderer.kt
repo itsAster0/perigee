@@ -141,7 +141,10 @@ internal class SurfaceRenderer(
                 store.revision > 0L &&
                 surroundings.text === base.text &&
                 surroundings.palette != store.palette &&
-                surroundings.environment.copy(themeRevision = base.environment.themeRevision) == base.environment
+                surroundings.environment.copy(
+                    themeRevision = base.environment.themeRevision,
+                    dark = base.environment.dark,
+                ) == base.environment
             ) {
                 localPalette = surroundings.palette
                 localPaletteEnv = revision

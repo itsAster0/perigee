@@ -310,7 +310,10 @@ public struct UIKitSurroundings: Equatable {
                 fontScale: e.fontScale, locale: e.locale, rtl: e.rtl, contrast: e.contrast,
                 reducedMotion: e.reducedMotion, reducedTransparency: e.reducedTransparency,
                 differentiateWithoutColor: e.differentiateWithoutColor, fontRevision: e.fontRevision,
-                themeRevision: paint?.environment.themeRevision ?? e.themeRevision, metrics: metrics ?? e.metrics
+                themeRevision: paint?.environment.themeRevision ?? e.themeRevision, metrics: metrics ?? e.metrics,
+                dark: paint?.environment.dark ?? e.dark,
+                appVersionName: e.appVersionName,
+                appVersionBuild: e.appVersionBuild
             ),
             palette: paint?.palette ?? palette,
             traitCollection: paint?.traitCollection ?? traitCollection,

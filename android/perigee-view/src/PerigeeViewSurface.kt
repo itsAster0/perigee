@@ -725,6 +725,7 @@ class PerigeeViewSurface @JvmOverloads constructor(
     private var fallbackView: View? = null
     private var lastInsets: Edges<Int> = Edges(0, 0, 0, 0)
     private var reducedMotion: Boolean = readReducedMotion(context)
+    private val appVersion: Pair<String, String> by lazy { readAppVersion(context) }
     private var textStyles: ViewTextStyles = ViewTextStyles.Default
     private var fontScaleOverride: Float? = null
     private var paletteOverride: ViewPalette? = null
@@ -896,6 +897,9 @@ class PerigeeViewSurface @JvmOverloads constructor(
             fontRevision = textEnv.fontRevision,
             themeRevision = themeRevision,
             metrics = textEnv.metrics,
+            dark = palette.dark,
+            appVersionName = appVersion.first,
+            appVersionBuild = appVersion.second,
         )
         activeLease.offer(ViewSurroundings(environment, palette, textEnv))
     }
@@ -1001,6 +1005,24 @@ internal fun resolveEffectiveRootDark(roots: List<ViewNode>, fallbackDark: Boole
     }
     return roots.firstOrNull()?.theme?.isEffectiveDark() ?: fallbackDark
 }
+
+internal fun readAppVersion(context: Context): Pair<String, String> = runCatching {
+    val pm = context.packageManager
+    val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        pm.getPackageInfo(context.packageName, android.content.pm.PackageManager.PackageInfoFlags.of(0))
+    } else {
+        @Suppress("DEPRECATION")
+        pm.getPackageInfo(context.packageName, 0)
+    }
+    val name = info.versionName?.trim().orEmpty()
+    val build = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        info.longVersionCode.toString()
+    } else {
+        @Suppress("DEPRECATION")
+        info.versionCode.toString()
+    }
+    name to build
+}.getOrDefault("" to "")
 
 internal fun findActivity(context: Context?): Activity? {
     var cur = context

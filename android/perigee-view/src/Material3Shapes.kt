@@ -35,14 +35,24 @@ object Material3ExpressiveShapes {
 
     val Circle: Outline by lazy { outline(circle(numVertices = 10)) }
     val SoftBurst: Outline by lazy { outline(softBurst()) }
+    val Cookie12Sided: Outline by lazy { outline(star(12, 0.80, 0.5).rotated(-90.0)) }
     val Cookie9Sided: Outline by lazy { outline(star(9, 0.8, 0.5).rotated(-90.0)) }
     val Cookie7Sided: Outline by lazy { outline(star(7, 0.75, 0.5).rotated(-90.0)) }
+    val Cookie6Sided: Outline by lazy { outline(star(6, 0.75, 0.5).rotated(-90.0)) }
     val Cookie4Sided: Outline by lazy { outline(cookie4()) }
     val Pentagon: Outline by lazy { outline(pentagon()) }
     val Pill: Outline by lazy { outline(pill()) }
     val Sunny: Outline by lazy { outline(star(8, 0.8, 0.15)) }
     val Oval: Outline by lazy { outline(circle(numVertices = 10).scaled(1.0, 0.64).rotated(-45.0)) }
     val Clover4Leaf: Outline by lazy { outline(clover4()) }
+    val Clover8Leaf: Outline by lazy { outline(clover8()) }
+    val Diamond: Outline by lazy { outline(diamond()) }
+    val Gem: Outline by lazy { outline(gem()) }
+    val Flower: Outline by lazy { outline(star(8, 0.74, 0.68)) }
+    val Burst: Outline by lazy { outline(star(12, 0.72, 0.14)) }
+    val Heart: Outline by lazy { outline(heart()) }
+
+    private val alignedPairs = java.util.concurrent.ConcurrentHashMap<Pair<dev.perigee.api.ShapeKind, dev.perigee.api.ShapeKind>, FloatArray>()
 
     /** `LoadingIndicatorDefaults.IndeterminateIndicatorPolygons`, in order. */
     val IndeterminateSequence: List<Outline> by lazy {
@@ -84,6 +94,66 @@ object Material3ExpressiveShapes {
         }
     }
 
+    fun outlineForShape(shape: dev.perigee.api.ShapeKind, allowPillAsCircle: Boolean = false): Outline? = when (shape) {
+        dev.perigee.api.ShapeKind.Cookie12 -> Cookie12Sided
+        dev.perigee.api.ShapeKind.Cookie9 -> Cookie9Sided
+        dev.perigee.api.ShapeKind.Cookie7 -> Cookie7Sided
+        dev.perigee.api.ShapeKind.Cookie6 -> Cookie6Sided
+        dev.perigee.api.ShapeKind.Cookie4 -> Cookie4Sided
+        dev.perigee.api.ShapeKind.Sunny -> Sunny
+        dev.perigee.api.ShapeKind.Clover4 -> Clover4Leaf
+        dev.perigee.api.ShapeKind.Clover8 -> Clover8Leaf
+        dev.perigee.api.ShapeKind.SoftBurst -> SoftBurst
+        dev.perigee.api.ShapeKind.Oval -> Oval
+        dev.perigee.api.ShapeKind.Diamond -> Diamond
+        dev.perigee.api.ShapeKind.Pentagon -> Pentagon
+        dev.perigee.api.ShapeKind.Gem -> Gem
+        dev.perigee.api.ShapeKind.Flower -> Flower
+        dev.perigee.api.ShapeKind.Burst -> Burst
+        dev.perigee.api.ShapeKind.Heart -> Heart
+        dev.perigee.api.ShapeKind.Pill -> if (allowPillAsCircle) Circle else null
+        dev.perigee.api.ShapeKind.Rect -> null
+    }
+
+    /** True when [from] and [to] can morph smoothly (at least one is an organic shape, and both resolve to outlines). */
+    fun canMorph(from: dev.perigee.api.ShapeKind, to: dev.perigee.api.ShapeKind): Boolean {
+        if (from == to) return false
+        val hasOrganic = (from != dev.perigee.api.ShapeKind.Rect && from != dev.perigee.api.ShapeKind.Pill) ||
+            (to != dev.perigee.api.ShapeKind.Rect && to != dev.perigee.api.ShapeKind.Pill)
+        return hasOrganic && outlineForShape(from, allowPillAsCircle = true) != null &&
+            outlineForShape(to, allowPillAsCircle = true) != null
+    }
+
+    /**
+     * Fills [outPath] with the interpolated outline between [from] and [to] at [progress] (`0..1`,
+     * spring overshoot supported). Returns `false` if either shape has no polygon outline.
+     */
+    fun buildMorphBetween(
+        from: dev.perigee.api.ShapeKind,
+        to: dev.perigee.api.ShapeKind,
+        progress: Float,
+        left: Float,
+        top: Float,
+        width: Float,
+        height: Float,
+        outPath: Path,
+    ): Boolean {
+        val aOutline = outlineForShape(from, allowPillAsCircle = true) ?: return false
+        val bOutline = outlineForShape(to, allowPillAsCircle = true) ?: return false
+        val a = aOutline.points
+        val b = alignedPairs.computeIfAbsent(from to to) { align(a, bOutline.points) }
+        outPath.reset()
+        for (i in 0 until SAMPLE_COUNT) {
+            val u = a[i * 2] + (b[i * 2] - a[i * 2]) * progress
+            val v = a[i * 2 + 1] + (b[i * 2 + 1] - a[i * 2 + 1]) * progress
+            val x = left + u * width
+            val y = top + v * height
+            if (i == 0) outPath.moveTo(x, y) else outPath.lineTo(x, y)
+        }
+        outPath.close()
+        return true
+    }
+
     /**
      * Fills [outPath] with the Expressive [shape] stretched over `[left, top, width, height]`, as
      * `MaterialShapes.*.toShape()` does. Returns `false` for shapes that are not polygons.
@@ -96,14 +166,7 @@ object Material3ExpressiveShapes {
         height: Float,
         outPath: Path,
     ): Boolean {
-        val outline = when (shape) {
-            dev.perigee.api.ShapeKind.Cookie9 -> Cookie9Sided
-            dev.perigee.api.ShapeKind.Cookie7 -> Cookie7Sided
-            dev.perigee.api.ShapeKind.Sunny -> Sunny
-            dev.perigee.api.ShapeKind.Clover4 -> Clover4Leaf
-            dev.perigee.api.ShapeKind.SoftBurst -> SoftBurst
-            dev.perigee.api.ShapeKind.Rect, dev.perigee.api.ShapeKind.Pill -> return false
-        }
+        val outline = outlineForShape(shape, allowPillAsCircle = false) ?: return false
         val pts = outline.points
         outPath.reset()
         for (i in 0 until SAMPLE_COUNT) {
@@ -227,6 +290,35 @@ object Material3ExpressiveShapes {
     private fun clover4() = custom(
         listOf(Pnr(0.500, 0.074), Pnr(0.725, -0.099, 0.476)),
         reps = 4,
+        mirroring = true,
+    )
+
+    private fun clover8() = custom(
+        listOf(Pnr(0.500, 0.036), Pnr(0.758, -0.101, 0.209)),
+        reps = 8,
+        mirroring = true,
+    )
+
+    private fun diamond() = custom(
+        listOf(Pnr(0.500, 1.096, 0.151), Pnr(0.040, 0.500, 0.159)),
+        reps = 2,
+        mirroring = true,
+    )
+
+    private fun gem() = custom(
+        listOf(Pnr(0.499, 1.023, 0.241), Pnr(-0.005, 0.792, 0.208), Pnr(0.073, 0.258, 0.228), Pnr(0.433, -0.000, 0.491)),
+        reps = 1,
+        mirroring = true,
+    )
+
+    private fun heart() = custom(
+        listOf(
+            Pnr(0.500, 0.268, 0.016),
+            Pnr(0.792, -0.066, 0.958),
+            Pnr(1.064, 0.276, 1.000),
+            Pnr(0.501, 0.946, 0.129),
+        ),
+        reps = 1,
         mirroring = true,
     )
 

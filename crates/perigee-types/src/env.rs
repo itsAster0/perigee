@@ -50,6 +50,12 @@ pub struct Env {
     /// Increases when the host palette changes. Layout ignores it.
     pub theme_rev: u32,
     pub metrics: Arc<Metrics>,
+    /// True when the host's resolved system/surface color scheme is dark. Layout ignores it.
+    pub dark: bool,
+    /// Host application user-visible version name (Android `versionName` / iOS `CFBundleShortVersionString`).
+    pub app_version_name: String,
+    /// Host application build number (Android `longVersionCode` / iOS `CFBundleVersion`).
+    pub app_version_build: String,
 }
 
 impl Default for Env {
@@ -68,6 +74,9 @@ impl Default for Env {
             font_rev: 0,
             theme_rev: 0,
             metrics: Arc::default(),
+            dark: false,
+            app_version_name: String::new(),
+            app_version_build: String::new(),
         }
     }
 }

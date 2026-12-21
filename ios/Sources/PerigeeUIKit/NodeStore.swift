@@ -195,26 +195,59 @@ public enum SharedViewStyle {
     }
 
     public static func organicShapePath(for shape: ShapeKind, in bounds: CGRect) -> CGPath? {
-        let params: (lobes: Int, innerRatio: Double, smooth: Double)
-        switch shape {
-        case .cookie9: params = (9, 0.84, 0.65)
-        case .cookie7: params = (7, 0.78, 0.68)
-        case .sunny: params = (8, 0.80, 0.30)
-        case .clover4: params = (4, 0.66, 0.75)
-        case .softBurst: params = (10, 0.78, 0.35)
-        case .rect, .pill: return nil
-        }
         guard bounds.width > 0, bounds.height > 0 else { return nil }
         let cx = bounds.midX
         let cy = bounds.midY
+        if shape == .oval {
+            let inset = CGRect(
+                x: bounds.minX,
+                y: bounds.minY + bounds.height * 0.18,
+                width: bounds.width,
+                height: bounds.height * 0.64
+            )
+            return UIBezierPath(ovalIn: inset).cgPath
+        }
+        if shape == .heart {
+            let path = CGMutablePath()
+            let samples = 96
+            for i in 0..<samples {
+                let t = (2.0 * Double.pi * Double(i)) / Double(samples)
+                let hx = 16.0 * pow(sin(t), 3.0)
+                let hy = -(13.0 * cos(t) - 5.0 * cos(2.0 * t) - 2.0 * cos(3.0 * t) - cos(4.0 * t))
+                let u = (hx / 34.0) + 0.5
+                let v = (hy / 34.0) + 0.46
+                let pt = CGPoint(x: bounds.minX + CGFloat(u) * bounds.width, y: bounds.minY + CGFloat(v) * bounds.height)
+                if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+            }
+            path.closeSubpath()
+            return path
+        }
+        let params: (lobes: Int, innerRatio: Double, smooth: Double)
+        switch shape {
+        case .cookie12: params = (12, 0.84, 0.68)
+        case .cookie9: params = (9, 0.84, 0.65)
+        case .cookie7: params = (7, 0.78, 0.68)
+        case .cookie6: params = (6, 0.76, 0.68)
+        case .cookie4: params = (4, 0.72, 0.68)
+        case .sunny: params = (8, 0.80, 0.30)
+        case .clover4: params = (4, 0.66, 0.75)
+        case .clover8: params = (8, 0.72, 0.72)
+        case .softBurst: params = (10, 0.78, 0.35)
+        case .diamond: params = (4, 0.68, 0.25)
+        case .pentagon: params = (5, 0.82, 0.35)
+        case .gem: params = (6, 0.78, 0.30)
+        case .flower: params = (8, 0.74, 0.75)
+        case .burst: params = (12, 0.72, 0.20)
+        case .rect, .pill, .oval, .heart: return nil
+        }
         let outer = 0.5
         let inner = outer * params.innerRatio
         let mid = (outer + inner) * 0.5
         let amp = (outer - inner) * 0.5
         let path = CGMutablePath()
-        let samples = 72
+        let samples = 96
         for i in 0..<samples {
-            let theta = (2.0 * Double.pi * Double(i)) / Double(samples)
+            let theta = (2.0 * Double.pi * Double(i)) / Double(samples) - Double.pi * 0.5
             let wave = cos(Double(params.lobes) * theta)
             let shaped: Double
             if params.smooth >= 0.5 {
@@ -234,6 +267,44 @@ public enum SharedViewStyle {
         }
         path.closeSubpath()
         return path
+    }
+
+    private static func circleSampledPath(in bounds: CGRect) -> CGPath {
+        let path = CGMutablePath()
+        let samples = 96
+        let cx = bounds.midX
+        let cy = bounds.midY
+        for i in 0..<samples {
+            let theta = (2.0 * Double.pi * Double(i)) / Double(samples) - Double.pi * 0.5
+            let x = cx + CGFloat(0.5 * cos(theta)) * bounds.width
+            let y = cy + CGFloat(0.5 * sin(theta)) * bounds.height
+            if i == 0 { path.move(to: CGPoint(x: x, y: y)) } else { path.addLine(to: CGPoint(x: x, y: y)) }
+        }
+        path.closeSubpath()
+        return path
+    }
+
+    private static func animatePathChange(
+        on layer: CAShapeLayer,
+        from previousPath: CGPath?,
+        to nextPath: CGPath,
+        transition: TransitionPreset
+    ) {
+        guard let previousPath,
+              UIView.areAnimationsEnabled,
+              let timing = springTiming(for: transition)
+        else {
+            layer.path = nextPath
+            return
+        }
+        let anim = CASpringAnimation(keyPath: "path")
+        anim.fromValue = previousPath
+        anim.toValue = nextPath
+        anim.damping = CGFloat(2.0 * timing.damping * sqrt(1.0 / max(timing.duration, 0.05)))
+        anim.stiffness = CGFloat(1.0 / max(timing.duration * timing.duration, 0.01))
+        anim.duration = anim.settlingDuration
+        layer.path = nextPath
+        layer.add(anim, forKey: "perigee.shape.morph")
     }
 
     public static func hasPerCornerRadius(_ shared: SharedProps) -> Bool {
@@ -363,16 +434,24 @@ public enum SharedViewStyle {
             if let fillLayer = view.layer.sublayers?.first(where: { $0.name == Self.perCornerFillLayerName }) {
                 fillLayer.removeFromSuperlayer()
             }
-            let mask = (view.layer.mask as? CAShapeLayer) ?? CAShapeLayer()
+            let existingMask = view.layer.mask as? CAShapeLayer
+            let previousPath: CGPath? = existingMask?.path
+                ?? (shared.transition != .none && view.layer.cornerRadius > 0 ? Self.circleSampledPath(in: view.bounds) : nil)
+            let mask = existingMask ?? CAShapeLayer()
             mask.frame = view.bounds
-            mask.path = organic
+            if shared.transition != .none, previousPath != nil {
+                Self.animatePathChange(on: mask, from: previousPath, to: organic, transition: shared.transition)
+            } else {
+                mask.path = organic
+            }
             view.layer.mask = mask
             view.layer.cornerRadius = 0
             view.layer.borderWidth = 0
             view.layer.borderColor = nil
             if shared.borderWidth > 0 {
                 let borderColor = shared.borderColor ?? .role(.surface, .ink)
-                let borderLayer = (view.layer.sublayers?.first { $0.name == Self.customBorderLayerName } as? CAShapeLayer)
+                let existingBorder = view.layer.sublayers?.first { $0.name == Self.customBorderLayerName } as? CAShapeLayer
+                let borderLayer = existingBorder
                     ?? {
                         let layer = CAShapeLayer()
                         layer.name = Self.customBorderLayerName
@@ -381,7 +460,11 @@ public enum SharedViewStyle {
                         return layer
                     }()
                 borderLayer.frame = view.bounds
-                borderLayer.path = organic
+                if shared.transition != .none, let prevBorder = existingBorder?.path ?? previousPath {
+                    Self.animatePathChange(on: borderLayer, from: prevBorder, to: organic, transition: shared.transition)
+                } else {
+                    borderLayer.path = organic
+                }
                 borderLayer.strokeColor = theme.resolve(borderColor).cgColor
                 borderLayer.lineWidth = scaledBorderWidth * 2.0
                 borderLayer.lineDashPattern = isDashed ? [NSNumber(value: scaledDash), NSNumber(value: scaledGap)] : nil

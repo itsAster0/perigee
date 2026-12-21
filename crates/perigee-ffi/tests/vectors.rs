@@ -131,6 +131,9 @@ fn full_env() -> Env {
             )]
             .into(),
         }),
+        dark: false,
+        app_version_name: String::new(),
+        app_version_build: String::new(),
     }
 }
 

@@ -1689,7 +1689,10 @@ final class MainViewController: UIViewController {{
             differentiateWithoutColor: UIAccessibility.shouldDifferentiateWithoutColor,
             fontRevision: 1,
             themeRevision: themeRevision,
-            metrics: Metrics(generation: metricsGeneration, controls: controls)
+            metrics: Metrics(generation: metricsGeneration, controls: controls),
+            dark: traitCollection.userInterfaceStyle == .dark,
+            appVersionName: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
+            appVersionBuild: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
         )
         host.offer(UIKitSurroundings(
             environment: env,

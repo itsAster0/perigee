@@ -43,4 +43,7 @@ public data class Environment(
     val fontRevision: Int,
     val themeRevision: Int,
     val metrics: Metrics,
+    val dark: Boolean = false,
+    val appVersionName: String = "",
+    val appVersionBuild: String = "",
 )

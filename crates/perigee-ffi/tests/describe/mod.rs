@@ -291,6 +291,9 @@ pub fn environment(env: &Env) -> Json {
         "theme_rev": env.theme_rev,
         "generation": env.metrics.generation,
         "controls": controls.collect::<Map<_, _>>(),
+        "dark": env.dark,
+        "app_version_name": env.app_version_name,
+        "app_version_build": env.app_version_build,
     })
 }
 

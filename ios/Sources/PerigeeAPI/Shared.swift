@@ -37,6 +37,17 @@ public enum ShapeKind: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case sunny = 4
     case clover4 = 5
     case softBurst = 6
+    case cookie12 = 7
+    case cookie4 = 8
+    case cookie6 = 9
+    case clover8 = 10
+    case oval = 11
+    case diamond = 12
+    case pentagon = 13
+    case gem = 14
+    case flower = 15
+    case burst = 16
+    case heart = 17
 }
 
 /// Border stroke style carried on shared decoration props.

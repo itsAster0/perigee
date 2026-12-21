@@ -404,7 +404,8 @@ wire_structs! {
     Metrics { generation, controls }
     Env {
         viewport_px, insets_px, density, font_scale, locale, rtl, contrast, reduced_motion,
-        reduced_transparency, differentiate_without_color, font_rev, theme_rev, metrics
+        reduced_transparency, differentiate_without_color, font_rev, theme_rev, metrics,
+        dark, app_version_name, app_version_build
     }
     MetricSpan { text, size, weight, italic }
     TextStyle { role, control, size, weight, tracking, leading, direction, ellipsis, tabular_nums }

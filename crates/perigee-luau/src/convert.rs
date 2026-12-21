@@ -491,6 +491,18 @@ pub fn environment(
             "differentiate_without_color",
             Value::Bool(env.differentiate_without_color),
         ),
+        ("dark", Value::Bool(env.dark)),
+        (
+            "color_scheme",
+            (if env.dark { "dark" } else { "light" }).into(),
+        ),
+        (
+            "app_version",
+            Value::record([
+                ("name", env.app_version_name.as_str().into()),
+                ("build", env.app_version_build.as_str().into()),
+            ]),
+        ),
     ])
 }
 

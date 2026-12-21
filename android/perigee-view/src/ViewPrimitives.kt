@@ -203,6 +203,8 @@ class PerigeeOverlayView(context: Context) : PerigeeCanvasGroup(context) {
     private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private var entranceAnimator: ValueAnimator? = null
 
+    override val alwaysDrawsSelf: Boolean get() = true
+
     init {
         setWillNotDraw(false)
     }

@@ -569,17 +569,45 @@ internal object ViewVectorIcons {
         "flame", "camera", "flag",
     )
 
+    private val BUILTIN_LUCIDE_SVG_PATHS: Map<String, String> = mapOf(
+        "circle-user" to "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z M15 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z M7 20.662V19a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v1.662",
+        "calendar-range" to "M8 2v4 M16 2v4 M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M3 10h18 M17 14h-6 M13 18H7 M7 14h.01 M17 18h.01",
+        "bell-ring" to "M10.268 21a2 2 0 0 0 3.464 0 M22 8c0-2.3-.8-4.3-2-6 M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326 M4 2C2.8 3.7 2 5.7 2 8",
+        "calendar-check" to "M8 2v4 M16 2v4 M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M3 10h18 M9 16l2 2 4-4",
+        "wrench" to "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z",
+        "refresh-ccw" to "M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8 M3 3v5h5 M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16 M16 16h5v5",
+        "refresh-cw" to "M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8 M21 3v5h-5 M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16 M8 16H3v5",
+        "bug" to "M8 2l1.88 1.88 M14.12 3.88L16 2 M9 7.13v-1a3.003 3.003 0 1 1 6 0v1 M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6 M12 20v-9 M6.53 9C4.6 8.8 3 7.1 3 5 M6 13H2 M3 21c0-2.1 1.7-3.9 3.8-4 M20.97 5c0 2.1-1.6 3.8-3.5 4 M22 13h-4 M17.2 17c2.1.1 3.8 1.9 3.8 4",
+        "sun-moon" to "M12 8a2.83 2.83 0 0 0 4 4 4 4 0 1 1-4-4 M12 2v2 M12 20v2 M4.9 4.9l1.4 1.4 M17.7 17.7l1.4 1.4 M2 12h2 M20 12h2 M6.3 17.7l-1.4 1.4 M19.1 4.9l-1.4 1.4",
+        "vibrate" to "M2 8l2 2-2 2 2 2-2 2 M22 8l-2 2 2 2-2 2 2 2 M9 5h6a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z",
+        "zoom-in" to "M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z M21 21l-4.35-4.35 M11 8v6 M8 11h6",
+        "sliders-horizontal" to "M21 4h-7 M10 4H3 M21 12h-9 M8 12H3 M21 20h-5 M12 20H3 M14 2v4 M8 10v4 M16 18v4",
+        "github" to "M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4 M9 18c-4.51 2-5-2-7-2",
+        "instagram" to "M7 2h10a5 5 0 0 1 5 5v10a5 5 0 0 1-5 5H7a5 5 0 0 1-5-5V7a5 5 0 0 1 5-5Z M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37Z M17.5 6.5h.01",
+        "radio" to "M4.9 19.1C1 15.2 1 8.8 4.9 4.9 M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5 M14 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5 M19.1 4.9C23 8.8 23 15.1 19.1 19",
+        "bell-off" to "M10.268 21a2 2 0 0 0 3.464 0 M17 17H4a1 1 0 0 1-.74-1.673C4.59 13.956 6 12.499 6 8a6 6 0 0 1 .258-1.742 M2 2l20 20 M8.668 3.01A6 6 0 0 1 18 8c0 2.687.77 4.653 1.707 6.05",
+        "calendar-sync" to "M11 10v4h4 M11 14l1.535-1.605a5 5 0 0 1 8 1.5 M16 2v4 M21 18l-1.535 1.605a5 5 0 0 1-8-1.5 M21 22v-4h-4 M21 8.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4.3 M3 10h4 M8 2v4",
+    )
+
+    private val BUILTIN_LUCIDE_COMMANDS: Map<String, List<SvgPathCommand>> by lazy {
+        BUILTIN_LUCIDE_SVG_PATHS.mapValues { (_, d) -> parseSvgPathCommands(d) }
+    }
+
     private val KNOWN_NAMES: Set<String> = setOf(
         "home", "calendar", "calendar-days", "calendar-clock", "calendar-minus", "calendar-off",
+        "calendar-range", "calendar-check", "calendar-sync",
         "clock", "book-open", "book-open-text", "bar-chart", "chart-column", "columns-3",
-        "graduation-cap", "users", "user", "user-check", "layout-grid", "bell", "settings",
-        "search", "filter", "sparkles", "file-text", "files", "folder", "globe", "mail", "phone",
-        "lock", "eye", "eye-off", "check", "x", "plus", "minus", "chevron-left", "chevron-right",
-        "chevron-down", "chevron-up", "arrow-left", "arrow-right", "undo-2", "refresh",
-        "rotate-ccw", "sun", "sun-medium", "moon", "coffee", "door-open", "fingerprint",
+        "graduation-cap", "users", "user", "user-check", "circle-user", "layout-grid",
+        "bell", "bell-ring", "bell-off", "settings", "wrench",
+        "search", "zoom-in", "filter", "sparkles", "file-text", "files", "folder", "globe",
+        "mail", "phone", "lock", "eye", "eye-off", "check", "x", "plus", "minus",
+        "chevron-left", "chevron-right", "chevron-down", "chevron-up", "arrow-left", "arrow-right",
+        "undo-2", "refresh", "refresh-ccw", "refresh-cw", "rotate-ccw",
+        "sun", "sun-medium", "sun-moon", "moon", "coffee", "door-open", "fingerprint",
         "fingerprint-pattern", "utensils", "calculator", "history", "info", "alert-circle",
-        "triangle-alert", "shield", "palette", "sliders", "log-out", "external-link", "download",
-        "upload", "share", "star", "heart", "message-square", "plug", "unplug", "square-activity",
+        "triangle-alert", "bug", "shield", "palette", "sliders", "sliders-horizontal", "vibrate",
+        "log-out", "external-link", "download", "upload", "share", "star", "heart",
+        "message-square", "plug", "unplug", "square-activity", "radio", "github", "instagram",
         "edit", "pen-line", "menu", "more", "ellipsis", "trash", "copy", "send", "bookmark",
         "map-pin", "briefcase", "flask", "flask-conical", "flame", "camera", "list", "list-todo",
         "bed", "party-popper", "flag", "cloud-off",
@@ -663,6 +691,30 @@ internal object ViewVectorIcons {
             } else {
                 solidIfFilled()
             }
+            return
+        }
+
+        // Exact Lucide 24x24 SVG-backed built-in icons.
+        BUILTIN_LUCIDE_COMMANDS[key]?.let { cmds ->
+            val s = sizePx / 24f
+            path.reset()
+            for (cmd in cmds) {
+                when (cmd) {
+                    is SvgPathCommand.MoveTo -> path.moveTo(ox + cmd.x * s, oy + cmd.y * s)
+                    is SvgPathCommand.LineTo -> path.lineTo(ox + cmd.x * s, oy + cmd.y * s)
+                    is SvgPathCommand.QuadTo -> path.quadTo(
+                        ox + cmd.cx * s, oy + cmd.cy * s, ox + cmd.x * s, oy + cmd.y * s,
+                    )
+                    is SvgPathCommand.CubicTo -> path.cubicTo(
+                        ox + cmd.cx1 * s, oy + cmd.cy1 * s,
+                        ox + cmd.cx2 * s, oy + cmd.cy2 * s,
+                        ox + cmd.x * s, oy + cmd.y * s,
+                    )
+                    SvgPathCommand.Close -> path.close()
+                }
+            }
+            paint.style = Paint.Style.STROKE
+            canvas.drawPath(path, paint)
             return
         }
 
