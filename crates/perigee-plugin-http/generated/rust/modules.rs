@@ -641,11 +641,11 @@ pub mod http {
                 ModuleOpSpec::new(6, "clear_cookies", OpMode::Sync).doc("Clears all cookies stored in the session's cookie jar.").grant("http.cookies"),
             ],
             limits: ModuleLimits {
-                max_arg_bytes: 65536,
-                max_result_bytes: 262144,
+                max_arg_bytes: 1114112,
+                max_result_bytes: 2861739,
                 max_queue_items: 64,
                 max_queue_bytes: 262144,
-                default_timeout_ms: 30000,
+                default_timeout_ms: 60000,
             },
         }
     }

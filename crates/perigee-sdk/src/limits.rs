@@ -12,6 +12,9 @@ const MIB: usize = 1024 * KIB;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PluginLimits {
     pub slots: usize,
+    /// Maximum number of extra `PendingWork::Worker` calls that may wait in a bounded FIFO queue
+    /// for this plugin when execution slots are busy (`0` = fail fast with `FaultCode::Limit`).
+    pub queued_workers: usize,
     pub pending_bytes: usize,
     pub subscriptions: usize,
 }
@@ -20,7 +23,8 @@ impl Default for PluginLimits {
     fn default() -> Self {
         Self {
             slots: 2,
-            pending_bytes: 2 * MIB,
+            queued_workers: 0,
+            pending_bytes: 12 * MIB,
             subscriptions: 16,
         }
     }
@@ -52,6 +56,10 @@ pub struct Limits {
     pub text_cache_bytes: usize,
     pub workers: usize,
     pub workers_per_plugin: usize,
+    /// Default bounded per-plugin FIFO wait queue depth for `PendingWork::Worker` calls when
+    /// slots are saturated (`0` = fail fast with `FaultCode::Limit`). Overridable per plugin via
+    /// [`PluginLimits::queued_workers`].
+    pub worker_queue_per_plugin: usize,
     /// Shared payload byte budget across all plugin tasks and stream buffers. A running call holds
     /// room for its largest result, including the storage of lists and records.
     pub pending_bytes: usize,
@@ -90,7 +98,8 @@ impl Default for Limits {
             text_cache_bytes: 2 * MIB,
             workers: 4,
             workers_per_plugin: 2,
-            pending_bytes: 4 * MIB,
+            worker_queue_per_plugin: 0,
+            pending_bytes: 16 * MIB,
             subscriptions: 64,
             handles_per_context: 64,
             plugins: BTreeMap::new(),
@@ -130,6 +139,7 @@ impl Limits {
         let defaults = PluginLimits::default();
         PluginLimits {
             slots: self.workers_per_plugin,
+            queued_workers: self.worker_queue_per_plugin,
             pending_bytes: defaults.pending_bytes.min(self.pending_bytes),
             subscriptions: defaults.subscriptions.min(self.subscriptions),
         }
@@ -218,6 +228,12 @@ impl Limits {
                 why: "is larger than what contains it",
             });
         }
+        if self.worker_queue_per_plugin > isize::MAX as usize / KIB {
+            return Err(InvalidLimit {
+                name: "worker_queue_per_plugin",
+                why: "is too large",
+            });
+        }
         for (plugin, limits) in &self.plugins {
             if plugin.is_empty() {
                 return Err(InvalidLimit {
@@ -226,6 +242,12 @@ impl Limits {
                 });
             }
             check_bound("plugins.slots", limits.slots)?;
+            if limits.queued_workers > isize::MAX as usize / KIB {
+                return Err(InvalidLimit {
+                    name: "plugins.queued_workers",
+                    why: "is too large",
+                });
+            }
             check_bound("plugins.pending_bytes", limits.pending_bytes)?;
             check_bound("plugins.subscriptions", limits.subscriptions)?;
             let plugin_inside = [

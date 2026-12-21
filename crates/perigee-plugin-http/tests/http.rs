@@ -141,10 +141,20 @@ fn run_luau_until_text(
     grants: &[&str],
     expected_prefix: &str,
 ) -> String {
+    run_luau_until_text_with_limits(http, Limits::default(), source, grants, expected_prefix)
+}
+
+fn run_luau_until_text_with_limits(
+    http: HttpPlugin,
+    limits: Limits,
+    source: &str,
+    grants: &[&str],
+    expected_prefix: &str,
+) -> String {
     let pack_bytes = build_pack(source, grants);
     let sink = Arc::new(Sink::default());
     let policy = GrantPolicy::deny_all().allow("@test/app", grants.iter().copied());
-    let admission = Admission::new(Limits::default()).expect("limits");
+    let admission = Admission::new(limits).expect("limits");
     let engine = EngineBuilder::new(EngineConfig {
         admission,
         platform: Platform::Android,
@@ -512,4 +522,374 @@ fn cookie_store_url_parser_form_encoding_and_policy_unit_checks() {
             })
             .is_err()
     );
+}
+
+#[test]
+fn large_utf8_and_configured_4mib_responses_succeed_with_default_engine_limits() {
+    let body_400k = "a".repeat(400 * 1024);
+    let body_2m = "b".repeat(2 * 1024 * 1024);
+    let b400 = body_400k.into_bytes();
+    let b2m = body_2m.into_bytes();
+    let transport = Arc::new(MockHttpTransport::new(move |req, _cancel| {
+        if req.url.ends_with("/400k") {
+            Ok(TransportResponse {
+                status: 200,
+                final_url: req.url.clone(),
+                headers: vec![(
+                    "Content-Type".to_owned(),
+                    "text/html; charset=utf-8".to_owned(),
+                )],
+                body: b400.clone(),
+            })
+        } else {
+            Ok(TransportResponse {
+                status: 200,
+                final_url: req.url.clone(),
+                headers: vec![("Content-Type".to_owned(), "application/json".to_owned())],
+                body: b2m.clone(),
+            })
+        }
+    }));
+
+    let plugin = HttpPlugin::builder(transport)
+        .allow_host("example.org")
+        .max_response_bytes(4 * 1024 * 1024)
+        .build();
+
+    let script = r#"
+local ui = require("@perigee/std")
+local http = require("@perigee/http")
+
+return function()
+    local status, set_status = ui.signal("pending")
+    ui.spawn(function()
+        local h = http.create_session({})
+        local r1 = ui.await(http.request({ session = h, method = "get", url = "https://example.org/400k" }))
+        local r2 = ui.await(http.request({ session = h, method = "get", url = "https://example.org/2m" }))
+        http.close_session({ session = h })
+        set_status(string.format("LARGE:%d:%d:%d:%d", r1.status, #r1.body, r2.status, #r2.body))
+    end)
+    return ui.View({ ui.Text({ text = status }) })
+end
+"#;
+
+    let out = run_luau_until_text(plugin, script, &["http.request"], "LARGE:");
+    assert_eq!(
+        out,
+        format!("LARGE:200:{}:200:{}", 400 * 1024, 2 * 1024 * 1024)
+    );
+
+    // Explicit `.max_result_bytes(...)` override caps results tighter than `max_response_bytes`.
+    let tight_transport = Arc::new(MockHttpTransport::new(|req, _cancel| {
+        Ok(TransportResponse {
+            status: 200,
+            final_url: req.url.clone(),
+            headers: vec![],
+            body: vec![b'x'; 20 * 1024],
+        })
+    }));
+    let tight_plugin = HttpPlugin::builder(tight_transport)
+        .allow_host("example.org")
+        .max_response_bytes(4 * 1024 * 1024)
+        .max_result_bytes(8 * 1024)
+        .build();
+    let tight_script = r#"
+local ui = require("@perigee/std")
+local http = require("@perigee/http")
+
+return function()
+    local status, set_status = ui.signal("pending")
+    ui.spawn(function()
+        local h = http.create_session({})
+        local ok = pcall(function()
+            return ui.await(http.request({ session = h, method = "get", url = "https://example.org/too-big" }))
+        end)
+        http.close_session({ session = h })
+        set_status("TIGHT:" .. tostring(not ok))
+    end)
+    return ui.View({ ui.Text({ text = status }) })
+end
+"#;
+    let tight_out = run_luau_until_text(tight_plugin, tight_script, &["http.request"], "TIGHT:");
+    assert_eq!(tight_out, "TIGHT:true");
+}
+
+#[test]
+fn sequential_await_loop_with_concurrent_startup_request_never_exhausts_slots() {
+    use std::sync::Condvar;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct ConcurrentStartupTransport {
+        release_slow: Arc<(Mutex<bool>, Condvar)>,
+        slow_started: Arc<AtomicBool>,
+    }
+    impl perigee_plugin_http::HttpTransport for ConcurrentStartupTransport {
+        fn execute(
+            &self,
+            request: &perigee_plugin_http::TransportRequest,
+            _cancel: &perigee_sdk::CancelFlag,
+        ) -> Result<TransportResponse, perigee_plugin_http::HttpTransportError> {
+            if request.url.ends_with("/slow") {
+                self.slow_started.store(true, Ordering::Release);
+                let (lock, cv) = &*self.release_slow;
+                let mut ready = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                while !*ready {
+                    ready = cv.wait(ready).unwrap_or_else(PoisonError::into_inner);
+                }
+            }
+            if request.url.ends_with("/20") {
+                let (lock, cv) = &*self.release_slow;
+                *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
+                cv.notify_all();
+            }
+            Ok(TransportResponse {
+                status: 200,
+                final_url: request.url.clone(),
+                headers: vec![],
+                body: b"ok".to_vec(),
+            })
+        }
+    }
+
+    let transport = Arc::new(ConcurrentStartupTransport {
+        release_slow: Arc::new((Mutex::new(false), Condvar::new())),
+        slow_started: Arc::new(AtomicBool::new(false)),
+    });
+    let plugin = HttpPlugin::builder(transport)
+        .allow_host("example.org")
+        .build();
+
+    // Default Limits has workers_per_plugin = 2 and worker_queue_per_plugin = 0 (strict fail-fast).
+    // Task 1 holds 1 slow startup request while Task 2 runs 20 sequential awaited requests.
+    // Because worker exit_guard drops BEFORE delivering completions, all 20 iterations must pass!
+    let script = r#"
+local ui = require("@perigee/std")
+local http = require("@perigee/http")
+
+return function()
+    local status, set_status = ui.signal("pending")
+    local slow_done = false
+    local loop_done = 0
+
+    local function maybe_finish()
+        if slow_done and loop_done == 20 then
+            set_status("LOOP:20:true")
+        end
+    end
+
+    local h = http.create_session({})
+    ui.spawn(function()
+        ui.await(http.request({ session = h, method = "get", url = "https://example.org/slow" }))
+        slow_done = true
+        maybe_finish()
+    end)
+    ui.spawn(function()
+        for i = 1, 20 do
+            local r = ui.await(http.request({
+                session = h,
+                method = "get",
+                url = "https://example.org/item/" .. tostring(i),
+            }))
+            if r.status ~= 200 then
+                set_status("LOOP:bad_status")
+                return
+            end
+            loop_done = i
+        end
+        maybe_finish()
+    end)
+
+    return ui.View({ ui.Text({ text = status }) })
+end
+"#;
+
+    let out = run_luau_until_text(plugin, script, &["http.request"], "LOOP:");
+    assert_eq!(out, "LOOP:20:true");
+}
+
+#[test]
+fn configurable_bounded_worker_queue_admits_burst_and_fails_fast_past_cap() {
+    use std::sync::Condvar;
+
+    struct GatedTransport {
+        gate: Arc<(Mutex<bool>, Condvar)>,
+    }
+    impl perigee_plugin_http::HttpTransport for GatedTransport {
+        fn execute(
+            &self,
+            request: &perigee_plugin_http::TransportRequest,
+            _cancel: &perigee_sdk::CancelFlag,
+        ) -> Result<TransportResponse, perigee_plugin_http::HttpTransportError> {
+            let (lock, cv) = &*self.gate;
+            let mut open = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            while !*open {
+                open = cv.wait(open).unwrap_or_else(PoisonError::into_inner);
+            }
+            Ok(TransportResponse {
+                status: 200,
+                final_url: request.url.clone(),
+                headers: vec![],
+                body: b"ok".to_vec(),
+            })
+        }
+    }
+
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let transport = Arc::new(GatedTransport {
+        gate: Arc::clone(&gate),
+    });
+    // Use compact response cap so 6 concurrent reservations fit comfortably in pending_bytes.
+    let plugin = HttpPlugin::builder(transport)
+        .allow_host("example.org")
+        .max_response_bytes(64 * 1024)
+        .build();
+    let limits = Limits {
+        workers_per_plugin: 2,
+        worker_queue_per_plugin: 4,
+        ..Limits::default()
+    };
+
+    // Fire 7 concurrent requests in one turn while the transport gate is closed:
+    // 2 active + 4 queued are admitted; the 7th rejects pre-dispatch with `limit`.
+    let script = r#"
+local ui = require("@perigee/std")
+local http = require("@perigee/http")
+
+return function()
+    local status, set_status = ui.signal("pending")
+    local h = http.create_session({})
+    local done = 0
+    local rejected = 0
+
+    local function check()
+        if done + rejected == 7 then
+            set_status(string.format("BURST:%d:%d", done, rejected))
+        end
+    end
+
+    for i = 1, 7 do
+        ui.spawn(function()
+            local ok = pcall(function()
+                local r = ui.await(http.request({
+                    session = h,
+                    method = "get",
+                    url = "https://example.org/b/" .. tostring(i),
+                }))
+                assert(r.status == 200)
+            end)
+            if ok then
+                done += 1
+            else
+                rejected += 1
+            end
+            check()
+        end)
+    end
+
+    return ui.View({ ui.Text({ text = status }) })
+end
+"#;
+
+    let pack_bytes = build_pack(script, &["http.request"]);
+    let sink = Arc::new(Sink::default());
+    let policy = GrantPolicy::deny_all().allow("@test/app", ["http.request"]);
+    let admission = Admission::new(limits).expect("limits");
+    let engine = EngineBuilder::new(EngineConfig {
+        admission,
+        platform: Platform::Android,
+        renderer: Some(default_renderer()),
+        debug: false,
+    })
+    .grant_policy(policy)
+    .vm_factory(LuauFactory::new())
+    .text_port(Arc::new(FakeMeasurer::default()))
+    .batch_sink(sink.clone())
+    .observer(Arc::new(NoopObserver))
+    .clock(Arc::new(ManualClock::new()))
+    .plugin(Components)
+    .plugin(BundledAssets::new(pack_bytes))
+    .plugin(plugin)
+    .provider("@perigee/bundled")
+    .build()
+    .expect("build engine");
+    let mut manual = engine.manual();
+    let loaded = manual
+        .handle
+        .load_bundle(&BTreeMap::new())
+        .expect("load bundle");
+    let grant_set = GrantSet::try_from_iter(["http.request"]).expect("grants");
+    let mount = manual
+        .handle
+        .mount_with_grants(
+            MountRequest {
+                surface: SurfaceId(1),
+                kind: MountKind::Ui,
+                bundle: loaded,
+                env: env(),
+                input: None,
+            },
+            grant_set,
+        )
+        .expect("mount");
+    let target = Target {
+        surface: mount.surface,
+        mount_gen: mount.mount_gen,
+        attachment: AttachmentId(1),
+    };
+    manual
+        .handle
+        .send(ToEngine::Control(Control {
+            target,
+            kind: ControlKind::Attach,
+            seen: Rev(0),
+        }))
+        .expect("attach");
+    manual
+        .handle
+        .send(ToEngine::Env(EnvUpdate {
+            target,
+            env_rev: EnvRev(1),
+            env: env(),
+        }))
+        .expect("env");
+    // Initial turn submits all 7 requests while gate is closed: 2 running, 4 queued, 1 rejected.
+    manual.settle();
+    assert_eq!(manual.handle.worker_stats().active_jobs, 2);
+
+    // Open the gate so the 2 active + 4 FIFO-queued requests all drain to completion.
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        cv.notify_all();
+    }
+
+    let mut latest = String::new();
+    for _ in 0..50_000 {
+        manual.settle();
+        for msg in sink.take(target) {
+            match msg {
+                ToRenderer::Snapshot(snap) => {
+                    for node in snap.nodes {
+                        if let Some(PropValue::Str(s)) = node.props.get(&components::text::TEXT) {
+                            latest = s.to_string();
+                        }
+                    }
+                }
+                ToRenderer::Batch(batch) => {
+                    for op in batch.ops {
+                        if let perigee_types::wire::Op::Set { props, .. } = op
+                            && let Some(PropValue::Str(s)) = props.get(&components::text::TEXT)
+                        {
+                            latest = s.to_string();
+                        }
+                    }
+                }
+            }
+        }
+        if latest.starts_with("BURST:") {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    assert_eq!(latest, "BURST:6:1");
 }

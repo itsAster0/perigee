@@ -23,7 +23,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use perigee_sdk::{
     Call, ContextScope, Module, ModuleFactory, Plugin, PluginError, Registrar, Reply, SDK_VERSION,
 };
-use perigee_types::{HandleRef, ModuleFault, ModuleSpec, OpId, SessionGen, Value, VersionRange};
+use perigee_types::{
+    HandleRef, ModuleFault, ModuleLimits, ModuleSpec, OpId, SessionGen, Value, VersionRange,
+};
 
 use crate::modules::{HttpAdapter, HttpModule, Pending, http};
 
@@ -42,6 +44,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Metadata headroom added on top of configured HTTP body limits when deriving module
+/// `max_arg_bytes` / `max_result_bytes` ceilings (URL, headers, Set-Cookie list, record keys).
+const HTTP_METADATA_HEADROOM_BYTES: usize = 64 * 1024;
+
 /// Builder for [`HttpPlugin`].
 pub struct HttpPluginBuilder {
     transport: Arc<dyn HttpTransport>,
@@ -49,6 +55,8 @@ pub struct HttpPluginBuilder {
     default_policy: DefaultHttpPolicy,
     cookie_store_factory: CookieStoreFactory,
     max_sessions: usize,
+    max_arg_bytes_override: Option<usize>,
+    max_result_bytes_override: Option<usize>,
 }
 
 impl HttpPluginBuilder {
@@ -59,6 +67,8 @@ impl HttpPluginBuilder {
             default_policy: DefaultHttpPolicy::default(),
             cookie_store_factory: Arc::new(|| Arc::new(MemoryCookieStore::default())),
             max_sessions: 16,
+            max_arg_bytes_override: None,
+            max_result_bytes_override: None,
         }
     }
 
@@ -93,14 +103,43 @@ impl HttpPluginBuilder {
     }
 
     /// Sets the maximum response size in bytes on the built-in [`DefaultHttpPolicy`].
+    /// Also scales the `@perigee/http` module's `max_result_bytes` allowance automatically (covering
+    /// base64 expansion and response headers/cookies metadata) unless overridden via
+    /// [`Self::max_result_bytes`].
     pub fn max_response_bytes(mut self, max_bytes: usize) -> Self {
         self.default_policy.max_response_bytes = max_bytes;
         self
     }
 
     /// Sets the maximum request body size in bytes on the built-in [`DefaultHttpPolicy`].
+    /// Also scales the `@perigee/http` module's `max_arg_bytes` allowance automatically unless
+    /// overridden via [`Self::max_arg_bytes`].
     pub fn max_request_bytes(mut self, max_bytes: usize) -> Self {
         self.default_policy.max_request_bytes = max_bytes;
+        self
+    }
+
+    /// Explicitly overrides the `@perigee/http` module descriptor's `max_result_bytes` ceiling.
+    pub fn max_result_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_result_bytes_override = Some(max_bytes.max(1));
+        self
+    }
+
+    /// Explicitly overrides the `@perigee/http` module descriptor's `max_arg_bytes` ceiling.
+    pub fn max_arg_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_arg_bytes_override = Some(max_bytes.max(1));
+        self
+    }
+
+    /// Sets the default per-request timeout in milliseconds on the built-in [`DefaultHttpPolicy`].
+    pub fn default_timeout_ms(mut self, timeout_ms: u64) -> Self {
+        self.default_policy.default_timeout_ms = timeout_ms.max(1);
+        self
+    }
+
+    /// Sets the maximum per-request timeout in milliseconds on the built-in [`DefaultHttpPolicy`].
+    pub fn max_timeout_ms(mut self, timeout_ms: u64) -> Self {
+        self.default_policy.max_timeout_ms = timeout_ms.max(1);
         self
     }
 
@@ -120,14 +159,29 @@ impl HttpPluginBuilder {
     }
 
     pub fn build(self) -> HttpPlugin {
+        let default_request_bytes = self.default_policy.max_request_bytes;
+        let max_timeout_ms = self.default_policy.max_timeout_ms;
         let policy: Arc<dyn HttpPolicy> =
             self.policy.unwrap_or_else(|| Arc::new(self.default_policy));
+        let configured_response_bytes = policy.max_response_bytes();
+        let derived_result_bytes = configured_response_bytes
+            .saturating_add(configured_response_bytes.div_ceil(3))
+            .saturating_add(HTTP_METADATA_HEADROOM_BYTES)
+            .max(ModuleLimits::DEFAULT_RESULT_BYTES);
+        let derived_arg_bytes = default_request_bytes
+            .saturating_add(HTTP_METADATA_HEADROOM_BYTES)
+            .max(ModuleLimits::DEFAULT_ARG_BYTES);
         HttpPlugin {
             shared: Arc::new(HttpShared {
                 transport: self.transport,
                 policy,
                 cookie_store_factory: self.cookie_store_factory,
                 max_sessions: self.max_sessions,
+                max_arg_bytes: self.max_arg_bytes_override.unwrap_or(derived_arg_bytes),
+                max_result_bytes: self
+                    .max_result_bytes_override
+                    .unwrap_or(derived_result_bytes),
+                default_timeout_ms: max_timeout_ms.max(ModuleLimits::DEFAULT_TIMEOUT_MS),
             }),
         }
     }
@@ -138,6 +192,9 @@ struct HttpShared {
     policy: Arc<dyn HttpPolicy>,
     cookie_store_factory: CookieStoreFactory,
     max_sessions: usize,
+    max_arg_bytes: usize,
+    max_result_bytes: usize,
+    default_timeout_ms: u64,
 }
 
 /// First-party pluggable HTTP plugin registering the `@perigee/http` Luau module.
@@ -162,8 +219,12 @@ impl Plugin for HttpPlugin {
     }
 
     fn register(&self, registrar: &mut Registrar) -> Result<(), PluginError> {
+        let mut spec = http::spec();
+        spec.limits.max_arg_bytes = self.shared.max_arg_bytes;
+        spec.limits.max_result_bytes = self.shared.max_result_bytes;
+        spec.limits.default_timeout_ms = self.shared.default_timeout_ms;
         registrar.module(Arc::new(HttpFactory {
-            spec: http::spec(),
+            spec,
             shared: Arc::clone(&self.shared),
         }));
         registrar.script(http::SCRIPT);

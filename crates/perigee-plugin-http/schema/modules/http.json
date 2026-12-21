@@ -3,6 +3,11 @@
   "version": "1.0",
   "doc": "Pluggable handle-scoped HTTP client with cookie jar, policy enforcement, and cancellation.",
   "grants": ["http.request"],
+  "limits": {
+    "max_arg_bytes": 1114112,
+    "max_result_bytes": 2861739,
+    "default_timeout_ms": 60000
+  },
   "ops": [
     {
       "id": 1,

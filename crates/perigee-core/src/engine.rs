@@ -45,6 +45,7 @@ const DEV_TOOLS: bool = cfg!(feature = "dev-tools");
 #[derive(Clone, Debug)]
 pub(crate) struct PluginAccounts {
     pub slots: Pool,
+    pub queued_workers: Pool,
     pub pending_bytes: Pool,
     pub subscriptions: Pool,
 }
@@ -123,6 +124,7 @@ impl Admission {
         limits.validate()?;
         let plugin_host = PluginAccounts {
             slots: Pool::new(limits.workers),
+            queued_workers: Pool::new(0),
             pending_bytes: Pool::new(limits.pending_bytes),
             subscriptions: Pool::new(limits.subscriptions),
         };
@@ -149,6 +151,7 @@ impl Admission {
                         // deferred external jobs consume plugin capacity without occupying a
                         // Perigee worker slot.
                         slots: Pool::new(configured.slots),
+                        queued_workers: Pool::new(configured.queued_workers),
                         pending_bytes: self
                             .plugin_host
                             .pending_bytes

@@ -374,9 +374,22 @@ struct QueuedJob {
     exit_guard: ExitGuard,
 }
 
+struct WaitingJob {
+    plugin: String,
+    job: WorkerJob,
+    cancel: CancelFlag,
+    slot: Arc<DeliverySlot>,
+    arg_room: Reservation,
+    _queue_slot: Reservation,
+    accounts: PluginAccounts,
+}
+
 #[derive(Default)]
 struct WorkerQueue {
     jobs: VecDeque<QueuedJob>,
+    /// Bounded per-plugin FIFO wait queue for `PendingWork::Worker` calls when execution slots
+    /// are busy and `PluginLimits::queued_workers > 0`.
+    waiting: VecDeque<WaitingJob>,
     /// Threads that will look for a job, including those still starting. Each takes just one.
     idle_threads: usize,
     live_threads: usize,
@@ -389,6 +402,8 @@ struct Threads {
     queue: Mutex<WorkerQueue>,
     ready: Condvar,
     most: usize,
+    worker_slots: Pool,
+    active_jobs: Arc<AtomicUsize>,
     active: AtomicUsize,
     panicked: AtomicUsize,
     budgets: Arc<PluginBudgets>,
@@ -438,6 +453,94 @@ impl Threads {
             let _ = job.slot.deliver(Err(fault));
         }
     }
+
+    /// Evicts cancelled/retired waiting jobs and promotes as many FIFO waiters into active worker
+    /// slots as capacity allows. Returns retired waiters whose slots need an `Unavailable` reply
+    /// outside the queue lock.
+    fn promote_waiting(self: &Arc<Self>, queue: &mut WorkerQueue) -> Vec<Arc<DeliverySlot>> {
+        let mut retired_slots = Vec::new();
+        let mut kept = VecDeque::with_capacity(queue.waiting.len());
+        let mut promoted = false;
+        while let Some(waiter) = queue.waiting.pop_front() {
+            if waiter.cancel.is_cancelled() {
+                drop(waiter);
+                continue;
+            }
+            if self.budgets.is_retired(&waiter.plugin) {
+                retired_slots.push(waiter.slot.clone());
+                drop(waiter);
+                continue;
+            }
+            let Ok(plugin_slot) = waiter.accounts.slots.reserve(1) else {
+                kept.push_back(waiter);
+                continue;
+            };
+            let Ok(worker_slot) = self.worker_slots.reserve(1) else {
+                drop(plugin_slot);
+                kept.push_back(waiter);
+                continue;
+            };
+            let WaitingJob {
+                plugin,
+                job,
+                cancel,
+                slot,
+                arg_room,
+                _queue_slot,
+                accounts: _,
+            } = waiter;
+            drop(_queue_slot);
+            self.active_jobs.fetch_add(1, Ordering::AcqRel);
+            let exit_resources = ExitResources {
+                _plugin_slot: plugin_slot,
+                _worker_slot: Some(worker_slot),
+                _arg_room: arg_room,
+                counter: self.active_jobs.clone(),
+            };
+            let exit_guard = ExitGuard::new(move || drop(exit_resources));
+            queue.jobs.push_back(QueuedJob {
+                plugin,
+                job,
+                cancel,
+                slot,
+                exit_guard,
+            });
+            promoted = true;
+        }
+        queue.waiting = kept;
+        if promoted {
+            if self.cover(queue).is_err() {
+                // Keep jobs queued if at least one live thread exists; otherwise fail them.
+                let stranded = std::mem::take(&mut queue.jobs);
+                for job in stranded {
+                    retired_slots.push(job.slot.clone());
+                    drop(job);
+                }
+            } else {
+                self.ready.notify_all();
+            }
+        }
+        retired_slots
+    }
+
+    /// Removes cancelled waiting jobs immediately so their queue and byte reservations return to
+    /// the plugin budget without waiting for an active worker to finish.
+    fn evict_cancelled_waiters(&self) {
+        let mut dropped = Vec::new();
+        {
+            let mut queue = lock(&self.queue);
+            let mut kept = VecDeque::with_capacity(queue.waiting.len());
+            while let Some(waiter) = queue.waiting.pop_front() {
+                if waiter.cancel.is_cancelled() {
+                    dropped.push(waiter);
+                } else {
+                    kept.push_back(waiter);
+                }
+            }
+            queue.waiting = kept;
+        }
+        drop(dropped);
+    }
 }
 
 /// Shared bounded worker pool and deferred execution coordinator for one engine.
@@ -459,10 +562,13 @@ impl WorkerPool {
         clock: Arc<dyn Clock>,
     ) -> Self {
         let worker_slots = budgets.worker_slots().clone();
+        let active_jobs = Arc::new(AtomicUsize::new(0));
         let threads = Arc::new(Threads {
             queue: Mutex::default(),
             ready: Condvar::new(),
             most: worker_slots.limit(),
+            worker_slots: worker_slots.clone(),
+            active_jobs: active_jobs.clone(),
             active: AtomicUsize::new(0),
             panicked: AtomicUsize::new(0),
             budgets: budgets.clone(),
@@ -472,7 +578,7 @@ impl WorkerPool {
         Self {
             worker_slots,
             budgets,
-            active_jobs: Arc::new(AtomicUsize::new(0)),
+            active_jobs,
             active_deferred: Arc::new(AtomicUsize::new(0)),
             completions: Arc::default(),
             wakeup,
@@ -500,19 +606,122 @@ impl WorkerPool {
 
         // Reserve all capacity atomically before launching any work. On any failure, drop all
         // previously acquired reservations immediately.
+        if is_worker {
+            let arg_room = accounts
+                .pending_bytes
+                .reserve(request.arg_bytes)
+                .map_err(|_| HostError::new(FaultCode::Limit, "worker pending byte budget full"))?;
+            let result_bytes = result_room(
+                request.limits,
+                request.arg_bytes,
+                accounts,
+                self.budgets.pending_bytes(),
+                &self.worker_slots,
+            );
+            let result_room = accounts
+                .pending_bytes
+                .reserve(result_bytes)
+                .map_err(|_| HostError::new(FaultCode::Limit, "worker result byte budget full"))?;
+
+            let PendingWork::Worker(job) = request.work else {
+                unreachable!()
+            };
+
+            let immediate_slots = match accounts.slots.reserve(1) {
+                Ok(plugin_slot) => match self.worker_slots.reserve(1) {
+                    Ok(worker_slot) => Ok((plugin_slot, worker_slot)),
+                    Err(_) => {
+                        drop(plugin_slot);
+                        Err("worker pool exhausted")
+                    }
+                },
+                Err(_) => Err("plugin worker capacity exhausted"),
+            };
+
+            match immediate_slots {
+                Ok((plugin_slot, worker_slot)) => {
+                    self.active_jobs.fetch_add(1, Ordering::AcqRel);
+                    let exit_resources = ExitResources {
+                        _plugin_slot: plugin_slot,
+                        _worker_slot: Some(worker_slot),
+                        _arg_room: arg_room,
+                        counter: self.active_jobs.clone(),
+                    };
+                    let exit_guard = ExitGuard::new(move || drop(exit_resources));
+                    let slot = DeliverySlot::new_armed(
+                        request.key,
+                        request.session_scoped,
+                        request.limits,
+                        result_room,
+                        self.completions.clone(),
+                        self.wakeup.clone(),
+                    );
+                    let queued = QueuedJob {
+                        plugin: request.plugin,
+                        job,
+                        cancel: request.cancel,
+                        slot: slot.clone(),
+                        exit_guard,
+                    };
+                    self.enqueue_worker(queued)?;
+                    return Ok(slot);
+                }
+                Err(reason) => {
+                    if accounts.queued_workers.limit() == 0 {
+                        return Err(HostError::new(FaultCode::Limit, reason));
+                    }
+                    let queue_slot = accounts
+                        .queued_workers
+                        .reserve(1)
+                        .map_err(|_| HostError::new(FaultCode::Limit, reason))?;
+                    let slot = DeliverySlot::new_armed(
+                        request.key,
+                        request.session_scoped,
+                        request.limits,
+                        result_room,
+                        self.completions.clone(),
+                        self.wakeup.clone(),
+                    );
+                    let cancel_for_hook = request.cancel.clone();
+                    let waiter = WaitingJob {
+                        plugin: request.plugin,
+                        job,
+                        cancel: request.cancel,
+                        slot: slot.clone(),
+                        arg_room,
+                        _queue_slot: queue_slot,
+                        accounts: accounts.clone(),
+                    };
+                    let retired = {
+                        let mut queue = lock(&self.threads.queue);
+                        if queue.shutdown {
+                            drop(queue);
+                            drop(waiter);
+                            return Err(HostError::new(
+                                FaultCode::Unavailable,
+                                "worker pool has shut down",
+                            ));
+                        }
+                        queue.waiting.push_back(waiter);
+                        // Re-check immediately in case a slot freed up between reserve and lock.
+                        self.threads.promote_waiting(&mut queue)
+                    };
+                    for retired_slot in retired {
+                        let _ = retired_slot.deliver(Err(ModuleFault::unavailable(
+                            "module worker retired after panic",
+                        )));
+                    }
+                    let threads = self.threads.clone();
+                    cancel_for_hook.on_cancel(move || threads.evict_cancelled_waiters());
+                    return Ok(slot);
+                }
+            }
+        }
+
         let plugin_slot = accounts
             .slots
             .reserve(1)
             .map_err(|_| HostError::new(FaultCode::Limit, "plugin worker capacity exhausted"))?;
-        let worker_slot = if is_worker {
-            Some(
-                self.worker_slots
-                    .reserve(1)
-                    .map_err(|_| HostError::new(FaultCode::Limit, "worker pool exhausted"))?,
-            )
-        } else {
-            None
-        };
         let arg_room = accounts
             .pending_bytes
             .reserve(request.arg_bytes)
@@ -530,33 +739,7 @@ impl WorkerPool {
             .map_err(|_| HostError::new(FaultCode::Limit, "worker result byte budget full"))?;
 
         match request.work {
-            PendingWork::Worker(job) => {
-                self.active_jobs.fetch_add(1, Ordering::AcqRel);
-                let exit_resources = ExitResources {
-                    _plugin_slot: plugin_slot,
-                    _worker_slot: worker_slot,
-                    _arg_room: arg_room,
-                    counter: self.active_jobs.clone(),
-                };
-                let exit_guard = ExitGuard::new(move || drop(exit_resources));
-                let slot = DeliverySlot::new_armed(
-                    request.key,
-                    request.session_scoped,
-                    request.limits,
-                    result_room,
-                    self.completions.clone(),
-                    self.wakeup.clone(),
-                );
-                let queued = QueuedJob {
-                    plugin: request.plugin,
-                    job,
-                    cancel: request.cancel,
-                    slot: slot.clone(),
-                    exit_guard,
-                };
-                self.enqueue_worker(queued)?;
-                Ok(slot)
-            }
+            PendingWork::Worker(_) => unreachable!(),
             PendingWork::Deferred(submit) => {
                 self.active_deferred.fetch_add(1, Ordering::AcqRel);
                 let exit_holder = Arc::new(Mutex::new(Some(ExitResources {
@@ -675,15 +858,22 @@ impl WorkerPool {
     /// Wake idle threads and discard queued work. Running jobs own their exit guards and
     /// may outlive the engine if they ignore cancellation. Never join them on the engine.
     pub fn shutdown(&self) {
-        let jobs = {
+        let (jobs, waiting) = {
             let mut queue = lock(&self.threads.queue);
             queue.shutdown = true;
             self.threads.ready.notify_all();
-            std::mem::take(&mut queue.jobs)
+            (
+                std::mem::take(&mut queue.jobs),
+                std::mem::take(&mut queue.waiting),
+            )
         };
         for pending in jobs {
             pending.slot.retire();
             pending.cancel.cancel();
+        }
+        for waiter in waiting {
+            waiter.slot.retire();
+            waiter.cancel.cancel();
         }
         lock(&self.completions).clear();
     }
@@ -707,9 +897,21 @@ impl Threads {
             } = job;
             match catch_unwind(AssertUnwindSafe(|| job(cancel))) {
                 Ok(result) => {
-                    let _ = slot.deliver(result);
+                    // Release execution slots, promote any bounded waiter, and mark this thread
+                    // idle BEFORE delivering the result so an immediately resumed `ui.await`
+                    // never sees the finished job's slot still occupied.
                     drop(exit_guard);
-                    lock(&self.queue).idle_threads += 1;
+                    let retired = {
+                        let mut queue = lock(&self.queue);
+                        queue.idle_threads += 1;
+                        self.promote_waiting(&mut queue)
+                    };
+                    for retired_slot in retired {
+                        let _ = retired_slot.deliver(Err(ModuleFault::unavailable(
+                            "module worker retired after panic",
+                        )));
+                    }
+                    let _ = slot.deliver(result);
                 }
                 Err(_) => {
                     // Never inspect or forward panic payload strings (may hold private data).
@@ -719,8 +921,17 @@ impl Threads {
                     let message = safe_panic_message(Phase::Task);
                     let (fault, _) = Fault::new_redacted(FaultCode::Internal, Phase::Task, message);
                     self.observers.emit_fault(fault, self.clock.monotonic_ms());
-                    let _ = slot.deliver(Err(ModuleFault::internal(message)));
                     drop(exit_guard);
+                    let retired = {
+                        let mut queue = lock(&self.queue);
+                        self.promote_waiting(&mut queue)
+                    };
+                    for retired_slot in retired {
+                        let _ = retired_slot.deliver(Err(ModuleFault::unavailable(
+                            "module worker retired after panic",
+                        )));
+                    }
+                    let _ = slot.deliver(Err(ModuleFault::internal(message)));
                     // Never reuse this thread, since its thread-local state may be corrupted.
                     break;
                 }
