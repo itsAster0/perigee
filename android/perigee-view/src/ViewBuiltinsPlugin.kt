@@ -384,7 +384,7 @@ class PerigeeTextView(context: Context) : View(context) {
         needsDeferredInvalidate = false
         if (alpha != 1f) alpha = 1f
         contentDescription = null
-        layoutParams = null
+        resetRecycledLayoutParams(layoutParams)
     }
 
     fun bindText(node: ViewNodeScope<TextProps>) {

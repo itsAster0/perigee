@@ -437,6 +437,18 @@ internal fun shouldMeasureChild(
 ): Boolean = needsNativeMeasure || layoutRequested || measuredWidth != targetWidth || measuredHeight != targetHeight
 
 /**
+ * Resets cached [PerigeeCanvasGroup.LayoutParams] in place for a recycled view without ever
+ * calling `View.setLayoutParams(null)` (which throws `NullPointerException` on real Android).
+ */
+internal fun resetRecycledLayoutParams(params: ViewGroup.LayoutParams?) {
+    if (params is PerigeeCanvasGroup.LayoutParams) {
+        params.rect = PxRect.Zero
+        params.width = 0
+        params.height = 0
+    }
+}
+
+/**
  * High-performance retained [ViewGroup] that places every child directly at its Taffy-resolved
  * pixel [PxRect] (`child.layout(left, top, right, bottom)`), skipping measure passes whenever
  * exact dimensions already match.
@@ -623,7 +635,7 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
         if (alpha != 1f) alpha = 1f
         if (elevation != 0f) elevation = 0f
         if (!willNotDraw()) setWillNotDraw(true)
-        layoutParams = null
+        resetRecycledLayoutParams(layoutParams)
     }
 
     companion object {

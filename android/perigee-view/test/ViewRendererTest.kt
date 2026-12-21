@@ -1903,4 +1903,36 @@ class ViewRendererTest {
             "closed port falls back cleanly without spawning workers",
         )
     }
+
+    @Test
+    fun recycled_views_never_assign_null_layout_params() {
+        val lp = PerigeeCanvasGroup.LayoutParams(PxRect(12, 24, 180, 48), needsNativeMeasure = false)
+        resetRecycledLayoutParams(lp)
+        assertEquals(PxRect.Zero, lp.rect)
+        assertEquals(0, lp.width)
+        assertEquals(0, lp.height)
+        resetRecycledLayoutParams(null)
+
+        // Guard against Android's View.setLayoutParams(null) NPE across the entire perigee-view source tree.
+        val srcDir = java.io.File("src").takeIf { it.isDirectory }
+            ?: java.io.File("android/perigee-view/src")
+        val offenders = srcDir.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .flatMap { file ->
+                file.readLines().mapIndexedNotNull { idx, line ->
+                    val trimmed = line.trimStart()
+                    if (trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.startsWith("*")) {
+                        return@mapIndexedNotNull null
+                    }
+                    val code = line.substringBefore("//")
+                    if (Regex("""\blayoutParams\s*=\s*null\b|setLayoutParams\s*\(\s*null\s*\)""").containsMatchIn(code)) {
+                        "${file.name}:${idx + 1}: ${line.trim()}"
+                    } else {
+                        null
+                    }
+                }.asSequence()
+            }
+            .toList()
+        assertTrue(offenders.isEmpty(), "Android View.setLayoutParams(null) throws NPE: $offenders")
+    }
 }
