@@ -21,7 +21,7 @@ Open verification, platform coverage, and deferred roadmap work after M1–M4.
 ## iOS
 
 ### Local simulator & host verification
-- [ ] Run a quiet-host multi-run (`>= 3` runs each) release benchmark via `samples/bench/ios/run_bench.py` comparing Perigee, native UIKit, and SwiftUI.
+- [x] Run a quiet-host multi-run (`>= 3` runs each) release benchmark via `samples/bench/ios/run_bench.py` comparing Perigee, native UIKit, and SwiftUI.
 - [ ] Build a standalone hosted iOS Tracker app (beyond `ios/BoltFFI-Tracker` XCTests) and run the full interaction walkthrough including typing across a design switch.
 - [ ] Test multi-scene state restoration across process termination and independent failure recovery with two live Rust engines (current unit tests use fake engines).
 

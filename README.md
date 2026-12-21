@@ -93,18 +93,21 @@ Matched 200-card release benchmarks on Android emulator (API 37, 60 Hz) and iOS 
 environment details, and methodology live in [docs/benchmarks.md](docs/benchmarks.md). Emulator
 and simulator numbers are provisional until measured on physical hardware.
 
-- **Android View vs plain Jetpack Compose:** cold `displayed` **196 ms** vs `298 ms`, cold `usable`
-  **280 ms** vs `299 ms`, warm mount **49.5 ms** vs `50.9 ms`, `bulk` (200 cards) **34.2 ms** vs
-  `44.4 ms`, palette switch **19.3 ms** vs `33.3 ms`, font scale **38.1 ms** vs `47.4 ms`, and
-  lower Java allocations on `edit` (`11.2` vs `12.8 KiB`), `reorder` (`29.6` vs `54.4 KiB`), and
-  `bulk` (`1.16` vs `1.30 MiB`).
-- **iOS `PerigeeUIKit` vs native UIKit / SwiftUI:** 200 cards committed in **335.3 ms** vs
-  `387.1 ms` / `386.5 ms`, `0.0 ms/s` scroll hitch, **3.7 ms/s** burst hitch vs `186.0` /
-  `60.9 ms/s`, `reorder` commit **3.5 ms** vs `71.5` / `13.8 ms`, `bulk` commit **20.5 ms** vs
-  `72.3` / `61.2 ms`, and post-run footprint **32.2 MiB** vs `81.9` / `77.3 MiB`.
-- **Headless Rust engine:** `tap_add` **36.1 µs**, `edit_1_card` **45.8 µs**, `reorder_200`
-  **166.0 µs**, `mount_200_warm` **4.03 ms**, and virtualized 10,000-item `ui.List` mount in
-  **3.44 ms** (34 live nodes, `15.2 µs` same-window scroll).
+- **Android View vs plain Jetpack Compose:** cold `displayed` **153 ms** vs `237 ms`, cold `usable`
+  **226 ms** vs `237 ms`, warm mount **48.4 ms** vs `55.6 ms`, `edit` **17.3 ms** vs `18.0 ms`,
+  `reorder` **19.4 ms** vs `25.6 ms`, `bulk` (200 cards) **28.7 ms** vs `39.9 ms`, palette switch
+  **18.5 ms** vs `29.2 ms`, font scale **33.0 ms** vs `45.7 ms`, settled PSS **35.5 MiB** vs
+  `36.2 MiB` (empty host **13.4 MiB** vs `18.9 MiB`, `0 ms` idle CPU), and lower Java allocations
+  on `edit` (`12.0` vs `12.8 KiB`), `reorder` (`28.0` vs `54.4 KiB`), and `bulk` (`1.11` vs
+  `1.30 MiB`).
+- **iOS `PerigeeUIKit` vs native UIKit / SwiftUI (5 cold runs each):** 200 cards committed in
+  **289.7 ms** vs `386.8 ms` / `387.8 ms`, `0.0 ms/s` scroll hitch (0.0–0.0 across all 5 runs),
+  **3.7 ms/s** burst hitch vs `175.8` / `53.4 ms/s`, `edit` commit **1.9 ms** vs `2.6` / `8.7 ms`,
+  `reorder` commit **3.6 ms** vs `72.3` / `14.2 ms`, `bulk` commit **20.4 ms** vs `73.8` /
+  `56.3 ms`, and post-run footprint **31.9 MiB** vs `81.7` / `77.5 MiB`.
+- **Headless Rust engine:** `tap_add` **35.9 µs**, `edit_1_card` **43.1 µs**, `reorder_200`
+  **165.6 µs**, `mount_200_warm` **4.02 ms**, `mount_1000_warm` **18.70 ms**, and virtualized
+  10,000-item `ui.List` mount in **3.43 ms** (34 live nodes, `14.8 µs` same-window scroll).
 
 ## Quick start
 
