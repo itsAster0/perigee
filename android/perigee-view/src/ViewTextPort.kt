@@ -157,7 +157,7 @@ internal object AndroidViewTextShaper : ViewTextShaper {
         environment: ViewTextEnvironment,
         align: TextAlign,
     ): ViewShapedText {
-        val resolved = resolveTextStyle(recipe, environment.styles)
+        val resolved = resolveTextStyle(recipe, environment.styles, environment.metrics.controls)
         val paint = buildTextPaint(resolved, environment.density, environment.fontScale, environment.displayMetrics)
         val leadingPx = resolved.lineHeightSp?.let {
             spToPx(it, environment.density, environment.fontScale, environment.displayMetrics)
@@ -312,7 +312,7 @@ internal object HeadlessViewTextShaper : ViewTextShaper {
         environment: ViewTextEnvironment,
         align: TextAlign,
     ): ViewShapedText {
-        val resolved = resolveTextStyle(recipe, environment.styles)
+        val resolved = resolveTextStyle(recipe, environment.styles, environment.metrics.controls)
         val plain = buildString { spans.forEach { append(it.text) } }
         val fontPx = spToPx(resolved.fontSizeSp, environment.density, environment.fontScale, null)
         val naturalLineH = ceil(fontPx * 1.25f).toInt().coerceAtLeast(1)

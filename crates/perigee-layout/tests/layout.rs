@@ -11,7 +11,7 @@ use perigee_builtins::components::{button as button_spec, scroll, text as text_s
 use perigee_layout::{
     CacheLimits, IslandOutcome, IslandReport, LayoutFault, MAX_ISLAND_PX, Recovery,
 };
-use perigee_types::env::Metrics;
+use perigee_types::env::{ControlMetrics, Metrics};
 use perigee_types::geometry::Edges;
 use perigee_types::shared::id;
 use perigee_types::text::{MeasureError, TextMetrics, TextRequest, TextWidth};
@@ -487,6 +487,50 @@ fn a_provider_with_wider_padding_reflows() {
             .expect("valid")
     });
     assert_eq!((stage.rect(press).2, stage.rect(after).0), (58, 58));
+}
+
+#[test]
+fn a_size_metric_narrows_the_variant_and_falls_back() {
+    let mut stage = Stage::new(env(400, 400, 1.0));
+    let large = [(button_spec::SIZE, Value::from("large"))];
+    let press = stage.build(|txn| {
+        let root = view(txn, SURFACE, &[(id::ALIGN, "start".into())]);
+        button(txn, root, "Save", &large)
+    });
+    // No `button.filled.large`: the variant metric applies.
+    assert_eq!(stage.rect(press).3, 40);
+
+    let mut metrics = (*controls(2)).clone();
+    let sized = ControlMetrics {
+        inset: Edges {
+            start: 48.0,
+            top: 32.0,
+            end: 48.0,
+            bottom: 32.0,
+        },
+        min_width: 96.0,
+        min_height: 96.0,
+    };
+    metrics
+        .controls
+        .insert("button.filled.large".to_owned(), sized);
+    stage.env.metrics = Arc::new(metrics);
+    stage.again().expect("a layout");
+    assert_eq!(stage.rect(press).3, 96);
+    let asked = stage.port.take();
+    assert!(
+        asked
+            .iter()
+            .any(|it| it.content.style.control.as_deref() == Some("button.filled.large")),
+        "the label is measured as the narrower control"
+    );
+
+    // Back to the default size: the variant metric again.
+    stage.build(|txn| {
+        txn.set(press, button_spec::SIZE, &"small".into())
+            .expect("valid")
+    });
+    assert_eq!(stage.rect(press).3, 40);
 }
 
 #[test]

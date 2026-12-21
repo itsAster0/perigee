@@ -17,6 +17,7 @@ import android.view.MotionEvent
 import android.view.View
 import dev.perigee.api.ColorPart
 import dev.perigee.api.ColorRole
+import dev.perigee.api.ControlLabel
 import dev.perigee.api.ControlMetrics
 import dev.perigee.api.Edges
 import dev.perigee.api.ShapeKind
@@ -70,7 +71,7 @@ class Material3ViewPlugin : PerigeeViewPlugin {
         registrar.component(ViewSearchBarBinding(SEARCH_BAR, DESIGN) { Material3SearchBarView(it) })
         registrar.component(ViewMenuBinding(MENU, DESIGN) { Material3MenuView(it) })
         registrar.component(ViewPickerBinding(PICKER, DESIGN) { Material3PickerView(it) })
-        registrar.component(ViewNavRailBinding(NAV_RAIL, DESIGN) { Material3NavRailView(it) })
+        registrar.component(ViewNavRailBinding(NAV_RAIL, DESIGN, { Material3NavRailView(it) }, M3_NAV_RAIL_COLLAPSED_METRICS))
     }
 
     companion object {
@@ -285,6 +286,95 @@ internal object Material3SurfaceBinding : ViewComponentBinding<ViewProps> {
 
 // --- Material 3 Button (`@perigee/button`) ---
 
+/**
+ * One Material 3 Expressive button size (`ButtonXSmallTokens` … `ButtonXLargeTokens` and
+ * `ButtonDefaults` content padding and type). Heights are the visual container; the frame keeps the
+ * 48dp touch target for the smaller sizes.
+ */
+internal data class Material3ButtonSizeSpec(
+    val heightDp: Float,
+    val horizontalDp: Float,
+    val squareCornerDp: Float,
+    val pressedCornerDp: Float,
+    val iconDp: Float,
+    val iconGapDp: Float,
+    val outlineDp: Float,
+    val label: ControlLabel?,
+) {
+    fun metrics(): ControlMetrics {
+        val minHeight = heightDp.coerceAtLeast(48f)
+        val labelLine = label?.lineHeightSp ?: 20f
+        val vertical = ((heightDp - labelLine) / 2f).coerceAtLeast(6f)
+        return ControlMetrics(
+            inset = Edges(horizontalDp, vertical, horizontalDp, vertical),
+            minWidth = heightDp.coerceAtLeast(48f),
+            minHeight = minHeight,
+            label = label,
+        )
+    }
+
+    companion object {
+        private val XSmall = Material3ButtonSizeSpec(32f, 12f, Material3ShapeScale.MEDIUM_DP, Material3ShapeScale.SMALL_DP, 20f, 4f, 1f, null)
+        private val Small = Material3ButtonSizeSpec(40f, 16f, Material3ShapeScale.MEDIUM_DP, Material3ShapeScale.SMALL_DP, 20f, 8f, 1f, null)
+        private val Medium = Material3ButtonSizeSpec(
+            56f, 24f, Material3ShapeScale.LARGE_DP, Material3ShapeScale.MEDIUM_DP, 24f, 8f, 1f,
+            ControlLabel(sizeSp = 16f, lineHeightSp = 24f, trackingSp = 0.15f, weight = 500),
+        )
+        private val Large = Material3ButtonSizeSpec(
+            96f, 48f, Material3ShapeScale.EXTRA_LARGE_DP, Material3ShapeScale.LARGE_DP, 32f, 12f, 2f,
+            ControlLabel(sizeSp = 24f, lineHeightSp = 32f, trackingSp = 0f, weight = 400),
+        )
+        private val XLarge = Material3ButtonSizeSpec(
+            136f, 64f, Material3ShapeScale.EXTRA_LARGE_DP, Material3ShapeScale.LARGE_DP, 40f, 16f, 3f,
+            ControlLabel(sizeSp = 32f, lineHeightSp = 40f, trackingSp = 0f, weight = 400),
+        )
+
+        fun of(size: ButtonSize): Material3ButtonSizeSpec = when (size) {
+            ButtonSize.Xsmall -> XSmall
+            ButtonSize.Small -> Small
+            ButtonSize.Medium -> Medium
+            ButtonSize.Large -> Large
+            ButtonSize.Xlarge -> XLarge
+        }
+    }
+}
+
+/** `button.<variant>` for the default size, `button.<variant>.<size>` for the others. */
+internal fun material3ButtonMetricKey(variant: ButtonVariant, size: ButtonSize): String =
+    if (size == ButtonSize.Small) variant.metricKey() else "${variant.metricKey()}.${size.name.lowercase()}"
+
+/**
+ * Material 3 Expressive button and toggle button colors (`FilledButtonTokens`,
+ * `TonalButtonTokens`, `OutlinedButtonTokens`): an unchecked toggle sits on the neutral container,
+ * and a checked one takes the variant's selected roles.
+ */
+internal fun resolveMaterial3ButtonColors(props: ButtonProps, theme: ViewTheme): ViewButtonColors {
+    val tokens = Material3ColorTokens.resolve(theme)
+    val plain = resolveButtonColors(props, theme)
+    // `OutlinedButtonTokens.OutlineColor` is `outlineVariant` in Material 3 Expressive.
+    val base = if (props.variant == ButtonVariant.Outlined && !props.destructive && !theme.overrides(ColorRole.Accent)) {
+        plain.copy(border = tokens.outlineVariant)
+    } else {
+        plain
+    }
+    if (props.destructive || !(props.toggle || props.checked)) return base
+    return if (props.checked) {
+        when (props.variant) {
+            ButtonVariant.Filled -> ViewButtonColors(tokens.primary, tokens.onPrimary, null)
+            ButtonVariant.Tonal -> ViewButtonColors(tokens.secondary, tokens.onSecondary, null)
+            ButtonVariant.Outlined -> ViewButtonColors(tokens.inverseSurface, tokens.inverseOnSurface, null)
+            ButtonVariant.Plain -> ViewButtonColors(tokens.primary, tokens.onPrimary, null)
+        }
+    } else {
+        when (props.variant) {
+            ButtonVariant.Filled -> ViewButtonColors(tokens.surfaceContainer, tokens.onSurfaceVariant, null)
+            ButtonVariant.Tonal -> ViewButtonColors(tokens.secondaryContainer, tokens.onSecondaryContainer, null)
+            ButtonVariant.Outlined -> ViewButtonColors(0x00000000, tokens.onSurfaceVariant, tokens.outlineVariant)
+            ButtonVariant.Plain -> base
+        }
+    }
+}
+
 /** Material 3 Expressive full-pill button with shape-morphing press corner radius and native ripple. */
 class Material3ButtonView(context: Context) : View(context) {
     private var props: ButtonProps = ButtonCodec.initial
@@ -359,7 +449,7 @@ class Material3ButtonView(context: Context) : View(context) {
             lastRippleColor = 0
             return
         }
-        val colors = resolveButtonColors(props, themeScope)
+        val colors = resolveMaterial3ButtonColors(props, themeScope)
         val rippleColor = argbWithAlpha(colors.ink, 0.14f)
         val radius = (height / 2f).coerceAtLeast(20f * hostDensity)
         val ripple = foreground as? RippleDrawable
@@ -427,32 +517,16 @@ class Material3ButtonView(context: Context) : View(context) {
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        val baseColors = resolveButtonColors(props, themeScope)
-        val tokens = Material3ColorTokens.resolve(themeScope)
-        val colors = if (props.checked && !props.destructive) {
-            when (props.variant) {
-                ButtonVariant.Tonal, ButtonVariant.Outlined, ButtonVariant.Plain ->
-                    ViewButtonColors(fill = tokens.primary, ink = tokens.onPrimary, border = null)
-                ButtonVariant.Filled -> baseColors
-            }
-        } else {
-            baseColors
-        }
+        val colors = resolveMaterial3ButtonColors(props, themeScope)
         val disabledAlpha = if (props.disabled) 0.38f else 1f
-        val (targetHeightDp, squareCornerDp, pressedCornerDp, iconSizeDp, sizeFontSp) = when (props.size) {
-            ButtonSize.Xsmall -> arrayOf(32f, 12f, 8f, 18f, 14f)
-            ButtonSize.Small -> arrayOf(40f, 12f, 8f, 20f, 14f)
-            ButtonSize.Medium -> arrayOf(56f, 16f, 12f, 24f, 16f)
-            ButtonSize.Large -> arrayOf(96f, 28f, 16f, 32f, 24f)
-            ButtonSize.Xlarge -> arrayOf(136f, 28f, 16f, 40f, 32f)
-        }
-        val visualH = (targetHeightDp * hostDensity).coerceAtMost(h)
+        val spec = Material3ButtonSizeSpec.of(props.size)
+        val visualH = (spec.heightDp * hostDensity).coerceAtMost(h)
         val top = (h - visualH) / 2f
         val bottom = top + visualH
         // Expressive shape: Round (pill) <-> Square (corner scale) morph on `checked` toggle + press morph.
         val isSquareResting = (props.shape == ButtonShape.Square) xor props.checked
-        val restRadius = if (isSquareResting) (squareCornerDp * hostDensity).coerceAtMost(visualH * 0.5f) else visualH * 0.5f
-        val pressedRadius = (pressedCornerDp * hostDensity).coerceAtMost(restRadius)
+        val restRadius = if (isSquareResting) (spec.squareCornerDp * hostDensity).coerceAtMost(visualH * 0.5f) else visualH * 0.5f
+        val pressedRadius = (spec.pressedCornerDp * hostDensity).coerceAtMost(restRadius)
         val radius = restRadius + (pressedRadius - restRadius) * pressMorphProgress.coerceIn(0f, 1f)
 
         if (colors.fill != 0) {
@@ -468,7 +542,7 @@ class Material3ButtonView(context: Context) : View(context) {
 
         val border = when {
             isFocused -> (2f * hostDensity) to themeScope.resolve(ColorRole.Accent, ColorPart.Fill)
-            colors.border != null -> (1f * hostDensity) to argbWithAlpha(colors.border, disabledAlpha)
+            colors.border != null -> (spec.outlineDp * hostDensity) to argbWithAlpha(colors.border, disabledAlpha)
             else -> null
         }
         if (border != null) {
@@ -482,16 +556,20 @@ class Material3ButtonView(context: Context) : View(context) {
         }
 
         val env = textEnv
-        val style = resolveTextStyle(props.variant.textRecipe(), env?.styles ?: Material3ViewPlugin.TEXT_STYLES)
-        val fontSp = if (props.size == ButtonSize.Small || props.size == ButtonSize.Xsmall) style.fontSizeSp else sizeFontSp
-        labelPaint.textSize = spToPx(fontSp, hostDensity, env?.fontScale ?: 1f, env?.displayMetrics)
+        val style = resolveTextStyle(
+            props.variant.textRecipe().copy(control = material3ButtonMetricKey(props.variant, props.size)),
+            env?.styles ?: Material3ViewPlugin.TEXT_STYLES,
+            env?.metrics?.controls ?: Material3ButtonBinding.metrics,
+        )
+        labelPaint.textSize = spToPx(style.fontSizeSp, hostDensity, env?.fontScale ?: 1f, env?.displayMetrics)
         labelPaint.typeface = resolvedLabelTypeface(env, style.fontWeight)
+        labelPaint.letterSpacing = if (style.fontSizeSp > 0f) style.letterSpacingSp / style.fontSizeSp else 0f
         labelPaint.color = argbWithAlpha(colors.ink, disabledAlpha)
         val fm = labelPaint.fontMetrics
         val baseline = h / 2f - (fm.ascent + fm.descent) / 2f
         if (props.icon.isNotEmpty()) {
-            val iconPx = (iconSizeDp * hostDensity).coerceAtMost(visualH * 0.58f)
-            val gap = 8f * hostDensity
+            val iconPx = (spec.iconDp * hostDensity).coerceAtMost(visualH * 0.58f)
+            val gap = spec.iconGapDp * hostDensity
             val textW = labelPaint.measureText(props.label)
             val totalW = iconPx + gap + textW
             val startX = (w - totalW) * 0.5f
@@ -515,14 +593,24 @@ internal object Material3ButtonBinding : ViewComponentBinding<ButtonProps> {
     override val behaviors = listOf("accessible_name", "disabled", "focus", "keyboard", "press")
     override val variants = ButtonVariant.entries.map { it.name.lowercase() }
 
-    /** Material 3 pill button proportions (distinct from android-view and retro for live swap verification). */
-    override val metrics: Map<String, ControlMetrics> = ButtonVariant.entries.associate { variant ->
-        val horizontal = if (variant == ButtonVariant.Plain) 12f else 24f
-        variant.metricKey() to ControlMetrics(
-            inset = Edges(horizontal, 10f, horizontal, 10f),
-            minWidth = 64f,
-            minHeight = 48f,
-        )
+    /**
+     * Material 3 pill button proportions (distinct from android-view and retro for live swap
+     * verification), plus `button.<variant>.<size>` frames and label type for the Expressive sizes.
+     */
+    override val metrics: Map<String, ControlMetrics> = buildMap {
+        for (variant in ButtonVariant.entries) {
+            val horizontal = if (variant == ButtonVariant.Plain) 12f else 24f
+            put(
+                variant.metricKey(),
+                ControlMetrics(inset = Edges(horizontal, 10f, horizontal, 10f), minWidth = 64f, minHeight = 48f),
+            )
+            for (size in ButtonSize.entries) {
+                val spec = Material3ButtonSizeSpec.of(size)
+                val key = material3ButtonMetricKey(variant, size)
+                if (key == variant.metricKey()) continue
+                put(key, spec.metrics())
+            }
+        }
     }
 
     override fun createView(context: Context): View = Material3ButtonView(context)
@@ -761,7 +849,7 @@ class Material3SliderView(context: Context) : View(context) {
     }
 
     private fun valueForX(x: Float): Double {
-        val pad = 10f * hostDensity
+        val pad = 2f * hostDensity // half the 4dp handle, matching the drawn track
         val usable = (width - pad * 2f).coerceAtLeast(1f)
         val fraction = ((x - pad) / usable).coerceIn(0f, 1f).toDouble()
         val (lo, hi) = viewSliderRange(props.min, props.max)
@@ -801,49 +889,57 @@ class Material3SliderView(context: Context) : View(context) {
         val current = (draggingValue ?: props.value).coerceIn(lo, hi)
         val fraction = ((current - lo) / (hi - lo)).toFloat().coerceIn(0f, 1f)
 
-        val pad = 10f * hostDensity
-        val trackStart = pad
-        val trackEnd = (w - pad).coerceAtLeast(trackStart)
+        // `SliderTokens`: 16dp track, 4×44dp handle (2dp while dragged), 6dp handle gap, 2dp
+        // inside corners next to the handle and a 4dp stop indicator at the track end.
+        val handleWRest = 4f * hostDensity
+        val trackStart = handleWRest / 2f
+        val trackEnd = (w - handleWRest / 2f).coerceAtLeast(trackStart)
         val trackCenterY = h / 2f
-        val trackH = 12f * hostDensity
+        val trackH = (16f * hostDensity).coerceAtMost(h)
         val trackR = trackH / 2f
-        val handleW = if (draggingValue != null) 2f * hostDensity else 4f * hostDensity
-        val handleH = (32f * hostDensity).coerceAtMost(h - 4f * hostDensity)
+        val insideR = 2f * hostDensity
+        val handleW = if (draggingValue != null) 2f * hostDensity else handleWRest
+        val handleH = (44f * hostDensity).coerceAtMost(h)
         val gap = 6f * hostDensity
         val handleCx = trackStart + fraction * (trackEnd - trackStart)
 
-        val accent = themeScope.resolve(ColorRole.Accent, ColorPart.Fill)
-        val tonal = themeScope.palette.tonal
+        val tokens = Material3ColorTokens.resolve(themeScope)
+        val accent = tokens.primary
+        val tonal = tokens.secondaryContainer
+        val tickR = 2f * hostDensity
 
-        // Active track segment (left of handle gap).
-        val activeRight = (handleCx - gap).coerceAtLeast(trackStart)
+        // Active track segment (left of handle gap): full outer corners, small inside corners.
+        val activeRight = (handleCx - handleW / 2f - gap).coerceAtLeast(trackStart)
         if (activeRight > trackStart) {
             paint.color = argbWithAlpha(accent, fade)
-            rectF.set(trackStart, trackCenterY - trackR, activeRight, trackCenterY + trackR)
-            canvas.drawRoundRect(rectF, trackR, trackR, paint)
+            drawTrackSegment(canvas, trackStart, activeRight, trackCenterY, trackR, trackR, insideR)
         }
 
         // Inactive track segment (right of handle gap).
-        val inactiveLeft = (handleCx + gap).coerceAtMost(trackEnd)
+        val inactiveLeft = (handleCx + handleW / 2f + gap).coerceAtMost(trackEnd)
         if (trackEnd > inactiveLeft) {
             paint.color = argbWithAlpha(tonal, fade)
-            rectF.set(inactiveLeft, trackCenterY - trackR, trackEnd, trackCenterY + trackR)
-            canvas.drawRoundRect(rectF, trackR, trackR, paint)
+            drawTrackSegment(canvas, inactiveLeft, trackEnd, trackCenterY, trackR, insideR, trackR)
         }
 
-        // Stop dots for discrete stepped sliders.
+        // Ticks: `secondaryContainer` on the active track and `primary` on the inactive one.
         val step = props.step
+        val hiddenNearHandle = handleW / 2f + gap + tickR
         if (step != null && step.isFinite() && step > 0.0) {
             val intervals = viewSliderIntervals(props.min, props.max, step).coerceAtMost(24)
-            val dotR = 2f * hostDensity
+            val inset = trackR
             for (i in 0..intervals) {
-                val x = trackStart + (i.toFloat() / intervals.toFloat()) * (trackEnd - trackStart)
-                if (kotlin.math.abs(x - handleCx) < gap + dotR) continue
-                paint.color = argbWithAlpha(
-                    if (x < handleCx) themeScope.resolve(ColorRole.Accent, ColorPart.Ink) else accent,
-                    fade * 0.7f,
-                )
-                canvas.drawCircle(x, trackCenterY, dotR, paint)
+                val x = trackStart + inset + (i.toFloat() / intervals.toFloat()) * (trackEnd - trackStart - inset * 2f)
+                if (kotlin.math.abs(x - handleCx) < hiddenNearHandle) continue
+                paint.color = argbWithAlpha(if (x < handleCx) tonal else accent, fade)
+                canvas.drawCircle(x, trackCenterY, tickR, paint)
+            }
+        } else {
+            // Continuous sliders keep one stop indicator at the end of the track.
+            val stopX = trackEnd - trackR
+            if (stopX - handleCx >= hiddenNearHandle) {
+                paint.color = argbWithAlpha(accent, fade)
+                canvas.drawCircle(stopX, trackCenterY, tickR, paint)
             }
         }
 
@@ -851,6 +947,31 @@ class Material3SliderView(context: Context) : View(context) {
         paint.color = argbWithAlpha(accent, fade)
         rectF.set(handleCx - handleW / 2f, trackCenterY - handleH / 2f, handleCx + handleW / 2f, trackCenterY + handleH / 2f)
         canvas.drawRoundRect(rectF, handleW / 2f, handleW / 2f, paint)
+    }
+
+    private val trackPath = Path()
+    private val trackRadii = FloatArray(8)
+
+    private fun drawTrackSegment(
+        canvas: Canvas,
+        left: Float,
+        right: Float,
+        centerY: Float,
+        halfHeight: Float,
+        startRadius: Float,
+        endRadius: Float,
+    ) {
+        val width = right - left
+        val start = startRadius.coerceAtMost(width / 2f)
+        val end = endRadius.coerceAtMost(width / 2f)
+        trackRadii[0] = start; trackRadii[1] = start
+        trackRadii[2] = end; trackRadii[3] = end
+        trackRadii[4] = end; trackRadii[5] = end
+        trackRadii[6] = start; trackRadii[7] = start
+        trackPath.reset()
+        rectF.set(left, centerY - halfHeight, right, centerY + halfHeight)
+        trackPath.addRoundRect(rectF, trackRadii, Path.Direction.CW)
+        canvas.drawPath(trackPath, paint)
     }
 }
 

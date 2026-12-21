@@ -145,6 +145,52 @@ fn tabs_and_nested_screen_reserve_non_overlapping_chrome_at_scaled_density() {
 }
 
 #[test]
+fn docked_tabs_use_their_own_metric_and_fall_back_to_the_bar() {
+    let mut stage = Stage::new(nav_env(400, 800, 1.0));
+    let (tab_node, content) = stage.build(|txn| {
+        let t = node(
+            txn,
+            SURFACE,
+            tabs::NAME,
+            &[
+                (tabs::LABELS, "One|Two".into()),
+                (tabs::BAR_STYLE, "docked".into()),
+            ],
+        );
+        let c = node(txn, t, view::NAME, &[(id::GROW, n(1.0))]);
+        (t, c)
+    });
+    // No `tabs.bar.docked`: the plain bar metric applies.
+    assert_eq!(stage.rect(content), (0, 0, 400, 720));
+
+    let mut metrics = (*stage.env.metrics).clone();
+    metrics.controls.insert(
+        "tabs.bar.docked".to_owned(),
+        ControlMetrics {
+            inset: Edges {
+                start: 0.0,
+                top: 0.0,
+                end: 0.0,
+                bottom: 64.0,
+            },
+            min_width: 0.0,
+            min_height: 64.0,
+        },
+    );
+    metrics.generation = 2;
+    stage.env.metrics = Arc::new(metrics);
+    stage.again().expect("a layout");
+    assert_eq!(stage.rect(content), (0, 0, 400, 736));
+
+    // Floating has no narrower metric here, so it keeps the plain bar.
+    stage.build(|txn| {
+        txn.set(tab_node, tabs::BAR_STYLE, &"floating".into())
+            .unwrap();
+    });
+    assert_eq!(stage.rect(content), (0, 0, 400, 720));
+}
+
+#[test]
 fn tabs_with_only_delimiters_and_spaces_reserves_no_bottom_bar() {
     let mut stage = Stage::new(nav_env(360, 640, 1.0));
     let (tab_node, body) = stage.build(|txn| {
@@ -251,6 +297,7 @@ fn custom_framed_container_supports_choice_variants_and_unconditional_chrome() {
             by: Some(PropId(1)),
             edge_to_edge: None,
             visible: None,
+            refine: None,
         }),
         a11y: A11ySpec {
             role: A11yRole::None,
@@ -394,6 +441,7 @@ fn custom_delimited_framed_container_uses_schema_predicate_without_metric_specia
             by: None,
             edge_to_edge: None,
             visible: None,
+            refine: None,
         }),
         a11y: A11ySpec {
             role: A11yRole::None,
@@ -424,6 +472,7 @@ fn custom_delimited_framed_container_uses_schema_predicate_without_metric_specia
             by: None,
             edge_to_edge: None,
             visible: None,
+            refine: None,
         }),
         a11y: A11ySpec {
             role: A11yRole::None,

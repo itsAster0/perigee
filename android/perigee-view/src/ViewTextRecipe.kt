@@ -133,13 +133,30 @@ class ViewTextEnvironment internal constructor(
  * [TextRecipe.size] overrides the role size (falling back to [ViewTextStyles.trackingForSizeSp]
  * or `0f` unless [TextRecipe.tracking] is explicitly set).
  */
-fun resolveTextStyle(recipe: TextRecipe, styles: ViewTextStyles): ResolvedTextStyle {
-    val role = when (recipe.role) {
+fun resolveTextStyle(
+    recipe: TextRecipe,
+    styles: ViewTextStyles,
+    controls: Map<String, ControlMetrics> = emptyMap(),
+): ResolvedTextStyle {
+    val base = when (recipe.role) {
         TypeRole.Body -> styles.body
         TypeRole.Title -> styles.title
         TypeRole.Label -> styles.label
         TypeRole.Display -> styles.display
         TypeRole.Headline -> styles.headline
+    }
+    // A control that draws its label in its own type, such as a large button, keeps the role's
+    // typeface and features but takes its size, line height, tracking and weight.
+    val label = recipe.control?.let { controls[it]?.label }
+    val role = if (label == null) {
+        base
+    } else {
+        base.copy(
+            fontSizeSp = label.sizeSp,
+            lineHeightSp = label.lineHeightSp,
+            letterSpacingSp = label.trackingSp,
+            fontWeight = label.weight,
+        )
     }
     val fontSizeSp = recipe.size?.toFloat() ?: role.fontSizeSp
     val lineHeightSp = recipe.leading?.toFloat() ?: if (recipe.size == null) role.lineHeightSp else null

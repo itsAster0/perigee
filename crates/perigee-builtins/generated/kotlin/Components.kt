@@ -31,12 +31,13 @@ public data class ButtonProps(
     val shape: ButtonShape = ButtonShape.Round,
     val icon: String = "",
     val checked: Boolean = false,
+    val toggle: Boolean = false,
 )
 
 public object ButtonCodec : ComponentCodec<ButtonProps> {
     override val name: String = "@perigee/button"
     override val version: String = "1.0"
-    override val fingerprint: Long = 3133571379717165871L
+    override val fingerprint: Long = 3591995659833300239L
     override val initial: ButtonProps = ButtonProps()
     public const val ON_PRESS: Int = 1
 
@@ -49,6 +50,7 @@ public object ButtonCodec : ComponentCodec<ButtonProps> {
         6 -> props.copy(shape = value.choice(ButtonShape.entries))
         7 -> props.copy(icon = value.string())
         8 -> props.copy(checked = value.bool())
+        9 -> props.copy(toggle = value.bool())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -61,6 +63,7 @@ public object ButtonCodec : ComponentCodec<ButtonProps> {
         6 -> props.copy(shape = initial.shape)
         7 -> props.copy(icon = initial.icon)
         8 -> props.copy(checked = initial.checked)
+        9 -> props.copy(toggle = initial.toggle)
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1054,6 +1057,8 @@ public object SwitchCodec : ComponentCodec<SwitchProps> {
     public fun onChange(checked: Boolean): EventPayload = EventPayload.of(ON_CHANGE, 1 to checked)
 }
 
+public enum class TabsBarStyle { Floating, Docked }
+
 /** A native bottom navigation tab container. */
 public data class TabsProps(
     val selected: String = "",
@@ -1062,12 +1067,13 @@ public data class TabsProps(
     val badges: String = "",
     val barVisible: Boolean = true,
     val barBottomMargin: Double = 10.0,
+    val barStyle: TabsBarStyle = TabsBarStyle.Floating,
 )
 
 public object TabsCodec : ComponentCodec<TabsProps> {
     override val name: String = "@perigee/tabs"
     override val version: String = "1.0"
-    override val fingerprint: Long = 5925326184314635433L
+    override val fingerprint: Long = 5249159951384479651L
     override val initial: TabsProps = TabsProps()
     public const val ON_SELECT: Int = 1
 
@@ -1078,6 +1084,7 @@ public object TabsCodec : ComponentCodec<TabsProps> {
         4 -> props.copy(badges = value.string())
         5 -> props.copy(barVisible = value.bool())
         6 -> props.copy(barBottomMargin = value.number())
+        7 -> props.copy(barStyle = value.choice(TabsBarStyle.entries))
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1088,6 +1095,7 @@ public object TabsCodec : ComponentCodec<TabsProps> {
         4 -> props.copy(badges = initial.badges)
         5 -> props.copy(barVisible = initial.barVisible)
         6 -> props.copy(barBottomMargin = initial.barBottomMargin)
+        7 -> props.copy(barStyle = initial.barStyle)
         else -> throw UnknownPropException(name, id)
     }
 

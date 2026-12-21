@@ -4,11 +4,24 @@ public data class Edges<T>(val start: T, val top: T, val end: T, val bottom: T)
 
 public enum class Contrast { Standard, Medium, High }
 
+/**
+ * The type a control draws its label in, when it differs from the label role, such as the
+ * 24sp label of a large Material button. Measuring and drawing both read it. Sizes are in sp.
+ */
+public data class ControlLabel(
+    val sizeSp: Float,
+    val lineHeightSp: Float,
+    val trackingSp: Float,
+    val weight: Int,
+)
+
 /** The size of one native control, in logical units. */
 public data class ControlMetrics(
     val inset: Edges<Float> = Edges(0f, 0f, 0f, 0f),
     val minWidth: Float = 0f,
     val minHeight: Float = 0f,
+    /** Stays on the host: the engine sees only the frame. */
+    val label: ControlLabel? = null,
 )
 
 /** One value never changes after it is published. A change gets a new `generation`. */

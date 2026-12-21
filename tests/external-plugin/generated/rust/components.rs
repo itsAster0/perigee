@@ -38,7 +38,7 @@ pub mod chip {
                 EventSpec { id: EventId(1), name: "on_press".into(), payload: vec![], positional: false },
             ],
             children: ChildRule::None,
-            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, tabular_nums: None, frame: Some(Frame { metric: "chip".into(), by: None }) }),
+            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, tabular_nums: None, frame: Some(Frame { metric: "chip".into(), by: None, refine: None }) }),
             a11y: A11ySpec { role: A11yRole::Button, name_from: Some(PropId(1)) },
             platforms: vec![Platform::Android],
             behaviors: vec!["accessible_name".into(), "focus".into(), "keyboard".into(), "press".into()],

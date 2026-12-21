@@ -144,6 +144,9 @@ pub struct Frame {
     /// The name in `Metrics`. The current variant is appended, as in `button.filled`.
     pub metric: Name,
     pub by: Option<PropId>,
+    /// An optional choice that narrows the metric further, as in `button.filled.large`. A host
+    /// that lacks the narrower metric falls back to the one without it.
+    pub refine: Option<PropId>,
 }
 
 /// Predicate deciding when a container's native chrome inset applies.
@@ -202,6 +205,9 @@ pub struct ContainerFrame {
     pub edge_to_edge: Option<PropId>,
     /// Optional geometry bool prop that hides the chrome inset when `false` while keeping content mounted.
     pub visible: Option<PropId>,
+    /// Optional geometry choice prop narrowing the metric, as in `tabs.bar.docked`. A host that
+    /// lacks the narrower metric falls back to the one without it.
+    pub refine: Option<PropId>,
 }
 
 /// Which props decide the size of some text. Break strategy and hyphenation are missing on

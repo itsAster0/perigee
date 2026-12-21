@@ -47,7 +47,7 @@ export type ButtonProps = {
 	read disabled: component.Value<boolean>?,
 	-- The action deletes or can't be undone. Any variant can be destructive.
 	read destructive: component.Value<boolean>?,
-	-- Material 3 Expressive button size scale.
+	-- Material 3 Expressive button size scale. A host that sizes buttons publishes `button.<variant>.<size>` metrics.
 	read size: component.Value<"xsmall" | "small" | "medium" | "large" | "xlarge">?,
 	-- Resting shape: round (pill) or square (rounded corner scale).
 	read shape: component.Value<"round" | "square">?,
@@ -55,6 +55,8 @@ export type ButtonProps = {
 	read icon: component.Value<string>?,
 	-- Toggle checked state with expressive shape and color morph.
 	read checked: component.Value<boolean>?,
+	-- Draw as a toggle button. Unchecked, it uses the neutral container; `checked` selects it.
+	read toggle: component.Value<boolean>?,
 	read on_press: (() -> ())?,
 	read style: component.Value<ButtonStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -1714,6 +1716,8 @@ export type TabsProps = {
 	read bar_visible: component.Value<boolean>?,
 	-- Extra bottom margin in logical units between the floating tab bar and the bottom safe-area inset.
 	read bar_bottom_margin: component.Value<number>?,
+	-- How the bar sits: a floating capsule over the content, or a docked bar along the bottom edge that reserves its height. A host without a docked bar draws its own.
+	read bar_style: component.Value<"floating" | "docked">?,
 	read on_select: (({ read tab: (string) }) -> ())?,
 	read style: component.Value<TabsStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -2063,7 +2067,7 @@ table.freeze(_style_2)
 return table.freeze({
 	Button = component.define({
 		name = "@perigee/button",
-		fingerprint = "2b7cae91465f532f",
+		fingerprint = "31d955057b1bd50f",
 		children = "none",
 		props = {
 			label = { 1 },
@@ -2074,6 +2078,7 @@ return table.freeze({
 			shape = { 6 },
 			icon = { 7 },
 			checked = { 8 },
+			toggle = { 9 },
 		},
 		required = { "label" },
 		style = _style_0,
@@ -2488,7 +2493,7 @@ return table.freeze({
 	}) :: (SwitchProps) -> component.Node,
 	Tabs = component.define({
 		name = "@perigee/tabs",
-		fingerprint = "523afcc55a6504a9",
+		fingerprint = "48d8c32a1f7a87a3",
 		children = "many",
 		props = {
 			selected = { 1 },
@@ -2497,6 +2502,7 @@ return table.freeze({
 			badges = { 4 },
 			bar_visible = { 5 },
 			bar_bottom_margin = { 6 },
+			bar_style = { 7 },
 		},
 		required = {  },
 		style = _style_2,

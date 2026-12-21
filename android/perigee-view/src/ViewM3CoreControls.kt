@@ -281,7 +281,7 @@ open class PerigeeIconButtonView(context: Context) : View(context) {
     }
 }
 
-/** Material 3 Expressive IconButton with circle <-> 12dp rounded-square spring morph and ripple. */
+/** Material 3 Expressive IconButton: circle at rest, 12dp square when selected, 8dp while pressed. */
 class Material3IconButtonView(context: Context) : PerigeeIconButtonView(context) {
     private var morphProgress: Float = 0f
     private var morphAnimator: ValueAnimator? = null
@@ -348,7 +348,8 @@ class Material3IconButtonView(context: Context) : PerigeeIconButtonView(context)
         val circle = visualSize * 0.5f
         val square = (Material3ShapeScale.MEDIUM_DP * hostDensity).coerceAtMost(circle)
         val base = if (props.selected) square else circle
-        val pressedTarget = if (props.selected) (Material3ShapeScale.SMALL_DP * hostDensity).coerceAtMost(circle) else square
+        // `SmallIconButtonTokens.PressedContainerShape` is `CornerSmall` (8dp) in both states.
+        val pressedTarget = (Material3ShapeScale.SMALL_DP * hostDensity).coerceAtMost(circle)
         return base + (pressedTarget - base) * morphProgress
     }
 }

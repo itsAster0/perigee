@@ -297,12 +297,13 @@ fn rust_measure(measure: &Measure) -> String {
         Measure::Container => "Measure::Container".to_owned(),
         Measure::Overlay => "Measure::Overlay".to_owned(),
         Measure::FramedContainer(frame) => format!(
-            "Measure::FramedContainer(ContainerFrame {{ metric: {:?}.into(), when: {}, by: {}, edge_to_edge: {}, visible: {} }})",
+            "Measure::FramedContainer(ContainerFrame {{ metric: {:?}.into(), when: {}, by: {}, edge_to_edge: {}, visible: {}, refine: {} }})",
             frame.metric,
             rust_frame_when(&frame.when),
             rust_id(frame.by),
             rust_id(frame.edge_to_edge),
             rust_id(frame.visible),
+            rust_id(frame.refine),
         ),
         Measure::Fixed(metric) => format!("Measure::Fixed({metric:?}.into())"),
         Measure::FixedProp { metric, size } => format!(
@@ -322,8 +323,9 @@ fn rust_recipe(recipe: &TextRecipe) -> String {
     };
     let frame = recipe.frame.as_ref().map_or("None".to_owned(), |frame| {
         let by = rust_id(frame.by);
+        let refine = rust_id(frame.refine);
         format!(
-            "Some(Frame {{ metric: {:?}.into(), by: {by} }})",
+            "Some(Frame {{ metric: {:?}.into(), by: {by}, refine: {refine} }})",
             frame.metric
         )
     });

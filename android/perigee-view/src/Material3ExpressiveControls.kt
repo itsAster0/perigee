@@ -44,6 +44,7 @@ import dev.perigee.builtins.generated.SheetProps
 import dev.perigee.builtins.generated.SplitButtonCodec
 import dev.perigee.builtins.generated.SplitButtonProps
 import dev.perigee.builtins.generated.SplitButtonVariant
+import dev.perigee.builtins.generated.TabsBarStyle
 import dev.perigee.builtins.generated.TabsCodec
 import dev.perigee.builtins.generated.TabsProps
 import dev.perigee.builtins.generated.TextInputCodec
@@ -174,6 +175,31 @@ internal val M3_TABS_BAR_METRICS = ControlMetrics(
     minWidth = 0f,
     minHeight = 0f,
 )
+
+/** `NavigationBarTokens.ContainerHeight`: the docked (short) navigation bar. */
+internal const val M3_DOCKED_TAB_BAR_HEIGHT_DP: Float = 64f
+
+/** A docked bar reserves its own height, so content ends above it. */
+internal val M3_DOCKED_TABS_BAR_METRICS = ControlMetrics(
+    inset = Edges(0f, 0f, 0f, M3_DOCKED_TAB_BAR_HEIGHT_DP),
+    minWidth = 0f,
+    minHeight = M3_DOCKED_TAB_BAR_HEIGHT_DP,
+)
+
+/**
+ * The docked bar's rect: full width and 64dp tall, lifted above the part of the view that sits
+ * under the system navigation bar ([navOverlapPx]) while its container still fills that part.
+ */
+internal fun computeDockedBarBounds(
+    viewWidthPx: Float,
+    viewHeightPx: Float,
+    density: Float,
+    navOverlapPx: Float,
+): FloatingPillBounds {
+    val barH = M3_DOCKED_TAB_BAR_HEIGHT_DP * density
+    val bottom = (viewHeightPx - navOverlapPx.coerceAtLeast(0f)).coerceAtLeast(barH.coerceAtMost(viewHeightPx))
+    return FloatingPillBounds(0f, (bottom - barH).coerceAtLeast(0f), viewWidthPx, bottom)
+}
 
 internal data class Material3TabActivePillStyle(
     val fill: Int,
@@ -351,19 +377,39 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
         return rawBottom.toFloat().coerceIn(0f, maxReserve)
     }
 
+    private val docked: Boolean get() = props.barStyle == TabsBarStyle.Docked
+
+    /** How far this view reaches under the system navigation bar, in pixels. */
+    private fun navOverlapPx(): Float {
+        val navBottom = bottomSafeAreaPx()
+        if (navBottom <= 0f) return 0f
+        val root = rootView ?: return 0f
+        val location = IntArray(2)
+        getLocationInWindow(location)
+        val windowBottom = root.height.toFloat()
+        val viewBottom = location[1] + height.toFloat()
+        return (viewBottom - (windowBottom - navBottom)).coerceIn(0f, navBottom)
+    }
+
     private fun floatingCapsule(): FloatingPillBounds =
-        computeFloatingPillBounds(
-            width.toFloat(),
-            height.toFloat(),
-            tabs.size,
-            hostDensity,
-            bottomSafeAreaPx(),
-            props.barBottomMargin.toFloat(),
-        )
+        if (docked) {
+            computeDockedBarBounds(width.toFloat(), height.toFloat(), hostDensity, navOverlapPx())
+        } else {
+            computeFloatingPillBounds(
+                width.toFloat(),
+                height.toFloat(),
+                tabs.size,
+                hostDensity,
+                bottomSafeAreaPx(),
+                props.barBottomMargin.toFloat(),
+            )
+        }
+
+    private fun cellInsetPx(): Float = if (docked) 0f else 5f * hostDensity
 
     private fun tabIndexAt(x: Float, capsule: FloatingPillBounds): Int {
         if (tabs.isEmpty() || capsule.width <= 0f) return -1
-        val inset = 5f * hostDensity
+        val inset = cellInsetPx()
         val innerLeft = capsule.left + inset
         val innerW = (capsule.width - inset * 2f).coerceAtLeast(1f)
         val cellW = innerW / tabs.size.toFloat()
@@ -373,7 +419,7 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
 
     private fun continuousTabPosition(x: Float, capsule: FloatingPillBounds): Float {
         if (tabs.size <= 1 || capsule.width <= 0f) return 0f
-        val inset = 5f * hostDensity
+        val inset = cellInsetPx()
         val innerLeft = capsule.left + inset
         val innerW = (capsule.width - inset * 2f).coerceAtLeast(1f)
         val cellW = innerW / tabs.size.toFloat()
@@ -382,7 +428,7 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
     }
 
     private fun isPointInFloatingBar(x: Float, y: Float, capsule: FloatingPillBounds): Boolean =
-        isPointInFloatingPill(x, y, capsule, hostDensity)
+        if (docked) y >= capsule.top && y <= height.toFloat() else isPointInFloatingPill(x, y, capsule, hostDensity)
 
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
         if (!tabsBarInteractive(props.barVisible, tabs.size) || width <= 0 || height <= 0) {
@@ -475,6 +521,10 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
 
         val theme = themeScope
         if (theme == null || tabs.isEmpty() || barVisibilityProgress <= 0.001f || width <= 0 || height <= 0) return
+        if (docked) {
+            drawDockedBar(canvas, theme)
+            return
+        }
 
         val capsule = computeFloatingPillBounds(
             width.toFloat(),
@@ -639,6 +689,112 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
         }
         canvas.restoreToCount(barSave)
     }
+
+    /**
+     * Material 3 Expressive docked short navigation bar (`ShortNavigationBar`,
+     * `NavigationBarTokens`, `NavigationBarVerticalItemTokens`): a flat 64dp `surfaceContainer`
+     * bar; each item stacks a 56×32dp `secondaryContainer` indicator around a 24dp icon, 4dp of
+     * space and a Label Medium label, with 6dp above and below. The indicator grows in from its
+     * centre as the selection arrives.
+     */
+    private fun drawDockedBar(canvas: Canvas, theme: ViewTheme) {
+        val bar = computeDockedBarBounds(width.toFloat(), height.toFloat(), hostDensity, navOverlapPx())
+        val barSave = canvas.save()
+        if (barVisibilityProgress < 0.999f) {
+            canvas.translate(0f, (1f - barVisibilityProgress) * (height - bar.top))
+        }
+        val tokens = Material3ColorTokens.resolve(theme)
+        barPaint.color = tokens.surfaceContainer
+        canvas.drawRect(0f, bar.top, width.toFloat(), height.toFloat(), barPaint)
+
+        val cellW = bar.width / tabs.size.toFloat()
+        val selectedIndex = tabs.indexOf(props.selected)
+        val hasAnyIcon = tabIcons.any { it.isNotEmpty() }
+        val fontScale = textEnv?.fontScale ?: 1f
+        labelPaint.textSize = spToPx(12f, hostDensity, fontScale, textEnv?.displayMetrics)
+        labelPaint.letterSpacing = 0.5f / 12f
+        val fm = labelPaint.fontMetrics
+        val indicatorW = 56f * hostDensity
+        val indicatorH = 32f * hostDensity
+        val iconSize = 24f * hostDensity
+        val indicatorTop = bar.top + 6f * hostDensity
+        val labelCenterY = indicatorTop + indicatorH + 4f * hostDensity + 8f * hostDensity
+        val maxTextW = (cellW - 8f * hostDensity).coerceAtLeast(0f)
+        val arrival = if (animatedTabIndex >= 0f && selectedIndex >= 0) {
+            (1f - abs(animatedTabIndex - selectedIndex)).coerceIn(0f, 1f)
+        } else {
+            1f
+        }
+
+        for (i in tabs.indices) {
+            val selected = i == selectedIndex
+            val visualIndex = if (rtlMirror) tabs.lastIndex - i else i
+            val cx = cellW * (visualIndex + 0.5f)
+            val iconName = tabIcons.getOrNull(i).orEmpty()
+            val showIcon = hasAnyIcon && iconName.isNotEmpty()
+            val label = tabs[i]
+            labelPaint.typeface = resolvedLabelTypeface(textEnv, if (selected) 700 else 500)
+            val drawn = TextUtils.ellipsize(label, labelPaint, maxTextW, TextUtils.TruncateAt.END).toString()
+            // Labels without icons sit inside the indicator, centred in the bar.
+            val pillCy = if (showIcon) indicatorTop + indicatorH / 2f else bar.centerY
+            val pillW = if (showIcon) indicatorW else (labelPaint.measureText(drawn) + 32f * hostDensity).coerceAtMost(cellW)
+
+            if (selected || (pressedTabIndex == i && !scrubbing)) {
+                val grow = if (selected) arrival else 1f
+                val halfW = pillW / 2f * grow
+                indicatorRect.set(cx - halfW, pillCy - indicatorH / 2f, cx + halfW, pillCy + indicatorH / 2f)
+                indicatorPaint.color = if (selected) tokens.secondaryContainer else argbWithAlpha(tokens.onSurface, 0.08f)
+                canvas.drawRoundRect(indicatorRect, indicatorH / 2f, indicatorH / 2f, indicatorPaint)
+            }
+
+            val iconInk = if (selected) tokens.onSecondaryContainer else tokens.onSurfaceVariant
+            val labelInk = if (selected) tokens.secondary else tokens.onSurfaceVariant
+            if (showIcon) {
+                ViewVectorIcons.draw(
+                    canvas = canvas,
+                    name = iconName,
+                    cx = cx,
+                    cy = pillCy,
+                    sizePx = iconSize,
+                    color = iconInk,
+                    filled = selected,
+                    paint = iconPaint,
+                    textPaint = labelPaint,
+                    path = iconPath,
+                    rect = iconRect,
+                )
+                labelPaint.textSize = spToPx(12f, hostDensity, fontScale, textEnv?.displayMetrics)
+                labelPaint.typeface = resolvedLabelTypeface(textEnv, if (selected) 700 else 500)
+                labelPaint.color = labelInk
+                canvas.drawText(drawn, cx, labelCenterY - (fm.ascent + fm.descent) / 2f, labelPaint)
+            } else {
+                labelPaint.color = if (selected) tokens.onSecondaryContainer else tokens.onSurfaceVariant
+                canvas.drawText(drawn, cx, pillCy - (fm.ascent + fm.descent) / 2f, labelPaint)
+            }
+
+            val badgeText = tabBadges.getOrNull(i).orEmpty()
+            if (badgeText.isNotEmpty()) {
+                val bx = cx + (if (showIcon) iconSize / 2f else pillW / 2f - 8f * hostDensity)
+                val by = pillCy - (if (showIcon) iconSize / 2f else indicatorH / 2f) + 2f * hostDensity
+                badgePaint.color = theme.resolve(dev.perigee.api.ColorRole.Critical, dev.perigee.api.ColorPart.Fill)
+                if (badgeText == "•" || badgeText == ".") {
+                    canvas.drawCircle(bx, by, 3f * hostDensity, badgePaint)
+                } else {
+                    badgeTextPaint.textSize = spToPx(11f, hostDensity, fontScale, textEnv?.displayMetrics)
+                    badgeTextPaint.color = theme.resolve(dev.perigee.api.ColorRole.Critical, dev.perigee.api.ColorPart.Ink)
+                    badgeTextPaint.typeface = resolvedLabelTypeface(textEnv, 500)
+                    val bh = 16f * hostDensity
+                    val bw = (badgeTextPaint.measureText(badgeText) + 8f * hostDensity).coerceAtLeast(bh)
+                    iconRect.set(bx - bw * 0.25f, by - bh * 0.5f, bx + bw * 0.75f, by + bh * 0.5f)
+                    canvas.drawRoundRect(iconRect, bh * 0.5f, bh * 0.5f, badgePaint)
+                    val bfm = badgeTextPaint.fontMetrics
+                    canvas.drawText(badgeText, iconRect.centerX(), by - (bfm.ascent + bfm.descent) * 0.5f, badgeTextPaint)
+                }
+            }
+        }
+        labelPaint.letterSpacing = 0f
+        canvas.restoreToCount(barSave)
+    }
 }
 
 internal object Material3TabsBinding : ViewComponentBinding<TabsProps> {
@@ -646,7 +802,10 @@ internal object Material3TabsBinding : ViewComponentBinding<TabsProps> {
     override val id = Material3ViewPlugin.TABS
     override val design = Material3ViewPlugin.DESIGN
     override val behaviors = listOf("navigation", "tabs")
-    override val metrics = mapOf("tabs.bar" to M3_TABS_BAR_METRICS)
+    override val metrics = mapOf(
+        "tabs.bar" to M3_TABS_BAR_METRICS,
+        "tabs.bar.docked" to M3_DOCKED_TABS_BAR_METRICS,
+    )
 
     override fun createView(context: Context): View = Material3TabsView(context)
 
@@ -1191,6 +1350,9 @@ internal object Material3SegmentedBinding : ViewComponentBinding<SegmentedProps>
 class Material3ProgressView(context: Context) : PerigeeProgressView(context) {
     private var wavePhase: Float = 0f
     private var waveAnimator: ValueAnimator? = null
+    private var amplitude: Float = -1f
+    private var amplitudeTarget: Float = 0f
+    private var amplitudeAnimator: ValueAnimator? = null
 
     private val m3FillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val m3StrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1204,6 +1366,36 @@ class Material3ProgressView(context: Context) : PerigeeProgressView(context) {
     override fun bindProgress(node: ViewNodeScope<ProgressProps>) {
         super.bindProgress(node)
         syncWaveAnimation()
+        syncAmplitude()
+    }
+
+    /** Eases the wave in with the standard curve and out with the emphasized accelerate one. */
+    private fun syncAmplitude() {
+        val value = props.value
+        val target = if (value == null) 1f else Material3WavyPath.determinateAmplitudeFactor(clampProgressFraction(value))
+        if (amplitude < 0f || !isAttachedToWindow || !canRunViewAnimators()) {
+            amplitudeAnimator?.cancel()
+            amplitudeAnimator = null
+            amplitude = target
+            amplitudeTarget = target
+            return
+        }
+        if (target == amplitudeTarget) return
+        amplitudeTarget = target
+        amplitudeAnimator?.cancel()
+        amplitudeAnimator = ValueAnimator.ofFloat(amplitude, target).apply {
+            duration = Material3WavyPath.AMPLITUDE_DURATION_MS
+            interpolator = if (target > amplitude) {
+                android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
+            } else {
+                android.view.animation.PathInterpolator(0.3f, 0f, 0.8f, 0.15f)
+            }
+            addUpdateListener { anim ->
+                amplitude = anim.animatedValue as Float
+                invalidate()
+            }
+            start()
+        }
     }
 
     override fun onAttachedToWindow() {
@@ -1214,6 +1406,9 @@ class Material3ProgressView(context: Context) : PerigeeProgressView(context) {
     override fun onDetachedFromWindow() {
         waveAnimator?.cancel()
         waveAnimator = null
+        amplitudeAnimator?.cancel()
+        amplitudeAnimator = null
+        amplitude = amplitudeTarget
         super.onDetachedFromWindow()
     }
 
@@ -1252,7 +1447,7 @@ class Material3ProgressView(context: Context) : PerigeeProgressView(context) {
                 val activeW = w * fraction
                 val amp = (Material3WavyPath.LINEAR_AMPLITUDE_DP * hostDensity)
                     .coerceAtMost(((h - strokeW) / 2f).coerceAtLeast(0f)) *
-                    Material3WavyPath.determinateAmplitudeFactor(fraction)
+                    amplitude.coerceIn(0f, 1f)
                 if (activeW > 0.5f) {
                     val startX = if (rtlMirror) w - activeW else 0f
                     val endX = if (rtlMirror) w else activeW
@@ -1388,7 +1583,7 @@ class Material3ProgressView(context: Context) : PerigeeProgressView(context) {
             val fraction = clampProgressFraction(value)
             startAngle = -90f
             activeSweep = 360f * fraction
-            ampScale = Material3WavyPath.determinateAmplitudeFactor(fraction)
+            ampScale = amplitude.coerceIn(0f, 1f)
         } else {
             startAngle = indeterminatePhase * 360f - 90f
             activeSweep = 60f + 190f * sin(indeterminatePhase * PI).toFloat()
@@ -1475,15 +1670,28 @@ internal object Material3LoadingIndicatorBinding : ViewComponentBinding<LoadingI
 
 // --- Material 3 Expressive FloatingToolbar (`@perigee/floating-toolbar`) ---
 
-/** Material 3 Expressive floating toolbar using exact `surfaceContainer` / `primaryContainer` tokens. */
+/**
+ * Material 3 Expressive floating toolbar (`FloatingToolbarTokens`): a full-pill `surfaceContainer`
+ * (or vibrant `primaryContainer`) container with no outline, lifted by a level 3 (6dp) shadow.
+ */
 class Material3FloatingToolbarView(context: Context) : PerigeeFloatingToolbarView(context) {
+    init {
+        outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: android.graphics.Outline) {
+                val radius = min(view.width, view.height) / 2f
+                outline.setRoundRect(0, 0, view.width, view.height, radius)
+            }
+        }
+    }
+
+    override fun bindToolbar(node: ViewNodeScope<FloatingToolbarProps>) {
+        super.bindToolbar(node)
+        elevation = 6f * node.density
+    }
+
     override fun resolveToolbarColors(theme: ViewTheme): Pair<Int, Int> {
         val tokens = Material3ColorTokens.resolve(theme)
-        return if (props.vibrant) {
-            tokens.primaryContainer to argbWithAlpha(tokens.primary, 0.25f)
-        } else {
-            tokens.surfaceContainer to tokens.outlineVariant
-        }
+        return if (props.vibrant) tokens.primaryContainer to 0 else tokens.surfaceContainer to 0
     }
 }
 

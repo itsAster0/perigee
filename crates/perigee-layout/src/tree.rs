@@ -1206,6 +1206,23 @@ impl Controls<'_> {
                 None => frame.metric.as_ref().to_owned(),
             },
         };
+        // A narrower metric such as `tabs.bar.docked` wins when the host has one.
+        let metric = match frame
+            .refine
+            .and_then(|id| match props.spec.prop(id).map(|p| &p.kind) {
+                Some(Kind::Choice(names)) => names.get(usize::from(props.choice(id))),
+                _ => None,
+            }) {
+            Some(choice) => {
+                let narrow = format!("{metric}.{choice}");
+                if self.now.metrics.controls.contains_key(narrow.as_str()) {
+                    narrow
+                } else {
+                    metric
+                }
+            }
+            None => metric,
+        };
         Ok(self.find(&metric)?.inset)
     }
 
@@ -1217,9 +1234,23 @@ impl Controls<'_> {
             };
             names.get(usize::from(props.choice(id))).map_or("", |it| it)
         };
-        let control = recipe.frame.as_ref().map(|frame| match frame.by {
-            Some(by) => format!("{}.{}", frame.metric, name(by)),
-            None => frame.metric.clone().into_owned(),
+        let control = recipe.frame.as_ref().map(|frame| {
+            let base = match frame.by {
+                Some(by) => format!("{}.{}", frame.metric, name(by)),
+                None => frame.metric.clone().into_owned(),
+            };
+            // A narrower metric such as `button.filled.large` wins when the host has one.
+            match frame.refine {
+                Some(refine) => {
+                    let narrow = format!("{base}.{}", name(refine));
+                    if self.now.metrics.controls.contains_key(narrow.as_str()) {
+                        narrow
+                    } else {
+                        base
+                    }
+                }
+                None => base,
+            }
         });
         let frame = (control.as_deref()).map(|metric| self.find(metric));
         let frame = frame.transpose()?;

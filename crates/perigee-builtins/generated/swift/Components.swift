@@ -34,7 +34,7 @@ public struct ButtonProps: Equatable, Hashable, Sendable {
     public var disabled: Bool
     /// The action deletes or can't be undone. Any variant can be destructive.
     public var destructive: Bool
-    /// Material 3 Expressive button size scale.
+    /// Material 3 Expressive button size scale. A host that sizes buttons publishes `button.<variant>.<size>` metrics.
     public var size: ButtonSize
     /// Resting shape: round (pill) or square (rounded corner scale).
     public var shape: ButtonShape
@@ -42,6 +42,8 @@ public struct ButtonProps: Equatable, Hashable, Sendable {
     public var icon: String
     /// Toggle checked state with expressive shape and color morph.
     public var checked: Bool
+    /// Draw as a toggle button. Unchecked, it uses the neutral container; `checked` selects it.
+    public var toggle: Bool
 
     public init(
         label: String = "",
@@ -51,7 +53,8 @@ public struct ButtonProps: Equatable, Hashable, Sendable {
         size: ButtonSize = ButtonSize.small,
         shape: ButtonShape = ButtonShape.round,
         icon: String = "",
-        checked: Bool = false
+        checked: Bool = false,
+        toggle: Bool = false
     ) {
         self.label = label
         self.variant = variant
@@ -61,6 +64,7 @@ public struct ButtonProps: Equatable, Hashable, Sendable {
         self.shape = shape
         self.icon = icon
         self.checked = checked
+        self.toggle = toggle
     }
 }
 
@@ -69,7 +73,7 @@ public struct ButtonCodec: ComponentCodec {
 
     public let name: String = "@perigee/button"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 3133571379717165871
+    public let fingerprint: UInt64 = 3591995659833300239
     public let initial: ButtonProps = ButtonProps()
 
     public init() {}
@@ -85,6 +89,7 @@ public struct ButtonCodec: ComponentCodec {
         case 6: copy.shape = try value.choiceValue(ButtonShape.allCases)
         case 7: copy.icon = try value.stringValue()
         case 8: copy.checked = try value.boolValue()
+        case 9: copy.toggle = try value.boolValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -101,6 +106,7 @@ public struct ButtonCodec: ComponentCodec {
         case 6: copy.shape = initial.shape
         case 7: copy.icon = initial.icon
         case 8: copy.checked = initial.checked
+        case 9: copy.toggle = initial.toggle
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2048,6 +2054,11 @@ public struct SwitchCodec: ComponentCodec {
     }
 }
 
+public enum TabsBarStyle: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case floating = 0
+    case docked = 1
+}
+
 public enum TabsEvents {
     public static let onSelect: UInt8 = 1
 }
@@ -2065,6 +2076,8 @@ public struct TabsProps: Equatable, Hashable, Sendable {
     public var barVisible: Bool
     /// Extra bottom margin in logical units between the floating tab bar and the bottom safe-area inset.
     public var barBottomMargin: Double
+    /// How the bar sits: a floating capsule over the content, or a docked bar along the bottom edge that reserves its height. A host without a docked bar draws its own.
+    public var barStyle: TabsBarStyle
 
     public init(
         selected: String = "",
@@ -2072,7 +2085,8 @@ public struct TabsProps: Equatable, Hashable, Sendable {
         icons: String = "",
         badges: String = "",
         barVisible: Bool = true,
-        barBottomMargin: Double = 10.0
+        barBottomMargin: Double = 10.0,
+        barStyle: TabsBarStyle = TabsBarStyle.floating
     ) {
         self.selected = selected
         self.labels = labels
@@ -2080,6 +2094,7 @@ public struct TabsProps: Equatable, Hashable, Sendable {
         self.badges = badges
         self.barVisible = barVisible
         self.barBottomMargin = barBottomMargin
+        self.barStyle = barStyle
     }
 }
 
@@ -2088,7 +2103,7 @@ public struct TabsCodec: ComponentCodec {
 
     public let name: String = "@perigee/tabs"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 5925326184314635433
+    public let fingerprint: UInt64 = 5249159951384479651
     public let initial: TabsProps = TabsProps()
 
     public init() {}
@@ -2102,6 +2117,7 @@ public struct TabsCodec: ComponentCodec {
         case 4: copy.badges = try value.stringValue()
         case 5: copy.barVisible = try value.boolValue()
         case 6: copy.barBottomMargin = try value.numberValue()
+        case 7: copy.barStyle = try value.choiceValue(TabsBarStyle.allCases)
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2116,6 +2132,7 @@ public struct TabsCodec: ComponentCodec {
         case 4: copy.badges = initial.badges
         case 5: copy.barVisible = initial.barVisible
         case 6: copy.barBottomMargin = initial.barBottomMargin
+        case 7: copy.barStyle = initial.barStyle
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy

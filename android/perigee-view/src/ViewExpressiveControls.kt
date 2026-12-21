@@ -558,6 +558,8 @@ open class PerigeeLoadingIndicatorView(context: Context) : View(context) {
     protected var hostDensity: Float = 1f
     protected var morphStep: Int = 0
     protected var morphProgress: Float = 0f
+    /** `morphRotationTargetAngle`: a quarter turn per finished morph, kept within one turn. */
+    protected var morphRotationDeg: Float = 90f
     protected var globalRotationDeg: Float = 0f
 
     private var morphAnimator: ValueAnimator? = null
@@ -599,15 +601,15 @@ open class PerigeeLoadingIndicatorView(context: Context) : View(context) {
             return
         }
         if (morphAnimator == null) {
-            val spring = Material3MotionScheme.LoadingMorph
             morphAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = Material3ExpressiveShapes.MORPH_INTERVAL_MS
                 repeatCount = ValueAnimator.INFINITE
                 repeatMode = ValueAnimator.RESTART
-                interpolator = spring.toInterpolator()
+                interpolator = Material3ExpressiveShapes.MorphInterpolator
                 addListener(object : android.animation.AnimatorListenerAdapter() {
                     override fun onAnimationRepeat(animation: android.animation.Animator) {
                         morphStep = (morphStep + 1) % Material3ExpressiveShapes.IndeterminateSequence.size
+                        morphRotationDeg = (morphRotationDeg + 90f) % 360f
                     }
                 })
                 addUpdateListener { anim ->
@@ -675,10 +677,9 @@ open class PerigeeLoadingIndicatorView(context: Context) : View(context) {
         }
 
         val activeDiameter = containerDiameter * Material3ExpressiveShapes.ACTIVE_INDICATOR_SCALE
-        val rotation = globalRotationDeg + (morphStep * 90f) + (morphProgress * 90f)
+        val rotation = morphProgress * 90f + morphRotationDeg + globalRotationDeg
         Material3ExpressiveShapes.buildMorphedPath(
             fromIndex = morphStep,
-            toIndex = morphStep + 1,
             progress = morphProgress,
             centerX = cx,
             centerY = cy,
@@ -749,7 +750,7 @@ open class PerigeeFloatingToolbarView(context: Context) : PerigeeCanvasGroup(con
             pillPaint.color = fill
             pillRect.set(0f, 0f, w, h)
             canvas.drawRoundRect(pillRect, radius, radius, pillPaint)
-            computeBorderGeometry(w, h, 1f * hostDensity, radius)?.let { g ->
+            if (rim != 0) computeBorderGeometry(w, h, 1f * hostDensity, radius)?.let { g ->
                 rimPaint.color = rim
                 rimPaint.strokeWidth = g.strokeWidth
                 pillRect.set(g.left, g.top, g.right, g.bottom)
@@ -1032,10 +1033,11 @@ internal fun fabCornerRadiusDp(size: FabSize): Float = when (size) {
     FabSize.Large -> Material3ShapeScale.EXTRA_LARGE_DP  // 28dp
 }
 
+/** `FabSmallTokens`, `FabBaselineTokens` and `FabLargeTokens` icon sizes. */
 internal fun fabIconSizeDp(size: FabSize): Float = when (size) {
-    FabSize.Small -> 22f
+    FabSize.Small -> 24f
     FabSize.Medium -> 24f
-    FabSize.Large -> 36f
+    FabSize.Large -> 32f
 }
 
 /** Pure Android View floating action button supporting Small, Medium, Large, and Extended forms. */

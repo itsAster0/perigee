@@ -479,9 +479,9 @@ open class PerigeeSnackbarView(context: Context) : View(context) {
     }
 }
 
-/** Material 3 Expressive Snackbar with 12dp rounded pill container. */
+/** Material 3 Expressive Snackbar (`SnackbarTokens.ContainerShape` = `CornerExtraSmall`, 4dp). */
 class Material3SnackbarView(context: Context) : PerigeeSnackbarView(context) {
-    override val cornerDp: Float get() = 12f
+    override val cornerDp: Float get() = Material3ShapeScale.EXTRA_SMALL_DP
 }
 
 internal class ViewSnackbarBinding(
@@ -1023,19 +1023,25 @@ internal class ViewPickerBinding(
 open class PerigeeNavRailView(context: Context) : PerigeeCanvasGroup(context) {
     protected var props: NavRailProps = NavRailCodec.initial
     private var boundNode: ViewNodeScope<NavRailProps>? = null
-    private var labels: List<String> = emptyList()
-    private var icons: List<String> = emptyList()
-    private var badges: List<String> = emptyList()
-    private val railPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    protected var labels: List<String> = emptyList()
+    protected var icons: List<String> = emptyList()
+    protected var badges: List<String> = emptyList()
+    protected val railPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    protected val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    protected val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    protected val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val badgeTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
-    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val iconPath = Path()
-    private val rectF = RectF()
-    private var selectedIndex: Int = 0
+    protected val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    protected val iconPath = Path()
+    protected val rectF = RectF()
+    protected var selectedIndex: Int = 0
+
+    /** Rail widths and item rhythm; a design overrides them together with its metrics. */
+    protected open val collapsedWidthDp: Float = 80f
+    protected open val expandedWidthDp: Float = 220f
+    protected open fun itemRowHeightDp(expanded: Boolean): Float = if (expanded) 56f else 64f
+    protected open val topOffsetDp: Float = 16f
 
     init {
         setWillNotDraw(false)
@@ -1064,11 +1070,11 @@ open class PerigeeNavRailView(context: Context) : PerigeeCanvasGroup(context) {
     }
 
     private fun railWidthPx(): Float =
-        if (labels.isEmpty()) 0f else (if (props.expanded) 220f else 80f) * hostDensity
+        if (labels.isEmpty()) 0f else (if (props.expanded) expandedWidthDp else collapsedWidthDp) * hostDensity
 
-    private fun itemRowHeightPx(): Float = (if (props.expanded) 56f else 64f) * hostDensity
+    protected fun itemRowHeightPx(): Float = itemRowHeightDp(props.expanded) * hostDensity
 
-    private fun topOffsetPx(): Float = 16f * hostDensity
+    protected fun topOffsetPx(): Float = topOffsetDp * hostDensity
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (labels.isEmpty()) return super.onTouchEvent(event)
@@ -1182,7 +1188,7 @@ open class PerigeeNavRailView(context: Context) : PerigeeCanvasGroup(context) {
         }
     }
 
-    private fun drawBadge(canvas: Canvas, badge: String, cx: Float, cy: Float, theme: ViewTheme) {
+    protected fun drawBadge(canvas: Canvas, badge: String, cx: Float, cy: Float, theme: ViewTheme) {
         badgeBgPaint.color = theme.resolve(ColorRole.Critical, ColorPart.Fill)
         if (badge == "•" || badge == ".") {
             canvas.drawCircle(cx, cy, 4f * hostDensity, badgeBgPaint)
@@ -1200,18 +1206,112 @@ open class PerigeeNavRailView(context: Context) : PerigeeCanvasGroup(context) {
     }
 }
 
-/** Material 3 Expressive WideNavigationRail with tonal container styling. */
-class Material3NavRailView(context: Context) : PerigeeNavRailView(context)
+internal val M3_NAV_RAIL_COLLAPSED_METRICS = ControlMetrics(
+    inset = Edges(96f, 0f, 0f, 0f),
+    minWidth = 96f,
+    minHeight = 0f,
+)
+
+/**
+ * Material 3 Expressive `WideNavigationRail` (`NavigationRailCollapsedTokens`,
+ * `NavigationRailExpandedTokens`, `NavigationRail*ItemTokens`, `NavigationRailColorTokens`):
+ * - Collapsed: 96dp `surface` rail, 44dp top space; items stack a 56×32dp `secondaryContainer`
+ *   indicator around a 24dp icon, 4dp of space and a Label Medium label, 4dp apart.
+ * - Expanded: 220dp rail; each item is a 56dp full-width indicator with 16dp side space, a 24dp
+ *   icon, 8dp of space and a Label Large label.
+ * - No divider: the rail sits on the same surface as the content.
+ */
+class Material3NavRailView(context: Context) : PerigeeNavRailView(context) {
+    override val collapsedWidthDp: Float = 96f
+    override val expandedWidthDp: Float = 220f
+    override val topOffsetDp: Float = 44f
+    override fun itemRowHeightDp(expanded: Boolean): Float = 56f
+
+    override fun drawRail(canvas: Canvas, railW: Float, h: Float) {
+        val theme = themeScope ?: ViewTheme.root { ViewPalette.Material3Light }
+        val tokens = Material3ColorTokens.resolve(theme)
+        railPaint.color = tokens.surface
+        canvas.drawRect(0f, 0f, railW, h, railPaint)
+        val rowH = itemRowHeightPx()
+        val topStart = topOffsetPx()
+        val d = hostDensity
+        for (i in labels.indices) {
+            val isSelected = i == selectedIndex
+            val rowTop = topStart + i * rowH
+            val iconName = icons.getOrNull(i)?.takeIf { it.isNotEmpty() }
+            val badge = badges.getOrNull(i)?.takeIf { it.isNotEmpty() }
+            if (props.expanded) {
+                val pillLeft = 12f * d
+                val pillRight = railW - 12f * d
+                val pillTop = rowTop
+                val pillBottom = rowTop + 56f * d
+                val pillCy = (pillTop + pillBottom) * 0.5f
+                if (isSelected) {
+                    pillPaint.color = tokens.secondaryContainer
+                    rectF.set(pillLeft, pillTop, pillRight, pillBottom)
+                    canvas.drawRoundRect(rectF, 28f * d, 28f * d, pillPaint)
+                }
+                val ink = if (isSelected) tokens.onSecondaryContainer else tokens.onSurfaceVariant
+                var textX = pillLeft + 16f * d
+                if (iconName != null) {
+                    ViewVectorIcons.draw(
+                        canvas, iconName, textX + 12f * d, pillCy, 24f * d, ink, isSelected,
+                        iconPaint, labelPaint, iconPath, rectF,
+                    )
+                    textX += 24f * d + 8f * d
+                }
+                labelPaint.color = ink
+                labelPaint.textSize = 14f * d
+                labelPaint.letterSpacing = 0.1f / 14f
+                labelPaint.textAlign = Paint.Align.LEFT
+                val fm = labelPaint.fontMetrics
+                val badgeSpace = if (badge != null) 34f * d else 0f
+                val maxW = (pillRight - textX - 16f * d - badgeSpace).coerceAtLeast(0f)
+                canvas.drawText(ellipsizePaintText(labels[i], labelPaint, maxW), textX, pillCy - (fm.ascent + fm.descent) * 0.5f, labelPaint)
+                if (badge != null) drawBadge(canvas, badge, pillRight - 24f * d, pillCy, theme)
+            } else {
+                val cx = railW * 0.5f
+                val pillW = 56f * d
+                val pillH = 32f * d
+                val pillTop = rowTop
+                val pillCy = pillTop + pillH * 0.5f
+                if (isSelected) {
+                    pillPaint.color = tokens.secondaryContainer
+                    rectF.set(cx - pillW * 0.5f, pillTop, cx + pillW * 0.5f, pillTop + pillH)
+                    canvas.drawRoundRect(rectF, pillH * 0.5f, pillH * 0.5f, pillPaint)
+                }
+                val iconInk = if (isSelected) tokens.onSecondaryContainer else tokens.onSurfaceVariant
+                val labelInk = if (isSelected) tokens.secondary else tokens.onSurfaceVariant
+                if (iconName != null) {
+                    ViewVectorIcons.draw(
+                        canvas, iconName, cx, pillCy, 24f * d, iconInk, isSelected,
+                        iconPaint, labelPaint, iconPath, rectF,
+                    )
+                }
+                labelPaint.color = labelInk
+                labelPaint.textSize = 12f * d
+                labelPaint.letterSpacing = 0.5f / 12f
+                labelPaint.textAlign = Paint.Align.CENTER
+                val fm = labelPaint.fontMetrics
+                val labelY = pillTop + pillH + 4f * d + 8f * d - (fm.ascent + fm.descent) * 0.5f
+                canvas.drawText(ellipsizePaintText(labels[i], labelPaint, railW - 16f * d), cx, labelY, labelPaint)
+                if (badge != null) drawBadge(canvas, badge, cx + 12f * d, pillTop + 4f * d, theme)
+            }
+        }
+        labelPaint.letterSpacing = 0f
+    }
+}
 
 internal class ViewNavRailBinding(
     override val id: String = ViewBuiltinsPlugin.NAV_RAIL,
     override val design: String = ViewBuiltinsPlugin.DESIGN,
     private val createFactory: (Context) -> PerigeeNavRailView = { PerigeeNavRailView(it) },
+    collapsed: ControlMetrics = VIEW_NAV_RAIL_COLLAPSED_METRICS,
 ) : ViewComponentBinding<NavRailProps> {
     override val codec = NavRailCodec
     override val behaviors = listOf("nav_rail", "navigation")
     override val metrics = mapOf(
-        "nav_rail.bar" to VIEW_NAV_RAIL_COLLAPSED_METRICS,
+        "nav_rail.bar" to collapsed,
         "nav_rail.bar.expanded" to VIEW_NAV_RAIL_EXPANDED_METRICS,
     )
     override fun createView(context: Context): View = createFactory(context)

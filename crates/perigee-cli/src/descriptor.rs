@@ -282,6 +282,7 @@ struct ContainerFrameJson {
     by: Option<String>,
     edge_to_edge: Option<String>,
     visible: Option<String>,
+    refine: Option<String>,
 }
 
 enum FrameWhenJson {
@@ -414,6 +415,7 @@ enum RoleJson {
 struct FrameJson {
     metric: String,
     by: Option<String>,
+    refine: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1060,12 +1062,25 @@ impl Find<'_> {
                     }
                     None => None,
                 };
+                let refine = match &frame.refine {
+                    Some(name) => {
+                        let prop = self.prop(name, "choice", is_choice)?;
+                        if prop.effect != Effect::Geometry {
+                            return Err(format!(
+                                "`{name}` refines container chrome metrics and must have geometry effect"
+                            ));
+                        }
+                        Some(prop.id)
+                    }
+                    None => None,
+                };
                 Measure::FramedContainer(ContainerFrame {
                     metric: frame.metric.clone().into(),
                     when,
                     by,
                     edge_to_edge,
                     visible,
+                    refine,
                 })
             }
             MeasureJson::Fixed(fixed) => {
@@ -1138,6 +1153,18 @@ impl Find<'_> {
                     Some(frame) => Some(Frame {
                         metric: frame.metric.clone().into(),
                         by: self.optional(frame.by.as_ref(), "choice", is_choice)?,
+                        refine: match &frame.refine {
+                            Some(name) => {
+                                let prop = self.prop(name, "choice", is_choice)?;
+                                if prop.effect != Effect::Geometry {
+                                    return Err(format!(
+                                        "`{name}` refines control metrics and must have geometry effect"
+                                    ));
+                                }
+                                Some(prop.id)
+                            }
+                            None => None,
+                        },
                     }),
                     None => None,
                 },

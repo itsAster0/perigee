@@ -129,6 +129,8 @@ data class Material3ColorTokens(
     val onTertiaryContainer: Int,
     val outline: Int,
     val outlineVariant: Int,
+    val inverseSurface: Int,
+    val inverseOnSurface: Int,
 ) {
     companion object {
         val ExpressiveLight = Material3ColorTokens(
@@ -154,6 +156,8 @@ data class Material3ColorTokens(
             onTertiaryContainer = 0xFF633B48.toInt(),
             outline = 0xFF79747E.toInt(),
             outlineVariant = 0xFFCAC4D0.toInt(),
+            inverseSurface = 0xFF322F35.toInt(),
+            inverseOnSurface = 0xFFF5EFF7.toInt(),
         )
 
         val ExpressiveDark = Material3ColorTokens(
@@ -179,6 +183,8 @@ data class Material3ColorTokens(
             onTertiaryContainer = 0xFFFFD8E4.toInt(),
             outline = 0xFF938F99.toInt(),
             outlineVariant = 0xFF49454F.toInt(),
+            inverseSurface = 0xFFE6E0E9.toInt(),
+            inverseOnSurface = 0xFF322F35.toInt(),
         )
 
         /**
@@ -235,6 +241,8 @@ data class Material3ColorTokens(
                 onTertiaryContainer = defaults.onTertiaryContainer,
                 outline = theme.palette.outline,
                 outlineVariant = argbWithAlpha(theme.palette.outline, 0.42f),
+                inverseSurface = onSurface,
+                inverseOnSurface = surface,
             )
         }
     }
@@ -242,14 +250,16 @@ data class Material3ColorTokens(
 
 /** Official Material 3 Expressive emphasized typography tokens (`TypographyTokens.kt`). */
 object Material3TypographyScale {
-    val DisplayLargeEmphasized = ViewTextRoleStyle(57f, 64f, -0.25f, 500)
+    val DisplayLargeEmphasized = ViewTextRoleStyle(57f, 64f, 0f, 500)
+    val DisplayMediumEmphasized = ViewTextRoleStyle(45f, 52f, 0f, 500)
+    val DisplaySmallEmphasized = ViewTextRoleStyle(36f, 44f, 0f, 500)
     val HeadlineLargeEmphasized = ViewTextRoleStyle(32f, 40f, 0f, 500)
     val HeadlineMediumEmphasized = ViewTextRoleStyle(28f, 36f, 0f, 500)
     val HeadlineSmallEmphasized = ViewTextRoleStyle(24f, 32f, 0f, 500)
     val TitleLargeEmphasized = ViewTextRoleStyle(22f, 28f, 0f, 500)
     val TitleMediumEmphasized = ViewTextRoleStyle(16f, 24f, 0.15f, 700)
     val TitleSmallEmphasized = ViewTextRoleStyle(14f, 20f, 0.1f, 700)
-    val BodyLargeEmphasized = ViewTextRoleStyle(16f, 24f, 0.5f, 500)
+    val BodyLargeEmphasized = ViewTextRoleStyle(16f, 24f, 0.15f, 500)
     val BodyMediumEmphasized = ViewTextRoleStyle(14f, 20f, 0.25f, 500)
     val BodySmallEmphasized = ViewTextRoleStyle(12f, 16f, 0.4f, 500)
     val LabelLargeEmphasized = ViewTextRoleStyle(14f, 20f, 0.1f, 700)
@@ -305,177 +315,10 @@ object Material3ButtonGroupLayout {
 }
 
 /**
- * Pure-Kotlin morphing shape engine implementing the 7 official Jetpack Compose Material 3
- * Expressive `LoadingIndicatorDefaults.IndeterminateIndicatorPolygons`:
- * `SoftBurst -> Cookie9Sided -> Pentagon -> Pill -> Sunny -> Cookie4Sided -> Oval`.
- *
- * Each shape is pre-sampled as [SAMPLE_COUNT] evenly parameterized boundary points in `[-0.5, 0.5]`
- * so frame-to-frame morphing runs in O(N) with zero allocations.
- */
-object Material3ExpressiveShapes {
-    const val SAMPLE_COUNT: Int = 72
-    const val MORPH_INTERVAL_MS: Long = 650L
-    const val GLOBAL_ROTATION_DURATION_MS: Long = 4666L
-    const val ACTIVE_INDICATOR_SCALE: Float = 38f / 48f
-
-    /** Normalized `(x, y)` boundary point loop (`length == SAMPLE_COUNT * 2`). */
-    val SoftBurstPoints: FloatArray = sampleStarLobe(lobes = 10, innerRadius = 0.78f, smoothness = 0.35f)
-    val Cookie9Points: FloatArray = sampleStarLobe(lobes = 9, innerRadius = 0.84f, smoothness = 0.65f)
-    val Cookie7Points: FloatArray = sampleStarLobe(lobes = 7, innerRadius = 0.78f, smoothness = 0.68f)
-    val SunnyPoints: FloatArray = sampleStarLobe(lobes = 8, innerRadius = 0.80f, smoothness = 0.30f)
-    val Clover4Points: FloatArray = sampleStarLobe(lobes = 4, innerRadius = 0.66f, smoothness = 0.75f)
-
-    val IndeterminateSequence: List<FloatArray> = listOf(
-        SoftBurstPoints, // SoftBurst
-        Cookie9Points,   // Cookie9Sided
-        sampleRoundedPolygon(sides = 5, cornerRoundness = 0.36f, rotationRad = -PI / 2.0), // Pentagon
-        sampleStadium(aspectX = 1.0f, aspectY = 0.62f, rotationRad = -PI / 4.0), // Pill
-        SunnyPoints,     // Sunny
-        sampleStarLobe(lobes = 4, innerRadius = 0.76f, smoothness = 0.68f),  // Cookie4Sided
-        sampleEllipse(rx = 0.50f, ry = 0.32f, rotationRad = -PI / 4.0),      // Oval
-    )
-
-    /**
-     * Populates [outPath] with an expressive organic polygon for [shape] inscribed in `[left, top, width, height]`.
-     * Returns `true` when [shape] is an organic polygon (`Cookie9`, `Cookie7`, `Sunny`, `Clover4`, `SoftBurst`).
-     */
-    fun buildOrganicShapePath(
-        shape: dev.perigee.api.ShapeKind,
-        left: Float,
-        top: Float,
-        width: Float,
-        height: Float,
-        outPath: Path,
-    ): Boolean {
-        val pts = when (shape) {
-            dev.perigee.api.ShapeKind.Cookie9 -> Cookie9Points
-            dev.perigee.api.ShapeKind.Cookie7 -> Cookie7Points
-            dev.perigee.api.ShapeKind.Sunny -> SunnyPoints
-            dev.perigee.api.ShapeKind.Clover4 -> Clover4Points
-            dev.perigee.api.ShapeKind.SoftBurst -> SoftBurstPoints
-            dev.perigee.api.ShapeKind.Rect, dev.perigee.api.ShapeKind.Pill -> return false
-        }
-        val cx = left + width * 0.5f
-        val cy = top + height * 0.5f
-        outPath.reset()
-        for (i in 0 until SAMPLE_COUNT) {
-            val x = cx + pts[i * 2] * width
-            val y = cy + pts[i * 2 + 1] * height
-            if (i == 0) outPath.moveTo(x, y) else outPath.lineTo(x, y)
-        }
-        outPath.close()
-        return true
-    }
-
-    /** Builds a morphed closed [Path] between two shapes in [IndeterminateSequence] into [outPath]. */
-    fun buildMorphedPath(
-        fromIndex: Int,
-        toIndex: Int,
-        progress: Float,
-        centerX: Float,
-        centerY: Float,
-        diameter: Float,
-        rotationDeg: Float,
-        outPath: Path,
-    ) {
-        val count = IndeterminateSequence.size
-        val a = IndeterminateSequence[((fromIndex % count) + count) % count]
-        val b = IndeterminateSequence[((toIndex % count) + count) % count]
-        val t = progress
-        val inv = 1f - t
-        val rad = rotationDeg * (PI / 180.0)
-        val cosR = cos(rad).toFloat()
-        val sinR = sin(rad).toFloat()
-
-        outPath.reset()
-        for (i in 0 until SAMPLE_COUNT) {
-            val idx = i * 2
-            val mx = a[idx] * inv + b[idx] * t
-            val my = a[idx + 1] * inv + b[idx + 1] * t
-            val rx = (mx * cosR - my * sinR) * diameter + centerX
-            val ry = (mx * sinR + my * cosR) * diameter + centerY
-            if (i == 0) outPath.moveTo(rx, ry) else outPath.lineTo(rx, ry)
-        }
-        outPath.close()
-    }
-
-    private fun sampleStarLobe(lobes: Int, innerRadius: Float, smoothness: Float): FloatArray {
-        val pts = FloatArray(SAMPLE_COUNT * 2)
-        val outer = 0.5f
-        val inner = outer * innerRadius
-        val mid = (outer + inner) * 0.5f
-        val amp = (outer - inner) * 0.5f
-        for (i in 0 until SAMPLE_COUNT) {
-            val theta = (2.0 * PI * i) / SAMPLE_COUNT
-            val wave = cos(lobes * theta)
-            val shaped = if (smoothness >= 0.5f) {
-                wave
-            } else {
-                val sharp = if (wave >= 0.0) Math.pow(wave, 0.72) else -Math.pow(-wave, 0.72)
-                wave * smoothness * 2.0 + sharp * (1.0 - smoothness * 2.0)
-            }
-            val r = (mid + amp * shaped).toFloat()
-            pts[i * 2] = (r * cos(theta)).toFloat()
-            pts[i * 2 + 1] = (r * sin(theta)).toFloat()
-        }
-        return pts
-    }
-
-    private fun sampleRoundedPolygon(sides: Int, cornerRoundness: Float, rotationRad: Double): FloatArray {
-        val pts = FloatArray(SAMPLE_COUNT * 2)
-        val sector = 2.0 * PI / sides
-        val apothem = 0.46 * cos(sector / 2.0)
-        for (i in 0 until SAMPLE_COUNT) {
-            val theta = (2.0 * PI * i) / SAMPLE_COUNT
-            val local = ((theta % sector) + sector) % sector - sector / 2.0
-            val polyR = apothem / cos(local).coerceAtLeast(0.2)
-            val blended = polyR * (1.0 - cornerRoundness) + 0.46 * cornerRoundness
-            val angle = theta + rotationRad
-            pts[i * 2] = (blended * cos(angle)).toFloat()
-            pts[i * 2 + 1] = (blended * sin(angle)).toFloat()
-        }
-        return pts
-    }
-
-    private fun sampleStadium(aspectX: Float, aspectY: Float, rotationRad: Double): FloatArray {
-        val pts = FloatArray(SAMPLE_COUNT * 2)
-        val rx = 0.5f * aspectX
-        val ry = 0.5f * aspectY
-        val cosR = cos(rotationRad).toFloat()
-        val sinR = sin(rotationRad).toFloat()
-        val expN = 0.62 // superellipse stadium feel
-        for (i in 0 until SAMPLE_COUNT) {
-            val theta = (2.0 * PI * i) / SAMPLE_COUNT
-            val c = cos(theta)
-            val s = sin(theta)
-            val lx = (rx * Math.signum(c) * Math.pow(abs(c), expN)).toFloat()
-            val ly = (ry * Math.signum(s) * Math.pow(abs(s), expN)).toFloat()
-            pts[i * 2] = lx * cosR - ly * sinR
-            pts[i * 2 + 1] = lx * sinR + ly * cosR
-        }
-        return pts
-    }
-
-    private fun sampleEllipse(rx: Float, ry: Float, rotationRad: Double): FloatArray {
-        val pts = FloatArray(SAMPLE_COUNT * 2)
-        val cosR = cos(rotationRad).toFloat()
-        val sinR = sin(rotationRad).toFloat()
-        for (i in 0 until SAMPLE_COUNT) {
-            val theta = (2.0 * PI * i) / SAMPLE_COUNT
-            val lx = (rx * cos(theta)).toFloat()
-            val ly = (ry * sin(theta)).toFloat()
-            pts[i * 2] = lx * cosR - ly * sinR
-            pts[i * 2 + 1] = lx * sinR + ly * cosR
-        }
-        return pts
-    }
-}
-
-/**
  * Exact Material 3 Expressive wavy progress path generator (`WavyProgressIndicator.kt`):
  * - Linear determinate wavelength: `40dp`, indeterminate wavelength: `20dp`, amplitude: `3dp`
  * - Circular wavelength: `15dp` (snapped to integer loop cycles), amplitude: `1.6dp`
- * - Determinate amplitude smoothly fades to `0` at `progress <= 0.1f` or `>= 0.95f`.
+ * - Determinate amplitude switches to `0` at `progress <= 0.1f` or `>= 0.95f`, eased over 500ms.
  */
 object Material3WavyPath {
     const val LINEAR_DETERMINATE_WAVELENGTH_DP: Float = 40f
@@ -487,13 +330,15 @@ object Material3WavyPath {
     const val GAP_DP: Float = 4f
     const val STOP_INDICATOR_DP: Float = 4f
 
-    /** Official M3 Expressive amplitude taper: flat near 0% and 100%, full wave in middle. */
-    fun determinateAmplitudeFactor(progress: Float): Float = when {
-        progress <= 0.05f || progress >= 0.98f -> 0f
-        progress < 0.12f -> (progress - 0.05f) / 0.07f
-        progress > 0.93f -> (0.98f - progress) / 0.05f
-        else -> 1f
-    }
+    /** `MotionTokens.DurationLong2`: how long the amplitude takes to switch on or off. */
+    const val AMPLITUDE_DURATION_MS: Long = 500L
+
+    /**
+     * `WavyProgressIndicatorDefaults.indicatorAmplitude`: flat at or below 10% and at or above
+     * 95%, full wave between. The change is eased over [AMPLITUDE_DURATION_MS].
+     */
+    fun determinateAmplitudeFactor(progress: Float): Float =
+        if (progress <= 0.1f || progress >= 0.95f) 0f else 1f
 
     fun buildLinearWave(
         startX: Float,

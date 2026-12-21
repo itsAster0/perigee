@@ -28,29 +28,31 @@ pub mod button {
     pub const SHAPE: PropId = PropId(6);
     pub const ICON: PropId = PropId(7);
     pub const CHECKED: PropId = PropId(8);
+    pub const TOGGLE: PropId = PropId(9);
     pub const ON_PRESS: EventId = EventId(1);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x2b7cae91465f532f,
+            fingerprint: 0x31d955057b1bd50f,
             groups: vec![Group::Item],
             props: vec![
                 PropSpec::new(1, "label", Kind::Str).required(),
                 PropSpec::new(2, "variant", Kind::Choice(vec!["filled".into(), "tonal".into(), "outlined".into(), "plain".into()])).default(PropValue::Choice(0)),
                 PropSpec::new(3, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(4, "destructive", Kind::Bool).paint().default(PropValue::Bool(false)),
-                PropSpec::new(5, "size", Kind::Choice(vec!["xsmall".into(), "small".into(), "medium".into(), "large".into(), "xlarge".into()])).paint().default(PropValue::Choice(1)),
+                PropSpec::new(5, "size", Kind::Choice(vec!["xsmall".into(), "small".into(), "medium".into(), "large".into(), "xlarge".into()])).default(PropValue::Choice(1)),
                 PropSpec::new(6, "shape", Kind::Choice(vec!["round".into(), "square".into()])).paint().default(PropValue::Choice(0)),
                 PropSpec::new(7, "icon", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(8, "checked", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(9, "toggle", Kind::Bool).paint().default(PropValue::Bool(false)),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_press".into(), payload: vec![], positional: false },
             ],
             children: ChildRule::None,
-            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, tabular_nums: None, frame: Some(Frame { metric: "button".into(), by: Some(PropId(2)) }) }),
+            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, tabular_nums: None, frame: Some(Frame { metric: "button".into(), by: Some(PropId(2)), refine: Some(PropId(5)) }) }),
             a11y: A11ySpec { role: A11yRole::Button, name_from: Some(PropId(1)) },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "disabled".into(), "focus".into(), "keyboard".into(), "press".into()],
@@ -128,7 +130,7 @@ pub mod chip {
                 EventSpec { id: EventId(2), name: "on_dismiss".into(), payload: vec![], positional: false },
             ],
             children: ChildRule::None,
-            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, tabular_nums: None, frame: Some(Frame { metric: "chip".into(), by: Some(PropId(2)) }) }),
+            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, tabular_nums: None, frame: Some(Frame { metric: "chip".into(), by: Some(PropId(2)), refine: None }) }),
             a11y: A11ySpec { role: A11yRole::Button, name_from: Some(PropId(1)) },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "disabled".into(), "focus".into(), "keyboard".into(), "press".into()],
@@ -204,7 +206,7 @@ pub mod fab {
                 EventSpec { id: EventId(1), name: "on_press".into(), payload: vec![], positional: false },
             ],
             children: ChildRule::None,
-            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, tabular_nums: None, frame: Some(Frame { metric: "fab".into(), by: Some(PropId(3)) }) }),
+            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, tabular_nums: None, frame: Some(Frame { metric: "fab".into(), by: Some(PropId(3)), refine: None }) }),
             a11y: A11ySpec { role: A11yRole::Button, name_from: Some(PropId(1)) },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "disabled".into(), "focus".into(), "keyboard".into(), "press".into()],
@@ -508,7 +510,7 @@ pub mod nav_rail {
                 EventSpec { id: EventId(1), name: "on_select".into(), payload: vec![PropSpec::new(1, "tab", Kind::Str).required()], positional: false },
             ],
             children: ChildRule::Many,
-            measure: Measure::FramedContainer(ContainerFrame { metric: "nav_rail.bar".into(), when: Some(FrameWhen::Delimited { prop: PropId(2), delimiters: vec!["|".into(), ",".into()] }), by: Some(PropId(5)), edge_to_edge: None, visible: None }),
+            measure: Measure::FramedContainer(ContainerFrame { metric: "nav_rail.bar".into(), when: Some(FrameWhen::Delimited { prop: PropId(2), delimiters: vec!["|".into(), ",".into()] }), by: Some(PropId(5)), edge_to_edge: None, visible: None, refine: None }),
             a11y: A11ySpec { role: A11yRole::None, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["nav_rail".into(), "navigation".into()],
@@ -707,7 +709,7 @@ pub mod screen {
                 EventSpec { id: EventId(1), name: "on_back_blocked".into(), payload: vec![], positional: false },
             ],
             children: ChildRule::Many,
-            measure: Measure::FramedContainer(ContainerFrame { metric: "screen.bar".into(), when: Some(FrameWhen::Present(PropId(1))), by: Some(PropId(2)), edge_to_edge: Some(PropId(6)), visible: None }),
+            measure: Measure::FramedContainer(ContainerFrame { metric: "screen.bar".into(), when: Some(FrameWhen::Present(PropId(1))), by: Some(PropId(2)), edge_to_edge: Some(PropId(6)), visible: None, refine: None }),
             a11y: A11ySpec { role: A11yRole::None, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["navigation".into(), "top_bar".into()],
@@ -986,7 +988,7 @@ pub mod split_button {
                 EventSpec { id: EventId(2), name: "on_toggle".into(), payload: vec![PropSpec::new(1, "expanded", Kind::Bool).required()], positional: false },
             ],
             children: ChildRule::None,
-            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, tabular_nums: None, frame: Some(Frame { metric: "split_button".into(), by: Some(PropId(2)) }) }),
+            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Label), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, tabular_nums: None, frame: Some(Frame { metric: "split_button".into(), by: Some(PropId(2)), refine: None }) }),
             a11y: A11ySpec { role: A11yRole::Button, name_from: Some(PropId(1)) },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "disabled".into(), "focus".into(), "keyboard".into(), "press".into(), "toggle".into()],
@@ -1079,13 +1081,14 @@ pub mod tabs {
     pub const BADGES: PropId = PropId(4);
     pub const BAR_VISIBLE: PropId = PropId(5);
     pub const BAR_BOTTOM_MARGIN: PropId = PropId(6);
+    pub const BAR_STYLE: PropId = PropId(7);
     pub const ON_SELECT: EventId = EventId(1);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x523afcc55a6504a9,
+            fingerprint: 0x48d8c32a1f7a87a3,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "selected", Kind::Str).paint().default(PropValue::Str("".into())),
@@ -1094,12 +1097,13 @@ pub mod tabs {
                 PropSpec::new(4, "badges", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(5, "bar_visible", Kind::Bool).default(PropValue::Bool(true)),
                 PropSpec::new(6, "bar_bottom_margin", Kind::Number { min: 0.0, max: 64.0 }).paint().default(PropValue::Number(10.0)),
+                PropSpec::new(7, "bar_style", Kind::Choice(vec!["floating".into(), "docked".into()])).default(PropValue::Choice(0)),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_select".into(), payload: vec![PropSpec::new(1, "tab", Kind::Str).required()], positional: false },
             ],
             children: ChildRule::Many,
-            measure: Measure::FramedContainer(ContainerFrame { metric: "tabs.bar".into(), when: Some(FrameWhen::Delimited { prop: PropId(2), delimiters: vec!["|".into(), ",".into()] }), by: None, edge_to_edge: None, visible: Some(PropId(5)) }),
+            measure: Measure::FramedContainer(ContainerFrame { metric: "tabs.bar".into(), when: Some(FrameWhen::Delimited { prop: PropId(2), delimiters: vec!["|".into(), ",".into()] }), by: None, edge_to_edge: None, visible: Some(PropId(5)), refine: Some(PropId(7)) }),
             a11y: A11ySpec { role: A11yRole::None, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["navigation".into(), "tabs".into()],

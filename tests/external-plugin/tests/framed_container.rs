@@ -112,6 +112,7 @@ fn segmented_bar_spec() -> ComponentSpec {
             by: None,
             edge_to_edge: None,
             visible: None,
+            refine: None,
         }),
         a11y: A11ySpec {
             role: A11yRole::None,
@@ -142,6 +143,7 @@ fn plain_tabs_metric_spec() -> ComponentSpec {
             by: None,
             edge_to_edge: None,
             visible: None,
+            refine: None,
         }),
         a11y: A11ySpec {
             role: A11yRole::None,

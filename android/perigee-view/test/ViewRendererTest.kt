@@ -1321,11 +1321,15 @@ class ViewRendererTest {
         // Exact 7-polygon M3 Expressive LoadingIndicator morph sequence & wavy progress amplitude taper.
         assertEquals(7, Material3ExpressiveShapes.IndeterminateSequence.size)
         for (shape in Material3ExpressiveShapes.IndeterminateSequence) {
-            assertEquals(Material3ExpressiveShapes.SAMPLE_COUNT * 2, shape.size)
+            assertEquals(Material3ExpressiveShapes.SAMPLE_COUNT * 2, shape.points.size)
         }
         assertEquals(0f, Material3WavyPath.determinateAmplitudeFactor(0.02f))
         assertEquals(1f, Material3WavyPath.determinateAmplitudeFactor(0.5f))
         assertEquals(0f, Material3WavyPath.determinateAmplitudeFactor(0.99f))
+        assertEquals(0f, Material3WavyPath.determinateAmplitudeFactor(0.1f))
+        assertEquals(1f, Material3WavyPath.determinateAmplitudeFactor(0.11f))
+        assertEquals(1f, Material3WavyPath.determinateAmplitudeFactor(0.94f))
+        assertEquals(0f, Material3WavyPath.determinateAmplitudeFactor(0.95f))
 
         // Exact 15% ButtonGroup sibling press-expansion keeps total width invariant.
         val expandedWidths = Material3ButtonGroupLayout.computeWidths(
@@ -1668,5 +1672,98 @@ class ViewRendererTest {
         assertTrue(isPointInFloatingPill(540f, pillCustom.centerY, pillCustom, density = 3f))
         assertFalse(isPointInFloatingPill(540f, pillCustom.top - 24f, pillCustom, density = 3f))
         assertFalse(isPointInFloatingPill(540f, 2390f, pillCustom, density = 3f))
+    }
+
+    @Test
+    fun material3_expressive_shapes_follow_the_official_polygons() {
+        val shapes = Material3ExpressiveShapes
+        fun lobes(outline: Material3ExpressiveShapes.Outline): Int {
+            val n = Material3ExpressiveShapes.SAMPLE_COUNT
+            val r = FloatArray(n) {
+                kotlin.math.hypot(outline.points[it * 2] - outline.centerX, outline.points[it * 2 + 1] - outline.centerY)
+            }
+            val spread = r.max() - r.min()
+            var count = 0
+            for (i in 0 until n) {
+                val prev = r[(i - 1 + n) % n]
+                val next = r[(i + 1) % n]
+                if (r[i] > prev && r[i] >= next && r[i] > r.min() + spread * 0.5f) count++
+            }
+            return count
+        }
+        for (outline in listOf(
+            shapes.Circle, shapes.SoftBurst, shapes.Cookie9Sided, shapes.Cookie7Sided, shapes.Cookie4Sided,
+            shapes.Pentagon, shapes.Pill, shapes.Sunny, shapes.Oval, shapes.Clover4Leaf,
+        )) {
+            val xs = outline.points.filterIndexed { i, _ -> i % 2 == 0 }
+            val ys = outline.points.filterIndexed { i, _ -> i % 2 == 1 }
+            assertTrue(xs.min() >= -1e-3f && ys.min() >= -1e-3f && xs.max() <= 1.001f && ys.max() <= 1.001f, "normalized to the unit square")
+            assertEquals(1f, maxOf(xs.max() - xs.min(), ys.max() - ys.min()), 0.01f)
+        }
+        assertEquals(9, lobes(shapes.Cookie9Sided))
+        assertEquals(7, lobes(shapes.Cookie7Sided))
+        assertEquals(8, lobes(shapes.Sunny))
+        assertEquals(10, lobes(shapes.SoftBurst))
+        assertEquals(4, lobes(shapes.Cookie4Sided))
+        assertEquals(4, lobes(shapes.Clover4Leaf))
+        // The pill runs along the diagonal: two far ends.
+        assertEquals(2, lobes(shapes.Pill))
+        // Rotation-safe scale and an overshooting morph spring that ends at rest.
+        assertTrue(shapes.IndeterminateScale in 0.7f..1f)
+        val samples = (0..100).map { shapes.MorphInterpolator.getInterpolation(it / 100f) }
+        assertTrue(samples.max() > 1f, "the morph spring overshoots")
+        assertEquals(1f, samples.last(), 0.01f)
+    }
+
+    @Test
+    fun material3_buttons_publish_sized_frames_and_toggle_colors() {
+        val metrics = Material3ButtonBinding.metrics
+        val filled = metrics.getValue("button.filled")
+        assertEquals(48f, filled.minHeight)
+        assertEquals(null, filled.label)
+        val large = metrics.getValue("button.filled.large")
+        assertEquals(96f, large.minHeight)
+        assertEquals(48f, large.inset.start)
+        assertEquals(32f, large.inset.top)
+        assertEquals(24f, large.label?.sizeSp)
+        assertEquals(136f, metrics.getValue("button.tonal.xlarge").minHeight)
+        assertEquals(56f, metrics.getValue("button.outlined.medium").minHeight)
+        assertEquals(12f, metrics.getValue("button.plain.xsmall").inset.start)
+        assertFalse("button.filled.small" in metrics, "the default size keeps the variant frame")
+
+        val recipe = TextRecipe(TypeRole.Label, control = "button.filled.xlarge")
+        val styled = resolveTextStyle(recipe, Material3ViewPlugin.TEXT_STYLES, metrics)
+        assertEquals(32f, styled.fontSizeSp)
+        assertEquals(40f, styled.lineHeightSp)
+        assertEquals(400, styled.fontWeight)
+        assertEquals(14f, resolveTextStyle(TextRecipe(TypeRole.Label, control = "button.filled"), Material3ViewPlugin.TEXT_STYLES, metrics).fontSizeSp)
+
+        val theme = ViewTheme.root { ViewPalette.Material3Light }
+        val tokens = Material3ColorTokens.resolve(theme)
+        val toggle = ButtonProps(label = "Bold", toggle = true)
+        assertEquals(tokens.surfaceContainer, resolveMaterial3ButtonColors(toggle, theme).fill)
+        assertEquals(tokens.primary, resolveMaterial3ButtonColors(toggle.copy(checked = true), theme).fill)
+        assertEquals(
+            tokens.secondary,
+            resolveMaterial3ButtonColors(toggle.copy(checked = true, variant = ButtonVariant.Tonal), theme).fill,
+        )
+        val outlined = resolveMaterial3ButtonColors(toggle.copy(checked = true, variant = ButtonVariant.Outlined), theme)
+        assertEquals(tokens.inverseSurface, outlined.fill)
+        assertEquals(tokens.inverseOnSurface, outlined.ink)
+        // A plain (non-toggle) filled button keeps the primary container.
+        assertEquals(tokens.primary, resolveMaterial3ButtonColors(ButtonProps(label = "Go"), theme).fill)
+    }
+
+    @Test
+    fun material3_navigation_uses_docked_and_wide_rail_tokens() {
+        val docked = computeDockedBarBounds(viewWidthPx = 800f, viewHeightPx = 1600f, density = 2f, navOverlapPx = 48f)
+        assertEquals(128f, docked.height, 0.01f)
+        assertEquals(1600f - 48f, docked.bottom, 0.01f)
+        assertEquals(800f, docked.width, 0.01f)
+        val flush = computeDockedBarBounds(viewWidthPx = 800f, viewHeightPx = 1600f, density = 2f, navOverlapPx = 0f)
+        assertEquals(1600f, flush.bottom, 0.01f)
+        assertEquals(64f, Material3TabsBinding.metrics.getValue("tabs.bar.docked").inset.bottom)
+        assertEquals(0f, Material3TabsBinding.metrics.getValue("tabs.bar").inset.bottom)
+        assertEquals(96f, M3_NAV_RAIL_COLLAPSED_METRICS.inset.start)
     }
 }
