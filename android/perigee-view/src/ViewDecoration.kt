@@ -2,6 +2,7 @@ package dev.perigee.view
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -9,6 +10,7 @@ import android.os.Build
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
+import dev.perigee.api.BorderStyle
 import dev.perigee.api.Checked
 import dev.perigee.api.ColorPart
 import dev.perigee.api.ColorRole
@@ -121,6 +123,8 @@ fun resolveAccessibilityMetadata(
     val className = when (shared.role) {
         RoleOverride.Button, RoleOverride.Link -> "android.widget.Button"
         RoleOverride.Image -> "android.widget.ImageView"
+        RoleOverride.Tab -> "android.app.ActionBar\$Tab"
+        RoleOverride.Tablist -> "android.widget.TabWidget"
         RoleOverride.Heading -> defaultRoleClassName
         RoleOverride.None -> null
         RoleOverride.Auto -> defaultRoleClassName
@@ -151,7 +155,7 @@ fun resolveAccessibilityMetadata(
         isChecked = resolvedChecked,
         isEnabled = enabled,
         isClickable = interactive && enabled,
-        isFocusable = interactive || shared.group || shared.label != null || shared.role == RoleOverride.Heading,
+        isFocusable = interactive || shared.group || shared.label != null || shared.role == RoleOverride.Heading || shared.role == RoleOverride.Tab,
         isHidden = false,
         isGroup = shared.group,
         liveRegion = live,
@@ -224,17 +228,63 @@ internal fun applyViewAccessibility(view: View, metadata: ViewAccessibilityMetad
     view.isEnabled = metadata.isEnabled
 }
 
+internal fun hasPerCornerRadius(shared: SharedProps): Boolean =
+    shared.radiusTopStart != null ||
+        shared.radiusTopEnd != null ||
+        shared.radiusBottomStart != null ||
+        shared.radiusBottomEnd != null
+
+internal fun resolveCornerRadiiPx(
+    width: Float,
+    height: Float,
+    shared: SharedProps,
+    density: Float,
+    rtl: Boolean = false,
+): FloatArray {
+    val half = (min(width, height) / 2f).coerceAtLeast(0f)
+    if (shared.shape == ShapeKind.Pill) {
+        return FloatArray(8) { half }
+    }
+    fun corner(specific: Double?): Float =
+        ((specific ?: shared.radius).toFloat() * density).coerceIn(0f, half)
+    val ts = corner(shared.radiusTopStart)
+    val te = corner(shared.radiusTopEnd)
+    val bs = corner(shared.radiusBottomStart)
+    val be = corner(shared.radiusBottomEnd)
+    val tl = if (rtl) te else ts
+    val tr = if (rtl) ts else te
+    val br = if (rtl) bs else be
+    val bl = if (rtl) be else bs
+    return floatArrayOf(tl, tl, tr, tr, br, br, bl, bl)
+}
+
 /** Shared box decoration helper drawn onto Canvas in [PerigeeCanvasGroup] / leaf views. */
 internal class BoxDecorationPainter {
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val rectF = RectF()
     private val clipPath = Path()
+    private var cachedDashKey: Long = 0L
 
     private fun resolvedRadiusPx(width: Float, height: Float, shared: SharedProps, density: Float): Float {
         val half = min(width, height) / 2f
         if (shared.shape == ShapeKind.Pill) return half
         return (shared.radius.toFloat() * density).coerceAtMost(half).coerceAtLeast(0f)
+    }
+
+    private fun syncStrokeEffect(shared: SharedProps, density: Float) {
+        if (shared.borderStyle == BorderStyle.Dashed) {
+            val dashPx = (shared.borderDash.toFloat() * density).coerceAtLeast(1f)
+            val gapPx = (shared.borderGap.toFloat() * density).coerceAtLeast(1f)
+            val key = (dashPx.toBits().toLong() shl 32) or (gapPx.toBits().toLong() and 0xFFFFFFFFL)
+            if (cachedDashKey != key || strokePaint.pathEffect == null) {
+                cachedDashKey = key
+                strokePaint.pathEffect = DashPathEffect(floatArrayOf(dashPx, gapPx), 0f)
+            }
+        } else if (strokePaint.pathEffect != null) {
+            cachedDashKey = 0L
+            strokePaint.pathEffect = null
+        }
     }
 
     fun drawBackground(
@@ -244,6 +294,7 @@ internal class BoxDecorationPainter {
         shared: SharedProps,
         theme: ViewTheme,
         density: Float,
+        rtl: Boolean = false,
     ) {
         val bg = shared.background ?: return
         if (width <= 0f || height <= 0f) return
@@ -252,8 +303,15 @@ internal class BoxDecorationPainter {
             canvas.drawPath(clipPath, fillPaint)
             return
         }
-        val radiusPx = resolvedRadiusPx(width, height, shared, density)
         rectF.set(0f, 0f, width, height)
+        if (shared.shape == ShapeKind.Rect && hasPerCornerRadius(shared)) {
+            val radii = resolveCornerRadiiPx(width, height, shared, density, rtl)
+            clipPath.reset()
+            clipPath.addRoundRect(rectF, radii, Path.Direction.CW)
+            canvas.drawPath(clipPath, fillPaint)
+            return
+        }
+        val radiusPx = resolvedRadiusPx(width, height, shared, density)
         if (radiusPx > 0f) {
             canvas.drawRoundRect(rectF, radiusPx, radiusPx, fillPaint)
         } else {
@@ -268,11 +326,13 @@ internal class BoxDecorationPainter {
         shared: SharedProps,
         theme: ViewTheme,
         density: Float,
+        rtl: Boolean = false,
     ) {
         if (shared.borderWidth <= 0.0 || width <= 0f || height <= 0f) return
         val borderPx = (shared.borderWidth.toFloat() * density).roundToInt().toFloat()
         val color = shared.borderColor ?: ColorValue.Role(ColorRole.Surface, ColorPart.Ink)
         strokePaint.color = theme.resolve(color)
+        syncStrokeEffect(shared, density)
         val inset = borderPx * 0.5f
         if (Material3ExpressiveShapes.buildOrganicShapePath(
                 shared.shape,
@@ -287,6 +347,19 @@ internal class BoxDecorationPainter {
             canvas.drawPath(clipPath, strokePaint)
             return
         }
+        if (shared.shape == ShapeKind.Rect && hasPerCornerRadius(shared)) {
+            val geometry = computeBorderGeometry(width, height, borderPx, 0f) ?: return
+            strokePaint.strokeWidth = geometry.strokeWidth
+            rectF.set(geometry.left, geometry.top, geometry.right, geometry.bottom)
+            val radii = resolveCornerRadiiPx(width, height, shared, density, rtl)
+            for (i in radii.indices) {
+                radii[i] = (radii[i] - inset).coerceAtLeast(0f)
+            }
+            clipPath.reset()
+            clipPath.addRoundRect(rectF, radii, Path.Direction.CW)
+            canvas.drawPath(clipPath, strokePaint)
+            return
+        }
         val radiusPx = resolvedRadiusPx(width, height, shared, density)
         val geometry = computeBorderGeometry(width, height, borderPx, radiusPx) ?: return
         strokePaint.strokeWidth = geometry.strokeWidth
@@ -298,10 +371,25 @@ internal class BoxDecorationPainter {
         }
     }
 
-    fun applyClip(canvas: Canvas, width: Float, height: Float, shared: SharedProps, density: Float): Boolean {
+    fun applyClip(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        shared: SharedProps,
+        density: Float,
+        rtl: Boolean = false,
+    ): Boolean {
         val needsOrganicClip = shared.shape != ShapeKind.Rect && shared.shape != ShapeKind.Pill
         if ((!shared.clip && !needsOrganicClip) || width <= 0f || height <= 0f) return false
         if (Material3ExpressiveShapes.buildOrganicShapePath(shared.shape, 0f, 0f, width, height, clipPath)) {
+            canvas.clipPath(clipPath)
+            return true
+        }
+        if (shared.shape == ShapeKind.Rect && hasPerCornerRadius(shared)) {
+            val radii = resolveCornerRadiiPx(width, height, shared, density, rtl)
+            clipPath.reset()
+            rectF.set(0f, 0f, width, height)
+            clipPath.addRoundRect(rectF, radii, Path.Direction.CW)
             canvas.clipPath(clipPath)
             return true
         }

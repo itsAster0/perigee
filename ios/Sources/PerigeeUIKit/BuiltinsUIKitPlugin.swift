@@ -5,7 +5,7 @@ import ImageIO
 import PerigeeAPI
 import UIKit
 
-/// Built-in UIKit plugin providing all 30 standard controls with VoiceOver accessibility,
+/// Built-in UIKit plugin providing all 31 standard controls with VoiceOver accessibility,
 /// TextKit 2 layout reuse, direct Taffy framing, and Liquid Glass chrome on iOS 26+.
 public final class BuiltinsUIKitPlugin: UIKitPerigeePlugin {
     public static let design: String = "@perigee/uikit"
@@ -45,6 +45,7 @@ public final class BuiltinsUIKitPlugin: UIKitPerigeePlugin {
         registrar.component(MenuUIKitBinding())
         registrar.component(PickerUIKitBinding())
         registrar.component(NavRailUIKitBinding())
+        registrar.component(PagerUIKitBinding())
     }
 }
 
@@ -853,10 +854,50 @@ public final class ButtonUIKitBinding: UIKitComponentBinding {
     }
 }
 
-// MARK: - 4. Scroll (UIScrollView with contentSize from Taffy Place.content & UIRefreshControl)
+// MARK: - 4. Scroll (UIScrollView with contentSize from Taffy Place.content, UIRefreshControl, on_scroll & sticky_indices)
 
-public final class PerigeeScrollView: UIScrollView {
+internal func parseStickyIndices(_ raw: String) -> Set<Int> {
+    guard !raw.isEmpty else { return [] }
+    var out = Set<Int>()
+    for token in raw.split(whereSeparator: { $0 == "|" || $0 == "," }) {
+        if let idx = Int(token.trimmingCharacters(in: .whitespaces)), idx >= 0 {
+            out.insert(idx)
+        }
+    }
+    return out
+}
+
+public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate {
     private var refreshHandler: (() -> Void)?
+    private var scrollAxis: ScrollAxis = .vertical
+    private var stickyIndices: Set<Int> = []
+    private var activeStickyViews: [UIView] = []
+    private var onScrollHandler: ((Double, Double, Double, Double) -> Void)?
+    private var lastReportedOffset: CGPoint = .zero
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        delegate = self
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func configureScroll(
+        axis: ScrollAxis,
+        stickyRaw: String,
+        onScroll: ((Double, Double, Double, Double) -> Void)?
+    ) {
+        scrollAxis = axis
+        let nextSticky = parseStickyIndices(stickyRaw)
+        let changed = nextSticky != stickyIndices
+        stickyIndices = nextSticky
+        onScrollHandler = onScroll
+        if changed || !stickyIndices.isEmpty {
+            applyStickyOffsets()
+        }
+    }
 
     func configureRefresh(enabled: Bool, refreshing: Bool, onRefresh: @escaping () -> Void) {
         refreshHandler = enabled ? onRefresh : nil
@@ -879,6 +920,98 @@ public final class PerigeeScrollView: UIScrollView {
             refreshControl?.endRefreshing()
             refreshControl = nil
         }
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        applyStickyOffsets()
+    }
+
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        applyStickyOffsets()
+        let current = scrollView.contentOffset
+        let dx = Double(current.x - lastReportedOffset.x)
+        let dy = Double(current.y - lastReportedOffset.y)
+        lastReportedOffset = current
+        if dx != 0 || dy != 0 {
+            onScrollHandler?(Double(current.x), Double(current.y), dx, dy)
+        }
+    }
+
+    private func contentChildren() -> [UIView] {
+        subviews.filter { view in
+            if view === refreshControl { return false }
+            if view is UIImageView && view.bounds.width <= 10 || view.bounds.height <= 10 {
+                // Skip UIScrollView built-in scroll indicator image views.
+                return view is PerigeeImageView
+            }
+            return true
+        }
+    }
+
+    public func applyStickyOffsets() {
+        if stickyIndices.isEmpty {
+            for view in activeStickyViews {
+                view.transform = .identity
+                view.layer.zPosition = 0
+            }
+            activeStickyViews.removeAll()
+            return
+        }
+        let topChildren = contentChildren()
+        let useWrapper = topChildren.count == 1
+            && topChildren[0] is PerigeeContainerView
+            && stickyIndices.contains(where: { $0 >= 1 })
+        let items: [UIView] = useWrapper ? topChildren[0].subviews : topChildren
+        let wrapperOrigin: CGPoint = useWrapper ? topChildren[0].frame.origin : .zero
+        let sorted = stickyIndices.filter { $0 < items.count }.sorted()
+        var currentSticky: [UIView] = []
+        for (pos, idx) in sorted.enumerated() {
+            let child = items[idx]
+            currentSticky.append(child)
+            let nextChild = (pos + 1 < sorted.count) ? items[sorted[pos + 1]] : nil
+            // Reset transform momentarily to read natural layout frame.
+            let prevTransform = child.transform
+            child.transform = .identity
+            let naturalFrame = child.frame
+            child.transform = prevTransform
+            if scrollAxis == .vertical {
+                let origin = wrapperOrigin.y + naturalFrame.minY
+                let rawPin = max(0, contentOffset.y - origin)
+                let pinned: CGFloat
+                if let next = nextChild {
+                    let saved = next.transform
+                    next.transform = .identity
+                    let nextOrigin = wrapperOrigin.y + next.frame.minY
+                    next.transform = saved
+                    pinned = min(rawPin, max(0, nextOrigin - origin - naturalFrame.height))
+                } else {
+                    pinned = rawPin
+                }
+                child.transform = pinned > 0 ? CGAffineTransform(translationX: 0, y: pinned) : .identity
+                child.layer.zPosition = pinned > 0 ? 10 : 0
+            } else {
+                let origin = wrapperOrigin.x + naturalFrame.minX
+                let rawPin = max(0, contentOffset.x - origin)
+                let pinned: CGFloat
+                if let next = nextChild {
+                    let saved = next.transform
+                    next.transform = .identity
+                    let nextOrigin = wrapperOrigin.x + next.frame.minX
+                    next.transform = saved
+                    pinned = min(rawPin, max(0, nextOrigin - origin - naturalFrame.width))
+                } else {
+                    pinned = rawPin
+                }
+                child.transform = pinned > 0 ? CGAffineTransform(translationX: pinned, y: 0) : .identity
+                child.layer.zPosition = pinned > 0 ? 10 : 0
+            }
+        }
+        for stale in activeStickyViews where !currentSticky.contains(where: { $0 === stale }) {
+            stale.transform = .identity
+            stale.layer.zPosition = 0
+        }
+        activeStickyViews = currentSticky
     }
 }
 
@@ -918,6 +1051,13 @@ public final class ScrollUIKitBinding: UIKitComponentBinding {
                 height: CGFloat(scope.rect.height) / scale
             )
         }
+        scroll.configureScroll(
+            axis: scope.props.axis,
+            stickyRaw: scope.props.stickyIndices,
+            onScroll: scope.emitter.handles(ScrollEvents.onScroll)
+                ? { x, y, dx, dy in scope.emitter.emit(ScrollCodec.onScroll(x: x, y: y, dx: dx, dy: dy)) }
+                : nil
+        )
         scroll.configureRefresh(
             enabled: scope.props.axis == .vertical && scope.emitter.handles(ScrollEvents.onRefresh),
             refreshing: scope.props.refreshing,
@@ -927,6 +1067,200 @@ public final class ScrollUIKitBinding: UIKitComponentBinding {
     }
 
     public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<ScrollProps>) {
+        view.setNeedsDisplay()
+    }
+}
+
+// MARK: - 4b. Pager (UIScrollView paged swipe container)
+
+public final class PerigeePagerView: UIScrollView, UIScrollViewDelegate {
+    private var props: PagerProps = PagerCodec.shared.initial
+    private var activePage: Int = 0
+    private var onPageHandler: ((Int32) -> Void)?
+    private var isProgrammaticScroll: Bool = false
+
+    public override init(frame: CGRect) {
+        super.init(frame: frame)
+        delegate = self
+        isPagingEnabled = true
+        showsHorizontalScrollIndicator = false
+        showsVerticalScrollIndicator = false
+        contentInsetAdjustmentBehavior = .never
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func pageViews() -> [UIView] {
+        subviews.filter { view in
+            if view is UIImageView && !(view is PerigeeImageView) && (view.bounds.width <= 10 || view.bounds.height <= 10) {
+                return false
+            }
+            return true
+        }
+    }
+
+    private func pageStride() -> CGFloat {
+        let spacing = CGFloat(max(0, props.pageSpacing))
+        let extent = props.axis == .horizontal ? bounds.width : bounds.height
+        return max(1, extent + spacing)
+    }
+
+    func configure(props: PagerProps, onPage: ((Int32) -> Void)?) {
+        let pageChanged = props.page != self.props.page
+        self.props = props
+        onPageHandler = onPage
+        isScrollEnabled = props.userScrollEnabled
+        let spacing = max(0, props.pageSpacing)
+        isPagingEnabled = spacing == 0
+        decelerationRate = spacing == 0 ? .normal : .fast
+        alwaysBounceHorizontal = props.axis == .horizontal
+        alwaysBounceVertical = props.axis == .vertical
+        let pages = pageViews()
+        let clamped = pages.isEmpty ? max(0, Int(props.page)) : max(0, min(pages.count - 1, Int(props.page)))
+        if pageChanged && clamped != activePage {
+            activePage = clamped
+            scrollToPage(clamped, animated: bounds.width > 0 && bounds.height > 0)
+        }
+        setNeedsLayout()
+    }
+
+    private func scrollToPage(_ page: Int, animated: Bool) {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let offset = CGFloat(page) * pageStride()
+        let target = props.axis == .horizontal
+            ? CGPoint(x: offset, y: 0)
+            : CGPoint(x: 0, y: offset)
+        isProgrammaticScroll = true
+        setContentOffset(target, animated: animated)
+        if !animated {
+            isProgrammaticScroll = false
+        }
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let pages = pageViews()
+        let spacing = CGFloat(max(0, props.pageSpacing))
+        let stride = pageStride()
+        for (index, pageView) in pages.enumerated() {
+            let origin = CGFloat(index) * stride
+            let targetFrame: CGRect
+            if props.axis == .horizontal {
+                targetFrame = CGRect(x: origin, y: 0, width: bounds.width, height: bounds.height)
+            } else {
+                targetFrame = CGRect(x: 0, y: origin, width: bounds.width, height: bounds.height)
+            }
+            if pageView.frame != targetFrame {
+                pageView.frame = targetFrame
+            }
+        }
+        let count = max(1, pages.count)
+        let totalW = props.axis == .horizontal
+            ? CGFloat(count) * bounds.width + CGFloat(max(0, count - 1)) * spacing
+            : bounds.width
+        let totalH = props.axis == .vertical
+            ? CGFloat(count) * bounds.height + CGFloat(max(0, count - 1)) * spacing
+            : bounds.height
+        let nextSize = CGSize(width: totalW, height: totalH)
+        if contentSize != nextSize {
+            contentSize = nextSize
+        }
+        if !isDragging && !isDecelerating && !isProgrammaticScroll {
+            let clamped = pages.isEmpty ? 0 : max(0, min(pages.count - 1, activePage))
+            activePage = clamped
+            let expected = props.axis == .horizontal
+                ? CGPoint(x: CGFloat(clamped) * stride, y: 0)
+                : CGPoint(x: 0, y: CGFloat(clamped) * stride)
+            if abs(contentOffset.x - expected.x) > 0.5 || abs(contentOffset.y - expected.y) > 0.5 {
+                contentOffset = expected
+            }
+        }
+    }
+
+    public func scrollViewWillEndDragging(
+        _ scrollView: UIScrollView,
+        withVelocity velocity: CGPoint,
+        targetContentOffset: UnsafeMutablePointer<CGPoint>
+    ) {
+        guard !isPagingEnabled else { return }
+        let pages = pageViews()
+        guard pages.count > 1 else { return }
+        let stride = pageStride()
+        let rawOffset = props.axis == .horizontal ? targetContentOffset.pointee.x : targetContentOffset.pointee.y
+        let rawVel = props.axis == .horizontal ? velocity.x : velocity.y
+        var targetPage: Int
+        if abs(rawVel) >= 0.3 {
+            targetPage = activePage + (rawVel > 0 ? 1 : -1)
+        } else {
+            targetPage = Int((rawOffset / stride).rounded())
+        }
+        targetPage = max(0, min(pages.count - 1, targetPage))
+        let snapped = CGFloat(targetPage) * stride
+        if props.axis == .horizontal {
+            targetContentOffset.pointee.x = snapped
+        } else {
+            targetContentOffset.pointee.y = snapped
+        }
+    }
+
+    public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        settleCurrentPage()
+    }
+
+    public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate {
+            settleCurrentPage()
+        }
+    }
+
+    public func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        isProgrammaticScroll = false
+        settleCurrentPage()
+    }
+
+    private func settleCurrentPage() {
+        let pages = pageViews()
+        guard !pages.isEmpty else { return }
+        let stride = pageStride()
+        let pos = props.axis == .horizontal ? contentOffset.x : contentOffset.y
+        let settled = max(0, min(pages.count - 1, Int((pos / stride).rounded())))
+        if settled != activePage {
+            activePage = settled
+            onPageHandler?(Int32(settled))
+        }
+    }
+}
+
+public final class PagerUIKitBinding: UIKitComponentBinding {
+    public let codec = PagerCodec.shared
+    public let id: String
+    public let design: String
+    public let behaviors = ["pager"]
+
+    public init(id: String = "@perigee/uikit-pager", design: String = BuiltinsUIKitPlugin.design) {
+        self.id = id
+        self.design = design
+    }
+
+    public func makeView(scope: UIKitNodeScope<PagerProps>) -> UIView {
+        PerigeePagerView()
+    }
+
+    public func updateView(_ view: UIView, scope: UIKitNodeScope<PagerProps>) {
+        guard let pager = view as? PerigeePagerView else { return }
+        pager.configure(
+            props: scope.props,
+            onPage: scope.emitter.handles(PagerEvents.onPage)
+                ? { page in scope.emitter.emit(PagerCodec.onPage(page: page)) }
+                : nil
+        )
+        SharedViewStyle.applyAccessibility(to: pager, shared: scope.shared, node: scope.node)
+    }
+
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<PagerProps>) {
         view.setNeedsDisplay()
     }
 }
@@ -2013,7 +2347,8 @@ public final class PerigeeProgressView: UIView {
         super.layoutSubviews()
         let w = bounds.width
         let h = bounds.height
-        let barH: CGFloat = min(max(4, min(h, 6)), h)
+        let barH: CGFloat = currentProps.strokeWidth.map { min(h, max(1, CGFloat($0))) }
+            ?? min(max(4, min(h, 6)), h)
         let barY = (h - barH) / 2
         linearProgressView.frame = CGRect(x: 0, y: barY, width: w, height: barH)
         indeterminateTrack.frame = CGRect(x: 0, y: barY, width: w, height: barH)
@@ -2023,7 +2358,8 @@ public final class PerigeeProgressView: UIView {
         activityIndicator.center = CGPoint(x: w / 2, y: h / 2)
 
         let minDim = min(w, h)
-        let lineWidth = min(4, max(1.5, minDim / 8))
+        let lineWidth = currentProps.strokeWidth.map { min(minDim * 0.5, max(1, CGFloat($0))) }
+            ?? min(4, max(1.5, minDim / 8))
         let radius = max(1, (minDim - lineWidth) / 2)
         let center = CGPoint(x: w / 2, y: h / 2)
         let circlePath = UIBezierPath(
@@ -2130,14 +2466,15 @@ public final class PerigeeProgressView: UIView {
 
     private func applyTheme(_ theme: UIKitTheme) {
         let active: UIColor
-        let track: UIColor
+        let defaultTrack: UIColor
         if let custom = currentProps.color {
             active = theme.resolve(custom)
-            track = active.withAlphaComponent(0.22)
+            defaultTrack = active.withAlphaComponent(0.22)
         } else {
             active = theme.resolve(.accent, .fill)
-            track = theme.palette.tonal
+            defaultTrack = theme.palette.tonal
         }
+        let track = currentProps.trackColor.map { theme.resolve($0) } ?? defaultTrack
         linearProgressView.progressTintColor = active
         linearProgressView.trackTintColor = track
         indeterminateTrack.backgroundColor = track

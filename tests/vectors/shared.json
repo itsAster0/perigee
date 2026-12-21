@@ -228,6 +228,48 @@
     "name": "shape"
   },
   {
+    "group": "decoration",
+    "id": 33289,
+    "kind": "number",
+    "name": "radius_top_start"
+  },
+  {
+    "group": "decoration",
+    "id": 33290,
+    "kind": "number",
+    "name": "radius_top_end"
+  },
+  {
+    "group": "decoration",
+    "id": 33291,
+    "kind": "number",
+    "name": "radius_bottom_start"
+  },
+  {
+    "group": "decoration",
+    "id": 33292,
+    "kind": "number",
+    "name": "radius_bottom_end"
+  },
+  {
+    "group": "decoration",
+    "id": 33293,
+    "kind": "one of its choices",
+    "name": "border_style"
+  },
+  {
+    "group": "decoration",
+    "id": 33294,
+    "kind": "number",
+    "name": "border_dash"
+  },
+  {
+    "group": "decoration",
+    "id": 33295,
+    "kind": "number",
+    "name": "border_gap"
+  },
+  {
     "group": "a11y",
     "id": 36865,
     "kind": "string",

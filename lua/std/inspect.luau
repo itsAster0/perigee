@@ -74,14 +74,23 @@ type NodeRecord = {
 local enabled = host.debug == true
 
 local next_signal_id = 0
-local signal_info: { [number]: SignalInfo } = {}
+-- Weak-keyed by signal/computed source table so retired or unreachable signals are reclaimed
+-- automatically and never grow the UI heap in debug builds.
+local signal_info: { [owner.Source]: SignalInfo }? = if enabled
+	then (setmetatable({}, { __mode = "k" }) :: any)
+	else nil
 local node_records: { [number]: NodeRecord } = {}
 local merge_origins: { [any]: { [string]: LayerOrigin } }? = if enabled
 	then (setmetatable({}, { __mode = "k" }) :: any)
 	else nil
 
-local function register_signal(where: string?, kind: ("signal" | "computed")?): number
-	if not enabled then
+local function register_signal(
+	source: owner.Source,
+	where: string?,
+	kind: ("signal" | "computed")?
+): number
+	local map = signal_info
+	if not enabled or not map then
 		return 0
 	end
 	next_signal_id += 1
@@ -91,8 +100,16 @@ local function register_signal(where: string?, kind: ("signal" | "computed")?): 
 		kind = kind or ("signal" :: "signal"),
 		where = where,
 	})
-	signal_info[id] = entry
+	map[source] = entry
 	return id
+end
+
+local function remove_signal(source: owner.Source)
+	local map = signal_info
+	if not enabled or not map then
+		return
+	end
+	map[source] = nil
 end
 
 local function scope_source_for(record: NodeRecord, role: string?): string?
@@ -145,14 +162,15 @@ local function collect_deps(
 	seen: { [number]: true },
 	out: { SignalInfo }
 )
+	local map = signal_info
+	if not map then
+		return
+	end
 	for _, source in deps do
-		local debug_id = source.debug_id
-		if type(debug_id) == "number" and not seen[debug_id] then
-			seen[debug_id] = true
-			local info = signal_info[debug_id]
-			if info then
-				table.insert(out, info)
-			end
+		local info = map[source]
+		if info and not seen[info.id] then
+			seen[info.id] = true
+			table.insert(out, info)
 		end
 		local nested = source.deps
 		if type(nested) == "table" then
@@ -346,16 +364,24 @@ local function snapshot(): DebugSnapshot?
 		)
 	end
 
+	local live_signals = 0
+	if signal_info then
+		for _ in signal_info do
+			live_signals += 1
+		end
+	end
+
 	return table.freeze({
 		nodes = table.freeze(frozen_nodes),
 		node_count = #frozen_nodes,
-		signal_count = next_signal_id,
+		signal_count = live_signals,
 	})
 end
 
 return {
 	enabled = enabled,
 	register_signal = register_signal,
+	remove_signal = remove_signal,
 	record_node = record_node,
 	remove_node = remove_node,
 	record_binding = record_binding,

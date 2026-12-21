@@ -82,17 +82,38 @@ fn number(min: f64, max: f64, default: f64) -> impl Fn(PropSpec) -> PropSpec {
     }
 }
 
+fn optional_number(min: f64, max: f64) -> impl Fn(PropSpec) -> PropSpec {
+    move |prop| PropSpec {
+        kind: Kind::Number { min, max },
+        default: None,
+        ..prop
+    }
+}
+
 fn flag(prop: PropSpec) -> PropSpec {
     prop.default(PropValue::Bool(false))
 }
 
-/// A gap, padding or margin. Zero unless set.
+/// A non-negative gap or padding. Zero unless set.
 fn spacing(prop: PropSpec) -> PropSpec {
     PropSpec {
         kind: Kind::Length {
             auto: false,
             percent: false,
             signed: false,
+        },
+        default: Some(PropValue::Length(Length::Fixed(0.0))),
+        ..prop
+    }
+}
+
+/// A signed margin spacing (allows negative margins, matching CSS and Taffy). Zero unless set.
+fn signed_spacing(prop: PropSpec) -> PropSpec {
+    PropSpec {
+        kind: Kind::Length {
+            auto: false,
+            percent: false,
+            signed: true,
         },
         default: Some(PropValue::Length(Length::Fixed(0.0))),
         ..prop
@@ -176,10 +197,10 @@ fields! {
         JUSTIFY = 0x800A "justify" choice(&["start", "center", "end", "between", "around", "evenly"]);
     }
     Item {
-        MARGIN_START = 0x8101 "margin_start" spacing;
-        MARGIN_TOP = 0x8102 "margin_top" spacing;
-        MARGIN_END = 0x8103 "margin_end" spacing;
-        MARGIN_BOTTOM = 0x8104 "margin_bottom" spacing;
+        MARGIN_START = 0x8101 "margin_start" signed_spacing;
+        MARGIN_TOP = 0x8102 "margin_top" signed_spacing;
+        MARGIN_END = 0x8103 "margin_end" signed_spacing;
+        MARGIN_BOTTOM = 0x8104 "margin_bottom" signed_spacing;
         ALIGN_SELF = 0x8105 "align_self" choice(&["auto", "stretch", "start", "center", "end", "baseline"]);
         GROW = 0x8106 "grow" number(0.0, HUGE, 0.0);
         SHRINK = 0x8107 "shrink" number(0.0, HUGE, 1.0);
@@ -207,11 +228,18 @@ fields! {
         CLIP = 0x8206 "clip" paint(flag);
         ELEVATION = 0x8207 "elevation" paint(number(0.0, 24.0, 0.0));
         SHAPE = 0x8208 "shape" paint(choice(&["rect", "pill", "cookie9", "cookie7", "sunny", "clover4", "soft_burst"]));
+        RADIUS_TOP_START = 0x8209 "radius_top_start" paint(optional_number(0.0, HUGE));
+        RADIUS_TOP_END = 0x820A "radius_top_end" paint(optional_number(0.0, HUGE));
+        RADIUS_BOTTOM_START = 0x820B "radius_bottom_start" paint(optional_number(0.0, HUGE));
+        RADIUS_BOTTOM_END = 0x820C "radius_bottom_end" paint(optional_number(0.0, HUGE));
+        BORDER_STYLE = 0x820D "border_style" paint(choice(&["solid", "dashed"]));
+        BORDER_DASH = 0x820E "border_dash" paint(number(0.5, HUGE, 6.0));
+        BORDER_GAP = 0x820F "border_gap" paint(number(0.5, HUGE, 4.0));
     }
     A11y {
         A11Y_LABEL = 0x9001 "label" text;
         A11Y_VALUE = 0x9002 "value" text;
-        A11Y_ROLE = 0x9003 "role" paint(choice(&["auto", "none", "button", "heading", "image", "link"]));
+        A11Y_ROLE = 0x9003 "role" paint(choice(&["auto", "none", "button", "heading", "image", "link", "tab", "tablist"]));
         A11Y_SELECTED = 0x9004 "selected" paint(flag);
         A11Y_CHECKED = 0x9005 "checked" paint(choice(&["none", "off", "on", "mixed"]));
         A11Y_HIDDEN = 0x9006 "hidden" paint(flag);
@@ -227,6 +255,8 @@ const PADDING_X: &[PropId] = &[id::PADDING_START, id::PADDING_END];
 const PADDING_Y: &[PropId] = &[id::PADDING_TOP, id::PADDING_BOTTOM];
 const MARGIN_X: &[PropId] = &[id::MARGIN_START, id::MARGIN_END];
 const MARGIN_Y: &[PropId] = &[id::MARGIN_TOP, id::MARGIN_BOTTOM];
+const RADIUS_TOP: &[PropId] = &[id::RADIUS_TOP_START, id::RADIUS_TOP_END];
+const RADIUS_BOTTOM: &[PropId] = &[id::RADIUS_BOTTOM_START, id::RADIUS_BOTTOM_END];
 
 pub const SHORTHANDS: &[Shorthand] = &[
     Shorthand {
@@ -253,6 +283,16 @@ pub const SHORTHANDS: &[Shorthand] = &[
         name: "padding_y",
         group: Group::Container,
         fields: PADDING_Y,
+    },
+    Shorthand {
+        name: "radius_top",
+        group: Group::Decoration,
+        fields: RADIUS_TOP,
+    },
+    Shorthand {
+        name: "radius_bottom",
+        group: Group::Decoration,
+        fields: RADIUS_BOTTOM,
     },
     Shorthand {
         name: "margin",

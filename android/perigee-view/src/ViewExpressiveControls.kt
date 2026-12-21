@@ -358,8 +358,19 @@ open class PerigeeProgressView(context: Context) : View(context) {
     protected fun resolveIndicatorColors(): Pair<Int, Int> {
         val custom = props.color?.let(themeScope::resolve)
         val active = custom ?: themeScope.resolve(ColorRole.Accent, ColorPart.Fill)
-        val track = if (custom != null) argbWithAlpha(custom, 0.22f) else themeScope.palette.tonal
+        val customTrack = props.trackColor?.let(themeScope::resolve)
+        val track = customTrack ?: if (custom != null) argbWithAlpha(custom, 0.22f) else themeScope.palette.tonal
         return active to track
+    }
+
+    protected fun resolvedLinearStrokePx(defaultDp: Float, h: Float): Float {
+        val dp = props.strokeWidth?.toFloat() ?: defaultDp
+        return (dp * hostDensity).coerceAtMost(h).coerceAtLeast(1f)
+    }
+
+    protected fun resolvedCircularStrokePx(defaultDp: Float, minDim: Float): Float {
+        val dp = props.strokeWidth?.toFloat() ?: defaultDp
+        return (dp * hostDensity).coerceAtMost(minDim / 2f).coerceAtLeast(1.5f)
     }
 
     private fun syncIndeterminateAnimation() {
@@ -411,7 +422,7 @@ open class PerigeeProgressView(context: Context) : View(context) {
     }
 
     protected open fun drawLinear(canvas: Canvas, w: Float, h: Float, activeColor: Int, trackColor: Int) {
-        val trackH = (4f * hostDensity).coerceAtMost(h).coerceAtLeast(1f)
+        val trackH = resolvedLinearStrokePx(4f, h)
         val top = (h - trackH) / 2f
         val bottom = top + trackH
         val r = trackH / 2f
@@ -467,7 +478,7 @@ open class PerigeeProgressView(context: Context) : View(context) {
 
     protected open fun drawCircular(canvas: Canvas, w: Float, h: Float, activeColor: Int, trackColor: Int) {
         val minDim = min(w, h)
-        val strokeW = (4f * hostDensity).coerceAtMost(minDim / 4f).coerceAtLeast(1.5f)
+        val strokeW = resolvedCircularStrokePx(4f, minDim)
         val diameter = (minDim - strokeW).coerceAtLeast(1f)
         val left = (w - diameter) / 2f
         val top = (h - diameter) / 2f

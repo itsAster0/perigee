@@ -6,9 +6,273 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.text.TextPaint
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+
+/** Public registry allowing apps to register custom SVG path icons under any icon name. */
+object PerigeeVectorIcons {
+    /**
+     * Registers a custom vector icon parsed from SVG path `d` syntax (`M/m`, `L/l`, `H/h`, `V/v`,
+     * `C/c`, `S/s`, `Q/q`, `T/t`, `A/a`, `Z/z`) normalized to [viewBoxSize] (default `24f`).
+     */
+    @JvmStatic
+    fun register(
+        name: String,
+        svgPathData: String,
+        viewBoxSize: Float = 24f,
+        filledSvgPathData: String? = null,
+        fillOnly: Boolean = false,
+    ) {
+        val key = ViewVectorIcons.canonicalName(name)
+        val parsed = parseSvgPathCommands(svgPathData)
+        val parsedFilled = filledSvgPathData?.let(::parseSvgPathCommands)
+        ViewVectorIcons.registerParsed(
+            key = key,
+            icon = CustomSvgIcon(
+                commands = parsed,
+                filledCommands = parsedFilled,
+                viewBoxSize = viewBoxSize.coerceAtLeast(1f),
+                fillOnly = fillOnly,
+            ),
+        )
+    }
+
+    @JvmStatic
+    fun unregister(name: String) {
+        ViewVectorIcons.unregister(ViewVectorIcons.canonicalName(name))
+    }
+
+    @JvmStatic
+    fun clearCustom() {
+        ViewVectorIcons.clearCustom()
+    }
+
+    @JvmStatic
+    fun isKnown(name: String): Boolean = ViewVectorIcons.isKnown(name)
+}
+
+internal data class CustomSvgIcon(
+    val commands: List<SvgPathCommand>,
+    val filledCommands: List<SvgPathCommand>?,
+    val viewBoxSize: Float,
+    val fillOnly: Boolean,
+)
+
+internal sealed interface SvgPathCommand {
+    data class MoveTo(val x: Float, val y: Float) : SvgPathCommand
+    data class LineTo(val x: Float, val y: Float) : SvgPathCommand
+    data class QuadTo(val cx: Float, val cy: Float, val x: Float, val y: Float) : SvgPathCommand
+    data class CubicTo(
+        val cx1: Float,
+        val cy1: Float,
+        val cx2: Float,
+        val cy2: Float,
+        val x: Float,
+        val y: Float,
+    ) : SvgPathCommand
+    data object Close : SvgPathCommand
+}
+
+/** Pure-Kotlin SVG `d` path data tokenizer and converter into absolute path commands. */
+internal fun parseSvgPathCommands(data: String): List<SvgPathCommand> {
+    val out = ArrayList<SvgPathCommand>()
+    var i = 0
+    val n = data.length
+    var cmd = '\u0000'
+    var cx = 0f
+    var cy = 0f
+    var startX = 0f
+    var startY = 0f
+    var lastCtrlX = 0f
+    var lastCtrlY = 0f
+    var lastCmd = '\u0000'
+
+    fun skipSep() {
+        while (i < n && (data[i].isWhitespace() || data[i] == ',')) i++
+    }
+
+    fun nextFloat(): Float? {
+        skipSep()
+        if (i >= n) return null
+        val start = i
+        if (data[i] == '+' || data[i] == '-') i++
+        var hasDigits = false
+        while (i < n && data[i].isDigit()) {
+            hasDigits = true
+            i++
+        }
+        if (i < n && data[i] == '.') {
+            i++
+            while (i < n && data[i].isDigit()) {
+                hasDigits = true
+                i++
+            }
+        }
+        if (!hasDigits) {
+            i = start
+            return null
+        }
+        if (i < n && (data[i] == 'e' || data[i] == 'E')) {
+            val expStart = i
+            i++
+            if (i < n && (data[i] == '+' || data[i] == '-')) i++
+            var expDigits = false
+            while (i < n && data[i].isDigit()) {
+                expDigits = true
+                i++
+            }
+            if (!expDigits) i = expStart
+        }
+        return data.substring(start, i).toFloatOrNull()
+    }
+
+    while (i < n) {
+        skipSep()
+        if (i >= n) break
+        val ch = data[i]
+        if (ch.isLetter()) {
+            cmd = ch
+            i++
+        } else if (cmd == '\u0000') {
+            break
+        }
+        when (cmd) {
+            'M', 'm' -> {
+                val x = nextFloat() ?: break
+                val y = nextFloat() ?: break
+                if (cmd == 'm') {
+                    cx += x
+                    cy += y
+                } else {
+                    cx = x
+                    cy = y
+                }
+                startX = cx
+                startY = cy
+                out += SvgPathCommand.MoveTo(cx, cy)
+                lastCmd = cmd
+                cmd = if (cmd == 'm') 'l' else 'L'
+            }
+            'L', 'l' -> {
+                val x = nextFloat() ?: break
+                val y = nextFloat() ?: break
+                if (cmd == 'l') {
+                    cx += x
+                    cy += y
+                } else {
+                    cx = x
+                    cy = y
+                }
+                out += SvgPathCommand.LineTo(cx, cy)
+                lastCmd = cmd
+            }
+            'H', 'h' -> {
+                val x = nextFloat() ?: break
+                cx = if (cmd == 'h') cx + x else x
+                out += SvgPathCommand.LineTo(cx, cy)
+                lastCmd = cmd
+            }
+            'V', 'v' -> {
+                val y = nextFloat() ?: break
+                cy = if (cmd == 'v') cy + y else y
+                out += SvgPathCommand.LineTo(cx, cy)
+                lastCmd = cmd
+            }
+            'C', 'c' -> {
+                val x1 = nextFloat() ?: break
+                val y1 = nextFloat() ?: break
+                val x2 = nextFloat() ?: break
+                val y2 = nextFloat() ?: break
+                val x = nextFloat() ?: break
+                val y = nextFloat() ?: break
+                val rel = cmd == 'c'
+                val ax1 = if (rel) cx + x1 else x1
+                val ay1 = if (rel) cy + y1 else y1
+                val ax2 = if (rel) cx + x2 else x2
+                val ay2 = if (rel) cy + y2 else y2
+                cx = if (rel) cx + x else x
+                cy = if (rel) cy + y else y
+                out += SvgPathCommand.CubicTo(ax1, ay1, ax2, ay2, cx, cy)
+                lastCtrlX = ax2
+                lastCtrlY = ay2
+                lastCmd = cmd
+            }
+            'S', 's' -> {
+                val x2 = nextFloat() ?: break
+                val y2 = nextFloat() ?: break
+                val x = nextFloat() ?: break
+                val y = nextFloat() ?: break
+                val rel = cmd == 's'
+                val ax1 = if (lastCmd in "CcSs") 2f * cx - lastCtrlX else cx
+                val ay1 = if (lastCmd in "CcSs") 2f * cy - lastCtrlY else cy
+                val ax2 = if (rel) cx + x2 else x2
+                val ay2 = if (rel) cy + y2 else y2
+                cx = if (rel) cx + x else x
+                cy = if (rel) cy + y else y
+                out += SvgPathCommand.CubicTo(ax1, ay1, ax2, ay2, cx, cy)
+                lastCtrlX = ax2
+                lastCtrlY = ay2
+                lastCmd = cmd
+            }
+            'Q', 'q' -> {
+                val x1 = nextFloat() ?: break
+                val y1 = nextFloat() ?: break
+                val x = nextFloat() ?: break
+                val y = nextFloat() ?: break
+                val rel = cmd == 'q'
+                val ax1 = if (rel) cx + x1 else x1
+                val ay1 = if (rel) cy + y1 else y1
+                cx = if (rel) cx + x else x
+                cy = if (rel) cy + y else y
+                out += SvgPathCommand.QuadTo(ax1, ay1, cx, cy)
+                lastCtrlX = ax1
+                lastCtrlY = ay1
+                lastCmd = cmd
+            }
+            'T', 't' -> {
+                val x = nextFloat() ?: break
+                val y = nextFloat() ?: break
+                val rel = cmd == 't'
+                val ax1 = if (lastCmd in "QqTt") 2f * cx - lastCtrlX else cx
+                val ay1 = if (lastCmd in "QqTt") 2f * cy - lastCtrlY else cy
+                cx = if (rel) cx + x else x
+                cy = if (rel) cy + y else y
+                out += SvgPathCommand.QuadTo(ax1, ay1, cx, cy)
+                lastCtrlX = ax1
+                lastCtrlY = ay1
+                lastCmd = cmd
+            }
+            'A', 'a' -> {
+                val rx = nextFloat() ?: break
+                val ry = nextFloat() ?: break
+                nextFloat() ?: break // rotation
+                nextFloat() ?: break // large-arc
+                nextFloat() ?: break // sweep
+                val x = nextFloat() ?: break
+                val y = nextFloat() ?: break
+                val rel = cmd == 'a'
+                val tx = if (rel) cx + x else x
+                val ty = if (rel) cy + y else y
+                val midX = (cx + tx) * 0.5f + (if (rx > 0f) 0f else 0f)
+                val midY = (cy + ty) * 0.5f + (if (ry > 0f) 0f else 0f)
+                out += SvgPathCommand.QuadTo(midX, midY, tx, ty)
+                cx = tx
+                cy = ty
+                lastCmd = cmd
+            }
+            'Z', 'z' -> {
+                out += SvgPathCommand.Close
+                cx = startX
+                cy = startY
+                lastCmd = cmd
+            }
+            else -> break
+        }
+    }
+    return out
+}
 
 /**
  * Pure Android `Canvas` / `Path` 24×24 vector icon renderer with zero external icon font or
@@ -34,19 +298,38 @@ internal object ViewVectorIcons {
             else -> norm
         }
 
-    fun isKnown(raw: String): Boolean = canonicalName(raw) in KNOWN_NAMES
+    private val customIcons = ConcurrentHashMap<String, CustomSvgIcon>()
+
+    fun registerParsed(key: String, icon: CustomSvgIcon) {
+        customIcons[key] = icon
+    }
+
+    fun unregister(key: String) {
+        customIcons.remove(key)
+    }
+
+    fun clearCustom() {
+        customIcons.clear()
+    }
+
+    fun isKnown(raw: String): Boolean {
+        val key = canonicalName(raw)
+        return customIcons.containsKey(key) || key in KNOWN_NAMES
+    }
 
     private val KNOWN_NAMES: Set<String> = setOf(
-        "home", "calendar", "calendar-days", "calendar-clock", "clock", "book-open", "bar-chart",
-        "chart-column", "columns-3", "graduation-cap", "users", "user", "user-check",
-        "layout-grid", "bell", "settings", "search", "filter", "sparkles", "file-text", "files",
-        "folder", "globe", "mail", "phone", "lock", "eye", "eye-off", "check", "x", "plus",
-        "minus", "chevron-left", "chevron-right", "chevron-down", "chevron-up", "arrow-left",
-        "arrow-right", "undo-2", "refresh", "rotate-ccw", "sun", "moon", "coffee", "door-open",
-        "fingerprint", "utensils", "calculator", "history", "info", "alert-circle", "shield",
-        "palette", "sliders", "log-out", "external-link", "download", "upload", "share", "star",
-        "heart", "message-square", "plug", "edit", "menu", "more", "trash", "copy", "send",
-        "bookmark", "map-pin", "briefcase", "flask", "flame", "camera", "list", "bed",
+        "home", "calendar", "calendar-days", "calendar-clock", "calendar-off", "clock",
+        "book-open", "bar-chart", "chart-column", "columns-3", "graduation-cap", "users", "user",
+        "user-check", "layout-grid", "bell", "settings", "search", "filter", "sparkles",
+        "file-text", "files", "folder", "globe", "mail", "phone", "lock", "eye", "eye-off",
+        "check", "x", "plus", "minus", "chevron-left", "chevron-right", "chevron-down",
+        "chevron-up", "arrow-left", "arrow-right", "undo-2", "refresh", "rotate-ccw", "sun",
+        "sun-medium", "moon", "coffee", "door-open", "fingerprint", "utensils", "calculator",
+        "history", "info", "alert-circle", "triangle-alert", "shield", "palette", "sliders",
+        "log-out", "external-link", "download", "upload", "share", "star", "heart",
+        "message-square", "plug", "edit", "pen-line", "menu", "more", "ellipsis", "trash", "copy",
+        "send", "bookmark", "map-pin", "briefcase", "flask", "flame", "camera", "list",
+        "list-todo", "bed", "party-popper", "flag", "cloud-off",
     )
 
     fun draw(
@@ -98,6 +381,36 @@ internal object ViewVectorIcons {
             paint.style = if (filled) Paint.Style.FILL_AND_STROKE else Paint.Style.STROKE
             canvas.drawPath(path, paint)
             paint.style = Paint.Style.STROKE
+        }
+
+        // Custom app-registered SVG vector icons take precedence over built-ins.
+        customIcons[key]?.let { custom ->
+            val cmds = if (filled && custom.filledCommands != null) custom.filledCommands else custom.commands
+            val s = sizePx / custom.viewBoxSize
+            path.reset()
+            for (cmd in cmds) {
+                when (cmd) {
+                    is SvgPathCommand.MoveTo -> path.moveTo(ox + cmd.x * s, oy + cmd.y * s)
+                    is SvgPathCommand.LineTo -> path.lineTo(ox + cmd.x * s, oy + cmd.y * s)
+                    is SvgPathCommand.QuadTo -> path.quadTo(
+                        ox + cmd.cx * s, oy + cmd.cy * s, ox + cmd.x * s, oy + cmd.y * s,
+                    )
+                    is SvgPathCommand.CubicTo -> path.cubicTo(
+                        ox + cmd.cx1 * s, oy + cmd.cy1 * s,
+                        ox + cmd.cx2 * s, oy + cmd.cy2 * s,
+                        ox + cmd.x * s, oy + cmd.y * s,
+                    )
+                    SvgPathCommand.Close -> path.close()
+                }
+            }
+            if (custom.fillOnly) {
+                paint.style = Paint.Style.FILL
+                canvas.drawPath(path, paint)
+                paint.style = Paint.Style.STROKE
+            } else {
+                solidIfFilled()
+            }
+            return
         }
 
         when (key) {
@@ -874,7 +1187,7 @@ internal object ViewVectorIcons {
                 path.moveTo(px(4f), py(17.5f)); path.lineTo(px(20f), py(17.5f))
                 strokePath()
             }
-            "more" -> {
+            "more", "ellipsis" -> {
                 paint.style = Paint.Style.FILL
                 canvas.drawCircle(px(6f), py(12f), 1.7f * scale, paint)
                 canvas.drawCircle(px(12f), py(12f), 1.7f * scale, paint)
@@ -1013,6 +1326,107 @@ internal object ViewVectorIcons {
                 rect.set(px(6f), py(9f), px(10.5f), py(12f))
                 paint.style = if (filled) Paint.Style.FILL else Paint.Style.STROKE
                 canvas.drawRoundRect(rect, 1.2f * scale, 1.2f * scale, paint)
+            }
+            "list-todo" -> {
+                rect.set(px(3.5f), py(4.5f), px(9f), py(10f))
+                paint.style = Paint.Style.STROKE
+                canvas.drawRoundRect(rect, 1.2f * scale, 1.2f * scale, paint)
+                path.moveTo(px(4.8f), py(7.2f)); path.lineTo(px(6.1f), py(8.5f)); path.lineTo(px(8.2f), py(5.8f))
+                path.moveTo(px(12.5f), py(7.2f)); path.lineTo(px(20.5f), py(7.2f))
+                path.moveTo(px(12.5f), py(12.5f)); path.lineTo(px(20.5f), py(12.5f))
+                path.moveTo(px(12.5f), py(17.8f)); path.lineTo(px(20.5f), py(17.8f))
+                strokePath()
+                rect.set(px(3.5f), py(14f), px(9f), py(19.5f))
+                paint.style = if (filled) Paint.Style.FILL else Paint.Style.STROKE
+                canvas.drawRoundRect(rect, 1.2f * scale, 1.2f * scale, paint)
+                paint.style = Paint.Style.STROKE
+            }
+            "party-popper" -> {
+                path.moveTo(px(4f), py(20f))
+                path.lineTo(px(8.5f), py(9.5f))
+                path.lineTo(px(14.5f), py(15.5f))
+                path.close()
+                solidIfFilled()
+                path.reset()
+                path.moveTo(px(11f), py(5f)); path.lineTo(px(12.5f), py(3.5f))
+                path.moveTo(px(16.5f), py(7.5f)); path.lineTo(px(19.5f), py(5f))
+                path.moveTo(px(18.5f), py(12f)); path.lineTo(px(21f), py(11.5f))
+                path.moveTo(px(14f), py(9.5f)); path.quadTo(px(15.5f), py(8f), px(17f), py(9.5f))
+                strokePath()
+            }
+            "pen-line" -> {
+                path.moveTo(px(12f), py(20f)); path.lineTo(px(20.5f), py(20f))
+                strokePath()
+                path.reset()
+                path.moveTo(px(4f), py(20f))
+                path.lineTo(px(8.2f), py(19f))
+                path.lineTo(px(18.5f), py(8.7f))
+                path.lineTo(px(15.3f), py(5.5f))
+                path.lineTo(px(5f), py(15.8f))
+                path.close()
+                solidIfFilled()
+            }
+            "calendar-off" -> {
+                path.moveTo(px(9.5f), py(5f)); path.lineTo(px(19f), py(5f))
+                path.quadTo(px(21f), py(5f), px(21f), py(7f))
+                path.lineTo(px(21f), py(16.5f))
+                path.moveTo(px(17.5f), py(21f)); path.lineTo(px(5f), py(21f))
+                path.quadTo(px(3f), py(21f), px(3f), py(19f))
+                path.lineTo(px(3f), py(7f))
+                path.quadTo(px(3f), py(5.6f), px(4.2f), py(5.1f))
+                path.moveTo(px(3f), py(10f)); path.lineTo(px(10f), py(10f))
+                path.moveTo(px(14f), py(10f)); path.lineTo(px(21f), py(10f))
+                path.moveTo(px(16f), py(3f)); path.lineTo(px(16f), py(6.5f))
+                path.moveTo(px(3f), py(3f)); path.lineTo(px(21f), py(21f))
+                strokePath()
+            }
+            "flag" -> {
+                path.moveTo(px(5f), py(21f)); path.lineTo(px(5f), py(4f))
+                strokePath()
+                path.reset()
+                path.moveTo(px(5f), py(4.5f))
+                path.quadTo(px(9f), py(2.8f), px(12.5f), py(4.5f))
+                path.quadTo(px(16f), py(6.2f), px(19.5f), py(4.5f))
+                path.lineTo(px(19.5f), py(14f))
+                path.quadTo(px(16f), py(15.7f), px(12.5f), py(14f))
+                path.quadTo(px(9f), py(12.3f), px(5f), py(14f))
+                path.close()
+                solidIfFilled()
+            }
+            "triangle-alert" -> {
+                path.moveTo(px(12f), py(3.5f))
+                path.lineTo(px(21f), py(19.5f))
+                path.lineTo(px(3f), py(19.5f))
+                path.close()
+                fillOrStroke(0.22f)
+                path.reset()
+                path.moveTo(px(12f), py(9.5f)); path.lineTo(px(12f), py(14f))
+                strokePath()
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(px(12f), py(16.8f), 1.15f * scale, paint)
+                paint.style = Paint.Style.STROKE
+            }
+            "cloud-off" -> {
+                path.moveTo(px(8.5f), py(18f)); path.lineTo(px(6.5f), py(18f))
+                path.quadTo(px(3f), py(18f), px(3f), py(14.5f))
+                path.quadTo(px(3f), py(11.4f), px(6f), py(11f))
+                path.moveTo(px(10f), py(7f))
+                path.quadTo(px(12f), py(5.5f), px(14.5f), py(6.5f))
+                path.quadTo(px(17.5f), py(7.5f), px(17.8f), py(11f))
+                path.quadTo(px(21f), py(11.5f), px(21f), py(14.5f))
+                path.quadTo(px(21f), py(16.3f), px(19.7f), py(17.3f))
+                path.moveTo(px(3f), py(3f)); path.lineTo(px(21f), py(21f))
+                strokePath()
+            }
+            "sun-medium" -> {
+                paint.style = if (filled) Paint.Style.FILL else Paint.Style.STROKE
+                canvas.drawCircle(px(12f), py(12f), 4f * scale, paint)
+                for (i in 0 until 8) {
+                    val a = i * PI / 4.0
+                    path.moveTo(px(12f + 7f * cos(a).toFloat()), py(12f + 7f * sin(a).toFloat()))
+                    path.lineTo(px(12f + 8.6f * cos(a).toFloat()), py(12f + 8.6f * sin(a).toFloat()))
+                }
+                strokePath()
             }
             else -> {
                 val glyph = name.trim().take(2).ifEmpty { "•" }

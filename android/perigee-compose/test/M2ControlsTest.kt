@@ -111,12 +111,12 @@ class M2ControlsTest {
 
     @Suppress("UNCHECKED_CAST")
     @Test
-    fun all_30_builtins_match_providers_fixture_and_reject_text_label_for_text_input() {
+    fun all_31_builtins_match_providers_fixture_and_reject_text_label_for_text_input() {
         var root = File("").absoluteFile
         while (!File(root, "crates").exists()) root = root.parentFile!!
         val file = File(root, "crates/perigee-builtins/generated/fixtures/providers.json")
         val cases = (Json(file.readText()).value() as Map<String, List<Map<String, Any?>>>).getValue("cases")
-        assertEquals(30, cases.size, "4 M1 + 9 M2 + 17 M3 Expressive built-ins")
+        assertEquals(31, cases.size, "4 M1 + 9 M2 + 18 M3 Expressive/Pager built-ins")
 
         val registry = PlatformRegistry(
             listOf(
@@ -127,7 +127,7 @@ class M2ControlsTest {
             design = BuiltinsPlatformPlugin.DESIGN,
         )
         val choices = allBuiltinChoices(registry)
-        assertEquals(30, choices.size)
+        assertEquals(31, choices.size)
         val selected = registry.select(choices)
         val byName = selected.associateBy { it.codec.name }
 

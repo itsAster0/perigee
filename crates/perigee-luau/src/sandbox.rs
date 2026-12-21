@@ -134,6 +134,10 @@ struct Watch {
     turn: Cell<Option<Turn>>,
     turn_ms: u64,
     turn_elapsed_ms: u64,
+    heap_bytes: usize,
+    gc_high_water: usize,
+    last_gc_live_bytes: Cell<usize>,
+    in_gc: Cell<bool>,
     clock: Arc<dyn Clock>,
 }
 
@@ -186,11 +190,37 @@ impl Watch {
         left == 0
     }
 
+    /// Runs a full GC cycle when heap usage nears `heap_bytes` so dead garbage alone cannot trip
+    /// the sticky hard memory cap. Guarded against re-entrancy (`in_gc`) and rate-limited by an
+    /// adaptive headroom margin so genuine OOM loops don't thrash GC on every tick.
+    fn maybe_collect(&self, lua: &Lua) {
+        if self.in_gc.get() || self.breach().is_some() || self.heap_bytes == 0 {
+            return;
+        }
+        let used = lua.used_memory();
+        if used < self.gc_high_water {
+            return;
+        }
+        let min_margin = (self.heap_bytes / 16).clamp(4 * 1024, 64 * 1024);
+        let margin = (self.heap_bytes.saturating_sub(used) / 2).max(min_margin);
+        if used < self.last_gc_live_bytes.get().saturating_add(margin) {
+            return;
+        }
+        self.in_gc.set(true);
+        let _ = lua.gc_collect();
+        self.last_gc_live_bytes.set(lua.used_memory());
+        self.in_gc.set(false);
+    }
+
     /// Runs at strided VM interrupts (64 ticks in C++, plus after host calls and GC). After a
     /// breach it fails every time, so a script that catches the error only meets it again.
-    fn interrupt(&self) -> mlua::Result<VmState> {
-        if self.breach().is_none() && self.is_out_of_time() {
-            self.fail(Breach::Time);
+    fn interrupt(&self, lua: &Lua) -> mlua::Result<VmState> {
+        if self.breach().is_none() {
+            if self.is_out_of_time() {
+                self.fail(Breach::Time);
+            } else {
+                self.maybe_collect(lua);
+            }
         }
         self.check().map(|()| VmState::Continue)
     }
@@ -277,10 +307,14 @@ impl Sandbox {
             turn: Cell::new(None),
             turn_ms,
             turn_elapsed_ms,
+            heap_bytes,
+            gc_high_water: (heap_bytes / 4).saturating_mul(3),
+            last_gc_live_bytes: Cell::new(0),
+            in_gc: Cell::new(false),
             clock,
         });
         let seen = watch.clone();
-        lua.set_interrupt(move |_| seen.interrupt());
+        lua.set_interrupt(move |lua| seen.interrupt(lua));
         lua.set_memory_limit(heap_bytes)?;
         lua.set_app_data(SourceCache {
             entries: lua.create_table()?,
@@ -308,6 +342,11 @@ impl Sandbox {
 
     pub fn heap_bytes(&self) -> usize {
         self.lua.used_memory()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gc_collect_for_test(&self) {
+        let _ = self.lua.gc_collect();
     }
 
     /// A function that scripts can call, behind the gate.
@@ -345,12 +384,16 @@ impl Sandbox {
         if let Some(breach) = self.watch.breach() {
             return Err(Stop::Breach(breach));
         }
+        self.watch.maybe_collect(&self.lua);
         self.watch.start_turn();
         let result = self.watch.inspect(work(&self.lua));
         self.watch.turn.set(None);
         match self.watch.breach() {
             Some(breach) => Err(Stop::Breach(breach)),
-            None => result.map_err(Stop::Script),
+            None => {
+                self.watch.maybe_collect(&self.lua);
+                result.map_err(Stop::Script)
+            }
         }
     }
 }

@@ -522,4 +522,152 @@ mod tests {
         assert!(!stream_loaded.iter().any(|m| m == "@perigee/tasks"));
         assert!(!stream_loaded.iter().any(|m| m == "@perigee/inspect"));
     }
+
+    #[test]
+    fn debug_for_churn_reclaims_signal_info_and_keeps_heap_bounded() {
+        let mut vm = test_vm(true);
+        let mut host = RecordingHost::default();
+        let source = r#"
+            local ui = require("@perigee/std")
+            return function()
+                local n, set_n = ui.signal(0)
+                return ui.View({
+                    ui.Button({
+                        label = "Next",
+                        on_press = function()
+                            set_n(n() + 1)
+                        end,
+                    }),
+                    ui.For({
+                        each = function() return { n() } end,
+                        key = function(k) return k end,
+                        render = function()
+                            local local_sig, _ = ui.signal("ephemeral")
+                            local derived = ui.computed(function() return local_sig() end)
+                            local kids = {}
+                            for i = 1, 40 do
+                                kids[i] = ui.Text({ text = function() return derived() .. tostring(i) end })
+                            end
+                            return ui.View(kids)
+                        end,
+                    }),
+                })
+            end
+        "#;
+        vm.mount(&program(source, vec![]), &mut host)
+            .expect("debug mount");
+        let signal_count_of = |vm: &LuauVm| -> usize {
+            let snap = vm
+                .debug_inspect()
+                .expect("debug inspect")
+                .expect("debug snapshot present");
+            match &snap {
+                Value::Record(map) => match map.get("signal_count") {
+                    Some(Value::Number(n)) => *n as usize,
+                    other => panic!("unexpected signal_count: {other:?}"),
+                },
+                other => panic!("unexpected snapshot: {other:?}"),
+            }
+        };
+        let initial_signals = signal_count_of(&vm);
+        let button_id = host
+            .changes
+            .iter()
+            .find_map(|c| match c {
+                perigee_test::Change::Bind(id, events) if events.0 != 0 => Some(*id),
+                _ => None,
+            })
+            .expect("button id");
+
+        for _ in 0..80 {
+            host.changes.clear();
+            vm.dispatch(
+                &ScriptInput::Event {
+                    node: button_id,
+                    event: EventId(1),
+                    payload: Value::Null,
+                },
+                &mut host,
+            )
+            .expect("churn event succeeds without hitting heap limit");
+        }
+        // Force a full GC via sandbox to verify weak signal_info drops all retired row signals.
+        vm.sandbox.gc_collect_for_test();
+        let after_signals = signal_count_of(&vm);
+        assert_eq!(
+            after_signals, initial_signals,
+            "expected zero leaked signal_info entries after 80 debug For churn rounds"
+        );
+        assert!(
+            vm.heap_bytes() < 4 << 20,
+            "expected bounded heap after 80 debug For churn rounds, got {} bytes",
+            vm.heap_bytes()
+        );
+    }
+
+    #[test]
+    fn proactive_gc_prevents_garbage_from_tripping_heap_cap_while_live_oom_still_faults() {
+        let components = Arc::new(
+            ComponentTable::new(perigee_builtins::components::components()).expect("unique names"),
+        );
+        let scripts = Arc::new(BTreeMap::from([(
+            "@perigee/builtins".to_owned(),
+            perigee_builtins::components::SCRIPT.into(),
+        )]));
+        let heap = Pool::new(2 << 20).reserve(2 << 20).expect("room");
+        let mut vm = LuauFactory::new()
+            .create_luau(VmConfig {
+                heap,
+                turn_ms: 1_000,
+                turn_elapsed_ms: 1_000,
+                clock: Arc::new(ManualClock::new()),
+                components: components.clone(),
+                scripts: scripts.clone(),
+                debug: false,
+            })
+            .expect("vm");
+        let mut host = RecordingHost::default();
+        // Allocate ~6 MiB of distinct short-lived garbage inside a 2 MiB heap limit.
+        let garbage_source = r#"
+            local ui = require("@perigee/std")
+            return function()
+                local last = ""
+                for i = 1, 200 do
+                    local tmp = tostring(i) .. string.rep("a", 32 * 1024)
+                    last = tostring(#tmp) .. ":" .. tostring(i)
+                end
+                return ui.Text({ text = last })
+            end
+        "#;
+        vm.mount(&program(garbage_source, vec![]), &mut host)
+            .expect("short-lived garbage should be collected before tripping the 2 MiB heap cap");
+
+        // Now verify genuinely retained live memory exceeding 2 MiB still cleanly faults with Limit.
+        let heap2 = Pool::new(2 << 20).reserve(2 << 20).expect("room");
+        let mut vm2 = LuauFactory::new()
+            .create_luau(VmConfig {
+                heap: heap2,
+                turn_ms: 1_000,
+                turn_elapsed_ms: 1_000,
+                clock: Arc::new(ManualClock::new()),
+                components,
+                scripts,
+                debug: false,
+            })
+            .expect("vm2");
+        let oom_source = r#"
+            local ui = require("@perigee/std")
+            return function()
+                local retained = {}
+                for i = 1, 200 do
+                    retained[i] = tostring(i) .. string.rep("b", 32 * 1024)
+                end
+                return ui.Text({ text = tostring(#retained) })
+            end
+        "#;
+        let err = vm2
+            .mount(&program(oom_source, vec![]), &mut host)
+            .expect_err("genuinely retained memory over cap must fault");
+        assert_eq!(err.fault.code, perigee_types::error::FaultCode::Limit);
+    }
 }

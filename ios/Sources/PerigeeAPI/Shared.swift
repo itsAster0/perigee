@@ -8,6 +8,8 @@ public enum RoleOverride: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case heading = 3
     case image = 4
     case link = 5
+    case tab = 6
+    case tablist = 7
 }
 
 /// Accessibility checked state carried on shared props.
@@ -36,6 +38,12 @@ public enum ShapeKind: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case softBurst = 6
 }
 
+/// Border stroke style carried on shared decoration props.
+public enum BorderStyle: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case solid = 0
+    case dashed = 1
+}
+
 /// Shared prop IDs matching `tests/vectors/shared.json`.
 public enum SharedPropID {
     /// Smaller IDs belong to the component itself.
@@ -50,6 +58,13 @@ public enum SharedPropID {
     public static let clip: UInt16 = 0x8206
     public static let elevation: UInt16 = 0x8207
     public static let shape: UInt16 = 0x8208
+    public static let radiusTopStart: UInt16 = 0x8209
+    public static let radiusTopEnd: UInt16 = 0x820A
+    public static let radiusBottomStart: UInt16 = 0x820B
+    public static let radiusBottomEnd: UInt16 = 0x820C
+    public static let borderStyle: UInt16 = 0x820D
+    public static let borderDash: UInt16 = 0x820E
+    public static let borderGap: UInt16 = 0x820F
 
     // Accessibility
     public static let label: UInt16 = 0x9001
@@ -80,6 +95,13 @@ public struct SharedProps: Equatable, Hashable, Sendable {
     public var clip: Bool
     public var elevation: Double
     public var shape: ShapeKind
+    public var radiusTopStart: Double?
+    public var radiusTopEnd: Double?
+    public var radiusBottomStart: Double?
+    public var radiusBottomEnd: Double?
+    public var borderStyle: BorderStyle
+    public var borderDash: Double
+    public var borderGap: Double
     public var label: String?
     public var value: String?
     public var role: RoleOverride
@@ -101,6 +123,13 @@ public struct SharedProps: Equatable, Hashable, Sendable {
         clip: Bool = false,
         elevation: Double = 0.0,
         shape: ShapeKind = .rect,
+        radiusTopStart: Double? = nil,
+        radiusTopEnd: Double? = nil,
+        radiusBottomStart: Double? = nil,
+        radiusBottomEnd: Double? = nil,
+        borderStyle: BorderStyle = .solid,
+        borderDash: Double = 6.0,
+        borderGap: Double = 4.0,
         label: String? = nil,
         value: String? = nil,
         role: RoleOverride = .auto,
@@ -119,6 +148,13 @@ public struct SharedProps: Equatable, Hashable, Sendable {
         self.clip = clip
         self.elevation = elevation
         self.shape = shape
+        self.radiusTopStart = radiusTopStart
+        self.radiusTopEnd = radiusTopEnd
+        self.radiusBottomStart = radiusBottomStart
+        self.radiusBottomEnd = radiusBottomEnd
+        self.borderStyle = borderStyle
+        self.borderDash = borderDash
+        self.borderGap = borderGap
         self.label = label
         self.value = value
         self.role = role
@@ -149,6 +185,20 @@ public struct SharedProps: Equatable, Hashable, Sendable {
             copy.elevation = try value.numberValue()
         case SharedPropID.shape:
             copy.shape = try value.choiceValue(ShapeKind.allCases)
+        case SharedPropID.radiusTopStart:
+            copy.radiusTopStart = try value.numberValue()
+        case SharedPropID.radiusTopEnd:
+            copy.radiusTopEnd = try value.numberValue()
+        case SharedPropID.radiusBottomStart:
+            copy.radiusBottomStart = try value.numberValue()
+        case SharedPropID.radiusBottomEnd:
+            copy.radiusBottomEnd = try value.numberValue()
+        case SharedPropID.borderStyle:
+            copy.borderStyle = try value.choiceValue(BorderStyle.allCases)
+        case SharedPropID.borderDash:
+            copy.borderDash = try value.numberValue()
+        case SharedPropID.borderGap:
+            copy.borderGap = try value.numberValue()
         case SharedPropID.label:
             copy.label = try value.stringValue()
         case SharedPropID.value:
@@ -195,6 +245,20 @@ public struct SharedProps: Equatable, Hashable, Sendable {
             copy.elevation = 0.0
         case SharedPropID.shape:
             copy.shape = .rect
+        case SharedPropID.radiusTopStart:
+            copy.radiusTopStart = nil
+        case SharedPropID.radiusTopEnd:
+            copy.radiusTopEnd = nil
+        case SharedPropID.radiusBottomStart:
+            copy.radiusBottomStart = nil
+        case SharedPropID.radiusBottomEnd:
+            copy.radiusBottomEnd = nil
+        case SharedPropID.borderStyle:
+            copy.borderStyle = .solid
+        case SharedPropID.borderDash:
+            copy.borderDash = 6.0
+        case SharedPropID.borderGap:
+            copy.borderGap = 4.0
         case SharedPropID.label:
             copy.label = nil
         case SharedPropID.value:

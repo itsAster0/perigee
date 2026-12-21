@@ -49,6 +49,8 @@ export type MenuStyle = builtins.MenuStyle
 export type MenuProps = builtins.MenuProps
 export type NavRailStyle = builtins.NavRailStyle
 export type NavRailProps = builtins.NavRailProps
+export type PagerStyle = builtins.PagerStyle
+export type PagerProps = builtins.PagerProps
 export type PickerStyle = builtins.PickerStyle
 export type PickerProps = builtins.PickerProps
 export type ProgressStyle = builtins.ProgressStyle
@@ -641,6 +643,7 @@ return table.freeze({
 	LoadingIndicator = builtins.LoadingIndicator,
 	Menu = builtins.Menu,
 	NavRail = builtins.NavRail,
+	Pager = builtins.Pager,
 	Picker = builtins.Picker,
 	Progress = builtins.Progress,
 	Radio = builtins.Radio,

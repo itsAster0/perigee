@@ -752,10 +752,14 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
             paragraph.alignment = .justified
         }
         paragraph.lineBreakStrategy = .standard
+        let effectiveLeading: CGFloat?
         if let leading = style.leading, leading > 0 {
-            let scaledLeading = CGFloat(leading * max(0.1, fontScale))
+            let scaledLeading = max(CGFloat(leading * max(0.1, fontScale)), baseFont.lineHeight)
             paragraph.minimumLineHeight = scaledLeading
             paragraph.maximumLineHeight = scaledLeading
+            effectiveLeading = scaledLeading
+        } else {
+            effectiveLeading = nil
         }
 
         let result = NSMutableAttributedString()
@@ -782,6 +786,9 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
                 .font: font,
                 .paragraphStyle: paragraph,
             ]
+            if let effectiveLeading, effectiveLeading > font.lineHeight {
+                attrs[.baselineOffset] = (effectiveLeading - font.lineHeight) * 0.5
+            }
             if let tracking = style.tracking {
                 attrs[.kern] = CGFloat(tracking)
             }

@@ -11,9 +11,20 @@
   "props": [
     { "id": 1, "name": "axis", "type": { "choice": ["vertical", "horizontal"] }, "default": "vertical" },
     { "id": 2, "name": "refreshing", "type": "bool", "default": false, "effect": "paint", "doc": "Shows a native pull-to-refresh indicator while true." },
-    { "id": 3, "name": "content_inset", "type": { "choice": ["none", "safe_area"] }, "default": "none", "effect": "paint", "doc": "Controls automatic system safe-area scroll content padding when drawing edge-to-edge." }
+    { "id": 3, "name": "content_inset", "type": { "choice": ["none", "safe_area"] }, "default": "none", "effect": "paint", "doc": "Controls automatic system safe-area scroll content padding when drawing edge-to-edge." },
+    { "id": 4, "name": "sticky_indices", "type": "string", "default": "", "effect": "paint", "doc": "Pipe- or comma-delimited 0-based child indices pinned to the leading edge while scrolling." }
   ],
   "events": [
-    { "id": 1, "name": "on_refresh" }
+    { "id": 1, "name": "on_refresh" },
+    {
+      "id": 2,
+      "name": "on_scroll",
+      "payload": [
+        { "id": 1, "name": "x", "type": "number", "required": true },
+        { "id": 2, "name": "y", "type": "number", "required": true },
+        { "id": 3, "name": "dx", "type": "number", "required": true },
+        { "id": 4, "name": "dy", "type": "number", "required": true }
+      ]
+    }
   ]
 }

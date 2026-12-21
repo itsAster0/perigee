@@ -6,7 +6,7 @@ local component = require("@perigee/component")
 export type A11y = {
 	read label: string?,
 	read value: string?,
-	read role: ("auto" | "none" | "button" | "heading" | "image" | "link")?,
+	read role: ("auto" | "none" | "button" | "heading" | "image" | "link" | "tab" | "tablist")?,
 	read selected: boolean?,
 	read checked: ("none" | "off" | "on" | "mixed")?,
 	read hidden: boolean?,
@@ -88,6 +88,8 @@ export type IslandBoxProps = {
 }
 
 export type PlayerViewStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -119,6 +121,13 @@ export type PlayerViewStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- An external island surface bound to a @example/player controller handle.
@@ -167,6 +176,8 @@ local _style_0: { [string]: { number } } = {
 }
 table.freeze(_style_0)
 local _style_1: { [string]: { number } } = {
+	radius_top = { 33289, 33290 },
+	radius_bottom = { 33291, 33292 },
 	margin = { 33025, 33026, 33027, 33028 },
 	margin_x = { 33025, 33027 },
 	margin_y = { 33026, 33028 },
@@ -198,6 +209,13 @@ local _style_1: { [string]: { number } } = {
 	clip = { 33286 },
 	elevation = { 33287 },
 	shape = { 33288 },
+	radius_top_start = { 33289 },
+	radius_top_end = { 33290 },
+	radius_bottom_start = { 33291 },
+	radius_bottom_end = { 33292 },
+	border_style = { 33293 },
+	border_dash = { 33294 },
+	border_gap = { 33295 },
 }
 table.freeze(_style_1)
 

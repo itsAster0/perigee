@@ -3,7 +3,7 @@
   "luau": "Text",
   "version": "1.0",
   "doc": "A string, or spans with their own styles.",
-  "style": ["item"],
+  "style": ["item", "decoration"],
   "children": "none",
   "measure": {
     "text": {

@@ -286,9 +286,11 @@ local function retire(scope: Scope)
 			end
 		end
 	end
+	table.clear(scope.readers)
 	for _, id in scope.bound do
 		handlers[id] = nil
 	end
+	table.clear(scope.bound)
 	local child = scope.last
 	while child do
 		retire(child)
@@ -310,6 +312,8 @@ local function clean(scope: Scope, failures: { Failure })
 			table.insert(failures, failure)
 		end
 	end
+	table.clear(scope.cleanups)
+	scope.last = nil
 end
 
 -- Runs every cleanup, whatever the others do. Returns the first failure and reports the rest.

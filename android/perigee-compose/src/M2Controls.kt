@@ -32,6 +32,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.ProgressIndicatorDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -106,6 +107,9 @@ import dev.perigee.builtins.generated.ListCodec
 import dev.perigee.builtins.generated.ListProps
 import dev.perigee.builtins.generated.LoadingIndicatorCodec
 import dev.perigee.builtins.generated.LoadingIndicatorProps
+import dev.perigee.builtins.generated.PagerAxis
+import dev.perigee.builtins.generated.PagerCodec
+import dev.perigee.builtins.generated.PagerProps
 import dev.perigee.builtins.generated.ProgressCodec
 import dev.perigee.builtins.generated.ProgressProps
 import dev.perigee.builtins.generated.ProgressVariant
@@ -979,7 +983,10 @@ internal object ProgressBinding : ComponentBinding<ProgressProps> {
         val theme = LocalTheme.current
         val customColor = props.color?.let(theme::resolve)
         val activeColor = customColor ?: theme.resolve(ColorRole.Accent, ColorPart.Fill)
-        val trackColor = customColor?.copy(alpha = 0.22f) ?: theme.palette.tonal
+        val trackColor = props.trackColor?.let(theme::resolve)
+            ?: customColor?.copy(alpha = 0.22f)
+            ?: theme.palette.tonal
+        val strokeDp = props.strokeWidth?.dp
         val semanticsModifier = modifier.semantics {
             val label = props.label ?: props.value?.let { "${(clampProgressValue(it) * 100f).roundToInt()}%" } ?: "Loading"
             contentDescription = label
@@ -988,17 +995,18 @@ internal object ProgressBinding : ComponentBinding<ProgressProps> {
             when (props.variant) {
                 ProgressVariant.Linear -> {
                     val value = props.value
+                    val barMod = if (strokeDp != null) Modifier.fillMaxWidth().height(strokeDp) else Modifier.fillMaxWidth()
                     if (value != null) {
                         val fraction = clampProgressValue(value)
                         LinearProgressIndicator(
                             progress = { fraction },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = barMod,
                             color = activeColor,
                             trackColor = trackColor,
                         )
                     } else {
                         LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = barMod,
                             color = activeColor,
                             trackColor = trackColor,
                         )
@@ -1012,11 +1020,13 @@ internal object ProgressBinding : ComponentBinding<ProgressProps> {
                             progress = { fraction },
                             color = activeColor,
                             trackColor = trackColor,
+                            strokeWidth = strokeDp ?: ProgressIndicatorDefaults.CircularStrokeWidth,
                         )
                     } else {
                         CircularProgressIndicator(
                             color = activeColor,
                             trackColor = trackColor,
+                            strokeWidth = strokeDp ?: ProgressIndicatorDefaults.CircularStrokeWidth,
                         )
                     }
                 }
@@ -1219,6 +1229,60 @@ internal object FabBinding : ComponentBinding<FabProps> {
                 overflow = TextOverflow.Ellipsis,
                 fontWeight = FontWeight.SemiBold,
             )
+        }
+    }
+}
+
+internal object PagerBinding : ComponentBinding<PagerProps> {
+    override val codec = PagerCodec
+    override val id = "@perigee/material-pager"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("pager")
+
+    @Composable
+    override fun Render(node: NodeScope<PagerProps>, modifier: Modifier) {
+        val props = node.props
+        val children = node.children
+        val activeIndex = if (children.isEmpty()) 0 else props.page.coerceIn(0, children.lastIndex)
+        val state = rememberScrollState()
+        val scroll = when (props.axis) {
+            PagerAxis.Horizontal -> Modifier.horizontalScroll(state, enabled = props.userScrollEnabled)
+            PagerAxis.Vertical -> Modifier.verticalScroll(state, enabled = props.userScrollEnabled)
+        }
+        val density = LocalDensity.current.density
+        val spacingPx = (props.pageSpacing.coerceAtLeast(0.0) * density).roundToInt()
+        LaunchedEffect(activeIndex, children.size, spacingPx, props.axis) {
+            if (children.isNotEmpty() && state.maxValue > 0 && children.size > 1) {
+                val stride = state.maxValue / (children.size - 1)
+                state.animateScrollTo((activeIndex * stride).coerceIn(0, state.maxValue))
+            }
+        }
+        Layout(
+            content = {
+                for (i in children.indices) {
+                    val child = children[i]
+                    key(child.id) {
+                        Box(Modifier.layoutId(i)) {
+                            RenderChild(child)
+                        }
+                    }
+                }
+            },
+            modifier = modifier.clipToBounds().then(scroll),
+        ) { measurables, constraints ->
+            val pageW = if (constraints.hasBoundedWidth) constraints.maxWidth else constraints.minWidth
+            val pageH = if (constraints.hasBoundedHeight) constraints.maxHeight else constraints.minHeight
+            val placeables = measurables.map { it.measure(Constraints.fixed(pageW.coerceAtLeast(0), pageH.coerceAtLeast(0))) }
+            val count = placeables.size.coerceAtLeast(1)
+            val totalW = if (props.axis == PagerAxis.Horizontal) count * pageW + (count - 1) * spacingPx else pageW
+            val totalH = if (props.axis == PagerAxis.Vertical) count * pageH + (count - 1) * spacingPx else pageH
+            layout(totalW.coerceAtLeast(pageW), totalH.coerceAtLeast(pageH)) {
+                placeables.forEachIndexed { index, placeable ->
+                    val x = if (props.axis == PagerAxis.Horizontal) index * (pageW + spacingPx) else 0
+                    val y = if (props.axis == PagerAxis.Vertical) index * (pageH + spacingPx) else 0
+                    placeable.place(x, y)
+                }
+            }
         }
     }
 }

@@ -150,13 +150,19 @@ internal object AndroidViewTextShaper : ViewTextShaper {
     ): ViewShapedText {
         val resolved = resolveTextStyle(recipe, environment.styles)
         val paint = buildTextPaint(resolved, environment.density, environment.fontScale, environment.displayMetrics)
-        val text = buildTextCharSequence(spans, environment.density, environment.fontScale, environment.displayMetrics)
-        val direction = textDirectionHeuristic(resolved.direction, rtl)
-        val alignment = layoutAlignment(align, rtl)
-        val maxLineCount = maxLines?.coerceAtLeast(1) ?: Int.MAX_VALUE
         val leadingPx = resolved.lineHeightSp?.let {
             spToPx(it, environment.density, environment.fontScale, environment.displayMetrics)
         }
+        val text = buildTextCharSequence(
+            spans = spans,
+            density = environment.density,
+            fontScale = environment.fontScale,
+            displayMetrics = environment.displayMetrics,
+            leadingPx = leadingPx,
+        )
+        val direction = textDirectionHeuristic(resolved.direction, rtl)
+        val alignment = layoutAlignment(align, rtl)
+        val maxLineCount = maxLines?.coerceAtLeast(1) ?: Int.MAX_VALUE
 
         // Fast path: plain single-line LTR text without explicit line-height override uses BoringLayout.
         // Forced RTL or RTL-resolving paragraphs must use StaticLayout because BoringLayout hardcodes LTR.
@@ -220,12 +226,6 @@ internal object AndroidViewTextShaper : ViewTextShaper {
         if (ellipsis) {
             builder.setEllipsize(TextUtils.TruncateAt.END)
             builder.setEllipsizedWidth(targetWidthPx)
-        }
-        if (leadingPx != null && leadingPx > 0f) {
-            val fm = paint.fontMetrics
-            val naturalLineHeight = (fm.descent - fm.ascent).coerceAtLeast(1f)
-            val spacingAdd = (leadingPx - naturalLineHeight).coerceAtLeast(0f)
-            builder.setLineSpacing(spacingAdd, 1f)
         }
         if (align == TextAlign.Justify) {
             builder.setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
@@ -306,12 +306,13 @@ internal object HeadlessViewTextShaper : ViewTextShaper {
         val resolved = resolveTextStyle(recipe, environment.styles)
         val plain = buildString { spans.forEach { append(it.text) } }
         val fontPx = spToPx(resolved.fontSizeSp, environment.density, environment.fontScale, null)
-        val lineHeightPx = resolved.lineHeightSp?.let {
-            spToPx(it, environment.density, environment.fontScale, null)
-        } ?: (fontPx * 1.25f)
+        val naturalLineH = ceil(fontPx * 1.25f).toInt().coerceAtLeast(1)
+        val lineH = resolved.lineHeightSp?.let {
+            val px = spToPx(it, environment.density, environment.fontScale, null)
+            ceil(px).toInt().coerceAtLeast(naturalLineH)
+        } ?: naturalLineH
         val trackingPx = spToPx(resolved.letterSpacingSp, environment.density, environment.fontScale, null)
         val charAdvance = (fontPx * 0.55f + trackingPx).coerceAtLeast(1f)
-        val lineH = ceil(lineHeightPx).toInt().coerceAtLeast(1)
         val maxLineCount = maxLines?.coerceAtLeast(1) ?: Int.MAX_VALUE
 
         val isPlainSingle = spans.size <= 1 &&

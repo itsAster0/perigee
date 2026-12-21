@@ -236,6 +236,59 @@ public enum SharedViewStyle {
         return path
     }
 
+    public static func hasPerCornerRadius(_ shared: SharedProps) -> Bool {
+        shared.radiusTopStart != nil
+            || shared.radiusTopEnd != nil
+            || shared.radiusBottomStart != nil
+            || shared.radiusBottomEnd != nil
+    }
+
+    public static func perCornerRoundedRectPath(
+        in bounds: CGRect,
+        shared: SharedProps,
+        rtl: Bool = false,
+        inset: CGFloat = 0
+    ) -> CGPath {
+        let rect = bounds.insetBy(dx: inset, dy: inset)
+        guard rect.width > 0, rect.height > 0 else {
+            return CGMutablePath()
+        }
+        let maxR = min(rect.width, rect.height) * 0.5
+        func corner(_ specific: Double?) -> CGFloat {
+            let base = Self.clampedCornerRadius(specific ?? shared.radius, boundsSize: bounds.size)
+            return min(max(0, base - inset), maxR)
+        }
+        let ts = corner(shared.radiusTopStart)
+        let te = corner(shared.radiusTopEnd)
+        let bs = corner(shared.radiusBottomStart)
+        let be = corner(shared.radiusBottomEnd)
+        let tl = rtl ? te : ts
+        let tr = rtl ? ts : te
+        let br = rtl ? bs : be
+        let bl = rtl ? be : bs
+
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: rect.minX + tl, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX - tr, y: rect.minY))
+        if tr > 0 {
+            path.addArc(center: CGPoint(x: rect.maxX - tr, y: rect.minY + tr), radius: tr, startAngle: -.pi / 2, endAngle: 0, clockwise: false)
+        }
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - br))
+        if br > 0 {
+            path.addArc(center: CGPoint(x: rect.maxX - br, y: rect.maxY - br), radius: br, startAngle: 0, endAngle: .pi / 2, clockwise: false)
+        }
+        path.addLine(to: CGPoint(x: rect.minX + bl, y: rect.maxY))
+        if bl > 0 {
+            path.addArc(center: CGPoint(x: rect.minX + bl, y: rect.maxY - bl), radius: bl, startAngle: .pi / 2, endAngle: .pi, clockwise: false)
+        }
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + tl))
+        if tl > 0 {
+            path.addArc(center: CGPoint(x: rect.minX + tl, y: rect.minY + tl), radius: tl, startAngle: .pi, endAngle: 1.5 * .pi, clockwise: false)
+        }
+        path.closeSubpath()
+        return path
+    }
+
     public static func applyDecoration(
         to view: UIView,
         shared: SharedProps,
@@ -247,7 +300,11 @@ public enum SharedViewStyle {
         } else if view is PerigeeContainerView {
             view.backgroundColor = .clear
         }
-        let organicBorderLayerName = "perigee.organic.border"
+        let customBorderLayerName = "perigee.organic.border"
+        let rtl = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let hasPerCorner = shared.shape == .rect && Self.hasPerCornerRadius(shared)
+        let isDashed = shared.borderStyle == .dashed && shared.borderWidth > 0
+
         if let organic = Self.organicShapePath(for: shared.shape, in: view.bounds) {
             let mask = (view.layer.mask as? CAShapeLayer) ?? CAShapeLayer()
             mask.frame = view.bounds
@@ -256,11 +313,12 @@ public enum SharedViewStyle {
             view.layer.cornerRadius = 0
             view.layer.borderWidth = 0
             view.layer.borderColor = nil
-            if shared.borderWidth > 0, let borderColor = shared.borderColor {
-                let borderLayer = (view.layer.sublayers?.first { $0.name == organicBorderLayerName } as? CAShapeLayer)
+            if shared.borderWidth > 0 {
+                let borderColor = shared.borderColor ?? .role(.surface, .ink)
+                let borderLayer = (view.layer.sublayers?.first { $0.name == customBorderLayerName } as? CAShapeLayer)
                     ?? {
                         let layer = CAShapeLayer()
-                        layer.name = organicBorderLayerName
+                        layer.name = customBorderLayerName
                         layer.fillColor = UIColor.clear.cgColor
                         view.layer.addSublayer(layer)
                         return layer
@@ -269,14 +327,56 @@ public enum SharedViewStyle {
                 borderLayer.path = organic
                 borderLayer.strokeColor = theme.resolve(borderColor).cgColor
                 borderLayer.lineWidth = CGFloat(shared.borderWidth) * 2.0
+                borderLayer.lineDashPattern = isDashed ? [NSNumber(value: max(0.5, shared.borderDash)), NSNumber(value: max(0.5, shared.borderGap))] : nil
             } else {
-                view.layer.sublayers?.removeAll { $0.name == organicBorderLayerName }
+                view.layer.sublayers?.removeAll { $0.name == customBorderLayerName }
+            }
+        } else if hasPerCorner || isDashed {
+            let maskPath = Self.perCornerRoundedRectPath(in: view.bounds, shared: shared, rtl: rtl)
+            if hasPerCorner {
+                let mask = (view.layer.mask as? CAShapeLayer) ?? CAShapeLayer()
+                mask.frame = view.bounds
+                mask.path = maskPath
+                view.layer.mask = mask
+                view.layer.cornerRadius = 0
+            } else {
+                if view.layer.mask is CAShapeLayer {
+                    view.layer.mask = nil
+                }
+                let requestedRadius = shared.shape == .pill ? Double.infinity : shared.radius
+                view.layer.cornerRadius = Self.clampedCornerRadius(requestedRadius, boundsSize: view.bounds.size)
+            }
+            view.layer.borderWidth = 0
+            view.layer.borderColor = nil
+            if shared.borderWidth > 0 {
+                let borderColor = shared.borderColor ?? .role(.surface, .ink)
+                let borderLayer = (view.layer.sublayers?.first { $0.name == customBorderLayerName } as? CAShapeLayer)
+                    ?? {
+                        let layer = CAShapeLayer()
+                        layer.name = customBorderLayerName
+                        layer.fillColor = UIColor.clear.cgColor
+                        view.layer.addSublayer(layer)
+                        return layer
+                    }()
+                let bw = CGFloat(shared.borderWidth)
+                borderLayer.frame = view.bounds
+                if hasPerCorner {
+                    borderLayer.path = Self.perCornerRoundedRectPath(in: view.bounds, shared: shared, rtl: rtl, inset: bw * 0.5)
+                } else {
+                    let r = Self.clampedCornerRadius(shared.shape == .pill ? Double.infinity : shared.radius, boundsSize: view.bounds.size)
+                    borderLayer.path = UIBezierPath(roundedRect: view.bounds.insetBy(dx: bw * 0.5, dy: bw * 0.5), cornerRadius: max(0, r - bw * 0.5)).cgPath
+                }
+                borderLayer.strokeColor = theme.resolve(borderColor).cgColor
+                borderLayer.lineWidth = bw
+                borderLayer.lineDashPattern = isDashed ? [NSNumber(value: max(0.5, shared.borderDash)), NSNumber(value: max(0.5, shared.borderGap))] : nil
+            } else {
+                view.layer.sublayers?.removeAll { $0.name == customBorderLayerName }
             }
         } else {
             if view.layer.mask is CAShapeLayer {
                 view.layer.mask = nil
             }
-            view.layer.sublayers?.removeAll { $0.name == organicBorderLayerName }
+            view.layer.sublayers?.removeAll { $0.name == customBorderLayerName }
             view.layer.borderWidth = CGFloat(shared.borderWidth)
             if let borderColor = shared.borderColor {
                 view.layer.borderColor = theme.resolve(borderColor).cgColor
@@ -358,6 +458,10 @@ public enum SharedViewStyle {
             traits.insert(.image)
         case .link:
             traits.insert(.link)
+        case .tab:
+            traits.insert(.button)
+        case .tablist:
+            traits.insert(.tabBar)
         }
 
         if shared.selected {

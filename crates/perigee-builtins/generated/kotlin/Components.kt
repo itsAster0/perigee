@@ -514,6 +514,42 @@ public object NavRailCodec : ComponentCodec<NavRailProps> {
     public fun onSelect(tab: String): EventPayload = EventPayload.of(ON_SELECT, 1 to tab)
 }
 
+public enum class PagerAxis { Vertical, Horizontal }
+
+/** A native paged swipe container snapping between sibling pages. */
+public data class PagerProps(
+    val page: Int = 0,
+    val userScrollEnabled: Boolean = true,
+    val pageSpacing: Double = 0.0,
+    val axis: PagerAxis = PagerAxis.Horizontal,
+)
+
+public object PagerCodec : ComponentCodec<PagerProps> {
+    override val name: String = "@perigee/pager"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 9213743017967948397L
+    override val initial: PagerProps = PagerProps()
+    public const val ON_PAGE: Int = 1
+
+    override fun set(props: PagerProps, id: Int, value: PropValue): PagerProps = when (id) {
+        1 -> props.copy(page = value.int())
+        2 -> props.copy(userScrollEnabled = value.bool())
+        3 -> props.copy(pageSpacing = value.number())
+        4 -> props.copy(axis = value.choice(PagerAxis.entries))
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: PagerProps, id: Int): PagerProps = when (id) {
+        1 -> props.copy(page = initial.page)
+        2 -> props.copy(userScrollEnabled = initial.userScrollEnabled)
+        3 -> props.copy(pageSpacing = initial.pageSpacing)
+        4 -> props.copy(axis = initial.axis)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onPage(page: Int): EventPayload = EventPayload.of(ON_PAGE, 1 to page)
+}
+
 public enum class PickerMode { Date, Time }
 
 /** A native date or time picker control. */
@@ -567,12 +603,14 @@ public data class ProgressProps(
     val wavy: Boolean = false,
     val showStop: Boolean = true,
     val threshold: Double? = null,
+    val trackColor: ColorValue? = null,
+    val strokeWidth: Double? = null,
 )
 
 public object ProgressCodec : ComponentCodec<ProgressProps> {
     override val name: String = "@perigee/progress"
     override val version: String = "1.0"
-    override val fingerprint: Long = 1216758649943224941L
+    override val fingerprint: Long = 3384666435932664469L
     override val initial: ProgressProps = ProgressProps()
 
     override fun set(props: ProgressProps, id: Int, value: PropValue): ProgressProps = when (id) {
@@ -583,6 +621,8 @@ public object ProgressCodec : ComponentCodec<ProgressProps> {
         5 -> props.copy(wavy = value.bool())
         6 -> props.copy(showStop = value.bool())
         7 -> props.copy(threshold = value.number())
+        8 -> props.copy(trackColor = value.color())
+        9 -> props.copy(strokeWidth = value.number())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -594,6 +634,8 @@ public object ProgressCodec : ComponentCodec<ProgressProps> {
         5 -> props.copy(wavy = initial.wavy)
         6 -> props.copy(showStop = initial.showStop)
         7 -> props.copy(threshold = initial.threshold)
+        8 -> props.copy(trackColor = initial.trackColor)
+        9 -> props.copy(strokeWidth = initial.strokeWidth)
         else -> throw UnknownPropException(name, id)
     }
 }
@@ -678,19 +720,22 @@ public data class ScrollProps(
     val axis: ScrollAxis = ScrollAxis.Vertical,
     val refreshing: Boolean = false,
     val contentInset: ScrollContentInset = ScrollContentInset.None,
+    val stickyIndices: String = "",
 )
 
 public object ScrollCodec : ComponentCodec<ScrollProps> {
     override val name: String = "@perigee/scroll"
     override val version: String = "1.0"
-    override val fingerprint: Long = 4944526684376845861L
+    override val fingerprint: Long = 4683556281257402990L
     override val initial: ScrollProps = ScrollProps()
     public const val ON_REFRESH: Int = 1
+    public const val ON_SCROLL: Int = 2
 
     override fun set(props: ScrollProps, id: Int, value: PropValue): ScrollProps = when (id) {
         1 -> props.copy(axis = value.choice(ScrollAxis.entries))
         2 -> props.copy(refreshing = value.bool())
         3 -> props.copy(contentInset = value.choice(ScrollContentInset.entries))
+        4 -> props.copy(stickyIndices = value.string())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -698,10 +743,13 @@ public object ScrollCodec : ComponentCodec<ScrollProps> {
         1 -> props.copy(axis = initial.axis)
         2 -> props.copy(refreshing = initial.refreshing)
         3 -> props.copy(contentInset = initial.contentInset)
+        4 -> props.copy(stickyIndices = initial.stickyIndices)
         else -> throw UnknownPropException(name, id)
     }
 
     public fun onRefresh(): EventPayload = EventPayload.of(ON_REFRESH)
+
+    public fun onScroll(x: Double, y: Double, dx: Double, dy: Double): EventPayload = EventPayload.of(ON_SCROLL, 1 to x, 2 to y, 3 to dx, 4 to dy)
 }
 
 /** A native pill search field with leading search icon and clear action. */
@@ -1066,7 +1114,7 @@ public data class TextProps(
 public object TextCodec : ComponentCodec<TextProps> {
     override val name: String = "@perigee/text"
     override val version: String = "1.0"
-    override val fingerprint: Long = 8779941231639703247L
+    override val fingerprint: Long = 4474380164673360353L
     override val initial: TextProps = TextProps()
 
     override fun set(props: TextProps, id: Int, value: PropValue): TextProps = when (id) {

@@ -1,12 +1,14 @@
 package dev.perigee.api
 
-public enum class RoleOverride { Auto, None, Button, Heading, Image, Link }
+public enum class RoleOverride { Auto, None, Button, Heading, Image, Link, Tab, Tablist }
 
 public enum class Checked { None, Off, On, Mixed }
 
 public enum class Live { Off, Polite, Assertive }
 
 public enum class ShapeKind { Rect, Pill, Cookie9, Cookie7, Sunny, Clover4, SoftBurst }
+
+public enum class BorderStyle { Solid, Dashed }
 
 /** What every component accepts besides its own properties. Layout's part stays in the engine. */
 public data class SharedProps(
@@ -18,6 +20,13 @@ public data class SharedProps(
     val clip: Boolean = false,
     val elevation: Double = 0.0,
     val shape: ShapeKind = ShapeKind.Rect,
+    val radiusTopStart: Double? = null,
+    val radiusTopEnd: Double? = null,
+    val radiusBottomStart: Double? = null,
+    val radiusBottomEnd: Double? = null,
+    val borderStyle: BorderStyle = BorderStyle.Solid,
+    val borderDash: Double = 6.0,
+    val borderGap: Double = 4.0,
     val label: String? = null,
     val value: String? = null,
     val role: RoleOverride = RoleOverride.Auto,
@@ -37,6 +46,13 @@ public data class SharedProps(
         0x8206 -> copy(clip = value.bool())
         0x8207 -> copy(elevation = value.number())
         0x8208 -> copy(shape = value.choice(ShapeKind.entries))
+        0x8209 -> copy(radiusTopStart = value.number())
+        0x820A -> copy(radiusTopEnd = value.number())
+        0x820B -> copy(radiusBottomStart = value.number())
+        0x820C -> copy(radiusBottomEnd = value.number())
+        0x820D -> copy(borderStyle = value.choice(BorderStyle.entries))
+        0x820E -> copy(borderDash = value.number())
+        0x820F -> copy(borderGap = value.number())
         0x9001 -> copy(label = value.string())
         0x9002 -> copy(value = value.string())
         0x9003 -> copy(role = value.choice(RoleOverride.entries))
@@ -59,6 +75,13 @@ public data class SharedProps(
         0x8206 -> copy(clip = false)
         0x8207 -> copy(elevation = 0.0)
         0x8208 -> copy(shape = ShapeKind.Rect)
+        0x8209 -> copy(radiusTopStart = null)
+        0x820A -> copy(radiusTopEnd = null)
+        0x820B -> copy(radiusBottomStart = null)
+        0x820C -> copy(radiusBottomEnd = null)
+        0x820D -> copy(borderStyle = BorderStyle.Solid)
+        0x820E -> copy(borderDash = 6.0)
+        0x820F -> copy(borderGap = 4.0)
         0x9001 -> copy(label = null)
         0x9002 -> copy(value = null)
         0x9003 -> copy(role = RoleOverride.Auto)

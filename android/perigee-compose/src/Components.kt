@@ -15,7 +15,9 @@ import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
@@ -23,6 +25,7 @@ import androidx.compose.ui.graphics.ColorProducer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.MeasurePolicy
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
@@ -111,6 +114,7 @@ class BuiltinsPlatformPlugin : PerigeePlugin {
         registrar.component(MenuBinding)
         registrar.component(PickerBinding)
         registrar.component(NavRailBinding)
+        registrar.component(PagerBinding)
     }
 
     companion object {
@@ -414,7 +418,26 @@ internal object ScrollBinding : ComponentBinding<ScrollProps> {
     override fun Render(node: NodeScope<ScrollProps>, modifier: Modifier) {
         // The platform owns the offset. It belongs to the node, so a repair keeps it.
         val state = rememberScrollState()
-        val scroll = when (node.props.axis) {
+        val emitter = node.emitter
+        val density = LocalDensity.current.density.coerceAtLeast(0.01f).toDouble()
+        val axis = node.props.axis
+        LaunchedEffect(state, emitter, axis, density) {
+            if (!emitter.handles(ScrollCodec.ON_SCROLL)) return@LaunchedEffect
+            var prev = state.value
+            snapshotFlow { state.value }.collect { current ->
+                if (current != prev) {
+                    val delta = (current - prev) / density
+                    prev = current
+                    val pos = current / density
+                    if (axis == ScrollAxis.Vertical) {
+                        emitter.emit(ScrollCodec.onScroll(0.0, pos, 0.0, delta))
+                    } else {
+                        emitter.emit(ScrollCodec.onScroll(pos, 0.0, delta, 0.0))
+                    }
+                }
+            }
+        }
+        val scroll = when (axis) {
             ScrollAxis.Vertical -> Modifier.verticalScroll(state)
             ScrollAxis.Horizontal -> Modifier.horizontalScroll(state)
         }

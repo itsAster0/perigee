@@ -248,12 +248,19 @@ class Material3SurfaceView(context: Context) : PerigeeBoxView(context) {
             canvas.drawPath(tintPath, tintPaint)
             return
         }
+        tintRect.set(0f, 0f, w, h)
+        if (sharedProps.shape == ShapeKind.Rect && hasPerCornerRadius(sharedProps)) {
+            val radii = resolveCornerRadiiPx(w, h, sharedProps, hostDensity, rtlMirror)
+            tintPath.reset()
+            tintPath.addRoundRect(tintRect, radii, Path.Direction.CW)
+            canvas.drawPath(tintPath, tintPaint)
+            return
+        }
         val radiusPx = if (sharedProps.shape == ShapeKind.Pill) {
             min(w, h) * 0.5f
         } else {
             (sharedProps.radius.toFloat() * hostDensity).coerceAtMost(min(w, h) * 0.5f).coerceAtLeast(0f)
         }
-        tintRect.set(0f, 0f, w, h)
         if (radiusPx > 0f) canvas.drawRoundRect(tintRect, radiusPx, radiusPx, tintPaint)
         else canvas.drawRect(tintRect, tintPaint)
     }

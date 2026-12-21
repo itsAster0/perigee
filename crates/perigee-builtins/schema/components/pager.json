@@ -1,0 +1,26 @@
+{
+  "component": "@perigee/pager",
+  "luau": "Pager",
+  "version": "1.0",
+  "doc": "A native paged swipe container snapping between sibling pages.",
+  "style": ["container", "item", "decoration"],
+  "children": "many",
+  "measure": { "scroll": { "axis": "axis" } },
+  "a11y": { "role": "none" },
+  "behaviors": ["pager"],
+  "props": [
+    { "id": 1, "name": "page", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Active 0-based page index." },
+    { "id": 2, "name": "user_scroll_enabled", "type": "bool", "default": true, "effect": "paint", "doc": "Whether swipe gestures advance between pages." },
+    { "id": 3, "name": "page_spacing", "type": { "number": { "min": 0, "max": 200 } }, "default": 0, "effect": "paint", "doc": "Gap in dp between adjacent pages." },
+    { "id": 4, "name": "axis", "type": { "choice": ["vertical", "horizontal"] }, "default": "horizontal", "doc": "Paging direction (horizontal by default)." }
+  ],
+  "events": [
+    {
+      "id": 1,
+      "name": "on_page",
+      "payload": [
+        { "id": 1, "name": "page", "type": { "int": { "min": 0 } }, "required": true }
+      ]
+    }
+  ]
+}

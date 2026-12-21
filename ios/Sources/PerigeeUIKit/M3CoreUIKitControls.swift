@@ -7,15 +7,62 @@ import UIKit
 /// Standard icon name -> SF Symbol mapper (outlined + filled variants) shared across
 /// `PerigeeIconView`, `PerigeeIconButtonView`, `PerigeeChipView`, `PerigeeFabView`, and `PerigeeTabsView`.
 public enum PerigeeIcons {
-    public static func sfSymbolName(for raw: String, filled: Bool) -> String? {
-        let norm = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    private struct CustomSvgIcon: Sendable {
+        let pathData: String
+        let filledPathData: String?
+        let viewBoxSize: CGFloat
+        let fillOnly: Bool
+    }
+
+    private nonisolated(unsafe) static var customIcons: [String: CustomSvgIcon] = [:]
+    private static let customLock = NSLock()
+
+    /// Registers a custom SVG path icon (supporting M/L/H/V/C/S/Q/T/A/Z) under `name`.
+    public static func registerSvgPath(
+        name: String,
+        pathData: String,
+        viewBoxSize: CGFloat = 24,
+        filledPathData: String? = nil,
+        fillOnly: Bool = false
+    ) {
+        let key = normalize(name)
+        customLock.lock()
+        customIcons[key] = CustomSvgIcon(
+            pathData: pathData,
+            filledPathData: filledPathData,
+            viewBoxSize: max(1, viewBoxSize),
+            fillOnly: fillOnly
+        )
+        customLock.unlock()
+    }
+
+    public static func unregisterSvgPath(name: String) {
+        let key = normalize(name)
+        customLock.lock()
+        customIcons.removeValue(forKey: key)
+        customLock.unlock()
+    }
+
+    public static func clearCustomIcons() {
+        customLock.lock()
+        customIcons.removeAll()
+        customLock.unlock()
+    }
+
+    private static func normalize(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
             .replacingOccurrences(of: "_", with: "-")
+    }
+
+    public static func sfSymbolName(for raw: String, filled: Bool) -> String? {
+        let norm = normalize(raw)
         let pair: (outline: String, fill: String)? = switch norm {
         case "home": ("house", "house.fill")
         case "calendar": ("calendar", "calendar")
         case "calendar-days": ("calendar.day.timeline.left", "calendar")
         case "calendar-clock": ("calendar.badge.clock", "calendar.badge.clock")
+        case "calendar-off": ("calendar.badge.minus", "calendar.badge.minus")
         case "clock": ("clock", "clock.fill")
         case "book-open": ("book", "book.fill")
         case "bar-chart", "chart-column": ("chart.bar", "chart.bar.fill")
@@ -53,6 +100,7 @@ public enum PerigeeIcons {
         case "refresh": ("arrow.clockwise", "arrow.clockwise")
         case "rotate-ccw": ("arrow.counterclockwise", "arrow.counterclockwise")
         case "sun": ("sun.max", "sun.max.fill")
+        case "sun-medium": ("sun.min", "sun.min.fill")
         case "moon": ("moon", "moon.fill")
         case "coffee": ("cup.and.saucer", "cup.and.saucer.fill")
         case "door-open": ("door.left.hand.open", "door.left.hand.open")
@@ -62,6 +110,7 @@ public enum PerigeeIcons {
         case "history": ("clock.arrow.circlepath", "clock.arrow.circlepath")
         case "info": ("info.circle", "info.circle.fill")
         case "alert-circle", "warning": ("exclamationmark.circle", "exclamationmark.circle.fill")
+        case "triangle-alert": ("exclamationmark.triangle", "exclamationmark.triangle.fill")
         case "shield": ("shield", "shield.fill")
         case "palette": ("paintpalette", "paintpalette.fill")
         case "sliders": ("slider.horizontal.3", "slider.horizontal.3")
@@ -75,8 +124,9 @@ public enum PerigeeIcons {
         case "message-square": ("message", "message.fill")
         case "plug": ("powerplug", "powerplug.fill")
         case "edit", "compose", "pencil": ("pencil", "pencil")
+        case "pen-line": ("pencil.line", "pencil.line")
         case "menu": ("line.3.horizontal", "line.3.horizontal")
-        case "more", "more-vertical", "more-horizontal": ("ellipsis", "ellipsis")
+        case "more", "more-vertical", "more-horizontal", "ellipsis": ("ellipsis", "ellipsis")
         case "trash", "delete": ("trash", "trash.fill")
         case "copy": ("doc.on.doc", "doc.on.doc.fill")
         case "send": ("paperplane", "paperplane.fill")
@@ -87,7 +137,11 @@ public enum PerigeeIcons {
         case "flame": ("flame", "flame.fill")
         case "camera": ("camera", "camera.fill")
         case "list": ("list.bullet", "list.bullet")
+        case "list-todo": ("checklist", "checklist")
         case "bed": ("bed.double", "bed.double.fill")
+        case "party-popper": ("party.popper", "party.popper.fill")
+        case "flag": ("flag", "flag.fill")
+        case "cloud-off": ("icloud.slash", "icloud.slash.fill")
         default: nil
         }
         guard let pair else { return nil }
@@ -96,6 +150,16 @@ public enum PerigeeIcons {
 
     @MainActor
     public static func uiImage(named raw: String, filled: Bool = false, pointSize: CGFloat = 20) -> UIImage? {
+        let key = normalize(raw)
+        customLock.lock()
+        let custom = customIcons[key]
+        customLock.unlock()
+        if let custom {
+            let d = (filled ? custom.filledPathData : nil) ?? custom.pathData
+            if let img = renderSvgIcon(pathData: d, viewBoxSize: custom.viewBoxSize, pointSize: pointSize, filled: filled, fillOnly: custom.fillOnly) {
+                return img
+            }
+        }
         let config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: filled ? .semibold : .regular)
         if let mapped = sfSymbolName(for: raw, filled: filled),
            let img = UIImage(systemName: mapped, withConfiguration: config)
@@ -103,6 +167,184 @@ public enum PerigeeIcons {
             return img
         }
         return UIImage(systemName: raw, withConfiguration: config)
+    }
+
+    @MainActor
+    private static func renderSvgIcon(
+        pathData: String,
+        viewBoxSize: CGFloat,
+        pointSize: CGFloat,
+        filled: Bool,
+        fillOnly: Bool
+    ) -> UIImage? {
+        let side = max(8, pointSize)
+        let scale = side / max(1, viewBoxSize)
+        let cgPath = parseSvgCGPath(pathData, scale: scale)
+        if cgPath.isEmpty { return nil }
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side))
+        let img = renderer.image { ctx in
+            let cg = ctx.cgContext
+            cg.setStrokeColor(UIColor.black.cgColor)
+            cg.setFillColor(UIColor.black.cgColor)
+            cg.setLineCap(.round)
+            cg.setLineJoin(.round)
+            cg.setLineWidth(max(1.4, 1.9 * scale))
+            cg.addPath(cgPath)
+            if fillOnly {
+                cg.fillPath()
+            } else if filled {
+                cg.drawPath(using: .fillStroke)
+            } else {
+                cg.strokePath()
+            }
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+
+    private static func parseSvgCGPath(_ data: String, scale: CGFloat) -> CGPath {
+        let path = CGMutablePath()
+        let chars = Array(data.unicodeScalars)
+        let n = chars.count
+        var i = 0
+        var cmd: UnicodeScalar = "\0"
+        var cx: CGFloat = 0
+        var cy: CGFloat = 0
+        var startX: CGFloat = 0
+        var startY: CGFloat = 0
+        var lastCtrlX: CGFloat = 0
+        var lastCtrlY: CGFloat = 0
+        var lastCmd: UnicodeScalar = "\0"
+
+        func skipSep() {
+            while i < n && (CharacterSet.whitespacesAndNewlines.contains(chars[i]) || chars[i] == ",") {
+                i += 1
+            }
+        }
+
+        func nextFloat() -> CGFloat? {
+            skipSep()
+            guard i < n else { return nil }
+            let start = i
+            if chars[i] == "+" || chars[i] == "-" { i += 1 }
+            var digits = false
+            while i < n && chars[i] >= "0" && chars[i] <= "9" {
+                digits = true; i += 1
+            }
+            if i < n && chars[i] == "." {
+                i += 1
+                while i < n && chars[i] >= "0" && chars[i] <= "9" {
+                    digits = true; i += 1
+                }
+            }
+            guard digits else { i = start; return nil }
+            let s = String(String.UnicodeScalarView(chars[start..<i]))
+            return Double(s).map { CGFloat($0) }
+        }
+
+        while i < n {
+            skipSep()
+            if i >= n { break }
+            let ch = chars[i]
+            if CharacterSet.letters.contains(ch) {
+                cmd = ch
+                i += 1
+            } else if cmd == "\0" {
+                break
+            }
+            switch cmd {
+            case "M", "m":
+                guard let x = nextFloat(), let y = nextFloat() else { return path }
+                cx = (cmd == "m") ? cx + x : x
+                cy = (cmd == "m") ? cy + y : y
+                startX = cx; startY = cy
+                path.move(to: CGPoint(x: cx * scale, y: cy * scale))
+                lastCmd = cmd
+                cmd = (cmd == "m") ? "l" : "L"
+            case "L", "l":
+                guard let x = nextFloat(), let y = nextFloat() else { return path }
+                cx = (cmd == "l") ? cx + x : x
+                cy = (cmd == "l") ? cy + y : y
+                path.addLine(to: CGPoint(x: cx * scale, y: cy * scale))
+                lastCmd = cmd
+            case "H", "h":
+                guard let x = nextFloat() else { return path }
+                cx = (cmd == "h") ? cx + x : x
+                path.addLine(to: CGPoint(x: cx * scale, y: cy * scale))
+                lastCmd = cmd
+            case "V", "v":
+                guard let y = nextFloat() else { return path }
+                cy = (cmd == "v") ? cy + y : y
+                path.addLine(to: CGPoint(x: cx * scale, y: cy * scale))
+                lastCmd = cmd
+            case "C", "c":
+                guard let x1 = nextFloat(), let y1 = nextFloat(),
+                      let x2 = nextFloat(), let y2 = nextFloat(),
+                      let x = nextFloat(), let y = nextFloat() else { return path }
+                let rel = cmd == "c"
+                let ax1 = rel ? cx + x1 : x1, ay1 = rel ? cy + y1 : y1
+                let ax2 = rel ? cx + x2 : x2, ay2 = rel ? cy + y2 : y2
+                cx = rel ? cx + x : x; cy = rel ? cy + y : y
+                path.addCurve(
+                    to: CGPoint(x: cx * scale, y: cy * scale),
+                    control1: CGPoint(x: ax1 * scale, y: ay1 * scale),
+                    control2: CGPoint(x: ax2 * scale, y: ay2 * scale)
+                )
+                lastCtrlX = ax2; lastCtrlY = ay2; lastCmd = cmd
+            case "S", "s":
+                guard let x2 = nextFloat(), let y2 = nextFloat(),
+                      let x = nextFloat(), let y = nextFloat() else { return path }
+                let rel = cmd == "s"
+                let reflect = lastCmd == "C" || lastCmd == "c" || lastCmd == "S" || lastCmd == "s"
+                let ax1 = reflect ? 2 * cx - lastCtrlX : cx
+                let ay1 = reflect ? 2 * cy - lastCtrlY : cy
+                let ax2 = rel ? cx + x2 : x2, ay2 = rel ? cy + y2 : y2
+                cx = rel ? cx + x : x; cy = rel ? cy + y : y
+                path.addCurve(
+                    to: CGPoint(x: cx * scale, y: cy * scale),
+                    control1: CGPoint(x: ax1 * scale, y: ay1 * scale),
+                    control2: CGPoint(x: ax2 * scale, y: ay2 * scale)
+                )
+                lastCtrlX = ax2; lastCtrlY = ay2; lastCmd = cmd
+            case "Q", "q":
+                guard let x1 = nextFloat(), let y1 = nextFloat(),
+                      let x = nextFloat(), let y = nextFloat() else { return path }
+                let rel = cmd == "q"
+                let ax1 = rel ? cx + x1 : x1, ay1 = rel ? cy + y1 : y1
+                cx = rel ? cx + x : x; cy = rel ? cy + y : y
+                path.addQuadCurve(
+                    to: CGPoint(x: cx * scale, y: cy * scale),
+                    control: CGPoint(x: ax1 * scale, y: ay1 * scale)
+                )
+                lastCtrlX = ax1; lastCtrlY = ay1; lastCmd = cmd
+            case "T", "t":
+                guard let x = nextFloat(), let y = nextFloat() else { return path }
+                let rel = cmd == "t"
+                let reflect = lastCmd == "Q" || lastCmd == "q" || lastCmd == "T" || lastCmd == "t"
+                let ax1 = reflect ? 2 * cx - lastCtrlX : cx
+                let ay1 = reflect ? 2 * cy - lastCtrlY : cy
+                cx = rel ? cx + x : x; cy = rel ? cy + y : y
+                path.addQuadCurve(
+                    to: CGPoint(x: cx * scale, y: cy * scale),
+                    control: CGPoint(x: ax1 * scale, y: ay1 * scale)
+                )
+                lastCtrlX = ax1; lastCtrlY = ay1; lastCmd = cmd
+            case "A", "a":
+                guard nextFloat() != nil, nextFloat() != nil, nextFloat() != nil,
+                      nextFloat() != nil, nextFloat() != nil,
+                      let x = nextFloat(), let y = nextFloat() else { return path }
+                let rel = cmd == "a"
+                cx = rel ? cx + x : x; cy = rel ? cy + y : y
+                path.addLine(to: CGPoint(x: cx * scale, y: cy * scale))
+                lastCmd = cmd
+            case "Z", "z":
+                path.closeSubpath()
+                cx = startX; cy = startY
+                lastCmd = cmd
+            default:
+                return path
+            }
+        }
+        return path
     }
 }
 

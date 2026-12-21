@@ -110,7 +110,7 @@ end
 local function signal<T>(initial: T): (() -> T, (T) -> ())
 	local source: Source = { subs = {}, value = initial, version = 0 }
 	if inspect then
-		source.debug_id = inspect.register_signal(host.where(), "signal")
+		source.debug_id = inspect.register_signal(source, host.where(), "signal")
 	end
 
 	local function get(): T
@@ -231,7 +231,7 @@ local function computed<T>(compute: () -> T): () -> T
 		ok = true,
 	}
 	if inspect then
-		node.debug_id = inspect.register_signal(host.where(compute), "computed")
+		node.debug_id = inspect.register_signal(node, host.where(compute), "computed")
 	end
 	if now.scope then
 		table.insert(now.scope.readers, node)

@@ -16,6 +16,8 @@
     { "id": 4, "name": "label", "type": "string", "effect": "paint", "doc": "Accessible description of the progress state." },
     { "id": 5, "name": "wavy", "type": "bool", "default": false, "effect": "paint", "doc": "Use expressive wavy progress path when supported." },
     { "id": 6, "name": "show_stop", "type": "bool", "default": true, "effect": "paint", "doc": "Draw the trailing stop indicator dot and active/track gap on linear bars." },
-    { "id": 7, "name": "threshold", "type": { "number": { "min": 0, "max": 1 } }, "effect": "paint", "doc": "Optional 0..1 target threshold marker drawn across linear progress bars." }
+    { "id": 7, "name": "threshold", "type": { "number": { "min": 0, "max": 1 } }, "effect": "paint", "doc": "Optional 0..1 target threshold marker drawn across linear progress bars." },
+    { "id": 8, "name": "track_color", "type": "color", "effect": "paint", "doc": "Optional custom track background colour for linear and circular indicators." },
+    { "id": 9, "name": "stroke_width", "type": { "number": { "min": 1, "max": 32 } }, "effect": "paint", "doc": "Optional stroke thickness in dp for circular and linear progress indicators." }
   ]
 }

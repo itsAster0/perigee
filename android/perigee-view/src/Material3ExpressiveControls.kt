@@ -1136,7 +1136,7 @@ class Material3ProgressView(context: Context) : PerigeeProgressView(context) {
     }
 
     override fun drawLinear(canvas: Canvas, w: Float, h: Float, activeColor: Int, trackColor: Int) {
-        val strokeW = (Material3WavyPath.STROKE_WIDTH_DP * hostDensity).coerceAtMost(h).coerceAtLeast(2f)
+        val strokeW = resolvedLinearStrokePx(Material3WavyPath.STROKE_WIDTH_DP, h).coerceAtLeast(2f)
         val centerY = h / 2f
         val r = strokeW / 2f
         val gap = Material3WavyPath.GAP_DP * hostDensity
@@ -1269,7 +1269,7 @@ class Material3ProgressView(context: Context) : PerigeeProgressView(context) {
 
     override fun drawCircular(canvas: Canvas, w: Float, h: Float, activeColor: Int, trackColor: Int) {
         val minDim = min(w, h)
-        val strokeW = (Material3WavyPath.STROKE_WIDTH_DP * hostDensity).coerceAtMost(minDim / 4f).coerceAtLeast(2f)
+        val strokeW = resolvedCircularStrokePx(Material3WavyPath.STROKE_WIDTH_DP, minDim).coerceAtLeast(2f)
         val waveAmp = if (props.wavy) (Material3WavyPath.CIRCULAR_AMPLITUDE_DP * hostDensity).coerceAtMost(minDim * 0.08f) else 0f
         val radius = ((minDim - strokeW) / 2f - waveAmp).coerceAtLeast(1f)
         val cx = w / 2f

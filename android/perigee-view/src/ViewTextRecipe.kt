@@ -10,6 +10,7 @@ import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import android.text.style.AbsoluteSizeSpan
 import android.text.style.ForegroundColorSpan
+import android.text.style.LineHeightSpan
 import android.text.style.TypefaceSpan
 import android.util.DisplayMetrics
 import android.util.TypedValue
@@ -24,6 +25,9 @@ import dev.perigee.builtins.generated.TextAlign
 import dev.perigee.builtins.generated.TextDirection
 import dev.perigee.builtins.generated.TextProps
 import dev.perigee.builtins.generated.TextRole
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** Base typography role metrics in sp, independent of paint colour. */
@@ -154,6 +158,67 @@ internal fun spToPx(
     return sp * density * fontScale
 }
 
+/**
+ * Default [Paint] flags for text measurement and drawing.
+ * Matches Jetpack Compose `TextMotion.Static`: antialiased + subpixel positioning (no forced
+ * linear-text scaling), keeping glyph advances consistent between measure and draw.
+ */
+internal const val PERIGEE_TEXT_PAINT_FLAGS: Int =
+    Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG
+
+/** Centered CSS/Compose-style line box metrics (`LineHeightStyle(Alignment.Center, Trim.None)`). */
+internal data class LineBoxMetrics(
+    val boxHeightPx: Int,
+    val ascent: Int,
+    val descent: Int,
+)
+
+/**
+ * Computes centered half-leading line box metrics matching CSS and Jetpack Compose
+ * `LineHeightStyle(Alignment.Center, Trim.None)`:
+ * - Each line box is `max(ceil(leadingPx), naturalHeight)` tall (never shorter than the font).
+ * - Spare height is split half above (`ascent`) and half below (`descent`), including first/last
+ *   and single-line text.
+ */
+internal fun computeCenteredLineBoxMetrics(
+    naturalAscent: Int,
+    naturalDescent: Int,
+    leadingPx: Float,
+): LineBoxMetrics {
+    val naturalHeight = (naturalDescent - naturalAscent).coerceAtLeast(1)
+    val targetHeight = ceil(leadingPx).toInt().coerceAtLeast(naturalHeight)
+    val extra = targetHeight - naturalHeight
+    val topPad = extra / 2
+    val bottomPad = extra - topPad
+    return LineBoxMetrics(
+        boxHeightPx = targetHeight,
+        ascent = naturalAscent - topPad,
+        descent = naturalDescent + bottomPad,
+    )
+}
+
+/**
+ * [LineHeightSpan] applying [computeCenteredLineBoxMetrics] to every line of a [StaticLayout]
+ * (including first, last, and single-line text) so measured and drawn line boxes match exactly.
+ */
+internal class PerigeeLineHeightSpan(private val leadingPx: Float) : LineHeightSpan {
+    override fun chooseHeight(
+        text: CharSequence,
+        start: Int,
+        end: Int,
+        spanstartv: Int,
+        lineHeight: Int,
+        fm: Paint.FontMetricsInt,
+    ) {
+        if (leadingPx <= 0f) return
+        val box = computeCenteredLineBoxMetrics(fm.ascent, fm.descent, leadingPx)
+        fm.ascent = box.ascent
+        fm.descent = box.descent
+        fm.top = min(fm.top, box.ascent)
+        fm.bottom = max(fm.bottom, box.descent)
+    }
+}
+
 /** Builds an immutable [TextPaint] configured with every metric-affecting property from [resolved]. */
 internal fun buildTextPaint(
     resolved: ResolvedTextStyle,
@@ -161,7 +226,7 @@ internal fun buildTextPaint(
     fontScale: Float,
     displayMetrics: DisplayMetrics? = null,
     color: Int = 0xFF000000.toInt(),
-): TextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+): TextPaint = TextPaint(PERIGEE_TEXT_PAINT_FLAGS).apply {
     val textSizePx = spToPx(resolved.fontSizeSp, density, fontScale, displayMetrics).coerceAtLeast(1f)
     this.density = density
     this.textSize = textSizePx
@@ -181,8 +246,8 @@ internal fun buildTextPaint(
  * Builds the [CharSequence] for measuring or drawing.
  *
  * When [paintColor] is null (engine measurement), colours are omitted completely so colour-only
- * spans never invalidate measurement or cache keys. Single unstyled text returns a plain [String]
- * so Android's [android.text.BoringLayout] fast path can run.
+ * spans never invalidate measurement or cache keys. Single unstyled text without an explicit
+ * [leadingPx] returns a plain [String] so Android's [android.text.BoringLayout] fast path can run.
  */
 internal fun buildTextCharSequence(
     spans: List<TextSpan>,
@@ -190,9 +255,11 @@ internal fun buildTextCharSequence(
     fontScale: Float,
     displayMetrics: DisplayMetrics? = null,
     paintColor: ((ColorValue) -> Int)? = null,
+    leadingPx: Float? = null,
 ): CharSequence {
-    if (spans.isEmpty()) return ""
-    if (spans.size == 1) {
+    val applyLeading = leadingPx != null && leadingPx > 0f
+    if (spans.isEmpty() && !applyLeading) return ""
+    if (spans.size == 1 && !applyLeading) {
         val only = spans[0]
         val hasColor = paintColor != null && only.color != null
         if (only.size == null && only.weight == null && !only.italic && !hasColor) {
@@ -223,6 +290,14 @@ internal fun buildTextCharSequence(
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
             )
         }
+    }
+    if (applyLeading) {
+        builder.setSpan(
+            PerigeeLineHeightSpan(requireNotNull(leadingPx)),
+            0,
+            builder.length,
+            Spanned.SPAN_INCLUSIVE_INCLUSIVE,
+        )
     }
     return builder
 }

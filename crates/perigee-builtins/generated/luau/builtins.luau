@@ -6,7 +6,7 @@ local component = require("@perigee/component")
 export type A11y = {
 	read label: string?,
 	read value: string?,
-	read role: ("auto" | "none" | "button" | "heading" | "image" | "link")?,
+	read role: ("auto" | "none" | "button" | "heading" | "image" | "link" | "tab" | "tablist")?,
 	read selected: boolean?,
 	read checked: ("none" | "off" | "on" | "mixed")?,
 	read hidden: boolean?,
@@ -61,6 +61,8 @@ export type ButtonProps = {
 }
 
 export type CheckboxStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -92,6 +94,13 @@ export type CheckboxStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- A native tri-state checkbox supporting off, on, and mixed (indeterminate) states.
@@ -106,6 +115,8 @@ export type CheckboxProps = {
 }
 
 export type ChipStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -137,6 +148,13 @@ export type ChipStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- A compact assist, filter, input, or suggestion chip.
@@ -158,6 +176,8 @@ export type DialogStyle = {
 	read padding: (number | component.Space)?,
 	read padding_x: (number | component.Space)?,
 	read padding_y: (number | component.Space)?,
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -199,6 +219,13 @@ export type DialogStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- A native modal dialog overlay.
@@ -214,6 +241,8 @@ export type DialogProps = {
 }
 
 export type FabStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -245,6 +274,13 @@ export type FabStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- A floating action button in small, medium, large, or extended form.
@@ -266,6 +302,8 @@ export type FloatingToolbarStyle = {
 	read padding: (number | component.Space)?,
 	read padding_x: (number | component.Space)?,
 	read padding_y: (number | component.Space)?,
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -307,6 +345,13 @@ export type FloatingToolbarStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- A floating pill toolbar container for contextual actions.
@@ -322,6 +367,8 @@ export type FloatingToolbarProps = {
 }
 
 export type IconStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -353,6 +400,13 @@ export type IconStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- A native vector symbol icon drawn with zero external icon font dependencies.
@@ -369,6 +423,8 @@ export type IconProps = {
 }
 
 export type IconButtonStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -400,6 +456,13 @@ export type IconButtonStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- A 48dp touch-target native icon button in standard, filled, tonal, or outlined form.
@@ -416,6 +479,8 @@ export type IconButtonProps = {
 }
 
 export type ImageStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -447,6 +512,13 @@ export type ImageStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- A native image from an app asset or URI.
@@ -465,6 +537,8 @@ export type ListStyle = {
 	read padding: (number | component.Space)?,
 	read padding_x: (number | component.Space)?,
 	read padding_y: (number | component.Space)?,
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -506,6 +580,13 @@ export type ListStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- A virtualized scrollable list. The platform owns scrolling.
@@ -534,6 +615,8 @@ export type ListProps = {
 }
 
 export type LoadingIndicatorStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -565,6 +648,13 @@ export type LoadingIndicatorStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- An expressive morphing loading indicator with optional tonal container.
@@ -579,6 +669,8 @@ export type LoadingIndicatorProps = {
 }
 
 export type MenuStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -610,6 +702,13 @@ export type MenuStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- A native modal action menu overlay.
@@ -632,6 +731,8 @@ export type NavRailStyle = {
 	read padding: (number | component.Space)?,
 	read padding_x: (number | component.Space)?,
 	read padding_y: (number | component.Space)?,
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -673,6 +774,13 @@ export type NavRailStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- An adaptive side navigation rail container with collapsed and expanded modes.
@@ -692,157 +800,13 @@ export type NavRailProps = {
 	read [number]: component.Node,
 }
 
-export type PickerStyle = {
-	read margin: (number | component.Space)?,
-	read margin_x: (number | component.Space)?,
-	read margin_y: (number | component.Space)?,
-	read margin_start: (number | component.Space)?,
-	read margin_top: (number | component.Space)?,
-	read margin_end: (number | component.Space)?,
-	read margin_bottom: (number | component.Space)?,
-	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
-	read grow: number?,
-	read shrink: number?,
-	read basis: (number | string | component.Space)?,
-	read width: (number | string | component.Space)?,
-	read height: (number | string | component.Space)?,
-	read min_width: (number | string | component.Space)?,
-	read min_height: (number | string | component.Space)?,
-	read max_width: (number | string | component.Space)?,
-	read max_height: (number | string | component.Space)?,
-	read aspect: number?,
-	read position: ("relative" | "absolute")?,
-	read inset_start: (number | string | component.Space)?,
-	read inset_top: (number | string | component.Space)?,
-	read inset_end: (number | string | component.Space)?,
-	read inset_bottom: (number | string | component.Space)?,
-	read background: component.Color?,
-	read border_width: number?,
-	read border_color: component.Color?,
-	read radius: number?,
-	read opacity: number?,
-	read clip: boolean?,
-	read elevation: number?,
-	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
-}
-
--- A native date or time picker control.
-export type PickerProps = {
-	read mode: component.Value<"date" | "time">?,
-	-- ISO date (`YYYY-MM-DD`) or 24-hour time (`HH:MM`).
-	read value: component.Value<string>?,
-	read min: component.Value<string>?,
-	read max: component.Value<string>?,
-	read disabled: component.Value<boolean>?,
-	-- Visible and accessible label for the picker.
-	read label: component.Value<string>?,
-	read on_change: (({ read value: (string) }) -> ())?,
-	read style: component.Value<PickerStyle>?,
-	read a11y: component.Value<A11y>?,
-}
-
-export type ProgressStyle = {
-	read margin: (number | component.Space)?,
-	read margin_x: (number | component.Space)?,
-	read margin_y: (number | component.Space)?,
-	read margin_start: (number | component.Space)?,
-	read margin_top: (number | component.Space)?,
-	read margin_end: (number | component.Space)?,
-	read margin_bottom: (number | component.Space)?,
-	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
-	read grow: number?,
-	read shrink: number?,
-	read basis: (number | string | component.Space)?,
-	read width: (number | string | component.Space)?,
-	read height: (number | string | component.Space)?,
-	read min_width: (number | string | component.Space)?,
-	read min_height: (number | string | component.Space)?,
-	read max_width: (number | string | component.Space)?,
-	read max_height: (number | string | component.Space)?,
-	read aspect: number?,
-	read position: ("relative" | "absolute")?,
-	read inset_start: (number | string | component.Space)?,
-	read inset_top: (number | string | component.Space)?,
-	read inset_end: (number | string | component.Space)?,
-	read inset_bottom: (number | string | component.Space)?,
-	read background: component.Color?,
-	read border_width: number?,
-	read border_color: component.Color?,
-	read radius: number?,
-	read opacity: number?,
-	read clip: boolean?,
-	read elevation: number?,
-	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
-}
-
--- A native determinate or indeterminate linear or circular progress indicator.
-export type ProgressProps = {
-	-- Progress fraction in 0..1. Omit for indeterminate loading.
-	read value: component.Value<number>?,
-	read variant: component.Value<"linear" | "circular">?,
-	read color: component.Value<component.Color>?,
-	-- Accessible description of the progress state.
-	read label: component.Value<string>?,
-	-- Use expressive wavy progress path when supported.
-	read wavy: component.Value<boolean>?,
-	-- Draw the trailing stop indicator dot and active/track gap on linear bars.
-	read show_stop: component.Value<boolean>?,
-	-- Optional 0..1 target threshold marker drawn across linear progress bars.
-	read threshold: component.Value<number>?,
-	read style: component.Value<ProgressStyle>?,
-	read a11y: component.Value<A11y>?,
-}
-
-export type RadioStyle = {
-	read margin: (number | component.Space)?,
-	read margin_x: (number | component.Space)?,
-	read margin_y: (number | component.Space)?,
-	read margin_start: (number | component.Space)?,
-	read margin_top: (number | component.Space)?,
-	read margin_end: (number | component.Space)?,
-	read margin_bottom: (number | component.Space)?,
-	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
-	read grow: number?,
-	read shrink: number?,
-	read basis: (number | string | component.Space)?,
-	read width: (number | string | component.Space)?,
-	read height: (number | string | component.Space)?,
-	read min_width: (number | string | component.Space)?,
-	read min_height: (number | string | component.Space)?,
-	read max_width: (number | string | component.Space)?,
-	read max_height: (number | string | component.Space)?,
-	read aspect: number?,
-	read position: ("relative" | "absolute")?,
-	read inset_start: (number | string | component.Space)?,
-	read inset_top: (number | string | component.Space)?,
-	read inset_end: (number | string | component.Space)?,
-	read inset_bottom: (number | string | component.Space)?,
-	read background: component.Color?,
-	read border_width: number?,
-	read border_color: component.Color?,
-	read radius: number?,
-	read opacity: number?,
-	read clip: boolean?,
-	read elevation: number?,
-	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
-}
-
--- A native single-selection radio button.
-export type RadioProps = {
-	read selected: component.Value<boolean>?,
-	read disabled: component.Value<boolean>?,
-	-- Accessible name for the radio button.
-	read label: component.Value<string>?,
-	read on_select: (() -> ())?,
-	read style: component.Value<RadioStyle>?,
-	read a11y: component.Value<A11y>?,
-}
-
-export type ScreenStyle = {
+export type PagerStyle = {
 	read gap: (number | component.Space)?,
 	read padding: (number | component.Space)?,
 	read padding_x: (number | component.Space)?,
 	read padding_y: (number | component.Space)?,
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -884,6 +848,263 @@ export type ScreenStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
+}
+
+-- A native paged swipe container snapping between sibling pages.
+export type PagerProps = {
+	-- Active 0-based page index.
+	read page: component.Value<number>?,
+	-- Whether swipe gestures advance between pages.
+	read user_scroll_enabled: component.Value<boolean>?,
+	-- Gap in dp between adjacent pages.
+	read page_spacing: component.Value<number>?,
+	-- Paging direction (horizontal by default).
+	read axis: component.Value<"vertical" | "horizontal">?,
+	read on_page: (({ read page: (number) }) -> ())?,
+	read style: component.Value<PagerStyle>?,
+	read a11y: component.Value<A11y>?,
+	read [number]: component.Node,
+}
+
+export type PickerStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
+	read margin: (number | component.Space)?,
+	read margin_x: (number | component.Space)?,
+	read margin_y: (number | component.Space)?,
+	read margin_start: (number | component.Space)?,
+	read margin_top: (number | component.Space)?,
+	read margin_end: (number | component.Space)?,
+	read margin_bottom: (number | component.Space)?,
+	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
+	read grow: number?,
+	read shrink: number?,
+	read basis: (number | string | component.Space)?,
+	read width: (number | string | component.Space)?,
+	read height: (number | string | component.Space)?,
+	read min_width: (number | string | component.Space)?,
+	read min_height: (number | string | component.Space)?,
+	read max_width: (number | string | component.Space)?,
+	read max_height: (number | string | component.Space)?,
+	read aspect: number?,
+	read position: ("relative" | "absolute")?,
+	read inset_start: (number | string | component.Space)?,
+	read inset_top: (number | string | component.Space)?,
+	read inset_end: (number | string | component.Space)?,
+	read inset_bottom: (number | string | component.Space)?,
+	read background: component.Color?,
+	read border_width: number?,
+	read border_color: component.Color?,
+	read radius: number?,
+	read opacity: number?,
+	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
+}
+
+-- A native date or time picker control.
+export type PickerProps = {
+	read mode: component.Value<"date" | "time">?,
+	-- ISO date (`YYYY-MM-DD`) or 24-hour time (`HH:MM`).
+	read value: component.Value<string>?,
+	read min: component.Value<string>?,
+	read max: component.Value<string>?,
+	read disabled: component.Value<boolean>?,
+	-- Visible and accessible label for the picker.
+	read label: component.Value<string>?,
+	read on_change: (({ read value: (string) }) -> ())?,
+	read style: component.Value<PickerStyle>?,
+	read a11y: component.Value<A11y>?,
+}
+
+export type ProgressStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
+	read margin: (number | component.Space)?,
+	read margin_x: (number | component.Space)?,
+	read margin_y: (number | component.Space)?,
+	read margin_start: (number | component.Space)?,
+	read margin_top: (number | component.Space)?,
+	read margin_end: (number | component.Space)?,
+	read margin_bottom: (number | component.Space)?,
+	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
+	read grow: number?,
+	read shrink: number?,
+	read basis: (number | string | component.Space)?,
+	read width: (number | string | component.Space)?,
+	read height: (number | string | component.Space)?,
+	read min_width: (number | string | component.Space)?,
+	read min_height: (number | string | component.Space)?,
+	read max_width: (number | string | component.Space)?,
+	read max_height: (number | string | component.Space)?,
+	read aspect: number?,
+	read position: ("relative" | "absolute")?,
+	read inset_start: (number | string | component.Space)?,
+	read inset_top: (number | string | component.Space)?,
+	read inset_end: (number | string | component.Space)?,
+	read inset_bottom: (number | string | component.Space)?,
+	read background: component.Color?,
+	read border_width: number?,
+	read border_color: component.Color?,
+	read radius: number?,
+	read opacity: number?,
+	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
+}
+
+-- A native determinate or indeterminate linear or circular progress indicator.
+export type ProgressProps = {
+	-- Progress fraction in 0..1. Omit for indeterminate loading.
+	read value: component.Value<number>?,
+	read variant: component.Value<"linear" | "circular">?,
+	read color: component.Value<component.Color>?,
+	-- Accessible description of the progress state.
+	read label: component.Value<string>?,
+	-- Use expressive wavy progress path when supported.
+	read wavy: component.Value<boolean>?,
+	-- Draw the trailing stop indicator dot and active/track gap on linear bars.
+	read show_stop: component.Value<boolean>?,
+	-- Optional 0..1 target threshold marker drawn across linear progress bars.
+	read threshold: component.Value<number>?,
+	-- Optional custom track background colour for linear and circular indicators.
+	read track_color: component.Value<component.Color>?,
+	-- Optional stroke thickness in dp for circular and linear progress indicators.
+	read stroke_width: component.Value<number>?,
+	read style: component.Value<ProgressStyle>?,
+	read a11y: component.Value<A11y>?,
+}
+
+export type RadioStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
+	read margin: (number | component.Space)?,
+	read margin_x: (number | component.Space)?,
+	read margin_y: (number | component.Space)?,
+	read margin_start: (number | component.Space)?,
+	read margin_top: (number | component.Space)?,
+	read margin_end: (number | component.Space)?,
+	read margin_bottom: (number | component.Space)?,
+	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
+	read grow: number?,
+	read shrink: number?,
+	read basis: (number | string | component.Space)?,
+	read width: (number | string | component.Space)?,
+	read height: (number | string | component.Space)?,
+	read min_width: (number | string | component.Space)?,
+	read min_height: (number | string | component.Space)?,
+	read max_width: (number | string | component.Space)?,
+	read max_height: (number | string | component.Space)?,
+	read aspect: number?,
+	read position: ("relative" | "absolute")?,
+	read inset_start: (number | string | component.Space)?,
+	read inset_top: (number | string | component.Space)?,
+	read inset_end: (number | string | component.Space)?,
+	read inset_bottom: (number | string | component.Space)?,
+	read background: component.Color?,
+	read border_width: number?,
+	read border_color: component.Color?,
+	read radius: number?,
+	read opacity: number?,
+	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
+}
+
+-- A native single-selection radio button.
+export type RadioProps = {
+	read selected: component.Value<boolean>?,
+	read disabled: component.Value<boolean>?,
+	-- Accessible name for the radio button.
+	read label: component.Value<string>?,
+	read on_select: (() -> ())?,
+	read style: component.Value<RadioStyle>?,
+	read a11y: component.Value<A11y>?,
+}
+
+export type ScreenStyle = {
+	read gap: (number | component.Space)?,
+	read padding: (number | component.Space)?,
+	read padding_x: (number | component.Space)?,
+	read padding_y: (number | component.Space)?,
+	read radius_top: number?,
+	read radius_bottom: number?,
+	read margin: (number | component.Space)?,
+	read margin_x: (number | component.Space)?,
+	read margin_y: (number | component.Space)?,
+	read direction: ("column" | "row")?,
+	read wrap: boolean?,
+	read row_gap: (number | component.Space)?,
+	read column_gap: (number | component.Space)?,
+	read padding_start: (number | component.Space)?,
+	read padding_top: (number | component.Space)?,
+	read padding_end: (number | component.Space)?,
+	read padding_bottom: (number | component.Space)?,
+	read align: ("stretch" | "start" | "center" | "end" | "baseline")?,
+	read justify: ("start" | "center" | "end" | "between" | "around" | "evenly")?,
+	read margin_start: (number | component.Space)?,
+	read margin_top: (number | component.Space)?,
+	read margin_end: (number | component.Space)?,
+	read margin_bottom: (number | component.Space)?,
+	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
+	read grow: number?,
+	read shrink: number?,
+	read basis: (number | string | component.Space)?,
+	read width: (number | string | component.Space)?,
+	read height: (number | string | component.Space)?,
+	read min_width: (number | string | component.Space)?,
+	read min_height: (number | string | component.Space)?,
+	read max_width: (number | string | component.Space)?,
+	read max_height: (number | string | component.Space)?,
+	read aspect: number?,
+	read position: ("relative" | "absolute")?,
+	read inset_start: (number | string | component.Space)?,
+	read inset_top: (number | string | component.Space)?,
+	read inset_end: (number | string | component.Space)?,
+	read inset_bottom: (number | string | component.Space)?,
+	read background: component.Color?,
+	read border_width: number?,
+	read border_color: component.Color?,
+	read radius: number?,
+	read opacity: number?,
+	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- A navigation screen with native top bar chrome.
@@ -907,6 +1128,8 @@ export type ScrollStyle = {
 	read padding: (number | component.Space)?,
 	read padding_x: (number | component.Space)?,
 	read padding_y: (number | component.Space)?,
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -948,6 +1171,13 @@ export type ScrollStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- Scrolls its children along one axis. The platform owns the offset.
@@ -957,13 +1187,18 @@ export type ScrollProps = {
 	read refreshing: component.Value<boolean>?,
 	-- Controls automatic system safe-area scroll content padding when drawing edge-to-edge.
 	read content_inset: component.Value<"none" | "safe_area">?,
+	-- Pipe- or comma-delimited 0-based child indices pinned to the leading edge while scrolling.
+	read sticky_indices: component.Value<string>?,
 	read on_refresh: (() -> ())?,
+	read on_scroll: (({ read x: (number), read y: (number), read dx: (number), read dy: (number) }) -> ())?,
 	read style: component.Value<ScrollStyle>?,
 	read a11y: component.Value<A11y>?,
 	read [number]: component.Node,
 }
 
 export type SearchBarStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -995,6 +1230,13 @@ export type SearchBarStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- A native pill search field with leading search icon and clear action.
@@ -1012,6 +1254,8 @@ export type SearchBarProps = {
 }
 
 export type SegmentedStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -1043,6 +1287,13 @@ export type SegmentedStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- A native segmented or connected single-choice control.
@@ -1068,6 +1319,8 @@ export type SheetStyle = {
 	read padding: (number | component.Space)?,
 	read padding_x: (number | component.Space)?,
 	read padding_y: (number | component.Space)?,
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -1109,6 +1362,13 @@ export type SheetStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- A native modal bottom sheet with detents.
@@ -1164,6 +1424,8 @@ export type SliderProps = {
 }
 
 export type SnackbarStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -1195,6 +1457,13 @@ export type SnackbarStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- A transient floating status bar with an optional action.
@@ -1211,6 +1480,8 @@ export type SnackbarProps = {
 }
 
 export type SplitButtonStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -1242,6 +1513,13 @@ export type SplitButtonStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- A connected primary action button paired with a trailing menu toggle button.
@@ -1264,6 +1542,8 @@ export type StackStyle = {
 	read padding: (number | component.Space)?,
 	read padding_x: (number | component.Space)?,
 	read padding_y: (number | component.Space)?,
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -1305,6 +1585,13 @@ export type StackStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- A native navigation stack with predictive back support.
@@ -1362,6 +1649,8 @@ export type TabsStyle = {
 	read padding: (number | component.Space)?,
 	read padding_x: (number | component.Space)?,
 	read padding_y: (number | component.Space)?,
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -1403,6 +1692,13 @@ export type TabsStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- A native bottom navigation tab container.
@@ -1421,6 +1717,8 @@ export type TabsProps = {
 }
 
 export type TextStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -1444,6 +1742,21 @@ export type TextStyle = {
 	read inset_top: (number | string | component.Space)?,
 	read inset_end: (number | string | component.Space)?,
 	read inset_bottom: (number | string | component.Space)?,
+	read background: component.Color?,
+	read border_width: number?,
+	read border_color: component.Color?,
+	read radius: number?,
+	read opacity: number?,
+	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- A string, or spans with their own styles.
@@ -1474,6 +1787,8 @@ export type TextProps = {
 }
 
 export type TextInputStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -1505,6 +1820,13 @@ export type TextInputStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- A native text editor that owns composition, cursor and selection.
@@ -1533,6 +1855,8 @@ export type ViewStyle = {
 	read padding: (number | component.Space)?,
 	read padding_x: (number | component.Space)?,
 	read padding_y: (number | component.Space)?,
+	read radius_top: number?,
+	read radius_bottom: number?,
 	read margin: (number | component.Space)?,
 	read margin_x: (number | component.Space)?,
 	read margin_y: (number | component.Space)?,
@@ -1574,6 +1898,13 @@ export type ViewStyle = {
 	read clip: boolean?,
 	read elevation: number?,
 	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
 }
 
 -- A box that lays out its children in a row or a column.
@@ -1625,6 +1956,8 @@ local _style_0: { [string]: { number } } = {
 }
 table.freeze(_style_0)
 local _style_1: { [string]: { number } } = {
+	radius_top = { 33289, 33290 },
+	radius_bottom = { 33291, 33292 },
 	margin = { 33025, 33026, 33027, 33028 },
 	margin_x = { 33025, 33027 },
 	margin_y = { 33026, 33028 },
@@ -1656,6 +1989,13 @@ local _style_1: { [string]: { number } } = {
 	clip = { 33286 },
 	elevation = { 33287 },
 	shape = { 33288 },
+	radius_top_start = { 33289 },
+	radius_top_end = { 33290 },
+	radius_bottom_start = { 33291 },
+	radius_bottom_end = { 33292 },
+	border_style = { 33293 },
+	border_dash = { 33294 },
+	border_gap = { 33295 },
 }
 table.freeze(_style_1)
 local _style_2: { [string]: { number } } = {
@@ -1663,6 +2003,8 @@ local _style_2: { [string]: { number } } = {
 	padding = { 32773, 32774, 32775, 32776 },
 	padding_x = { 32773, 32775 },
 	padding_y = { 32774, 32776 },
+	radius_top = { 33289, 33290 },
+	radius_bottom = { 33291, 33292 },
 	margin = { 33025, 33026, 33027, 33028 },
 	margin_x = { 33025, 33027 },
 	margin_y = { 33026, 33028 },
@@ -1704,6 +2046,13 @@ local _style_2: { [string]: { number } } = {
 	clip = { 33286 },
 	elevation = { 33287 },
 	shape = { 33288 },
+	radius_top_start = { 33289 },
+	radius_top_end = { 33290 },
+	radius_bottom_start = { 33291 },
+	radius_bottom_end = { 33292 },
+	border_style = { 33293 },
+	border_dash = { 33294 },
+	border_gap = { 33295 },
 }
 table.freeze(_style_2)
 
@@ -1914,6 +2263,21 @@ return table.freeze({
 		a11y = _a11y,
 		events = { on_select = 1 },
 	}) :: (NavRailProps) -> component.Node,
+	Pager = component.define({
+		name = "@perigee/pager",
+		fingerprint = "7fddca7555b7126d",
+		children = "many",
+		props = {
+			page = { 1 },
+			user_scroll_enabled = { 2 },
+			page_spacing = { 3 },
+			axis = { 4 },
+		},
+		required = {  },
+		style = _style_2,
+		a11y = _a11y,
+		events = { on_page = 1 },
+	}) :: (PagerProps) -> component.Node,
 	Picker = component.define({
 		name = "@perigee/picker",
 		fingerprint = "245c1601fc41628b",
@@ -1933,7 +2297,7 @@ return table.freeze({
 	}) :: (PickerProps) -> component.Node,
 	Progress = component.define({
 		name = "@perigee/progress",
-		fingerprint = "10e2cb8ba33ff26d",
+		fingerprint = "2ef8c030d4f43295",
 		children = "none",
 		props = {
 			value = { 1 },
@@ -1943,6 +2307,8 @@ return table.freeze({
 			wavy = { 5 },
 			show_stop = { 6 },
 			threshold = { 7 },
+			track_color = { 8 },
+			stroke_width = { 9 },
 		},
 		required = {  },
 		style = _style_1,
@@ -1982,17 +2348,18 @@ return table.freeze({
 	}) :: (ScreenProps) -> component.Node,
 	Scroll = component.define({
 		name = "@perigee/scroll",
-		fingerprint = "449e7cd27cb8ce25",
+		fingerprint = "40ff559f8de5a26e",
 		children = "many",
 		props = {
 			axis = { 1 },
 			refreshing = { 2 },
 			content_inset = { 3 },
+			sticky_indices = { 4 },
 		},
 		required = {  },
 		style = _style_2,
 		a11y = _a11y,
-		events = { on_refresh = 1 },
+		events = { on_refresh = 1, on_scroll = 2 },
 	}) :: (ScrollProps) -> component.Node,
 	SearchBar = component.define({
 		name = "@perigee/search-bar",
@@ -2132,7 +2499,7 @@ return table.freeze({
 	}) :: (TabsProps) -> component.Node,
 	Text = component.define({
 		name = "@perigee/text",
-		fingerprint = "79d89e0834b0aecf",
+		fingerprint = "3e18310db168d1e1",
 		children = "none",
 		props = {
 			text = { 1 },
@@ -2150,7 +2517,7 @@ return table.freeze({
 			tabular_nums = { 13 },
 		},
 		required = { "text" },
-		style = _style_0,
+		style = _style_1,
 		a11y = _a11y,
 		events = {  },
 	}) :: (TextProps) -> component.Node,

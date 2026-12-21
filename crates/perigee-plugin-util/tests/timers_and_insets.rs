@@ -55,7 +55,11 @@ impl Sink {
 struct NoopObserver;
 
 impl MountObserver for NoopObserver {
-    fn notify(&self, _mount: MountId, _event: MountEvent) {}
+    fn notify(&self, _mount: MountId, event: MountEvent) {
+        if let MountEvent::Failed { fault, diagnostic } = event {
+            eprintln!("MOUNT FAULT: {fault:?} diagnostic={diagnostic:?}");
+        }
+    }
 }
 
 fn default_renderer() -> Renderer {
@@ -96,14 +100,32 @@ fn env_with_insets() -> Env {
         density: 2.0,
         metrics: Arc::new(Metrics {
             generation: 1,
-            controls: BTreeMap::from([(
-                "image".to_owned(),
-                ControlMetrics {
-                    min_width: 48.0,
-                    min_height: 48.0,
-                    ..ControlMetrics::default()
-                },
-            )]),
+            controls: BTreeMap::from([
+                (
+                    "image".to_owned(),
+                    ControlMetrics {
+                        min_width: 48.0,
+                        min_height: 48.0,
+                        ..ControlMetrics::default()
+                    },
+                ),
+                (
+                    "progress".to_owned(),
+                    ControlMetrics {
+                        min_width: 40.0,
+                        min_height: 40.0,
+                        ..ControlMetrics::default()
+                    },
+                ),
+                (
+                    "button.filled".to_owned(),
+                    ControlMetrics {
+                        min_width: 58.0,
+                        min_height: 40.0,
+                        ..ControlMetrics::default()
+                    },
+                ),
+            ]),
         }),
         ..Env::default()
     }
@@ -129,6 +151,22 @@ fn build_pack(source: &str) -> Vec<u8> {
             ),
             (
                 "@perigee/screen".to_owned(),
+                VersionRange::compatible(Version::new(1, 0)),
+            ),
+            (
+                "@perigee/progress".to_owned(),
+                VersionRange::compatible(Version::new(1, 0)),
+            ),
+            (
+                "@perigee/scroll".to_owned(),
+                VersionRange::compatible(Version::new(1, 0)),
+            ),
+            (
+                "@perigee/pager".to_owned(),
+                VersionRange::compatible(Version::new(1, 0)),
+            ),
+            (
+                "@perigee/button".to_owned(),
                 VersionRange::compatible(Version::new(1, 0)),
             ),
         ]),
@@ -468,4 +506,312 @@ end
             h: 1600
         })
     );
+}
+
+#[test]
+fn batch2_styling_primitives_negative_margins_text_opacity_and_pager_mount_cleanly() {
+    let sink = Arc::new(Sink::default());
+    let source = r##"
+local ui = require("@perigee/std")
+
+return function()
+    local page, set_page = ui.signal(0)
+    return ui.View({
+        style = {
+            direction = "column",
+            grow = 1,
+            radius_top = 22,
+            radius_bottom = 6,
+            border_width = 1,
+            border_style = "dashed",
+            border_dash = 6,
+            border_gap = 4,
+        },
+        a11y = { role = "tablist" },
+        ui.View({
+            style = { width = 10, height = 10, margin_start = -2 },
+            a11y = { role = "tab", selected = true },
+        }),
+        ui.Text({
+            text = "Faded",
+            style = { opacity = 0.75 },
+        }),
+        ui.Progress({
+            value = 0.6,
+            variant = "circular",
+            track_color = ui.surface_high.fill,
+            stroke_width = 3.5,
+        }),
+        ui.Scroll({
+            sticky_indices = "0",
+            on_scroll = function(_e) end,
+            ui.Text({ text = "Sticky" }),
+        }),
+        ui.Pager({
+            page = page,
+            page_spacing = 12,
+            on_page = function(e) set_page(e.page) end,
+            ui.Text({ text = "Page 0" }),
+            ui.Text({ text = "Page 1" }),
+        }),
+    })
+end
+"##;
+
+    let engine = EngineBuilder::new(EngineConfig {
+        admission: Admission::new(Limits::default()).expect("limits"),
+        platform: Platform::Android,
+        renderer: Some(default_renderer()),
+        debug: false,
+    })
+    .grant_policy(GrantPolicy::deny_all())
+    .vm_factory(LuauFactory::new())
+    .text_port(Arc::new(FakeMeasurer::default()))
+    .batch_sink(sink.clone())
+    .observer(Arc::new(NoopObserver))
+    .clock(Arc::new(ManualClock::new()))
+    .plugin(Components)
+    .plugin(BundledAssets::new(build_pack(source)))
+    .provider(BundledAssets::PROVIDER)
+    .build()
+    .expect("build engine");
+
+    let mut manual: Manual = engine.manual();
+    let loaded = manual
+        .handle
+        .load_bundle(&BTreeMap::new())
+        .expect("load bundle");
+    let mount = manual
+        .handle
+        .mount_with_grants(
+            MountRequest {
+                surface: SurfaceId(1),
+                kind: MountKind::Ui,
+                bundle: loaded,
+                env: env_with_insets(),
+                input: None,
+            },
+            GrantSet::default(),
+        )
+        .expect("mount");
+    let target = Target {
+        surface: mount.surface,
+        mount_gen: mount.mount_gen,
+        attachment: AttachmentId(1),
+    };
+    manual
+        .handle
+        .send(ToEngine::Control(Control {
+            target,
+            kind: ControlKind::Attach,
+            seen: Rev(0),
+        }))
+        .expect("attach");
+    manual
+        .handle
+        .send(ToEngine::Env(EnvUpdate {
+            target,
+            env_rev: EnvRev(1),
+            env: env_with_insets(),
+        }))
+        .expect("env");
+    manual.settle();
+
+    let messages = sink.take(target);
+    let snap = messages
+        .into_iter()
+        .find_map(|m| match m {
+            ToRenderer::Snapshot(s) => Some(s),
+            _ => None,
+        })
+        .expect("expected initial snapshot without Luau/layout faults");
+    // Root + child view + text + progress + scroll + sticky text + pager + 2 pages = 9 nodes.
+    assert_eq!(snap.nodes.len(), 9);
+    // Child view with margin_start = -2 (-4px) inside parent with border_width = 1 (+2px) sits at x = -2px.
+    assert_eq!(snap.nodes[1].rect.x, -2);
+}
+
+#[test]
+fn debug_for_churn_stays_bounded_under_ui_heap_limit() {
+    let sink = Arc::new(Sink::default());
+    let faulted = Arc::new(Mutex::new(Option::<String>::None));
+
+    struct CaptureObserver(Arc<Mutex<Option<String>>>);
+    impl MountObserver for CaptureObserver {
+        fn notify(&self, _mount: MountId, event: MountEvent) {
+            if let MountEvent::Failed { fault, diagnostic } = event {
+                *lock(&self.0) = Some(format!("{fault:?} / {diagnostic:?}"));
+            }
+        }
+    }
+
+    let source = r#"
+local ui = require("@perigee/std")
+
+return function()
+    local n, set_n = ui.signal(0)
+    return ui.View({
+        ui.Button({
+            label = "Next",
+            on_press = function()
+                set_n(n() + 1)
+            end,
+        }),
+        ui.Text({
+            text = function()
+                return "round:" .. tostring(n())
+            end,
+        }),
+        ui.For({
+            each = function() return { n() } end,
+            key = function(k) return k end,
+            render = function()
+                local kids = {}
+                for i = 1, 40 do
+                    kids[i] = ui.Text({ text = tostring(i) })
+                end
+                return ui.View(kids)
+            end,
+        }),
+    })
+end
+"#;
+
+    let engine = EngineBuilder::new(EngineConfig {
+        admission: Admission::new(Limits::default()).expect("limits"),
+        platform: Platform::Android,
+        renderer: Some(default_renderer()),
+        debug: true,
+    })
+    .grant_policy(GrantPolicy::deny_all())
+    .vm_factory(LuauFactory::new())
+    .text_port(Arc::new(FakeMeasurer::default()))
+    .batch_sink(sink.clone())
+    .observer(Arc::new(CaptureObserver(faulted.clone())))
+    .clock(Arc::new(ManualClock::new()))
+    .plugin(Components)
+    .plugin(BundledAssets::new(build_pack(source)))
+    .provider(BundledAssets::PROVIDER)
+    .build()
+    .expect("build engine");
+
+    let mut manual: Manual = engine.manual();
+    let loaded = manual
+        .handle
+        .load_bundle(&BTreeMap::new())
+        .expect("load bundle");
+    let mount = manual
+        .handle
+        .mount_with_grants(
+            MountRequest {
+                surface: SurfaceId(1),
+                kind: MountKind::Ui,
+                bundle: loaded,
+                env: env_with_insets(),
+                input: None,
+            },
+            GrantSet::default(),
+        )
+        .expect("mount");
+    let target = Target {
+        surface: mount.surface,
+        mount_gen: mount.mount_gen,
+        attachment: AttachmentId(1),
+    };
+    manual
+        .handle
+        .send(ToEngine::Control(Control {
+            target,
+            kind: ControlKind::Attach,
+            seen: Rev(0),
+        }))
+        .expect("attach");
+    manual
+        .handle
+        .send(ToEngine::Env(EnvUpdate {
+            target,
+            env_rev: EnvRev(1),
+            env: env_with_insets(),
+        }))
+        .expect("env");
+    manual.settle();
+
+    // Find the Button node id and its binding generation from the initial snapshot.
+    let mut button_id = None;
+    let mut button_gen = perigee_types::BindingGen(0);
+    let mut last_rev = Rev(0);
+    for msg in sink.take(target) {
+        if let ToRenderer::Snapshot(snap) = msg {
+            last_rev = snap.rev;
+            for node in snap.nodes {
+                if node.events.0 != 0 {
+                    button_id = Some(node.id);
+                    button_gen = node.binding_gen;
+                }
+            }
+        }
+    }
+    let button_id = button_id.expect("button node id");
+    manual
+        .handle
+        .send(ToEngine::Ack(Ack {
+            target,
+            rev: last_rev,
+        }))
+        .expect("ack");
+    manual.settle();
+
+    // Churn 120 rounds under debug = true (repro faulted around ~30 rounds before the fix).
+    let mut latest_round = String::new();
+    for seq in 1..=120u64 {
+        manual
+            .handle
+            .send(ToEngine::Event(perigee_types::wire::Event {
+                target,
+                node: button_id,
+                binding_gen: button_gen,
+                observed_rev: last_rev,
+                seq,
+                name: components::button::ON_PRESS,
+                payload: BTreeMap::new(),
+            }))
+            .expect("send press");
+        manual.settle();
+        for msg in sink.take(target) {
+            match msg {
+                ToRenderer::Snapshot(s) => {
+                    last_rev = s.rev;
+                    for node in s.nodes {
+                        if let Some(PropValue::Str(text)) = node.props.get(&components::text::TEXT)
+                            && text.starts_with("round:")
+                        {
+                            latest_round = text.to_string();
+                        }
+                    }
+                }
+                ToRenderer::Batch(b) => {
+                    last_rev = b.rev;
+                    for op in b.ops {
+                        if let Op::Set { props, .. } = op
+                            && let Some(PropValue::Str(s)) = props.get(&components::text::TEXT)
+                            && s.starts_with("round:")
+                        {
+                            latest_round = s.to_string();
+                        }
+                    }
+                }
+            }
+        }
+        manual
+            .handle
+            .send(ToEngine::Ack(Ack {
+                target,
+                rev: last_rev,
+            }))
+            .expect("ack");
+        if let Some(err) = lock(&faulted).clone() {
+            panic!("debug For churn faulted on round {seq}: {err}");
+        }
+    }
+    assert_eq!(latest_round, "round:120");
 }

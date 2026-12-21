@@ -22,6 +22,7 @@ import dev.perigee.api.ColorRole
 import dev.perigee.api.ColorValue
 import dev.perigee.api.ControlMetrics
 import dev.perigee.api.Edges
+import dev.perigee.api.ShapeKind
 import dev.perigee.api.SharedProps
 import dev.perigee.api.TextRecipe
 import dev.perigee.api.TypeRole
@@ -29,6 +30,9 @@ import dev.perigee.builtins.generated.ButtonCodec
 import dev.perigee.builtins.generated.ButtonProps
 import dev.perigee.builtins.generated.ButtonShape
 import dev.perigee.builtins.generated.ButtonVariant
+import dev.perigee.builtins.generated.PagerAxis
+import dev.perigee.builtins.generated.PagerCodec
+import dev.perigee.builtins.generated.PagerProps
 import dev.perigee.builtins.generated.ScrollAxis
 import dev.perigee.builtins.generated.ScrollCodec
 import dev.perigee.builtins.generated.ScrollContentInset
@@ -42,7 +46,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
- * Pure Android View built-in controls for all 30 standard Perigee components (zero Compose, zero Material).
+ * Pure Android View built-in controls for all 31 standard Perigee components (zero Compose, zero Material).
  * Uses the exact same public [PerigeeViewPlugin] / [ViewComponentBinding] API as external plugins.
  */
 class ViewBuiltinsPlugin : PerigeeViewPlugin {
@@ -79,6 +83,7 @@ class ViewBuiltinsPlugin : PerigeeViewPlugin {
         registrar.component(ViewMenuBinding())
         registrar.component(ViewPickerBinding())
         registrar.component(ViewNavRailBinding())
+        registrar.component(ViewPagerBinding)
     }
 
     companion object {
@@ -113,6 +118,7 @@ class ViewBuiltinsPlugin : PerigeeViewPlugin {
         const val MENU: String = "@perigee/view-menu"
         const val PICKER: String = "@perigee/view-picker"
         const val NAV_RAIL: String = "@perigee/view-nav-rail"
+        const val PAGER: String = "@perigee/view-pager"
     }
 }
 
@@ -384,16 +390,17 @@ class PerigeeTextView(context: Context) : View(context) {
             displayMetrics = env.displayMetrics,
             color = themeScope.resolve(props.color ?: DEFAULT_INK),
         )
+        val leadingPx = resolved.lineHeightSp?.let {
+            spToPx(it, env.density, env.fontScale, env.displayMetrics)
+        }
         val text = buildTextCharSequence(
             spans = spans,
             density = env.density,
             fontScale = env.fontScale,
             displayMetrics = env.displayMetrics,
             paintColor = themeScope::resolve,
+            leadingPx = leadingPx,
         )
-        val leadingPx = resolved.lineHeightSp?.let {
-            spToPx(it, env.density, env.fontScale, env.displayMetrics)
-        }
         val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, widthPx)
             .setAlignment(layoutAlignment(props.align, hostRtl))
             .setTextDirection(textDirectionHeuristic(resolved.direction, hostRtl))
@@ -403,12 +410,6 @@ class PerigeeTextView(context: Context) : View(context) {
                 if (props.ellipsis) {
                     setEllipsize(TextUtils.TruncateAt.END)
                     setEllipsizedWidth(widthPx)
-                }
-                if (leadingPx != null && leadingPx > 0f) {
-                    val fm = paint.fontMetrics
-                    val naturalLineHeight = (fm.descent - fm.ascent).coerceAtLeast(1f)
-                    val spacingAdd = (leadingPx - naturalLineHeight).coerceAtLeast(0f)
-                    setLineSpacing(spacingAdd, 1f)
                 }
                 if (props.align == dev.perigee.builtins.generated.TextAlign.Justify) {
                     setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
@@ -635,6 +636,11 @@ open class PerigeeScrollView(
     private var hostDensity: Float = 1f
     private val decoration = BoxDecorationPainter()
 
+    // Scroll offset reporting + sticky child indices.
+    private var stickyIndices: Set<Int> = emptySet()
+    private val activeStickyViews: MutableSet<View> = LinkedHashSet()
+    private var onScrollCallback: ((Double, Double, Double, Double) -> Unit)? = null
+
     // Pull-to-refresh state (vertical axis only when `on_refresh` is bound or `refreshing = true`).
     private var isRefreshing: Boolean = false
     private var onRefreshCallback: (() -> Unit)? = null
@@ -666,6 +672,14 @@ open class PerigeeScrollView(
         contentWidthPx = nextW
         contentHeightPx = nextH
         applyContainerShared(node.shared, node.theme, node.density)
+        val parsedSticky = parseStickyIndices(node.props.stickyIndices)
+        val stickyChanged = parsedSticky != stickyIndices
+        stickyIndices = parsedSticky
+        onScrollCallback = if (node.emitter.handles(ScrollCodec.ON_SCROLL)) {
+            { x, y, dx, dy -> node.emit(ScrollCodec.onScroll(x, y, dx, dy)) }
+        } else {
+            null
+        }
         configureRefresh(
             refreshing = node.props.refreshing,
             onRefresh = if (node.emitter.handles(ScrollCodec.ON_REFRESH)) {
@@ -677,6 +691,9 @@ open class PerigeeScrollView(
         if (extentChanged) {
             requestLayout()
             clampScrollOffset()
+        }
+        if (stickyChanged || stickyIndices.isNotEmpty()) {
+            applyStickyOffsets()
         }
     }
 
@@ -790,6 +807,79 @@ open class PerigeeScrollView(
         val ch = (contentHeightPx + safeAreaExtraBottomPx()).coerceAtLeast(h)
         contentGroup.layout(0, 0, cw, ch)
         clampScrollOffset()
+        applyStickyOffsets()
+    }
+
+    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+        super.onScrollChanged(l, t, oldl, oldt)
+        applyStickyOffsets()
+        val cb = onScrollCallback
+        if (cb != null && (l != oldl || t != oldt)) {
+            val scale = hostDensity.coerceAtLeast(0.01f).toDouble()
+            cb(l / scale, t / scale, (l - oldl) / scale, (t - oldt) / scale)
+        }
+    }
+
+    internal fun applyStickyOffsets() {
+        if (stickyIndices.isEmpty()) {
+            if (activeStickyViews.isNotEmpty()) {
+                for (v in activeStickyViews) {
+                    v.translationX = 0f
+                    v.translationY = 0f
+                    v.translationZ = 0f
+                }
+                activeStickyViews.clear()
+            }
+            return
+        }
+        val useWrapper = contentGroup.childCount == 1 &&
+            contentGroup.getChildAt(0) is ViewGroup &&
+            stickyIndices.any { it >= 1 }
+        val container: ViewGroup = if (useWrapper) contentGroup.getChildAt(0) as ViewGroup else contentGroup
+        val containerOffsetX = if (useWrapper) container.left else 0
+        val containerOffsetY = if (useWrapper) container.top else 0
+        val sortedSticky = stickyIndices.filter { it in 0 until container.childCount }.sorted()
+        val currentStickyViews = LinkedHashSet<View>(sortedSticky.size)
+        for (pos in sortedSticky.indices) {
+            val idx = sortedSticky[pos]
+            val child = container.getChildAt(idx) ?: continue
+            currentStickyViews.add(child)
+            val nextChild = sortedSticky.getOrNull(pos + 1)?.let { container.getChildAt(it) }
+            if (scrollAxis == ScrollAxis.Vertical) {
+                val origin = containerOffsetY + child.top
+                val rawPin = (scrollY - origin).toFloat().coerceAtLeast(0f)
+                val pinned = if (nextChild != null) {
+                    val nextOrigin = containerOffsetY + nextChild.top
+                    rawPin.coerceAtMost((nextOrigin - origin - child.height).toFloat().coerceAtLeast(0f))
+                } else {
+                    rawPin
+                }
+                child.translationX = 0f
+                child.translationY = pinned
+                child.translationZ = if (pinned > 0f) 4f * hostDensity else 0f
+            } else {
+                val origin = containerOffsetX + child.left
+                val rawPin = (scrollX - origin).toFloat().coerceAtLeast(0f)
+                val pinned = if (nextChild != null) {
+                    val nextOrigin = containerOffsetX + nextChild.left
+                    rawPin.coerceAtMost((nextOrigin - origin - child.width).toFloat().coerceAtLeast(0f))
+                } else {
+                    rawPin
+                }
+                child.translationY = 0f
+                child.translationX = pinned
+                child.translationZ = if (pinned > 0f) 4f * hostDensity else 0f
+            }
+        }
+        for (stale in activeStickyViews) {
+            if (stale !in currentStickyViews) {
+                stale.translationX = 0f
+                stale.translationY = 0f
+                stale.translationZ = 0f
+            }
+        }
+        activeStickyViews.clear()
+        activeStickyViews.addAll(currentStickyViews)
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
@@ -929,7 +1019,7 @@ open class PerigeeScrollView(
         val save = canvas.save()
         val sx = viewport.x.toFloat()
         val sy = viewport.y.toFloat()
-        if (sharedProps.radius > 0.0) {
+        if (sharedProps.radius > 0.0 || hasPerCornerRadius(sharedProps) || sharedProps.shape != ShapeKind.Rect) {
             canvas.translate(sx, sy)
             decoration.applyClip(canvas, viewport.width.toFloat(), viewport.height.toFloat(), sharedProps, hostDensity)
             canvas.translate(-sx, -sy)
@@ -969,6 +1059,33 @@ open class PerigeeScrollView(
     }
 }
 
+internal fun parseStickyIndices(raw: String): Set<Int> {
+    if (raw.isBlank()) return emptySet()
+    val out = LinkedHashSet<Int>()
+    for (token in raw.split('|', ',')) {
+        val idx = token.trim().toIntOrNull()
+        if (idx != null && idx >= 0) out.add(idx)
+    }
+    return out
+}
+
+internal fun computeSnappedPage(
+    scrollPosPx: Int,
+    pageStridePx: Int,
+    velocityPxPerSec: Float,
+    minFlingVelocity: Int,
+    currentPage: Int,
+    pageCount: Int,
+): Int {
+    if (pageCount <= 1 || pageStridePx <= 0) return 0
+    val raw = when {
+        velocityPxPerSec >= minFlingVelocity -> currentPage + 1
+        velocityPxPerSec <= -minFlingVelocity -> currentPage - 1
+        else -> (scrollPosPx.toFloat() / pageStridePx.toFloat()).roundToInt()
+    }
+    return raw.coerceIn(0, pageCount - 1)
+}
+
 internal fun scrollViewportClipRect(scrollX: Int, scrollY: Int, width: Int, height: Int): dev.perigee.api.PxRect =
     dev.perigee.api.PxRect(scrollX, scrollY, width.coerceAtLeast(0), height.coerceAtLeast(0))
 
@@ -989,4 +1106,329 @@ internal object ViewScrollBinding : ViewComponentBinding<ScrollProps> {
     }
 
     override fun childContainer(view: View): PerigeeCanvasGroup = (view as PerigeeScrollView).contentGroup
+}
+
+/** Content container for [PerigeePagerView] placing each direct child at its snapped page slot. */
+class PerigeePagerContentGroup(context: Context) : PerigeeCanvasGroup(context) {
+    internal var pagerAxis: PagerAxis = PagerAxis.Horizontal
+    internal var pageWidthPx: Int = 0
+    internal var pageHeightPx: Int = 0
+    internal var pageSpacingPx: Int = 0
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        val h = MeasureSpec.getSize(heightMeasureSpec)
+        setMeasuredDimension(w, h)
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            val lp = child.layoutParams as? LayoutParams ?: continue
+            val cw = if (lp.rect.width > 0) lp.rect.width else pageWidthPx.coerceAtLeast(0)
+            val ch = if (lp.rect.height > 0) lp.rect.height else pageHeightPx.coerceAtLeast(0)
+            if (shouldMeasureChild(
+                    needsNativeMeasure = lp.needsNativeMeasure,
+                    layoutRequested = child.isLayoutRequested,
+                    measuredWidth = child.measuredWidth,
+                    measuredHeight = child.measuredHeight,
+                    targetWidth = cw,
+                    targetHeight = ch,
+                )
+            ) {
+                child.measure(
+                    MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(ch, MeasureSpec.EXACTLY),
+                )
+            }
+        }
+    }
+
+    override fun layoutManagedChildren(parentWidth: Int) {
+        val strideX = (pageWidthPx + pageSpacingPx).coerceAtLeast(1)
+        val strideY = (pageHeightPx + pageSpacingPx).coerceAtLeast(1)
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            val lp = child.layoutParams as? LayoutParams ?: continue
+            val cw = if (lp.rect.width > 0) lp.rect.width else pageWidthPx.coerceAtLeast(0)
+            val ch = if (lp.rect.height > 0) lp.rect.height else pageHeightPx.coerceAtLeast(0)
+            val left = if (pagerAxis == PagerAxis.Horizontal) i * strideX else lp.rect.x
+            val top = if (pagerAxis == PagerAxis.Vertical) i * strideY else lp.rect.y
+            child.layout(left, top, left + cw, top + ch)
+        }
+    }
+}
+
+/** Pure Android View paged swipe container snapping between sibling pages. */
+class PerigeePagerView(
+    context: Context,
+    val contentGroup: PerigeePagerContentGroup = PerigeePagerContentGroup(context),
+) : ViewGroup(context) {
+    private var props: PagerProps = PagerCodec.initial
+    private var sharedProps: SharedProps = SharedProps()
+    private var themeScope: ViewTheme? = null
+    private var hostDensity: Float = 1f
+    private val decoration = BoxDecorationPainter()
+
+    private val scroller = OverScroller(context)
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val minFlingVelocity = ViewConfiguration.get(context).scaledMinimumFlingVelocity
+    private val maxFlingVelocity = ViewConfiguration.get(context).scaledMaximumFlingVelocity
+    private var velocityTracker: VelocityTracker? = null
+    private var lastTouchX: Float = 0f
+    private var lastTouchY: Float = 0f
+    private var dragging: Boolean = false
+    private var activePage: Int = 0
+    private var hasLaidOut: Boolean = false
+    private var onPageCallback: ((Int) -> Unit)? = null
+
+    init {
+        setWillNotDraw(false)
+        clipChildren = true
+        addView(contentGroup, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    fun bindPager(node: ViewNodeScope<PagerProps>) {
+        val next = node.props
+        val layoutChanged = next.axis != props.axis || next.pageSpacing != props.pageSpacing
+        val pageChanged = next.page != props.page
+        props = next
+        sharedProps = node.shared
+        themeScope = node.theme
+        hostDensity = node.density
+        onPageCallback = if (node.emitter.handles(PagerCodec.ON_PAGE)) {
+            { page -> node.emit(PagerCodec.onPage(page)) }
+        } else {
+            null
+        }
+        val targetAlpha = sharedProps.opacity.toFloat().coerceIn(0f, 1f)
+        if (alpha != targetAlpha) alpha = targetAlpha
+        applyViewAccessibility(this, resolveAccessibilityMetadata(sharedProps, density = node.density))
+        if (layoutChanged) {
+            requestLayout()
+        }
+        val count = contentGroup.childCount
+        val clamped = if (count > 0) next.page.coerceIn(0, count - 1) else next.page.coerceAtLeast(0)
+        if ((pageChanged || !hasLaidOut) && !dragging) {
+            activePage = clamped
+            if (hasLaidOut) {
+                snapToPage(clamped, animate = pageChanged, notify = false)
+            }
+        }
+        invalidate()
+    }
+
+    fun refreshPalette(theme: ViewTheme) {
+        themeScope = theme
+        invalidate()
+    }
+
+    private fun pageSpacingPx(): Int = (props.pageSpacing.coerceAtLeast(0.0) * hostDensity).roundToInt()
+
+    private fun pageStridePx(): Int = when (props.axis) {
+        PagerAxis.Horizontal -> (width + pageSpacingPx()).coerceAtLeast(1)
+        PagerAxis.Vertical -> (height + pageSpacingPx()).coerceAtLeast(1)
+    }
+
+    private fun maxScrollOffsetPx(): Int {
+        val count = contentGroup.childCount
+        if (count <= 1) return 0
+        return (count - 1) * pageStridePx()
+    }
+
+    private fun snapToPage(target: Int, animate: Boolean, notify: Boolean) {
+        val count = contentGroup.childCount
+        val clamped = if (count > 0) target.coerceIn(0, count - 1) else 0
+        val changed = clamped != activePage
+        activePage = clamped
+        val offset = clamped * pageStridePx()
+        val tx = if (props.axis == PagerAxis.Horizontal) offset else 0
+        val ty = if (props.axis == PagerAxis.Vertical) offset else 0
+        if (!scroller.isFinished) scroller.abortAnimation()
+        if (animate && isAttachedToWindow) {
+            scroller.startScroll(scrollX, scrollY, tx - scrollX, ty - scrollY, 260)
+            postInvalidateOnAnimation()
+        } else {
+            scrollTo(tx, ty)
+        }
+        if (notify && changed) {
+            onPageCallback?.invoke(clamped)
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        val h = MeasureSpec.getSize(heightMeasureSpec)
+        setMeasuredDimension(w, h)
+        val spacing = pageSpacingPx()
+        val count = contentGroup.childCount.coerceAtLeast(1)
+        contentGroup.pagerAxis = props.axis
+        contentGroup.pageWidthPx = w
+        contentGroup.pageHeightPx = h
+        contentGroup.pageSpacingPx = spacing
+        val cw = if (props.axis == PagerAxis.Horizontal) (count * w + (count - 1) * spacing).coerceAtLeast(w) else w
+        val ch = if (props.axis == PagerAxis.Vertical) (count * h + (count - 1) * spacing).coerceAtLeast(h) else h
+        contentGroup.measure(
+            MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(ch, MeasureSpec.EXACTLY),
+        )
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        val w = (r - l).coerceAtLeast(0)
+        val h = (b - t).coerceAtLeast(0)
+        val spacing = pageSpacingPx()
+        val count = contentGroup.childCount.coerceAtLeast(1)
+        contentGroup.pagerAxis = props.axis
+        contentGroup.pageWidthPx = w
+        contentGroup.pageHeightPx = h
+        contentGroup.pageSpacingPx = spacing
+        val cw = if (props.axis == PagerAxis.Horizontal) (count * w + (count - 1) * spacing).coerceAtLeast(w) else w
+        val ch = if (props.axis == PagerAxis.Vertical) (count * h + (count - 1) * spacing).coerceAtLeast(h) else h
+        contentGroup.layout(0, 0, cw, ch)
+        hasLaidOut = w > 0 && h > 0
+        if (!dragging && scroller.isFinished) {
+            val clamped = if (contentGroup.childCount > 0) activePage.coerceIn(0, contentGroup.childCount - 1) else 0
+            activePage = clamped
+            val offset = clamped * pageStridePx()
+            val tx = if (props.axis == PagerAxis.Horizontal) offset else 0
+            val ty = if (props.axis == PagerAxis.Vertical) offset else 0
+            if (scrollX != tx || scrollY != ty) {
+                scrollTo(tx, ty)
+            }
+        }
+    }
+
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (!props.userScrollEnabled || contentGroup.childCount <= 1) return false
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (!scroller.isFinished) scroller.abortAnimation()
+                lastTouchX = ev.x
+                lastTouchY = ev.y
+                dragging = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = abs(ev.x - lastTouchX)
+                val dy = abs(ev.y - lastTouchY)
+                val shouldIntercept = if (props.axis == PagerAxis.Horizontal) {
+                    dx > touchSlop && dx > dy
+                } else {
+                    dy > touchSlop && dy > dx
+                }
+                if (shouldIntercept) {
+                    dragging = true
+                    lastTouchX = ev.x
+                    lastTouchY = ev.y
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dragging = false
+        }
+        return dragging
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!props.userScrollEnabled || contentGroup.childCount <= 1) return false
+        val tracker = velocityTracker ?: VelocityTracker.obtain().also { velocityTracker = it }
+        tracker.addMovement(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                if (!scroller.isFinished) scroller.abortAnimation()
+                lastTouchX = event.x
+                lastTouchY = event.y
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = (lastTouchX - event.x).roundToInt()
+                val dy = (lastTouchY - event.y).roundToInt()
+                lastTouchX = event.x
+                lastTouchY = event.y
+                val maxOff = maxScrollOffsetPx()
+                val nx = if (props.axis == PagerAxis.Horizontal) (scrollX + dx).coerceIn(0, maxOff) else 0
+                val ny = if (props.axis == PagerAxis.Vertical) (scrollY + dy).coerceIn(0, maxOff) else 0
+                scrollTo(nx, ny)
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                tracker.computeCurrentVelocity(1000, maxFlingVelocity.toFloat())
+                val pos = if (props.axis == PagerAxis.Horizontal) scrollX else scrollY
+                val vel = if (props.axis == PagerAxis.Horizontal) -tracker.xVelocity else -tracker.yVelocity
+                val target = computeSnappedPage(
+                    scrollPosPx = pos,
+                    pageStridePx = pageStridePx(),
+                    velocityPxPerSec = vel,
+                    minFlingVelocity = minFlingVelocity,
+                    currentPage = activePage,
+                    pageCount = contentGroup.childCount,
+                )
+                velocityTracker?.recycle()
+                velocityTracker = null
+                dragging = false
+                snapToPage(target, animate = true, notify = true)
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun computeScroll() {
+        if (scroller.computeScrollOffset()) {
+            scrollTo(scroller.currX, scroller.currY)
+            postInvalidateOnAnimation()
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val theme = themeScope
+        if (theme != null && sharedProps.background != null && width > 0 && height > 0) {
+            val save = canvas.save()
+            canvas.translate(scrollX.toFloat(), scrollY.toFloat())
+            decoration.drawBackground(canvas, width.toFloat(), height.toFloat(), sharedProps, theme, hostDensity)
+            canvas.restoreToCount(save)
+        }
+        super.onDraw(canvas)
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0) return
+        val sx = scrollX.toFloat()
+        val sy = scrollY.toFloat()
+        val save = canvas.save()
+        if (sharedProps.radius > 0.0 || hasPerCornerRadius(sharedProps) || sharedProps.shape != ShapeKind.Rect) {
+            canvas.translate(sx, sy)
+            decoration.applyClip(canvas, w.toFloat(), h.toFloat(), sharedProps, hostDensity)
+            canvas.translate(-sx, -sy)
+        } else {
+            canvas.clipRect(sx, sy, sx + w.toFloat(), sy + h.toFloat())
+        }
+        super.dispatchDraw(canvas)
+        canvas.restoreToCount(save)
+        val theme = themeScope
+        if (theme != null && sharedProps.borderWidth > 0.0) {
+            val borderSave = canvas.save()
+            canvas.translate(sx, sy)
+            decoration.drawBorder(canvas, w.toFloat(), h.toFloat(), sharedProps, theme, hostDensity)
+            canvas.restoreToCount(borderSave)
+        }
+    }
+}
+
+internal object ViewPagerBinding : ViewComponentBinding<PagerProps> {
+    override val codec = PagerCodec
+    override val id = ViewBuiltinsPlugin.PAGER
+    override val design = ViewBuiltinsPlugin.DESIGN
+    override val behaviors = listOf("pager")
+
+    override fun createView(context: Context): View = PerigeePagerView(context)
+
+    override fun updateView(view: View, node: ViewNodeScope<PagerProps>) {
+        (view as PerigeePagerView).bindPager(node)
+    }
+
+    override fun updatePalette(view: View, node: ViewNodeScope<PagerProps>) {
+        (view as PerigeePagerView).refreshPalette(node.theme)
+    }
+
+    override fun childContainer(view: View): PerigeeCanvasGroup = (view as PerigeePagerView).contentGroup
 }

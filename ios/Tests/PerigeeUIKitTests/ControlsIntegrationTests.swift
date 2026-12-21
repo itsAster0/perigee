@@ -1636,7 +1636,7 @@ final class ControlsIntegrationTests: XCTestCase {
     @MainActor
     func testDialogSnackbarSearchBarMenuPickerAndNavRailRenderAndEmit() throws {
         let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()], design: BuiltinsUIKitPlugin.design)
-        XCTAssertEqual(registry.controls.count, 30)
+        XCTAssertEqual(registry.controls.count, 31)
         let components = [
             ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view"),
             ComponentChoice(name: "@perigee/dialog", control: "@perigee/uikit-dialog"),
@@ -1972,12 +1972,23 @@ final class ControlsIntegrationTests: XCTestCase {
         XCTAssertNil(input.accessibilityHint)
 
         // New Lucide-style standard icons map to valid SF Symbols in both outlined and filled variants.
-        for name in ["columns-3", "undo-2", "calendar-clock", "chart-column", "files"] {
+        for name in [
+            "columns-3", "undo-2", "calendar-clock", "calendar-off", "chart-column", "files",
+            "list-todo", "party-popper", "pen-line", "flag", "triangle-alert", "cloud-off",
+            "ellipsis", "sun-medium",
+        ] {
             XCTAssertNotNil(PerigeeIcons.sfSymbolName(for: name, filled: false), "missing outline SF Symbol for \(name)")
             XCTAssertNotNil(PerigeeIcons.sfSymbolName(for: name, filled: true), "missing filled SF Symbol for \(name)")
             XCTAssertNotNil(PerigeeIcons.uiImage(named: name, filled: false), "failed UIImage for \(name)")
             XCTAssertNotNil(PerigeeIcons.uiImage(named: name, filled: true), "failed filled UIImage for \(name)")
         }
+
+        // Custom app SVG path icon registration renders a non-nil template UIImage.
+        PerigeeIcons.registerSvgPath(name: "brand-diamond", pathData: "M12 2 L22 12 L12 22 L2 12 Z")
+        defer { PerigeeIcons.unregisterSvgPath(name: "brand-diamond") }
+        let customImg = PerigeeIcons.uiImage(named: "brand-diamond", filled: false, pointSize: 24)
+        XCTAssertNotNil(customImg)
+        XCTAssertEqual(customImg?.renderingMode, .alwaysTemplate)
 
         // Scroll content_inset = "safe_area" enables UIKit safe-area content inset adjustment.
         let scrollEngine = FakeEngine(components: [
@@ -2001,6 +2012,109 @@ final class ControlsIntegrationTests: XCTestCase {
         )))
         let safeScroll = try XCTUnwrap(scrollReplay.node(1)?.view as? PerigeeScrollView)
         XCTAssertEqual(safeScroll.contentInsetAdjustmentBehavior, .always)
+
+        // Batch 2 UIKit integration: per-corner radius, dashed border, Progress track_color &
+        // stroke_width, a11y role tab/tablist, Scroll on_scroll + sticky_indices, and Pager.
+        let batch2Engine = FakeEngine(components: [
+            ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view"),
+            ComponentChoice(name: "@perigee/progress", control: "@perigee/uikit-progress"),
+            ComponentChoice(name: "@perigee/scroll", control: "@perigee/uikit-scroll"),
+            ComponentChoice(name: "@perigee/pager", control: "@perigee/uikit-pager"),
+        ])
+        let batch2Replay = try SurfaceReplay(engine: batch2Engine, registry: registry)
+        batch2Replay.attach(environment: makeEnvironment(density: 2.0), palette: .defaultLight)
+        let b2Target = Target(surface: 1, mountGeneration: 1, attachment: 1)
+        batch2Replay.deliver(.snapshot(Snapshot(
+            target: b2Target,
+            revision: 1,
+            environment: 1,
+            nodes: [
+                NodeRecord(
+                    id: 1, kind: 1, parent: nil,
+                    props: [
+                        SharedPropID.radiusTopStart: .number(22),
+                        SharedPropID.radiusTopEnd: .number(22),
+                        SharedPropID.radiusBottomStart: .number(6),
+                        SharedPropID.radiusBottomEnd: .number(6),
+                        SharedPropID.borderWidth: .number(2),
+                        SharedPropID.borderStyle: .choice(BorderStyle.dashed.rawValue),
+                        SharedPropID.borderDash: .number(6),
+                        SharedPropID.borderGap: .number(3),
+                        SharedPropID.role: .choice(RoleOverride.tab.rawValue),
+                    ],
+                    binding: .none,
+                    rect: PxRect(left: 0, top: 0, width: 400, height: 800),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 2, kind: 2, parent: 1,
+                    props: [
+                        1: .number(0.5),
+                        2: .choice(ProgressVariant.circular.rawValue),
+                        8: .color(.literal(light: 0xFFE0E0E0, dark: 0xFF333333, lightContrast: 0xFFE0E0E0, darkContrast: 0xFF333333)),
+                        9: .number(3.5),
+                    ],
+                    binding: .none,
+                    rect: PxRect(left: 16, top: 16, width: 80, height: 80),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 3, kind: 3, parent: 1,
+                    props: [4: .string("0")],
+                    binding: Binding(generation: 1, events: eventMask(ScrollEvents.onScroll)),
+                    rect: PxRect(left: 0, top: 100, width: 400, height: 300),
+                    content: PxSize(width: 400, height: 1200)
+                ),
+                NodeRecord(
+                    id: 4, kind: 1, parent: 3,
+                    props: [:],
+                    binding: .none,
+                    rect: PxRect(left: 0, top: 40, width: 400, height: 60),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 5, kind: 4, parent: 1,
+                    props: [1: .whole(1), 3: .number(12)],
+                    binding: Binding(generation: 1, events: eventMask(PagerEvents.onPage)),
+                    rect: PxRect(left: 0, top: 420, width: 400, height: 200),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 6, kind: 1, parent: 5,
+                    props: [:],
+                    binding: .none,
+                    rect: PxRect(left: 0, top: 0, width: 400, height: 200),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 7, kind: 1, parent: 5,
+                    props: [:],
+                    binding: .none,
+                    rect: PxRect(left: 400, top: 0, width: 400, height: 200),
+                    content: nil
+                ),
+            ]
+        )))
+
+        let cardView = try XCTUnwrap(batch2Replay.node(1)?.view)
+        XCTAssertTrue(cardView.accessibilityTraits.contains(.button))
+        XCTAssertNotNil(cardView.layer.sublayers?.first(where: { $0.name == "perigee.organic.border" }))
+
+        let scroll = try XCTUnwrap(batch2Replay.node(3)?.view as? PerigeeScrollView)
+        let stickyHeader = try XCTUnwrap(batch2Replay.node(4)?.view)
+        scroll.layoutIfNeeded()
+        scroll.contentOffset = CGPoint(x: 0, y: 120)
+        scroll.scrollViewDidScroll(scroll)
+        XCTAssertEqual(stickyHeader.transform.ty, 100, accuracy: 0.5)
+        XCTAssertTrue(batch2Engine.sent.contains {
+            if case let .event(e) = $0 { return e.node == 3 && e.event == ScrollEvents.onScroll }
+            return false
+        })
+
+        let pager = try XCTUnwrap(batch2Replay.node(5)?.view as? PerigeePagerView)
+        pager.layoutIfNeeded()
+        let page1 = try XCTUnwrap(batch2Replay.node(7)?.view)
+        XCTAssertEqual(page1.frame.minX, 212, accuracy: 0.5)
     }
 }
 #endif

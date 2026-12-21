@@ -12,7 +12,7 @@ pub const SCRIPT: &str = include_str!("../luau/builtins.luau");
 
 /// Every component of this plugin.
 pub fn components() -> Vec<ComponentSpec> {
-    vec![button::spec(), checkbox::spec(), chip::spec(), dialog::spec(), fab::spec(), floating_toolbar::spec(), icon::spec(), icon_button::spec(), image::spec(), list::spec(), loading_indicator::spec(), menu::spec(), nav_rail::spec(), picker::spec(), progress::spec(), radio::spec(), screen::spec(), scroll::spec(), search_bar::spec(), segmented::spec(), sheet::spec(), slider::spec(), snackbar::spec(), split_button::spec(), stack::spec(), switch::spec(), tabs::spec(), text::spec(), text_input::spec(), view::spec()]
+    vec![button::spec(), checkbox::spec(), chip::spec(), dialog::spec(), fab::spec(), floating_toolbar::spec(), icon::spec(), icon_button::spec(), image::spec(), list::spec(), loading_indicator::spec(), menu::spec(), nav_rail::spec(), pager::spec(), picker::spec(), progress::spec(), radio::spec(), screen::spec(), scroll::spec(), search_bar::spec(), segmented::spec(), sheet::spec(), slider::spec(), snackbar::spec(), split_button::spec(), stack::spec(), switch::spec(), tabs::spec(), text::spec(), text_input::spec(), view::spec()]
 }
 
 /// The platform's own button.
@@ -518,6 +518,43 @@ pub mod nav_rail {
     }
 }
 
+/// A native paged swipe container snapping between sibling pages.
+pub mod pager {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/pager";
+    pub const PAGE: PropId = PropId(1);
+    pub const USER_SCROLL_ENABLED: PropId = PropId(2);
+    pub const PAGE_SPACING: PropId = PropId(3);
+    pub const AXIS: PropId = PropId(4);
+    pub const ON_PAGE: EventId = EventId(1);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x7fddca7555b7126d,
+            groups: vec![Group::Container, Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "page", Kind::Int { min: 0, max: i32::MAX }).paint().default(PropValue::Int(0)),
+                PropSpec::new(2, "user_scroll_enabled", Kind::Bool).paint().default(PropValue::Bool(true)),
+                PropSpec::new(3, "page_spacing", Kind::Number { min: 0.0, max: 200.0 }).paint().default(PropValue::Number(0.0)),
+                PropSpec::new(4, "axis", Kind::Choice(vec!["vertical".into(), "horizontal".into()])).default(PropValue::Choice(1)),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_page".into(), payload: vec![PropSpec::new(1, "page", Kind::Int { min: 0, max: i32::MAX }).required()], positional: false },
+            ],
+            children: ChildRule::Many,
+            measure: Measure::Scroll { axis: PropId(4) },
+            a11y: A11ySpec { role: A11yRole::None, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["pager".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
 /// A native date or time picker control.
 pub mod picker {
     use super::*;
@@ -571,12 +608,14 @@ pub mod progress {
     pub const WAVY: PropId = PropId(5);
     pub const SHOW_STOP: PropId = PropId(6);
     pub const THRESHOLD: PropId = PropId(7);
+    pub const TRACK_COLOR: PropId = PropId(8);
+    pub const STROKE_WIDTH: PropId = PropId(9);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x10e2cb8ba33ff26d,
+            fingerprint: 0x2ef8c030d4f43295,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "value", Kind::Number { min: f64::MIN, max: f64::MAX }).paint(),
@@ -586,6 +625,8 @@ pub mod progress {
                 PropSpec::new(5, "wavy", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(6, "show_stop", Kind::Bool).paint().default(PropValue::Bool(true)),
                 PropSpec::new(7, "threshold", Kind::Number { min: 0.0, max: 1.0 }).paint(),
+                PropSpec::new(8, "track_color", Kind::Color).paint(),
+                PropSpec::new(9, "stroke_width", Kind::Number { min: 1.0, max: 32.0 }).paint(),
             ],
             events: vec![
             ],
@@ -684,21 +725,25 @@ pub mod scroll {
     pub const AXIS: PropId = PropId(1);
     pub const REFRESHING: PropId = PropId(2);
     pub const CONTENT_INSET: PropId = PropId(3);
+    pub const STICKY_INDICES: PropId = PropId(4);
     pub const ON_REFRESH: EventId = EventId(1);
+    pub const ON_SCROLL: EventId = EventId(2);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x449e7cd27cb8ce25,
+            fingerprint: 0x40ff559f8de5a26e,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "axis", Kind::Choice(vec!["vertical".into(), "horizontal".into()])).default(PropValue::Choice(0)),
                 PropSpec::new(2, "refreshing", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(3, "content_inset", Kind::Choice(vec!["none".into(), "safe_area".into()])).paint().default(PropValue::Choice(0)),
+                PropSpec::new(4, "sticky_indices", Kind::Str).paint().default(PropValue::Str("".into())),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_refresh".into(), payload: vec![], positional: false },
+                EventSpec { id: EventId(2), name: "on_scroll".into(), payload: vec![PropSpec::new(1, "x", Kind::Number { min: f64::MIN, max: f64::MAX }).required(), PropSpec::new(2, "y", Kind::Number { min: f64::MIN, max: f64::MAX }).required(), PropSpec::new(3, "dx", Kind::Number { min: f64::MIN, max: f64::MAX }).required(), PropSpec::new(4, "dy", Kind::Number { min: f64::MIN, max: f64::MAX }).required()], positional: false },
             ],
             children: ChildRule::Many,
             measure: Measure::Scroll { axis: PropId(1) },
@@ -1083,8 +1128,8 @@ pub mod text {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x79d89e0834b0aecf,
-            groups: vec![Group::Item],
+            fingerprint: 0x3e18310db168d1e1,
+            groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "text", Kind::Text).required(),
                 PropSpec::new(2, "role", Kind::Choice(vec!["body".into(), "title".into(), "label".into(), "display".into(), "headline".into()])).default(PropValue::Choice(0)),

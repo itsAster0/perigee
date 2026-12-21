@@ -218,6 +218,32 @@ class ViewRendererTest {
         assertEquals(700, custom.fontWeight)
         assertEquals(Flow.Rtl, custom.direction)
 
+        // Subpixel positioning flag matches Compose TextMotion.Static (SUBPIXEL on, LINEAR off).
+        assertTrue((PERIGEE_TEXT_PAINT_FLAGS and android.graphics.Paint.ANTI_ALIAS_FLAG) != 0)
+        assertTrue((PERIGEE_TEXT_PAINT_FLAGS and android.graphics.Paint.SUBPIXEL_TEXT_FLAG) != 0)
+        assertEquals(0, PERIGEE_TEXT_PAINT_FLAGS and android.graphics.Paint.LINEAR_TEXT_FLAG)
+
+        // Centered CSS/Compose line box splits half-leading equally and never shrinks below font height.
+        val monBox = computeCenteredLineBoxMetrics(naturalAscent = -29, naturalDescent = 9, leadingPx = 42.525f) // 16.2dp @ 2.625x
+        assertEquals(43, monBox.boxHeightPx)
+        assertEquals(43, monBox.descent - monBox.ascent)
+        assertEquals(-31, monBox.ascent) // 5px extra -> 2px top, 3px bottom
+        assertEquals(12, monBox.descent)
+        val clampedShort = computeCenteredLineBoxMetrics(naturalAscent = -30, naturalDescent = 10, leadingPx = 20f)
+        assertEquals(40, clampedShort.boxHeightPx)
+        assertEquals(-30, clampedShort.ascent)
+        assertEquals(10, clampedShort.descent)
+
+        // Single-line headless text measures at full `leading` height (repro: 16.2dp + 25.2dp = 41.4dp @ 2x).
+        val leadBatch = port.measureBatchRequests(
+            listOf(
+                TextRequest(listOf(TextSpan("Mon")), TextRecipe(TypeRole.Body, size = 12.0, leading = 16.2), false, null, 2.0, 1.0, 0, first.metrics.generation, "en", false, TextWidth.Max),
+                TextRequest(listOf(TextSpan("21")), TextRecipe(TypeRole.Body, size = 18.0, leading = 25.2), false, null, 2.0, 1.0, 0, first.metrics.generation, "en", false, TextWidth.Max),
+            ),
+        )
+        assertEquals(33, leadBatch[0].height) // ceil(16.2 * 2) = 33px
+        assertEquals(51, leadBatch[1].height) // ceil(25.2 * 2) = 51px
+
         // Evict first generation and verify TextUnavailableException.
         repeat(20) { port.environment(ViewTextStyles.Default, density = 3f + it) }
         assertFailsWith<TextUnavailableException> {
@@ -1354,9 +1380,10 @@ class ViewRendererTest {
             .filter { it.design == ViewBuiltinsPlugin.DESIGN }
             .sortedBy { it.component }
             .map { ComponentChoice(it.component, it.id) }
-        assertEquals(30, choices.size)
+        assertEquals(31, choices.size)
 
         val m3 = registry.resolve(choices, design = Material3ViewPlugin.DESIGN).associate { it.codec.name to it.id }
+        assertEquals(ViewBuiltinsPlugin.PAGER, m3["@perigee/pager"])
         assertEquals(Material3ViewPlugin.VIEW, m3["@perigee/view"])
         assertEquals(Material3ViewPlugin.BUTTON, m3["@perigee/button"])
         assertEquals(Material3ViewPlugin.SWITCH, m3["@perigee/switch"])
@@ -1394,13 +1421,22 @@ class ViewRendererTest {
 
         // Standard vector icon names & aliases resolve cleanly.
         for (icon in listOf(
-            "home", "calendar-days", "calendar-clock", "chart-column", "columns-3", "undo-2",
-            "files", "graduation-cap", "sparkles", "fingerprint", "utensils", "log-out", "plug",
-            "add", "close", "chevron-left", "map-pin", "briefcase", "flask", "flame", "camera",
-            "list", "bed",
+            "home", "calendar-days", "calendar-clock", "calendar-off", "chart-column", "columns-3",
+            "undo-2", "files", "graduation-cap", "sparkles", "fingerprint", "utensils", "log-out",
+            "plug", "add", "close", "chevron-left", "map-pin", "briefcase", "flask", "flame",
+            "camera", "list", "list-todo", "bed", "party-popper", "pen-line", "flag",
+            "triangle-alert", "cloud-off", "ellipsis", "sun-medium",
         )) {
             assertTrue(ViewVectorIcons.isKnown(icon), "expected built-in vector icon $icon")
         }
+
+        // Custom SVG path icon registration parses standard path commands and registers by name.
+        PerigeeVectorIcons.register("brand-badge", "M4 12 L12 4 L20 12 L12 20 Z")
+        assertTrue(PerigeeVectorIcons.isKnown("brand-badge"))
+        val parsedCmds = parseSvgPathCommands("M4 12 L12 4 L20 12 L12 20 Z")
+        assertEquals(5, parsedCmds.size)
+        PerigeeVectorIcons.unregister("brand-badge")
+        assertFalse(PerigeeVectorIcons.isKnown("brand-badge"))
 
         // Material 3 Expressive floating tabs overlay child content (zero bottom inset reserve)
         // and soften dark/monochrome accent overrides in light mode into a translucent active pill.
@@ -1492,5 +1528,34 @@ class ViewRendererTest {
             setClickable = { value -> disabledClickable = value },
         )
         assertFalse(disabledClickable, "disabled View must remain !isClickable")
+
+        // Per-corner radii (with RTL mirroring), dashed border props, Tab/Tablist a11y roles,
+        // sticky indices parser, and pager snap calculation.
+        val connectedTop = dev.perigee.api.SharedProps(
+            radiusTopStart = 22.0,
+            radiusTopEnd = 22.0,
+            radiusBottomStart = 6.0,
+            radiusBottomEnd = 6.0,
+            borderStyle = dev.perigee.api.BorderStyle.Dashed,
+            borderDash = 8.0,
+            borderGap = 4.0,
+            role = dev.perigee.api.RoleOverride.Tab,
+        )
+        assertTrue(hasPerCornerRadius(connectedTop))
+        val ltrRadii = resolveCornerRadiiPx(200f, 100f, connectedTop, density = 2f, rtl = false)
+        assertEquals(listOf(44f, 44f, 44f, 44f, 12f, 12f, 12f, 12f), ltrRadii.toList())
+        val asymmetric = dev.perigee.api.SharedProps(radiusTopStart = 20.0, radiusBottomEnd = 8.0)
+        val rtlRadii = resolveCornerRadiiPx(200f, 100f, asymmetric, density = 1f, rtl = true)
+        assertEquals(listOf(0f, 0f, 20f, 20f, 0f, 0f, 8f, 8f), rtlRadii.toList())
+        val tabMeta = resolveAccessibilityMetadata(connectedTop)
+        assertEquals("android.app.ActionBar\$Tab", tabMeta.className)
+        val tablistMeta = resolveAccessibilityMetadata(dev.perigee.api.SharedProps(role = dev.perigee.api.RoleOverride.Tablist))
+        assertEquals("android.widget.TabWidget", tablistMeta.className)
+
+        assertEquals(setOf(0, 2, 5), parseStickyIndices("0|2, 5"))
+        assertEquals(emptySet<Int>(), parseStickyIndices("  "))
+        assertEquals(1, computeSnappedPage(scrollPosPx = 310, pageStridePx = 400, velocityPxPerSec = 0f, minFlingVelocity = 200, currentPage = 0, pageCount = 3))
+        assertEquals(2, computeSnappedPage(scrollPosPx = 420, pageStridePx = 400, velocityPxPerSec = 500f, minFlingVelocity = 200, currentPage = 1, pageCount = 3))
+        assertEquals(0, computeSnappedPage(scrollPosPx = 380, pageStridePx = 400, velocityPxPerSec = -500f, minFlingVelocity = 200, currentPage = 1, pageCount = 3))
     }
 }

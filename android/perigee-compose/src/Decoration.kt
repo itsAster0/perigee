@@ -10,6 +10,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -27,6 +28,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
+import dev.perigee.api.BorderStyle
 import dev.perigee.api.Checked
 import dev.perigee.api.ColorPart
 import dev.perigee.api.ColorRole
@@ -77,7 +79,12 @@ private fun composeOrganicPath(shape: ShapeKind, size: Size, inset: Float = 0f):
 }
 
 private fun composeContainerShape(props: SharedProps): Shape = when (props.shape) {
-    ShapeKind.Rect -> RoundedCornerShape(props.radius.dp)
+    ShapeKind.Rect -> RoundedCornerShape(
+        topStart = (props.radiusTopStart ?: props.radius).dp,
+        topEnd = (props.radiusTopEnd ?: props.radius).dp,
+        bottomEnd = (props.radiusBottomEnd ?: props.radius).dp,
+        bottomStart = (props.radiusBottomStart ?: props.radius).dp,
+    )
     ShapeKind.Pill -> RoundedCornerShape(percent = 50)
     else -> GenericShape { size, _ ->
         composeOrganicPath(props.shape, size)?.let { addPath(it) }
@@ -141,12 +148,23 @@ private fun DrawScope.decorate(props: SharedProps, theme: ThemeScope) {
     val border = props.borderWidth.dp.roundToPx().toFloat()
     borderGeometry(size, border, radius)?.let { geometry ->
         val color = props.borderColor ?: ColorValue.Role(ColorRole.Surface, ColorPart.Ink)
+        val pathEffect = if (props.borderStyle == BorderStyle.Dashed) {
+            PathEffect.dashPathEffect(
+                floatArrayOf(
+                    props.borderDash.dp.toPx().coerceAtLeast(1f),
+                    props.borderGap.dp.toPx().coerceAtLeast(1f),
+                ),
+                0f,
+            )
+        } else {
+            null
+        }
         drawRoundRect(
             theme.resolve(color),
             topLeft = geometry.topLeft,
             size = geometry.size,
             cornerRadius = CornerRadius(geometry.cornerRadius),
-            style = Stroke(geometry.strokeWidth),
+            style = Stroke(geometry.strokeWidth, pathEffect = pathEffect),
         )
     }
 }
@@ -163,6 +181,8 @@ private fun Modifier.accessible(props: SharedProps): Modifier {
             RoleOverride.Button, RoleOverride.Link -> role = Role.Button
             RoleOverride.Image -> role = Role.Image
             RoleOverride.Heading -> heading()
+            RoleOverride.Tab -> role = Role.Tab
+            RoleOverride.Tablist -> {}
             RoleOverride.Auto, RoleOverride.None -> {}
         }
         if (props.selected) selected = true

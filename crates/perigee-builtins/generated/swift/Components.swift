@@ -987,6 +987,80 @@ public struct NavRailCodec: ComponentCodec {
     }
 }
 
+public enum PagerAxis: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case vertical = 0
+    case horizontal = 1
+}
+
+public enum PagerEvents {
+    public static let onPage: UInt8 = 1
+}
+
+/// A native paged swipe container snapping between sibling pages.
+public struct PagerProps: Equatable, Hashable, Sendable {
+    /// Active 0-based page index.
+    public var page: Int32
+    /// Whether swipe gestures advance between pages.
+    public var userScrollEnabled: Bool
+    /// Gap in dp between adjacent pages.
+    public var pageSpacing: Double
+    /// Paging direction (horizontal by default).
+    public var axis: PagerAxis
+
+    public init(
+        page: Int32 = 0,
+        userScrollEnabled: Bool = true,
+        pageSpacing: Double = 0.0,
+        axis: PagerAxis = PagerAxis.horizontal
+    ) {
+        self.page = page
+        self.userScrollEnabled = userScrollEnabled
+        self.pageSpacing = pageSpacing
+        self.axis = axis
+    }
+}
+
+public struct PagerCodec: ComponentCodec {
+    public static let shared = PagerCodec()
+
+    public let name: String = "@perigee/pager"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 9213743017967948397
+    public let initial: PagerProps = PagerProps()
+
+    public init() {}
+
+    public func set(_ props: PagerProps, id: UInt16, value: PropValue) throws -> PagerProps {
+        var copy = props
+        switch id {
+        case 1: copy.page = try value.intValue()
+        case 2: copy.userScrollEnabled = try value.boolValue()
+        case 3: copy.pageSpacing = try value.numberValue()
+        case 4: copy.axis = try value.choiceValue(PagerAxis.allCases)
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: PagerProps, id: UInt16) throws -> PagerProps {
+        var copy = props
+        switch id {
+        case 1: copy.page = initial.page
+        case 2: copy.userScrollEnabled = initial.userScrollEnabled
+        case 3: copy.pageSpacing = initial.pageSpacing
+        case 4: copy.axis = initial.axis
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onPage(page: Int32) -> EventPayload {
+        EventPayload.unchecked(event: PagerEvents.onPage, fields: [
+            1: .whole(page),
+        ])
+    }
+}
+
 public enum PickerMode: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case date = 0
     case time = 1
@@ -1088,6 +1162,10 @@ public struct ProgressProps: Equatable, Hashable, Sendable {
     public var showStop: Bool
     /// Optional 0..1 target threshold marker drawn across linear progress bars.
     public var threshold: Double?
+    /// Optional custom track background colour for linear and circular indicators.
+    public var trackColor: ColorValue?
+    /// Optional stroke thickness in dp for circular and linear progress indicators.
+    public var strokeWidth: Double?
 
     public init(
         value: Double? = nil,
@@ -1096,7 +1174,9 @@ public struct ProgressProps: Equatable, Hashable, Sendable {
         label: String? = nil,
         wavy: Bool = false,
         showStop: Bool = true,
-        threshold: Double? = nil
+        threshold: Double? = nil,
+        trackColor: ColorValue? = nil,
+        strokeWidth: Double? = nil
     ) {
         self.value = value
         self.variant = variant
@@ -1105,6 +1185,8 @@ public struct ProgressProps: Equatable, Hashable, Sendable {
         self.wavy = wavy
         self.showStop = showStop
         self.threshold = threshold
+        self.trackColor = trackColor
+        self.strokeWidth = strokeWidth
     }
 }
 
@@ -1113,7 +1195,7 @@ public struct ProgressCodec: ComponentCodec {
 
     public let name: String = "@perigee/progress"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 1216758649943224941
+    public let fingerprint: UInt64 = 3384666435932664469
     public let initial: ProgressProps = ProgressProps()
 
     public init() {}
@@ -1128,6 +1210,8 @@ public struct ProgressCodec: ComponentCodec {
         case 5: copy.wavy = try value.boolValue()
         case 6: copy.showStop = try value.boolValue()
         case 7: copy.threshold = try value.numberValue()
+        case 8: copy.trackColor = try value.colorValue()
+        case 9: copy.strokeWidth = try value.numberValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1143,6 +1227,8 @@ public struct ProgressCodec: ComponentCodec {
         case 5: copy.wavy = initial.wavy
         case 6: copy.showStop = initial.showStop
         case 7: copy.threshold = initial.threshold
+        case 8: copy.trackColor = initial.trackColor
+        case 9: copy.strokeWidth = initial.strokeWidth
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1295,6 +1381,7 @@ public enum ScrollContentInset: UInt16, CaseIterable, Equatable, Hashable, Senda
 
 public enum ScrollEvents {
     public static let onRefresh: UInt8 = 1
+    public static let onScroll: UInt8 = 2
 }
 
 /// Scrolls its children along one axis. The platform owns the offset.
@@ -1304,15 +1391,19 @@ public struct ScrollProps: Equatable, Hashable, Sendable {
     public var refreshing: Bool
     /// Controls automatic system safe-area scroll content padding when drawing edge-to-edge.
     public var contentInset: ScrollContentInset
+    /// Pipe- or comma-delimited 0-based child indices pinned to the leading edge while scrolling.
+    public var stickyIndices: String
 
     public init(
         axis: ScrollAxis = ScrollAxis.vertical,
         refreshing: Bool = false,
-        contentInset: ScrollContentInset = ScrollContentInset.none
+        contentInset: ScrollContentInset = ScrollContentInset.none,
+        stickyIndices: String = ""
     ) {
         self.axis = axis
         self.refreshing = refreshing
         self.contentInset = contentInset
+        self.stickyIndices = stickyIndices
     }
 }
 
@@ -1321,7 +1412,7 @@ public struct ScrollCodec: ComponentCodec {
 
     public let name: String = "@perigee/scroll"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 4944526684376845861
+    public let fingerprint: UInt64 = 4683556281257402990
     public let initial: ScrollProps = ScrollProps()
 
     public init() {}
@@ -1332,6 +1423,7 @@ public struct ScrollCodec: ComponentCodec {
         case 1: copy.axis = try value.choiceValue(ScrollAxis.allCases)
         case 2: copy.refreshing = try value.boolValue()
         case 3: copy.contentInset = try value.choiceValue(ScrollContentInset.allCases)
+        case 4: copy.stickyIndices = try value.stringValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1343,6 +1435,7 @@ public struct ScrollCodec: ComponentCodec {
         case 1: copy.axis = initial.axis
         case 2: copy.refreshing = initial.refreshing
         case 3: copy.contentInset = initial.contentInset
+        case 4: copy.stickyIndices = initial.stickyIndices
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1350,6 +1443,15 @@ public struct ScrollCodec: ComponentCodec {
 
     public static func onRefresh() -> EventPayload {
         EventPayload.unchecked(event: ScrollEvents.onRefresh)
+    }
+
+    public static func onScroll(x: Double, y: Double, dx: Double, dy: Double) -> EventPayload {
+        EventPayload.unchecked(event: ScrollEvents.onScroll, fields: [
+            1: .number(x),
+            2: .number(y),
+            3: .number(dx),
+            4: .number(dy),
+        ])
     }
 }
 
@@ -2095,7 +2197,7 @@ public struct TextCodec: ComponentCodec {
 
     public let name: String = "@perigee/text"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 8779941231639703247
+    public let fingerprint: UInt64 = 4474380164673360353
     public let initial: TextProps = TextProps()
 
     public init() {}
@@ -2313,6 +2415,7 @@ public enum BuiltinsComponents {
         LoadingIndicatorCodec.shared,
         MenuCodec.shared,
         NavRailCodec.shared,
+        PagerCodec.shared,
         PickerCodec.shared,
         ProgressCodec.shared,
         RadioCodec.shared,
