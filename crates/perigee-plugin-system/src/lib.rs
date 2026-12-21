@@ -30,6 +30,7 @@ pub use crate::actions::{
 
 const MAX_SHARE_FILES: usize = 32;
 const MAX_URL_BYTES: usize = 8192;
+const MAX_CLIPBOARD_BYTES: usize = 64 * 1024;
 
 /// Builder for [`SystemPlugin`].
 pub struct SystemPluginBuilder {
@@ -412,6 +413,38 @@ impl SystemModule for SystemInstance {
                 password: cred.password,
                 username: cred.username,
             }))
+        }))
+    }
+
+    fn copy_text(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: system::CopyTextArgs,
+    ) -> Result<Pending<system::CopyTextResult>, ModuleFault> {
+        if args.text.is_empty() || args.text.len() > MAX_CLIPBOARD_BYTES {
+            return Err(ModuleFault::invalid_argument(
+                "copy_text requires non-empty text <= 64 KiB",
+            ));
+        }
+        let label = args
+            .label
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        if label.as_ref().is_some_and(|s| s.len() > 128) {
+            return Err(ModuleFault::invalid_argument(
+                "copy_text label exceeds 128 bytes",
+            ));
+        }
+        let text = args.text;
+        let sensitive = args.sensitive.unwrap_or(false);
+        let actions = Arc::clone(&self.shared.actions);
+        Ok(Pending::worker(move |cancel| {
+            if cancel.is_cancelled() {
+                return Err(ModuleFault::cancelled("copy_text cancelled"));
+            }
+            actions
+                .copy_text(&text, label.as_deref(), sensitive, &cancel)
+                .map_err(map_action_error)
         }))
     }
 }

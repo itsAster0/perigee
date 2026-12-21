@@ -146,6 +146,19 @@ pub trait SystemActions: Send + Sync {
     ) -> Result<Option<SavedCredential>, SystemActionError> {
         Ok(None)
     }
+
+    /// Copies plain UTF-8 text to the OS clipboard (write-only). Default returns `Unavailable`.
+    fn copy_text(
+        &self,
+        _text: &str,
+        _label: Option<&str>,
+        _sensitive: bool,
+        _cancel: &CancelFlag,
+    ) -> Result<bool, SystemActionError> {
+        Err(SystemActionError::Unavailable(
+            "system clipboard write handler not configured".to_owned(),
+        ))
+    }
 }
 
 /// Default fallback returning [`SystemActionError::Unavailable`] when no host handler is attached.
@@ -274,6 +287,11 @@ pub enum RecordedSystemCall {
     PickCredentials {
         domain: Option<String>,
     },
+    CopyText {
+        label: Option<String>,
+        byte_len: usize,
+        sensitive: bool,
+    },
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -287,6 +305,8 @@ pub struct MockSystemActions {
     open_url_result: Mutex<bool>,
     auth_status: Mutex<DeviceOwnerAuthStatus>,
     saved_credential: Mutex<Option<SavedCredential>>,
+    clipboard_result: Mutex<bool>,
+    last_copied: Mutex<Option<String>>,
     recorded: Mutex<Vec<RecordedSystemCall>>,
 }
 
@@ -304,6 +324,8 @@ impl MockSystemActions {
             open_url_result: Mutex::new(true),
             auth_status: Mutex::new(DeviceOwnerAuthStatus::Passed),
             saved_credential: Mutex::new(None),
+            clipboard_result: Mutex::new(true),
+            last_copied: Mutex::new(None),
             recorded: Mutex::new(Vec::new()),
         }
     }
@@ -334,6 +356,14 @@ impl MockSystemActions {
 
     pub fn set_saved_credential(&self, credential: Option<SavedCredential>) {
         *lock(&self.saved_credential) = credential;
+    }
+
+    pub fn set_clipboard_result(&self, copied: bool) {
+        *lock(&self.clipboard_result) = copied;
+    }
+
+    pub fn last_copied_text(&self) -> Option<String> {
+        lock(&self.last_copied).clone()
     }
 
     pub fn recorded_calls(&self) -> Vec<RecordedSystemCall> {
@@ -444,5 +474,24 @@ impl SystemActions for MockSystemActions {
             domain: domain.map(str::to_owned),
         });
         Ok(lock(&self.saved_credential).clone())
+    }
+
+    fn copy_text(
+        &self,
+        text: &str,
+        label: Option<&str>,
+        sensitive: bool,
+        cancel: &CancelFlag,
+    ) -> Result<bool, SystemActionError> {
+        if cancel.is_cancelled() {
+            return Err(SystemActionError::Cancelled);
+        }
+        *lock(&self.last_copied) = Some(text.to_owned());
+        lock(&self.recorded).push(RecordedSystemCall::CopyText {
+            label: label.map(str::to_owned),
+            byte_len: text.len(),
+            sensitive,
+        });
+        Ok(*lock(&self.clipboard_result))
     }
 }

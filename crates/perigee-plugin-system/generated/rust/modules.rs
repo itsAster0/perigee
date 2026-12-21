@@ -331,6 +331,7 @@ pub mod system {
     pub const OP_SAVE_CREDENTIALS: OpId = OpId(6);
     pub const OP_CONFIRM_DEVICE_OWNER_STATUS: OpId = OpId(7);
     pub const OP_PICK_CREDENTIALS: OpId = OpId(8);
+    pub const OP_COPY_TEXT: OpId = OpId(9);
     #[derive(Clone, Debug, PartialEq)]
     pub struct OpenFileArgs {
         pub id: String,
@@ -599,6 +600,32 @@ pub mod system {
         }
     }
     pub type PickCredentialsResult = Option<PickCredentialsResultItem>;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct CopyTextArgs {
+        pub label: Option<String>,
+        pub sensitive: Option<bool>,
+        pub text: String,
+    }
+    impl ModuleValue for CopyTextArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                label: ModuleValue::from_module_value(fields.remove("label").unwrap_or(Value::Null))?,
+                sensitive: ModuleValue::from_module_value(fields.remove("sensitive").unwrap_or(Value::Null))?,
+                text: ModuleValue::from_module_value(fields.remove("text").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.label { fields.insert("label".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.sensitive { fields.insert("sensitive".to_owned(), value.into_module_value()?); }
+            fields.insert("text".to_owned(), self.text.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type CopyTextResult = bool;
 
     pub fn spec() -> ModuleSpec {
         ModuleSpec {
@@ -616,6 +643,7 @@ pub mod system {
                 ModuleOpSpec::new(6, "save_credentials", OpMode::Async).doc("Offers to save a username/password pair into the platform password manager (Android Credential Manager / Autofill commit, iOS AutoFill). Returns true if accepted.").grant("system.auth"),
                 ModuleOpSpec::new(7, "confirm_device_owner_status", OpMode::Async).doc("Prompts the user to verify device ownership and returns a structured status distinguishing authentication success, user cancellation, missing screen lock/passcode, and unavailability.").grant("system.auth"),
                 ModuleOpSpec::new(8, "pick_credentials", OpMode::Async).doc("Prompts the platform password manager (Android Credential Manager / iOS Keychain) to pick a saved username/password pair for sign-in prefill. Returns nil if cancelled or none available.").grant("system.auth"),
+                ModuleOpSpec::new(9, "copy_text", OpMode::Async).doc("Copies plain UTF-8 text to the OS clipboard (write-only; never reads the clipboard). Pass sensitive = true for passwords or tokens so the OS hides clipboard previews.").grant("system.clipboard.write"),
             ],
             limits: ModuleLimits {
                 max_arg_bytes: 65536,
@@ -646,6 +674,8 @@ pub trait SystemModule {
     fn confirm_device_owner_status(&mut self, cx: &mut Call<'_>, args: system::ConfirmDeviceOwnerStatusArgs) -> Result<Pending<system::ConfirmDeviceOwnerStatusResult>, ModuleFault>;
     /// Prompts the platform password manager (Android Credential Manager / iOS Keychain) to pick a saved username/password pair for sign-in prefill. Returns nil if cancelled or none available.
     fn pick_credentials(&mut self, cx: &mut Call<'_>, args: system::PickCredentialsArgs) -> Result<Pending<system::PickCredentialsResult>, ModuleFault>;
+    /// Copies plain UTF-8 text to the OS clipboard (write-only; never reads the clipboard). Pass sensitive = true for passwords or tokens so the OS hides clipboard previews.
+    fn copy_text(&mut self, cx: &mut Call<'_>, args: system::CopyTextArgs) -> Result<Pending<system::CopyTextResult>, ModuleFault>;
 
     fn on_session_change(&mut self, _session: SessionGen) {}
 }
@@ -663,6 +693,7 @@ impl<T: SystemModule> Module for SystemAdapter<T> {
             system::OP_SAVE_CREDENTIALS => (OpMode::Async, Reply::Pending(self.0.save_credentials(cx, ModuleValue::from_module_value(args)?)?.0)),
             system::OP_CONFIRM_DEVICE_OWNER_STATUS => (OpMode::Async, Reply::Pending(self.0.confirm_device_owner_status(cx, ModuleValue::from_module_value(args)?)?.0)),
             system::OP_PICK_CREDENTIALS => (OpMode::Async, Reply::Pending(self.0.pick_credentials(cx, ModuleValue::from_module_value(args)?)?.0)),
+            system::OP_COPY_TEXT => (OpMode::Async, Reply::Pending(self.0.copy_text(cx, ModuleValue::from_module_value(args)?)?.0)),
             _ => return Err(ModuleFault::invalid_argument("unknown op")),
         };
         if !reply.matches_mode(expected) {

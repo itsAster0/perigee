@@ -3,6 +3,8 @@ package dev.perigee.view
 import android.app.Activity
 import android.app.KeyguardManager
 import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -21,6 +23,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.OutcomeReceiver
+import android.os.PersistableBundle
 import android.provider.MediaStore
 import android.view.HapticFeedbackConstants
 import android.view.autofill.AutofillManager
@@ -386,6 +389,28 @@ class AndroidSystemActions(
         }
         latch.await(60L, TimeUnit.SECONDS)
         return result.get()
+    }
+
+    /**
+     * Copies plain UTF-8 text to Android's system clipboard (write-only). Marks the clip as
+     * sensitive (`ClipDescription.EXTRA_IS_SENSITIVE`) on API 33+ when [sensitive] is true so
+     * clipboard previews hide passwords/tokens.
+     */
+    @JvmOverloads
+    fun copyText(text: String, label: String? = null, sensitive: Boolean = false): Boolean {
+        if (text.isEmpty()) return false
+        return runOnUiAndWait {
+            val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                ?: return@runOnUiAndWait false
+            val clip = ClipData.newPlainText(label?.ifBlank { "Copied text" } ?: "Copied text", text)
+            if (sensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                clip.description.extras = PersistableBundle().apply {
+                    putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+            }
+            clipboard.setPrimaryClip(clip)
+            true
+        }
     }
 
     private fun runOnUiAndWait(action: () -> Boolean): Boolean {

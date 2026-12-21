@@ -121,6 +121,19 @@
           }
         }
       }
+    },
+    {
+      "id": 9,
+      "name": "copy_text",
+      "mode": "async",
+      "grants": ["system.clipboard.write"],
+      "doc": "Copies plain UTF-8 text to the OS clipboard (write-only; never reads the clipboard). Pass sensitive = true for passwords or tokens so the OS hides clipboard previews.",
+      "args": {
+        "text": "string",
+        "label": { "optional": "string" },
+        "sensitive": { "optional": "bool" }
+      },
+      "result": "bool"
     }
   ]
 }

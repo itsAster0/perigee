@@ -161,6 +161,8 @@ public enum PerigeeIcons {
         case "zoom-in": ("plus.magnifyingglass", "plus.magnifyingglass")
         case "sliders-horizontal": ("slider.horizontal.3", "slider.horizontal.3")
         case "radio": ("dot.radiowaves.left.and.right", "dot.radiowaves.left.and.right")
+        case "hash": ("number", "number")
+        case "award": ("rosette", "rosette")
         default: nil
         }
         guard let pair else { return nil }
@@ -185,6 +187,8 @@ public enum PerigeeIcons {
         "radio": "M4.9 19.1C1 15.2 1 8.8 4.9 4.9 M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5 M14 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5 M19.1 4.9C23 8.8 23 15.1 19.1 19",
         "bell-off": "M10.268 21a2 2 0 0 0 3.464 0 M17 17H4a1 1 0 0 1-.74-1.673C4.59 13.956 6 12.499 6 8a6 6 0 0 1 .258-1.742 M2 2l20 20 M8.668 3.01A6 6 0 0 1 18 8c0 2.687.77 4.653 1.707 6.05",
         "calendar-sync": "M11 10v4h4 M11 14l1.535-1.605a5 5 0 0 1 8 1.5 M16 2v4 M21 18l-1.535 1.605a5 5 0 0 1-8-1.5 M21 22v-4h-4 M21 8.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4.3 M3 10h4 M8 2v4",
+        "hash": "M4 9h16 M4 15h16 M10 3L8 21 M16 3l-2 18",
+        "award": "M15.477 12.89l1.515 8.526a.5.5 0 0 1-.81.47l-3.58-2.687a1 1 0 0 0-1.197 0l-3.586 2.686a.5.5 0 0 1-.81-.469l1.514-8.526 M18 8a6 6 0 1 1-12 0 6 6 0 0 1 12 0Z",
     ]
 
     @MainActor

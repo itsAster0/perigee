@@ -531,3 +531,54 @@ end
         domain: Some("portal.example.edu".to_owned()),
     }));
 }
+
+#[test]
+fn copy_text_enforces_write_only_grant_and_forwards_to_host_adapter() {
+    let mock = Arc::new(MockSystemActions::new());
+    let plugin = SystemPlugin::builder(mock.clone()).build();
+
+    let script = r#"
+local ui = require("@perigee/std")
+local system = require("@perigee/system")
+
+return function()
+    local out, set_out = ui.signal("pending")
+    ui.spawn(function()
+        local ok = ui.await(system.copy_text({ text = "hello", label = "Invite", sensitive = true }))
+        set_out("COPY:" .. tostring(ok))
+    end)
+    return ui.View({ ui.Text({ text = out }) })
+end
+"#;
+
+    let res = run_system_luau(plugin.clone(), script, &["system.clipboard.write"], "COPY:");
+    assert_eq!(res, "COPY:true");
+    assert_eq!(mock.last_copied_text().as_deref(), Some("hello"));
+    assert!(
+        mock.recorded_calls()
+            .contains(&RecordedSystemCall::CopyText {
+                label: Some("Invite".to_owned()),
+                byte_len: 5,
+                sensitive: true,
+            })
+    );
+
+    // Denied without `system.clipboard.write` grant.
+    let denied_script = r#"
+local ui = require("@perigee/std")
+local system = require("@perigee/system")
+
+return function()
+    local out, set_out = ui.signal("pending")
+    ui.spawn(function()
+        local ok = pcall(function()
+            return ui.await(system.copy_text({ text = "secret" }))
+        end)
+        set_out("DENY:" .. tostring(ok))
+    end)
+    return ui.View({ ui.Text({ text = out }) })
+end
+"#;
+    let denied = run_system_luau(plugin, denied_script, &[], "DENY:");
+    assert_eq!(denied, "DENY:false");
+}

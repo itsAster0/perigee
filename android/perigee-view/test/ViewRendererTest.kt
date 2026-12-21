@@ -2360,6 +2360,7 @@ class ViewRendererTest {
             "circle-user", "calendar-range", "bell-ring", "calendar-check", "wrench",
             "refresh-ccw", "refresh-cw", "bug", "sun-moon", "vibrate", "zoom-in",
             "sliders-horizontal", "github", "instagram", "radio", "bell-off", "calendar-sync",
+            "hash", "award",
         )) {
             assertTrue(ViewVectorIcons.isKnown(icon), "missing built-in icon $icon")
         }

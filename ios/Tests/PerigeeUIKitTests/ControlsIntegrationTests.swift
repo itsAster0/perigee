@@ -2485,6 +2485,7 @@ final class ControlsIntegrationTests: XCTestCase {
             "circle-user", "calendar-range", "bell-ring", "calendar-check", "wrench",
             "refresh-ccw", "refresh-cw", "bug", "sun-moon", "vibrate", "zoom-in",
             "sliders-horizontal", "github", "instagram", "radio", "bell-off", "calendar-sync",
+            "hash", "award",
         ] {
             XCTAssertNotNil(PerigeeIcons.uiImage(named: icon, filled: false), "missing iOS icon \(icon)")
         }

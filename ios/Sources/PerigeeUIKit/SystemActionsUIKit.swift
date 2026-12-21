@@ -408,6 +408,23 @@ public final class PerigeeSystemActions: NSObject, UIDocumentInteractionControll
         completion((username: account, password: password))
     }
 
+    /// Copies plain UTF-8 text to the iOS pasteboard (write-only). When `sensitive` is true, marks
+    /// the pasteboard item `.localOnly` so Handoff / Universal Clipboard does not sync secrets.
+    @MainActor
+    @discardableResult
+    public func copyText(_ text: String, sensitive: Bool = false) -> Bool {
+        guard !text.isEmpty else { return false }
+        if sensitive {
+            UIPasteboard.general.setItems(
+                [["public.utf8-plain-text": text]],
+                options: [.localOnly: true]
+            )
+        } else {
+            UIPasteboard.general.string = text
+        }
+        return true
+    }
+
     private static func credentialServiceName(domain: String?) -> String {
         let trimmed = domain?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if !trimmed.isEmpty {
