@@ -12,14 +12,29 @@ mise run bench-cold -- reference reference
 mise run bench-frames -- reference reference
 ```
 
-To compare the two release apps, run `mise run cards-build` after building the reference.
-Pass `-- reference cards` to each benchmark. Both targets implement the full benchmark suite:
+To compare the release apps, build the Compose Cards host (`mise run cards-build`) or the
+zero-Compose View host (`mise run cards-view-build`) after building the reference, then pass
+`-- reference cards` or `-- view reference` to `bench-cold`, `bench-frames`, or `bench -- run`.
+Both Perigee targets and `reference` implement the full benchmark suite:
 APK, DEX and native library sizes, cold launches (`displayed`, `usable` with synthetic press
 confirmation) and warm in-host mounts in `bench-cold`, plus scroll frames, taps, timed updates
 (`edit`, `reorder`, `bulk`), palette, font, Java allocations, idle CPU and memory (empty-host
 PSS, settled/post-run PSS, peak RSS and mount-cycle PSS) in `bench-frames`.
 Repeating a name compares a build with itself, which shows the noise. Add `--quick` only to check the
 tool. Raw samples go to `build/bench/`. A full comparison of two targets takes about 20 minutes.
+
+For the iOS simulator comparison (Perigee UIKit vs native UIKit and SwiftUI), run:
+
+```
+mise exec -- uv run --no-project samples/bench/ios/run_bench.py
+```
+
+For headless Rust engine and virtualized `ui.List` timings (no device required), run:
+
+```
+mise run cards-assets
+cargo bench -p cards-headless --bench perf_bench
+```
 
 ### Targeted runs
 
@@ -150,3 +165,70 @@ library is AndroidX's `libandroidx.graphics.path.so` with 10,096 bytes.
 
 Not measured yet: 120 Hz, physical hardware, real present times, Perfetto traces and Baseline
 Profiles.
+
+## Android View vs plain Compose, 21 December 2026
+
+Matched 200-card release builds (`R8`, `cmd package compile -m speed -f`) on `emulator-5554`
+(Android 17, API 37, 1080 × 2400 at 420 dpi, 60 Hz, Apple M4). All emulator timings remain
+provisional. Launch and warm-mount numbers come from a quiet-host run (load average 2.3);
+update, theme, scroll, allocation, and PSS numbers come from the paired `run` pass.
+
+| Metric | Perigee View (`view`) | Plain Compose (`reference`) |
+|---|---:|---:|
+| APK / est. download | 4.32 MiB / 1.87 MiB | 1.46 MiB / 733 KiB |
+| `classes.dex` | 510.7 KiB | 1.31 MiB |
+| Cold `displayed`, median (n=5) | 196.0 ms | 298.0 ms |
+| Cold `usable`, median (n=5) | 280.0 ms | 299.0 ms |
+| Warm in-host mount, median (n=5) | 49.5 ms | 50.9 ms |
+| `edit`, median / p95 (n=30) | 20.4 / 51.1 ms | 19.6 / 47.4 ms |
+| `reorder`, median / p95 (n=30) | 21.8 / 46.9 ms | 21.4 / 43.2 ms |
+| `bulk` (200 cards), median / p95 (n=29–30) | 34.2 / 62.8 ms | 44.4 / 69.6 ms |
+| Palette switch, median / p95 (n=10) | 19.3 / 28.4 ms | 33.3 / 54.9 ms |
+| Font scale 1.0 ↔ 1.3, median / p95 (n=10) | 38.1 / 52.9 ms | 47.4 / 64.9 ms |
+| Scroll round 2 missed deadlines | 13.9% | 14.4% |
+| Java alloc per `edit` / `reorder` / `bulk` | 11.2 KiB / 29.6 KiB / 1.16 MiB | 12.8 KiB / 54.4 KiB / 1.30 MiB |
+| Settled / post-run PSS | 37.5 / 50.5 MiB | 36.0 / 38.3 MiB |
+| Sampled peak RSS | 174.7 MiB | 167.2 MiB |
+
+## iOS simulator: Perigee, UIKit and SwiftUI, 21 December 2026
+
+Matched 200-card Release builds on iPhone 18 Pro simulator (iOS 27.3, 402 × 874 pt at 60 Hz,
+Apple M4, Xcode 27.3, 3 cold runs each in rotating order, host load 4.4). Median with range in
+parentheses. See `samples/bench/ios/README.md` for simulator limits.
+
+| Metric | Perigee (`PerigeeUIKit`) | Native UIKit | Native SwiftUI |
+|---|---|---|---|
+| Start to 200 cards committed, ms | 335.3 (300.2–348.6) | 387.1 (369.3–429.2) | 386.5 (378.1–399.4) |
+| Start to first Add shown, ms | 336.6 (301.1–349.8) | 387.5 (369.7–429.7) | 396.7 (388.4–409.3) |
+| Add press to new count committed, ms | 1.2 (1.0–1.2) | 0.5 (0.4–0.5) | 10.2 (10.0–10.3) |
+| Scroll with edits: hitch time, ms/s | 0.0 (0.0–0.0) | 0.0 (0.0–0.0) | 3.3 (0.0–6.7) |
+| Scroll with edits: worst frame, ms | 16.7 (16.7–16.7) | 16.7 (16.7–16.7) | 33.3 (16.7–33.3) |
+| Update burst: hitch time, ms/s | 3.7 (0.0–3.7) | 186.0 (166.9–243.5) | 60.9 (56.1–61.4) |
+| `edit` to commit, ms (p95) | 1.7 (p95 4.1) | 2.7 (p95 4.9) | 8.5 (p95 12.8) |
+| `reorder` to commit, ms (p95) | 3.5 (p95 4.7) | 71.5 (p95 74.6) | 13.8 (p95 15.2) |
+| `bulk` to commit, ms (p95) | 20.5 (p95 31.4) | 72.3 (p95 84.1) | 61.2 (p95 63.7) |
+| `edit` while scrolling to commit, ms (p95) | 2.8 (p95 6.8) | 2.9 (p95 5.4) | 9.6 (p95 14.8) |
+| Footprint: settled / peak / after run, MiB | 71.9 / 71.9 / 32.2 | 77.1 / 123.1 / 81.9 | 69.5 / 116.2 / 77.3 |
+
+## Headless Rust engine & virtualized `ui.List`, 21 December 2026
+
+Release `cargo bench -p cards-headless --bench perf_bench` on Apple M4 (`b504cd2b`), measuring
+the full engine turn (Luau execution, reactive flush, Taffy layout, and binary batch encoding)
+with a deterministic fake text measurer.
+
+| Benchmark | Median | p95 | Min | Notes |
+|---|---:|---:|---:|---|
+| `load_bundle` | 12.9 µs | 18.4 µs | 12.8 µs | Verify + load Cards bundle |
+| `mount_200_warm` | 4.03 ms | 4.35 ms | 3.88 ms | 200 eager cards, full mount + layout |
+| `teardown_200` | 355.3 µs | 438.0 µs | 303.8 µs | Dispose 200-card mount |
+| `mount_1000_warm` | 20.91 ms | 30.69 ms | 18.27 ms | 1,000 eager cards |
+| `tap_add` | 36.1 µs | 40.1 µs | 34.3 µs | Button press → signal → `SetText` |
+| `edit_1_card` | 45.8 µs | 90.5 µs | 40.4 µs | Single card body update in 200-card tree |
+| `reorder_200` | 166.0 µs | 195.1 µs | 151.1 µs | Move last card to front (`Op::ShiftChildren`) |
+| `bulk_200` | 1.15 ms | 1.38 ms | 1.07 ms | Update all 200 card bodies |
+| `font_scale_200` | 881.0 µs | 1.02 ms | 849.4 µs | Full 200-card font-scale reflow |
+| `vlist_mount_1000` | 877.8 µs | 919.0 µs | 814.3 µs | Virtualized `ui.List`, 1,000 items |
+| `vlist_mount_10000` | 3.44 ms | 3.78 ms | 3.36 ms | Virtualized `ui.List`, 10,000 items (34 live nodes) |
+| `vlist_scroll_noop` | 15.2 µs | 22.5 µs | 13.8 µs | Same-window viewport event |
+| `vlist_scroll_step` | 111.3 µs | 130.1 µs | 100.1 µs | Advance window by 1 row in 10,000-item list |
+| `vlist_edit_1k` | 205.9 µs | 227.4 µs | 185.3 µs | Edit visible item in 1,000-item `ui.List` |

@@ -75,7 +75,7 @@ Native renderers (android/perigee-view · android/perigee-compose · ios/Perigee
 
 | Area | Status | Notes |
 |---|---|---|
-| **Core & Luau runtime** | Working | Sandboxed Luau VM, signals, owners, `Show`/`For`/`Catch`/`Theme`, navigation, 10k+ virtualized lists, Protocol v3 grants, opaque handles, controller leases |
+| **Core & Luau runtime** | Working | Sandboxed Luau VM, signals, owners, `Show`/`For`/`Catch`/`Theme`, navigation, 10k+ virtualized lists, Protocol v4 (`ShiftChildren`, `SetText`), grants, opaque handles, controller leases |
 | **Built-in controls** | Working | 13 controls: `View`, `Text`, `Button`, `Scroll`, `Image`, `Switch`, `Slider`, `TextInput`, `List`, `Stack`, `Screen`, `Tabs`, `Sheet` |
 | **Android renderers** | Working | `perigee-compose` (Material 3) and zero-Compose `perigee-view` (default, Material 3, and pluggable Retro designs with live switching) |
 | **iOS renderer** | Working | `PerigeeUIKit` (TextKit 2, direct `UIView.frame`, VoiceOver semantics, edge-swipe/sheet navigation, Liquid Glass on iOS 26+) |
@@ -85,6 +85,26 @@ Native renderers (android/perigee-view · android/perigee-compose · ios/Perigee
 Remaining verification items (quiet-host release benchmarks, older OS versions like Android API
 28–34 and iOS 17, physical-device traces, and optional proofs) are tracked in
 [docs/BACKLOG.md](docs/BACKLOG.md).
+
+## Benchmarks
+
+Matched 200-card release benchmarks on Android emulator (API 37, 60 Hz) and iOS simulator
+(iPhone 18 Pro, iOS 27.3, 60 Hz), plus headless release engine timings on Apple M4. Full tables,
+environment details, and methodology live in [docs/benchmarks.md](docs/benchmarks.md). Emulator
+and simulator numbers are provisional until measured on physical hardware.
+
+- **Android View vs plain Jetpack Compose:** cold `displayed` **196 ms** vs `298 ms`, cold `usable`
+  **280 ms** vs `299 ms`, warm mount **49.5 ms** vs `50.9 ms`, `bulk` (200 cards) **34.2 ms** vs
+  `44.4 ms`, palette switch **19.3 ms** vs `33.3 ms`, font scale **38.1 ms** vs `47.4 ms`, and
+  lower Java allocations on `edit` (`11.2` vs `12.8 KiB`), `reorder` (`29.6` vs `54.4 KiB`), and
+  `bulk` (`1.16` vs `1.30 MiB`).
+- **iOS `PerigeeUIKit` vs native UIKit / SwiftUI:** 200 cards committed in **335.3 ms** vs
+  `387.1 ms` / `386.5 ms`, `0.0 ms/s` scroll hitch, **3.7 ms/s** burst hitch vs `186.0` /
+  `60.9 ms/s`, `reorder` commit **3.5 ms** vs `71.5` / `13.8 ms`, `bulk` commit **20.5 ms** vs
+  `72.3` / `61.2 ms`, and post-run footprint **32.2 MiB** vs `81.9` / `77.3 MiB`.
+- **Headless Rust engine:** `tap_add` **36.1 µs**, `edit_1_card` **45.8 µs**, `reorder_200`
+  **166.0 µs**, `mount_200_warm` **4.03 ms**, and virtualized 10,000-item `ui.List` mount in
+  **3.44 ms** (34 live nodes, `15.2 µs` same-window scroll).
 
 ## Quick start
 

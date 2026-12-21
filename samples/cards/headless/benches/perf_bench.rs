@@ -1,7 +1,7 @@
 //! Headless release-mode engine micro/macro benchmark for Perigee Cards.
 //!
 //! Run with:
-//! `PERIGEE_BUNDLE=samples/cards/android/assets/cards.bundle cargo bench -p cards-headless --bench perf_bench`
+//! `cargo bench -p cards-headless --bench perf_bench`
 
 #![forbid(unsafe_code)]
 

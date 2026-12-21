@@ -119,7 +119,8 @@ dSYM UUID and symbol lookup. `mise run ios-cards` builds and opens Cards.
   source line using the matching dSYM. This checks symbol lookup, not crash capture.
 - Run `mise exec -- uv run --no-project samples/bench/ios/run_bench.py` for the matched
   Perigee, native UIKit and SwiftUI release simulator workloads. Results write to
-  `build/bench-ios/report.md`.
+  `build/bench-ios/report.md`. Recorded Android View vs Compose, iOS simulator, and headless
+  engine results live in [docs/benchmarks.md](../benchmarks.md).
 
 ## Open verification
 
