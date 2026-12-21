@@ -1830,7 +1830,7 @@
           ],
           "component": "@perigee/screen",
           "design": "@fixture/design",
-          "fingerprint": "0cb69f3ee24cdf87",
+          "fingerprint": "4ad018b5601420f8",
           "id": "@perigee/screen-fixture",
           "variants": []
         }
@@ -1845,7 +1845,7 @@
             ],
             "component": "@perigee/screen",
             "design": "@fixture/design",
-            "fingerprint": "0cb69f3ee24cdf86",
+            "fingerprint": "4ad018b5601420f9",
             "id": "@perigee/screen-fixture",
             "variants": []
           },
@@ -1858,7 +1858,7 @@
             ],
             "component": "@perigee/screen",
             "design": "@fixture/design",
-            "fingerprint": "0cb69f3ee24cdf87",
+            "fingerprint": "4ad018b5601420f8",
             "id": "@perigee/screen-fixture",
             "variants": []
           },
@@ -1871,7 +1871,7 @@
             ],
             "component": "@perigee/screen",
             "design": "@fixture/design",
-            "fingerprint": "0cb69f3ee24cdf87",
+            "fingerprint": "4ad018b5601420f8",
             "id": "@perigee/screen-fixture",
             "variants": []
           },
@@ -1887,7 +1887,7 @@
           ],
           "component": "@perigee/scroll",
           "design": "@fixture/design",
-          "fingerprint": "5333c17b715a5fc7",
+          "fingerprint": "449e7cd27cb8ce25",
           "id": "@perigee/scroll-fixture",
           "variants": []
         }
@@ -1901,7 +1901,7 @@
             ],
             "component": "@perigee/scroll",
             "design": "@fixture/design",
-            "fingerprint": "5333c17b715a5fc6",
+            "fingerprint": "449e7cd27cb8ce24",
             "id": "@perigee/scroll-fixture",
             "variants": []
           },
@@ -1912,7 +1912,7 @@
             "behaviors": [],
             "component": "@perigee/scroll",
             "design": "@fixture/design",
-            "fingerprint": "5333c17b715a5fc7",
+            "fingerprint": "449e7cd27cb8ce25",
             "id": "@perigee/scroll-fixture",
             "variants": []
           },

@@ -197,6 +197,9 @@ pub struct ContainerFrame {
     /// choice props use `<metric>.<choice>`, bool props use `<metric>.<prop_name>` when `true`
     /// and `<metric>` when `false`.
     pub by: Option<PropId>,
+    /// Optional geometry bool prop opting the surface root into full-viewport edge-to-edge layout
+    /// (bypassing automatic `env.insets_px` subtraction so the screen manages insets via `ui.insets()`).
+    pub edge_to_edge: Option<PropId>,
 }
 
 /// Which props decide the size of some text. Break strategy and hyphenation are missing on

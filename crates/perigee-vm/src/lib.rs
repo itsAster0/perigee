@@ -184,6 +184,28 @@ pub trait Host {
 
     /// Requests a fresh full snapshot on a state subscription after a patch version gap.
     fn request_stream_snapshot(&mut self, _stream: StreamId) {}
+
+    /// Schedules an engine-owned timer owned by `owner` that resolves after `delay_ms`
+    /// monotonic milliseconds with the current wall-clock Unix milliseconds.
+    ///
+    /// When `pause_when_detached` is true (e.g. `ui.clock`), the timer pauses while a UI surface
+    /// has no active renderer attachment and fires on re-attach if already due.
+    fn schedule_timer(
+        &mut self,
+        _owner: OwnerId,
+        _delay_ms: u64,
+        _pause_when_detached: bool,
+    ) -> Result<TaskId, HostError> {
+        Err(HostError::new(
+            FaultCode::Unavailable,
+            "timers are not available in this host",
+        ))
+    }
+
+    /// Current wall-clock Unix timestamp in milliseconds from the engine clock.
+    fn wall_ms(&self) -> i64 {
+        0
+    }
 }
 
 /// A refused change. Nothing happened.

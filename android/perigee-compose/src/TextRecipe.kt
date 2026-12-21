@@ -28,9 +28,9 @@ fun textStyleFor(recipe: TextRecipe, text: TextEnvironment): TextStyle {
     }
     return role.copy(
         fontSize = recipe.size.sp(role.fontSize),
-        // A fixed line height from the role would squeeze a larger size.
+        // A fixed line height or role tracking from the role would distort a custom size.
         lineHeight = recipe.leading.sp(if (recipe.size == null) role.lineHeight else TextUnit.Unspecified),
-        letterSpacing = recipe.tracking.sp(role.letterSpacing),
+        letterSpacing = recipe.tracking.sp(if (recipe.size == null) role.letterSpacing else TextUnit.Unspecified),
         fontWeight = recipe.weight?.let(::FontWeight) ?: role.fontWeight,
         textDirection = when (recipe.direction) {
             Flow.Content -> TextDirection.Content

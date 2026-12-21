@@ -249,6 +249,7 @@ fn custom_framed_container_supports_choice_variants_and_unconditional_chrome() {
             metric: "panel.header".into(),
             when: None,
             by: Some(PropId(1)),
+            edge_to_edge: None,
         }),
         a11y: A11ySpec {
             role: A11yRole::None,
@@ -390,6 +391,7 @@ fn custom_delimited_framed_container_uses_schema_predicate_without_metric_specia
                 delimiters: vec![";".into(), "/".into()],
             }),
             by: None,
+            edge_to_edge: None,
         }),
         a11y: A11ySpec {
             role: A11yRole::None,
@@ -418,6 +420,7 @@ fn custom_delimited_framed_container_uses_schema_predicate_without_metric_specia
             metric: "tabs.bar".into(),
             when: Some(FrameWhen::Present(PropId(1))),
             by: None,
+            edge_to_edge: None,
         }),
         a11y: A11ySpec {
             role: A11yRole::None,

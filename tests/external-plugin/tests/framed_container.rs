@@ -110,6 +110,7 @@ fn segmented_bar_spec() -> ComponentSpec {
                 delimiters: vec![";".into(), "/".into()],
             }),
             by: None,
+            edge_to_edge: None,
         }),
         a11y: A11ySpec {
             role: A11yRole::None,
@@ -138,6 +139,7 @@ fn plain_tabs_metric_spec() -> ComponentSpec {
             metric: "tabs.bar".into(),
             when: Some(FrameWhen::Present(PLAIN_TABS_METRIC_TITLE)),
             by: None,
+            edge_to_edge: None,
         }),
         a11y: A11ySpec {
             role: A11yRole::None,

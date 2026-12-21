@@ -6,9 +6,26 @@ local signals = require("@perigee/signals")
 
 export type Contrast = "standard" | "medium" | "high"
 
+export type Insets = {
+	read top: number,
+	read bottom: number,
+	read start: number,
+	read ["end"]: number,
+}
+
+local ZERO_INSETS: Insets = table.freeze({
+	top = 0,
+	bottom = 0,
+	start = 0,
+	["end"] = 0,
+})
+
 -- Sizes are logical and leave out what system bars and the keyboard cover.
 local width, set_width = signals.signal(0)
 local height, set_height = signals.signal(0)
+local viewport_width, set_viewport_width = signals.signal(0)
+local viewport_height, set_viewport_height = signals.signal(0)
+local insets, set_insets = signals.signal(ZERO_INSETS)
 local font_scale, set_font_scale = signals.signal(1)
 local locale, set_locale = signals.signal("en")
 local rtl, set_rtl = signals.signal(false)
@@ -17,9 +34,35 @@ local reduced_motion, set_reduced_motion = signals.signal(false)
 local reduced_transparency, set_reduced_transparency = signals.signal(false)
 local without_color, set_without_color = signals.signal(false)
 
+local current_insets: Insets = ZERO_INSETS
+
 local function update(env: any)
 	set_width(env.width)
 	set_height(env.height)
+	set_viewport_width(if env.viewport_width ~= nil then env.viewport_width else env.width)
+	set_viewport_height(if env.viewport_height ~= nil then env.viewport_height else env.height)
+	local raw_insets = env.insets
+	if raw_insets ~= nil then
+		local t = raw_insets.top or 0
+		local b = raw_insets.bottom or 0
+		local s = raw_insets.start or 0
+		local e = raw_insets["end"] or 0
+		if
+			t ~= current_insets.top
+			or b ~= current_insets.bottom
+			or s ~= current_insets.start
+			or e ~= current_insets["end"]
+		then
+			local next_insets: Insets = table.freeze({
+				top = t,
+				bottom = b,
+				start = s,
+				["end"] = e,
+			})
+			current_insets = next_insets
+			set_insets(next_insets)
+		end
+	end
 	set_font_scale(env.font_scale)
 	set_locale(env.locale)
 	set_rtl(env.rtl)
@@ -34,6 +77,9 @@ return {
 	env = table.freeze({
 		width = width,
 		height = height,
+		viewport_width = viewport_width,
+		viewport_height = viewport_height,
+		insets = insets,
 		font_scale = font_scale,
 		locale = locale,
 		rtl = rtl,

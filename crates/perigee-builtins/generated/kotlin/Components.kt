@@ -636,12 +636,13 @@ public data class ScreenProps(
     val canDismiss: Boolean = true,
     val routeId: String? = null,
     val subtitle: String = "",
+    val edgeToEdge: Boolean = false,
 )
 
 public object ScreenCodec : ComponentCodec<ScreenProps> {
     override val name: String = "@perigee/screen"
     override val version: String = "1.0"
-    override val fingerprint: Long = 916094666649952135L
+    override val fingerprint: Long = 5390835921242562808L
     override val initial: ScreenProps = ScreenProps()
     public const val ON_BACK_BLOCKED: Int = 1
 
@@ -651,6 +652,7 @@ public object ScreenCodec : ComponentCodec<ScreenProps> {
         3 -> props.copy(canDismiss = value.bool())
         4 -> props.copy(routeId = value.string())
         5 -> props.copy(subtitle = value.string())
+        6 -> props.copy(edgeToEdge = value.bool())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -660,6 +662,7 @@ public object ScreenCodec : ComponentCodec<ScreenProps> {
         3 -> props.copy(canDismiss = initial.canDismiss)
         4 -> props.copy(routeId = initial.routeId)
         5 -> props.copy(subtitle = initial.subtitle)
+        6 -> props.copy(edgeToEdge = initial.edgeToEdge)
         else -> throw UnknownPropException(name, id)
     }
 
@@ -668,28 +671,33 @@ public object ScreenCodec : ComponentCodec<ScreenProps> {
 
 public enum class ScrollAxis { Vertical, Horizontal }
 
+public enum class ScrollContentInset { None, SafeArea }
+
 /** Scrolls its children along one axis. The platform owns the offset. */
 public data class ScrollProps(
     val axis: ScrollAxis = ScrollAxis.Vertical,
     val refreshing: Boolean = false,
+    val contentInset: ScrollContentInset = ScrollContentInset.None,
 )
 
 public object ScrollCodec : ComponentCodec<ScrollProps> {
     override val name: String = "@perigee/scroll"
     override val version: String = "1.0"
-    override val fingerprint: Long = 5995348264887148487L
+    override val fingerprint: Long = 4944526684376845861L
     override val initial: ScrollProps = ScrollProps()
     public const val ON_REFRESH: Int = 1
 
     override fun set(props: ScrollProps, id: Int, value: PropValue): ScrollProps = when (id) {
         1 -> props.copy(axis = value.choice(ScrollAxis.entries))
         2 -> props.copy(refreshing = value.bool())
+        3 -> props.copy(contentInset = value.choice(ScrollContentInset.entries))
         else -> throw UnknownPropException(name, id)
     }
 
     override fun reset(props: ScrollProps, id: Int): ScrollProps = when (id) {
         1 -> props.copy(axis = initial.axis)
         2 -> props.copy(refreshing = initial.refreshing)
+        3 -> props.copy(contentInset = initial.contentInset)
         else -> throw UnknownPropException(name, id)
     }
 

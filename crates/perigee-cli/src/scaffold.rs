@@ -740,7 +740,7 @@ pub fn perigee_engine(
     host: Arc<dyn PerigeeHost>,
 ) -> Result<PerigeeEngine, PerigeeError> {{
     guard(|| {{
-        let _ = &host_config;
+        host_config.apply_host_defaults();
         let admission = Admission::new(Limits::default())
             .map_err(|error| PerigeeError::new(PerigeeErrorCode::Invalid, &error))?;
         let builder = EngineBuilder::new(EngineConfig {{
@@ -753,7 +753,7 @@ pub fn perigee_engine(
         .plugin(Components)
         .plugin(BundledAssets::new(bundle))
         .provider(BundledAssets::PROVIDER);
-        PerigeeEngine::start(builder, Callbacks {{ text, sink, host }})
+        PerigeeEngine::start_with_host_config(builder, Callbacks {{ text, sink, host }}, &host_config)
     }})
 }}
 "#,

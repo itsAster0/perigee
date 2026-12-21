@@ -1220,19 +1220,23 @@ public struct ScreenProps: Equatable, Hashable, Sendable {
     public var routeId: String?
     /// Optional secondary line rendered beneath the screen title.
     public var subtitle: String
+    /// When true, lets the root layout span the full viewport behind system bars so the screen handles safe-area insets via ui.insets().
+    public var edgeToEdge: Bool
 
     public init(
         title: String = "",
         largeTitle: Bool = false,
         canDismiss: Bool = true,
         routeId: String? = nil,
-        subtitle: String = ""
+        subtitle: String = "",
+        edgeToEdge: Bool = false
     ) {
         self.title = title
         self.largeTitle = largeTitle
         self.canDismiss = canDismiss
         self.routeId = routeId
         self.subtitle = subtitle
+        self.edgeToEdge = edgeToEdge
     }
 }
 
@@ -1241,7 +1245,7 @@ public struct ScreenCodec: ComponentCodec {
 
     public let name: String = "@perigee/screen"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 916094666649952135
+    public let fingerprint: UInt64 = 5390835921242562808
     public let initial: ScreenProps = ScreenProps()
 
     public init() {}
@@ -1254,6 +1258,7 @@ public struct ScreenCodec: ComponentCodec {
         case 3: copy.canDismiss = try value.boolValue()
         case 4: copy.routeId = try value.stringValue()
         case 5: copy.subtitle = try value.stringValue()
+        case 6: copy.edgeToEdge = try value.boolValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1267,6 +1272,7 @@ public struct ScreenCodec: ComponentCodec {
         case 3: copy.canDismiss = initial.canDismiss
         case 4: copy.routeId = initial.routeId
         case 5: copy.subtitle = initial.subtitle
+        case 6: copy.edgeToEdge = initial.edgeToEdge
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1282,6 +1288,11 @@ public enum ScrollAxis: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case horizontal = 1
 }
 
+public enum ScrollContentInset: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case none = 0
+    case safeArea = 1
+}
+
 public enum ScrollEvents {
     public static let onRefresh: UInt8 = 1
 }
@@ -1291,13 +1302,17 @@ public struct ScrollProps: Equatable, Hashable, Sendable {
     public var axis: ScrollAxis
     /// Shows a native pull-to-refresh indicator while true.
     public var refreshing: Bool
+    /// Controls automatic system safe-area scroll content padding when drawing edge-to-edge.
+    public var contentInset: ScrollContentInset
 
     public init(
         axis: ScrollAxis = ScrollAxis.vertical,
-        refreshing: Bool = false
+        refreshing: Bool = false,
+        contentInset: ScrollContentInset = ScrollContentInset.none
     ) {
         self.axis = axis
         self.refreshing = refreshing
+        self.contentInset = contentInset
     }
 }
 
@@ -1306,7 +1321,7 @@ public struct ScrollCodec: ComponentCodec {
 
     public let name: String = "@perigee/scroll"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 5995348264887148487
+    public let fingerprint: UInt64 = 4944526684376845861
     public let initial: ScrollProps = ScrollProps()
 
     public init() {}
@@ -1316,6 +1331,7 @@ public struct ScrollCodec: ComponentCodec {
         switch id {
         case 1: copy.axis = try value.choiceValue(ScrollAxis.allCases)
         case 2: copy.refreshing = try value.boolValue()
+        case 3: copy.contentInset = try value.choiceValue(ScrollContentInset.allCases)
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1326,6 +1342,7 @@ public struct ScrollCodec: ComponentCodec {
         switch id {
         case 1: copy.axis = initial.axis
         case 2: copy.refreshing = initial.refreshing
+        case 3: copy.contentInset = initial.contentInset
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy

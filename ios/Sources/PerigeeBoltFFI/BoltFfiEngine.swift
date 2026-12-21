@@ -872,11 +872,22 @@ private func makeEntries(_ map: [String: String]) -> [NativeEntry] {
     map.keys.sorted().map { NativeEntry(key: $0, value: map[$0]!) }
 }
 
+internal let hostUtcOffsetMinutesKey = "perigee.utc_offset_minutes"
+internal let hostTimezoneIdKey = "perigee.timezone_id"
+
 internal func makeNativeHostConfig(_ config: HostConfig) -> NativeHostConfig {
-    NativeHostConfig(
+    let tz = TimeZone.current
+    var merged: [String: String] = [
+        hostUtcOffsetMinutesKey: String(tz.secondsFromGMT() / 60),
+        hostTimezoneIdKey: tz.identifier,
+    ]
+    for (key, value) in config.entries {
+        merged[key] = value
+    }
+    return NativeHostConfig(
         dataDir: config.dataDir,
         cacheDir: config.cacheDir,
-        entries: makeEntries(config.entries)
+        entries: makeEntries(merged)
     )
 }
 

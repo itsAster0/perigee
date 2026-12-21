@@ -280,6 +280,7 @@ struct ContainerFrameJson {
     metric: String,
     when: Option<FrameWhenJson>,
     by: Option<String>,
+    edge_to_edge: Option<String>,
 }
 
 enum FrameWhenJson {
@@ -1025,10 +1026,23 @@ impl Find<'_> {
                     }
                     None => None,
                 };
+                let edge_to_edge = match &frame.edge_to_edge {
+                    Some(name) => {
+                        let prop = self.prop(name, "boolean", |kind| matches!(kind, Kind::Bool))?;
+                        if prop.effect != Effect::Geometry {
+                            return Err(format!(
+                                "`{name}` controls edge-to-edge layout and must have geometry effect"
+                            ));
+                        }
+                        Some(prop.id)
+                    }
+                    None => None,
+                };
                 Measure::FramedContainer(ContainerFrame {
                     metric: frame.metric.clone().into(),
                     when,
                     by,
+                    edge_to_edge,
                 })
             }
             MeasureJson::Fixed(fixed) => {

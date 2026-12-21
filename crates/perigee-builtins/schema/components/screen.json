@@ -9,7 +9,8 @@
     "container": {
       "metric": "screen.bar",
       "when": "title",
-      "by": "large_title"
+      "by": "large_title",
+      "edge_to_edge": "edge_to_edge"
     }
   },
   "a11y": { "role": "none" },
@@ -19,7 +20,8 @@
     { "id": 2, "name": "large_title", "type": "bool", "default": false },
     { "id": 3, "name": "can_dismiss", "type": "bool", "default": true, "effect": "paint" },
     { "id": 4, "name": "route_id", "type": "string", "effect": "paint" },
-    { "id": 5, "name": "subtitle", "type": "string", "default": "", "effect": "paint", "doc": "Optional secondary line rendered beneath the screen title." }
+    { "id": 5, "name": "subtitle", "type": "string", "default": "", "effect": "paint", "doc": "Optional secondary line rendered beneath the screen title." },
+    { "id": 6, "name": "edge_to_edge", "type": "bool", "default": false, "doc": "When true, lets the root layout span the full viewport behind system bars so the screen handles safe-area insets via ui.insets()." }
   ],
   "events": [
     { "id": 1, "name": "on_back_blocked" }

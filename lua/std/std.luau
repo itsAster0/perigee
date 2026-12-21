@@ -16,6 +16,7 @@ export type Color = component.Color
 export type Space = component.Space
 export type Pair = component.Pair
 export type Span = component.Span
+export type Insets = environment.Insets
 
 export type A11y = builtins.A11y
 export type ViewStyle = builtins.ViewStyle
@@ -478,6 +479,14 @@ local function await<T>(handle: Pending<T>): T
 	return load_tasks().await(handle)
 end
 
+local function sleep(ms: number): Pending<number>
+	return load_tasks().sleep(ms)
+end
+
+local function clock(interval_ms: number?): () -> number
+	return load_tasks().clock(interval_ms)
+end
+
 local function subscribe_state(
 	module: string,
 	op: number,
@@ -601,12 +610,15 @@ return table.freeze({
 	untrack = signals.untrack,
 	on_cleanup = owner.on_cleanup,
 	env = environment.env,
+	insets = environment.env.insets,
 	has_module = has_module,
 	has_grant = has_grant,
 	call_sync = call_sync,
 	call_async = call_async,
 	spawn = spawn,
 	await = await,
+	sleep = sleep,
+	clock = clock,
 	subscribe_state = subscribe_state,
 	subscribe_ordered = subscribe_ordered,
 	nav = nav,

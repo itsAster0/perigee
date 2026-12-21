@@ -79,10 +79,13 @@ impl WallClock for SystemWallClock {
 
     fn local_utc_offset_minutes(&self, unix_ms: i64) -> i32 {
         if let Some(provider) = &self.offset_provider {
-            return provider(unix_ms).clamp(-14 * 60, 14 * 60);
+            return provider(unix_ms).clamp(-MAX_OFFSET_MINUTES, MAX_OFFSET_MINUTES);
         }
         if let Some(fixed) = self.fixed_offset_minutes {
             return fixed;
+        }
+        if let Some(host_offset) = perigee_types::host_utc_offset_minutes() {
+            return host_offset.clamp(-MAX_OFFSET_MINUTES, MAX_OFFSET_MINUTES);
         }
         detect_local_utc_offset_minutes(unix_ms).unwrap_or(0)
     }

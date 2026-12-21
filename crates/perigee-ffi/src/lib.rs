@@ -66,6 +66,16 @@ pub struct PerigeeEngine {
 }
 
 impl PerigeeEngine {
+    /// Applies host defaults from `host_config` (such as platform UTC offset) and starts the engine.
+    pub fn start_with_host_config(
+        builder: EngineBuilder,
+        callbacks: Callbacks,
+        host_config: &PerigeeHostConfig,
+    ) -> Result<Self, PerigeeError> {
+        host_config.apply_host_defaults();
+        Self::start(builder, callbacks)
+    }
+
     /// For a bridge, which has chosen the script language, the plugins and the limits.
     pub fn start(builder: EngineBuilder, callbacks: Callbacks) -> Result<Self, PerigeeError> {
         guard(|| {

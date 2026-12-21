@@ -485,10 +485,37 @@ fn unit_vectors_for_dates_encodings_json_crypto_and_system_providers() {
         .is_err()
     );
 
-    // Default SystemWallClock + OsEntropySource sanity.
+    // Default SystemWallClock + OsEntropySource + host UTC offset registry sanity.
     let sys_clock = SystemWallClock::with_offset_provider(|_| -240);
     assert!(sys_clock.now_unix_ms() > 1_600_000_000_000);
     assert_eq!(sys_clock.local_utc_offset_minutes(0), -240);
+
+    perigee_plugin_util::set_host_utc_offset_minutes(330);
+    assert_eq!(perigee_plugin_util::host_utc_offset_minutes(), Some(330));
+    assert_eq!(SystemWallClock::new().local_utc_offset_minutes(0), 330);
+    perigee_plugin_util::clear_host_utc_offset_minutes();
+
+    let host_entries = BTreeMap::from([(
+        perigee_plugin_util::HOST_UTC_OFFSET_MINUTES_KEY.to_owned(),
+        "330".to_owned(),
+    )]);
+    let host_plugin = UtilPlugin::builder()
+        .from_host_entries(&host_entries)
+        .build();
+    let host_texts = run_luau_with_util(
+        host_plugin,
+        r#"
+local ui = require("@perigee/std")
+local util = require("@perigee/util")
+return function()
+    local p = util.now_local_parts()
+    return ui.View({ ui.Text({ text = "off=" .. tostring(p.utc_offset_minutes) }) })
+end
+"#,
+        &["util.core"],
+    );
+    assert_eq!(host_texts, vec!["off=330".to_owned()]);
+
     let mut rand_buf = [0u8; 32];
     OsEntropySource.fill_bytes(&mut rand_buf).unwrap();
     assert_ne!(rand_buf, [0u8; 32]);

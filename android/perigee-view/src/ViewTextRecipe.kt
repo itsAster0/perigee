@@ -43,6 +43,11 @@ data class ViewTextStyles(
     val label: ViewTextRoleStyle = ViewTextRoleStyle(14f, 20f, 0.1f, 500),
     val display: ViewTextRoleStyle = ViewTextRoleStyle(36f, 44f, 0f, 400),
     val headline: ViewTextRoleStyle = ViewTextRoleStyle(24f, 32f, 0f, 400),
+    /**
+     * Optional dynamic size-dependent tracking curve (in sp) applied when [TextRecipe.size]
+     * overrides the role size and [TextRecipe.tracking] is omitted. Defaults to `0f` when `null`.
+     */
+    val trackingForSizeSp: ((Float) -> Float)? = null,
 ) {
     /** Returns a copy enabling OpenType tabular numerals (`tnum`) across all text roles. */
     fun withTabularNumerals(): ViewTextStyles = copy(
@@ -102,7 +107,11 @@ class ViewTextEnvironment internal constructor(
         this.selectionKey == selectionKey
 }
 
-/** Resolves a [TextRecipe] against [styles], keeping line height open when [TextRecipe.size] overrides it. */
+/**
+ * Resolves a [TextRecipe] against [styles], keeping line height and role tracking open when
+ * [TextRecipe.size] overrides the role size (falling back to [ViewTextStyles.trackingForSizeSp]
+ * or `0f` unless [TextRecipe.tracking] is explicitly set).
+ */
 fun resolveTextStyle(recipe: TextRecipe, styles: ViewTextStyles): ResolvedTextStyle {
     val role = when (recipe.role) {
         TypeRole.Body -> styles.body
@@ -113,7 +122,8 @@ fun resolveTextStyle(recipe: TextRecipe, styles: ViewTextStyles): ResolvedTextSt
     }
     val fontSizeSp = recipe.size?.toFloat() ?: role.fontSizeSp
     val lineHeightSp = recipe.leading?.toFloat() ?: if (recipe.size == null) role.lineHeightSp else null
-    val letterSpacingSp = recipe.tracking?.toFloat() ?: role.letterSpacingSp
+    val letterSpacingSp = recipe.tracking?.toFloat()
+        ?: if (recipe.size == null) role.letterSpacingSp else styles.trackingForSizeSp?.invoke(fontSizeSp) ?: 0f
     val fontWeight = (recipe.weight ?: role.fontWeight).coerceIn(1, 1000)
     return ResolvedTextStyle(
         fontSizeSp = fontSizeSp,

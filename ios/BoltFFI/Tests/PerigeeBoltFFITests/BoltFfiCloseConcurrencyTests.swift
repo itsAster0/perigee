@@ -767,8 +767,20 @@ final class BoltFfiCloseConcurrencyTests: XCTestCase {
         ))
         XCTAssertEqual(native.dataDir, "/var/mobile/ApplicationSupport")
         XCTAssertEqual(native.cacheDir, "/var/mobile/Caches")
-        XCTAssertEqual(native.entries.map(\.key), ["a", "z"])
-        XCTAssertEqual(native.entries.map(\.value), ["first", "last"])
+        let keys = native.entries.map(\.key)
+        XCTAssertEqual(keys, keys.sorted())
+        let map = Dictionary(uniqueKeysWithValues: native.entries.map { ($0.key, $0.value) })
+        XCTAssertEqual(map["a"], "first")
+        XCTAssertEqual(map["z"], "last")
+        XCTAssertNotNil(map[hostUtcOffsetMinutesKey].flatMap(Int.init))
+        XCTAssertFalse((map[hostTimezoneIdKey] ?? "").isEmpty)
+
+        let overridden = makeNativeHostConfig(HostConfig(
+            entries: [hostUtcOffsetMinutesKey: "330", hostTimezoneIdKey: "Asia/Kolkata"]
+        ))
+        let overMap = Dictionary(uniqueKeysWithValues: overridden.entries.map { ($0.key, $0.value) })
+        XCTAssertEqual(overMap[hostUtcOffsetMinutesKey], "330")
+        XCTAssertEqual(overMap[hostTimezoneIdKey], "Asia/Kolkata")
     }
 }
 #endif

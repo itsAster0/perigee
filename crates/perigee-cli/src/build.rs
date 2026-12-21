@@ -866,6 +866,10 @@ fn execute_android_build(plan: &BuildPlan, android: &AndroidTarget) -> Result<Pa
     }
 
     let variant = if plan.release { "release" } else { "debug" };
+    // Kotlin Toolchain caches the APK packaging task across asset-only edits, which can leave an
+    // older `.bundle` inside the APK. Clearing only the APK packaging task directory forces fresh
+    // assets to be packaged while keeping compiled Kotlin and dependency caches intact.
+    invalidate_android_apk_task_cache(&android.kotlin_cwd, &android.module_name, plan.release)?;
     let mut cmd = Command::new("kotlin");
     cmd.args(["build", "-m", &android.module_name, "-v", variant])
         .current_dir(&android.kotlin_cwd)
@@ -968,13 +972,29 @@ fn locate_existing_android_apk(android: &AndroidTarget, release: bool) -> Result
     find_kotlin_apk(&android.kotlin_cwd, &android.module_name, false)
 }
 
-fn find_kotlin_apk(kotlin_cwd: &Path, module_name: &str, release: bool) -> Result<PathBuf> {
+fn android_apk_task_dir(kotlin_cwd: &Path, module_name: &str, release: bool) -> PathBuf {
     let task = if release {
         format!("_{module_name}_buildAndroidRelease")
     } else {
         format!("_{module_name}_buildAndroidDebug")
     };
-    let dir = kotlin_cwd.join("build/tasks").join(&task);
+    kotlin_cwd.join("build/tasks").join(task)
+}
+
+fn invalidate_android_apk_task_cache(
+    kotlin_cwd: &Path,
+    module_name: &str,
+    release: bool,
+) -> Result<()> {
+    let dir = android_apk_task_dir(kotlin_cwd, module_name, release);
+    if dir.exists() {
+        fs::remove_dir_all(&dir).map_err(|error| format!("remove {}: {error}", dir.display()))?;
+    }
+    Ok(())
+}
+
+fn find_kotlin_apk(kotlin_cwd: &Path, module_name: &str, release: bool) -> Result<PathBuf> {
+    let dir = android_apk_task_dir(kotlin_cwd, module_name, release);
     let entries = fs::read_dir(&dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     let mut apks: Vec<PathBuf> = entries
         .flatten()
@@ -1129,4 +1149,33 @@ fn is_uuid(s: &str) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalidate_android_apk_task_cache_removes_stale_debug_and_release_dirs() {
+        let root =
+            std::env::temp_dir().join(format!("perigee-cli-apk-cache-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let debug_dir = android_apk_task_dir(&root, "android", false);
+        let other_dir = root.join("build/tasks/_android_compileAndroidDebug");
+        fs::create_dir_all(&debug_dir).unwrap();
+        fs::create_dir_all(&other_dir).unwrap();
+        fs::write(debug_dir.join("android-debug.apk"), b"stale").unwrap();
+        fs::write(other_dir.join("classes.dex"), b"compiled").unwrap();
+
+        invalidate_android_apk_task_cache(&root, "android", false).unwrap();
+        assert!(!debug_dir.exists(), "stale APK task dir should be removed");
+        assert!(
+            other_dir.exists(),
+            "compiled Kotlin task cache must stay intact"
+        );
+
+        // Second call when directory is already absent is a clean no-op.
+        invalidate_android_apk_task_cache(&root, "android", false).unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
 }

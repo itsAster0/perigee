@@ -298,8 +298,28 @@ impl Layout {
         }
     }
 
+    fn has_edge_to_edge(&self) -> bool {
+        self.nodes.values().any(|node| {
+            let Some(spec) = self.components.get(node.kind) else {
+                return false;
+            };
+            let Measure::FramedContainer(frame) = &spec.measure else {
+                return false;
+            };
+            let Some(prop_id) = frame.edge_to_edge else {
+                return false;
+            };
+            let value = node
+                .props
+                .get(&prop_id)
+                .or_else(|| spec.prop(prop_id).and_then(|p| p.default.as_ref()));
+            matches!(value, Some(PropValue::Bool(true)))
+        })
+    }
+
     fn surround(&mut self, env: &Env) {
         let (insets, (width, height)) = (env.insets_px, env.viewport_px);
+        let edge_to_edge = self.has_edge_to_edge();
         let key = MetricsKey {
             density: env.density.into(),
             font_scale: env.font_scale.into(),
@@ -310,8 +330,15 @@ impl Layout {
             selection: self.selection,
         };
         let same_key = (self.now.as_ref()).filter(|now| *now.key == key);
-        let now = Surroundings {
-            area: PxRect {
+        let area = if edge_to_edge {
+            PxRect {
+                x: 0,
+                y: 0,
+                w: width.max(0),
+                h: height.max(0),
+            }
+        } else {
+            PxRect {
                 x: insets.start,
                 y: insets.top,
                 w: (width
@@ -322,7 +349,10 @@ impl Layout {
                     .saturating_sub(insets.top)
                     .saturating_sub(insets.bottom))
                 .max(0),
-            },
+            }
+        };
+        let now = Surroundings {
+            area,
             density: env.density,
             key: same_key.map_or_else(|| Arc::new(key), |now| now.key.clone()),
             metrics: env.metrics.clone(),

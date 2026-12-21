@@ -16,7 +16,10 @@ pub mod value;
 pub mod version;
 pub mod wire;
 
-pub use clock::Clock;
+pub use clock::{
+    Clock, HOST_TIMEZONE_ID_KEY, HOST_UTC_OFFSET_MINUTES_KEY, clear_host_utc_offset_minutes,
+    host_utc_offset_minutes, set_host_utc_offset_minutes,
+};
 pub use env::Env;
 pub use error::{Fault, ModuleFault};
 pub use geometry::PxRect;

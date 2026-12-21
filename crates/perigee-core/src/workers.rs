@@ -748,6 +748,10 @@ impl Threads {
     }
 }
 
+const MAX_TIMERS_PER_CONTEXT: usize = 64;
+const MIN_TIMER_DELAY_MS: u64 = 16;
+const MAX_TIMER_DELAY_MS: u64 = 86_400_000;
+
 struct PendingTask {
     key: TaskKey,
     deadline_ms: u64,
@@ -758,11 +762,18 @@ struct PendingTask {
     slot: Arc<DeliverySlot>,
 }
 
-/// Per-context table of in-flight async tasks with deterministic deadline and cancellation tracking.
+struct PendingTimer {
+    key: TaskKey,
+    fire_at_ms: u64,
+    pause_when_detached: bool,
+}
+
+/// Per-context table of in-flight async tasks and timers with deterministic deadline and cancellation tracking.
 #[derive(Default)]
 pub(crate) struct TaskTable {
     next_id: u64,
     tasks: BTreeMap<TaskId, PendingTask>,
+    timers: BTreeMap<TaskId, PendingTimer>,
 }
 
 impl TaskTable {
@@ -800,9 +811,68 @@ impl TaskTable {
         );
     }
 
-    /// Earliest pending task deadline for `Next::Until`.
+    /// Schedules a bounded engine-side timer without occupying a worker thread.
+    pub fn schedule_timer(
+        &mut self,
+        key: TaskKey,
+        now_ms: u64,
+        delay_ms: u64,
+        pause_when_detached: bool,
+    ) -> Result<(), HostError> {
+        if self.timers.len() >= MAX_TIMERS_PER_CONTEXT {
+            return Err(HostError::new(
+                FaultCode::Limit,
+                "too many active timers in this context",
+            ));
+        }
+        let clamped = delay_ms.clamp(MIN_TIMER_DELAY_MS, MAX_TIMER_DELAY_MS);
+        let fire_at_ms = now_ms.saturating_add(clamped);
+        self.timers.insert(
+            key.task,
+            PendingTimer {
+                key,
+                fire_at_ms,
+                pause_when_detached,
+            },
+        );
+        Ok(())
+    }
+
+    /// Earliest pending task or active timer deadline for `Next::Until`.
     pub fn next_deadline(&self) -> Option<u64> {
-        self.tasks.values().map(|task| task.deadline_ms).min()
+        self.next_deadline_for(true)
+    }
+
+    /// Earliest pending task or timer deadline, skipping `pause_when_detached` timers when `!attached`.
+    pub fn next_deadline_for(&self, attached: bool) -> Option<u64> {
+        let task_deadline = self.tasks.values().map(|task| task.deadline_ms).min();
+        let timer_deadline = self
+            .timers
+            .values()
+            .filter(|timer| attached || !timer.pause_when_detached)
+            .map(|timer| timer.fire_at_ms)
+            .min();
+        [task_deadline, timer_deadline].into_iter().flatten().min()
+    }
+
+    /// Fires all timers whose monotonic deadline has been reached (respecting `attached` for
+    /// background-paused timers).
+    pub fn fire_due_timers(&mut self, now_ms: u64, attached: bool) -> Vec<TaskKey> {
+        let due: Vec<TaskId> = self
+            .timers
+            .iter()
+            .filter(|(_, timer)| {
+                now_ms >= timer.fire_at_ms && (attached || !timer.pause_when_detached)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        let mut fired = Vec::with_capacity(due.len());
+        for id in due {
+            if let Some(timer) = self.timers.remove(&id) {
+                fired.push(timer.key);
+            }
+        }
+        fired
     }
 
     /// Expires all tasks whose monotonic deadline has been reached.
@@ -831,6 +901,9 @@ impl TaskTable {
     /// Cancels one task on explicit script request. Retires delivery rights first, cancels the
     /// worker flag, and enqueues a single next-turn `Cancelled` outcome if the caller won the race.
     pub fn cancel_task(&mut self, id: TaskId, pool: &WorkerPool) {
+        if self.timers.remove(&id).is_some() {
+            return;
+        }
         if let Some(task) = self.tasks.get(&id)
             && task.slot.retire()
         {
@@ -845,9 +918,11 @@ impl TaskTable {
         }
     }
 
-    /// Cancels and removes every task belonging to any of `owners` (e.g. on `release_owner`).
+    /// Cancels and removes every task and timer belonging to any of `owners` (e.g. on `release_owner`).
     /// Never delivers a reply to released owners.
     pub fn release_owners(&mut self, owners: &[OwnerId]) {
+        self.timers
+            .retain(|_, timer| !owners.contains(&timer.key.owner));
         let doomed: Vec<TaskId> = self
             .tasks
             .iter()
@@ -936,11 +1011,12 @@ impl TaskTable {
     }
 
     pub fn len(&self) -> usize {
-        self.tasks.len()
+        self.tasks.len() + self.timers.len()
     }
 
-    /// Retires and cancels every task in this context without delivering replies.
+    /// Retires and cancels every task and timer in this context without delivering replies.
     pub fn clear(&mut self) {
+        self.timers.clear();
         for (_, task) in std::mem::take(&mut self.tasks) {
             task.slot.retire();
             task.cancel.cancel();

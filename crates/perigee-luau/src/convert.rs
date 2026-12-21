@@ -220,6 +220,17 @@ pub fn environment(env: &Env) -> Value {
                     .saturating_sub(insets.bottom),
             ),
         ),
+        ("viewport_width", logical(env.viewport_px.0)),
+        ("viewport_height", logical(env.viewport_px.1)),
+        (
+            "insets",
+            Value::record([
+                ("top", logical(insets.top)),
+                ("bottom", logical(insets.bottom)),
+                ("start", logical(insets.start)),
+                ("end", logical(insets.end)),
+            ]),
+        ),
         ("font_scale", Value::Number(f64::from(env.font_scale))),
         ("locale", env.locale.as_str().into()),
         ("rtl", Value::Bool(env.rtl)),

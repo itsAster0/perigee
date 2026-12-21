@@ -614,6 +614,20 @@ impl HeadlessContext {
         self.check_deadline(ports).map_err(HeadlessEnd::Failed)?;
         let now = ports.clock.monotonic_ms();
 
+        // Fire due engine-side timers (`ui.sleep` / `ui.clock`).
+        for key in self.tasks.fire_due_timers(now, true) {
+            if !self.owners.is_alive(key.owner) {
+                continue;
+            }
+            let input = ScriptInput::TaskResolved {
+                task: key.task,
+                owner: key.owner,
+                result: Ok(Value::Number(ports.clock.wall_ms() as f64)),
+            };
+            self.enter(ports, |vm, host| vm.dispatch(&input, host))
+                .map_err(HeadlessEnd::Failed)?;
+        }
+
         // Expire any tasks whose deadlines have passed.
         for (key, mf) in self.tasks.expire_due(now) {
             let (fault, _) = Fault::from_module(mf, Phase::Task);
@@ -925,5 +939,37 @@ impl Host for HeadlessHost<'_> {
 
     fn request_stream_snapshot(&mut self, stream: StreamId) {
         self.streams.request_snapshot(stream);
+    }
+
+    fn schedule_timer(
+        &mut self,
+        owner: OwnerId,
+        delay_ms: u64,
+        pause_when_detached: bool,
+    ) -> Result<TaskId, HostError> {
+        if !self.owners.is_alive(owner) {
+            return Err(HostError::new(
+                FaultCode::StaleHandle,
+                "its scope was released",
+            ));
+        }
+        let task_id = self.tasks.allocate_id()?;
+        let scope = self.modules.scope();
+        let key = TaskKey {
+            surface: scope.surface,
+            mount: scope.mount,
+            context: scope.context,
+            owner,
+            task: task_id,
+            session: scope.session,
+        };
+        let now_ms = self.clock.monotonic_ms();
+        self.tasks
+            .schedule_timer(key, now_ms, delay_ms, pause_when_detached)?;
+        Ok(task_id)
+    }
+
+    fn wall_ms(&self) -> i64 {
+        self.clock.wall_ms()
     }
 }

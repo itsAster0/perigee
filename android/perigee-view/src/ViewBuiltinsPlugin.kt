@@ -31,6 +31,7 @@ import dev.perigee.builtins.generated.ButtonShape
 import dev.perigee.builtins.generated.ButtonVariant
 import dev.perigee.builtins.generated.ScrollAxis
 import dev.perigee.builtins.generated.ScrollCodec
+import dev.perigee.builtins.generated.ScrollContentInset
 import dev.perigee.builtins.generated.ScrollProps
 import dev.perigee.builtins.generated.TextCodec
 import dev.perigee.builtins.generated.TextProps
@@ -617,6 +618,7 @@ open class PerigeeScrollView(
     val contentGroup: PerigeeCanvasGroup = PerigeeCanvasGroup(context),
 ) : ViewGroup(context) {
     protected var scrollAxis: ScrollAxis = ScrollAxis.Vertical
+    protected var contentInset: ScrollContentInset = ScrollContentInset.None
     protected var contentWidthPx: Int = 0
     protected var contentHeightPx: Int = 0
     private val scroller = OverScroller(context)
@@ -655,10 +657,12 @@ open class PerigeeScrollView(
 
     fun bindScroll(node: ViewNodeScope<ScrollProps>) {
         scrollAxis = node.props.axis
+        val nextInset = node.props.contentInset
         val content = node.contentSize
         val nextW = (content?.width ?: node.rect.width).coerceAtLeast(0)
         val nextH = (content?.height ?: node.rect.height).coerceAtLeast(0)
-        val extentChanged = nextW != contentWidthPx || nextH != contentHeightPx
+        val extentChanged = nextW != contentWidthPx || nextH != contentHeightPx || nextInset != contentInset
+        contentInset = nextInset
         contentWidthPx = nextW
         contentHeightPx = nextH
         applyContainerShared(node.shared, node.theme, node.density)
@@ -733,8 +737,31 @@ open class PerigeeScrollView(
         invalidate()
     }
 
-    protected fun maxScrollX(): Int = (contentWidthPx - width).coerceAtLeast(0)
-    protected fun maxScrollY(): Int = (contentHeightPx - height).coerceAtLeast(0)
+    private fun safeAreaExtraBottomPx(): Int {
+        if (contentInset != ScrollContentInset.SafeArea || scrollAxis != ScrollAxis.Vertical) return 0
+        val insets = runCatching { rootWindowInsets }.getOrNull() ?: return 0
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            insets.getInsets(android.view.WindowInsets.Type.systemBars()).bottom
+        } else {
+            @Suppress("DEPRECATION")
+            insets.systemWindowInsetBottom
+        }.coerceAtLeast(0)
+    }
+
+    private fun safeAreaExtraHorizontalPx(): Int {
+        if (contentInset != ScrollContentInset.SafeArea || scrollAxis != ScrollAxis.Horizontal) return 0
+        val insets = runCatching { rootWindowInsets }.getOrNull() ?: return 0
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            val bars = insets.getInsets(android.view.WindowInsets.Type.systemBars())
+            (bars.left + bars.right).coerceAtLeast(0)
+        } else {
+            @Suppress("DEPRECATION")
+            (insets.systemWindowInsetLeft + insets.systemWindowInsetRight).coerceAtLeast(0)
+        }
+    }
+
+    protected fun maxScrollX(): Int = (contentWidthPx + safeAreaExtraHorizontalPx() - width).coerceAtLeast(0)
+    protected fun maxScrollY(): Int = (contentHeightPx + safeAreaExtraBottomPx() - height).coerceAtLeast(0)
 
     protected fun clampScrollOffset() {
         val targetX = if (scrollAxis == ScrollAxis.Horizontal) scrollX.coerceIn(0, maxScrollX()) else 0
@@ -748,8 +775,8 @@ open class PerigeeScrollView(
         val w = MeasureSpec.getSize(widthMeasureSpec)
         val h = MeasureSpec.getSize(heightMeasureSpec)
         setMeasuredDimension(w, h)
-        val cw = contentWidthPx.coerceAtLeast(w)
-        val ch = contentHeightPx.coerceAtLeast(h)
+        val cw = (contentWidthPx + safeAreaExtraHorizontalPx()).coerceAtLeast(w)
+        val ch = (contentHeightPx + safeAreaExtraBottomPx()).coerceAtLeast(h)
         contentGroup.measure(
             MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(ch, MeasureSpec.EXACTLY),
@@ -759,8 +786,8 @@ open class PerigeeScrollView(
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         val w = (r - l).coerceAtLeast(0)
         val h = (b - t).coerceAtLeast(0)
-        val cw = contentWidthPx.coerceAtLeast(w)
-        val ch = contentHeightPx.coerceAtLeast(h)
+        val cw = (contentWidthPx + safeAreaExtraHorizontalPx()).coerceAtLeast(w)
+        val ch = (contentHeightPx + safeAreaExtraBottomPx()).coerceAtLeast(h)
         contentGroup.layout(0, 0, cw, ch)
         clampScrollOffset()
     }

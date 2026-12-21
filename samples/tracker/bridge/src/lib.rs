@@ -46,6 +46,10 @@ pub fn perigee_engine(
         .plugin(TrackerRepoPlugin::default())
         .plugin(BundledAssets::new(bundle))
         .provider(BundledAssets::PROVIDER);
-        PerigeeEngine::start(builder, Callbacks { text, sink, host })
+        PerigeeEngine::start_with_host_config(
+            builder,
+            Callbacks { text, sink, host },
+            &_host_config,
+        )
     })
 }

@@ -357,7 +357,17 @@ private fun renderer(controls: List<ControlSpec>, design: String?, overrides: Ma
 private fun entries(map: Map<String, String>) =
     map.entries.sortedBy { it.key }.map { (key, value) -> PerigeeEntry(key, value) }
 
-internal fun HostConfig.generated() = PerigeeHostConfig(dataDir, cacheDir, entries(entries))
+internal const val HOST_UTC_OFFSET_MINUTES_KEY = "perigee.utc_offset_minutes"
+internal const val HOST_TIMEZONE_ID_KEY = "perigee.timezone_id"
+
+internal fun HostConfig.generated(): PerigeeHostConfig {
+    val merged = LinkedHashMap<String, String>(entries.size + 2)
+    val tz = java.util.TimeZone.getDefault()
+    merged[HOST_UTC_OFFSET_MINUTES_KEY] = (tz.getOffset(System.currentTimeMillis()) / 60_000).toString()
+    merged[HOST_TIMEZONE_ID_KEY] = tz.id
+    merged.putAll(entries)
+    return PerigeeHostConfig(dataDir, cacheDir, entries(merged))
+}
 
 // The numbers are the same on both sides. `NamesTest` compares the names.
 internal fun PerigeeErrorCode.api() = ErrorCode.entries[value]

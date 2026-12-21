@@ -200,15 +200,21 @@ class ViewRendererTest {
         assertEquals(2, batch.size)
         assertTrue(batch.all { it.height > 0 })
 
-        // Role line-height stays open when size overrides the role's font size.
+        // Role line-height and role tracking stay open when size overrides the role's font size.
+        val bodyDefault = resolveTextStyle(TextRecipe(TypeRole.Body), ViewTextStyles.Default)
+        assertEquals(0.25f, bodyDefault.letterSpacingSp)
         val large = resolveTextStyle(TextRecipe(TypeRole.Body, size = 30.0), ViewTextStyles.Default)
         assertNull(large.lineHeightSp)
+        assertEquals(0f, large.letterSpacingSp)
+        val curvedStyles = ViewTextStyles.Default.copy(trackingForSizeSp = { sz -> -0.02f * sz })
+        assertEquals(-0.6f, resolveTextStyle(TextRecipe(TypeRole.Body, size = 30.0), curvedStyles).letterSpacingSp, 0.001f)
         val custom = resolveTextStyle(
             TextRecipe(TypeRole.Body, size = 30.0, leading = 40.0, weight = 700, tracking = 1.0, direction = Flow.Rtl),
-            ViewTextStyles.Default,
+            curvedStyles,
         )
         assertEquals(30f, custom.fontSizeSp)
         assertEquals(40f, custom.lineHeightSp)
+        assertEquals(1f, custom.letterSpacingSp)
         assertEquals(700, custom.fontWeight)
         assertEquals(Flow.Rtl, custom.direction)
 

@@ -432,6 +432,75 @@ local function on_task_resolved(task_id: number, owner_id: number, ok: boolean, 
 	end)
 end
 
+local function schedule_timer_pending(
+	delay_ms: number,
+	pause_when_detached: boolean
+): Pending<number>
+	local scope = owner.task_scope("sleep")
+	if
+		type(delay_ms) ~= "number"
+		or delay_ms ~= delay_ms
+		or delay_ms < 0
+		or delay_ms == math.huge
+	then
+		return owner.raise("invalid_argument", "sleep delay_ms must be a non-negative finite number")
+	end
+	local owner_id = owner.host_owner(scope)
+	local ms = math.floor(delay_ms)
+	local task_id, code, message = host.schedule_timer(owner_id, ms, pause_when_detached)
+	if not task_id then
+		return owner.raise(code or "internal", message or "refused")
+	end
+	local rec: PendingRecord = {
+		task_id = task_id,
+		owner_id = owner_id,
+		scope = scope,
+		state = "pending",
+		waiter = nil,
+		token = nil,
+		ok = nil,
+		result = nil,
+	}
+	pending_by_id[rec.task_id] = rec
+	attach_pending(scope, rec)
+	local handle: Pending<number> = {
+		kind = "pending" :: "pending",
+		cancel = function()
+			if owner.now.pure then
+				owner.raise("invalid_argument", "cancel can't be called in a getter or computed")
+			end
+			cancel_pending(rec)
+		end,
+	}
+	table.freeze(handle)
+	pending_by_handle[handle] = rec
+	return handle
+end
+
+local function sleep(ms: number): Pending<number>
+	return schedule_timer_pending(ms, false)
+end
+
+local function clock(interval_ms: number?): () -> number
+	local scope = owner.task_scope("clock")
+	local raw = if interval_ms == nil then 1000 else interval_ms
+	if type(raw) ~= "number" or raw ~= raw or raw <= 0 or raw == math.huge then
+		return owner.raise("invalid_argument", "clock interval_ms must be a positive finite number")
+	end
+	local interval = math.max(100, math.floor(raw))
+	local now, set_now = signals.signal(host.wall_ms())
+	spawn(function()
+		while not scope.closed do
+			local current = host.wall_ms()
+			local rem = current % interval
+			local delay = if rem == 0 then interval else interval - rem
+			local tick = await(schedule_timer_pending(delay, true))
+			set_now(tick)
+		end
+	end)
+	return now
+end
+
 return {
 	has_module = has_module,
 	has_grant = has_grant,
@@ -439,5 +508,7 @@ return {
 	call_async = call_async,
 	spawn = spawn,
 	await = await,
+	sleep = sleep,
+	clock = clock,
 	on_task_resolved = on_task_resolved,
 }

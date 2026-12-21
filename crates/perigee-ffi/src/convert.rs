@@ -427,6 +427,27 @@ impl PerigeeHostConfig {
             .find(|entry| entry.key == key)
             .map(|entry| entry.value.as_str())
     }
+
+    /// Returns the platform UTC offset in minutes supplied via `perigee.utc_offset_minutes`, if any.
+    pub fn utc_offset_minutes(&self) -> Option<i32> {
+        self.get(perigee_types::HOST_UTC_OFFSET_MINUTES_KEY)?
+            .trim()
+            .parse::<i32>()
+            .ok()
+    }
+
+    /// Returns the platform IANA timezone identifier supplied via `perigee.timezone_id`, if any.
+    pub fn timezone_id(&self) -> Option<&str> {
+        self.get(perigee_types::HOST_TIMEZONE_ID_KEY)
+    }
+
+    /// Applies process-wide host defaults carried in this config (such as the platform UTC offset
+    /// for `@perigee/util` on Android and iOS devices without `/etc/localtime`).
+    pub fn apply_host_defaults(&self) {
+        if let Some(offset) = self.utc_offset_minutes() {
+            perigee_types::set_host_utc_offset_minutes(offset);
+        }
+    }
 }
 
 pub(crate) fn entries(entries: Vec<PerigeeEntry>) -> BTreeMap<String, String> {

@@ -72,6 +72,13 @@ export type Host = {
 	read cancel_task: (task: number) -> (),
 	read close_stream: (stream: number) -> (),
 	read request_stream_snapshot: (stream: number) -> (),
+	-- Engine-owned scoped timers and wall-clock milliseconds.
+	read schedule_timer: (
+		owner: number,
+		delay_ms: number,
+		pause_when_detached: boolean?
+	) -> (number?, string?, string?),
+	read wall_ms: () -> number,
 }
 
 local host: Host = ...

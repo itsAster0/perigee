@@ -897,6 +897,7 @@ public final class ScrollUIKitBinding: UIKitComponentBinding {
         let scroll = PerigeeScrollView()
         scroll.alwaysBounceVertical = scope.props.axis == .vertical
         scroll.alwaysBounceHorizontal = scope.props.axis == .horizontal
+        scroll.contentInsetAdjustmentBehavior = scope.props.contentInset == .safeArea ? .always : .never
         return scroll
     }
 
@@ -905,6 +906,7 @@ public final class ScrollUIKitBinding: UIKitComponentBinding {
         let scale = scope.surroundings?.scale ?? 1.0
         scroll.alwaysBounceVertical = scope.props.axis == .vertical
         scroll.alwaysBounceHorizontal = scope.props.axis == .horizontal
+        scroll.contentInsetAdjustmentBehavior = scope.props.contentInset == .safeArea ? .always : .never
         if let content = scope.contentSize {
             scroll.contentSize = CGSize(
                 width: CGFloat(content.width) / scale,

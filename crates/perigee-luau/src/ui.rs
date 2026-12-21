@@ -36,6 +36,8 @@ const OP_CALL_MODULE: i64 = 15;
 const OP_CANCEL_TASK: i64 = 16;
 const OP_CLOSE_STREAM: i64 = 17;
 const OP_REQUEST_STREAM_SNAPSHOT: i64 = 18;
+const OP_SCHEDULE_TIMER: i64 = 19;
+const OP_WALL_MS: i64 = 20;
 
 /// Persistent wrappers installed once per VM on `@perigee/ui`. They forward to the single
 /// per-turn scoped dispatcher stored in the private `slot` table.
@@ -59,6 +61,8 @@ t.call_module = function(owner, module, op, args, timeout_ms) return slot[1](15,
 t.cancel_task = function(task) return slot[1](16, task) end
 t.close_stream = function(stream) return slot[1](17, stream) end
 t.request_stream_snapshot = function(stream) return slot[1](18, stream) end
+t.schedule_timer = function(owner, delay_ms, pause_when_detached) return slot[1](19, owner, delay_ms, pause_when_detached) end
+t.wall_ms = function() return slot[1](20) end
 "#;
 
 fn bridge_bytecode() -> &'static [u8] {
@@ -336,6 +340,21 @@ fn dispatch_host(
             host.borrow_mut().request_stream_snapshot(StreamId(stream));
             Ok(MultiValue::new())
         }
+        OP_SCHEDULE_TIMER => {
+            let owner = next_arg::<u64>(lua, &mut args)?;
+            let delay_ms = next_arg::<u64>(lua, &mut args)?;
+            let pause_when_detached = next_arg::<Option<bool>>(lua, &mut args)?.unwrap_or(false);
+            let res =
+                host.borrow_mut()
+                    .schedule_timer(OwnerId(owner), delay_ms, pause_when_detached);
+            match res {
+                Ok(task) => (Some(task.0), None::<&str>, None::<String>).into_lua_multi(lua),
+                Err(error) => {
+                    (None::<u64>, Some(error.code.name()), Some(error.message)).into_lua_multi(lua)
+                }
+            }
+        }
+        OP_WALL_MS => (host.borrow().wall_ms() as f64).into_lua_multi(lua),
         _ => Err(Error::runtime("unknown host opcode")),
     }
 }

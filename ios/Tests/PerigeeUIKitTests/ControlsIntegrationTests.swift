@@ -1978,6 +1978,29 @@ final class ControlsIntegrationTests: XCTestCase {
             XCTAssertNotNil(PerigeeIcons.uiImage(named: name, filled: false), "failed UIImage for \(name)")
             XCTAssertNotNil(PerigeeIcons.uiImage(named: name, filled: true), "failed filled UIImage for \(name)")
         }
+
+        // Scroll content_inset = "safe_area" enables UIKit safe-area content inset adjustment.
+        let scrollEngine = FakeEngine(components: [
+            ComponentChoice(name: "@perigee/scroll", control: "@perigee/uikit-scroll"),
+        ])
+        let scrollReplay = try SurfaceReplay(engine: scrollEngine, registry: registry)
+        scrollReplay.attach(environment: makeEnvironment(density: 2.0), palette: .defaultLight)
+        scrollReplay.deliver(.snapshot(Snapshot(
+            target: Target(surface: 1, mountGeneration: 1, attachment: 1),
+            revision: 1,
+            environment: 1,
+            nodes: [
+                NodeRecord(
+                    id: 1, kind: 1, parent: nil,
+                    props: [3: .choice(ScrollContentInset.safeArea.rawValue)],
+                    binding: .none,
+                    rect: PxRect(left: 0, top: 0, width: 400, height: 800),
+                    content: nil
+                ),
+            ]
+        )))
+        let safeScroll = try XCTUnwrap(scrollReplay.node(1)?.view as? PerigeeScrollView)
+        XCTAssertEqual(safeScroll.contentInsetAdjustmentBehavior, .always)
     }
 }
 #endif

@@ -17,6 +17,7 @@ mod encoding;
 mod entropy;
 mod json;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use perigee_sdk::{
@@ -25,6 +26,11 @@ use perigee_sdk::{
 use perigee_types::{ModuleFault, ModuleSpec, VersionRange};
 
 use crate::modules::{UtilAdapter, UtilModule, util};
+
+pub use perigee_types::{
+    HOST_TIMEZONE_ID_KEY, HOST_UTC_OFFSET_MINUTES_KEY, clear_host_utc_offset_minutes,
+    host_utc_offset_minutes, set_host_utc_offset_minutes,
+};
 
 pub use crate::clock::{
     DateTimeParts, FixedWallClock, MAX_OFFSET_MINUTES, SystemWallClock, UtcOffsetProvider,
@@ -100,6 +106,17 @@ impl UtilPluginBuilder {
         F: Fn(i64) -> i32 + Send + Sync + 'static,
     {
         self.clock = Arc::new(SystemWallClock::with_offset_provider(provider));
+        self
+    }
+
+    /// Reads standard Perigee host config entries (such as `perigee.utc_offset_minutes`) and
+    /// applies them to the builder's wall clock when present.
+    pub fn from_host_entries(self, entries: &BTreeMap<String, String>) -> Self {
+        if let Some(raw) = entries.get(HOST_UTC_OFFSET_MINUTES_KEY)
+            && let Ok(offset) = raw.trim().parse::<i32>()
+        {
+            return self.fixed_utc_offset_minutes(offset);
+        }
         self
     }
 

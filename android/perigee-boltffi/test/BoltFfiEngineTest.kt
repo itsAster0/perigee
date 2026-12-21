@@ -384,9 +384,19 @@ class BoltFfiEngineTest {
         ).generated()
         assertEquals("/data/user/0/app/files", generated.dataDir)
         assertEquals("/data/user/0/app/cache", generated.cacheDir)
-        assertEquals(
-            listOf(PerigeeEntry("a", "first"), PerigeeEntry("z", "last")),
-            generated.entries,
-        )
+        val keys = generated.entries.map { it.key }
+        assertEquals(keys.sorted(), keys)
+        val map = generated.entries.associate { it.key to it.value }
+        assertEquals("first", map["a"])
+        assertEquals("last", map["z"])
+        assertTrue(map[HOST_UTC_OFFSET_MINUTES_KEY]?.toIntOrNull() != null)
+        assertTrue(!map[HOST_TIMEZONE_ID_KEY].isNullOrBlank())
+
+        // Caller-supplied timezone entries override platform defaults.
+        val custom = HostConfig(
+            entries = mapOf(HOST_UTC_OFFSET_MINUTES_KEY to "330", HOST_TIMEZONE_ID_KEY to "Asia/Kolkata"),
+        ).generated().entries.associate { it.key to it.value }
+        assertEquals("330", custom[HOST_UTC_OFFSET_MINUTES_KEY])
+        assertEquals("Asia/Kolkata", custom[HOST_TIMEZONE_ID_KEY])
     }
 }

@@ -894,6 +894,8 @@ export type ScreenProps = {
 	read route_id: component.Value<string>?,
 	-- Optional secondary line rendered beneath the screen title.
 	read subtitle: component.Value<string>?,
+	-- When true, lets the root layout span the full viewport behind system bars so the screen handles safe-area insets via ui.insets().
+	read edge_to_edge: component.Value<boolean>?,
 	read on_back_blocked: (() -> ())?,
 	read style: component.Value<ScreenStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -953,6 +955,8 @@ export type ScrollProps = {
 	read axis: component.Value<"vertical" | "horizontal">?,
 	-- Shows a native pull-to-refresh indicator while true.
 	read refreshing: component.Value<boolean>?,
+	-- Controls automatic system safe-area scroll content padding when drawing edge-to-edge.
+	read content_inset: component.Value<"none" | "safe_area">?,
 	read on_refresh: (() -> ())?,
 	read style: component.Value<ScrollStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -1961,7 +1965,7 @@ return table.freeze({
 	}) :: (RadioProps) -> component.Node,
 	Screen = component.define({
 		name = "@perigee/screen",
-		fingerprint = "0cb69f3ee24cdf87",
+		fingerprint = "4ad018b5601420f8",
 		children = "many",
 		props = {
 			title = { 1 },
@@ -1969,6 +1973,7 @@ return table.freeze({
 			can_dismiss = { 3 },
 			route_id = { 4 },
 			subtitle = { 5 },
+			edge_to_edge = { 6 },
 		},
 		required = {  },
 		style = _style_2,
@@ -1977,11 +1982,12 @@ return table.freeze({
 	}) :: (ScreenProps) -> component.Node,
 	Scroll = component.define({
 		name = "@perigee/scroll",
-		fingerprint = "5333c17b715a5fc7",
+		fingerprint = "449e7cd27cb8ce25",
 		children = "many",
 		props = {
 			axis = { 1 },
 			refreshing = { 2 },
+			content_inset = { 3 },
 		},
 		required = {  },
 		style = _style_2,
