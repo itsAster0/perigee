@@ -20,6 +20,40 @@ use perigee_vm::{Host, ScriptInput, ScriptVm, VmConfig, VmFactory, VmFault};
 
 pub use convert::SealedHandle;
 pub use loader::{RUNTIME, RuntimeModule};
+pub use sandbox::{BYTECODE_COMPILER_FINGERPRINT, has_native_annotation, should_enable_native};
+
+/// Compiles verified Luau source text into local `.luauc` bytecode using Perigee's canonical
+/// compiler settings (O1, debug level 1). Refuses binary chunks.
+pub fn compile_source(source: &str) -> Result<Vec<u8>, String> {
+    sandbox::compile_trusted(source).map_err(|err| err.to_string())
+}
+
+/// Precompiles all verified source modules in `program` into `program.compiled_bytecode` on the
+/// caller's thread (suitable for background standby preparation before hot-swapping an `Eager`
+/// pack). Returns the number of modules precompiled.
+pub fn prepare_program_bytecode(program: &mut Program) -> usize {
+    let mut compiled = 0_usize;
+    for (path, source) in &program.sources {
+        if !program.compiled_bytecode.contains_key(path)
+            && let Ok(bytes) = sandbox::compile_trusted(source)
+        {
+            program.compiled_bytecode.insert(path.clone(), bytes.into());
+            compiled += 1;
+        }
+    }
+    for (pack_id, files) in &program.extra_packs {
+        for (path, source) in files {
+            let key = format!("{pack_id}/{path}");
+            if !program.compiled_bytecode.contains_key(&key)
+                && let Ok(bytes) = sandbox::compile_trusted(source)
+            {
+                program.compiled_bytecode.insert(key, bytes.into());
+                compiled += 1;
+            }
+        }
+    }
+    compiled
+}
 
 use loader::Loader;
 use sandbox::{Sandbox, Stop};
@@ -62,6 +96,10 @@ impl LuauFactory {
         }
         let sandbox = Rc::new(sandbox);
         let debug = config.debug;
+        #[cfg(feature = "codegen")]
+        let factory_native = self.native;
+        #[cfg(not(feature = "codegen"))]
+        let factory_native = false;
         let declared = Rc::new(RefCell::new(BTreeSet::new()));
         let (loader, init, functions) = sandbox
             .enter(|lua| {
@@ -71,6 +109,7 @@ impl LuauFactory {
                     config.scripts,
                     functions.table(),
                     debug,
+                    factory_native,
                     declared.clone(),
                 )?;
                 let init = loader.init(lua)?;

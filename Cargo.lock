@@ -724,6 +724,7 @@ dependencies = [
  "perigee-sdk",
  "perigee-test",
  "perigee-types",
+ "perigee-vm",
  "serde",
  "serde_json",
 ]

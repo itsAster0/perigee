@@ -1,7 +1,7 @@
 //! Resolves `require`. Nothing is read from disk: a name leads to a source that the engine
 //! already holds, or nowhere.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -9,9 +9,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 use mlua::{Error, Function, Lua, Table, Value};
 use perigee_sdk::Scripts;
 use perigee_types::error::FaultCode;
-use perigee_types::pack::Program;
+use perigee_types::pack::{CodegenPreference, Program};
 
-use crate::sandbox::{FaultError, Sandbox, compile_trusted, evaluate, evaluate_bytecode};
+use crate::sandbox::{
+    FaultError, Sandbox, compile_trusted, evaluate, evaluate_bytecode, should_enable_native,
+};
 
 /// A script that ships with the engine.
 #[derive(Clone, Copy, Debug)]
@@ -136,11 +138,13 @@ pub struct Loader {
     scripts: Arc<Scripts>,
     host: Table,
     debug: bool,
+    factory_native: bool,
     declared: Rc<RefCell<BTreeSet<String>>>,
     pack: RefCell<BTreeMap<String, Arc<str>>>,
     pack_entries: RefCell<BTreeMap<String, String>>,
     extra_packs: RefCell<BTreeMap<String, BTreeMap<String, Arc<str>>>>,
     compiled_bytecode: RefCell<BTreeMap<String, Arc<[u8]>>>,
+    codegen_pref: Cell<CodegenPreference>,
     modules: RefCell<BTreeMap<Module, State>>,
     release_inspect_stub: RefCell<Option<Value>>,
 }
@@ -152,6 +156,7 @@ impl Loader {
         scripts: Arc<Scripts>,
         host: Table,
         debug: bool,
+        factory_native: bool,
         declared: Rc<RefCell<BTreeSet<String>>>,
     ) -> Result<Rc<Self>, Error> {
         for name in scripts.keys() {
@@ -164,11 +169,13 @@ impl Loader {
             scripts,
             host,
             debug,
+            factory_native,
             declared,
             pack: RefCell::default(),
             pack_entries: RefCell::default(),
             extra_packs: RefCell::default(),
             compiled_bytecode: RefCell::default(),
+            codegen_pref: Cell::new(CodegenPreference::Auto),
             modules: RefCell::default(),
             release_inspect_stub: RefCell::default(),
         }))
@@ -200,6 +207,7 @@ impl Loader {
         self.extra_packs.replace(program.extra_packs.clone());
         self.compiled_bytecode
             .replace(program.compiled_bytecode.clone());
+        self.codegen_pref.set(program.codegen);
         self.declared
             .replace(program.modules.iter().cloned().collect());
         let value = self.load(lua, Module::Pack(program.entry.clone()))?;
@@ -441,16 +449,31 @@ impl Loader {
             }
             Module::Pack(_) | Module::ExtraPack { .. } => {
                 let name = module.name();
-                if let Some(key) = module.cache_key()
+                let source = self.source(module);
+                let enable_native = should_enable_native(
+                    self.factory_native,
+                    self.codegen_pref.get(),
+                    source.as_deref().unwrap_or(""),
+                );
+                #[cfg(feature = "codegen")]
+                lua.enable_jit(enable_native);
+                #[cfg(not(feature = "codegen"))]
+                let _ = enable_native;
+
+                let eval_result = if let Some(key) = module.cache_key()
                     && let Some(bytecode) = self.compiled_bytecode.borrow().get(&key).cloned()
                 {
-                    evaluate_bytecode(lua, &name, &bytecode, env, host)?
+                    evaluate_bytecode(lua, &name, &bytecode, env, host)
                 } else {
-                    let source = self
-                        .source(module)
-                        .ok_or_else(|| Error::runtime(format!("there is no file {name}")))?;
-                    evaluate(lua, &name, &source, env, host)?
-                }
+                    let source =
+                        source.ok_or_else(|| Error::runtime(format!("there is no file {name}")))?;
+                    evaluate(lua, &name, &source, env, host)
+                };
+
+                #[cfg(feature = "codegen")]
+                lua.enable_jit(self.factory_native);
+
+                eval_result?
             }
         };
         match &value {

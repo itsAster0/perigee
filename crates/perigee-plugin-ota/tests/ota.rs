@@ -1306,3 +1306,125 @@ end
     }
     assert_eq!(texts2, vec!["v2:21"]);
 }
+
+#[test]
+fn local_bytecode_cache_precompiles_hydrates_invalidates_corrupt_and_prunes() {
+    use perigee_plugin_ota::BytecodeCompiler;
+
+    struct LuauLocalCompiler {
+        fingerprint: String,
+    }
+    impl BytecodeCompiler for LuauLocalCompiler {
+        fn fingerprint(&self) -> &str {
+            &self.fingerprint
+        }
+        fn compile(&self, source: &str) -> Result<Vec<u8>, String> {
+            perigee_luau::compile_source(source)
+        }
+    }
+
+    let dir = TempDir::new("bytecode-cache");
+    let v1_bundle = make_bundle("v1-fallback", "", &[], false);
+    let v2_bundle = make_multi_pack_bundle(r#""cached:" .. lib.label"#, "luauc-v2");
+
+    let ota = OtaPlugin::from_bundled(dir.path(), v1_bundle.clone())
+        .bytecode_compiler(LuauLocalCompiler {
+            fingerprint: perigee_luau::BYTECODE_COMPILER_FINGERPRINT.to_owned(),
+        })
+        .build()
+        .expect("ota with compiler");
+    let ctrl = ota.controller();
+
+    let StageOutcome::Staged { hash: v2_hash, .. } = ctrl
+        .stage_bytes("2.0.0", v2_bundle.clone(), None)
+        .expect("stage v2")
+    else {
+        panic!("expected staged");
+    };
+
+    // Staging precompiled both `app/main.luau` and `@acme/lib/init.luau` locally.
+    let stats = ctrl.bytecode_cache_stats();
+    assert_eq!(stats.packs, 1);
+    assert_eq!(stats.entries, 2);
+    assert!(stats.total_bytes > 0);
+
+    // Hydrate a verified Program from the local `.luauc` cache and mount it on a real LuauVm.
+    let installed = perigee_types::pack::Installed {
+        api: Version::new(0, 1),
+        sdk: SDK_VERSION,
+        std: Version::new(0, 1),
+        platform: Platform::Android,
+        components: BTreeMap::from([
+            (components::view::NAME.to_owned(), Version::new(1, 0)),
+            (components::text::NAME.to_owned(), Version::new(1, 0)),
+        ]),
+        modules: BTreeMap::new(),
+    };
+    let candidate = perigee_types::pack::Candidate::decode(&v2_bundle).expect("decode");
+    let snapshot = perigee_pack::verify(candidate, &installed).expect("verify");
+    let mut program = snapshot.program(&installed);
+    let hits = ctrl.hydrate_program_bytecode(&v2_hash, &mut program);
+    assert_eq!(hits, 2);
+    assert!(program.compiled_bytecode.contains_key("main.luau"));
+    assert!(
+        program
+            .compiled_bytecode
+            .contains_key("@acme/lib/init.luau")
+    );
+
+    // Executing the hydrated Program via LuauVm runs the cached local bytecode cleanly!
+    let components_table = Arc::new(
+        perigee_types::schema::ComponentTable::new(components::components()).expect("table"),
+    );
+    let mut vm = LuauFactory::new()
+        .create_luau(perigee_vm::VmConfig {
+            heap: perigee_sdk::limits::Pool::new(4 << 20)
+                .reserve(4 << 20)
+                .expect("room"),
+            turn_ms: 1_000,
+            turn_elapsed_ms: 1_000,
+            clock: Arc::new(ManualClock::new()),
+            components: components_table,
+            scripts: Arc::new(BTreeMap::from([(
+                "@perigee/builtins".to_owned(),
+                components::SCRIPT.into(),
+            )])),
+            debug: false,
+        })
+        .expect("vm");
+    let mut host = perigee_test::RecordingHost::default();
+    perigee_vm::ScriptVm::mount(&mut vm, &program, &mut host).expect("mount cached bytecode");
+    assert!(
+        host.changes
+            .iter()
+            .any(|c| format!("{c:?}").contains("cached:luauc-v2"))
+    );
+
+    // Corrupting a cached `.luauc` file causes verification to reject & delete it cleanly.
+    let pack_cache_dir = dir.path().join("bytecode_cache").join(&v2_hash);
+    for entry in fs::read_dir(&pack_cache_dir).expect("read cache dir") {
+        let path = entry.expect("entry").path();
+        fs::write(&path, b"PGBC\x01\x00\x00\x00corrupted").expect("corrupt entry");
+    }
+    let clean_program = snapshot.program(&installed);
+    let corrupt_hits = ctrl.load_cached_bytecode(&v2_hash, &clean_program);
+    assert!(corrupt_hits.is_empty());
+
+    // Changing compiler fingerprint invalidates stale entries too.
+    let ota_new_fp = OtaPlugin::from_bundled(dir.path(), v1_bundle)
+        .bytecode_compiler(LuauLocalCompiler {
+            fingerprint: "luau-o2-different".to_owned(),
+        })
+        .build()
+        .expect("ota new fp");
+    assert!(
+        ota_new_fp
+            .controller()
+            .load_cached_bytecode(&v2_hash, &clean_program)
+            .is_empty()
+    );
+
+    // Rollback prunes the unreferenced bytecode cache directory cleanly.
+    assert!(ctrl.rollback().expect("rollback"));
+    assert_eq!(ctrl.bytecode_cache_stats().entries, 0);
+}

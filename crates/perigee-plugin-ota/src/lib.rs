@@ -14,12 +14,13 @@
 #[path = "../generated/rust/modules.rs"]
 pub mod modules;
 
+mod cache;
 mod sha256;
 mod source;
 mod storage;
 mod verify;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -30,14 +31,16 @@ use perigee_sdk::{
 };
 use perigee_types::pack::{
     BundleManifest, BundleMember, Candidate, ENGINE_API, Hash, Installed, MAX_BUNDLE_BYTES,
-    PackManifest,
+    PackManifest, Program,
 };
 use perigee_types::schema::Platform;
 use perigee_types::{ModuleFault, ModuleSpec, VersionRange};
 
+use crate::cache::BytecodeCache;
 use crate::modules::{OtaAdapter, OtaModule, Pending, ota};
 use crate::storage::{BundleSlot, OtaDiskState, OtaStorage, TrialSlot};
 
+pub use crate::cache::{BytecodeCacheStats, BytecodeCompiler};
 pub use crate::source::{
     DefaultOtaPolicy, FetchedUpdate, ManifestSource, OtaContext, OtaManifest, OtaManifestCandidate,
     OtaPolicy, OtaSource, OtaTransport, TransportError, UpdateCheck, default_validate_https_url,
@@ -55,6 +58,8 @@ pub struct OtaConfig {
     pub max_trial_attempts: u32,
     /// Maximum quarantined bundle hashes retained on disk.
     pub max_quarantine: usize,
+    /// Maximum total bytes retained by the local `.luauc` bytecode cache on disk.
+    pub max_bytecode_cache_bytes: usize,
     /// Optional initial manifest URL used when none has been persisted yet.
     pub default_manifest_url: Option<String>,
 }
@@ -66,6 +71,7 @@ impl Default for OtaConfig {
             max_manifest_bytes: 64 * 1024,
             max_trial_attempts: 1,
             max_quarantine: 32,
+            max_bytecode_cache_bytes: 8 * 1024 * 1024,
             default_manifest_url: None,
         }
     }
@@ -244,6 +250,8 @@ struct OtaInner {
 
 struct OtaShared {
     storage: Option<OtaStorage>,
+    bytecode_cache: Option<BytecodeCache>,
+    bytecode_compiler: Option<Arc<dyn BytecodeCompiler>>,
     fallback: Arc<dyn BundleProvider>,
     source: Option<Arc<dyn OtaSource>>,
     policy: Arc<dyn OtaPolicy>,
@@ -254,6 +262,45 @@ struct OtaShared {
 }
 
 impl OtaShared {
+    fn prune_all(&self, storage: &OtaStorage, state: &OtaDiskState) {
+        storage.prune_unreferenced(state);
+        if let Some(cache) = &self.bytecode_cache {
+            let mut keep = BTreeSet::new();
+            if let Some(active) = &state.active {
+                keep.insert(active.hash.clone());
+            }
+            if let Some(trial) = &state.trial {
+                keep.insert(trial.hash.clone());
+            }
+            for slot in state.packs.values() {
+                if let Some(active) = &slot.active {
+                    keep.insert(active.hash.clone());
+                }
+                if let Some(trial) = &slot.trial {
+                    keep.insert(trial.hash.clone());
+                }
+            }
+            cache.prune_except(&keep);
+        }
+    }
+
+    fn load_cached_bytecode(
+        &self,
+        bundle_hash: &str,
+        program: &Program,
+    ) -> BTreeMap<String, Arc<[u8]>> {
+        let (Some(cache), Some(compiler)) = (&self.bytecode_cache, &self.bytecode_compiler) else {
+            return BTreeMap::new();
+        };
+        cache.load_for_program(bundle_hash, program, compiler.fingerprint())
+    }
+
+    fn bytecode_cache_stats(&self) -> BytecodeCacheStats {
+        self.bytecode_cache
+            .as_ref()
+            .map(BytecodeCache::stats)
+            .unwrap_or_default()
+    }
     fn effective_manifest_url<'a>(&'a self, disk: &'a OtaDiskState) -> Option<&'a str> {
         disk.manifest_url
             .as_deref()
@@ -334,7 +381,7 @@ impl OtaShared {
         storage
             .save_state(&next)
             .map_err(|err| OtaError::Io(err.to_string()))?;
-        storage.prune_unreferenced(&next);
+        self.prune_all(storage, &next);
         inner.disk = next;
         Ok(true)
     }
@@ -351,7 +398,7 @@ impl OtaShared {
         storage
             .save_state(&next)
             .map_err(|err| OtaError::Io(err.to_string()))?;
-        storage.prune_unreferenced(&next);
+        self.prune_all(storage, &next);
         inner.disk = next;
         Ok(true)
     }
@@ -512,7 +559,7 @@ impl OtaShared {
         };
         let installed = installed_override.or(cached_installed.as_ref());
 
-        let (_, bundle_hash) = verify::decode_and_verify_bundle(
+        let (candidate, bundle_hash) = verify::decode_and_verify_bundle(
             &update.bytes,
             self.config.max_bundle_bytes,
             installed,
@@ -555,6 +602,12 @@ impl OtaShared {
             .write_bundle(&hash_hex, &update.bytes)
             .map_err(|err| OtaError::Io(err.to_string()))?;
 
+        // Background-precompile verified source modules into the local `.luauc` cache when a
+        // `BytecodeCompiler` is configured. Failures never block staging (source fallback stays intact).
+        if let (Some(cache), Some(compiler)) = (&self.bytecode_cache, &self.bytecode_compiler) {
+            cache.precompile_candidate(&hash_hex, &candidate, compiler.as_ref(), cancel);
+        }
+
         let mut inner = lock(&self.inner);
         let mut next = inner.disk.clone();
         next.trial = Some(TrialSlot {
@@ -567,7 +620,7 @@ impl OtaShared {
         storage
             .save_state(&next)
             .map_err(|err| OtaError::Io(err.to_string()))?;
-        storage.prune_unreferenced(&next);
+        self.prune_all(storage, &next);
         inner.disk = next;
 
         Ok(StageOutcome::Staged {
@@ -651,6 +704,10 @@ impl OtaShared {
             .write_bundle(&hash_hex, &update.bytes)
             .map_err(|err| OtaError::Io(err.to_string()))?;
 
+        if let (Some(cache), Some(compiler)) = (&self.bytecode_cache, &self.bytecode_compiler) {
+            cache.precompile_candidate(&hash_hex, &candidate, compiler.as_ref(), cancel);
+        }
+
         let mut inner = lock(&self.inner);
         let mut next = inner.disk.clone();
         let entry = next.packs.entry(pack_id.to_owned()).or_default();
@@ -665,7 +722,7 @@ impl OtaShared {
         storage
             .save_state(&next)
             .map_err(|err| OtaError::Io(err.to_string()))?;
-        storage.prune_unreferenced(&next);
+        self.prune_all(storage, &next);
         inner.disk = next;
 
         Ok(StageOutcome::Staged {
@@ -1042,7 +1099,7 @@ impl OtaShared {
                 }
 
                 if changed && storage.save_state(&next).is_ok() {
-                    storage.prune_unreferenced(&next);
+                    self.prune_all(storage, &next);
                     inner.disk = next;
                     inner.boot_pack_trials.clear();
                     if let Some(boot) = promoted_boot {
@@ -1102,8 +1159,11 @@ impl OtaShared {
                 if changed && storage.save_state(&next).is_ok() {
                     for hash in to_remove {
                         storage.remove_bundle(&hash);
+                        if let Some(cache) = &self.bytecode_cache {
+                            cache.remove_pack(&hash);
+                        }
                     }
-                    storage.prune_unreferenced(&next);
+                    self.prune_all(storage, &next);
                     inner.disk = next;
                     inner.boot_pack_trials.clear();
                 }
@@ -1294,6 +1354,30 @@ impl OtaController {
     pub fn clear_quarantine(&self) -> Result<(), OtaError> {
         self.shared.clear_quarantine()
     }
+
+    /// Loads integrity-verified local `.luauc` bytecode entries for `bundle_hash` matching
+    /// `program`'s sources. Never returns unverified or stale entries.
+    pub fn load_cached_bytecode(
+        &self,
+        bundle_hash: &str,
+        program: &Program,
+    ) -> BTreeMap<String, Arc<[u8]>> {
+        self.shared.load_cached_bytecode(bundle_hash, program)
+    }
+
+    /// Attaches any verified local `.luauc` bytecode entries for `bundle_hash` to
+    /// `program.compiled_bytecode` and returns the number of cache hits.
+    pub fn hydrate_program_bytecode(&self, bundle_hash: &str, program: &mut Program) -> usize {
+        let cached = self.shared.load_cached_bytecode(bundle_hash, program);
+        let hits = cached.len();
+        program.compiled_bytecode.extend(cached);
+        hits
+    }
+
+    /// Returns disk usage statistics for the local `.luauc` bytecode cache.
+    pub fn bytecode_cache_stats(&self) -> BytecodeCacheStats {
+        self.shared.bytecode_cache_stats()
+    }
 }
 
 /// Builder for [`OtaPlugin`].
@@ -1302,6 +1386,7 @@ pub struct OtaPluginBuilder {
     fallback: Arc<dyn BundleProvider>,
     source: Option<Arc<dyn OtaSource>>,
     policy: Arc<dyn OtaPolicy>,
+    bytecode_compiler: Option<Arc<dyn BytecodeCompiler>>,
     config: OtaConfig,
 }
 
@@ -1342,6 +1427,13 @@ impl OtaPluginBuilder {
         self
     }
 
+    /// Opt-in local `.luauc` bytecode compiler used during background staging to precompile
+    /// verified source packs into `<ota_dir>/bytecode_cache/`.
+    pub fn bytecode_compiler(mut self, compiler: impl BytecodeCompiler + 'static) -> Self {
+        self.bytecode_compiler = Some(Arc::new(compiler));
+        self
+    }
+
     /// Validates configuration and constructs the [`OtaPlugin`].
     pub fn build(mut self) -> Result<OtaPlugin, OtaError> {
         self.config.max_bundle_bytes = self.config.max_bundle_bytes.clamp(1, MAX_BUNDLE_BYTES);
@@ -1354,6 +1446,10 @@ impl OtaPluginBuilder {
                 .map_err(OtaError::InvalidArgument)?;
         }
 
+        let bytecode_cache = self
+            .ota_dir
+            .as_deref()
+            .map(|dir| BytecodeCache::new(dir, self.config.max_bytecode_cache_bytes));
         let storage = self.ota_dir.map(OtaStorage::new);
         let disk = storage
             .as_ref()
@@ -1362,6 +1458,8 @@ impl OtaPluginBuilder {
 
         let shared = Arc::new(OtaShared {
             storage,
+            bytecode_cache,
+            bytecode_compiler: self.bytecode_compiler,
             fallback: self.fallback,
             source: self.source,
             policy: self.policy,
@@ -1409,6 +1507,7 @@ impl OtaPlugin {
             fallback: Arc::new(fallback),
             source: None,
             policy: Arc::new(DefaultOtaPolicy),
+            bytecode_compiler: None,
             config: OtaConfig::default(),
         }
     }

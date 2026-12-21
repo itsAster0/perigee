@@ -1973,3 +1973,131 @@ end
             .is_err()
     );
 }
+
+#[test]
+fn codegen_preference_selective_native_and_local_bytecode_prep_enforce_sandbox() {
+    use std::collections::BTreeMap;
+
+    use perigee_luau::{
+        LuauFactory, compile_source, has_native_annotation, prepare_program_bytecode,
+        should_enable_native,
+    };
+    use perigee_sdk::limits::Pool;
+    use perigee_test::{ManualClock, RecordingHost};
+    use perigee_types::pack::{CodegenPreference, Program};
+    use perigee_types::schema::ComponentTable;
+    use perigee_vm::{ScriptVm, VmConfig};
+
+    let native_file = "--!strict\n--!native\nreturn function() return 1 end\n";
+    let native_fn =
+        "--!strict\n@native\nlocal function hot(n: number) return n * 2 end\nreturn hot\n";
+    let plain_ui = "--!strict\nlocal ui = require('@perigee/std')\n-- --!native in body\nreturn function() return ui.View({}) end\n";
+
+    assert!(has_native_annotation(native_file));
+    assert!(has_native_annotation(native_fn));
+    assert!(!has_native_annotation(plain_ui));
+
+    // Never disables native even when --!native or factory_native is set.
+    assert!(!should_enable_native(
+        true,
+        CodegenPreference::Never,
+        native_file
+    ));
+    assert!(!should_enable_native(
+        false,
+        CodegenPreference::Never,
+        native_fn
+    ));
+    // Auto enables native selectively for --!native/@native chunks, keeping cold UI interpreted.
+    assert!(should_enable_native(
+        false,
+        CodegenPreference::Auto,
+        native_file
+    ));
+    assert!(should_enable_native(
+        false,
+        CodegenPreference::Auto,
+        native_fn
+    ));
+    assert!(!should_enable_native(
+        false,
+        CodegenPreference::Auto,
+        plain_ui
+    ));
+    assert!(should_enable_native(
+        true,
+        CodegenPreference::Auto,
+        plain_ui
+    ));
+    // Eager enables native for all pack chunks.
+    assert!(should_enable_native(
+        false,
+        CodegenPreference::Eager,
+        plain_ui
+    ));
+
+    // Untrusted binary chunks passed to compile_source are always refused.
+    assert!(compile_source("\x03\x00binary").is_err());
+
+    // prepare_program_bytecode compiles entry + extra pack sources locally and mounts cleanly.
+    let mut program = Program {
+        pack: "perf".into(),
+        entry: "main.luau".into(),
+        codegen: CodegenPreference::Auto,
+        sources: [(
+            "main.luau".to_owned(),
+            r#"
+--!native
+local ui = require("@perigee/std")
+local math_lib = require("@acme/math")
+return function()
+    return ui.View({
+        ui.Text({ text = "SUM:" .. tostring(math_lib.sum(10)) }),
+    })
+end
+"#
+            .into(),
+        )]
+        .into(),
+        pack_entries: [("@acme/math".to_owned(), "init.luau".to_owned())].into(),
+        extra_packs: [(
+            "@acme/math".to_owned(),
+            [(
+                "init.luau".to_owned(),
+                "@native\nlocal function sum(n)\n    local s = 0\n    for i = 1, n do s += i end\n    return s\nend\nreturn { sum = sum }\n".into(),
+            )]
+            .into(),
+        )]
+        .into(),
+        ..Program::default()
+    };
+    assert_eq!(prepare_program_bytecode(&mut program), 2);
+    assert_eq!(program.compiled_bytecode.len(), 2);
+
+    let components = Arc::new(
+        ComponentTable::new(perigee_builtins::components::components()).expect("unique names"),
+    );
+    let scripts = Arc::new(BTreeMap::from([(
+        "@perigee/builtins".to_owned(),
+        perigee_builtins::components::SCRIPT.into(),
+    )]));
+    let mut vm = LuauFactory::new()
+        .create_luau(VmConfig {
+            heap: Pool::new(4 << 20).reserve(4 << 20).expect("room"),
+            turn_ms: 1_000,
+            turn_elapsed_ms: 1_000,
+            clock: Arc::new(ManualClock::new()),
+            components,
+            scripts,
+            debug: false,
+        })
+        .expect("vm");
+    let mut host = RecordingHost::default();
+    vm.mount(&program, &mut host)
+        .expect("mount precompiled native pack");
+    assert!(
+        host.changes
+            .iter()
+            .any(|entry| format!("{entry:?}").contains("SUM:55"))
+    );
+}

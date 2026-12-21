@@ -19,3 +19,4 @@ perigee-core.workspace = true
 perigee-luau.workspace = true
 perigee-pack.workspace = true
 perigee-test.workspace = true
+perigee-vm.workspace = true

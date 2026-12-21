@@ -398,6 +398,52 @@ impl Sandbox {
     }
 }
 
+/// Stable fingerprint for [`compile_trusted`] output (compiler optimization/debug level + VM build).
+pub const BYTECODE_COMPILER_FINGERPRINT: &str = "luau-o1-d1-perigee-vm1";
+
+/// Returns true when Luau source explicitly opts into native codegen via a leading `--!native`
+/// pragma or an `@native` function attribute.
+pub fn has_native_annotation(source: &str) -> bool {
+    let mut in_header = true;
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if in_header {
+            if trimmed == "--!native" || trimmed.starts_with("--!native ") {
+                return true;
+            }
+            if !trimmed.is_empty() && !trimmed.starts_with("--") {
+                in_header = false;
+            }
+        }
+        if trimmed == "@native"
+            || trimmed.starts_with("@native ")
+            || trimmed.starts_with("@native\t")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Decides whether native codegen should be enabled when loading a pack module, honoring the
+/// pack's [`perigee_types::pack::CodegenPreference`]:
+/// - `Never`: always stay on the bytecode interpreter (even if `--!native` or factory default is set).
+/// - `Auto`: enable native codegen selectively for modules annotated `--!native` / `@native` (or
+///   all modules if the host explicitly enabled `LuauFactory::native_code()`).
+/// - `Eager`: enable native codegen for all modules in the pack.
+pub fn should_enable_native(
+    factory_native: bool,
+    preference: perigee_types::pack::CodegenPreference,
+    source: &str,
+) -> bool {
+    use perigee_types::pack::CodegenPreference;
+    match preference {
+        CodegenPreference::Never => false,
+        CodegenPreference::Auto => factory_native || has_native_annotation(source),
+        CodegenPreference::Eager => true,
+    }
+}
+
 /// Compiles trusted embedded or pack Luau text into bytecode with our compiler.
 /// Untrusted binary chunks are refused.
 pub fn compile_trusted(source: &str) -> mlua::Result<Vec<u8>> {
