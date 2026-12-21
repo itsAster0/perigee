@@ -1336,3 +1336,110 @@ internal object OverlayBinding : ComponentBinding<dev.perigee.builtins.generated
         Box(modifier)
     }
 }
+
+internal object CardBinding : ComponentBinding<dev.perigee.builtins.generated.CardProps> {
+    override val codec = dev.perigee.builtins.generated.CardCodec
+    override val id = "@perigee/material-card"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("accessible_name", "disabled", "press")
+    override val variants = dev.perigee.builtins.generated.CardVariant.entries.map { it.name.lowercase() }
+
+    @Composable
+    override fun Render(node: NodeScope<dev.perigee.builtins.generated.CardProps>, modifier: Modifier) {
+        Box(modifier)
+    }
+}
+
+internal object BadgeBinding : ComponentBinding<dev.perigee.builtins.generated.BadgeProps> {
+    override val codec = dev.perigee.builtins.generated.BadgeCodec
+    override val id = "@perigee/material-badge"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("accessible_name")
+    override val metrics = mapOf("badge" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 16f, 16f))
+
+    @Composable
+    override fun Render(node: NodeScope<dev.perigee.builtins.generated.BadgeProps>, modifier: Modifier) {
+        Box(modifier)
+    }
+}
+
+internal object DividerBinding : ComponentBinding<dev.perigee.builtins.generated.DividerProps> {
+    override val codec = dev.perigee.builtins.generated.DividerCodec
+    override val id = "@perigee/material-divider"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("divider")
+    override val metrics = mapOf(
+        "divider.horizontal" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 0f, 1f),
+        "divider.vertical" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 1f, 0f),
+    )
+
+    @Composable
+    override fun Render(node: NodeScope<dev.perigee.builtins.generated.DividerProps>, modifier: Modifier) {
+        Box(modifier)
+    }
+}
+
+internal object ListItemBinding : ComponentBinding<dev.perigee.builtins.generated.ListItemProps> {
+    override val codec = dev.perigee.builtins.generated.ListItemCodec
+    override val id = "@perigee/material-list-item"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("accessible_name", "disabled", "press")
+    override val metrics = mapOf(
+        "list_item" to ControlMetrics(Edges(16f, 16f, 16f, 16f), 0f, 56f),
+        "list_item.supporting" to ControlMetrics(Edges(16f, 12f, 16f, 28f), 0f, 72f),
+    )
+
+    @Composable
+    override fun Render(node: NodeScope<dev.perigee.builtins.generated.ListItemProps>, modifier: Modifier) {
+        Box(modifier)
+    }
+}
+
+internal object TooltipBinding : ComponentBinding<dev.perigee.builtins.generated.TooltipProps> {
+    override val codec = dev.perigee.builtins.generated.TooltipCodec
+    override val id = "@perigee/material-tooltip"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("overlay", "tooltip")
+
+    @Composable
+    override fun Render(node: NodeScope<dev.perigee.builtins.generated.TooltipProps>, modifier: Modifier) {
+        Box(modifier)
+    }
+}
+
+internal object NavigationDrawerBinding : ComponentBinding<dev.perigee.builtins.generated.NavigationDrawerProps> {
+    override val codec = dev.perigee.builtins.generated.NavigationDrawerCodec
+    override val id = "@perigee/material-navigation-drawer"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("modal", "navigation")
+
+    @Composable
+    override fun Render(node: NodeScope<dev.perigee.builtins.generated.NavigationDrawerProps>, modifier: Modifier) {
+        Box(modifier)
+    }
+}
+
+internal object BottomAppBarBinding : ComponentBinding<dev.perigee.builtins.generated.BottomAppBarProps> {
+    override val codec = dev.perigee.builtins.generated.BottomAppBarCodec
+    override val id = "@perigee/material-bottom-app-bar"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("toolbar")
+    override val metrics = mapOf("bottom_app_bar" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 0f, 80f))
+
+    @Composable
+    override fun Render(node: NodeScope<dev.perigee.builtins.generated.BottomAppBarProps>, modifier: Modifier) {
+        Box(modifier)
+    }
+}
+
+internal object CarouselBinding : ComponentBinding<dev.perigee.builtins.generated.CarouselProps> {
+    override val codec = dev.perigee.builtins.generated.CarouselCodec
+    override val id = "@perigee/material-carousel"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("carousel", "scroll")
+
+    @Composable
+    override fun Render(node: NodeScope<dev.perigee.builtins.generated.CarouselProps>, modifier: Modifier) {
+        Box(modifier)
+    }
+}

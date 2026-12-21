@@ -582,7 +582,14 @@ fn luau_types(
     line!(out, "export type {name}Props = {{");
     for prop in &spec.props {
         luau_note(out, component.docs.get(prop.name.as_ref()));
-        let kind = format!("component.Value<{}>", luau_type(&prop.kind, aliases));
+        let base = luau_type(&prop.kind, aliases);
+        let kind = if prop.required {
+            format!("component.Value<{base}>")
+        } else if base.contains('|') {
+            format!("component.Value<({base})?>")
+        } else {
+            format!("component.Value<{base}?>")
+        };
         luau_field(out, &prop.name, &kind, !prop.required);
     }
     for event in &spec.events {

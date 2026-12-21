@@ -105,10 +105,12 @@
       "id": 5,
       "name": "read",
       "mode": "async",
-      "doc": "Reads a saved file's raw bytes into a Luau buffer under the configured read ceiling.",
+      "doc": "Reads a saved file's raw bytes (or a byte range via offset/length for magic-byte sniffing) into a Luau buffer under the configured read ceiling.",
       "args": {
         "id": "string",
-        "max_bytes": { "optional": "int" }
+        "max_bytes": { "optional": "int" },
+        "offset": { "optional": "int" },
+        "length": { "optional": "int" }
       },
       "result": "bytes"
     },

@@ -122,6 +122,14 @@ class BuiltinsPlatformPlugin : PerigeePlugin {
         registrar.component(WebBinding)
         registrar.component(CanvasBinding)
         registrar.component(OverlayBinding)
+        registrar.component(CardBinding)
+        registrar.component(BadgeBinding)
+        registrar.component(DividerBinding)
+        registrar.component(ListItemBinding)
+        registrar.component(TooltipBinding)
+        registrar.component(NavigationDrawerBinding)
+        registrar.component(BottomAppBarBinding)
+        registrar.component(CarouselBinding)
     }
 
     companion object {

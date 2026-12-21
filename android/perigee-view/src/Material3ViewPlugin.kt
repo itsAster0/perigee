@@ -77,6 +77,14 @@ class Material3ViewPlugin : PerigeeViewPlugin {
         registrar.component(ViewAppBarBinding(APP_BAR, DESIGN))
         registrar.component(ViewButtonGroupBinding(BUTTON_GROUP, DESIGN))
         registrar.component(ViewFabMenuBinding(FAB_MENU, DESIGN))
+        registrar.component(ViewCardBinding(CARD, DESIGN))
+        registrar.component(ViewBadgeBinding(BADGE, DESIGN))
+        registrar.component(ViewDividerBinding(DIVIDER, DESIGN))
+        registrar.component(ViewListItemBinding(LIST_ITEM, DESIGN))
+        registrar.component(ViewTooltipBinding(TOOLTIP, DESIGN))
+        registrar.component(ViewNavigationDrawerBinding(NAVIGATION_DRAWER, DESIGN))
+        registrar.component(ViewBottomAppBarBinding(BOTTOM_APP_BAR, DESIGN))
+        registrar.component(ViewCarouselBinding(CAROUSEL, DESIGN))
     }
 
     companion object {
@@ -108,6 +116,14 @@ class Material3ViewPlugin : PerigeeViewPlugin {
         const val APP_BAR: String = "@perigee/m3-app-bar"
         const val BUTTON_GROUP: String = "@perigee/m3-button-group"
         const val FAB_MENU: String = "@perigee/m3-fab-menu"
+        const val CARD: String = "@perigee/m3-card"
+        const val BADGE: String = "@perigee/m3-badge"
+        const val DIVIDER: String = "@perigee/m3-divider"
+        const val LIST_ITEM: String = "@perigee/m3-list-item"
+        const val TOOLTIP: String = "@perigee/m3-tooltip"
+        const val NAVIGATION_DRAWER: String = "@perigee/m3-navigation-drawer"
+        const val BOTTOM_APP_BAR: String = "@perigee/m3-bottom-app-bar"
+        const val CAROUSEL: String = "@perigee/m3-carousel"
 
         /** Material 3 Expressive shape corner scale in dp (`ShapeTokens.kt`). */
         const val CORNER_EXTRA_SMALL_DP: Float = Material3ShapeScale.EXTRA_SMALL_DP
@@ -369,8 +385,9 @@ internal fun resolveMaterial3ButtonColors(props: ButtonProps, theme: ViewTheme):
         )
         else -> resolveButtonColors(props, theme)
     }
-    if (props.destructive || !(props.toggle || props.checked)) return base
-    return if (props.checked) {
+    val resolved = if (props.destructive || !(props.toggle || props.checked)) {
+        base
+    } else if (props.checked) {
         when (props.variant) {
             ButtonVariant.Filled -> ViewButtonColors(tokens.primary, tokens.onPrimary, null)
             ButtonVariant.Tonal -> ViewButtonColors(tokens.secondary, tokens.onSecondary, null)
@@ -385,6 +402,11 @@ internal fun resolveMaterial3ButtonColors(props: ButtonProps, theme: ViewTheme):
             ButtonVariant.Plain -> base
         }
     }
+    return ViewButtonColors(
+        fill = props.containerColor?.let { theme.resolve(it) } ?: resolved.fill,
+        ink = props.contentColor?.let { theme.resolve(it) } ?: resolved.ink,
+        border = resolved.border,
+    )
 }
 
 /** Material 3 Expressive full-pill button with shape-morphing press corner radius and native ripple. */
@@ -396,6 +418,8 @@ class Material3ButtonView(context: Context) : View(context) {
     private var pressedVisual: Boolean = false
     private var pressMorphProgress: Float = 0f
     private var morphAnimator: ValueAnimator? = null
+    private var loadingAngle: Float = 0f
+    private var loadingAnimator: ValueAnimator? = null
     private var onPressCallback: (() -> Unit)? = null
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -425,10 +449,12 @@ class Material3ButtonView(context: Context) : View(context) {
         rtlMirror = node.rtl
         onPressCallback = { node.emit(ButtonCodec.onPress()) }
 
-        isEnabled = !props.disabled
-        bindClickAction(!props.disabled) {
-            if (!props.disabled) onPressCallback?.invoke()
+        val interactive = !props.disabled && !props.loading
+        isEnabled = interactive
+        bindClickAction(interactive) {
+            if (!props.disabled && !props.loading) onPressCallback?.invoke()
         }
+        syncLoadingAnimator()
         val targetAlpha = node.shared.opacity.toFloat().coerceIn(0f, 1f)
         if (alpha != targetAlpha) alpha = targetAlpha
 
@@ -521,9 +547,36 @@ class Material3ButtonView(context: Context) : View(context) {
         }
     }
 
+    private fun syncLoadingAnimator() {
+        if (props.loading && isAttachedToWindow && canRunViewAnimators()) {
+            if (loadingAnimator == null) {
+                loadingAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
+                    duration = 900L
+                    repeatCount = ValueAnimator.INFINITE
+                    interpolator = android.view.animation.LinearInterpolator()
+                    addUpdateListener { anim ->
+                        loadingAngle = anim.animatedValue as Float
+                        invalidate()
+                    }
+                    start()
+                }
+            }
+        } else {
+            loadingAnimator?.cancel()
+            loadingAnimator = null
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        syncLoadingAnimator()
+    }
+
     override fun onDetachedFromWindow() {
         morphAnimator?.cancel()
         morphAnimator = null
+        loadingAnimator?.cancel()
+        loadingAnimator = null
         super.onDetachedFromWindow()
     }
 
@@ -541,7 +594,8 @@ class Material3ButtonView(context: Context) : View(context) {
         // Expressive shape: Round (pill) <-> Square (corner scale) morph on `checked` toggle + press morph.
         val isSquareResting = (props.shape == ButtonShape.Square) xor props.checked
         val restRadius = if (isSquareResting) (spec.squareCornerDp * hostDensity).coerceAtMost(visualH * 0.5f) else visualH * 0.5f
-        val pressedRadius = (spec.pressedCornerDp * hostDensity).coerceAtMost(restRadius)
+        val pressedRadius = props.pressedRadius?.let { (it.toFloat() * hostDensity).coerceIn(0f, visualH * 0.5f) }
+            ?: (spec.pressedCornerDp * hostDensity).coerceAtMost(restRadius)
         val radius = restRadius + (pressedRadius - restRadius) * pressMorphProgress.coerceIn(0f, 1f)
         // In a connected group only the outer corners stay round.
         val connected = (parent as? PerigeeButtonGroupView)?.connectedPosition(this)?.let { position ->
@@ -602,7 +656,14 @@ class Material3ButtonView(context: Context) : View(context) {
         labelPaint.color = argbWithAlpha(colors.ink, disabledAlpha)
         val fm = labelPaint.fontMetrics
         val baseline = h / 2f - (fm.ascent + fm.descent) / 2f
-        if (props.icon.isNotEmpty()) {
+        if (props.loading) {
+            val spinnerR = (min(spec.iconDp, 18f) * 0.5f * hostDensity).coerceAtMost(visualH * 0.34f)
+            strokePaint.color = colors.ink
+            strokePaint.strokeWidth = 2.4f * hostDensity
+            strokePaint.strokeCap = Paint.Cap.ROUND
+            rectF.set(w * 0.5f - spinnerR, h * 0.5f - spinnerR, w * 0.5f + spinnerR, h * 0.5f + spinnerR)
+            canvas.drawArc(rectF, loadingAngle, 260f, false, strokePaint)
+        } else if (props.icon.isNotEmpty()) {
             val iconPx = (spec.iconDp * hostDensity).coerceAtMost(visualH * 0.58f)
             val gap = spec.iconGapDp * hostDensity
             val textW = labelPaint.measureText(props.label)

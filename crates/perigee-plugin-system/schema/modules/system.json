@@ -77,6 +77,18 @@
         "reason": "string"
       },
       "result": "bool"
+    },
+    {
+      "id": 6,
+      "name": "save_credentials",
+      "mode": "async",
+      "grants": ["system.auth"],
+      "doc": "Offers to save a username/password pair into the platform password manager (Android Credential Manager / Autofill commit, iOS AutoFill). Returns true if accepted.",
+      "args": {
+        "username": "string",
+        "password": "string"
+      },
+      "result": "bool"
     }
   ]
 }

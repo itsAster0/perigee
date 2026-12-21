@@ -953,10 +953,13 @@ class Material3TextInputView(context: Context) : PerigeeTextInputView(context) {
         super.bindTextInput(node)
         textEnv = node.textEnvironment
         val leadIcon = props.leadingIcon.isNotEmpty()
-        val padStart = ((if (leadIcon) 44f else 16f) * hostDensity).roundToInt()
-        val padEnd = (16f * hostDensity).roundToInt()
-        val padTop = ((if (props.label.isNotEmpty()) 18f else 12f) * hostDensity).roundToInt()
-        val padBottom = ((if (props.error.isNotEmpty()) 18f else 12f) * hostDensity).roundToInt()
+        val trailIcon = props.trailingIcon.isNotEmpty()
+        val borderless = props.variant == dev.perigee.builtins.generated.TextInputVariant.Borderless
+        val padStart = ((if (leadIcon) 44f else if (borderless) 0f else 16f) * hostDensity).roundToInt()
+        val padEnd = ((if (trailIcon) 44f else if (borderless) 0f else 16f) * hostDensity).roundToInt()
+        val hasFooter = props.error.isNotEmpty() || props.supportingText.isNotEmpty()
+        val padTop = ((if (props.label.isNotEmpty()) 18f else if (borderless) 6f else 12f) * hostDensity).roundToInt()
+        val padBottom = ((if (hasFooter) 18f else if (borderless) 6f else 12f) * hostDensity).roundToInt()
         if (paddingLeft != padStart || paddingTop != padTop || paddingRight != padEnd || paddingBottom != padBottom) {
             setPadding(padStart, padTop, padEnd, padBottom)
         }
@@ -979,16 +982,31 @@ class Material3TextInputView(context: Context) : PerigeeTextInputView(context) {
         setTextColor(argbWithAlpha(tokens.onSurface, fade))
         setHintTextColor(argbWithAlpha(tokens.onSurfaceVariant, if (props.disabled) 0.45f else 0.85f))
 
-        containerDrawable.cornerRadius = Material3ShapeScale.MEDIUM_DP * hostDensity
-        val fillColor = if (fieldFocused) tokens.surfaceContainerLow else tokens.surfaceContainerLowest
-        containerDrawable.setColor(argbWithAlpha(fillColor, if (props.disabled) 0.5f else 1f))
-        val strokePx = ((if ((fieldFocused || hasError) && !props.disabled) 2f else 1f) * hostDensity).roundToInt().coerceAtLeast(1)
-        val strokeColor = when {
-            hasError && !props.disabled -> themeScope.resolve(ColorRole.Critical, ColorPart.Fill)
-            fieldFocused && !props.disabled -> tokens.primary
-            else -> argbWithAlpha(tokens.outline, fade * 0.85f)
+        when (props.variant) {
+            dev.perigee.builtins.generated.TextInputVariant.Borderless -> {
+                containerDrawable.cornerRadius = 0f
+                containerDrawable.setColor(0x00000000)
+                containerDrawable.setStroke(0, 0x00000000)
+            }
+            dev.perigee.builtins.generated.TextInputVariant.Filled -> {
+                containerDrawable.cornerRadius = Material3ShapeScale.EXTRA_SMALL_DP * hostDensity
+                val fillColor = tokens.surfaceContainerHighest
+                containerDrawable.setColor(argbWithAlpha(fillColor, if (props.disabled) 0.5f else 1f))
+                containerDrawable.setStroke(0, 0x00000000)
+            }
+            dev.perigee.builtins.generated.TextInputVariant.Outlined -> {
+                containerDrawable.cornerRadius = Material3ShapeScale.MEDIUM_DP * hostDensity
+                val fillColor = if (fieldFocused) tokens.surfaceContainerLow else tokens.surfaceContainerLowest
+                containerDrawable.setColor(argbWithAlpha(fillColor, if (props.disabled) 0.5f else 1f))
+                val strokePx = ((if ((fieldFocused || hasError) && !props.disabled) 2f else 1f) * hostDensity).roundToInt().coerceAtLeast(1)
+                val strokeColor = when {
+                    hasError && !props.disabled -> themeScope.resolve(ColorRole.Critical, ColorPart.Fill)
+                    fieldFocused && !props.disabled -> tokens.primary
+                    else -> argbWithAlpha(tokens.outline, fade * 0.85f)
+                }
+                containerDrawable.setStroke(strokePx, strokeColor)
+            }
         }
-        containerDrawable.setStroke(strokePx, strokeColor)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -1007,8 +1025,16 @@ class Material3TextInputView(context: Context) : PerigeeTextInputView(context) {
                 iconColor, false, iconPaint, metaPaint, iconPath, iconRect,
             )
         }
+        if (props.trailingIcon.isNotEmpty()) {
+            val iconColor = argbWithAlpha(if (hasError) errorColor else tokens.onSurfaceVariant, fade)
+            ViewVectorIcons.draw(
+                canvas, props.trailingIcon, scrollX + w - 22f * hostDensity, h * 0.5f, 18f * hostDensity,
+                iconColor, false, iconPaint, metaPaint, iconPath, iconRect,
+            )
+        }
         if (props.label.isNotEmpty()) {
-            metaPaint.textSize = 11f * hostDensity
+            val hasValueOrFocus = fieldFocused || (text?.isNotEmpty() == true)
+            metaPaint.textSize = (if (hasValueOrFocus) 11f else 12f) * hostDensity
             metaPaint.typeface = resolvedLabelTypeface(textEnv, 500)
             metaPaint.color = argbWithAlpha(
                 when {
@@ -1018,15 +1044,18 @@ class Material3TextInputView(context: Context) : PerigeeTextInputView(context) {
                 },
                 fade,
             )
-            val lx = scrollX + (if (props.leadingIcon.isNotEmpty()) 44f else 16f) * hostDensity
+            val borderless = props.variant == dev.perigee.builtins.generated.TextInputVariant.Borderless
+            val lx = scrollX + (if (props.leadingIcon.isNotEmpty()) 44f else if (borderless) 0f else 16f) * hostDensity
             canvas.drawText(props.label, lx, 13f * hostDensity, metaPaint)
         }
-        if (hasError) {
+        val footerText = if (hasError) props.error else props.supportingText
+        if (footerText.isNotEmpty()) {
             metaPaint.textSize = 11f * hostDensity
             metaPaint.typeface = resolvedLabelTypeface(textEnv, 500)
-            metaPaint.color = argbWithAlpha(errorColor, fade)
-            val ex = scrollX + 16f * hostDensity
-            canvas.drawText(props.error, ex, h - 4f * hostDensity, metaPaint)
+            metaPaint.color = argbWithAlpha(if (hasError) errorColor else tokens.onSurfaceVariant, fade)
+            val borderless = props.variant == dev.perigee.builtins.generated.TextInputVariant.Borderless
+            val ex = scrollX + (if (borderless) 0f else 16f) * hostDensity
+            canvas.drawText(footerText, ex, h - 4f * hostDensity, metaPaint)
         }
     }
 }
@@ -1059,7 +1088,7 @@ class Material3SheetView(context: Context) : PerigeeSheetView(context) {
         scrimPaint.color = 0x8A000000.toInt()
     }
 
-    override fun contentHandleReserveDp(): Float = 36f
+    override fun contentHandleReserveDp(): Float = if (props.showDragHandle) 36f else 12f
 
     override fun onDraw(canvas: Canvas) {
         if (!props.open) return
@@ -1069,19 +1098,22 @@ class Material3SheetView(context: Context) : PerigeeSheetView(context) {
         val tokens = Material3ColorTokens.resolve(theme)
         val top = sheetTopPx()
 
+        scrimPaint.color = props.scrimColor?.let { theme.resolve(it) } ?: 0x8A000000.toInt()
         canvas.drawRect(0f, 0f, w, h, scrimPaint)
 
         val corner = Material3ShapeScale.EXTRA_LARGE_DP * hostDensity
-        sheetPaint.color = tokens.surfaceContainerLow
+        sheetPaint.color = props.containerColor?.let { theme.resolve(it) } ?: tokens.surfaceContainerLow
         sheetRect.set(0f, top, w, h + corner)
         canvas.drawRoundRect(sheetRect, corner, corner, sheetPaint)
 
-        val handleW = 32f * hostDensity
-        val handleH = 4f * hostDensity
-        val handleTop = top + 16f * hostDensity
-        handlePaint.color = argbWithAlpha(tokens.onSurfaceVariant, 0.4f)
-        handleRect.set((w - handleW) / 2f, handleTop, (w + handleW) / 2f, handleTop + handleH)
-        canvas.drawRoundRect(handleRect, handleH / 2f, handleH / 2f, handlePaint)
+        if (props.showDragHandle) {
+            val handleW = 32f * hostDensity
+            val handleH = 4f * hostDensity
+            val handleTop = top + 16f * hostDensity
+            handlePaint.color = argbWithAlpha(tokens.onSurfaceVariant, 0.4f)
+            handleRect.set((w - handleW) / 2f, handleTop, (w + handleW) / 2f, handleTop + handleH)
+            canvas.drawRoundRect(handleRect, handleH / 2f, handleH / 2f, handlePaint)
+        }
     }
 }
 

@@ -43,7 +43,9 @@ export type InfoResult = { read folder: string, read id: string, read mime_type:
 
 export type ReadArgs = {
 	read id: string,
+	read length: number?,
 	read max_bytes: number?,
+	read offset: number?,
 }
 
 export type ReadResult = buffer
@@ -77,7 +79,7 @@ export type Files = {
 	read list: (args: ListArgs?) -> ListResult,
 	-- Returns metadata for one saved file by opaque ID, or nil if not found.
 	read info: (args: InfoArgs) -> InfoResult,
-	-- Reads a saved file's raw bytes into a Luau buffer under the configured read ceiling.
+	-- Reads a saved file's raw bytes (or a byte range via offset/length for magic-byte sniffing) into a Luau buffer under the configured read ceiling.
 	read read: (args: ReadArgs) -> Pending<ReadResult>,
 	-- Renames a saved file's display name. Returns true if the file existed.
 	read rename: (args: RenameArgs) -> RenameResult,

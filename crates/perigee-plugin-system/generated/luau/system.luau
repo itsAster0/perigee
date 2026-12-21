@@ -42,6 +42,13 @@ export type ConfirmDeviceOwnerArgs = {
 
 export type ConfirmDeviceOwnerResult = boolean
 
+export type SaveCredentialsArgs = {
+	read password: string,
+	read username: string,
+}
+
+export type SaveCredentialsResult = boolean
+
 -- Pluggable OS system actions for sandboxed Luau packs: opening stored files via native viewers, OS share sheets (text and/or multiple stored files), and opening safe URLs in the browser or in-app browser.
 export type System = {
 	-- Opens a saved app-owned file (by opaque ID) in an external viewer or native preview (Android ACTION_VIEW via FileProvider / iOS UIDocumentInteractionController). Returns false when no app can handle the file.
@@ -54,6 +61,8 @@ export type System = {
 	read haptic: (args: HapticArgs) -> HapticResult,
 	-- Prompts the user to verify device ownership via biometric or device credential authentication (Android BiometricPrompt / iOS LocalAuthentication). Returns true if authenticated.
 	read confirm_device_owner: (args: ConfirmDeviceOwnerArgs) -> Pending<ConfirmDeviceOwnerResult>,
+	-- Offers to save a username/password pair into the platform password manager (Android Credential Manager / Autofill commit, iOS AutoFill). Returns true if accepted.
+	read save_credentials: (args: SaveCredentialsArgs) -> Pending<SaveCredentialsResult>,
 }
 
 local client: System = {
@@ -71,6 +80,9 @@ local client: System = {
 	end,
 	confirm_device_owner = function(args: ConfirmDeviceOwnerArgs): Pending<ConfirmDeviceOwnerResult>
 		return std.call_async("@perigee/system", 5, args) :: any
+	end,
+	save_credentials = function(args: SaveCredentialsArgs): Pending<SaveCredentialsResult>
+		return std.call_async("@perigee/system", 6, args) :: any
 	end,
 }
 

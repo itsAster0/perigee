@@ -92,6 +92,14 @@ class ViewBuiltinsPlugin : PerigeeViewPlugin {
         registrar.component(ViewWebBinding)
         registrar.component(ViewCanvasBinding)
         registrar.component(ViewOverlayBinding)
+        registrar.component(ViewCardBinding())
+        registrar.component(ViewBadgeBinding())
+        registrar.component(ViewDividerBinding())
+        registrar.component(ViewListItemBinding())
+        registrar.component(ViewTooltipBinding())
+        registrar.component(ViewNavigationDrawerBinding())
+        registrar.component(ViewBottomAppBarBinding())
+        registrar.component(ViewCarouselBinding())
     }
 
     companion object {
@@ -134,6 +142,14 @@ class ViewBuiltinsPlugin : PerigeeViewPlugin {
         const val WEB: String = "@perigee/view-web"
         const val CANVAS: String = "@perigee/view-canvas"
         const val OVERLAY: String = "@perigee/view-overlay"
+        const val CARD: String = "@perigee/view-card"
+        const val BADGE: String = "@perigee/view-badge"
+        const val DIVIDER: String = "@perigee/view-divider"
+        const val LIST_ITEM: String = "@perigee/view-list-item"
+        const val TOOLTIP: String = "@perigee/view-tooltip"
+        const val NAVIGATION_DRAWER: String = "@perigee/view-navigation-drawer"
+        const val BOTTOM_APP_BAR: String = "@perigee/view-bottom-app-bar"
+        const val CAROUSEL: String = "@perigee/view-carousel"
     }
 }
 
@@ -876,9 +892,10 @@ class PerigeeButtonView(context: Context) : View(context) {
         hostDensity = node.density
         onPressCallback = { node.emit(ButtonCodec.onPress()) }
 
-        isEnabled = !props.disabled
-        bindClickAction(!props.disabled) {
-            if (!props.disabled) onPressCallback?.invoke()
+        val interactive = !props.disabled && !props.loading
+        isEnabled = interactive
+        bindClickAction(interactive) {
+            if (!props.disabled && !props.loading) onPressCallback?.invoke()
         }
 
         val targetAlpha = sharedProps.opacity.toFloat().coerceIn(0f, 1f)
@@ -1121,7 +1138,7 @@ open class PerigeeScrollView(
     }
 
     // Scroll offset reporting + sticky child indices.
-    private var stickyIndices: Set<Int> = emptySet()
+    protected var stickyIndices: Set<Int> = emptySet()
     private val activeStickyViews: MutableSet<View> = LinkedHashSet()
     private var onScrollCallback: ((Double, Double, Double, Double) -> Unit)? = null
 
@@ -1160,7 +1177,19 @@ open class PerigeeScrollView(
         val stickyChanged = parsedSticky != stickyIndices
         stickyIndices = parsedSticky
         onScrollCallback = if (node.emitter.handles(ScrollCodec.ON_SCROLL)) {
-            { x, y, dx, dy -> node.emit(ScrollCodec.onScroll(x, y, dx, dy)) }
+            { x, y, dx, dy ->
+                val scale = hostDensity.coerceAtLeast(0.01f).toDouble()
+                node.emit(
+                    ScrollCodec.onScroll(
+                        x = x,
+                        y = y,
+                        dx = dx,
+                        dy = dy,
+                        viewportHeight = height / scale,
+                        contentHeight = contentHeightPx / scale,
+                    ),
+                )
+            }
         } else {
             null
         }

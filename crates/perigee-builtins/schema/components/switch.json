@@ -11,7 +11,11 @@
   "props": [
     { "id": 1, "name": "checked", "type": "bool", "default": false, "effect": "paint" },
     { "id": 2, "name": "disabled", "type": "bool", "default": false, "effect": "paint" },
-    { "id": 3, "name": "label", "type": "string", "effect": "paint", "doc": "Accessible name for the switch." }
+    { "id": 3, "name": "label", "type": "string", "effect": "paint", "doc": "Accessible name for the switch." },
+    { "id": 4, "name": "checked_icon", "type": "string", "default": "", "effect": "paint", "doc": "Optional vector icon name drawn inside the thumb when checked." },
+    { "id": 5, "name": "unchecked_icon", "type": "string", "default": "", "effect": "paint", "doc": "Optional vector icon name drawn inside the thumb when unchecked." },
+    { "id": 6, "name": "checked_track_color", "type": "color", "effect": "paint", "doc": "Optional override for the active track fill color." },
+    { "id": 7, "name": "unchecked_track_color", "type": "color", "effect": "paint", "doc": "Optional override for the inactive track fill color." }
   ],
   "events": [
     {

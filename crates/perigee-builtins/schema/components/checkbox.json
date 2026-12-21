@@ -11,7 +11,9 @@
   "props": [
     { "id": 1, "name": "checked", "type": { "choice": ["off", "on", "mixed"] }, "default": "off", "effect": "paint" },
     { "id": 2, "name": "disabled", "type": "bool", "default": false, "effect": "paint" },
-    { "id": 3, "name": "label", "type": "string", "effect": "paint", "doc": "Accessible name for the checkbox." }
+    { "id": 3, "name": "label", "type": "string", "effect": "paint", "doc": "Accessible name for the checkbox." },
+    { "id": 4, "name": "checked_color", "type": "color", "effect": "paint", "doc": "Optional override for the checked/mixed box fill color." },
+    { "id": 5, "name": "unchecked_color", "type": "color", "effect": "paint", "doc": "Optional override for the unchecked outline color." }
   ],
   "events": [
     {

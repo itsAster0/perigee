@@ -1636,7 +1636,7 @@ final class ControlsIntegrationTests: XCTestCase {
     @MainActor
     func testDialogSnackbarSearchBarMenuPickerAndNavRailRenderAndEmit() throws {
         let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()], design: BuiltinsUIKitPlugin.design)
-        XCTAssertEqual(registry.controls.count, 38)
+        XCTAssertEqual(registry.controls.count, 46)
         let components = [
             ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view"),
             ComponentChoice(name: "@perigee/dialog", control: "@perigee/uikit-dialog"),
@@ -2453,6 +2453,14 @@ final class ControlsIntegrationTests: XCTestCase {
         XCTAssertTrue(shared3a.ripple)
         XCTAssertEqual(shared3a.transition, .fastSpatial)
         XCTAssertEqual(shared3a.pressedScale, 0.95)
+
+        // Phase 3b: new M3E components registered & badge formatting helper.
+        for comp in ["@perigee/card", "@perigee/badge", "@perigee/divider", "@perigee/list-item", "@perigee/tooltip", "@perigee/navigation-drawer", "@perigee/bottom-app-bar", "@perigee/carousel"] {
+            XCTAssertTrue(builtinsReg.controls.contains(where: { $0.component == comp }), "missing \(comp)")
+        }
+        XCTAssertNil(formatUIKitBadgeText(text: "", count: nil, maxCount: 99))
+        XCTAssertEqual(formatUIKitBadgeText(text: "", count: 7, maxCount: 99), "7")
+        XCTAssertEqual(formatUIKitBadgeText(text: "", count: 120, maxCount: 99), "99+")
     }
 }
 #endif

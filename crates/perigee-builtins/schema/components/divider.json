@@ -1,0 +1,18 @@
+{
+  "component": "@perigee/divider",
+  "luau": "Divider",
+  "version": "1.0",
+  "doc": "Material 3 horizontal or vertical hairline separator.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": { "fixed": { "metric": "divider", "by": "orientation" } },
+  "a11y": { "role": "none" },
+  "behaviors": ["divider"],
+  "props": [
+    { "id": 1, "name": "orientation", "type": { "choice": ["horizontal", "vertical"] }, "default": "horizontal" },
+    { "id": 2, "name": "thickness", "type": { "number": { "min": 0.5, "max": 16 } }, "default": 1, "effect": "paint" },
+    { "id": 3, "name": "inset_start", "type": { "number": { "min": 0, "max": 256 } }, "default": 0, "effect": "paint" },
+    { "id": 4, "name": "inset_end", "type": { "number": { "min": 0, "max": 256 } }, "default": 0, "effect": "paint" },
+    { "id": 5, "name": "color", "type": "color", "effect": "paint" }
+  ]
+}

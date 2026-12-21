@@ -1337,3 +1337,33 @@ end
     assert!(persisted.iter().any(|f| f.name == "renamed.txt"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn files_read_range_sniffs_prefix_of_file_larger_than_max_read_bytes() {
+    use perigee_sdk::{FileStore, FileStoreLimits, LocalFileStore};
+
+    let dir = std::env::temp_dir().join(format!("perigee_files_range_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = LocalFileStore::open(
+        &dir,
+        FileStoreLimits {
+            max_file_bytes: 1024 * 1024,
+            max_total_bytes: 2 * 1024 * 1024,
+            max_files: 16,
+            max_read_bytes: 16,
+        },
+    )
+    .expect("open store");
+    let mut big = b"%PDF-1.7-body-".to_vec();
+    big.extend_from_slice(&[b'Z'; 100]);
+    let saved = store
+        .write_bytes("docs", "Big.pdf", "application/pdf", &big)
+        .expect("write");
+
+    // Full read fails because 114 > max_read_bytes (16).
+    assert!(store.read_bytes(&saved.id, 16).is_err());
+    // Prefix range read succeeds cleanly!
+    assert_eq!(store.read_range(&saved.id, 0, 8).unwrap(), b"%PDF-1.7");
+    assert_eq!(store.read_range(&saved.id, 5, 3).unwrap(), b"1.7");
+    let _ = std::fs::remove_dir_all(&dir);
+}

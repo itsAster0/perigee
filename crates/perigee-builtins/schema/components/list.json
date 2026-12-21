@@ -17,7 +17,8 @@
     { "id": 6, "name": "window_offset", "type": { "number": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Logical origin of the mounted child rectangles." },
     { "id": 7, "name": "viewport_top", "type": { "number": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Logical offset to restore on mount or a new scroll revision." },
     { "id": 8, "name": "scroll_revision", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Advance for jumps and anchor corrections. Native scroll feedback keeps the revision." },
-    { "id": 9, "name": "refreshing", "type": "bool", "default": false, "effect": "paint", "doc": "Shows a native pull-to-refresh indicator while true." }
+    { "id": 9, "name": "refreshing", "type": "bool", "default": false, "effect": "paint", "doc": "Shows a native pull-to-refresh indicator while true." },
+    { "id": 10, "name": "sticky_indices", "type": "string", "default": "", "effect": "paint", "doc": "Pipe- or comma-delimited 0-based row indices pinned to the leading edge while scrolling." }
   ],
   "events": [
     {
@@ -33,6 +34,15 @@
         { "id": 7, "name": "cross_px", "type": { "int": { "min": 0 } } }
       ]
     },
-    { "id": 2, "name": "on_refresh" }
+    { "id": 2, "name": "on_refresh" },
+    {
+      "id": 3,
+      "name": "on_scroll",
+      "payload": [
+        { "id": 1, "name": "offset", "type": "number", "required": true },
+        { "id": 2, "name": "viewport_height", "type": "number", "required": true },
+        { "id": 3, "name": "content_height", "type": "number", "required": true }
+      ]
+    }
   ]
 }

@@ -17,7 +17,16 @@
     { "id": 6, "name": "edit_seq", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Last edit sequence acknowledged by script; stale replacements are ignored." },
     { "id": 7, "name": "label", "type": "string", "default": "", "effect": "paint", "doc": "Optional field label displayed above/within the text field." },
     { "id": 8, "name": "error", "type": "string", "default": "", "effect": "paint", "doc": "Optional error message; highlights the field in critical color when non-empty." },
-    { "id": 9, "name": "leading_icon", "type": "string", "default": "", "effect": "paint", "doc": "Optional leading vector icon name." }
+    { "id": 9, "name": "leading_icon", "type": "string", "default": "", "effect": "paint", "doc": "Optional leading vector icon name." },
+    { "id": 10, "name": "variant", "type": { "choice": ["outlined", "filled", "borderless"] }, "default": "outlined", "effect": "paint", "doc": "Visual container style: M3 outlined, M3 filled, or borderless (for custom outer containers)." },
+    { "id": 11, "name": "content_type", "type": { "choice": ["none", "username", "password", "new_password", "one_time_code", "email"] }, "default": "none", "effect": "paint", "doc": "Platform autofill semantic content type." },
+    { "id": 12, "name": "capitalization", "type": { "choice": ["sentences", "none", "words", "characters"] }, "default": "sentences", "effect": "paint", "doc": "Keyboard auto-capitalization mode." },
+    { "id": 13, "name": "autocorrect", "type": "bool", "default": true, "effect": "paint", "doc": "Whether keyboard autocorrection is enabled." },
+    { "id": 14, "name": "ime_action", "type": { "choice": ["default", "done", "next", "search", "send", "go"] }, "default": "default", "effect": "paint", "doc": "Soft-keyboard action button label." },
+    { "id": 15, "name": "trailing_icon", "type": "string", "default": "", "effect": "paint", "doc": "Optional trailing vector icon name." },
+    { "id": 16, "name": "supporting_text", "type": "string", "default": "", "effect": "paint", "doc": "Optional helper text displayed beneath the field." },
+    { "id": 17, "name": "prefix", "type": "string", "default": "", "effect": "paint", "doc": "Optional inline prefix text before the editable value." },
+    { "id": 18, "name": "suffix", "type": "string", "default": "", "effect": "paint", "doc": "Optional inline suffix text after the editable value." }
   ],
   "events": [
     {

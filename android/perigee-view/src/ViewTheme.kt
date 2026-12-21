@@ -326,6 +326,12 @@ internal val DEFAULT_VIEW_CONTROL_METRICS: Map<String, ControlMetrics> = mapOf(
     "picker" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 180f, 48f),
     "nav_rail.bar" to ControlMetrics(Edges(80f, 0f, 0f, 0f), 80f, 0f),
     "nav_rail.bar.expanded" to ControlMetrics(Edges(220f, 0f, 0f, 0f), 220f, 0f),
+    "badge" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 16f, 16f),
+    "divider.horizontal" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 0f, 1f),
+    "divider.vertical" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 1f, 0f),
+    "list_item" to ControlMetrics(Edges(16f, 16f, 16f, 16f), 0f, 56f),
+    "list_item.supporting" to ControlMetrics(Edges(16f, 12f, 16f, 28f), 0f, 72f),
+    "bottom_app_bar" to ControlMetrics(Edges(0f, 0f, 0f, 0f), 0f, 80f),
 )
 
 internal fun hostContrast(context: Context): Contrast {

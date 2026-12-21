@@ -639,6 +639,35 @@ pub mod http {
     }
     pub type ClearCookiesResult = bool;
     #[derive(Clone, Debug, PartialEq)]
+    pub struct DownloadArgsAccept {
+        pub allow_mime: Option<Vec<String>>,
+        pub reject_mime: Option<Vec<String>>,
+        pub status: Option<String>,
+    }
+    impl ModuleValue for DownloadArgsAccept {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let mut fields = match value {
+                Value::Record(fields) => fields,
+                Value::Null => BTreeMap::new(),
+                _ => return Err(invalid()),
+            };
+            let result = Self {
+                allow_mime: ModuleValue::from_module_value(fields.remove("allow_mime").unwrap_or(Value::Null))?,
+                reject_mime: ModuleValue::from_module_value(fields.remove("reject_mime").unwrap_or(Value::Null))?,
+                status: ModuleValue::from_module_value(fields.remove("status").unwrap_or(Value::Null))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.allow_mime { fields.insert("allow_mime".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.reject_mime { fields.insert("reject_mime".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.status { fields.insert("status".to_owned(), value.into_module_value()?); }
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
     pub enum DownloadArgsMethod {
         Get,
         Post,
@@ -672,6 +701,7 @@ pub mod http {
     }
     #[derive(Clone, Debug, PartialEq)]
     pub struct DownloadArgs {
+        pub accept: Option<DownloadArgsAccept>,
         pub body: Option<String>,
         pub body_base64: Option<String>,
         pub download_id: Option<String>,
@@ -689,6 +719,7 @@ pub mod http {
         fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
             let Value::Record(mut fields) = value else { return Err(invalid()) };
             let result = Self {
+                accept: ModuleValue::from_module_value(fields.remove("accept").unwrap_or(Value::Null))?,
                 body: ModuleValue::from_module_value(fields.remove("body").unwrap_or(Value::Null))?,
                 body_base64: ModuleValue::from_module_value(fields.remove("body_base64").unwrap_or(Value::Null))?,
                 download_id: ModuleValue::from_module_value(fields.remove("download_id").unwrap_or(Value::Null))?,
@@ -707,6 +738,7 @@ pub mod http {
         }
         fn into_module_value(self) -> Result<Value, ModuleFault> {
             let mut fields = BTreeMap::new();
+            if let Some(value) = self.accept { fields.insert("accept".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.body { fields.insert("body".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.body_base64 { fields.insert("body_base64".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.download_id { fields.insert("download_id".to_owned(), value.into_module_value()?); }
@@ -726,6 +758,7 @@ pub mod http {
     pub struct DownloadResult {
         pub final_url: String,
         pub folder: String,
+        pub headers: BTreeMap<String, String>,
         pub id: String,
         pub mime_type: String,
         pub modified_ms: i64,
@@ -739,6 +772,7 @@ pub mod http {
             let result = Self {
                 final_url: ModuleValue::from_module_value(fields.remove("final_url").ok_or_else(invalid)?)?,
                 folder: ModuleValue::from_module_value(fields.remove("folder").ok_or_else(invalid)?)?,
+                headers: ModuleValue::from_module_value(fields.remove("headers").ok_or_else(invalid)?)?,
                 id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
                 mime_type: ModuleValue::from_module_value(fields.remove("mime_type").ok_or_else(invalid)?)?,
                 modified_ms: ModuleValue::from_module_value(fields.remove("modified_ms").ok_or_else(invalid)?)?,
@@ -753,6 +787,7 @@ pub mod http {
             let mut fields = BTreeMap::new();
             fields.insert("final_url".to_owned(), self.final_url.into_module_value()?);
             fields.insert("folder".to_owned(), self.folder.into_module_value()?);
+            fields.insert("headers".to_owned(), self.headers.into_module_value()?);
             fields.insert("id".to_owned(), self.id.into_module_value()?);
             fields.insert("mime_type".to_owned(), self.mime_type.into_module_value()?);
             fields.insert("modified_ms".to_owned(), self.modified_ms.into_module_value()?);

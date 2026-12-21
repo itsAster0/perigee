@@ -1055,3 +1055,101 @@ end
     assert_eq!(stored[0].name, "Course Pack.pdf");
     assert_eq!(stored[0].size_bytes, total_bytes as u64);
 }
+
+#[test]
+fn download_accept_filter_aborts_error_or_html_pages_and_returns_headers() {
+    use perigee_sdk::{FileStore, MemoryFileStore};
+
+    let store = Arc::new(MemoryFileStore::default());
+    let transport = Arc::new(MockHttpTransport::new(|req, _cancel| {
+        if req.url.ends_with("/login") {
+            Ok(TransportResponse {
+                status: 200,
+                final_url: req.url.clone(),
+                headers: vec![(
+                    "Content-Type".to_owned(),
+                    "text/html; charset=utf-8".to_owned(),
+                )],
+                body: b"<html>Login</html>".to_vec(),
+            })
+        } else if req.url.ends_with("/500") {
+            Ok(TransportResponse {
+                status: 500,
+                final_url: req.url.clone(),
+                headers: vec![("Content-Type".to_owned(), "application/pdf".to_owned())],
+                body: b"error".to_vec(),
+            })
+        } else {
+            Ok(TransportResponse {
+                status: 200,
+                final_url: req.url.clone(),
+                headers: vec![
+                    ("Content-Type".to_owned(), "application/pdf".to_owned()),
+                    ("X-Request-Id".to_owned(), "req-42".to_owned()),
+                ],
+                body: b"%PDF-1.7".to_vec(),
+            })
+        }
+    }));
+
+    let plugin = HttpPlugin::builder(transport)
+        .allow_host("files.example.com")
+        .file_store(store.clone())
+        .build();
+
+    let script = r#"
+local ui = require("@perigee/std")
+local http = require("@perigee/http")
+
+return function()
+    local status, set_status = ui.signal("pending")
+    ui.spawn(function()
+        local s = http.create_session({})
+        local ok_html = pcall(function()
+            return ui.await(http.download({
+                session = s,
+                url = "https://files.example.com/login",
+                folder = "docs",
+                accept = { status = "2xx", reject_mime = { "text/html" } },
+            }))
+        end)
+        local ok_500 = pcall(function()
+            return ui.await(http.download({
+                session = s,
+                url = "https://files.example.com/500",
+                folder = "docs",
+                accept = { status = "2xx" },
+            }))
+        end)
+        local good = ui.await(http.download({
+            session = s,
+            url = "https://files.example.com/report.pdf",
+            folder = "docs",
+            accept = { status = "2xx", reject_mime = { "text/html" } },
+        }))
+        http.close_session({ session = s })
+        set_status(
+            "ACC:"
+                .. tostring(ok_html)
+                .. ":" .. tostring(ok_500)
+                .. ":" .. (good.headers["x-request-id"] or "missing")
+                .. ":" .. good.name
+        )
+    end)
+    return ui.View({ ui.Text({ text = status }) })
+end
+"#;
+
+    let result = run_luau_until_text_with_limits(
+        plugin,
+        Limits::default(),
+        script,
+        &["http.request", "files.write"],
+        "ACC:",
+    );
+    assert_eq!(result, "ACC:false:false:req-42:report.pdf");
+    // Only the accepted PDF was committed; rejected HTML/500 responses were aborted before commit.
+    let saved = store.list(Some("docs")).expect("list");
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].name, "report.pdf");
+}

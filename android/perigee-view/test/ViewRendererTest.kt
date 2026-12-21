@@ -1378,7 +1378,7 @@ class ViewRendererTest {
         )
         assertEquals("tnum", resolved.fontFeatureSettings)
 
-        // Full 38-control registry swaps cleanly to Material 3 Expressive and back.
+        // Full 46-control registry swaps cleanly to Material 3 Expressive and back.
         val registry = ViewPlatformRegistry(
             plugins = listOf(ViewBuiltinsPlugin(), Material3ViewPlugin(), RetroViewPlugin()),
             design = ViewBuiltinsPlugin.DESIGN,
@@ -1387,7 +1387,7 @@ class ViewRendererTest {
             .filter { it.design == ViewBuiltinsPlugin.DESIGN }
             .sortedBy { it.component }
             .map { ComponentChoice(it.component, it.id) }
-        assertEquals(38, choices.size)
+        assertEquals(46, choices.size)
 
         val m3 = registry.resolve(choices, design = Material3ViewPlugin.DESIGN).associate { it.codec.name to it.id }
         assertEquals(Material3ViewPlugin.APP_BAR, m3["@perigee/app-bar"])
@@ -2321,5 +2321,11 @@ class ViewRendererTest {
         assertTrue(sharedTransforms.ripple)
         assertEquals(dev.perigee.api.TransitionPreset.FastSpatial, sharedTransforms.transition)
         assertEquals(0.95, sharedTransforms.pressedScale)
+
+        // Phase 3b: badge formatting and M3E component resolution.
+        assertEquals(null, formatBadgeText("", null, 99))
+        assertEquals("7", formatBadgeText("", 7, 99))
+        assertEquals("99+", formatBadgeText("", 120, 99))
+        assertEquals("NEW", formatBadgeText("NEW", 5, 99))
     }
 }

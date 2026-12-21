@@ -1,0 +1,23 @@
+{
+  "component": "@perigee/tooltip",
+  "luau": "Tooltip",
+  "version": "1.0",
+  "doc": "Material 3 plain or rich tooltip overlay.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": "overlay",
+  "a11y": { "role": "text", "name_from": "text" },
+  "behaviors": ["overlay", "tooltip"],
+  "props": [
+    { "id": 1, "name": "open", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 2, "name": "text", "type": "string", "default": "", "effect": "paint" },
+    { "id": 3, "name": "rich_title", "type": "string", "default": "", "effect": "paint" },
+    { "id": 4, "name": "action_label", "type": "string", "default": "", "effect": "paint" },
+    { "id": 5, "name": "anchor_x", "type": { "number": { "min": -100000, "max": 100000 } }, "default": 0, "effect": "paint" },
+    { "id": 6, "name": "anchor_y", "type": { "number": { "min": -100000, "max": 100000 } }, "default": 0, "effect": "paint" }
+  ],
+  "events": [
+    { "id": 1, "name": "on_dismiss" },
+    { "id": 2, "name": "on_action" }
+  ]
+}

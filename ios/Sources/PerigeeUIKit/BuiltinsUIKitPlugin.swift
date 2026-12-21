@@ -53,6 +53,14 @@ public final class BuiltinsUIKitPlugin: UIKitPerigeePlugin {
         registrar.component(WebUIKitBinding())
         registrar.component(CanvasUIKitBinding())
         registrar.component(OverlayUIKitBinding())
+        registrar.component(CardUIKitBinding())
+        registrar.component(BadgeUIKitBinding())
+        registrar.component(DividerUIKitBinding())
+        registrar.component(ListItemUIKitBinding())
+        registrar.component(TooltipUIKitBinding())
+        registrar.component(NavigationDrawerUIKitBinding())
+        registrar.component(BottomAppBarUIKitBinding())
+        registrar.component(CarouselUIKitBinding())
     }
 }
 
@@ -952,6 +960,7 @@ public final class PerigeeButtonView: UIButton {
 
     private let chromeLayer = CALayer()
     private let buttonTitleView: PerigeeButtonTitleView
+    private let loadingIndicator = UIActivityIndicatorView(style: .medium)
     private var pressHandler: (() -> Void)?
     private let isRetro: Bool
     private var currentProps = ButtonProps()
@@ -969,6 +978,9 @@ public final class PerigeeButtonView: UIButton {
         glassBackdrop.isHidden = true
         insertSubview(glassBackdrop, at: 0)
         addSubview(buttonTitleView)
+        loadingIndicator.hidesWhenStopped = true
+        loadingIndicator.isUserInteractionEnabled = false
+        addSubview(loadingIndicator)
         addTarget(self, action: #selector(handleTouchUpInside), for: .touchUpInside)
     }
 
@@ -1021,6 +1033,7 @@ public final class PerigeeButtonView: UIButton {
         glassBackdrop.layer.cornerRadius = cornerRadius
         let insetX: CGFloat = min(isRetro ? 10 : 8, bounds.width / 4)
         buttonTitleView.frame = bounds.insetBy(dx: insetX, dy: 2)
+        loadingIndicator.center = CGPoint(x: bounds.midX, y: bounds.midY)
     }
 
     public func resetDiagnostics() {
@@ -1167,17 +1180,31 @@ public final class PerigeeButtonView: UIButton {
     func configure(props: ButtonProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
         currentProps = props
         displayScale = node.surroundings?.displayScale ?? 1.0
-        isEnabled = !props.disabled
+        let interactive = !props.disabled && !props.loading
+        isEnabled = interactive
         pressHandler = {
-            if !props.disabled {
+            if !props.disabled && !props.loading {
                 emitter.emit(ButtonCodec.onPress())
             }
         }
 
-        let colors = resolveColors(props: props, theme: theme)
+        let baseColors = resolveColors(props: props, theme: theme)
+        let colors = ResolvedColors(
+            background: props.containerColor.map { theme.resolve($0) } ?? baseColors.background,
+            foreground: props.contentColor.map { theme.resolve($0) } ?? baseColors.foreground,
+            stroke: baseColors.stroke,
+            glassTint: baseColors.glassTint
+        )
         let cornerRadius = resolvedCornerRadius(for: props, boundsSize: bounds.size)
         buttonTitleView.iconName = props.icon
         buttonTitleView.iconFilled = props.checked
+        buttonTitleView.isHidden = props.loading
+        loadingIndicator.color = colors.foreground
+        if props.loading {
+            if !loadingIndicator.isAnimating { loadingIndicator.startAnimating() }
+        } else if loadingIndicator.isAnimating {
+            loadingIndicator.stopAnimating()
+        }
         buttonTitleView.fontSizePt = resolvedFontSize(for: props.size).map { $0 * displayScale }
             ?? (displayScale == 1.0 ? nil : 15.0 * displayScale)
         let borderWidth: CGFloat = (isRetro
@@ -1589,7 +1616,11 @@ public final class ScrollUIKitBinding: UIKitComponentBinding {
             axis: scope.props.axis,
             stickyRaw: scope.props.stickyIndices,
             onScroll: scope.emitter.handles(ScrollEvents.onScroll)
-                ? { x, y, dx, dy in scope.emitter.emit(ScrollCodec.onScroll(x: x, y: y, dx: dx, dy: dy)) }
+                ? { [weak scroll] x, y, dx, dy in
+                    let vh = Double(scroll?.bounds.height ?? 0)
+                    let ch = Double(scroll?.contentSize.height ?? 0)
+                    scope.emitter.emit(ScrollCodec.onScroll(x: x, y: y, dx: dx, dy: dy, viewportHeight: vh, contentHeight: ch))
+                }
                 : nil
         )
         scroll.configureRefresh(
@@ -2121,8 +2152,43 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
         if placeholder != effectivePlaceholder {
             placeholder = effectivePlaceholder
         }
-        if isSecureTextEntry != props.secure {
-            isSecureTextEntry = props.secure
+        if isSecureTextEntry != (props.secure || props.contentType == .password || props.contentType == .newPassword) {
+            isSecureTextEntry = props.secure || props.contentType == .password || props.contentType == .newPassword
+        }
+        switch props.variant {
+        case .borderless:
+            borderStyle = .none
+            backgroundColor = .clear
+        case .filled:
+            borderStyle = .none
+            backgroundColor = theme.resolve(.surfaceHighest, .fill)
+            layer.cornerRadius = 6
+        case .outlined:
+            borderStyle = .roundedRect
+            backgroundColor = .clear
+        }
+        switch props.contentType {
+        case .username: textContentType = .username
+        case .password: textContentType = .password
+        case .newPassword: textContentType = .newPassword
+        case .oneTimeCode: textContentType = .oneTimeCode
+        case .email: textContentType = .emailAddress; keyboardType = .emailAddress
+        case .none: textContentType = nil; keyboardType = .default
+        }
+        switch props.capitalization {
+        case .none: autocapitalizationType = .none
+        case .characters: autocapitalizationType = .allCharacters
+        case .words: autocapitalizationType = .words
+        case .sentences: autocapitalizationType = .sentences
+        }
+        autocorrectionType = props.autocorrect ? .default : .no
+        switch props.imeAction {
+        case .done: returnKeyType = .done
+        case .next: returnKeyType = .next
+        case .search: returnKeyType = .search
+        case .send: returnKeyType = .send
+        case .go: returnKeyType = .go
+        case .default: returnKeyType = .default
         }
         textColor = theme.resolve(.surface, .ink)
         tintColor = theme.resolve(.accent, .fill)
@@ -2136,6 +2202,17 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
         } else {
             leftView = nil
             leftViewMode = .never
+        }
+        if !props.trailingIcon.isEmpty, let img = PerigeeIcons.uiImage(named: props.trailingIcon, filled: false, pointSize: 16) {
+            let iv = UIImageView(image: img)
+            iv.contentMode = .center
+            iv.tintColor = props.error.isEmpty ? theme.palette.outline : theme.resolve(.critical, .fill)
+            iv.frame = CGRect(x: 0, y: 0, width: 28, height: 24)
+            rightView = iv
+            rightViewMode = .always
+        } else {
+            rightView = nil
+            rightViewMode = .never
         }
         if !props.error.isEmpty {
             layer.borderColor = theme.resolve(.critical, .fill).cgColor
@@ -2536,6 +2613,13 @@ public final class PerigeeListView: UIScrollView, UIScrollViewDelegate {
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard !isApplyingProgrammaticOffset else { return }
+        if let emitter, emitter.handles(ListEvents.onScroll) {
+            let isVert = currentProps.axis == .vertical
+            let offset = Double(isVert ? contentOffset.y : contentOffset.x)
+            let vh = Double(isVert ? bounds.height : bounds.width)
+            let ch = Double(isVert ? contentSize.height : contentSize.width)
+            emitter.emit(ListCodec.onScroll(offset: offset, viewportHeight: vh, contentHeight: ch))
+        }
         emitViewport(moving: isDragging || isDecelerating)
     }
 

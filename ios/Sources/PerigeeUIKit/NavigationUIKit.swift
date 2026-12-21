@@ -1193,7 +1193,7 @@ public final class PerigeeSheetView: UIView, UISheetPresentationControllerDelega
     public func configureSheetController(_ sheet: UISheetPresentationController) {
         sheet.detents = resolvedDetents()
         sheet.selectedDetentIdentifier = resolvedSelectedDetentIdentifier()
-        sheet.prefersGrabberVisible = true
+        sheet.prefersGrabberVisible = currentProps.showDragHandle
         sheet.prefersScrollingExpandsWhenScrolledToEdge = true
         sheet.delegate = self
     }

@@ -737,14 +737,18 @@ pub mod files {
     #[derive(Clone, Debug, PartialEq)]
     pub struct ReadArgs {
         pub id: String,
+        pub length: Option<i64>,
         pub max_bytes: Option<i64>,
+        pub offset: Option<i64>,
     }
     impl ModuleValue for ReadArgs {
         fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
             let Value::Record(mut fields) = value else { return Err(invalid()) };
             let result = Self {
                 id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
+                length: ModuleValue::from_module_value(fields.remove("length").unwrap_or(Value::Null))?,
                 max_bytes: ModuleValue::from_module_value(fields.remove("max_bytes").unwrap_or(Value::Null))?,
+                offset: ModuleValue::from_module_value(fields.remove("offset").unwrap_or(Value::Null))?,
             };
             if !fields.is_empty() { return Err(invalid()) }
             Ok(result)
@@ -752,7 +756,9 @@ pub mod files {
         fn into_module_value(self) -> Result<Value, ModuleFault> {
             let mut fields = BTreeMap::new();
             fields.insert("id".to_owned(), self.id.into_module_value()?);
+            if let Some(value) = self.length { fields.insert("length".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.max_bytes { fields.insert("max_bytes".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.offset { fields.insert("offset".to_owned(), value.into_module_value()?); }
             Ok(Value::Record(fields))
         }
     }
@@ -833,7 +839,7 @@ pub mod files {
                 ModuleOpSpec::new(2, "write", OpMode::Async).doc("Writes raw bytes (buffer) or UTF-8 text into app-owned storage and returns its persisted FileInfo.").grant("files.write"),
                 ModuleOpSpec::new(3, "list", OpMode::Sync).doc("Lists saved files in app-owned storage (optionally filtered to one logical folder), newest first."),
                 ModuleOpSpec::new(4, "info", OpMode::Sync).doc("Returns metadata for one saved file by opaque ID, or nil if not found."),
-                ModuleOpSpec::new(5, "read", OpMode::Async).doc("Reads a saved file's raw bytes into a Luau buffer under the configured read ceiling."),
+                ModuleOpSpec::new(5, "read", OpMode::Async).doc("Reads a saved file's raw bytes (or a byte range via offset/length for magic-byte sniffing) into a Luau buffer under the configured read ceiling."),
                 ModuleOpSpec::new(6, "rename", OpMode::Sync).doc("Renames a saved file's display name. Returns true if the file existed.").grant("files.write"),
                 ModuleOpSpec::new(7, "delete", OpMode::Sync).doc("Deletes a saved file from app-owned storage. Returns true if it existed.").grant("files.write"),
                 ModuleOpSpec::new(8, "export", OpMode::Async).doc("Exports a saved file to user-visible OS storage (e.g. Android Downloads / iOS Files) via the configured FileExporter.").grant("files.export"),
@@ -859,7 +865,7 @@ pub trait FilesModule {
     fn list(&mut self, cx: &mut Call<'_>, args: files::ListArgs) -> Result<files::ListResult, ModuleFault>;
     /// Returns metadata for one saved file by opaque ID, or nil if not found.
     fn info(&mut self, cx: &mut Call<'_>, args: files::InfoArgs) -> Result<files::InfoResult, ModuleFault>;
-    /// Reads a saved file's raw bytes into a Luau buffer under the configured read ceiling.
+    /// Reads a saved file's raw bytes (or a byte range via offset/length for magic-byte sniffing) into a Luau buffer under the configured read ceiling.
     fn read(&mut self, cx: &mut Call<'_>, args: files::ReadArgs) -> Result<Pending<files::ReadResult>, ModuleFault>;
     /// Renames a saved file's display name. Returns true if the file existed.
     fn rename(&mut self, cx: &mut Call<'_>, args: files::RenameArgs) -> Result<files::RenameResult, ModuleFault>;

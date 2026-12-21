@@ -703,6 +703,18 @@ impl HttpModule for HttpInstance {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| format!("dl_{}", DOWNLOAD_ID_SEQ.fetch_add(1, Ordering::Relaxed)));
 
+        let accept_status = args.accept.as_ref().and_then(|a| a.status.clone());
+        let accept_reject_mime = args
+            .accept
+            .as_ref()
+            .and_then(|a| a.reject_mime.clone())
+            .unwrap_or_default();
+        let accept_allow_mime = args
+            .accept
+            .as_ref()
+            .and_then(|a| a.allow_mime.clone())
+            .unwrap_or_default();
+
         let store_cap = usize::try_from(file_store.limits().max_file_bytes).unwrap_or(usize::MAX);
         let max_download_bytes = self.shared.max_download_bytes.min(store_cap);
         let max_redirects = self.shared.policy.max_redirects();
@@ -775,20 +787,29 @@ impl HttpModule for HttpInstance {
                 return Err(ModuleFault::cancelled("HTTP download cancelled"));
             }
 
+            let mut headers_map: BTreeMap<String, String> = BTreeMap::new();
             let mut set_cookies = Vec::new();
             let mut content_disposition: Option<String> = None;
             let mut content_type: Option<String> = None;
             for (k, v) in &response.headers {
-                if k.eq_ignore_ascii_case("set-cookie") {
+                let lower = k.to_ascii_lowercase();
+                if lower == "set-cookie" {
                     set_cookies.push(v.clone());
-                } else if k.eq_ignore_ascii_case("content-disposition")
-                    && content_disposition.is_none()
-                {
-                    content_disposition = Some(v.clone());
-                } else if k.eq_ignore_ascii_case("content-type") && content_type.is_none() {
-                    let base_mime = v.split(';').next().unwrap_or(v).trim();
-                    if !base_mime.is_empty() {
-                        content_type = Some(base_mime.to_owned());
+                } else {
+                    headers_map
+                        .entry(lower.clone())
+                        .and_modify(|existing| {
+                            existing.push_str(", ");
+                            existing.push_str(v);
+                        })
+                        .or_insert_with(|| v.clone());
+                    if lower == "content-disposition" && content_disposition.is_none() {
+                        content_disposition = Some(v.clone());
+                    } else if lower == "content-type" && content_type.is_none() {
+                        let base_mime = v.split(';').next().unwrap_or(v).trim();
+                        if !base_mime.is_empty() {
+                            content_type = Some(base_mime.to_owned());
+                        }
                     }
                 }
             }
@@ -796,6 +817,15 @@ impl HttpModule for HttpInstance {
             if !set_cookies.is_empty() {
                 let cookie_url = ParsedUrl::parse(&response.final_url).unwrap_or(parsed_url);
                 session.cookies.store_set_cookies(&cookie_url, &set_cookies);
+            }
+
+            if let Some(ref rule) = accept_status
+                && !matches_status_rule(response.status, rule)
+            {
+                sink.abort();
+                return Err(ModuleFault::denied(
+                    "HTTP download status rejected by accept.status",
+                ));
             }
 
             let resolved_name = explicit_name
@@ -808,6 +838,30 @@ impl HttpModule for HttpInstance {
                 .unwrap_or_else(|| initial_name.clone());
             let resolved_mime =
                 content_type.unwrap_or_else(|| infer_mime_type(&resolved_name).to_owned());
+            let mime_lower = resolved_mime.to_ascii_lowercase();
+            if accept_reject_mime.iter().any(|r| {
+                let pat = r.trim().to_ascii_lowercase();
+                !pat.is_empty()
+                    && (mime_lower == pat
+                        || mime_lower.starts_with(&format!("{pat};"))
+                        || mime_lower.starts_with(&pat))
+            }) {
+                sink.abort();
+                return Err(ModuleFault::denied(
+                    "HTTP download MIME rejected by accept.reject_mime",
+                ));
+            }
+            if !accept_allow_mime.is_empty()
+                && !accept_allow_mime.iter().any(|a| {
+                    let pat = a.trim().to_ascii_lowercase();
+                    !pat.is_empty() && (mime_lower == pat || mime_lower.starts_with(&pat))
+                })
+            {
+                sink.abort();
+                return Err(ModuleFault::denied(
+                    "HTTP download MIME rejected by accept.allow_mime",
+                ));
+            }
             if let Err(err) = sink.set_metadata(Some(&resolved_name), Some(&resolved_mime)) {
                 sink.abort();
                 return Err(map_file_store_error(err));
@@ -832,6 +886,7 @@ impl HttpModule for HttpInstance {
             Ok(http::DownloadResult {
                 final_url: response.final_url,
                 folder: info.folder,
+                headers: headers_map,
                 id: info.id,
                 mime_type: info.mime_type,
                 modified_ms: info.modified_ms,
@@ -871,4 +926,36 @@ impl Module for HttpModuleInstance {
     fn release_handle(&mut self, handle: HandleRef) {
         lock(&self.0.0.sessions).remove(&handle);
     }
+}
+
+fn matches_status_rule(status: u16, rule: &str) -> bool {
+    let trimmed = rule.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    for token in trimmed.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let lower = token.to_ascii_lowercase();
+        if lower.len() == 3 && lower.ends_with("xx") {
+            if let Some(d) = lower.as_bytes()[0].checked_sub(b'0')
+                && d <= 9
+            {
+                let base = u16::from(d) * 100;
+                if status >= base && status < base + 100 {
+                    return true;
+                }
+            }
+        } else if let Some((lo, hi)) = lower.split_once('-') {
+            if let (Ok(start), Ok(end)) = (lo.trim().parse::<u16>(), hi.trim().parse::<u16>())
+                && status >= start
+                && status <= end
+            {
+                return true;
+            }
+        } else if let Ok(exact) = lower.parse::<u16>()
+            && status == exact
+        {
+            return true;
+        }
+    }
+    false
 }

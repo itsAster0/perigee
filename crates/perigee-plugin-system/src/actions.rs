@@ -80,6 +80,16 @@ pub trait SystemActions: Send + Sync {
             "device owner authentication not configured".to_owned(),
         ))
     }
+
+    /// Offers to save credentials into the platform password manager. Default returns `Ok(false)`.
+    fn save_credentials(
+        &self,
+        _username: &str,
+        _password: &str,
+        _cancel: &CancelFlag,
+    ) -> Result<bool, SystemActionError> {
+        Ok(false)
+    }
 }
 
 /// Default fallback returning [`SystemActionError::Unavailable`] when no host handler is attached.
@@ -202,6 +212,9 @@ pub enum RecordedSystemCall {
     ConfirmDeviceOwner {
         reason: String,
     },
+    SaveCredentials {
+        username: String,
+    },
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -319,6 +332,21 @@ impl SystemActions for MockSystemActions {
         }
         lock(&self.recorded).push(RecordedSystemCall::ConfirmDeviceOwner {
             reason: reason.to_owned(),
+        });
+        Ok(*lock(&self.auth_result))
+    }
+
+    fn save_credentials(
+        &self,
+        username: &str,
+        _password: &str,
+        cancel: &CancelFlag,
+    ) -> Result<bool, SystemActionError> {
+        if cancel.is_cancelled() {
+            return Err(SystemActionError::Cancelled);
+        }
+        lock(&self.recorded).push(RecordedSystemCall::SaveCredentials {
+            username: username.to_owned(),
         });
         Ok(*lock(&self.auth_result))
     }

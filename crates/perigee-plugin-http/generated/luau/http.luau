@@ -58,6 +58,7 @@ export type ClearCookiesArgs = {
 export type ClearCookiesResult = boolean
 
 export type DownloadArgs = {
+	read accept: { read allow_mime: { string }?, read reject_mime: { string }?, read status: string? }?,
 	read body: string?,
 	read body_base64: string?,
 	read download_id: string?,
@@ -72,7 +73,7 @@ export type DownloadArgs = {
 	read url: string,
 }
 
-export type DownloadResult = { read final_url: string, read folder: string, read id: string, read mime_type: string, read modified_ms: number, read name: string, read size_bytes: number, read status: number }
+export type DownloadResult = { read final_url: string, read folder: string, read headers: { [string]: string }, read id: string, read mime_type: string, read modified_ms: number, read name: string, read size_bytes: number, read status: number }
 
 export type DownloadProgressArgs = {
 	read download_id: string?,

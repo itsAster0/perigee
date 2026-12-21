@@ -17,6 +17,8 @@ import dev.perigee.api.UnknownPropException
 
 public enum class AppBarSize { Small, Medium, Large }
 
+public enum class AppBarScrollBehavior { Pinned, EnterAlways, ExitUntilCollapsed }
+
 /** A top app bar: small, or a medium or large flexible bar with the title below its actions. */
 public data class AppBarProps(
     val title: String = "",
@@ -29,12 +31,16 @@ public data class AppBarProps(
     val actions: String = "",
     val actionLabels: String = "",
     val scrolled: Boolean = false,
+    val scrollBehavior: AppBarScrollBehavior = AppBarScrollBehavior.Pinned,
+    val collapseProgress: Double = 0.0,
+    val containerColor: ColorValue? = null,
+    val titleColor: ColorValue? = null,
 )
 
 public object AppBarCodec : ComponentCodec<AppBarProps> {
     override val name: String = "@perigee/app-bar"
     override val version: String = "1.0"
-    override val fingerprint: Long = 3794835049389089560L
+    override val fingerprint: Long = 7934768664020789381L
     override val initial: AppBarProps = AppBarProps()
     public const val ON_NAVIGATE: Int = 1
     public const val ON_ACTION: Int = 2
@@ -50,6 +56,10 @@ public object AppBarCodec : ComponentCodec<AppBarProps> {
         8 -> props.copy(actions = value.string())
         9 -> props.copy(actionLabels = value.string())
         10 -> props.copy(scrolled = value.bool())
+        11 -> props.copy(scrollBehavior = value.choice(AppBarScrollBehavior.entries))
+        12 -> props.copy(collapseProgress = value.number())
+        13 -> props.copy(containerColor = value.color())
+        14 -> props.copy(titleColor = value.color())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -64,12 +74,90 @@ public object AppBarCodec : ComponentCodec<AppBarProps> {
         8 -> props.copy(actions = initial.actions)
         9 -> props.copy(actionLabels = initial.actionLabels)
         10 -> props.copy(scrolled = initial.scrolled)
+        11 -> props.copy(scrollBehavior = initial.scrollBehavior)
+        12 -> props.copy(collapseProgress = initial.collapseProgress)
+        13 -> props.copy(containerColor = initial.containerColor)
+        14 -> props.copy(titleColor = initial.titleColor)
         else -> throw UnknownPropException(name, id)
     }
 
     public fun onNavigate(): EventPayload = EventPayload.of(ON_NAVIGATE)
 
     public fun onAction(index: Int): EventPayload = EventPayload.of(ON_ACTION, 1 to index)
+}
+
+/** Material 3 notification badge (dot or numeric/text pill). */
+public data class BadgeProps(
+    val text: String = "",
+    val count: Int? = null,
+    val maxCount: Int = 99,
+    val containerColor: ColorValue? = null,
+    val contentColor: ColorValue? = null,
+)
+
+public object BadgeCodec : ComponentCodec<BadgeProps> {
+    override val name: String = "@perigee/badge"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 58509266876876107L
+    override val initial: BadgeProps = BadgeProps()
+
+    override fun set(props: BadgeProps, id: Int, value: PropValue): BadgeProps = when (id) {
+        1 -> props.copy(text = value.string())
+        2 -> props.copy(count = value.int())
+        3 -> props.copy(maxCount = value.int())
+        4 -> props.copy(containerColor = value.color())
+        5 -> props.copy(contentColor = value.color())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: BadgeProps, id: Int): BadgeProps = when (id) {
+        1 -> props.copy(text = initial.text)
+        2 -> props.copy(count = initial.count)
+        3 -> props.copy(maxCount = initial.maxCount)
+        4 -> props.copy(containerColor = initial.containerColor)
+        5 -> props.copy(contentColor = initial.contentColor)
+        else -> throw UnknownPropException(name, id)
+    }
+}
+
+/** Material 3 bottom app bar hosting leading icon actions and an optional trailing FAB. */
+public data class BottomAppBarProps(
+    val actions: String = "",
+    val actionIcons: String = "",
+    val fabIcon: String = "",
+    val fabLabel: String = "",
+    val containerColor: ColorValue? = null,
+)
+
+public object BottomAppBarCodec : ComponentCodec<BottomAppBarProps> {
+    override val name: String = "@perigee/bottom-app-bar"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 4388717926148197408L
+    override val initial: BottomAppBarProps = BottomAppBarProps()
+    public const val ON_ACTION: Int = 1
+    public const val ON_FAB_PRESS: Int = 2
+
+    override fun set(props: BottomAppBarProps, id: Int, value: PropValue): BottomAppBarProps = when (id) {
+        1 -> props.copy(actions = value.string())
+        2 -> props.copy(actionIcons = value.string())
+        3 -> props.copy(fabIcon = value.string())
+        4 -> props.copy(fabLabel = value.string())
+        5 -> props.copy(containerColor = value.color())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: BottomAppBarProps, id: Int): BottomAppBarProps = when (id) {
+        1 -> props.copy(actions = initial.actions)
+        2 -> props.copy(actionIcons = initial.actionIcons)
+        3 -> props.copy(fabIcon = initial.fabIcon)
+        4 -> props.copy(fabLabel = initial.fabLabel)
+        5 -> props.copy(containerColor = initial.containerColor)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onAction(index: Int): EventPayload = EventPayload.of(ON_ACTION, 1 to index)
+
+    public fun onFabPress(): EventPayload = EventPayload.of(ON_FAB_PRESS)
 }
 
 public enum class ButtonVariant { Filled, Tonal, Outlined, Plain }
@@ -89,12 +177,16 @@ public data class ButtonProps(
     val icon: String = "",
     val checked: Boolean = false,
     val toggle: Boolean = false,
+    val loading: Boolean = false,
+    val containerColor: ColorValue? = null,
+    val contentColor: ColorValue? = null,
+    val pressedRadius: Double? = null,
 )
 
 public object ButtonCodec : ComponentCodec<ButtonProps> {
     override val name: String = "@perigee/button"
     override val version: String = "1.0"
-    override val fingerprint: Long = 5549574137795498198L
+    override val fingerprint: Long = 4861070352922627990L
     override val initial: ButtonProps = ButtonProps()
     public const val ON_PRESS: Int = 1
 
@@ -108,6 +200,10 @@ public object ButtonCodec : ComponentCodec<ButtonProps> {
         7 -> props.copy(icon = value.string())
         8 -> props.copy(checked = value.bool())
         9 -> props.copy(toggle = value.bool())
+        10 -> props.copy(loading = value.bool())
+        11 -> props.copy(containerColor = value.color())
+        12 -> props.copy(contentColor = value.color())
+        13 -> props.copy(pressedRadius = value.number())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -121,6 +217,10 @@ public object ButtonCodec : ComponentCodec<ButtonProps> {
         7 -> props.copy(icon = initial.icon)
         8 -> props.copy(checked = initial.checked)
         9 -> props.copy(toggle = initial.toggle)
+        10 -> props.copy(loading = initial.loading)
+        11 -> props.copy(containerColor = initial.containerColor)
+        12 -> props.copy(contentColor = initial.contentColor)
+        13 -> props.copy(pressedRadius = initial.pressedRadius)
         else -> throw UnknownPropException(name, id)
     }
 
@@ -221,6 +321,70 @@ public object CanvasCodec : ComponentCodec<CanvasProps> {
     }
 }
 
+public enum class CardVariant { Filled, Elevated, Outlined }
+
+/** Material 3 Expressive surface card (elevated, filled, or outlined) with optional press interaction. */
+public data class CardProps(
+    val variant: CardVariant = CardVariant.Filled,
+    val disabled: Boolean = false,
+    val containerColor: ColorValue? = null,
+)
+
+public object CardCodec : ComponentCodec<CardProps> {
+    override val name: String = "@perigee/card"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 7117034047209481897L
+    override val initial: CardProps = CardProps()
+    public const val ON_PRESS: Int = 1
+
+    override fun set(props: CardProps, id: Int, value: PropValue): CardProps = when (id) {
+        1 -> props.copy(variant = value.choice(CardVariant.entries))
+        2 -> props.copy(disabled = value.bool())
+        3 -> props.copy(containerColor = value.color())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: CardProps, id: Int): CardProps = when (id) {
+        1 -> props.copy(variant = initial.variant)
+        2 -> props.copy(disabled = initial.disabled)
+        3 -> props.copy(containerColor = initial.containerColor)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onPress(): EventPayload = EventPayload.of(ON_PRESS)
+}
+
+/** Material 3 Expressive horizontally snapping multi-browse carousel container. */
+public data class CarouselProps(
+    val itemWidth: Double = 240.0,
+    val itemSpacing: Double = 8.0,
+    val selectedIndex: Int = 0,
+)
+
+public object CarouselCodec : ComponentCodec<CarouselProps> {
+    override val name: String = "@perigee/carousel"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 2409580663476560928L
+    override val initial: CarouselProps = CarouselProps()
+    public const val ON_SELECT: Int = 1
+
+    override fun set(props: CarouselProps, id: Int, value: PropValue): CarouselProps = when (id) {
+        1 -> props.copy(itemWidth = value.number())
+        2 -> props.copy(itemSpacing = value.number())
+        3 -> props.copy(selectedIndex = value.int())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: CarouselProps, id: Int): CarouselProps = when (id) {
+        1 -> props.copy(itemWidth = initial.itemWidth)
+        2 -> props.copy(itemSpacing = initial.itemSpacing)
+        3 -> props.copy(selectedIndex = initial.selectedIndex)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onSelect(index: Int): EventPayload = EventPayload.of(ON_SELECT, 1 to index)
+}
+
 public enum class CheckboxChecked { Off, On, Mixed }
 
 public enum class CheckboxOnChangeChecked { Off, On, Mixed }
@@ -230,12 +394,14 @@ public data class CheckboxProps(
     val checked: CheckboxChecked = CheckboxChecked.Off,
     val disabled: Boolean = false,
     val label: String? = null,
+    val checkedColor: ColorValue? = null,
+    val uncheckedColor: ColorValue? = null,
 )
 
 public object CheckboxCodec : ComponentCodec<CheckboxProps> {
     override val name: String = "@perigee/checkbox"
     override val version: String = "1.0"
-    override val fingerprint: Long = 2857513110810506601L
+    override val fingerprint: Long = 6632520915887467822L
     override val initial: CheckboxProps = CheckboxProps()
     public const val ON_CHANGE: Int = 1
 
@@ -243,6 +409,8 @@ public object CheckboxCodec : ComponentCodec<CheckboxProps> {
         1 -> props.copy(checked = value.choice(CheckboxChecked.entries))
         2 -> props.copy(disabled = value.bool())
         3 -> props.copy(label = value.string())
+        4 -> props.copy(checkedColor = value.color())
+        5 -> props.copy(uncheckedColor = value.color())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -250,6 +418,8 @@ public object CheckboxCodec : ComponentCodec<CheckboxProps> {
         1 -> props.copy(checked = initial.checked)
         2 -> props.copy(disabled = initial.disabled)
         3 -> props.copy(label = initial.label)
+        4 -> props.copy(checkedColor = initial.checkedColor)
+        5 -> props.copy(uncheckedColor = initial.uncheckedColor)
         else -> throw UnknownPropException(name, id)
     }
 
@@ -333,6 +503,42 @@ public object DialogCodec : ComponentCodec<DialogProps> {
     public fun onDismiss(): EventPayload = EventPayload.of(ON_DISMISS)
 
     public fun onBackBlocked(): EventPayload = EventPayload.of(ON_BACK_BLOCKED)
+}
+
+public enum class DividerOrientation { Horizontal, Vertical }
+
+/** Material 3 horizontal or vertical hairline separator. */
+public data class DividerProps(
+    val orientation: DividerOrientation = DividerOrientation.Horizontal,
+    val thickness: Double = 1.0,
+    val insetStart: Double = 0.0,
+    val insetEnd: Double = 0.0,
+    val color: ColorValue? = null,
+)
+
+public object DividerCodec : ComponentCodec<DividerProps> {
+    override val name: String = "@perigee/divider"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 5783796846255090707L
+    override val initial: DividerProps = DividerProps()
+
+    override fun set(props: DividerProps, id: Int, value: PropValue): DividerProps = when (id) {
+        1 -> props.copy(orientation = value.choice(DividerOrientation.entries))
+        2 -> props.copy(thickness = value.number())
+        3 -> props.copy(insetStart = value.number())
+        4 -> props.copy(insetEnd = value.number())
+        5 -> props.copy(color = value.color())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: DividerProps, id: Int): DividerProps = when (id) {
+        1 -> props.copy(orientation = initial.orientation)
+        2 -> props.copy(thickness = initial.thickness)
+        3 -> props.copy(insetStart = initial.insetStart)
+        4 -> props.copy(insetEnd = initial.insetEnd)
+        5 -> props.copy(color = initial.color)
+        else -> throw UnknownPropException(name, id)
+    }
 }
 
 public enum class FabSize { Small, Baseline, Medium, Large }
@@ -576,15 +782,17 @@ public data class ListProps(
     val viewportTop: Double = 0.0,
     val scrollRevision: Int = 0,
     val refreshing: Boolean = false,
+    val stickyIndices: String = "",
 )
 
 public object ListCodec : ComponentCodec<ListProps> {
     override val name: String = "@perigee/list"
     override val version: String = "1.0"
-    override val fingerprint: Long = 6966640607249525814L
+    override val fingerprint: Long = 7022276474252115193L
     override val initial: ListProps = ListProps()
     public const val ON_VIEWPORT: Int = 1
     public const val ON_REFRESH: Int = 2
+    public const val ON_SCROLL: Int = 3
 
     override fun set(props: ListProps, id: Int, value: PropValue): ListProps = when (id) {
         1 -> props.copy(estimatedRowHeight = value.number())
@@ -596,6 +804,7 @@ public object ListCodec : ComponentCodec<ListProps> {
         7 -> props.copy(viewportTop = value.number())
         8 -> props.copy(scrollRevision = value.int())
         9 -> props.copy(refreshing = value.bool())
+        10 -> props.copy(stickyIndices = value.string())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -609,12 +818,61 @@ public object ListCodec : ComponentCodec<ListProps> {
         7 -> props.copy(viewportTop = initial.viewportTop)
         8 -> props.copy(scrollRevision = initial.scrollRevision)
         9 -> props.copy(refreshing = initial.refreshing)
+        10 -> props.copy(stickyIndices = initial.stickyIndices)
         else -> throw UnknownPropException(name, id)
     }
 
     public fun onViewport(topPx: Int, heightPx: Int, velocity: Double, density: Double? = null, overscan: Int? = null, scrollRevision: Int? = null, crossPx: Int? = null): EventPayload = EventPayload.of(ON_VIEWPORT, 1 to topPx, 2 to heightPx, 3 to velocity, 4 to density, 5 to overscan, 6 to scrollRevision, 7 to crossPx)
 
     public fun onRefresh(): EventPayload = EventPayload.of(ON_REFRESH)
+
+    public fun onScroll(offset: Double, viewportHeight: Double, contentHeight: Double): EventPayload = EventPayload.of(ON_SCROLL, 1 to offset, 2 to viewportHeight, 3 to contentHeight)
+}
+
+/** Material 3 Expressive list row with headline, optional overline/supporting text, leading/trailing icons, and selection state. */
+public data class ListItemProps(
+    val headline: String = "",
+    val supporting: String = "",
+    val overline: String = "",
+    val trailingText: String = "",
+    val leadingIcon: String = "",
+    val trailingIcon: String = "",
+    val selected: Boolean = false,
+    val disabled: Boolean = false,
+)
+
+public object ListItemCodec : ComponentCodec<ListItemProps> {
+    override val name: String = "@perigee/list-item"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 9042520418389483468L
+    override val initial: ListItemProps = ListItemProps()
+    public const val ON_PRESS: Int = 1
+
+    override fun set(props: ListItemProps, id: Int, value: PropValue): ListItemProps = when (id) {
+        1 -> props.copy(headline = value.string())
+        2 -> props.copy(supporting = value.string())
+        3 -> props.copy(overline = value.string())
+        4 -> props.copy(trailingText = value.string())
+        5 -> props.copy(leadingIcon = value.string())
+        6 -> props.copy(trailingIcon = value.string())
+        7 -> props.copy(selected = value.bool())
+        8 -> props.copy(disabled = value.bool())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: ListItemProps, id: Int): ListItemProps = when (id) {
+        1 -> props.copy(headline = initial.headline)
+        2 -> props.copy(supporting = initial.supporting)
+        3 -> props.copy(overline = initial.overline)
+        4 -> props.copy(trailingText = initial.trailingText)
+        5 -> props.copy(leadingIcon = initial.leadingIcon)
+        6 -> props.copy(trailingIcon = initial.trailingIcon)
+        7 -> props.copy(selected = initial.selected)
+        8 -> props.copy(disabled = initial.disabled)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onPress(): EventPayload = EventPayload.of(ON_PRESS)
 }
 
 /** An expressive morphing loading indicator with optional tonal container. */
@@ -720,6 +978,49 @@ public object NavRailCodec : ComponentCodec<NavRailProps> {
     }
 
     public fun onSelect(tab: String): EventPayload = EventPayload.of(ON_SELECT, 1 to tab)
+}
+
+/** Material 3 modal navigation drawer overlay with destination items and scrim dismissal. */
+public data class NavigationDrawerProps(
+    val open: Boolean = false,
+    val items: String = "",
+    val icons: String = "",
+    val selected: String = "",
+    val header: String = "",
+    val scrim: Boolean = true,
+)
+
+public object NavigationDrawerCodec : ComponentCodec<NavigationDrawerProps> {
+    override val name: String = "@perigee/navigation-drawer"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 5207986635879488248L
+    override val initial: NavigationDrawerProps = NavigationDrawerProps()
+    public const val ON_SELECT: Int = 1
+    public const val ON_DISMISS: Int = 2
+
+    override fun set(props: NavigationDrawerProps, id: Int, value: PropValue): NavigationDrawerProps = when (id) {
+        1 -> props.copy(open = value.bool())
+        2 -> props.copy(items = value.string())
+        3 -> props.copy(icons = value.string())
+        4 -> props.copy(selected = value.string())
+        5 -> props.copy(header = value.string())
+        6 -> props.copy(scrim = value.bool())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: NavigationDrawerProps, id: Int): NavigationDrawerProps = when (id) {
+        1 -> props.copy(open = initial.open)
+        2 -> props.copy(items = initial.items)
+        3 -> props.copy(icons = initial.icons)
+        4 -> props.copy(selected = initial.selected)
+        5 -> props.copy(header = initial.header)
+        6 -> props.copy(scrim = initial.scrim)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onSelect(item: String): EventPayload = EventPayload.of(ON_SELECT, 1 to item)
+
+    public fun onDismiss(): EventPayload = EventPayload.of(ON_DISMISS)
 }
 
 public enum class OverlayPlacement { Center, Top, Bottom, Anchor }
@@ -895,12 +1196,13 @@ public data class ProgressProps(
     val threshold: Double? = null,
     val trackColor: ColorValue? = null,
     val strokeWidth: Double? = null,
+    val animate: Boolean = true,
 )
 
 public object ProgressCodec : ComponentCodec<ProgressProps> {
     override val name: String = "@perigee/progress"
     override val version: String = "1.0"
-    override val fingerprint: Long = 3384666435932664469L
+    override val fingerprint: Long = 5522409295926637757L
     override val initial: ProgressProps = ProgressProps()
 
     override fun set(props: ProgressProps, id: Int, value: PropValue): ProgressProps = when (id) {
@@ -913,6 +1215,7 @@ public object ProgressCodec : ComponentCodec<ProgressProps> {
         7 -> props.copy(threshold = value.number())
         8 -> props.copy(trackColor = value.color())
         9 -> props.copy(strokeWidth = value.number())
+        10 -> props.copy(animate = value.bool())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -926,6 +1229,7 @@ public object ProgressCodec : ComponentCodec<ProgressProps> {
         7 -> props.copy(threshold = initial.threshold)
         8 -> props.copy(trackColor = initial.trackColor)
         9 -> props.copy(strokeWidth = initial.strokeWidth)
+        10 -> props.copy(animate = initial.animate)
         else -> throw UnknownPropException(name, id)
     }
 }
@@ -1016,7 +1320,7 @@ public data class ScrollProps(
 public object ScrollCodec : ComponentCodec<ScrollProps> {
     override val name: String = "@perigee/scroll"
     override val version: String = "1.0"
-    override val fingerprint: Long = 4683556281257402990L
+    override val fingerprint: Long = 956245762090341850L
     override val initial: ScrollProps = ScrollProps()
     public const val ON_REFRESH: Int = 1
     public const val ON_SCROLL: Int = 2
@@ -1039,7 +1343,7 @@ public object ScrollCodec : ComponentCodec<ScrollProps> {
 
     public fun onRefresh(): EventPayload = EventPayload.of(ON_REFRESH)
 
-    public fun onScroll(x: Double, y: Double, dx: Double, dy: Double): EventPayload = EventPayload.of(ON_SCROLL, 1 to x, 2 to y, 3 to dx, 4 to dy)
+    public fun onScroll(x: Double, y: Double, dx: Double, dy: Double, viewportHeight: Double? = null, contentHeight: Double? = null): EventPayload = EventPayload.of(ON_SCROLL, 1 to x, 2 to y, 3 to dx, 4 to dy, 5 to viewportHeight, 6 to contentHeight)
 }
 
 /** A native pill search field with leading search icon and clear action. */
@@ -1132,12 +1436,15 @@ public data class SheetProps(
     val open: Boolean = false,
     val detent: SheetDetent = SheetDetent.Medium,
     val canDismiss: Boolean = true,
+    val showDragHandle: Boolean = true,
+    val scrimColor: ColorValue? = null,
+    val containerColor: ColorValue? = null,
 )
 
 public object SheetCodec : ComponentCodec<SheetProps> {
     override val name: String = "@perigee/sheet"
     override val version: String = "1.0"
-    override val fingerprint: Long = 9206940799680273935L
+    override val fingerprint: Long = 8990159619345788231L
     override val initial: SheetProps = SheetProps()
     public const val ON_DISMISS: Int = 1
     public const val ON_BACK_BLOCKED: Int = 2
@@ -1146,6 +1453,9 @@ public object SheetCodec : ComponentCodec<SheetProps> {
         1 -> props.copy(open = value.bool())
         2 -> props.copy(detent = value.choice(SheetDetent.entries))
         3 -> props.copy(canDismiss = value.bool())
+        4 -> props.copy(showDragHandle = value.bool())
+        5 -> props.copy(scrimColor = value.color())
+        6 -> props.copy(containerColor = value.color())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1153,6 +1463,9 @@ public object SheetCodec : ComponentCodec<SheetProps> {
         1 -> props.copy(open = initial.open)
         2 -> props.copy(detent = initial.detent)
         3 -> props.copy(canDismiss = initial.canDismiss)
+        4 -> props.copy(showDragHandle = initial.showDragHandle)
+        5 -> props.copy(scrimColor = initial.scrimColor)
+        6 -> props.copy(containerColor = initial.containerColor)
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1173,12 +1486,16 @@ public data class SliderProps(
     val size: SliderSize = SliderSize.Xsmall,
     val centered: Boolean = false,
     val start: Double? = null,
+    val showTicks: Boolean = true,
+    val showLabel: Boolean = false,
+    val activeColor: ColorValue? = null,
+    val inactiveColor: ColorValue? = null,
 )
 
 public object SliderCodec : ComponentCodec<SliderProps> {
     override val name: String = "@perigee/slider"
     override val version: String = "1.0"
-    override val fingerprint: Long = 8106388813602981249L
+    override val fingerprint: Long = 4782017558856648838L
     override val initial: SliderProps = SliderProps()
     public const val ON_CHANGE: Int = 1
     public const val ON_COMMIT: Int = 2
@@ -1193,6 +1510,10 @@ public object SliderCodec : ComponentCodec<SliderProps> {
         6 -> props.copy(size = value.choice(SliderSize.entries))
         7 -> props.copy(centered = value.bool())
         8 -> props.copy(start = value.number())
+        9 -> props.copy(showTicks = value.bool())
+        10 -> props.copy(showLabel = value.bool())
+        11 -> props.copy(activeColor = value.color())
+        12 -> props.copy(inactiveColor = value.color())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1205,6 +1526,10 @@ public object SliderCodec : ComponentCodec<SliderProps> {
         6 -> props.copy(size = initial.size)
         7 -> props.copy(centered = initial.centered)
         8 -> props.copy(start = initial.start)
+        9 -> props.copy(showTicks = initial.showTicks)
+        10 -> props.copy(showLabel = initial.showLabel)
+        11 -> props.copy(activeColor = initial.activeColor)
+        12 -> props.copy(inactiveColor = initial.inactiveColor)
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1340,12 +1665,16 @@ public data class SwitchProps(
     val checked: Boolean = false,
     val disabled: Boolean = false,
     val label: String? = null,
+    val checkedIcon: String = "",
+    val uncheckedIcon: String = "",
+    val checkedTrackColor: ColorValue? = null,
+    val uncheckedTrackColor: ColorValue? = null,
 )
 
 public object SwitchCodec : ComponentCodec<SwitchProps> {
     override val name: String = "@perigee/switch"
     override val version: String = "1.0"
-    override val fingerprint: Long = 5737317137957118336L
+    override val fingerprint: Long = 4509872947782764497L
     override val initial: SwitchProps = SwitchProps()
     public const val ON_CHANGE: Int = 1
 
@@ -1353,6 +1682,10 @@ public object SwitchCodec : ComponentCodec<SwitchProps> {
         1 -> props.copy(checked = value.bool())
         2 -> props.copy(disabled = value.bool())
         3 -> props.copy(label = value.string())
+        4 -> props.copy(checkedIcon = value.string())
+        5 -> props.copy(uncheckedIcon = value.string())
+        6 -> props.copy(checkedTrackColor = value.color())
+        7 -> props.copy(uncheckedTrackColor = value.color())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1360,6 +1693,10 @@ public object SwitchCodec : ComponentCodec<SwitchProps> {
         1 -> props.copy(checked = initial.checked)
         2 -> props.copy(disabled = initial.disabled)
         3 -> props.copy(label = initial.label)
+        4 -> props.copy(checkedIcon = initial.checkedIcon)
+        5 -> props.copy(uncheckedIcon = initial.uncheckedIcon)
+        6 -> props.copy(checkedTrackColor = initial.checkedTrackColor)
+        7 -> props.copy(uncheckedTrackColor = initial.uncheckedTrackColor)
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1478,6 +1815,14 @@ public object TextCodec : ComponentCodec<TextProps> {
     }
 }
 
+public enum class TextInputVariant { Outlined, Filled, Borderless }
+
+public enum class TextInputContentType { None, Username, Password, NewPassword, OneTimeCode, Email }
+
+public enum class TextInputCapitalization { Sentences, None, Words, Characters }
+
+public enum class TextInputImeAction { Default, Done, Next, Search, Send, Go }
+
 /** A native text editor that owns composition, cursor and selection. */
 public data class TextInputProps(
     val value: String = "",
@@ -1489,12 +1834,21 @@ public data class TextInputProps(
     val label: String = "",
     val error: String = "",
     val leadingIcon: String = "",
+    val variant: TextInputVariant = TextInputVariant.Outlined,
+    val contentType: TextInputContentType = TextInputContentType.None,
+    val capitalization: TextInputCapitalization = TextInputCapitalization.Sentences,
+    val autocorrect: Boolean = true,
+    val imeAction: TextInputImeAction = TextInputImeAction.Default,
+    val trailingIcon: String = "",
+    val supportingText: String = "",
+    val prefix: String = "",
+    val suffix: String = "",
 )
 
 public object TextInputCodec : ComponentCodec<TextInputProps> {
     override val name: String = "@perigee/text-input"
     override val version: String = "1.0"
-    override val fingerprint: Long = 4984170875971942203L
+    override val fingerprint: Long = 1932098047926043148L
     override val initial: TextInputProps = TextInputProps()
     public const val ON_EDIT: Int = 1
     public const val ON_SUBMIT: Int = 2
@@ -1509,6 +1863,15 @@ public object TextInputCodec : ComponentCodec<TextInputProps> {
         7 -> props.copy(label = value.string())
         8 -> props.copy(error = value.string())
         9 -> props.copy(leadingIcon = value.string())
+        10 -> props.copy(variant = value.choice(TextInputVariant.entries))
+        11 -> props.copy(contentType = value.choice(TextInputContentType.entries))
+        12 -> props.copy(capitalization = value.choice(TextInputCapitalization.entries))
+        13 -> props.copy(autocorrect = value.bool())
+        14 -> props.copy(imeAction = value.choice(TextInputImeAction.entries))
+        15 -> props.copy(trailingIcon = value.string())
+        16 -> props.copy(supportingText = value.string())
+        17 -> props.copy(prefix = value.string())
+        18 -> props.copy(suffix = value.string())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1522,12 +1885,64 @@ public object TextInputCodec : ComponentCodec<TextInputProps> {
         7 -> props.copy(label = initial.label)
         8 -> props.copy(error = initial.error)
         9 -> props.copy(leadingIcon = initial.leadingIcon)
+        10 -> props.copy(variant = initial.variant)
+        11 -> props.copy(contentType = initial.contentType)
+        12 -> props.copy(capitalization = initial.capitalization)
+        13 -> props.copy(autocorrect = initial.autocorrect)
+        14 -> props.copy(imeAction = initial.imeAction)
+        15 -> props.copy(trailingIcon = initial.trailingIcon)
+        16 -> props.copy(supportingText = initial.supportingText)
+        17 -> props.copy(prefix = initial.prefix)
+        18 -> props.copy(suffix = initial.suffix)
         else -> throw UnknownPropException(name, id)
     }
 
     public fun onEdit(text: String, seq: Int, selectionStart: Int, selectionEnd: Int): EventPayload = EventPayload.of(ON_EDIT, 1 to text, 2 to seq, 3 to selectionStart, 4 to selectionEnd)
 
     public fun onSubmit(text: String): EventPayload = EventPayload.of(ON_SUBMIT, 1 to text)
+}
+
+/** Material 3 plain or rich tooltip overlay. */
+public data class TooltipProps(
+    val open: Boolean = false,
+    val text: String = "",
+    val richTitle: String = "",
+    val actionLabel: String = "",
+    val anchorX: Double = 0.0,
+    val anchorY: Double = 0.0,
+)
+
+public object TooltipCodec : ComponentCodec<TooltipProps> {
+    override val name: String = "@perigee/tooltip"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 621163107569828272L
+    override val initial: TooltipProps = TooltipProps()
+    public const val ON_DISMISS: Int = 1
+    public const val ON_ACTION: Int = 2
+
+    override fun set(props: TooltipProps, id: Int, value: PropValue): TooltipProps = when (id) {
+        1 -> props.copy(open = value.bool())
+        2 -> props.copy(text = value.string())
+        3 -> props.copy(richTitle = value.string())
+        4 -> props.copy(actionLabel = value.string())
+        5 -> props.copy(anchorX = value.number())
+        6 -> props.copy(anchorY = value.number())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: TooltipProps, id: Int): TooltipProps = when (id) {
+        1 -> props.copy(open = initial.open)
+        2 -> props.copy(text = initial.text)
+        3 -> props.copy(richTitle = initial.richTitle)
+        4 -> props.copy(actionLabel = initial.actionLabel)
+        5 -> props.copy(anchorX = initial.anchorX)
+        6 -> props.copy(anchorY = initial.anchorY)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onDismiss(): EventPayload = EventPayload.of(ON_DISMISS)
+
+    public fun onAction(): EventPayload = EventPayload.of(ON_ACTION)
 }
 
 public enum class ViewOnPointerPhase { Down, Move, Up, Cancel }

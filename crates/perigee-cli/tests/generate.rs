@@ -1406,7 +1406,7 @@ fn component_grants_and_handle_props_generate_validate_and_fingerprint() {
         "{luau}"
     );
     assert!(
-        luau.contains("read overlay: component.Value<Handle_acme_player_overlay>?,"),
+        luau.contains("read overlay: component.Value<Handle_acme_player_overlay?>?,"),
         "{luau}"
     );
 

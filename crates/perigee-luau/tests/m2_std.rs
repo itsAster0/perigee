@@ -1407,3 +1407,125 @@ fn canvas_overlay_pressable_and_view_transforms_serialize_cleanly() {
     );
     assert!(screen.warnings().is_empty());
 }
+
+#[test]
+fn phase3b_m3e_controls_reactive_nil_progress_swap_and_design_theme() {
+    use perigee_builtins::components::{badge, button, card, progress, text_input};
+    use perigee_types::PropValue;
+
+    let table = ComponentTable::new(perigee_builtins::components::components()).expect("table");
+    let button_id = table.find(button::NAME).expect("button").0;
+    let progress_id = table.find(progress::NAME).expect("progress").0;
+    let text_input_id = table.find(text_input::NAME).expect("text_input").0;
+    let card_id = table.find(card::NAME).expect("card").0;
+    let badge_id = table.find(badge::NAME).expect("badge").0;
+
+    let mut screen = Screen::of(
+        r##"
+        local theme = ui.create_design_theme({
+            accent_hex = "#1B1C1C",
+            motion = ui.motion,
+        })
+        local prog, set_prog = ui.signal(nil :: number?)
+        local loading, set_loading = ui.signal(false)
+        local tab, set_tab = ui.signal("first")
+
+        return theme.Provider({
+            tokens = { accent_hex = "#6750A4", motion = ui.motion },
+            render = function()
+                local t = theme.use()
+                return ui.View({
+                    ui.Button({
+                        label = "Toggle",
+                        loading = loading,
+                        on_press = function()
+                            set_loading(not loading())
+                            if prog() == nil then
+                                set_prog(0.6)
+                                set_tab("second")
+                            else
+                                set_prog(nil)
+                                set_tab("first")
+                            end
+                        end,
+                    }),
+                    ui.Progress({ value = prog, variant = "linear", animate = true }),
+                    ui.TextInput({
+                        value = "",
+                        variant = "borderless",
+                        content_type = "username",
+                        capitalization = "none",
+                        autocorrect = false,
+                        ime_action = "next",
+                    }),
+                    ui.Card({
+                        variant = "outlined",
+                        ui.Badge({ count = 120, max_count = 99 }),
+                        ui.Divider({ orientation = "horizontal", thickness = 1 }),
+                        ui.ListItem({ headline = "Course", supporting = "CS101" }),
+                        ui.BottomAppBar({ action_icons = "home|search", fab_icon = "plus" }),
+                        ui.Carousel({ item_width = 200, item_spacing = 8, ui.View({}) }),
+                    }),
+                    ui.Tooltip({ open = false, text = "Tip" }),
+                    ui.NavigationDrawer({ open = false, items = "Home|Settings", selected = "Home" }),
+                    ui.Swap({
+                        key = tab,
+                        transition = t().motion.fast_effects,
+                        render = function(k)
+                            return ui.Text({ text = `tab:{k}:{t().accent_hex}` })
+                        end,
+                    }),
+                })
+            end,
+        })
+    "##,
+    );
+
+    let find_rec = |s: &Screen, kind| s.records().into_iter().find(|r| r.kind == kind).unwrap();
+    // Initially Progress.value is nil (indeterminate -> prop omitted) and Button.loading is false.
+    assert!(
+        !find_rec(&screen, progress_id)
+            .props
+            .contains_key(&progress::VALUE)
+    );
+    assert_eq!(
+        find_rec(&screen, button_id).props.get(&button::LOADING),
+        Some(&PropValue::Bool(false))
+    );
+    assert_eq!(
+        find_rec(&screen, text_input_id)
+            .props
+            .get(&text_input::VARIANT),
+        Some(&PropValue::Choice(2))
+    );
+    assert_eq!(
+        find_rec(&screen, card_id).props.get(&card::VARIANT),
+        Some(&PropValue::Choice(2))
+    );
+    assert_eq!(
+        find_rec(&screen, badge_id).props.get(&badge::COUNT),
+        Some(&PropValue::Int(120))
+    );
+    assert!(screen.texts().contains(&"tab:first:#6750A4".to_owned()));
+
+    // Pressing Toggle switches Progress to determinate 0.6, Button.loading to true, and Swap to "second".
+    screen.press("Toggle");
+    assert_eq!(
+        find_rec(&screen, progress_id).props.get(&progress::VALUE),
+        Some(&PropValue::Number(0.6))
+    );
+    assert_eq!(
+        find_rec(&screen, button_id).props.get(&button::LOADING),
+        Some(&PropValue::Bool(true))
+    );
+    assert!(screen.texts().contains(&"tab:second:#6750A4".to_owned()));
+
+    // Pressing Toggle again resets Progress.value back to nil (indeterminate)!
+    screen.press("Toggle");
+    assert!(
+        !find_rec(&screen, progress_id)
+            .props
+            .contains_key(&progress::VALUE)
+    );
+    assert!(screen.warnings().is_empty());
+}

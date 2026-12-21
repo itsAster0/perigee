@@ -9,6 +9,12 @@ public enum AppBarSize: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case large = 2
 }
 
+public enum AppBarScrollBehavior: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case pinned = 0
+    case enterAlways = 1
+    case exitUntilCollapsed = 2
+}
+
 public enum AppBarEvents {
     public static let onNavigate: UInt8 = 1
     public static let onAction: UInt8 = 2
@@ -34,6 +40,14 @@ public struct AppBarProps: Equatable, Hashable, Sendable {
     public var actionLabels: String
     /// Content is scrolled under the bar: use the raised container color.
     public var scrolled: Bool
+    /// Top app bar collapse/scroll transition behavior.
+    public var scrollBehavior: AppBarScrollBehavior
+    /// Normalized 0..1 collapse progress for medium/large titles.
+    public var collapseProgress: Double
+    /// Optional override for the app bar container fill color.
+    public var containerColor: ColorValue?
+    /// Optional override for the title and icon ink color.
+    public var titleColor: ColorValue?
 
     public init(
         title: String = "",
@@ -45,7 +59,11 @@ public struct AppBarProps: Equatable, Hashable, Sendable {
         navigationLabel: String = "",
         actions: String = "",
         actionLabels: String = "",
-        scrolled: Bool = false
+        scrolled: Bool = false,
+        scrollBehavior: AppBarScrollBehavior = AppBarScrollBehavior.pinned,
+        collapseProgress: Double = 0.0,
+        containerColor: ColorValue? = nil,
+        titleColor: ColorValue? = nil
     ) {
         self.title = title
         self.subtitle = subtitle
@@ -57,6 +75,10 @@ public struct AppBarProps: Equatable, Hashable, Sendable {
         self.actions = actions
         self.actionLabels = actionLabels
         self.scrolled = scrolled
+        self.scrollBehavior = scrollBehavior
+        self.collapseProgress = collapseProgress
+        self.containerColor = containerColor
+        self.titleColor = titleColor
     }
 }
 
@@ -65,7 +87,7 @@ public struct AppBarCodec: ComponentCodec {
 
     public let name: String = "@perigee/app-bar"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 3794835049389089560
+    public let fingerprint: UInt64 = 7934768664020789381
     public let initial: AppBarProps = AppBarProps()
 
     public init() {}
@@ -83,6 +105,10 @@ public struct AppBarCodec: ComponentCodec {
         case 8: copy.actions = try value.stringValue()
         case 9: copy.actionLabels = try value.stringValue()
         case 10: copy.scrolled = try value.boolValue()
+        case 11: copy.scrollBehavior = try value.choiceValue(AppBarScrollBehavior.allCases)
+        case 12: copy.collapseProgress = try value.numberValue()
+        case 13: copy.containerColor = try value.colorValue()
+        case 14: copy.titleColor = try value.colorValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -101,6 +127,10 @@ public struct AppBarCodec: ComponentCodec {
         case 8: copy.actions = initial.actions
         case 9: copy.actionLabels = initial.actionLabels
         case 10: copy.scrolled = initial.scrolled
+        case 11: copy.scrollBehavior = initial.scrollBehavior
+        case 12: copy.collapseProgress = initial.collapseProgress
+        case 13: copy.containerColor = initial.containerColor
+        case 14: copy.titleColor = initial.titleColor
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -114,6 +144,145 @@ public struct AppBarCodec: ComponentCodec {
         EventPayload.unchecked(event: AppBarEvents.onAction, fields: [
             1: .whole(index),
         ])
+    }
+}
+
+/// Material 3 notification badge (dot or numeric/text pill).
+public struct BadgeProps: Equatable, Hashable, Sendable {
+    /// Optional badge label text. When empty and count is unset, renders a 6dp dot badge.
+    public var text: String
+    /// Optional numeric count formatted with max_count overflow (e.g. 99+).
+    public var count: Int32?
+    public var maxCount: Int32
+    public var containerColor: ColorValue?
+    public var contentColor: ColorValue?
+
+    public init(
+        text: String = "",
+        count: Int32? = nil,
+        maxCount: Int32 = 99,
+        containerColor: ColorValue? = nil,
+        contentColor: ColorValue? = nil
+    ) {
+        self.text = text
+        self.count = count
+        self.maxCount = maxCount
+        self.containerColor = containerColor
+        self.contentColor = contentColor
+    }
+}
+
+public struct BadgeCodec: ComponentCodec {
+    public static let shared = BadgeCodec()
+
+    public let name: String = "@perigee/badge"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 58509266876876107
+    public let initial: BadgeProps = BadgeProps()
+
+    public init() {}
+
+    public func set(_ props: BadgeProps, id: UInt16, value: PropValue) throws -> BadgeProps {
+        var copy = props
+        switch id {
+        case 1: copy.text = try value.stringValue()
+        case 2: copy.count = try value.intValue()
+        case 3: copy.maxCount = try value.intValue()
+        case 4: copy.containerColor = try value.colorValue()
+        case 5: copy.contentColor = try value.colorValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: BadgeProps, id: UInt16) throws -> BadgeProps {
+        var copy = props
+        switch id {
+        case 1: copy.text = initial.text
+        case 2: copy.count = initial.count
+        case 3: copy.maxCount = initial.maxCount
+        case 4: copy.containerColor = initial.containerColor
+        case 5: copy.contentColor = initial.contentColor
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+}
+
+public enum BottomAppBarEvents {
+    public static let onAction: UInt8 = 1
+    public static let onFabPress: UInt8 = 2
+}
+
+/// Material 3 bottom app bar hosting leading icon actions and an optional trailing FAB.
+public struct BottomAppBarProps: Equatable, Hashable, Sendable {
+    /// Pipe-delimited (`|`) action accessible labels.
+    public var actions: String
+    /// Pipe-delimited (`|`) action icon names.
+    public var actionIcons: String
+    public var fabIcon: String
+    public var fabLabel: String
+    public var containerColor: ColorValue?
+
+    public init(
+        actions: String = "",
+        actionIcons: String = "",
+        fabIcon: String = "",
+        fabLabel: String = "",
+        containerColor: ColorValue? = nil
+    ) {
+        self.actions = actions
+        self.actionIcons = actionIcons
+        self.fabIcon = fabIcon
+        self.fabLabel = fabLabel
+        self.containerColor = containerColor
+    }
+}
+
+public struct BottomAppBarCodec: ComponentCodec {
+    public static let shared = BottomAppBarCodec()
+
+    public let name: String = "@perigee/bottom-app-bar"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 4388717926148197408
+    public let initial: BottomAppBarProps = BottomAppBarProps()
+
+    public init() {}
+
+    public func set(_ props: BottomAppBarProps, id: UInt16, value: PropValue) throws -> BottomAppBarProps {
+        var copy = props
+        switch id {
+        case 1: copy.actions = try value.stringValue()
+        case 2: copy.actionIcons = try value.stringValue()
+        case 3: copy.fabIcon = try value.stringValue()
+        case 4: copy.fabLabel = try value.stringValue()
+        case 5: copy.containerColor = try value.colorValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: BottomAppBarProps, id: UInt16) throws -> BottomAppBarProps {
+        var copy = props
+        switch id {
+        case 1: copy.actions = initial.actions
+        case 2: copy.actionIcons = initial.actionIcons
+        case 3: copy.fabIcon = initial.fabIcon
+        case 4: copy.fabLabel = initial.fabLabel
+        case 5: copy.containerColor = initial.containerColor
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onAction(index: Int32) -> EventPayload {
+        EventPayload.unchecked(event: BottomAppBarEvents.onAction, fields: [
+            1: .whole(index),
+        ])
+    }
+
+    public static func onFabPress() -> EventPayload {
+        EventPayload.unchecked(event: BottomAppBarEvents.onFabPress)
     }
 }
 
@@ -158,6 +327,14 @@ public struct ButtonProps: Equatable, Hashable, Sendable {
     public var checked: Bool
     /// Draw as a toggle button. Unchecked, it uses the neutral container; `checked` selects it.
     public var toggle: Bool
+    /// Shows an indeterminate loading indicator while retaining the button's width and blocking presses.
+    public var loading: Bool
+    /// Optional override for the button container fill color.
+    public var containerColor: ColorValue?
+    /// Optional override for the button label/icon color.
+    public var contentColor: ColorValue?
+    /// Optional corner radius in logical units when pressed.
+    public var pressedRadius: Double?
 
     public init(
         label: String = "",
@@ -168,7 +345,11 @@ public struct ButtonProps: Equatable, Hashable, Sendable {
         shape: ButtonShape = ButtonShape.round,
         icon: String = "",
         checked: Bool = false,
-        toggle: Bool = false
+        toggle: Bool = false,
+        loading: Bool = false,
+        containerColor: ColorValue? = nil,
+        contentColor: ColorValue? = nil,
+        pressedRadius: Double? = nil
     ) {
         self.label = label
         self.variant = variant
@@ -179,6 +360,10 @@ public struct ButtonProps: Equatable, Hashable, Sendable {
         self.icon = icon
         self.checked = checked
         self.toggle = toggle
+        self.loading = loading
+        self.containerColor = containerColor
+        self.contentColor = contentColor
+        self.pressedRadius = pressedRadius
     }
 }
 
@@ -187,7 +372,7 @@ public struct ButtonCodec: ComponentCodec {
 
     public let name: String = "@perigee/button"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 5549574137795498198
+    public let fingerprint: UInt64 = 4861070352922627990
     public let initial: ButtonProps = ButtonProps()
 
     public init() {}
@@ -204,6 +389,10 @@ public struct ButtonCodec: ComponentCodec {
         case 7: copy.icon = try value.stringValue()
         case 8: copy.checked = try value.boolValue()
         case 9: copy.toggle = try value.boolValue()
+        case 10: copy.loading = try value.boolValue()
+        case 11: copy.containerColor = try value.colorValue()
+        case 12: copy.contentColor = try value.colorValue()
+        case 13: copy.pressedRadius = try value.numberValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -221,6 +410,10 @@ public struct ButtonCodec: ComponentCodec {
         case 7: copy.icon = initial.icon
         case 8: copy.checked = initial.checked
         case 9: copy.toggle = initial.toggle
+        case 10: copy.loading = initial.loading
+        case 11: copy.containerColor = initial.containerColor
+        case 12: copy.contentColor = initial.contentColor
+        case 13: copy.pressedRadius = initial.pressedRadius
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -419,6 +612,131 @@ public struct CanvasCodec: ComponentCodec {
     }
 }
 
+public enum CardVariant: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case filled = 0
+    case elevated = 1
+    case outlined = 2
+}
+
+public enum CardEvents {
+    public static let onPress: UInt8 = 1
+}
+
+/// Material 3 Expressive surface card (elevated, filled, or outlined) with optional press interaction.
+public struct CardProps: Equatable, Hashable, Sendable {
+    public var variant: CardVariant
+    public var disabled: Bool
+    /// Optional override for the card surface color.
+    public var containerColor: ColorValue?
+
+    public init(
+        variant: CardVariant = CardVariant.filled,
+        disabled: Bool = false,
+        containerColor: ColorValue? = nil
+    ) {
+        self.variant = variant
+        self.disabled = disabled
+        self.containerColor = containerColor
+    }
+}
+
+public struct CardCodec: ComponentCodec {
+    public static let shared = CardCodec()
+
+    public let name: String = "@perigee/card"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 7117034047209481897
+    public let initial: CardProps = CardProps()
+
+    public init() {}
+
+    public func set(_ props: CardProps, id: UInt16, value: PropValue) throws -> CardProps {
+        var copy = props
+        switch id {
+        case 1: copy.variant = try value.choiceValue(CardVariant.allCases)
+        case 2: copy.disabled = try value.boolValue()
+        case 3: copy.containerColor = try value.colorValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: CardProps, id: UInt16) throws -> CardProps {
+        var copy = props
+        switch id {
+        case 1: copy.variant = initial.variant
+        case 2: copy.disabled = initial.disabled
+        case 3: copy.containerColor = initial.containerColor
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onPress() -> EventPayload {
+        EventPayload.unchecked(event: CardEvents.onPress)
+    }
+}
+
+public enum CarouselEvents {
+    public static let onSelect: UInt8 = 1
+}
+
+/// Material 3 Expressive horizontally snapping multi-browse carousel container.
+public struct CarouselProps: Equatable, Hashable, Sendable {
+    public var itemWidth: Double
+    public var itemSpacing: Double
+    public var selectedIndex: Int32
+
+    public init(
+        itemWidth: Double = 240.0,
+        itemSpacing: Double = 8.0,
+        selectedIndex: Int32 = 0
+    ) {
+        self.itemWidth = itemWidth
+        self.itemSpacing = itemSpacing
+        self.selectedIndex = selectedIndex
+    }
+}
+
+public struct CarouselCodec: ComponentCodec {
+    public static let shared = CarouselCodec()
+
+    public let name: String = "@perigee/carousel"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 2409580663476560928
+    public let initial: CarouselProps = CarouselProps()
+
+    public init() {}
+
+    public func set(_ props: CarouselProps, id: UInt16, value: PropValue) throws -> CarouselProps {
+        var copy = props
+        switch id {
+        case 1: copy.itemWidth = try value.numberValue()
+        case 2: copy.itemSpacing = try value.numberValue()
+        case 3: copy.selectedIndex = try value.intValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: CarouselProps, id: UInt16) throws -> CarouselProps {
+        var copy = props
+        switch id {
+        case 1: copy.itemWidth = initial.itemWidth
+        case 2: copy.itemSpacing = initial.itemSpacing
+        case 3: copy.selectedIndex = initial.selectedIndex
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onSelect(index: Int32) -> EventPayload {
+        EventPayload.unchecked(event: CarouselEvents.onSelect, fields: [
+            1: .whole(index),
+        ])
+    }
+}
+
 public enum CheckboxChecked: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case off = 0
     case on = 1
@@ -441,15 +759,23 @@ public struct CheckboxProps: Equatable, Hashable, Sendable {
     public var disabled: Bool
     /// Accessible name for the checkbox.
     public var label: String?
+    /// Optional override for the checked/mixed box fill color.
+    public var checkedColor: ColorValue?
+    /// Optional override for the unchecked outline color.
+    public var uncheckedColor: ColorValue?
 
     public init(
         checked: CheckboxChecked = CheckboxChecked.off,
         disabled: Bool = false,
-        label: String? = nil
+        label: String? = nil,
+        checkedColor: ColorValue? = nil,
+        uncheckedColor: ColorValue? = nil
     ) {
         self.checked = checked
         self.disabled = disabled
         self.label = label
+        self.checkedColor = checkedColor
+        self.uncheckedColor = uncheckedColor
     }
 }
 
@@ -458,7 +784,7 @@ public struct CheckboxCodec: ComponentCodec {
 
     public let name: String = "@perigee/checkbox"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 2857513110810506601
+    public let fingerprint: UInt64 = 6632520915887467822
     public let initial: CheckboxProps = CheckboxProps()
 
     public init() {}
@@ -469,6 +795,8 @@ public struct CheckboxCodec: ComponentCodec {
         case 1: copy.checked = try value.choiceValue(CheckboxChecked.allCases)
         case 2: copy.disabled = try value.boolValue()
         case 3: copy.label = try value.stringValue()
+        case 4: copy.checkedColor = try value.colorValue()
+        case 5: copy.uncheckedColor = try value.colorValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -480,6 +808,8 @@ public struct CheckboxCodec: ComponentCodec {
         case 1: copy.checked = initial.checked
         case 2: copy.disabled = initial.disabled
         case 3: copy.label = initial.label
+        case 4: copy.checkedColor = initial.checkedColor
+        case 5: copy.uncheckedColor = initial.uncheckedColor
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -637,6 +967,71 @@ public struct DialogCodec: ComponentCodec {
 
     public static func onBackBlocked() -> EventPayload {
         EventPayload.unchecked(event: DialogEvents.onBackBlocked)
+    }
+}
+
+public enum DividerOrientation: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case horizontal = 0
+    case vertical = 1
+}
+
+/// Material 3 horizontal or vertical hairline separator.
+public struct DividerProps: Equatable, Hashable, Sendable {
+    public var orientation: DividerOrientation
+    public var thickness: Double
+    public var insetStart: Double
+    public var insetEnd: Double
+    public var color: ColorValue?
+
+    public init(
+        orientation: DividerOrientation = DividerOrientation.horizontal,
+        thickness: Double = 1.0,
+        insetStart: Double = 0.0,
+        insetEnd: Double = 0.0,
+        color: ColorValue? = nil
+    ) {
+        self.orientation = orientation
+        self.thickness = thickness
+        self.insetStart = insetStart
+        self.insetEnd = insetEnd
+        self.color = color
+    }
+}
+
+public struct DividerCodec: ComponentCodec {
+    public static let shared = DividerCodec()
+
+    public let name: String = "@perigee/divider"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 5783796846255090707
+    public let initial: DividerProps = DividerProps()
+
+    public init() {}
+
+    public func set(_ props: DividerProps, id: UInt16, value: PropValue) throws -> DividerProps {
+        var copy = props
+        switch id {
+        case 1: copy.orientation = try value.choiceValue(DividerOrientation.allCases)
+        case 2: copy.thickness = try value.numberValue()
+        case 3: copy.insetStart = try value.numberValue()
+        case 4: copy.insetEnd = try value.numberValue()
+        case 5: copy.color = try value.colorValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: DividerProps, id: UInt16) throws -> DividerProps {
+        var copy = props
+        switch id {
+        case 1: copy.orientation = initial.orientation
+        case 2: copy.thickness = initial.thickness
+        case 3: copy.insetStart = initial.insetStart
+        case 4: copy.insetEnd = initial.insetEnd
+        case 5: copy.color = initial.color
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
     }
 }
 
@@ -1096,6 +1491,7 @@ public enum ListAxis: UInt16, CaseIterable, Equatable, Hashable, Sendable {
 public enum ListEvents {
     public static let onViewport: UInt8 = 1
     public static let onRefresh: UInt8 = 2
+    public static let onScroll: UInt8 = 3
 }
 
 /// A virtualized scrollable list. The platform owns scrolling.
@@ -1116,6 +1512,8 @@ public struct ListProps: Equatable, Hashable, Sendable {
     public var scrollRevision: Int32
     /// Shows a native pull-to-refresh indicator while true.
     public var refreshing: Bool
+    /// Pipe- or comma-delimited 0-based row indices pinned to the leading edge while scrolling.
+    public var stickyIndices: String
 
     public init(
         estimatedRowHeight: Double = 64.0,
@@ -1126,7 +1524,8 @@ public struct ListProps: Equatable, Hashable, Sendable {
         windowOffset: Double = 0.0,
         viewportTop: Double = 0.0,
         scrollRevision: Int32 = 0,
-        refreshing: Bool = false
+        refreshing: Bool = false,
+        stickyIndices: String = ""
     ) {
         self.estimatedRowHeight = estimatedRowHeight
         self.anchorKey = anchorKey
@@ -1137,6 +1536,7 @@ public struct ListProps: Equatable, Hashable, Sendable {
         self.viewportTop = viewportTop
         self.scrollRevision = scrollRevision
         self.refreshing = refreshing
+        self.stickyIndices = stickyIndices
     }
 }
 
@@ -1145,7 +1545,7 @@ public struct ListCodec: ComponentCodec {
 
     public let name: String = "@perigee/list"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 6966640607249525814
+    public let fingerprint: UInt64 = 7022276474252115193
     public let initial: ListProps = ListProps()
 
     public init() {}
@@ -1162,6 +1562,7 @@ public struct ListCodec: ComponentCodec {
         case 7: copy.viewportTop = try value.numberValue()
         case 8: copy.scrollRevision = try value.intValue()
         case 9: copy.refreshing = try value.boolValue()
+        case 10: copy.stickyIndices = try value.stringValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1179,6 +1580,7 @@ public struct ListCodec: ComponentCodec {
         case 7: copy.viewportTop = initial.viewportTop
         case 8: copy.scrollRevision = initial.scrollRevision
         case 9: copy.refreshing = initial.refreshing
+        case 10: copy.stickyIndices = initial.stickyIndices
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1199,6 +1601,98 @@ public struct ListCodec: ComponentCodec {
 
     public static func onRefresh() -> EventPayload {
         EventPayload.unchecked(event: ListEvents.onRefresh)
+    }
+
+    public static func onScroll(offset: Double, viewportHeight: Double, contentHeight: Double) -> EventPayload {
+        EventPayload.unchecked(event: ListEvents.onScroll, fields: [
+            1: .number(offset),
+            2: .number(viewportHeight),
+            3: .number(contentHeight),
+        ])
+    }
+}
+
+public enum ListItemEvents {
+    public static let onPress: UInt8 = 1
+}
+
+/// Material 3 Expressive list row with headline, optional overline/supporting text, leading/trailing icons, and selection state.
+public struct ListItemProps: Equatable, Hashable, Sendable {
+    public var headline: String
+    /// Optional secondary description line.
+    public var supporting: String
+    public var overline: String
+    public var trailingText: String
+    public var leadingIcon: String
+    public var trailingIcon: String
+    public var selected: Bool
+    public var disabled: Bool
+
+    public init(
+        headline: String = "",
+        supporting: String = "",
+        overline: String = "",
+        trailingText: String = "",
+        leadingIcon: String = "",
+        trailingIcon: String = "",
+        selected: Bool = false,
+        disabled: Bool = false
+    ) {
+        self.headline = headline
+        self.supporting = supporting
+        self.overline = overline
+        self.trailingText = trailingText
+        self.leadingIcon = leadingIcon
+        self.trailingIcon = trailingIcon
+        self.selected = selected
+        self.disabled = disabled
+    }
+}
+
+public struct ListItemCodec: ComponentCodec {
+    public static let shared = ListItemCodec()
+
+    public let name: String = "@perigee/list-item"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 9042520418389483468
+    public let initial: ListItemProps = ListItemProps()
+
+    public init() {}
+
+    public func set(_ props: ListItemProps, id: UInt16, value: PropValue) throws -> ListItemProps {
+        var copy = props
+        switch id {
+        case 1: copy.headline = try value.stringValue()
+        case 2: copy.supporting = try value.stringValue()
+        case 3: copy.overline = try value.stringValue()
+        case 4: copy.trailingText = try value.stringValue()
+        case 5: copy.leadingIcon = try value.stringValue()
+        case 6: copy.trailingIcon = try value.stringValue()
+        case 7: copy.selected = try value.boolValue()
+        case 8: copy.disabled = try value.boolValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: ListItemProps, id: UInt16) throws -> ListItemProps {
+        var copy = props
+        switch id {
+        case 1: copy.headline = initial.headline
+        case 2: copy.supporting = initial.supporting
+        case 3: copy.overline = initial.overline
+        case 4: copy.trailingText = initial.trailingText
+        case 5: copy.leadingIcon = initial.leadingIcon
+        case 6: copy.trailingIcon = initial.trailingIcon
+        case 7: copy.selected = initial.selected
+        case 8: copy.disabled = initial.disabled
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onPress() -> EventPayload {
+        EventPayload.unchecked(event: ListItemEvents.onPress)
     }
 }
 
@@ -1405,6 +1899,88 @@ public struct NavRailCodec: ComponentCodec {
         EventPayload.unchecked(event: NavRailEvents.onSelect, fields: [
             1: .string(tab),
         ])
+    }
+}
+
+public enum NavigationDrawerEvents {
+    public static let onSelect: UInt8 = 1
+    public static let onDismiss: UInt8 = 2
+}
+
+/// Material 3 modal navigation drawer overlay with destination items and scrim dismissal.
+public struct NavigationDrawerProps: Equatable, Hashable, Sendable {
+    public var `open`: Bool
+    /// Pipe-delimited (`|`) destination labels.
+    public var items: String
+    /// Pipe-delimited (`|`) icon names aligned with `items`.
+    public var icons: String
+    public var selected: String
+    public var header: String
+    public var scrim: Bool
+
+    public init(
+        `open`: Bool = false,
+        items: String = "",
+        icons: String = "",
+        selected: String = "",
+        header: String = "",
+        scrim: Bool = true
+    ) {
+        self.`open` = `open`
+        self.items = items
+        self.icons = icons
+        self.selected = selected
+        self.header = header
+        self.scrim = scrim
+    }
+}
+
+public struct NavigationDrawerCodec: ComponentCodec {
+    public static let shared = NavigationDrawerCodec()
+
+    public let name: String = "@perigee/navigation-drawer"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 5207986635879488248
+    public let initial: NavigationDrawerProps = NavigationDrawerProps()
+
+    public init() {}
+
+    public func set(_ props: NavigationDrawerProps, id: UInt16, value: PropValue) throws -> NavigationDrawerProps {
+        var copy = props
+        switch id {
+        case 1: copy.`open` = try value.boolValue()
+        case 2: copy.items = try value.stringValue()
+        case 3: copy.icons = try value.stringValue()
+        case 4: copy.selected = try value.stringValue()
+        case 5: copy.header = try value.stringValue()
+        case 6: copy.scrim = try value.boolValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: NavigationDrawerProps, id: UInt16) throws -> NavigationDrawerProps {
+        var copy = props
+        switch id {
+        case 1: copy.`open` = initial.`open`
+        case 2: copy.items = initial.items
+        case 3: copy.icons = initial.icons
+        case 4: copy.selected = initial.selected
+        case 5: copy.header = initial.header
+        case 6: copy.scrim = initial.scrim
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onSelect(item: String) -> EventPayload {
+        EventPayload.unchecked(event: NavigationDrawerEvents.onSelect, fields: [
+            1: .string(item),
+        ])
+    }
+
+    public static func onDismiss() -> EventPayload {
+        EventPayload.unchecked(event: NavigationDrawerEvents.onDismiss)
     }
 }
 
@@ -1758,6 +2334,8 @@ public struct ProgressProps: Equatable, Hashable, Sendable {
     public var trackColor: ColorValue?
     /// Optional stroke thickness in dp for circular and linear progress indicators.
     public var strokeWidth: Double?
+    /// Smoothly animate determinate progress changes with M3 Expressive motion.
+    public var animate: Bool
 
     public init(
         value: Double? = nil,
@@ -1768,7 +2346,8 @@ public struct ProgressProps: Equatable, Hashable, Sendable {
         showStop: Bool = true,
         threshold: Double? = nil,
         trackColor: ColorValue? = nil,
-        strokeWidth: Double? = nil
+        strokeWidth: Double? = nil,
+        animate: Bool = true
     ) {
         self.value = value
         self.variant = variant
@@ -1779,6 +2358,7 @@ public struct ProgressProps: Equatable, Hashable, Sendable {
         self.threshold = threshold
         self.trackColor = trackColor
         self.strokeWidth = strokeWidth
+        self.animate = animate
     }
 }
 
@@ -1787,7 +2367,7 @@ public struct ProgressCodec: ComponentCodec {
 
     public let name: String = "@perigee/progress"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 3384666435932664469
+    public let fingerprint: UInt64 = 5522409295926637757
     public let initial: ProgressProps = ProgressProps()
 
     public init() {}
@@ -1804,6 +2384,7 @@ public struct ProgressCodec: ComponentCodec {
         case 7: copy.threshold = try value.numberValue()
         case 8: copy.trackColor = try value.colorValue()
         case 9: copy.strokeWidth = try value.numberValue()
+        case 10: copy.animate = try value.boolValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1821,6 +2402,7 @@ public struct ProgressCodec: ComponentCodec {
         case 7: copy.threshold = initial.threshold
         case 8: copy.trackColor = initial.trackColor
         case 9: copy.strokeWidth = initial.strokeWidth
+        case 10: copy.animate = initial.animate
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2004,7 +2586,7 @@ public struct ScrollCodec: ComponentCodec {
 
     public let name: String = "@perigee/scroll"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 4683556281257402990
+    public let fingerprint: UInt64 = 956245762090341850
     public let initial: ScrollProps = ScrollProps()
 
     public init() {}
@@ -2037,13 +2619,16 @@ public struct ScrollCodec: ComponentCodec {
         EventPayload.unchecked(event: ScrollEvents.onRefresh)
     }
 
-    public static func onScroll(x: Double, y: Double, dx: Double, dy: Double) -> EventPayload {
-        EventPayload.unchecked(event: ScrollEvents.onScroll, fields: [
+    public static func onScroll(x: Double, y: Double, dx: Double, dy: Double, viewportHeight: Double? = nil, contentHeight: Double? = nil) -> EventPayload {
+        var _fields: PropSet = [
             1: .number(x),
             2: .number(y),
             3: .number(dx),
             4: .number(dy),
-        ])
+        ]
+        if let _value = viewportHeight { _fields[5] = .number(_value) }
+        if let _value = contentHeight { _fields[6] = .number(_value) }
+        return EventPayload.unchecked(event: ScrollEvents.onScroll, fields: _fields)
     }
 }
 
@@ -2229,15 +2814,27 @@ public struct SheetProps: Equatable, Hashable, Sendable {
     public var `open`: Bool
     public var detent: SheetDetent
     public var canDismiss: Bool
+    /// Whether to render the top drag handle capsule.
+    public var showDragHandle: Bool
+    /// Optional override for the modal backdrop scrim color.
+    public var scrimColor: ColorValue?
+    /// Optional override for the sheet surface color.
+    public var containerColor: ColorValue?
 
     public init(
         `open`: Bool = false,
         detent: SheetDetent = SheetDetent.medium,
-        canDismiss: Bool = true
+        canDismiss: Bool = true,
+        showDragHandle: Bool = true,
+        scrimColor: ColorValue? = nil,
+        containerColor: ColorValue? = nil
     ) {
         self.`open` = `open`
         self.detent = detent
         self.canDismiss = canDismiss
+        self.showDragHandle = showDragHandle
+        self.scrimColor = scrimColor
+        self.containerColor = containerColor
     }
 }
 
@@ -2246,7 +2843,7 @@ public struct SheetCodec: ComponentCodec {
 
     public let name: String = "@perigee/sheet"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 9206940799680273935
+    public let fingerprint: UInt64 = 8990159619345788231
     public let initial: SheetProps = SheetProps()
 
     public init() {}
@@ -2257,6 +2854,9 @@ public struct SheetCodec: ComponentCodec {
         case 1: copy.`open` = try value.boolValue()
         case 2: copy.detent = try value.choiceValue(SheetDetent.allCases)
         case 3: copy.canDismiss = try value.boolValue()
+        case 4: copy.showDragHandle = try value.boolValue()
+        case 5: copy.scrimColor = try value.colorValue()
+        case 6: copy.containerColor = try value.colorValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2268,6 +2868,9 @@ public struct SheetCodec: ComponentCodec {
         case 1: copy.`open` = initial.`open`
         case 2: copy.detent = initial.detent
         case 3: copy.canDismiss = initial.canDismiss
+        case 4: copy.showDragHandle = initial.showDragHandle
+        case 5: copy.scrimColor = initial.scrimColor
+        case 6: copy.containerColor = initial.containerColor
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2310,6 +2913,14 @@ public struct SliderProps: Equatable, Hashable, Sendable {
     public var centered: Bool
     /// Set to make a range slider: the low end of the selected range. `value` is the high end.
     public var start: Double?
+    /// Draw discrete step tick dots when `step` is set.
+    public var showTicks: Bool
+    /// Show a floating value badge above the thumb while dragging.
+    public var showLabel: Bool
+    /// Optional override for the active track and thumb color.
+    public var activeColor: ColorValue?
+    /// Optional override for the inactive track color.
+    public var inactiveColor: ColorValue?
 
     public init(
         value: Double = 0.0,
@@ -2319,7 +2930,11 @@ public struct SliderProps: Equatable, Hashable, Sendable {
         disabled: Bool = false,
         size: SliderSize = SliderSize.xsmall,
         centered: Bool = false,
-        start: Double? = nil
+        start: Double? = nil,
+        showTicks: Bool = true,
+        showLabel: Bool = false,
+        activeColor: ColorValue? = nil,
+        inactiveColor: ColorValue? = nil
     ) {
         self.value = value
         self.min = min
@@ -2329,6 +2944,10 @@ public struct SliderProps: Equatable, Hashable, Sendable {
         self.size = size
         self.centered = centered
         self.start = start
+        self.showTicks = showTicks
+        self.showLabel = showLabel
+        self.activeColor = activeColor
+        self.inactiveColor = inactiveColor
     }
 }
 
@@ -2337,7 +2956,7 @@ public struct SliderCodec: ComponentCodec {
 
     public let name: String = "@perigee/slider"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 8106388813602981249
+    public let fingerprint: UInt64 = 4782017558856648838
     public let initial: SliderProps = SliderProps()
 
     public init() {}
@@ -2353,6 +2972,10 @@ public struct SliderCodec: ComponentCodec {
         case 6: copy.size = try value.choiceValue(SliderSize.allCases)
         case 7: copy.centered = try value.boolValue()
         case 8: copy.start = try value.numberValue()
+        case 9: copy.showTicks = try value.boolValue()
+        case 10: copy.showLabel = try value.boolValue()
+        case 11: copy.activeColor = try value.colorValue()
+        case 12: copy.inactiveColor = try value.colorValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2369,6 +2992,10 @@ public struct SliderCodec: ComponentCodec {
         case 6: copy.size = initial.size
         case 7: copy.centered = initial.centered
         case 8: copy.start = initial.start
+        case 9: copy.showTicks = initial.showTicks
+        case 10: copy.showLabel = initial.showLabel
+        case 11: copy.activeColor = initial.activeColor
+        case 12: copy.inactiveColor = initial.inactiveColor
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2643,15 +3270,31 @@ public struct SwitchProps: Equatable, Hashable, Sendable {
     public var disabled: Bool
     /// Accessible name for the switch.
     public var label: String?
+    /// Optional vector icon name drawn inside the thumb when checked.
+    public var checkedIcon: String
+    /// Optional vector icon name drawn inside the thumb when unchecked.
+    public var uncheckedIcon: String
+    /// Optional override for the active track fill color.
+    public var checkedTrackColor: ColorValue?
+    /// Optional override for the inactive track fill color.
+    public var uncheckedTrackColor: ColorValue?
 
     public init(
         checked: Bool = false,
         disabled: Bool = false,
-        label: String? = nil
+        label: String? = nil,
+        checkedIcon: String = "",
+        uncheckedIcon: String = "",
+        checkedTrackColor: ColorValue? = nil,
+        uncheckedTrackColor: ColorValue? = nil
     ) {
         self.checked = checked
         self.disabled = disabled
         self.label = label
+        self.checkedIcon = checkedIcon
+        self.uncheckedIcon = uncheckedIcon
+        self.checkedTrackColor = checkedTrackColor
+        self.uncheckedTrackColor = uncheckedTrackColor
     }
 }
 
@@ -2660,7 +3303,7 @@ public struct SwitchCodec: ComponentCodec {
 
     public let name: String = "@perigee/switch"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 5737317137957118336
+    public let fingerprint: UInt64 = 4509872947782764497
     public let initial: SwitchProps = SwitchProps()
 
     public init() {}
@@ -2671,6 +3314,10 @@ public struct SwitchCodec: ComponentCodec {
         case 1: copy.checked = try value.boolValue()
         case 2: copy.disabled = try value.boolValue()
         case 3: copy.label = try value.stringValue()
+        case 4: copy.checkedIcon = try value.stringValue()
+        case 5: copy.uncheckedIcon = try value.stringValue()
+        case 6: copy.checkedTrackColor = try value.colorValue()
+        case 7: copy.uncheckedTrackColor = try value.colorValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2682,6 +3329,10 @@ public struct SwitchCodec: ComponentCodec {
         case 1: copy.checked = initial.checked
         case 2: copy.disabled = initial.disabled
         case 3: copy.label = initial.label
+        case 4: copy.checkedIcon = initial.checkedIcon
+        case 5: copy.uncheckedIcon = initial.uncheckedIcon
+        case 6: copy.checkedTrackColor = initial.checkedTrackColor
+        case 7: copy.uncheckedTrackColor = initial.uncheckedTrackColor
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2920,6 +3571,37 @@ public struct TextCodec: ComponentCodec {
     }
 }
 
+public enum TextInputVariant: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case outlined = 0
+    case filled = 1
+    case borderless = 2
+}
+
+public enum TextInputContentType: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case none = 0
+    case username = 1
+    case password = 2
+    case newPassword = 3
+    case oneTimeCode = 4
+    case email = 5
+}
+
+public enum TextInputCapitalization: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case sentences = 0
+    case none = 1
+    case words = 2
+    case characters = 3
+}
+
+public enum TextInputImeAction: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case `default` = 0
+    case done = 1
+    case next = 2
+    case search = 3
+    case send = 4
+    case go = 5
+}
+
 public enum TextInputEvents {
     public static let onEdit: UInt8 = 1
     public static let onSubmit: UInt8 = 2
@@ -2940,6 +3622,24 @@ public struct TextInputProps: Equatable, Hashable, Sendable {
     public var error: String
     /// Optional leading vector icon name.
     public var leadingIcon: String
+    /// Visual container style: M3 outlined, M3 filled, or borderless (for custom outer containers).
+    public var variant: TextInputVariant
+    /// Platform autofill semantic content type.
+    public var contentType: TextInputContentType
+    /// Keyboard auto-capitalization mode.
+    public var capitalization: TextInputCapitalization
+    /// Whether keyboard autocorrection is enabled.
+    public var autocorrect: Bool
+    /// Soft-keyboard action button label.
+    public var imeAction: TextInputImeAction
+    /// Optional trailing vector icon name.
+    public var trailingIcon: String
+    /// Optional helper text displayed beneath the field.
+    public var supportingText: String
+    /// Optional inline prefix text before the editable value.
+    public var prefix: String
+    /// Optional inline suffix text after the editable value.
+    public var suffix: String
 
     public init(
         value: String = "",
@@ -2950,7 +3650,16 @@ public struct TextInputProps: Equatable, Hashable, Sendable {
         editSeq: Int32 = 0,
         label: String = "",
         error: String = "",
-        leadingIcon: String = ""
+        leadingIcon: String = "",
+        variant: TextInputVariant = TextInputVariant.outlined,
+        contentType: TextInputContentType = TextInputContentType.none,
+        capitalization: TextInputCapitalization = TextInputCapitalization.sentences,
+        autocorrect: Bool = true,
+        imeAction: TextInputImeAction = TextInputImeAction.`default`,
+        trailingIcon: String = "",
+        supportingText: String = "",
+        prefix: String = "",
+        suffix: String = ""
     ) {
         self.value = value
         self.placeholder = placeholder
@@ -2961,6 +3670,15 @@ public struct TextInputProps: Equatable, Hashable, Sendable {
         self.label = label
         self.error = error
         self.leadingIcon = leadingIcon
+        self.variant = variant
+        self.contentType = contentType
+        self.capitalization = capitalization
+        self.autocorrect = autocorrect
+        self.imeAction = imeAction
+        self.trailingIcon = trailingIcon
+        self.supportingText = supportingText
+        self.prefix = prefix
+        self.suffix = suffix
     }
 }
 
@@ -2969,7 +3687,7 @@ public struct TextInputCodec: ComponentCodec {
 
     public let name: String = "@perigee/text-input"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 4984170875971942203
+    public let fingerprint: UInt64 = 1932098047926043148
     public let initial: TextInputProps = TextInputProps()
 
     public init() {}
@@ -2986,6 +3704,15 @@ public struct TextInputCodec: ComponentCodec {
         case 7: copy.label = try value.stringValue()
         case 8: copy.error = try value.stringValue()
         case 9: copy.leadingIcon = try value.stringValue()
+        case 10: copy.variant = try value.choiceValue(TextInputVariant.allCases)
+        case 11: copy.contentType = try value.choiceValue(TextInputContentType.allCases)
+        case 12: copy.capitalization = try value.choiceValue(TextInputCapitalization.allCases)
+        case 13: copy.autocorrect = try value.boolValue()
+        case 14: copy.imeAction = try value.choiceValue(TextInputImeAction.allCases)
+        case 15: copy.trailingIcon = try value.stringValue()
+        case 16: copy.supportingText = try value.stringValue()
+        case 17: copy.prefix = try value.stringValue()
+        case 18: copy.suffix = try value.stringValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -3003,6 +3730,15 @@ public struct TextInputCodec: ComponentCodec {
         case 7: copy.label = initial.label
         case 8: copy.error = initial.error
         case 9: copy.leadingIcon = initial.leadingIcon
+        case 10: copy.variant = initial.variant
+        case 11: copy.contentType = initial.contentType
+        case 12: copy.capitalization = initial.capitalization
+        case 13: copy.autocorrect = initial.autocorrect
+        case 14: copy.imeAction = initial.imeAction
+        case 15: copy.trailingIcon = initial.trailingIcon
+        case 16: copy.supportingText = initial.supportingText
+        case 17: copy.prefix = initial.prefix
+        case 18: copy.suffix = initial.suffix
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -3021,6 +3757,84 @@ public struct TextInputCodec: ComponentCodec {
         EventPayload.unchecked(event: TextInputEvents.onSubmit, fields: [
             1: .string(text),
         ])
+    }
+}
+
+public enum TooltipEvents {
+    public static let onDismiss: UInt8 = 1
+    public static let onAction: UInt8 = 2
+}
+
+/// Material 3 plain or rich tooltip overlay.
+public struct TooltipProps: Equatable, Hashable, Sendable {
+    public var `open`: Bool
+    public var text: String
+    public var richTitle: String
+    public var actionLabel: String
+    public var anchorX: Double
+    public var anchorY: Double
+
+    public init(
+        `open`: Bool = false,
+        text: String = "",
+        richTitle: String = "",
+        actionLabel: String = "",
+        anchorX: Double = 0.0,
+        anchorY: Double = 0.0
+    ) {
+        self.`open` = `open`
+        self.text = text
+        self.richTitle = richTitle
+        self.actionLabel = actionLabel
+        self.anchorX = anchorX
+        self.anchorY = anchorY
+    }
+}
+
+public struct TooltipCodec: ComponentCodec {
+    public static let shared = TooltipCodec()
+
+    public let name: String = "@perigee/tooltip"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 621163107569828272
+    public let initial: TooltipProps = TooltipProps()
+
+    public init() {}
+
+    public func set(_ props: TooltipProps, id: UInt16, value: PropValue) throws -> TooltipProps {
+        var copy = props
+        switch id {
+        case 1: copy.`open` = try value.boolValue()
+        case 2: copy.text = try value.stringValue()
+        case 3: copy.richTitle = try value.stringValue()
+        case 4: copy.actionLabel = try value.stringValue()
+        case 5: copy.anchorX = try value.numberValue()
+        case 6: copy.anchorY = try value.numberValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: TooltipProps, id: UInt16) throws -> TooltipProps {
+        var copy = props
+        switch id {
+        case 1: copy.`open` = initial.`open`
+        case 2: copy.text = initial.text
+        case 3: copy.richTitle = initial.richTitle
+        case 4: copy.actionLabel = initial.actionLabel
+        case 5: copy.anchorX = initial.anchorX
+        case 6: copy.anchorY = initial.anchorY
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onDismiss() -> EventPayload {
+        EventPayload.unchecked(event: TooltipEvents.onDismiss)
+    }
+
+    public static func onAction() -> EventPayload {
+        EventPayload.unchecked(event: TooltipEvents.onAction)
     }
 }
 
@@ -3246,12 +4060,17 @@ public enum BuiltinsComponents {
     public static let pluginId: String = "@perigee/builtins"
     public static let all: [any ComponentCodec] = [
         AppBarCodec.shared,
+        BadgeCodec.shared,
+        BottomAppBarCodec.shared,
         ButtonCodec.shared,
         ButtonGroupCodec.shared,
         CanvasCodec.shared,
+        CardCodec.shared,
+        CarouselCodec.shared,
         CheckboxCodec.shared,
         ChipCodec.shared,
         DialogCodec.shared,
+        DividerCodec.shared,
         FabCodec.shared,
         FabMenuCodec.shared,
         FloatingToolbarCodec.shared,
@@ -3259,9 +4078,11 @@ public enum BuiltinsComponents {
         IconButtonCodec.shared,
         ImageCodec.shared,
         ListCodec.shared,
+        ListItemCodec.shared,
         LoadingIndicatorCodec.shared,
         MenuCodec.shared,
         NavRailCodec.shared,
+        NavigationDrawerCodec.shared,
         OverlayCodec.shared,
         PagerCodec.shared,
         PdfCodec.shared,
@@ -3281,6 +4102,7 @@ public enum BuiltinsComponents {
         TabsCodec.shared,
         TextCodec.shared,
         TextInputCodec.shared,
+        TooltipCodec.shared,
         ViewCodec.shared,
         WebCodec.shared,
     ]

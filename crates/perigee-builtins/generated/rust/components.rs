@@ -12,7 +12,7 @@ pub const SCRIPT: &str = include_str!("../luau/builtins.luau");
 
 /// Every component of this plugin.
 pub fn components() -> Vec<ComponentSpec> {
-    vec![app_bar::spec(), button::spec(), button_group::spec(), canvas::spec(), checkbox::spec(), chip::spec(), dialog::spec(), fab::spec(), fab_menu::spec(), floating_toolbar::spec(), icon::spec(), icon_button::spec(), image::spec(), list::spec(), loading_indicator::spec(), menu::spec(), nav_rail::spec(), overlay::spec(), pager::spec(), pdf::spec(), picker::spec(), progress::spec(), radio::spec(), screen::spec(), scroll::spec(), search_bar::spec(), segmented::spec(), sheet::spec(), slider::spec(), snackbar::spec(), split_button::spec(), stack::spec(), switch::spec(), tabs::spec(), text::spec(), text_input::spec(), view::spec(), web::spec()]
+    vec![app_bar::spec(), badge::spec(), bottom_app_bar::spec(), button::spec(), button_group::spec(), canvas::spec(), card::spec(), carousel::spec(), checkbox::spec(), chip::spec(), dialog::spec(), divider::spec(), fab::spec(), fab_menu::spec(), floating_toolbar::spec(), icon::spec(), icon_button::spec(), image::spec(), list::spec(), list_item::spec(), loading_indicator::spec(), menu::spec(), nav_rail::spec(), navigation_drawer::spec(), overlay::spec(), pager::spec(), pdf::spec(), picker::spec(), progress::spec(), radio::spec(), screen::spec(), scroll::spec(), search_bar::spec(), segmented::spec(), sheet::spec(), slider::spec(), snackbar::spec(), split_button::spec(), stack::spec(), switch::spec(), tabs::spec(), text::spec(), text_input::spec(), tooltip::spec(), view::spec(), web::spec()]
 }
 
 /// A top app bar: small, or a medium or large flexible bar with the title below its actions.
@@ -30,6 +30,10 @@ pub mod app_bar {
     pub const ACTIONS: PropId = PropId(8);
     pub const ACTION_LABELS: PropId = PropId(9);
     pub const SCROLLED: PropId = PropId(10);
+    pub const SCROLL_BEHAVIOR: PropId = PropId(11);
+    pub const COLLAPSE_PROGRESS: PropId = PropId(12);
+    pub const CONTAINER_COLOR: PropId = PropId(13);
+    pub const TITLE_COLOR: PropId = PropId(14);
     pub const ON_NAVIGATE: EventId = EventId(1);
     pub const ON_ACTION: EventId = EventId(2);
 
@@ -37,7 +41,7 @@ pub mod app_bar {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x34a9f65f1c09e318,
+            fingerprint: 0x6e1df60f49dc2885,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "title", Kind::Str).required(),
@@ -50,6 +54,10 @@ pub mod app_bar {
                 PropSpec::new(8, "actions", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(9, "action_labels", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(10, "scrolled", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(11, "scroll_behavior", Kind::Choice(vec!["pinned".into(), "enter_always".into(), "exit_until_collapsed".into()])).paint().default(PropValue::Choice(0)),
+                PropSpec::new(12, "collapse_progress", Kind::Number { min: 0.0, max: 1.0 }).paint().default(PropValue::Number(0.0)),
+                PropSpec::new(13, "container_color", Kind::Color).paint(),
+                PropSpec::new(14, "title_color", Kind::Color).paint(),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_navigate".into(), payload: vec![], positional: false },
@@ -60,6 +68,84 @@ pub mod app_bar {
             a11y: A11ySpec { role: A11yRole::Text, name_from: Some(PropId(1)) },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "toolbar".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
+/// Material 3 notification badge (dot or numeric/text pill).
+pub mod badge {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/badge";
+    pub const TEXT: PropId = PropId(1);
+    pub const COUNT: PropId = PropId(2);
+    pub const MAX_COUNT: PropId = PropId(3);
+    pub const CONTAINER_COLOR: PropId = PropId(4);
+    pub const CONTENT_COLOR: PropId = PropId(5);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x00cfddde4443c54b,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "text", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(2, "count", Kind::Int { min: 0, max: i32::MAX }).paint(),
+                PropSpec::new(3, "max_count", Kind::Int { min: 1, max: 9999 }).paint().default(PropValue::Int(99)),
+                PropSpec::new(4, "container_color", Kind::Color).paint(),
+                PropSpec::new(5, "content_color", Kind::Color).paint(),
+            ],
+            events: vec![
+            ],
+            children: ChildRule::None,
+            measure: Measure::Fixed("badge".into()),
+            a11y: A11ySpec { role: A11yRole::Text, name_from: Some(PropId(1)) },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
+/// Material 3 bottom app bar hosting leading icon actions and an optional trailing FAB.
+pub mod bottom_app_bar {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/bottom-app-bar";
+    pub const ACTIONS: PropId = PropId(1);
+    pub const ACTION_ICONS: PropId = PropId(2);
+    pub const FAB_ICON: PropId = PropId(3);
+    pub const FAB_LABEL: PropId = PropId(4);
+    pub const CONTAINER_COLOR: PropId = PropId(5);
+    pub const ON_ACTION: EventId = EventId(1);
+    pub const ON_FAB_PRESS: EventId = EventId(2);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x3ce7dbb38f73cc20,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "actions", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(2, "action_icons", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(3, "fab_icon", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(4, "fab_label", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(5, "container_color", Kind::Color).paint(),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_action".into(), payload: vec![PropSpec::new(1, "index", Kind::Int { min: 0, max: i32::MAX }).required()], positional: false },
+                EventSpec { id: EventId(2), name: "on_fab_press".into(), payload: vec![], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Fixed("bottom_app_bar".into()),
+            a11y: A11ySpec { role: A11yRole::None, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["toolbar".into()],
             variants: None,
             grants: vec![],
         }
@@ -80,13 +166,17 @@ pub mod button {
     pub const ICON: PropId = PropId(7);
     pub const CHECKED: PropId = PropId(8);
     pub const TOGGLE: PropId = PropId(9);
+    pub const LOADING: PropId = PropId(10);
+    pub const CONTAINER_COLOR: PropId = PropId(11);
+    pub const CONTENT_COLOR: PropId = PropId(12);
+    pub const PRESSED_RADIUS: PropId = PropId(13);
     pub const ON_PRESS: EventId = EventId(1);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x4d040c4681fed0d6,
+            fingerprint: 0x4375fdbb1e22cf96,
             groups: vec![Group::Item],
             props: vec![
                 PropSpec::new(1, "label", Kind::Str).required(),
@@ -98,6 +188,10 @@ pub mod button {
                 PropSpec::new(7, "icon", Kind::Str).default(PropValue::Str("".into())),
                 PropSpec::new(8, "checked", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(9, "toggle", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(10, "loading", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(11, "container_color", Kind::Color).paint(),
+                PropSpec::new(12, "content_color", Kind::Color).paint(),
+                PropSpec::new(13, "pressed_radius", Kind::Number { min: 0.0, max: 64.0 }).paint(),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_press".into(), payload: vec![], positional: false },
@@ -203,6 +297,76 @@ pub mod canvas {
     }
 }
 
+/// Material 3 Expressive surface card (elevated, filled, or outlined) with optional press interaction.
+pub mod card {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/card";
+    pub const VARIANT: PropId = PropId(1);
+    pub const DISABLED: PropId = PropId(2);
+    pub const CONTAINER_COLOR: PropId = PropId(3);
+    pub const ON_PRESS: EventId = EventId(1);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x62c4c8c21e4826a9,
+            groups: vec![Group::Container, Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "variant", Kind::Choice(vec!["filled".into(), "elevated".into(), "outlined".into()])).paint().default(PropValue::Choice(0)),
+                PropSpec::new(2, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(3, "container_color", Kind::Color).paint(),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_press".into(), payload: vec![], positional: false },
+            ],
+            children: ChildRule::Many,
+            measure: Measure::Container,
+            a11y: A11ySpec { role: A11yRole::None, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into(), "disabled".into(), "press".into()],
+            variants: Some(Variants { prop: PropId(1), fallbacks: vec![] }),
+            grants: vec![],
+        }
+    }
+}
+
+/// Material 3 Expressive horizontally snapping multi-browse carousel container.
+pub mod carousel {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/carousel";
+    pub const ITEM_WIDTH: PropId = PropId(1);
+    pub const ITEM_SPACING: PropId = PropId(2);
+    pub const SELECTED_INDEX: PropId = PropId(3);
+    pub const ON_SELECT: EventId = EventId(1);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x21708cd8d02ba420,
+            groups: vec![Group::Container, Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "item_width", Kind::Number { min: 40.0, max: 2000.0 }).paint().default(PropValue::Number(240.0)),
+                PropSpec::new(2, "item_spacing", Kind::Number { min: 0.0, max: 64.0 }).paint().default(PropValue::Number(8.0)),
+                PropSpec::new(3, "selected_index", Kind::Int { min: 0, max: i32::MAX }).paint().default(PropValue::Int(0)),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_select".into(), payload: vec![PropSpec::new(1, "index", Kind::Int { min: 0, max: i32::MAX }).required()], positional: false },
+            ],
+            children: ChildRule::Many,
+            measure: Measure::Container,
+            a11y: A11ySpec { role: A11yRole::None, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["carousel".into(), "scroll".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
 /// A native tri-state checkbox supporting off, on, and mixed (indeterminate) states.
 pub mod checkbox {
     use super::*;
@@ -211,18 +375,22 @@ pub mod checkbox {
     pub const CHECKED: PropId = PropId(1);
     pub const DISABLED: PropId = PropId(2);
     pub const LABEL: PropId = PropId(3);
+    pub const CHECKED_COLOR: PropId = PropId(4);
+    pub const UNCHECKED_COLOR: PropId = PropId(5);
     pub const ON_CHANGE: EventId = EventId(1);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x27a7ed08d6e1b569,
+            fingerprint: 0x5c0b72a1e4d22d2e,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "checked", Kind::Choice(vec!["off".into(), "on".into(), "mixed".into()])).paint().default(PropValue::Choice(0)),
                 PropSpec::new(2, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(3, "label", Kind::Str).paint(),
+                PropSpec::new(4, "checked_color", Kind::Color).paint(),
+                PropSpec::new(5, "unchecked_color", Kind::Color).paint(),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_change".into(), payload: vec![PropSpec::new(1, "checked", Kind::Choice(vec!["off".into(), "on".into(), "mixed".into()])).required()], positional: false },
@@ -312,6 +480,43 @@ pub mod dialog {
             a11y: A11ySpec { role: A11yRole::None, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["dialog".into(), "modal".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
+/// Material 3 horizontal or vertical hairline separator.
+pub mod divider {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/divider";
+    pub const ORIENTATION: PropId = PropId(1);
+    pub const THICKNESS: PropId = PropId(2);
+    pub const INSET_START: PropId = PropId(3);
+    pub const INSET_END: PropId = PropId(4);
+    pub const COLOR: PropId = PropId(5);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x50442c967a0f2c13,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "orientation", Kind::Choice(vec!["horizontal".into(), "vertical".into()])).default(PropValue::Choice(0)),
+                PropSpec::new(2, "thickness", Kind::Number { min: 0.5, max: 16.0 }).paint().default(PropValue::Number(1.0)),
+                PropSpec::new(3, "inset_start", Kind::Number { min: 0.0, max: 256.0 }).paint().default(PropValue::Number(0.0)),
+                PropSpec::new(4, "inset_end", Kind::Number { min: 0.0, max: 256.0 }).paint().default(PropValue::Number(0.0)),
+                PropSpec::new(5, "color", Kind::Color).paint(),
+            ],
+            events: vec![
+            ],
+            children: ChildRule::None,
+            measure: Measure::FixedBy { metric: "divider".into(), by: PropId(1) },
+            a11y: A11ySpec { role: A11yRole::None, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["divider".into()],
             variants: None,
             grants: vec![],
         }
@@ -562,14 +767,16 @@ pub mod list {
     pub const VIEWPORT_TOP: PropId = PropId(7);
     pub const SCROLL_REVISION: PropId = PropId(8);
     pub const REFRESHING: PropId = PropId(9);
+    pub const STICKY_INDICES: PropId = PropId(10);
     pub const ON_VIEWPORT: EventId = EventId(1);
     pub const ON_REFRESH: EventId = EventId(2);
+    pub const ON_SCROLL: EventId = EventId(3);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x60ae7ab8b0eb6c36,
+            fingerprint: 0x6174233f6a613cf9,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "estimated_row_height", Kind::Number { min: 1.0, max: 10000.0 }).paint().default(PropValue::Number(64.0)),
@@ -581,16 +788,63 @@ pub mod list {
                 PropSpec::new(7, "viewport_top", Kind::Number { min: 0.0, max: f64::MAX }).paint().default(PropValue::Number(0.0)),
                 PropSpec::new(8, "scroll_revision", Kind::Int { min: 0, max: i32::MAX }).paint().default(PropValue::Int(0)),
                 PropSpec::new(9, "refreshing", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(10, "sticky_indices", Kind::Str).paint().default(PropValue::Str("".into())),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_viewport".into(), payload: vec![PropSpec::new(1, "top_px", Kind::Int { min: i32::MIN, max: i32::MAX }).required(), PropSpec::new(2, "height_px", Kind::Int { min: 0, max: i32::MAX }).required(), PropSpec::new(3, "velocity", Kind::Number { min: f64::MIN, max: f64::MAX }).required(), PropSpec::new(4, "density", Kind::Number { min: 0.001, max: f64::MAX }), PropSpec::new(5, "overscan", Kind::Int { min: 0, max: 100 }), PropSpec::new(6, "scroll_revision", Kind::Int { min: 0, max: i32::MAX }), PropSpec::new(7, "cross_px", Kind::Int { min: 0, max: i32::MAX })], positional: false },
                 EventSpec { id: EventId(2), name: "on_refresh".into(), payload: vec![], positional: false },
+                EventSpec { id: EventId(3), name: "on_scroll".into(), payload: vec![PropSpec::new(1, "offset", Kind::Number { min: f64::MIN, max: f64::MAX }).required(), PropSpec::new(2, "viewport_height", Kind::Number { min: f64::MIN, max: f64::MAX }).required(), PropSpec::new(3, "content_height", Kind::Number { min: f64::MIN, max: f64::MAX }).required()], positional: false },
             ],
             children: ChildRule::Many,
             measure: Measure::Scroll { axis: PropId(4) },
             a11y: A11ySpec { role: A11yRole::List, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["scroll".into(), "virtualized".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
+/// Material 3 Expressive list row with headline, optional overline/supporting text, leading/trailing icons, and selection state.
+pub mod list_item {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/list-item";
+    pub const HEADLINE: PropId = PropId(1);
+    pub const SUPPORTING: PropId = PropId(2);
+    pub const OVERLINE: PropId = PropId(3);
+    pub const TRAILING_TEXT: PropId = PropId(4);
+    pub const LEADING_ICON: PropId = PropId(5);
+    pub const TRAILING_ICON: PropId = PropId(6);
+    pub const SELECTED: PropId = PropId(7);
+    pub const DISABLED: PropId = PropId(8);
+    pub const ON_PRESS: EventId = EventId(1);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x7d7d7c6944525fcc,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "headline", Kind::Str).required(),
+                PropSpec::new(2, "supporting", Kind::Str).default(PropValue::Str("".into())),
+                PropSpec::new(3, "overline", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(4, "trailing_text", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(5, "leading_icon", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(6, "trailing_icon", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(7, "selected", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(8, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_press".into(), payload: vec![], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Text(TextRecipe { text: PropId(1), role: RoleSource::Fixed(TextRole::Body), size: None, weight: None, tracking: None, leading: None, direction: None, max_lines: None, ellipsis: None, tabular_nums: None, frame: Some(Frame { metric: "list_item".into(), by: None, refine: None, with: Some(PropId(2)) }) }),
+            a11y: A11ySpec { role: A11yRole::Button, name_from: Some(PropId(1)) },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["accessible_name".into(), "disabled".into(), "press".into()],
             variants: None,
             grants: vec![],
         }
@@ -704,6 +958,49 @@ pub mod nav_rail {
             a11y: A11ySpec { role: A11yRole::None, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["nav_rail".into(), "navigation".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
+/// Material 3 modal navigation drawer overlay with destination items and scrim dismissal.
+pub mod navigation_drawer {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/navigation-drawer";
+    pub const OPEN: PropId = PropId(1);
+    pub const ITEMS: PropId = PropId(2);
+    pub const ICONS: PropId = PropId(3);
+    pub const SELECTED: PropId = PropId(4);
+    pub const HEADER: PropId = PropId(5);
+    pub const SCRIM: PropId = PropId(6);
+    pub const ON_SELECT: EventId = EventId(1);
+    pub const ON_DISMISS: EventId = EventId(2);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x48467c4092941af8,
+            groups: vec![Group::Container, Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "open", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(2, "items", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(3, "icons", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(4, "selected", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(5, "header", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(6, "scrim", Kind::Bool).paint().default(PropValue::Bool(true)),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_select".into(), payload: vec![PropSpec::new(1, "item", Kind::Str).required()], positional: false },
+                EventSpec { id: EventId(2), name: "on_dismiss".into(), payload: vec![], positional: false },
+            ],
+            children: ChildRule::Many,
+            measure: Measure::Overlay,
+            a11y: A11ySpec { role: A11yRole::None, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["modal".into(), "navigation".into()],
             variants: None,
             grants: vec![],
         }
@@ -884,12 +1181,13 @@ pub mod progress {
     pub const THRESHOLD: PropId = PropId(7);
     pub const TRACK_COLOR: PropId = PropId(8);
     pub const STROKE_WIDTH: PropId = PropId(9);
+    pub const ANIMATE: PropId = PropId(10);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x2ef8c030d4f43295,
+            fingerprint: 0x4ca389fee405b4bd,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "value", Kind::Number { min: f64::MIN, max: f64::MAX }).paint(),
@@ -901,6 +1199,7 @@ pub mod progress {
                 PropSpec::new(7, "threshold", Kind::Number { min: 0.0, max: 1.0 }).paint(),
                 PropSpec::new(8, "track_color", Kind::Color).paint(),
                 PropSpec::new(9, "stroke_width", Kind::Number { min: 1.0, max: 32.0 }).paint(),
+                PropSpec::new(10, "animate", Kind::Bool).paint().default(PropValue::Bool(true)),
             ],
             events: vec![
             ],
@@ -1007,7 +1306,7 @@ pub mod scroll {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x40ff559f8de5a26e,
+            fingerprint: 0x0d454474475e15da,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "axis", Kind::Choice(vec!["vertical".into(), "horizontal".into()])).default(PropValue::Choice(0)),
@@ -1017,7 +1316,7 @@ pub mod scroll {
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_refresh".into(), payload: vec![], positional: false },
-                EventSpec { id: EventId(2), name: "on_scroll".into(), payload: vec![PropSpec::new(1, "x", Kind::Number { min: f64::MIN, max: f64::MAX }).required(), PropSpec::new(2, "y", Kind::Number { min: f64::MIN, max: f64::MAX }).required(), PropSpec::new(3, "dx", Kind::Number { min: f64::MIN, max: f64::MAX }).required(), PropSpec::new(4, "dy", Kind::Number { min: f64::MIN, max: f64::MAX }).required()], positional: false },
+                EventSpec { id: EventId(2), name: "on_scroll".into(), payload: vec![PropSpec::new(1, "x", Kind::Number { min: f64::MIN, max: f64::MAX }).required(), PropSpec::new(2, "y", Kind::Number { min: f64::MIN, max: f64::MAX }).required(), PropSpec::new(3, "dx", Kind::Number { min: f64::MIN, max: f64::MAX }).required(), PropSpec::new(4, "dy", Kind::Number { min: f64::MIN, max: f64::MAX }).required(), PropSpec::new(5, "viewport_height", Kind::Number { min: f64::MIN, max: f64::MAX }), PropSpec::new(6, "content_height", Kind::Number { min: f64::MIN, max: f64::MAX })], positional: false },
             ],
             children: ChildRule::Many,
             measure: Measure::Scroll { axis: PropId(1) },
@@ -1122,6 +1421,9 @@ pub mod sheet {
     pub const OPEN: PropId = PropId(1);
     pub const DETENT: PropId = PropId(2);
     pub const CAN_DISMISS: PropId = PropId(3);
+    pub const SHOW_DRAG_HANDLE: PropId = PropId(4);
+    pub const SCRIM_COLOR: PropId = PropId(5);
+    pub const CONTAINER_COLOR: PropId = PropId(6);
     pub const ON_DISMISS: EventId = EventId(1);
     pub const ON_BACK_BLOCKED: EventId = EventId(2);
 
@@ -1129,12 +1431,15 @@ pub mod sheet {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x7fc59fe078fe5e0f,
+            fingerprint: 0x7cc3768ab92aad47,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "open", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(2, "detent", Kind::Choice(vec!["medium".into(), "large".into(), "fit".into()])).paint().default(PropValue::Choice(0)),
                 PropSpec::new(3, "can_dismiss", Kind::Bool).paint().default(PropValue::Bool(true)),
+                PropSpec::new(4, "show_drag_handle", Kind::Bool).paint().default(PropValue::Bool(true)),
+                PropSpec::new(5, "scrim_color", Kind::Color).paint(),
+                PropSpec::new(6, "container_color", Kind::Color).paint(),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_dismiss".into(), payload: vec![], positional: false },
@@ -1164,6 +1469,10 @@ pub mod slider {
     pub const SIZE: PropId = PropId(6);
     pub const CENTERED: PropId = PropId(7);
     pub const START: PropId = PropId(8);
+    pub const SHOW_TICKS: PropId = PropId(9);
+    pub const SHOW_LABEL: PropId = PropId(10);
+    pub const ACTIVE_COLOR: PropId = PropId(11);
+    pub const INACTIVE_COLOR: PropId = PropId(12);
     pub const ON_CHANGE: EventId = EventId(1);
     pub const ON_COMMIT: EventId = EventId(2);
     pub const ON_RANGE_CHANGE: EventId = EventId(3);
@@ -1172,7 +1481,7 @@ pub mod slider {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x707fadad2e018581,
+            fingerprint: 0x425d23a23154c886,
             groups: vec![Group::Item],
             props: vec![
                 PropSpec::new(1, "value", Kind::Number { min: f64::MIN, max: f64::MAX }).paint().default(PropValue::Number(0.0)),
@@ -1183,6 +1492,10 @@ pub mod slider {
                 PropSpec::new(6, "size", Kind::Choice(vec!["xsmall".into(), "small".into(), "medium".into(), "large".into(), "xlarge".into()])).default(PropValue::Choice(0)),
                 PropSpec::new(7, "centered", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(8, "start", Kind::Number { min: f64::MIN, max: f64::MAX }).paint(),
+                PropSpec::new(9, "show_ticks", Kind::Bool).paint().default(PropValue::Bool(true)),
+                PropSpec::new(10, "show_label", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(11, "active_color", Kind::Color).paint(),
+                PropSpec::new(12, "inactive_color", Kind::Color).paint(),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_change".into(), payload: vec![PropSpec::new(1, "value", Kind::Number { min: f64::MIN, max: f64::MAX }).required()], positional: false },
@@ -1327,18 +1640,26 @@ pub mod switch {
     pub const CHECKED: PropId = PropId(1);
     pub const DISABLED: PropId = PropId(2);
     pub const LABEL: PropId = PropId(3);
+    pub const CHECKED_ICON: PropId = PropId(4);
+    pub const UNCHECKED_ICON: PropId = PropId(5);
+    pub const CHECKED_TRACK_COLOR: PropId = PropId(6);
+    pub const UNCHECKED_TRACK_COLOR: PropId = PropId(7);
     pub const ON_CHANGE: EventId = EventId(1);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x4f9f0b8a13b1e180,
+            fingerprint: 0x3e96498d3abc47d1,
             groups: vec![Group::Item],
             props: vec![
                 PropSpec::new(1, "checked", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(2, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(3, "label", Kind::Str).paint(),
+                PropSpec::new(4, "checked_icon", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(5, "unchecked_icon", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(6, "checked_track_color", Kind::Color).paint(),
+                PropSpec::new(7, "unchecked_track_color", Kind::Color).paint(),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_change".into(), payload: vec![PropSpec::new(1, "checked", Kind::Bool).required()], positional: false },
@@ -1466,6 +1787,15 @@ pub mod text_input {
     pub const LABEL: PropId = PropId(7);
     pub const ERROR: PropId = PropId(8);
     pub const LEADING_ICON: PropId = PropId(9);
+    pub const VARIANT: PropId = PropId(10);
+    pub const CONTENT_TYPE: PropId = PropId(11);
+    pub const CAPITALIZATION: PropId = PropId(12);
+    pub const AUTOCORRECT: PropId = PropId(13);
+    pub const IME_ACTION: PropId = PropId(14);
+    pub const TRAILING_ICON: PropId = PropId(15);
+    pub const SUPPORTING_TEXT: PropId = PropId(16);
+    pub const PREFIX: PropId = PropId(17);
+    pub const SUFFIX: PropId = PropId(18);
     pub const ON_EDIT: EventId = EventId(1);
     pub const ON_SUBMIT: EventId = EventId(2);
 
@@ -1473,7 +1803,7 @@ pub mod text_input {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x452b55012227b73b,
+            fingerprint: 0x1ad030f019db820c,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "value", Kind::Str).default(PropValue::Str("".into())),
@@ -1485,6 +1815,15 @@ pub mod text_input {
                 PropSpec::new(7, "label", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(8, "error", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(9, "leading_icon", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(10, "variant", Kind::Choice(vec!["outlined".into(), "filled".into(), "borderless".into()])).paint().default(PropValue::Choice(0)),
+                PropSpec::new(11, "content_type", Kind::Choice(vec!["none".into(), "username".into(), "password".into(), "new_password".into(), "one_time_code".into(), "email".into()])).paint().default(PropValue::Choice(0)),
+                PropSpec::new(12, "capitalization", Kind::Choice(vec!["sentences".into(), "none".into(), "words".into(), "characters".into()])).paint().default(PropValue::Choice(0)),
+                PropSpec::new(13, "autocorrect", Kind::Bool).paint().default(PropValue::Bool(true)),
+                PropSpec::new(14, "ime_action", Kind::Choice(vec!["default".into(), "done".into(), "next".into(), "search".into(), "send".into(), "go".into()])).paint().default(PropValue::Choice(0)),
+                PropSpec::new(15, "trailing_icon", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(16, "supporting_text", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(17, "prefix", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(18, "suffix", Kind::Str).paint().default(PropValue::Str("".into())),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_edit".into(), payload: vec![PropSpec::new(1, "text", Kind::Str).required(), PropSpec::new(2, "seq", Kind::Int { min: 0, max: i32::MAX }).required(), PropSpec::new(3, "selection_start", Kind::Int { min: 0, max: i32::MAX }).required(), PropSpec::new(4, "selection_end", Kind::Int { min: 0, max: i32::MAX }).required()], positional: false },
@@ -1495,6 +1834,49 @@ pub mod text_input {
             a11y: A11ySpec { role: A11yRole::TextField, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "disabled".into(), "editable".into(), "focus".into(), "ime".into(), "keyboard".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
+/// Material 3 plain or rich tooltip overlay.
+pub mod tooltip {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/tooltip";
+    pub const OPEN: PropId = PropId(1);
+    pub const TEXT: PropId = PropId(2);
+    pub const RICH_TITLE: PropId = PropId(3);
+    pub const ACTION_LABEL: PropId = PropId(4);
+    pub const ANCHOR_X: PropId = PropId(5);
+    pub const ANCHOR_Y: PropId = PropId(6);
+    pub const ON_DISMISS: EventId = EventId(1);
+    pub const ON_ACTION: EventId = EventId(2);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x089ed08e264701b0,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "open", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(2, "text", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(3, "rich_title", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(4, "action_label", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(5, "anchor_x", Kind::Number { min: -100000.0, max: 100000.0 }).paint().default(PropValue::Number(0.0)),
+                PropSpec::new(6, "anchor_y", Kind::Number { min: -100000.0, max: 100000.0 }).paint().default(PropValue::Number(0.0)),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_dismiss".into(), payload: vec![], positional: false },
+                EventSpec { id: EventId(2), name: "on_action".into(), payload: vec![], positional: false },
+            ],
+            children: ChildRule::None,
+            measure: Measure::Overlay,
+            a11y: A11ySpec { role: A11yRole::Text, name_from: Some(PropId(2)) },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["overlay".into(), "tooltip".into()],
             variants: None,
             grants: vec![],
         }

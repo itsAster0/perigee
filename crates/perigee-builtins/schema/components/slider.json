@@ -16,7 +16,11 @@
     { "id": 5, "name": "disabled", "type": "bool", "default": false, "effect": "paint" },
     { "id": 6, "name": "size", "type": { "choice": ["xsmall", "small", "medium", "large", "xlarge"] }, "default": "xsmall", "doc": "Material 3 Expressive track size. A host that sizes sliders publishes `slider.<size>` metrics." },
     { "id": 7, "name": "centered", "type": "bool", "default": false, "effect": "paint", "doc": "Fill the active track from the middle of the range." },
-    { "id": 8, "name": "start", "type": "number", "effect": "paint", "doc": "Set to make a range slider: the low end of the selected range. `value` is the high end." }
+    { "id": 8, "name": "start", "type": "number", "effect": "paint", "doc": "Set to make a range slider: the low end of the selected range. `value` is the high end." },
+    { "id": 9, "name": "show_ticks", "type": "bool", "default": true, "effect": "paint", "doc": "Draw discrete step tick dots when `step` is set." },
+    { "id": 10, "name": "show_label", "type": "bool", "default": false, "effect": "paint", "doc": "Show a floating value badge above the thumb while dragging." },
+    { "id": 11, "name": "active_color", "type": "color", "effect": "paint", "doc": "Optional override for the active track and thumb color." },
+    { "id": 12, "name": "inactive_color", "type": "color", "effect": "paint", "doc": "Optional override for the inactive track color." }
   ],
   "events": [
     {

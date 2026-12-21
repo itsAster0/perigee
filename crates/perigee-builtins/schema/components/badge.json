@@ -1,0 +1,18 @@
+{
+  "component": "@perigee/badge",
+  "luau": "Badge",
+  "version": "1.0",
+  "doc": "Material 3 notification badge (dot or numeric/text pill).",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": { "fixed": { "metric": "badge" } },
+  "a11y": { "role": "text", "name_from": "text" },
+  "behaviors": ["accessible_name"],
+  "props": [
+    { "id": 1, "name": "text", "type": "string", "default": "", "effect": "paint", "doc": "Optional badge label text. When empty and count is unset, renders a 6dp dot badge." },
+    { "id": 2, "name": "count", "type": { "int": { "min": 0 } }, "effect": "paint", "doc": "Optional numeric count formatted with max_count overflow (e.g. 99+)." },
+    { "id": 3, "name": "max_count", "type": { "int": { "min": 1, "max": 9999 } }, "default": 99, "effect": "paint" },
+    { "id": 4, "name": "container_color", "type": "color", "effect": "paint" },
+    { "id": 5, "name": "content_color", "type": "color", "effect": "paint" }
+  ]
+}

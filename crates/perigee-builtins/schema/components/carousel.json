@@ -1,0 +1,25 @@
+{
+  "component": "@perigee/carousel",
+  "luau": "Carousel",
+  "version": "1.0",
+  "doc": "Material 3 Expressive horizontally snapping multi-browse carousel container.",
+  "style": ["container", "item", "decoration"],
+  "children": "many",
+  "measure": "container",
+  "a11y": { "role": "none" },
+  "behaviors": ["carousel", "scroll"],
+  "props": [
+    { "id": 1, "name": "item_width", "type": { "number": { "min": 40, "max": 2000 } }, "default": 240, "effect": "paint" },
+    { "id": 2, "name": "item_spacing", "type": { "number": { "min": 0, "max": 64 } }, "default": 8, "effect": "paint" },
+    { "id": 3, "name": "selected_index", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint" }
+  ],
+  "events": [
+    {
+      "id": 1,
+      "name": "on_select",
+      "payload": [
+        { "id": 1, "name": "index", "type": { "int": { "min": 0 } }, "required": true }
+      ]
+    }
+  ]
+}

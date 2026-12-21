@@ -80,13 +80,15 @@ public final class PerigeeAppBarView: UIView {
         subtitleLabel.text = props.subtitle
         subtitleLabel.isHidden = props.subtitle.trimmingCharacters(in: .whitespaces).isEmpty
         subtitleLabel.textAlignment = titleLabel.textAlignment
-        let large: CGFloat
+        let expanded: CGFloat
         switch props.size {
-        case .small: large = 22
-        case .medium: large = 28
-        case .large: large = 36
+        case .small: expanded = 22
+        case .medium: expanded = 28
+        case .large: expanded = 36
         }
-        titleLabel.font = UIFontMetrics(forTextStyle: .title2).scaledFont(for: .systemFont(ofSize: large))
+        let collapse = CGFloat(max(0.0, min(1.0, props.collapseProgress)))
+        let effective = expanded + (22.0 - expanded) * collapse
+        titleLabel.font = UIFontMetrics(forTextStyle: .title2).scaledFont(for: .systemFont(ofSize: effective))
         subtitleLabel.font = UIFont.preferredFont(forTextStyle: .footnote)
 
         navigationButton.isHidden = props.navigation.trimmingCharacters(in: .whitespaces).isEmpty
@@ -121,10 +123,10 @@ public final class PerigeeAppBarView: UIView {
     }
 
     private func applyTheme(_ theme: UIKitTheme) {
-        backgroundColor = currentProps.scrolled
-            ? theme.resolve(.surfaceContainer, .fill)
-            : theme.resolve(.surface, .fill)
-        let ink = theme.resolve(.surface, .ink)
+        let raised = currentProps.scrolled || currentProps.collapseProgress > 0.05
+        backgroundColor = currentProps.containerColor.map { theme.resolve($0) }
+            ?? (raised ? theme.resolve(.surfaceContainer, .fill) : theme.resolve(.surface, .fill))
+        let ink = currentProps.titleColor.map { theme.resolve($0) } ?? theme.resolve(.surface, .ink)
         titleLabel.textColor = ink
         subtitleLabel.textColor = ink.withAlphaComponent(0.72)
         navigationButton.tintColor = ink

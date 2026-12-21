@@ -73,25 +73,171 @@ export type AppBarStyle = {
 export type AppBarProps = {
 	read title: component.Value<string>,
 	-- Optional line under the title. A host publishes `app_bar.<size>.subtitle` metrics for the taller bar.
-	read subtitle: component.Value<string>?,
+	read subtitle: component.Value<string?>?,
 	-- Small is 64 high. Medium (112) and large (120) are the flexible bars.
-	read size: component.Value<"small" | "medium" | "large">?,
-	read title_lines: component.Value<number>?,
+	read size: component.Value<("small" | "medium" | "large")?>?,
+	read title_lines: component.Value<number?>?,
 	-- Center the title. Applies to every size.
-	read centered: component.Value<boolean>?,
+	read centered: component.Value<boolean?>?,
 	-- Optional leading icon name, such as `back`, `close` or `menu`.
-	read navigation: component.Value<string>?,
+	read navigation: component.Value<string?>?,
 	-- Accessible name for the leading icon.
-	read navigation_label: component.Value<string>?,
+	read navigation_label: component.Value<string?>?,
 	-- Pipe-delimited (`|`) trailing action icon names.
-	read actions: component.Value<string>?,
+	read actions: component.Value<string?>?,
 	-- Pipe-delimited accessible names aligned with `actions`.
-	read action_labels: component.Value<string>?,
+	read action_labels: component.Value<string?>?,
 	-- Content is scrolled under the bar: use the raised container color.
-	read scrolled: component.Value<boolean>?,
+	read scrolled: component.Value<boolean?>?,
+	-- Top app bar collapse/scroll transition behavior.
+	read scroll_behavior: component.Value<("pinned" | "enter_always" | "exit_until_collapsed")?>?,
+	-- Normalized 0..1 collapse progress for medium/large titles.
+	read collapse_progress: component.Value<number?>?,
+	-- Optional override for the app bar container fill color.
+	read container_color: component.Value<component.Color?>?,
+	-- Optional override for the title and icon ink color.
+	read title_color: component.Value<component.Color?>?,
 	read on_navigate: (() -> ())?,
 	read on_action: (({ read index: (number) }) -> ())?,
 	read style: component.Value<AppBarStyle>?,
+	read a11y: component.Value<A11y>?,
+}
+
+export type BadgeStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
+	read margin: (number | component.Space)?,
+	read margin_x: (number | component.Space)?,
+	read margin_y: (number | component.Space)?,
+	read margin_start: (number | component.Space)?,
+	read margin_top: (number | component.Space)?,
+	read margin_end: (number | component.Space)?,
+	read margin_bottom: (number | component.Space)?,
+	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
+	read grow: number?,
+	read shrink: number?,
+	read basis: (number | string | component.Space)?,
+	read width: (number | string | component.Space)?,
+	read height: (number | string | component.Space)?,
+	read min_width: (number | string | component.Space)?,
+	read min_height: (number | string | component.Space)?,
+	read max_width: (number | string | component.Space)?,
+	read max_height: (number | string | component.Space)?,
+	read aspect: number?,
+	read position: ("relative" | "absolute")?,
+	read inset_start: (number | string | component.Space)?,
+	read inset_top: (number | string | component.Space)?,
+	read inset_end: (number | string | component.Space)?,
+	read inset_bottom: (number | string | component.Space)?,
+	read background: component.Color?,
+	read border_width: number?,
+	read border_color: component.Color?,
+	read radius: number?,
+	read opacity: number?,
+	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
+}
+
+-- Material 3 notification badge (dot or numeric/text pill).
+export type BadgeProps = {
+	-- Optional badge label text. When empty and count is unset, renders a 6dp dot badge.
+	read text: component.Value<string?>?,
+	-- Optional numeric count formatted with max_count overflow (e.g. 99+).
+	read count: component.Value<number?>?,
+	read max_count: component.Value<number?>?,
+	read container_color: component.Value<component.Color?>?,
+	read content_color: component.Value<component.Color?>?,
+	read style: component.Value<BadgeStyle>?,
+	read a11y: component.Value<A11y>?,
+}
+
+export type BottomAppBarStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
+	read margin: (number | component.Space)?,
+	read margin_x: (number | component.Space)?,
+	read margin_y: (number | component.Space)?,
+	read margin_start: (number | component.Space)?,
+	read margin_top: (number | component.Space)?,
+	read margin_end: (number | component.Space)?,
+	read margin_bottom: (number | component.Space)?,
+	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
+	read grow: number?,
+	read shrink: number?,
+	read basis: (number | string | component.Space)?,
+	read width: (number | string | component.Space)?,
+	read height: (number | string | component.Space)?,
+	read min_width: (number | string | component.Space)?,
+	read min_height: (number | string | component.Space)?,
+	read max_width: (number | string | component.Space)?,
+	read max_height: (number | string | component.Space)?,
+	read aspect: number?,
+	read position: ("relative" | "absolute")?,
+	read inset_start: (number | string | component.Space)?,
+	read inset_top: (number | string | component.Space)?,
+	read inset_end: (number | string | component.Space)?,
+	read inset_bottom: (number | string | component.Space)?,
+	read background: component.Color?,
+	read border_width: number?,
+	read border_color: component.Color?,
+	read radius: number?,
+	read opacity: number?,
+	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
+}
+
+-- Material 3 bottom app bar hosting leading icon actions and an optional trailing FAB.
+export type BottomAppBarProps = {
+	-- Pipe-delimited (`|`) action accessible labels.
+	read actions: component.Value<string?>?,
+	-- Pipe-delimited (`|`) action icon names.
+	read action_icons: component.Value<string?>?,
+	read fab_icon: component.Value<string?>?,
+	read fab_label: component.Value<string?>?,
+	read container_color: component.Value<component.Color?>?,
+	read on_action: (({ read index: (number) }) -> ())?,
+	read on_fab_press: (() -> ())?,
+	read style: component.Value<BottomAppBarStyle>?,
 	read a11y: component.Value<A11y>?,
 }
 
@@ -124,20 +270,28 @@ export type ButtonStyle = {
 -- The platform's own button.
 export type ButtonProps = {
 	read label: component.Value<string>,
-	read variant: component.Value<"filled" | "tonal" | "outlined" | "plain">?,
-	read disabled: component.Value<boolean>?,
+	read variant: component.Value<("filled" | "tonal" | "outlined" | "plain")?>?,
+	read disabled: component.Value<boolean?>?,
 	-- The action deletes or can't be undone. Any variant can be destructive.
-	read destructive: component.Value<boolean>?,
+	read destructive: component.Value<boolean?>?,
 	-- Material 3 Expressive button size scale. A host that sizes buttons publishes `button.<variant>.<size>` metrics.
-	read size: component.Value<"xsmall" | "small" | "medium" | "large" | "xlarge">?,
+	read size: component.Value<("xsmall" | "small" | "medium" | "large" | "xlarge")?>?,
 	-- Resting shape: round (pill) or square (rounded corner scale).
-	read shape: component.Value<"round" | "square">?,
+	read shape: component.Value<("round" | "square")?>?,
 	-- Optional leading vector icon name. A host that sizes the icon publishes `button.<variant>[.<size>].icon` metrics.
-	read icon: component.Value<string>?,
+	read icon: component.Value<string?>?,
 	-- Toggle checked state with expressive shape and color morph.
-	read checked: component.Value<boolean>?,
+	read checked: component.Value<boolean?>?,
 	-- Draw as a toggle button. Unchecked, it uses the neutral container; `checked` selects it.
-	read toggle: component.Value<boolean>?,
+	read toggle: component.Value<boolean?>?,
+	-- Shows an indeterminate loading indicator while retaining the button's width and blocking presses.
+	read loading: component.Value<boolean?>?,
+	-- Optional override for the button container fill color.
+	read container_color: component.Value<component.Color?>?,
+	-- Optional override for the button label/icon color.
+	read content_color: component.Value<component.Color?>?,
+	-- Optional corner radius in logical units when pressed.
+	read pressed_radius: component.Value<number?>?,
 	read on_press: (() -> ())?,
 	read style: component.Value<ButtonStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -215,11 +369,11 @@ export type ButtonGroupStyle = {
 -- A row of buttons. Connected groups join their buttons; with overflow, buttons that don't fit move behind a menu button.
 export type ButtonGroupProps = {
 	-- Join the buttons with small inner corners. Give the group `gap = 2`; a standard group uses `gap = 12`.
-	read connected: component.Value<boolean>?,
+	read connected: component.Value<boolean?>?,
 	-- Hide the buttons that don't fit and show a trailing menu button instead.
-	read overflow: component.Value<boolean>?,
+	read overflow: component.Value<boolean?>?,
 	-- Accessible name for the menu button.
-	read overflow_label: component.Value<string>?,
+	read overflow_label: component.Value<string?>?,
 	read on_overflow: (({ read first: (number) }) -> ())?,
 	read style: component.Value<ButtonGroupStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -284,35 +438,196 @@ export type CanvasStyle = {
 -- A vector drawing primitive rendering SVG paths with fill, linear gradients, dashed/trimmed strokes, and progress animation.
 export type CanvasProps = {
 	-- SVG path data (M/L/H/V/C/S/Q/T/A/Z) in viewBox coordinates.
-	read path: component.Value<string>?,
+	read path: component.Value<string?>?,
 	-- Logical viewBox width.
-	read view_box_w: component.Value<number>?,
+	read view_box_w: component.Value<number?>?,
 	-- Logical viewBox height.
-	read view_box_h: component.Value<number>?,
+	read view_box_h: component.Value<number?>?,
 	-- Optional solid fill color.
-	read fill: component.Value<component.Color>?,
+	read fill: component.Value<component.Color?>?,
 	-- Optional stroke color.
-	read stroke: component.Value<component.Color>?,
+	read stroke: component.Value<component.Color?>?,
 	-- Stroke width in logical units.
-	read stroke_width: component.Value<number>?,
+	read stroke_width: component.Value<number?>?,
 	-- Stroke line cap style.
-	read stroke_cap: component.Value<"round" | "butt" | "square">?,
+	read stroke_cap: component.Value<("round" | "butt" | "square")?>?,
 	-- Dash length in logical units (0 = solid).
-	read dash: component.Value<number>?,
+	read dash: component.Value<number?>?,
 	-- Dash gap length in logical units.
-	read gap: component.Value<number>?,
+	read gap: component.Value<number?>?,
 	-- Optional linear gradient start fill color.
-	read gradient_start: component.Value<component.Color>?,
+	read gradient_start: component.Value<component.Color?>?,
 	-- Optional linear gradient end fill color.
-	read gradient_end: component.Value<component.Color>?,
+	read gradient_end: component.Value<component.Color?>?,
 	-- Linear gradient angle in degrees (0 = left-to-right, 90 = top-to-bottom).
-	read gradient_angle: component.Value<number>?,
+	read gradient_angle: component.Value<number?>?,
 	-- Stroke trim fraction (0..1) for animated progress and reveal paths.
-	read progress: component.Value<number>?,
+	read progress: component.Value<number?>?,
 	-- Accessible description of the vector graphic.
-	read label: component.Value<string>?,
+	read label: component.Value<string?>?,
 	read style: component.Value<CanvasStyle>?,
 	read a11y: component.Value<A11y>?,
+}
+
+export type CardStyle = {
+	read gap: (number | component.Space)?,
+	read padding: (number | component.Space)?,
+	read padding_x: (number | component.Space)?,
+	read padding_y: (number | component.Space)?,
+	read radius_top: number?,
+	read radius_bottom: number?,
+	read margin: (number | component.Space)?,
+	read margin_x: (number | component.Space)?,
+	read margin_y: (number | component.Space)?,
+	read direction: ("column" | "row")?,
+	read wrap: boolean?,
+	read row_gap: (number | component.Space)?,
+	read column_gap: (number | component.Space)?,
+	read padding_start: (number | component.Space)?,
+	read padding_top: (number | component.Space)?,
+	read padding_end: (number | component.Space)?,
+	read padding_bottom: (number | component.Space)?,
+	read align: ("stretch" | "start" | "center" | "end" | "baseline")?,
+	read justify: ("start" | "center" | "end" | "between" | "around" | "evenly")?,
+	read margin_start: (number | component.Space)?,
+	read margin_top: (number | component.Space)?,
+	read margin_end: (number | component.Space)?,
+	read margin_bottom: (number | component.Space)?,
+	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
+	read grow: number?,
+	read shrink: number?,
+	read basis: (number | string | component.Space)?,
+	read width: (number | string | component.Space)?,
+	read height: (number | string | component.Space)?,
+	read min_width: (number | string | component.Space)?,
+	read min_height: (number | string | component.Space)?,
+	read max_width: (number | string | component.Space)?,
+	read max_height: (number | string | component.Space)?,
+	read aspect: number?,
+	read position: ("relative" | "absolute")?,
+	read inset_start: (number | string | component.Space)?,
+	read inset_top: (number | string | component.Space)?,
+	read inset_end: (number | string | component.Space)?,
+	read inset_bottom: (number | string | component.Space)?,
+	read background: component.Color?,
+	read border_width: number?,
+	read border_color: component.Color?,
+	read radius: number?,
+	read opacity: number?,
+	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
+}
+
+-- Material 3 Expressive surface card (elevated, filled, or outlined) with optional press interaction.
+export type CardProps = {
+	read variant: component.Value<("filled" | "elevated" | "outlined")?>?,
+	read disabled: component.Value<boolean?>?,
+	-- Optional override for the card surface color.
+	read container_color: component.Value<component.Color?>?,
+	read on_press: (() -> ())?,
+	read style: component.Value<CardStyle>?,
+	read a11y: component.Value<A11y>?,
+	read [number]: component.Node,
+}
+
+export type CarouselStyle = {
+	read gap: (number | component.Space)?,
+	read padding: (number | component.Space)?,
+	read padding_x: (number | component.Space)?,
+	read padding_y: (number | component.Space)?,
+	read radius_top: number?,
+	read radius_bottom: number?,
+	read margin: (number | component.Space)?,
+	read margin_x: (number | component.Space)?,
+	read margin_y: (number | component.Space)?,
+	read direction: ("column" | "row")?,
+	read wrap: boolean?,
+	read row_gap: (number | component.Space)?,
+	read column_gap: (number | component.Space)?,
+	read padding_start: (number | component.Space)?,
+	read padding_top: (number | component.Space)?,
+	read padding_end: (number | component.Space)?,
+	read padding_bottom: (number | component.Space)?,
+	read align: ("stretch" | "start" | "center" | "end" | "baseline")?,
+	read justify: ("start" | "center" | "end" | "between" | "around" | "evenly")?,
+	read margin_start: (number | component.Space)?,
+	read margin_top: (number | component.Space)?,
+	read margin_end: (number | component.Space)?,
+	read margin_bottom: (number | component.Space)?,
+	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
+	read grow: number?,
+	read shrink: number?,
+	read basis: (number | string | component.Space)?,
+	read width: (number | string | component.Space)?,
+	read height: (number | string | component.Space)?,
+	read min_width: (number | string | component.Space)?,
+	read min_height: (number | string | component.Space)?,
+	read max_width: (number | string | component.Space)?,
+	read max_height: (number | string | component.Space)?,
+	read aspect: number?,
+	read position: ("relative" | "absolute")?,
+	read inset_start: (number | string | component.Space)?,
+	read inset_top: (number | string | component.Space)?,
+	read inset_end: (number | string | component.Space)?,
+	read inset_bottom: (number | string | component.Space)?,
+	read background: component.Color?,
+	read border_width: number?,
+	read border_color: component.Color?,
+	read radius: number?,
+	read opacity: number?,
+	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
+}
+
+-- Material 3 Expressive horizontally snapping multi-browse carousel container.
+export type CarouselProps = {
+	read item_width: component.Value<number?>?,
+	read item_spacing: component.Value<number?>?,
+	read selected_index: component.Value<number?>?,
+	read on_select: (({ read index: (number) }) -> ())?,
+	read style: component.Value<CarouselStyle>?,
+	read a11y: component.Value<A11y>?,
+	read [number]: component.Node,
 }
 
 export type CheckboxStyle = {
@@ -372,10 +687,14 @@ export type CheckboxStyle = {
 
 -- A native tri-state checkbox supporting off, on, and mixed (indeterminate) states.
 export type CheckboxProps = {
-	read checked: component.Value<"off" | "on" | "mixed">?,
-	read disabled: component.Value<boolean>?,
+	read checked: component.Value<("off" | "on" | "mixed")?>?,
+	read disabled: component.Value<boolean?>?,
 	-- Accessible name for the checkbox.
-	read label: component.Value<string>?,
+	read label: component.Value<string?>?,
+	-- Optional override for the checked/mixed box fill color.
+	read checked_color: component.Value<component.Color?>?,
+	-- Optional override for the unchecked outline color.
+	read unchecked_color: component.Value<component.Color?>?,
 	read on_change: (({ read checked: ("off" | "on" | "mixed") }) -> ())?,
 	read style: component.Value<CheckboxStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -439,11 +758,11 @@ export type ChipStyle = {
 -- A compact assist, filter, input, or suggestion chip.
 export type ChipProps = {
 	read label: component.Value<string>,
-	read variant: component.Value<"assist" | "filter" | "input" | "suggestion">?,
-	read selected: component.Value<boolean>?,
-	read icon: component.Value<string>?,
-	read dismissible: component.Value<boolean>?,
-	read disabled: component.Value<boolean>?,
+	read variant: component.Value<("assist" | "filter" | "input" | "suggestion")?>?,
+	read selected: component.Value<boolean?>?,
+	read icon: component.Value<string?>?,
+	read dismissible: component.Value<boolean?>?,
+	read disabled: component.Value<boolean?>?,
 	read on_press: (() -> ())?,
 	read on_dismiss: (() -> ())?,
 	read style: component.Value<ChipStyle>?,
@@ -521,14 +840,80 @@ export type DialogStyle = {
 
 -- A native modal dialog overlay.
 export type DialogProps = {
-	read open: component.Value<boolean>?,
-	read title: component.Value<string>?,
-	read can_dismiss: component.Value<boolean>?,
+	read open: component.Value<boolean?>?,
+	read title: component.Value<string?>?,
+	read can_dismiss: component.Value<boolean?>?,
 	read on_dismiss: (() -> ())?,
 	read on_back_blocked: (() -> ())?,
 	read style: component.Value<DialogStyle>?,
 	read a11y: component.Value<A11y>?,
 	read [number]: component.Node,
+}
+
+export type DividerStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
+	read margin: (number | component.Space)?,
+	read margin_x: (number | component.Space)?,
+	read margin_y: (number | component.Space)?,
+	read margin_start: (number | component.Space)?,
+	read margin_top: (number | component.Space)?,
+	read margin_end: (number | component.Space)?,
+	read margin_bottom: (number | component.Space)?,
+	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
+	read grow: number?,
+	read shrink: number?,
+	read basis: (number | string | component.Space)?,
+	read width: (number | string | component.Space)?,
+	read height: (number | string | component.Space)?,
+	read min_width: (number | string | component.Space)?,
+	read min_height: (number | string | component.Space)?,
+	read max_width: (number | string | component.Space)?,
+	read max_height: (number | string | component.Space)?,
+	read aspect: number?,
+	read position: ("relative" | "absolute")?,
+	read inset_start: (number | string | component.Space)?,
+	read inset_top: (number | string | component.Space)?,
+	read inset_end: (number | string | component.Space)?,
+	read inset_bottom: (number | string | component.Space)?,
+	read background: component.Color?,
+	read border_width: number?,
+	read border_color: component.Color?,
+	read radius: number?,
+	read opacity: number?,
+	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
+}
+
+-- Material 3 horizontal or vertical hairline separator.
+export type DividerProps = {
+	read orientation: component.Value<("horizontal" | "vertical")?>?,
+	read thickness: component.Value<number?>?,
+	read inset_start: component.Value<number?>?,
+	read inset_end: component.Value<number?>?,
+	read color: component.Value<component.Color?>?,
+	read style: component.Value<DividerStyle>?,
+	read a11y: component.Value<A11y>?,
 }
 
 export type FabStyle = {
@@ -589,13 +974,13 @@ export type FabStyle = {
 -- A floating action button in small, baseline (56), medium (80), large (96), or extended form.
 export type FabProps = {
 	-- Optional label; when non-empty renders an extended FAB.
-	read label: component.Value<string>?,
+	read label: component.Value<string?>?,
 	-- Icon name (add, edit, check, close, search, share, menu) or short glyph.
-	read icon: component.Value<string>?,
+	read icon: component.Value<string?>?,
 	-- Baseline is the 56 unit FAB; medium is the 80 unit Material 3 Expressive FAB.
-	read size: component.Value<"small" | "baseline" | "medium" | "large">?,
-	read variant: component.Value<"primary" | "secondary" | "tertiary" | "surface">?,
-	read disabled: component.Value<boolean>?,
+	read size: component.Value<("small" | "baseline" | "medium" | "large")?>?,
+	read variant: component.Value<("primary" | "secondary" | "tertiary" | "surface")?>?,
+	read disabled: component.Value<boolean?>?,
 	read on_press: (() -> ())?,
 	read style: component.Value<FabStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -629,16 +1014,16 @@ export type FabMenuStyle = {
 
 -- A toggle FAB that opens a column of labelled actions above it.
 export type FabMenuProps = {
-	read open: component.Value<boolean>?,
+	read open: component.Value<boolean?>?,
 	-- Pipe-delimited (`|`) item labels, listed from the top.
-	read items: component.Value<string>?,
+	read items: component.Value<string?>?,
 	-- Optional pipe-delimited icon names aligned with items.
-	read icons: component.Value<string>?,
+	read icons: component.Value<string?>?,
 	-- Icon of the closed button. Open, it shows `close`.
-	read icon: component.Value<string>?,
+	read icon: component.Value<string?>?,
 	-- Accessible name for the toggle button.
-	read label: component.Value<string>?,
-	read variant: component.Value<"primary" | "secondary" | "tertiary">?,
+	read label: component.Value<string?>?,
+	read variant: component.Value<("primary" | "secondary" | "tertiary")?>?,
 	read on_toggle: (({ read open: (boolean) }) -> ())?,
 	read on_select: (({ read value: (string), read index: (number) }) -> ())?,
 	read style: component.Value<FabMenuStyle>?,
@@ -716,13 +1101,13 @@ export type FloatingToolbarStyle = {
 
 -- A floating pill toolbar, or a docked bar, for contextual actions.
 export type FloatingToolbarProps = {
-	read orientation: component.Value<"horizontal" | "vertical">?,
+	read orientation: component.Value<("horizontal" | "vertical")?>?,
 	-- Use vibrant primary-container emphasis instead of standard tonal surface.
-	read vibrant: component.Value<boolean>?,
+	read vibrant: component.Value<boolean?>?,
 	-- Whether secondary toolbar actions are expanded.
-	read expanded: component.Value<boolean>?,
+	read expanded: component.Value<boolean?>?,
 	-- Draw as a docked toolbar: a flat, full-width bar with square corners and no shadow. Give it the full width and a height of 64.
-	read docked: component.Value<boolean>?,
+	read docked: component.Value<boolean?>?,
 	read style: component.Value<FloatingToolbarStyle>?,
 	read a11y: component.Value<A11y>?,
 	read [number]: component.Node,
@@ -787,13 +1172,13 @@ export type IconStyle = {
 export type IconProps = {
 	-- Standard icon name (e.g. home, calendar, clock, settings, search, check).
 	read name: component.Value<string>,
-	read size: component.Value<number>?,
-	read color: component.Value<component.Color>?,
-	read filled: component.Value<boolean>?,
+	read size: component.Value<number?>?,
+	read color: component.Value<component.Color?>?,
+	read filled: component.Value<boolean?>?,
 	-- Accessible description when the icon conveys meaning.
-	read label: component.Value<string>?,
+	read label: component.Value<string?>?,
 	-- Optional inline SVG path data (24x24 viewBox) for pack-defined vector icons.
-	read path: component.Value<string>?,
+	read path: component.Value<string?>?,
 	read style: component.Value<IconStyle>?,
 	read a11y: component.Value<A11y>?,
 }
@@ -856,11 +1241,11 @@ export type IconButtonStyle = {
 -- A 48dp touch-target native icon button in standard, filled, tonal, or outlined form.
 export type IconButtonProps = {
 	read icon: component.Value<string>,
-	read variant: component.Value<"standard" | "filled" | "tonal" | "outlined">?,
-	read selected: component.Value<boolean>?,
-	read disabled: component.Value<boolean>?,
+	read variant: component.Value<("standard" | "filled" | "tonal" | "outlined")?>?,
+	read selected: component.Value<boolean?>?,
+	read disabled: component.Value<boolean?>?,
 	-- Accessible name for the icon button.
-	read label: component.Value<string>?,
+	read label: component.Value<string?>?,
 	read on_press: (() -> ())?,
 	read style: component.Value<IconButtonStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -924,10 +1309,10 @@ export type ImageStyle = {
 -- A native image from an app asset or URI.
 export type ImageProps = {
 	read source: component.Value<string>,
-	read fit: component.Value<"contain" | "cover" | "fill" | "none">?,
-	read tint: component.Value<component.Color>?,
+	read fit: component.Value<("contain" | "cover" | "fill" | "none")?>?,
+	read tint: component.Value<component.Color?>?,
 	-- Accessible description of the image.
-	read alt: component.Value<string>?,
+	read alt: component.Value<string?>?,
 	read style: component.Value<ImageStyle>?,
 	read a11y: component.Value<A11y>?,
 }
@@ -1003,27 +1388,101 @@ export type ListStyle = {
 
 -- A virtualized scrollable list. The platform owns scrolling.
 export type ListProps = {
-	read estimated_row_height: component.Value<number>?,
+	read estimated_row_height: component.Value<number?>?,
 	-- Stable key to keep anchored across updates.
-	read anchor_key: component.Value<string>?,
+	read anchor_key: component.Value<string?>?,
 	-- Extra rows on each side, subject to the window budget.
-	read overscan: component.Value<number>?,
-	read axis: component.Value<"vertical" | "horizontal">?,
+	read overscan: component.Value<number?>?,
+	read axis: component.Value<("vertical" | "horizontal")?>?,
 	-- Full logical scroll length including unmounted rows.
-	read content_extent: component.Value<number>?,
+	read content_extent: component.Value<number?>?,
 	-- Logical origin of the mounted child rectangles.
-	read window_offset: component.Value<number>?,
+	read window_offset: component.Value<number?>?,
 	-- Logical offset to restore on mount or a new scroll revision.
-	read viewport_top: component.Value<number>?,
+	read viewport_top: component.Value<number?>?,
 	-- Advance for jumps and anchor corrections. Native scroll feedback keeps the revision.
-	read scroll_revision: component.Value<number>?,
+	read scroll_revision: component.Value<number?>?,
 	-- Shows a native pull-to-refresh indicator while true.
-	read refreshing: component.Value<boolean>?,
+	read refreshing: component.Value<boolean?>?,
+	-- Pipe- or comma-delimited 0-based row indices pinned to the leading edge while scrolling.
+	read sticky_indices: component.Value<string?>?,
 	read on_viewport: (({ read top_px: (number), read height_px: (number), read velocity: (number), read density: (number)?, read overscan: (number)?, read scroll_revision: (number)?, read cross_px: (number)? }) -> ())?,
 	read on_refresh: (() -> ())?,
+	read on_scroll: (({ read offset: (number), read viewport_height: (number), read content_height: (number) }) -> ())?,
 	read style: component.Value<ListStyle>?,
 	read a11y: component.Value<A11y>?,
 	read [number]: component.Node,
+}
+
+export type ListItemStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
+	read margin: (number | component.Space)?,
+	read margin_x: (number | component.Space)?,
+	read margin_y: (number | component.Space)?,
+	read margin_start: (number | component.Space)?,
+	read margin_top: (number | component.Space)?,
+	read margin_end: (number | component.Space)?,
+	read margin_bottom: (number | component.Space)?,
+	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
+	read grow: number?,
+	read shrink: number?,
+	read basis: (number | string | component.Space)?,
+	read width: (number | string | component.Space)?,
+	read height: (number | string | component.Space)?,
+	read min_width: (number | string | component.Space)?,
+	read min_height: (number | string | component.Space)?,
+	read max_width: (number | string | component.Space)?,
+	read max_height: (number | string | component.Space)?,
+	read aspect: number?,
+	read position: ("relative" | "absolute")?,
+	read inset_start: (number | string | component.Space)?,
+	read inset_top: (number | string | component.Space)?,
+	read inset_end: (number | string | component.Space)?,
+	read inset_bottom: (number | string | component.Space)?,
+	read background: component.Color?,
+	read border_width: number?,
+	read border_color: component.Color?,
+	read radius: number?,
+	read opacity: number?,
+	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
+}
+
+-- Material 3 Expressive list row with headline, optional overline/supporting text, leading/trailing icons, and selection state.
+export type ListItemProps = {
+	read headline: component.Value<string>,
+	-- Optional secondary description line.
+	read supporting: component.Value<string?>?,
+	read overline: component.Value<string?>?,
+	read trailing_text: component.Value<string?>?,
+	read leading_icon: component.Value<string?>?,
+	read trailing_icon: component.Value<string?>?,
+	read selected: component.Value<boolean?>?,
+	read disabled: component.Value<boolean?>?,
+	read on_press: (() -> ())?,
+	read style: component.Value<ListItemStyle>?,
+	read a11y: component.Value<A11y>?,
 }
 
 export type LoadingIndicatorStyle = {
@@ -1084,10 +1543,10 @@ export type LoadingIndicatorStyle = {
 -- An expressive morphing loading indicator with optional tonal container.
 export type LoadingIndicatorProps = {
 	-- Draw a circular tonal container behind the morphing indicator.
-	read contained: component.Value<boolean>?,
-	read color: component.Value<component.Color>?,
+	read contained: component.Value<boolean?>?,
+	read color: component.Value<component.Color?>?,
 	-- Accessible description of the loading state.
-	read label: component.Value<string>?,
+	read label: component.Value<string?>?,
 	read style: component.Value<LoadingIndicatorStyle>?,
 	read a11y: component.Value<A11y>?,
 }
@@ -1149,15 +1608,15 @@ export type MenuStyle = {
 
 -- A native modal action menu overlay.
 export type MenuProps = {
-	read open: component.Value<boolean>?,
+	read open: component.Value<boolean?>?,
 	-- Pipe-delimited (`|`) or comma-delimited menu item labels. An item that is only `-` starts a new group.
-	read items: component.Value<string>?,
+	read items: component.Value<string?>?,
 	-- Optional pipe/comma-delimited icon names aligned with items.
-	read icons: component.Value<string>?,
+	read icons: component.Value<string?>?,
 	-- Optional selected item label to highlight.
-	read selected: component.Value<string>?,
+	read selected: component.Value<string?>?,
 	-- Use the vibrant tertiary container colors.
-	read vibrant: component.Value<boolean>?,
+	read vibrant: component.Value<boolean?>?,
 	read on_select: (({ read value: (string), read index: (number) }) -> ())?,
 	read on_dismiss: (() -> ())?,
 	read style: component.Value<MenuStyle>?,
@@ -1235,17 +1694,103 @@ export type NavRailStyle = {
 
 -- An adaptive side navigation rail container with collapsed and expanded modes.
 export type NavRailProps = {
-	read selected: component.Value<string>?,
+	read selected: component.Value<string?>?,
 	-- Delimited destination labels shown in the rail.
-	read labels: component.Value<string>?,
+	read labels: component.Value<string?>?,
 	-- Optional pipe/comma-delimited icon names aligned with labels.
-	read icons: component.Value<string>?,
+	read icons: component.Value<string?>?,
 	-- Optional pipe/comma-delimited badge texts or dots aligned with labels.
-	read badges: component.Value<string>?,
+	read badges: component.Value<string?>?,
 	-- Whether the rail renders in wide expanded mode.
-	read expanded: component.Value<boolean>?,
+	read expanded: component.Value<boolean?>?,
 	read on_select: (({ read tab: (string) }) -> ())?,
 	read style: component.Value<NavRailStyle>?,
+	read a11y: component.Value<A11y>?,
+	read [number]: component.Node,
+}
+
+export type NavigationDrawerStyle = {
+	read gap: (number | component.Space)?,
+	read padding: (number | component.Space)?,
+	read padding_x: (number | component.Space)?,
+	read padding_y: (number | component.Space)?,
+	read radius_top: number?,
+	read radius_bottom: number?,
+	read margin: (number | component.Space)?,
+	read margin_x: (number | component.Space)?,
+	read margin_y: (number | component.Space)?,
+	read direction: ("column" | "row")?,
+	read wrap: boolean?,
+	read row_gap: (number | component.Space)?,
+	read column_gap: (number | component.Space)?,
+	read padding_start: (number | component.Space)?,
+	read padding_top: (number | component.Space)?,
+	read padding_end: (number | component.Space)?,
+	read padding_bottom: (number | component.Space)?,
+	read align: ("stretch" | "start" | "center" | "end" | "baseline")?,
+	read justify: ("start" | "center" | "end" | "between" | "around" | "evenly")?,
+	read margin_start: (number | component.Space)?,
+	read margin_top: (number | component.Space)?,
+	read margin_end: (number | component.Space)?,
+	read margin_bottom: (number | component.Space)?,
+	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
+	read grow: number?,
+	read shrink: number?,
+	read basis: (number | string | component.Space)?,
+	read width: (number | string | component.Space)?,
+	read height: (number | string | component.Space)?,
+	read min_width: (number | string | component.Space)?,
+	read min_height: (number | string | component.Space)?,
+	read max_width: (number | string | component.Space)?,
+	read max_height: (number | string | component.Space)?,
+	read aspect: number?,
+	read position: ("relative" | "absolute")?,
+	read inset_start: (number | string | component.Space)?,
+	read inset_top: (number | string | component.Space)?,
+	read inset_end: (number | string | component.Space)?,
+	read inset_bottom: (number | string | component.Space)?,
+	read background: component.Color?,
+	read border_width: number?,
+	read border_color: component.Color?,
+	read radius: number?,
+	read opacity: number?,
+	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
+}
+
+-- Material 3 modal navigation drawer overlay with destination items and scrim dismissal.
+export type NavigationDrawerProps = {
+	read open: component.Value<boolean?>?,
+	-- Pipe-delimited (`|`) destination labels.
+	read items: component.Value<string?>?,
+	-- Pipe-delimited (`|`) icon names aligned with `items`.
+	read icons: component.Value<string?>?,
+	read selected: component.Value<string?>?,
+	read header: component.Value<string?>?,
+	read scrim: component.Value<boolean?>?,
+	read on_select: (({ read item: (string) }) -> ())?,
+	read on_dismiss: (() -> ())?,
+	read style: component.Value<NavigationDrawerStyle>?,
 	read a11y: component.Value<A11y>?,
 	read [number]: component.Node,
 }
@@ -1322,17 +1867,17 @@ export type OverlayStyle = {
 -- An anchored or scrim-backed overlay/portal surface for popovers, tooltips, and custom modals.
 export type OverlayProps = {
 	-- Whether the overlay is currently presented.
-	read open: component.Value<boolean>?,
+	read open: component.Value<boolean?>?,
 	-- Whether tapping the scrim emits on_dismiss.
-	read dismissible: component.Value<boolean>?,
+	read dismissible: component.Value<boolean?>?,
 	-- Optional backdrop scrim color behind overlay content.
-	read scrim: component.Value<component.Color>?,
+	read scrim: component.Value<component.Color?>?,
 	-- Anchor X coordinate in logical units when placement is 'anchor'.
-	read anchor_x: component.Value<number>?,
+	read anchor_x: component.Value<number?>?,
 	-- Anchor Y coordinate in logical units when placement is 'anchor'.
-	read anchor_y: component.Value<number>?,
+	read anchor_y: component.Value<number?>?,
 	-- How overlay children are positioned inside the overlay layer.
-	read placement: component.Value<"center" | "top" | "bottom" | "anchor">?,
+	read placement: component.Value<("center" | "top" | "bottom" | "anchor")?>?,
 	-- Fires when the user taps outside a dismissible overlay.
 	read on_dismiss: (() -> ())?,
 	read style: component.Value<OverlayStyle>?,
@@ -1412,13 +1957,13 @@ export type PagerStyle = {
 -- A native paged swipe container snapping between sibling pages.
 export type PagerProps = {
 	-- Active 0-based page index.
-	read page: component.Value<number>?,
+	read page: component.Value<number?>?,
 	-- Whether swipe gestures advance between pages.
-	read user_scroll_enabled: component.Value<boolean>?,
+	read user_scroll_enabled: component.Value<boolean?>?,
 	-- Gap in dp between adjacent pages.
-	read page_spacing: component.Value<number>?,
+	read page_spacing: component.Value<number?>?,
 	-- Paging direction (horizontal by default).
-	read axis: component.Value<"vertical" | "horizontal">?,
+	read axis: component.Value<("vertical" | "horizontal")?>?,
 	read on_page: (({ read page: (number) }) -> ())?,
 	read style: component.Value<PagerStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -1485,11 +2030,11 @@ export type PdfProps = {
 	-- Opaque stored file ID (resolved via host FileStore) or sandbox file:// URI.
 	read source: component.Value<string>,
 	-- Active 0-based page index.
-	read page: component.Value<number>?,
+	read page: component.Value<number?>?,
 	-- Zoom scale factor (0.5 to 8.0).
-	read zoom: component.Value<number>?,
+	read zoom: component.Value<number?>?,
 	-- Accessible description of the PDF document.
-	read label: component.Value<string>?,
+	read label: component.Value<string?>?,
 	read on_page: (({ read page: (number), read page_count: (number) }) -> ())?,
 	read on_zoom: (({ read zoom: (number) }) -> ())?,
 	read on_error: (({ read message: (string) }) -> ())?,
@@ -1554,14 +2099,14 @@ export type PickerStyle = {
 
 -- A native date or time picker control.
 export type PickerProps = {
-	read mode: component.Value<"date" | "time">?,
+	read mode: component.Value<("date" | "time")?>?,
 	-- ISO date (`YYYY-MM-DD`) or 24-hour time (`HH:MM`).
-	read value: component.Value<string>?,
-	read min: component.Value<string>?,
-	read max: component.Value<string>?,
-	read disabled: component.Value<boolean>?,
+	read value: component.Value<string?>?,
+	read min: component.Value<string?>?,
+	read max: component.Value<string?>?,
+	read disabled: component.Value<boolean?>?,
 	-- Visible and accessible label for the picker.
-	read label: component.Value<string>?,
+	read label: component.Value<string?>?,
 	read on_change: (({ read value: (string) }) -> ())?,
 	read style: component.Value<PickerStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -1625,21 +2170,23 @@ export type ProgressStyle = {
 -- A native determinate or indeterminate linear or circular progress indicator.
 export type ProgressProps = {
 	-- Progress fraction in 0..1. Omit for indeterminate loading.
-	read value: component.Value<number>?,
-	read variant: component.Value<"linear" | "circular">?,
-	read color: component.Value<component.Color>?,
+	read value: component.Value<number?>?,
+	read variant: component.Value<("linear" | "circular")?>?,
+	read color: component.Value<component.Color?>?,
 	-- Accessible description of the progress state.
-	read label: component.Value<string>?,
+	read label: component.Value<string?>?,
 	-- Use expressive wavy progress path when supported.
-	read wavy: component.Value<boolean>?,
+	read wavy: component.Value<boolean?>?,
 	-- Draw the trailing stop indicator dot and active/track gap on linear bars.
-	read show_stop: component.Value<boolean>?,
+	read show_stop: component.Value<boolean?>?,
 	-- Optional 0..1 target threshold marker drawn across linear progress bars.
-	read threshold: component.Value<number>?,
+	read threshold: component.Value<number?>?,
 	-- Optional custom track background colour for linear and circular indicators.
-	read track_color: component.Value<component.Color>?,
+	read track_color: component.Value<component.Color?>?,
 	-- Optional stroke thickness in dp for circular and linear progress indicators.
-	read stroke_width: component.Value<number>?,
+	read stroke_width: component.Value<number?>?,
+	-- Smoothly animate determinate progress changes with M3 Expressive motion.
+	read animate: component.Value<boolean?>?,
 	read style: component.Value<ProgressStyle>?,
 	read a11y: component.Value<A11y>?,
 }
@@ -1701,10 +2248,10 @@ export type RadioStyle = {
 
 -- A native single-selection radio button.
 export type RadioProps = {
-	read selected: component.Value<boolean>?,
-	read disabled: component.Value<boolean>?,
+	read selected: component.Value<boolean?>?,
+	read disabled: component.Value<boolean?>?,
 	-- Accessible name for the radio button.
-	read label: component.Value<string>?,
+	read label: component.Value<string?>?,
 	read on_select: (() -> ())?,
 	read style: component.Value<RadioStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -1781,14 +2328,14 @@ export type ScreenStyle = {
 
 -- A navigation screen with native top bar chrome.
 export type ScreenProps = {
-	read title: component.Value<string>?,
-	read large_title: component.Value<boolean>?,
-	read can_dismiss: component.Value<boolean>?,
-	read route_id: component.Value<string>?,
+	read title: component.Value<string?>?,
+	read large_title: component.Value<boolean?>?,
+	read can_dismiss: component.Value<boolean?>?,
+	read route_id: component.Value<string?>?,
 	-- Optional secondary line rendered beneath the screen title.
-	read subtitle: component.Value<string>?,
+	read subtitle: component.Value<string?>?,
 	-- When true, lets the root layout span the full viewport behind system bars so the screen handles safe-area insets via ui.insets().
-	read edge_to_edge: component.Value<boolean>?,
+	read edge_to_edge: component.Value<boolean?>?,
 	read on_back_blocked: (() -> ())?,
 	read style: component.Value<ScreenStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -1866,15 +2413,15 @@ export type ScrollStyle = {
 
 -- Scrolls its children along one axis. The platform owns the offset.
 export type ScrollProps = {
-	read axis: component.Value<"vertical" | "horizontal">?,
+	read axis: component.Value<("vertical" | "horizontal")?>?,
 	-- Shows a native pull-to-refresh indicator while true.
-	read refreshing: component.Value<boolean>?,
+	read refreshing: component.Value<boolean?>?,
 	-- Controls automatic system safe-area scroll content padding when drawing edge-to-edge.
-	read content_inset: component.Value<"none" | "safe_area">?,
+	read content_inset: component.Value<("none" | "safe_area")?>?,
 	-- Pipe- or comma-delimited 0-based child indices pinned to the leading edge while scrolling.
-	read sticky_indices: component.Value<string>?,
+	read sticky_indices: component.Value<string?>?,
 	read on_refresh: (() -> ())?,
-	read on_scroll: (({ read x: (number), read y: (number), read dx: (number), read dy: (number) }) -> ())?,
+	read on_scroll: (({ read x: (number), read y: (number), read dx: (number), read dy: (number), read viewport_height: (number)?, read content_height: (number)? }) -> ())?,
 	read style: component.Value<ScrollStyle>?,
 	read a11y: component.Value<A11y>?,
 	read [number]: component.Node,
@@ -1937,11 +2484,11 @@ export type SearchBarStyle = {
 
 -- A native pill search field with leading search icon and clear action.
 export type SearchBarProps = {
-	read value: component.Value<string>?,
-	read placeholder: component.Value<string>?,
-	read disabled: component.Value<boolean>?,
+	read value: component.Value<string?>?,
+	read placeholder: component.Value<string?>?,
+	read disabled: component.Value<boolean?>?,
 	-- Last edit sequence acknowledged by script; stale replacements are ignored.
-	read edit_seq: component.Value<number>?,
+	read edit_seq: component.Value<number?>?,
 	read on_edit: (({ read text: (string), read seq: (number) }) -> ())?,
 	read on_submit: (({ read text: (string) }) -> ())?,
 	read on_clear: (() -> ())?,
@@ -2009,16 +2556,16 @@ export type SegmentedProps = {
 	-- Pipe-delimited (`|`) or comma-delimited option labels.
 	read options: component.Value<string>,
 	-- Currently selected option label.
-	read selected: component.Value<string>?,
-	read disabled: component.Value<boolean>?,
+	read selected: component.Value<string?>?,
+	read disabled: component.Value<boolean?>?,
 	-- Accessible name for the segmented control.
-	read label: component.Value<string>?,
+	read label: component.Value<string?>?,
 	-- Optional pipe/comma-delimited icon names aligned with options.
-	read icons: component.Value<string>?,
+	read icons: component.Value<string?>?,
 	-- Show a leading checkmark on the active segment when width permits.
-	read show_check: component.Value<boolean>?,
+	read show_check: component.Value<boolean?>?,
 	-- Optional pipe-delimited inline SVG path data aligned with icons for pack-defined vector icons.
-	read icon_paths: component.Value<string>?,
+	read icon_paths: component.Value<string?>?,
 	read on_change: (({ read value: (string), read index: (number) }) -> ())?,
 	read style: component.Value<SegmentedStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -2095,9 +2642,15 @@ export type SheetStyle = {
 
 -- A native modal bottom sheet with detents.
 export type SheetProps = {
-	read open: component.Value<boolean>?,
-	read detent: component.Value<"medium" | "large" | "fit">?,
-	read can_dismiss: component.Value<boolean>?,
+	read open: component.Value<boolean?>?,
+	read detent: component.Value<("medium" | "large" | "fit")?>?,
+	read can_dismiss: component.Value<boolean?>?,
+	-- Whether to render the top drag handle capsule.
+	read show_drag_handle: component.Value<boolean?>?,
+	-- Optional override for the modal backdrop scrim color.
+	read scrim_color: component.Value<component.Color?>?,
+	-- Optional override for the sheet surface color.
+	read container_color: component.Value<component.Color?>?,
 	read on_dismiss: (() -> ())?,
 	read on_back_blocked: (() -> ())?,
 	read style: component.Value<SheetStyle>?,
@@ -2133,18 +2686,26 @@ export type SliderStyle = {
 
 -- A native continuous, stepped, centered or range slider.
 export type SliderProps = {
-	read value: component.Value<number>?,
-	read min: component.Value<number>?,
-	read max: component.Value<number>?,
+	read value: component.Value<number?>?,
+	read min: component.Value<number?>?,
+	read max: component.Value<number?>?,
 	-- Optional step interval between min and max.
-	read step: component.Value<number>?,
-	read disabled: component.Value<boolean>?,
+	read step: component.Value<number?>?,
+	read disabled: component.Value<boolean?>?,
 	-- Material 3 Expressive track size. A host that sizes sliders publishes `slider.<size>` metrics.
-	read size: component.Value<"xsmall" | "small" | "medium" | "large" | "xlarge">?,
+	read size: component.Value<("xsmall" | "small" | "medium" | "large" | "xlarge")?>?,
 	-- Fill the active track from the middle of the range.
-	read centered: component.Value<boolean>?,
+	read centered: component.Value<boolean?>?,
 	-- Set to make a range slider: the low end of the selected range. `value` is the high end.
-	read start: component.Value<number>?,
+	read start: component.Value<number?>?,
+	-- Draw discrete step tick dots when `step` is set.
+	read show_ticks: component.Value<boolean?>?,
+	-- Show a floating value badge above the thumb while dragging.
+	read show_label: component.Value<boolean?>?,
+	-- Optional override for the active track and thumb color.
+	read active_color: component.Value<component.Color?>?,
+	-- Optional override for the inactive track color.
+	read inactive_color: component.Value<component.Color?>?,
 	read on_change: (({ read value: (number) }) -> ())?,
 	read on_commit: (({ read value: (number) }) -> ())?,
 	read on_range_change: (({ read start: (number), read value: (number) }) -> ())?,
@@ -2209,11 +2770,11 @@ export type SnackbarStyle = {
 
 -- A transient floating status bar with an optional action.
 export type SnackbarProps = {
-	read open: component.Value<boolean>?,
-	read message: component.Value<string>?,
-	read action_label: component.Value<string>?,
+	read open: component.Value<boolean?>?,
+	read message: component.Value<string?>?,
+	read action_label: component.Value<string?>?,
 	-- Auto-dismiss delay in milliseconds; 0 disables auto-dismiss.
-	read duration_ms: component.Value<number>?,
+	read duration_ms: component.Value<number?>?,
 	read on_action: (() -> ())?,
 	read on_dismiss: (() -> ())?,
 	read style: component.Value<SnackbarStyle>?,
@@ -2278,14 +2839,14 @@ export type SplitButtonStyle = {
 -- A connected primary action button paired with a trailing menu toggle button.
 export type SplitButtonProps = {
 	read label: component.Value<string>,
-	read variant: component.Value<"filled" | "tonal" | "outlined">?,
+	read variant: component.Value<("filled" | "tonal" | "outlined")?>?,
 	-- Marks the trailing menu toggle as expanded and rotates its chevron.
-	read expanded: component.Value<boolean>?,
-	read disabled: component.Value<boolean>?,
+	read expanded: component.Value<boolean?>?,
+	read disabled: component.Value<boolean?>?,
 	-- Accessible name for the trailing menu toggle.
-	read toggle_label: component.Value<string>?,
+	read toggle_label: component.Value<string?>?,
 	-- Material 3 Expressive size scale. A host that sizes split buttons publishes `split_button.<variant>.<size>` metrics.
-	read size: component.Value<"xsmall" | "small" | "medium" | "large" | "xlarge">?,
+	read size: component.Value<("xsmall" | "small" | "medium" | "large" | "xlarge")?>?,
 	read on_press: (() -> ())?,
 	read on_toggle: (({ read expanded: (boolean) }) -> ())?,
 	read style: component.Value<SplitButtonStyle>?,
@@ -2363,10 +2924,10 @@ export type StackStyle = {
 
 -- A native navigation stack with predictive back support.
 export type StackProps = {
-	read active_id: component.Value<string>?,
-	read can_dismiss: component.Value<boolean>?,
+	read active_id: component.Value<string?>?,
+	read can_dismiss: component.Value<boolean?>?,
 	-- Pending native gesture token for reconnect cancellation, or zero when idle.
-	read pending_token: component.Value<number>?,
+	read pending_token: component.Value<number?>?,
 	read on_back_blocked: (() -> ())?,
 	read on_transition: (({ read token: (number), read phase: ("begin" | "commit" | "cancel") }) -> ())?,
 	read style: component.Value<StackStyle>?,
@@ -2402,10 +2963,18 @@ export type SwitchStyle = {
 
 -- A native on/off toggle switch.
 export type SwitchProps = {
-	read checked: component.Value<boolean>?,
-	read disabled: component.Value<boolean>?,
+	read checked: component.Value<boolean?>?,
+	read disabled: component.Value<boolean?>?,
 	-- Accessible name for the switch.
-	read label: component.Value<string>?,
+	read label: component.Value<string?>?,
+	-- Optional vector icon name drawn inside the thumb when checked.
+	read checked_icon: component.Value<string?>?,
+	-- Optional vector icon name drawn inside the thumb when unchecked.
+	read unchecked_icon: component.Value<string?>?,
+	-- Optional override for the active track fill color.
+	read checked_track_color: component.Value<component.Color?>?,
+	-- Optional override for the inactive track fill color.
+	read unchecked_track_color: component.Value<component.Color?>?,
 	read on_change: (({ read checked: (boolean) }) -> ())?,
 	read style: component.Value<SwitchStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -2482,21 +3051,21 @@ export type TabsStyle = {
 
 -- A native bottom navigation tab container.
 export type TabsProps = {
-	read selected: component.Value<string>?,
+	read selected: component.Value<string?>?,
 	-- Delimited tab labels shown in the navigation bar.
-	read labels: component.Value<string>?,
+	read labels: component.Value<string?>?,
 	-- Optional pipe/comma-delimited icon names aligned with labels.
-	read icons: component.Value<string>?,
+	read icons: component.Value<string?>?,
 	-- Optional pipe/comma-delimited badge texts or dots aligned with labels.
-	read badges: component.Value<string>?,
+	read badges: component.Value<string?>?,
 	-- Shows or hides the bottom navigation tab bar without unmounting selected content or resetting scroll offset.
-	read bar_visible: component.Value<boolean>?,
+	read bar_visible: component.Value<boolean?>?,
 	-- Extra bottom margin in logical units between the floating tab bar and the bottom safe-area inset.
-	read bar_bottom_margin: component.Value<number>?,
+	read bar_bottom_margin: component.Value<number?>?,
 	-- How the bar sits: a floating capsule over the content, or a docked bar along the bottom edge that reserves its height. A host without a docked bar draws its own.
-	read bar_style: component.Value<"floating" | "docked">?,
+	read bar_style: component.Value<("floating" | "docked")?>?,
 	-- Optional pipe-delimited inline SVG path data aligned with icons for pack-defined vector icons.
-	read icon_paths: component.Value<string>?,
+	read icon_paths: component.Value<string?>?,
 	read on_select: (({ read tab: (string) }) -> ())?,
 	read style: component.Value<TabsStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -2562,25 +3131,25 @@ export type TextStyle = {
 export type TextProps = {
 	read text: component.Value<string | { component.Span }>,
 	-- The platform's own style for this kind of text.
-	read role: component.Value<"body" | "title" | "label" | "display" | "headline">?,
+	read role: component.Value<("body" | "title" | "label" | "display" | "headline")?>?,
 	-- Replaces the role's size. Still follows the user's text size.
-	read size: component.Value<number>?,
-	read weight: component.Value<number>?,
+	read size: component.Value<number?>?,
+	read weight: component.Value<number?>?,
 	-- Extra space between letters.
-	read tracking: component.Value<number>?,
+	read tracking: component.Value<number?>?,
 	-- Height of one line.
-	read leading: component.Value<number>?,
-	read color: component.Value<component.Color>?,
-	read align: component.Value<"start" | "center" | "end" | "justify">?,
+	read leading: component.Value<number?>?,
+	read color: component.Value<component.Color?>?,
+	read align: component.Value<("start" | "center" | "end" | "justify")?>?,
 	-- `content` follows the first strong letter.
-	read direction: component.Value<"content" | "ltr" | "rtl">?,
-	read max_lines: component.Value<number>?,
+	read direction: component.Value<("content" | "ltr" | "rtl")?>?,
+	read max_lines: component.Value<number?>?,
 	-- Ends cut text with an ellipsis.
-	read ellipsis: component.Value<boolean>?,
+	read ellipsis: component.Value<boolean?>?,
 	-- Applies the Material 3 Expressive emphasized weight.
-	read emphasized: component.Value<boolean>?,
+	read emphasized: component.Value<boolean?>?,
 	-- Uses fixed-width tabular numerals (`tnum`) for aligned counters and clocks.
-	read tabular_nums: component.Value<boolean>?,
+	read tabular_nums: component.Value<boolean?>?,
 	read style: component.Value<TextStyle>?,
 	read a11y: component.Value<A11y>?,
 }
@@ -2642,22 +3211,109 @@ export type TextInputStyle = {
 
 -- A native text editor that owns composition, cursor and selection.
 export type TextInputProps = {
-	read value: component.Value<string>?,
-	read placeholder: component.Value<string>?,
-	read disabled: component.Value<boolean>?,
-	read multiline: component.Value<boolean>?,
-	read secure: component.Value<boolean>?,
+	read value: component.Value<string?>?,
+	read placeholder: component.Value<string?>?,
+	read disabled: component.Value<boolean?>?,
+	read multiline: component.Value<boolean?>?,
+	read secure: component.Value<boolean?>?,
 	-- Last edit sequence acknowledged by script; stale replacements are ignored.
-	read edit_seq: component.Value<number>?,
+	read edit_seq: component.Value<number?>?,
 	-- Optional field label displayed above/within the text field.
-	read label: component.Value<string>?,
+	read label: component.Value<string?>?,
 	-- Optional error message; highlights the field in critical color when non-empty.
-	read error: component.Value<string>?,
+	read error: component.Value<string?>?,
 	-- Optional leading vector icon name.
-	read leading_icon: component.Value<string>?,
+	read leading_icon: component.Value<string?>?,
+	-- Visual container style: M3 outlined, M3 filled, or borderless (for custom outer containers).
+	read variant: component.Value<("outlined" | "filled" | "borderless")?>?,
+	-- Platform autofill semantic content type.
+	read content_type: component.Value<("none" | "username" | "password" | "new_password" | "one_time_code" | "email")?>?,
+	-- Keyboard auto-capitalization mode.
+	read capitalization: component.Value<("sentences" | "none" | "words" | "characters")?>?,
+	-- Whether keyboard autocorrection is enabled.
+	read autocorrect: component.Value<boolean?>?,
+	-- Soft-keyboard action button label.
+	read ime_action: component.Value<("default" | "done" | "next" | "search" | "send" | "go")?>?,
+	-- Optional trailing vector icon name.
+	read trailing_icon: component.Value<string?>?,
+	-- Optional helper text displayed beneath the field.
+	read supporting_text: component.Value<string?>?,
+	-- Optional inline prefix text before the editable value.
+	read prefix: component.Value<string?>?,
+	-- Optional inline suffix text after the editable value.
+	read suffix: component.Value<string?>?,
 	read on_edit: (({ read text: (string), read seq: (number), read selection_start: (number), read selection_end: (number) }) -> ())?,
 	read on_submit: (({ read text: (string) }) -> ())?,
 	read style: component.Value<TextInputStyle>?,
+	read a11y: component.Value<A11y>?,
+}
+
+export type TooltipStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
+	read margin: (number | component.Space)?,
+	read margin_x: (number | component.Space)?,
+	read margin_y: (number | component.Space)?,
+	read margin_start: (number | component.Space)?,
+	read margin_top: (number | component.Space)?,
+	read margin_end: (number | component.Space)?,
+	read margin_bottom: (number | component.Space)?,
+	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
+	read grow: number?,
+	read shrink: number?,
+	read basis: (number | string | component.Space)?,
+	read width: (number | string | component.Space)?,
+	read height: (number | string | component.Space)?,
+	read min_width: (number | string | component.Space)?,
+	read min_height: (number | string | component.Space)?,
+	read max_width: (number | string | component.Space)?,
+	read max_height: (number | string | component.Space)?,
+	read aspect: number?,
+	read position: ("relative" | "absolute")?,
+	read inset_start: (number | string | component.Space)?,
+	read inset_top: (number | string | component.Space)?,
+	read inset_end: (number | string | component.Space)?,
+	read inset_bottom: (number | string | component.Space)?,
+	read background: component.Color?,
+	read border_width: number?,
+	read border_color: component.Color?,
+	read radius: number?,
+	read opacity: number?,
+	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
+}
+
+-- Material 3 plain or rich tooltip overlay.
+export type TooltipProps = {
+	read open: component.Value<boolean?>?,
+	read text: component.Value<string?>?,
+	read rich_title: component.Value<string?>?,
+	read action_label: component.Value<string?>?,
+	read anchor_x: component.Value<number?>?,
+	read anchor_y: component.Value<number?>?,
+	read on_dismiss: (() -> ())?,
+	read on_action: (() -> ())?,
+	read style: component.Value<TooltipStyle>?,
 	read a11y: component.Value<A11y>?,
 }
 
@@ -2733,9 +3389,9 @@ export type ViewStyle = {
 -- A box that lays out its children in a row or a column.
 export type ViewProps = {
 	-- Ignores presses and tells assistive tools so.
-	read disabled: component.Value<boolean>?,
+	read disabled: component.Value<boolean?>?,
 	-- Allows keyboard/accessibility focus traversal and on_focus events.
-	read focusable: component.Value<boolean>?,
+	read focusable: component.Value<boolean?>?,
 	-- Makes the whole box one button.
 	read on_press: (() -> ())?,
 	-- Fires when a touch or pointer presses down inside the box.
@@ -2813,19 +3469,19 @@ export type WebStyle = {
 -- A native embedded web view with pre-load cookie injection, navigation events, and download handoff.
 export type WebProps = {
 	-- Initial or target HTTP/HTTPS URL to load.
-	read url: component.Value<string>?,
+	read url: component.Value<string?>?,
 	-- Newline-delimited Set-Cookie headers or JSON cookie list injected before the first load.
-	read cookies: component.Value<string>?,
+	read cookies: component.Value<string?>?,
 	-- Optional custom User-Agent string.
-	read user_agent: component.Value<string>?,
+	read user_agent: component.Value<string?>?,
 	-- Request desktop viewport and User-Agent when true.
-	read desktop_mode: component.Value<boolean>?,
+	read desktop_mode: component.Value<boolean?>?,
 	-- Imperative command ('back', 'forward', 'reload', 'stop', or 'load:<url>') triggered when command_seq advances.
-	read command: component.Value<string>?,
+	read command: component.Value<string?>?,
 	-- Monotonically increasing sequence counter that triggers command once per increment.
-	read command_seq: component.Value<number>?,
+	read command_seq: component.Value<number?>?,
 	-- Whether JavaScript execution is enabled.
-	read javascript_enabled: component.Value<boolean>?,
+	read javascript_enabled: component.Value<boolean?>?,
 	read on_navigate: (({ read url: (string), read title: (string), read loading: (boolean), read can_go_back: (boolean), read can_go_forward: (boolean) }) -> ())?,
 	read on_download: (({ read url: (string), read mime: (string), read filename: (string) }) -> ())?,
 	read on_error: (({ read url: (string), read message: (string) }) -> ())?,
@@ -2998,7 +3654,7 @@ table.freeze(_style_2)
 return table.freeze({
 	AppBar = component.define({
 		name = "@perigee/app-bar",
-		fingerprint = "34a9f65f1c09e318",
+		fingerprint = "6e1df60f49dc2885",
 		children = "none",
 		props = {
 			title = { 1 },
@@ -3011,15 +3667,51 @@ return table.freeze({
 			actions = { 8 },
 			action_labels = { 9 },
 			scrolled = { 10 },
+			scroll_behavior = { 11 },
+			collapse_progress = { 12 },
+			container_color = { 13 },
+			title_color = { 14 },
 		},
 		required = { "title" },
 		style = _style_0,
 		a11y = _a11y,
 		events = { on_navigate = 1, on_action = 2 },
 	}) :: (AppBarProps) -> component.Node,
+	Badge = component.define({
+		name = "@perigee/badge",
+		fingerprint = "00cfddde4443c54b",
+		children = "none",
+		props = {
+			text = { 1 },
+			count = { 2 },
+			max_count = { 3 },
+			container_color = { 4 },
+			content_color = { 5 },
+		},
+		required = {  },
+		style = _style_0,
+		a11y = _a11y,
+		events = {  },
+	}) :: (BadgeProps) -> component.Node,
+	BottomAppBar = component.define({
+		name = "@perigee/bottom-app-bar",
+		fingerprint = "3ce7dbb38f73cc20",
+		children = "none",
+		props = {
+			actions = { 1 },
+			action_icons = { 2 },
+			fab_icon = { 3 },
+			fab_label = { 4 },
+			container_color = { 5 },
+		},
+		required = {  },
+		style = _style_0,
+		a11y = _a11y,
+		events = { on_action = 1, on_fab_press = 2 },
+	}) :: (BottomAppBarProps) -> component.Node,
 	Button = component.define({
 		name = "@perigee/button",
-		fingerprint = "4d040c4681fed0d6",
+		fingerprint = "4375fdbb1e22cf96",
 		children = "none",
 		props = {
 			label = { 1 },
@@ -3031,6 +3723,10 @@ return table.freeze({
 			icon = { 7 },
 			checked = { 8 },
 			toggle = { 9 },
+			loading = { 10 },
+			container_color = { 11 },
+			content_color = { 12 },
+			pressed_radius = { 13 },
 		},
 		required = { "label" },
 		style = _style_1,
@@ -3076,14 +3772,44 @@ return table.freeze({
 		a11y = _a11y,
 		events = {  },
 	}) :: (CanvasProps) -> component.Node,
+	Card = component.define({
+		name = "@perigee/card",
+		fingerprint = "62c4c8c21e4826a9",
+		children = "many",
+		props = {
+			variant = { 1 },
+			disabled = { 2 },
+			container_color = { 3 },
+		},
+		required = {  },
+		style = _style_2,
+		a11y = _a11y,
+		events = { on_press = 1 },
+	}) :: (CardProps) -> component.Node,
+	Carousel = component.define({
+		name = "@perigee/carousel",
+		fingerprint = "21708cd8d02ba420",
+		children = "many",
+		props = {
+			item_width = { 1 },
+			item_spacing = { 2 },
+			selected_index = { 3 },
+		},
+		required = {  },
+		style = _style_2,
+		a11y = _a11y,
+		events = { on_select = 1 },
+	}) :: (CarouselProps) -> component.Node,
 	Checkbox = component.define({
 		name = "@perigee/checkbox",
-		fingerprint = "27a7ed08d6e1b569",
+		fingerprint = "5c0b72a1e4d22d2e",
 		children = "none",
 		props = {
 			checked = { 1 },
 			disabled = { 2 },
 			label = { 3 },
+			checked_color = { 4 },
+			unchecked_color = { 5 },
 		},
 		required = {  },
 		style = _style_0,
@@ -3121,6 +3847,22 @@ return table.freeze({
 		a11y = _a11y,
 		events = { on_dismiss = 1, on_back_blocked = 2 },
 	}) :: (DialogProps) -> component.Node,
+	Divider = component.define({
+		name = "@perigee/divider",
+		fingerprint = "50442c967a0f2c13",
+		children = "none",
+		props = {
+			orientation = { 1 },
+			thickness = { 2 },
+			inset_start = { 3 },
+			inset_end = { 4 },
+			color = { 5 },
+		},
+		required = {  },
+		style = _style_0,
+		a11y = _a11y,
+		events = {  },
+	}) :: (DividerProps) -> component.Node,
 	Fab = component.define({
 		name = "@perigee/fab",
 		fingerprint = "47da09a939219b4b",
@@ -3219,7 +3961,7 @@ return table.freeze({
 	}) :: (ImageProps) -> component.Node,
 	List = component.define({
 		name = "@perigee/list",
-		fingerprint = "60ae7ab8b0eb6c36",
+		fingerprint = "6174233f6a613cf9",
 		children = "many",
 		props = {
 			estimated_row_height = { 1 },
@@ -3231,12 +3973,32 @@ return table.freeze({
 			viewport_top = { 7 },
 			scroll_revision = { 8 },
 			refreshing = { 9 },
+			sticky_indices = { 10 },
 		},
 		required = {  },
 		style = _style_2,
 		a11y = _a11y,
-		events = { on_viewport = 1, on_refresh = 2 },
+		events = { on_viewport = 1, on_refresh = 2, on_scroll = 3 },
 	}) :: (ListProps) -> component.Node,
+	ListItem = component.define({
+		name = "@perigee/list-item",
+		fingerprint = "7d7d7c6944525fcc",
+		children = "none",
+		props = {
+			headline = { 1 },
+			supporting = { 2 },
+			overline = { 3 },
+			trailing_text = { 4 },
+			leading_icon = { 5 },
+			trailing_icon = { 6 },
+			selected = { 7 },
+			disabled = { 8 },
+		},
+		required = { "headline" },
+		style = _style_0,
+		a11y = _a11y,
+		events = { on_press = 1 },
+	}) :: (ListItemProps) -> component.Node,
 	LoadingIndicator = component.define({
 		name = "@perigee/loading-indicator",
 		fingerprint = "1af53640c0fb5be4",
@@ -3283,6 +4045,23 @@ return table.freeze({
 		a11y = _a11y,
 		events = { on_select = 1 },
 	}) :: (NavRailProps) -> component.Node,
+	NavigationDrawer = component.define({
+		name = "@perigee/navigation-drawer",
+		fingerprint = "48467c4092941af8",
+		children = "many",
+		props = {
+			open = { 1 },
+			items = { 2 },
+			icons = { 3 },
+			selected = { 4 },
+			header = { 5 },
+			scrim = { 6 },
+		},
+		required = {  },
+		style = _style_2,
+		a11y = _a11y,
+		events = { on_select = 1, on_dismiss = 2 },
+	}) :: (NavigationDrawerProps) -> component.Node,
 	Overlay = component.define({
 		name = "@perigee/overlay",
 		fingerprint = "16c30fa66a0afc40",
@@ -3349,7 +4128,7 @@ return table.freeze({
 	}) :: (PickerProps) -> component.Node,
 	Progress = component.define({
 		name = "@perigee/progress",
-		fingerprint = "2ef8c030d4f43295",
+		fingerprint = "4ca389fee405b4bd",
 		children = "none",
 		props = {
 			value = { 1 },
@@ -3361,6 +4140,7 @@ return table.freeze({
 			threshold = { 7 },
 			track_color = { 8 },
 			stroke_width = { 9 },
+			animate = { 10 },
 		},
 		required = {  },
 		style = _style_0,
@@ -3400,7 +4180,7 @@ return table.freeze({
 	}) :: (ScreenProps) -> component.Node,
 	Scroll = component.define({
 		name = "@perigee/scroll",
-		fingerprint = "40ff559f8de5a26e",
+		fingerprint = "0d454474475e15da",
 		children = "many",
 		props = {
 			axis = { 1 },
@@ -3448,12 +4228,15 @@ return table.freeze({
 	}) :: (SegmentedProps) -> component.Node,
 	Sheet = component.define({
 		name = "@perigee/sheet",
-		fingerprint = "7fc59fe078fe5e0f",
+		fingerprint = "7cc3768ab92aad47",
 		children = "many",
 		props = {
 			open = { 1 },
 			detent = { 2 },
 			can_dismiss = { 3 },
+			show_drag_handle = { 4 },
+			scrim_color = { 5 },
+			container_color = { 6 },
 		},
 		required = {  },
 		style = _style_2,
@@ -3462,7 +4245,7 @@ return table.freeze({
 	}) :: (SheetProps) -> component.Node,
 	Slider = component.define({
 		name = "@perigee/slider",
-		fingerprint = "707fadad2e018581",
+		fingerprint = "425d23a23154c886",
 		children = "none",
 		props = {
 			value = { 1 },
@@ -3473,6 +4256,10 @@ return table.freeze({
 			size = { 6 },
 			centered = { 7 },
 			start = { 8 },
+			show_ticks = { 9 },
+			show_label = { 10 },
+			active_color = { 11 },
+			inactive_color = { 12 },
 		},
 		required = {  },
 		style = _style_1,
@@ -3527,12 +4314,16 @@ return table.freeze({
 	}) :: (StackProps) -> component.Node,
 	Switch = component.define({
 		name = "@perigee/switch",
-		fingerprint = "4f9f0b8a13b1e180",
+		fingerprint = "3e96498d3abc47d1",
 		children = "none",
 		props = {
 			checked = { 1 },
 			disabled = { 2 },
 			label = { 3 },
+			checked_icon = { 4 },
+			unchecked_icon = { 5 },
+			checked_track_color = { 6 },
+			unchecked_track_color = { 7 },
 		},
 		required = {  },
 		style = _style_1,
@@ -3584,7 +4375,7 @@ return table.freeze({
 	}) :: (TextProps) -> component.Node,
 	TextInput = component.define({
 		name = "@perigee/text-input",
-		fingerprint = "452b55012227b73b",
+		fingerprint = "1ad030f019db820c",
 		children = "none",
 		props = {
 			value = { 1 },
@@ -3596,12 +4387,38 @@ return table.freeze({
 			label = { 7 },
 			error = { 8 },
 			leading_icon = { 9 },
+			variant = { 10 },
+			content_type = { 11 },
+			capitalization = { 12 },
+			autocorrect = { 13 },
+			ime_action = { 14 },
+			trailing_icon = { 15 },
+			supporting_text = { 16 },
+			prefix = { 17 },
+			suffix = { 18 },
 		},
 		required = {  },
 		style = _style_0,
 		a11y = _a11y,
 		events = { on_edit = 1, on_submit = 2 },
 	}) :: (TextInputProps) -> component.Node,
+	Tooltip = component.define({
+		name = "@perigee/tooltip",
+		fingerprint = "089ed08e264701b0",
+		children = "none",
+		props = {
+			open = { 1 },
+			text = { 2 },
+			rich_title = { 3 },
+			action_label = { 4 },
+			anchor_x = { 5 },
+			anchor_y = { 6 },
+		},
+		required = {  },
+		style = _style_0,
+		a11y = _a11y,
+		events = { on_dismiss = 1, on_action = 2 },
+	}) :: (TooltipProps) -> component.Node,
 	View = component.define({
 		name = "@perigee/view",
 		fingerprint = "07547babcfc2a78d",

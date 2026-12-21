@@ -24,7 +24,11 @@
     { "id": 6, "name": "shape", "type": { "choice": ["round", "square"] }, "default": "round", "effect": "paint", "doc": "Resting shape: round (pill) or square (rounded corner scale)." },
     { "id": 7, "name": "icon", "type": "string", "default": "", "doc": "Optional leading vector icon name. A host that sizes the icon publishes `button.<variant>[.<size>].icon` metrics." },
     { "id": 8, "name": "checked", "type": "bool", "default": false, "effect": "paint", "doc": "Toggle checked state with expressive shape and color morph." },
-    { "id": 9, "name": "toggle", "type": "bool", "default": false, "effect": "paint", "doc": "Draw as a toggle button. Unchecked, it uses the neutral container; `checked` selects it." }
+    { "id": 9, "name": "toggle", "type": "bool", "default": false, "effect": "paint", "doc": "Draw as a toggle button. Unchecked, it uses the neutral container; `checked` selects it." },
+    { "id": 10, "name": "loading", "type": "bool", "default": false, "effect": "paint", "doc": "Shows an indeterminate loading indicator while retaining the button's width and blocking presses." },
+    { "id": 11, "name": "container_color", "type": "color", "effect": "paint", "doc": "Optional override for the button container fill color." },
+    { "id": 12, "name": "content_color", "type": "color", "effect": "paint", "doc": "Optional override for the button label/icon color." },
+    { "id": 13, "name": "pressed_radius", "type": { "number": { "min": 0, "max": 64 } }, "effect": "paint", "doc": "Optional corner radius in logical units when pressed." }
   ],
   "events": [
     { "id": 1, "name": "on_press" }

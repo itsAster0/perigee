@@ -1,0 +1,28 @@
+{
+  "component": "@perigee/bottom-app-bar",
+  "luau": "BottomAppBar",
+  "version": "1.0",
+  "doc": "Material 3 bottom app bar hosting leading icon actions and an optional trailing FAB.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": { "fixed": { "metric": "bottom_app_bar" } },
+  "a11y": { "role": "none" },
+  "behaviors": ["toolbar"],
+  "props": [
+    { "id": 1, "name": "actions", "type": "string", "default": "", "effect": "paint", "doc": "Pipe-delimited (`|`) action accessible labels." },
+    { "id": 2, "name": "action_icons", "type": "string", "default": "", "effect": "paint", "doc": "Pipe-delimited (`|`) action icon names." },
+    { "id": 3, "name": "fab_icon", "type": "string", "default": "", "effect": "paint" },
+    { "id": 4, "name": "fab_label", "type": "string", "default": "", "effect": "paint" },
+    { "id": 5, "name": "container_color", "type": "color", "effect": "paint" }
+  ],
+  "events": [
+    {
+      "id": 1,
+      "name": "on_action",
+      "payload": [
+        { "id": 1, "name": "index", "type": { "int": { "min": 0 } }, "required": true }
+      ]
+    },
+    { "id": 2, "name": "on_fab_press" }
+  ]
+}

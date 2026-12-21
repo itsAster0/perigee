@@ -600,6 +600,10 @@ open class PerigeeTextInputView(context: Context) : EditText(context) {
         })
         setOnEditorActionListener { _, actionId, event ->
             val submitted = actionId == EditorInfo.IME_ACTION_DONE ||
+                actionId == EditorInfo.IME_ACTION_GO ||
+                actionId == EditorInfo.IME_ACTION_NEXT ||
+                actionId == EditorInfo.IME_ACTION_SEARCH ||
+                actionId == EditorInfo.IME_ACTION_SEND ||
                 (!props.multiline && event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_UP)
             if (submitted) {
                 boundNode?.emit(TextInputCodec.onSubmit(editorState.text))
@@ -621,14 +625,57 @@ open class PerigeeTextInputView(context: Context) : EditText(context) {
         if (hint?.toString() != props.placeholder) {
             hint = props.placeholder
         }
-        if (prev.multiline != props.multiline || prev.secure != props.secure) {
+        val inputChanged = prev.multiline != props.multiline ||
+            prev.secure != props.secure ||
+            prev.contentType != props.contentType ||
+            prev.capitalization != props.capitalization ||
+            prev.autocorrect != props.autocorrect ||
+            prev.imeAction != props.imeAction
+        if (inputChanged) {
             isSingleLine = !props.multiline
-            inputType = when {
-                props.secure -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                props.multiline -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                else -> InputType.TYPE_CLASS_TEXT
+            var type = InputType.TYPE_CLASS_TEXT
+            if (props.secure || props.contentType == dev.perigee.builtins.generated.TextInputContentType.Password || props.contentType == dev.perigee.builtins.generated.TextInputContentType.NewPassword) {
+                type = type or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            } else if (props.contentType == dev.perigee.builtins.generated.TextInputContentType.Email) {
+                type = type or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            } else if (props.contentType == dev.perigee.builtins.generated.TextInputContentType.OneTimeCode) {
+                type = InputType.TYPE_CLASS_NUMBER
+            } else {
+                if (props.multiline) type = type or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                if (!props.autocorrect) type = type or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                type = type or when (props.capitalization) {
+                    dev.perigee.builtins.generated.TextInputCapitalization.Characters -> InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                    dev.perigee.builtins.generated.TextInputCapitalization.Words -> InputType.TYPE_TEXT_FLAG_CAP_WORDS
+                    dev.perigee.builtins.generated.TextInputCapitalization.Sentences -> InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                    dev.perigee.builtins.generated.TextInputCapitalization.None -> 0
+                }
             }
-            imeOptions = if (props.multiline) EditorInfo.IME_ACTION_NONE else EditorInfo.IME_ACTION_DONE
+            inputType = type
+            imeOptions = when (props.imeAction) {
+                dev.perigee.builtins.generated.TextInputImeAction.Done -> EditorInfo.IME_ACTION_DONE
+                dev.perigee.builtins.generated.TextInputImeAction.Next -> EditorInfo.IME_ACTION_NEXT
+                dev.perigee.builtins.generated.TextInputImeAction.Search -> EditorInfo.IME_ACTION_SEARCH
+                dev.perigee.builtins.generated.TextInputImeAction.Send -> EditorInfo.IME_ACTION_SEND
+                dev.perigee.builtins.generated.TextInputImeAction.Go -> EditorInfo.IME_ACTION_GO
+                dev.perigee.builtins.generated.TextInputImeAction.Default ->
+                    if (props.multiline) EditorInfo.IME_ACTION_NONE else EditorInfo.IME_ACTION_DONE
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                val hintStr = when (props.contentType) {
+                    dev.perigee.builtins.generated.TextInputContentType.Username -> View.AUTOFILL_HINT_USERNAME
+                    dev.perigee.builtins.generated.TextInputContentType.Password -> View.AUTOFILL_HINT_PASSWORD
+                    dev.perigee.builtins.generated.TextInputContentType.NewPassword -> "newPassword"
+                    dev.perigee.builtins.generated.TextInputContentType.OneTimeCode -> "smsOTPCode"
+                    dev.perigee.builtins.generated.TextInputContentType.Email -> View.AUTOFILL_HINT_EMAIL_ADDRESS
+                    dev.perigee.builtins.generated.TextInputContentType.None -> null
+                }
+                if (hintStr != null) {
+                    setAutofillHints(hintStr)
+                    importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
+                } else {
+                    importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_AUTO
+                }
+            }
         }
         if (editorState.applyProgrammatic(props.value, props.editSeq)) {
             syncTextFromEditorState()
@@ -828,6 +875,7 @@ class PerigeeListView(context: Context) : PerigeeScrollView(context, PerigeeList
         listContent.windowOriginPx = window.originPx
 
         applyContainerShared(node.shared, node.theme, node.density)
+        stickyIndices = parseStickyIndices(props.stickyIndices)
         configureRefresh(
             refreshing = props.refreshing,
             onRefresh = if (node.emitter.handles(ListCodec.ON_REFRESH)) {
@@ -850,11 +898,22 @@ class PerigeeListView(context: Context) : PerigeeScrollView(context, PerigeeList
     override fun onScrollPositionChanged(moving: Boolean) {
         super.onScrollPositionChanged(moving)
         val node = boundNode ?: return
-        if (!node.emitter.handles(ListCodec.ON_VIEWPORT)) return
         val horizontal = props.axis == ListAxis.Horizontal
         val top = if (horizontal) scrollX else scrollY
         val viewport = if (horizontal) width else height
         val cross = if (horizontal) height else width
+        if (node.emitter.handles(ListCodec.ON_SCROLL) && viewport > 0) {
+            val scale = node.density.coerceAtLeast(0.01f).toDouble()
+            val contentExtentPx = if (horizontal) contentWidthPx else contentHeightPx
+            node.emit(
+                ListCodec.onScroll(
+                    offset = top / scale,
+                    viewportHeight = viewport / scale,
+                    contentHeight = contentExtentPx / scale,
+                ),
+            )
+        }
+        if (!node.emitter.handles(ListCodec.ON_VIEWPORT)) return
         if (viewport <= 0 || cross <= 0) return
         val sample = throttle.sampleOffset(top, viewport, System.nanoTime() / 1_000_000L, moving) ?: return
         node.emit(

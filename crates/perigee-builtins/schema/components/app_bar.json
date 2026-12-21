@@ -25,7 +25,11 @@
     { "id": 7, "name": "navigation_label", "type": "string", "default": "", "effect": "paint", "doc": "Accessible name for the leading icon." },
     { "id": 8, "name": "actions", "type": "string", "default": "", "effect": "paint", "doc": "Pipe-delimited (`|`) trailing action icon names." },
     { "id": 9, "name": "action_labels", "type": "string", "default": "", "effect": "paint", "doc": "Pipe-delimited accessible names aligned with `actions`." },
-    { "id": 10, "name": "scrolled", "type": "bool", "default": false, "effect": "paint", "doc": "Content is scrolled under the bar: use the raised container color." }
+    { "id": 10, "name": "scrolled", "type": "bool", "default": false, "effect": "paint", "doc": "Content is scrolled under the bar: use the raised container color." },
+    { "id": 11, "name": "scroll_behavior", "type": { "choice": ["pinned", "enter_always", "exit_until_collapsed"] }, "default": "pinned", "effect": "paint", "doc": "Top app bar collapse/scroll transition behavior." },
+    { "id": 12, "name": "collapse_progress", "type": { "number": { "min": 0, "max": 1 } }, "default": 0, "effect": "paint", "doc": "Normalized 0..1 collapse progress for medium/large titles." },
+    { "id": 13, "name": "container_color", "type": "color", "effect": "paint", "doc": "Optional override for the app bar container fill color." },
+    { "id": 14, "name": "title_color", "type": "color", "effect": "paint", "doc": "Optional override for the title and icon ink color." }
   ],
   "events": [
     { "id": 1, "name": "on_navigate" },

@@ -45,7 +45,7 @@ export type ChipStyle = {
 -- An icon and a short action label.
 export type ChipProps = {
 	read label: component.Value<string>,
-	read icon: component.Value<"add" | "check">?,
+	read icon: component.Value<("add" | "check")?>?,
 	read on_press: (() -> ())?,
 	read style: component.Value<ChipStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -80,8 +80,8 @@ export type IslandBoxStyle = {
 -- An asynchronously measured native island box.
 export type IslandBoxProps = {
 	read text: component.Value<string>,
-	read accent: component.Value<component.Color>?,
-	read version_tag: component.Value<number>?,
+	read accent: component.Value<component.Color?>?,
+	read version_tag: component.Value<number?>?,
 	read on_press: (() -> ())?,
 	read style: component.Value<IslandBoxStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -144,8 +144,8 @@ export type PlayerViewStyle = {
 
 -- An external island surface bound to a @example/player controller handle.
 export type PlayerViewProps = {
-	read controller: component.Value<Handle_example_player_session>?,
-	read label: component.Value<string>?,
+	read controller: component.Value<Handle_example_player_session?>?,
+	read label: component.Value<string?>?,
 	read style: component.Value<PlayerViewStyle>?,
 	read a11y: component.Value<A11y>?,
 }

@@ -1,0 +1,20 @@
+{
+  "component": "@perigee/card",
+  "luau": "Card",
+  "version": "1.0",
+  "doc": "Material 3 Expressive surface card (elevated, filled, or outlined) with optional press interaction.",
+  "style": ["container", "item", "decoration"],
+  "children": "many",
+  "measure": "container",
+  "a11y": { "role": "none" },
+  "behaviors": ["accessible_name", "disabled", "press"],
+  "variants": { "prop": "variant" },
+  "props": [
+    { "id": 1, "name": "variant", "type": { "choice": ["filled", "elevated", "outlined"] }, "default": "filled", "effect": "paint" },
+    { "id": 2, "name": "disabled", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 3, "name": "container_color", "type": "color", "effect": "paint", "doc": "Optional override for the card surface color." }
+  ],
+  "events": [
+    { "id": 1, "name": "on_press" }
+  ]
+}

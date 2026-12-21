@@ -1,0 +1,29 @@
+{
+  "component": "@perigee/navigation-drawer",
+  "luau": "NavigationDrawer",
+  "version": "1.0",
+  "doc": "Material 3 modal navigation drawer overlay with destination items and scrim dismissal.",
+  "style": ["container", "item", "decoration"],
+  "children": "many",
+  "measure": "overlay",
+  "a11y": { "role": "none" },
+  "behaviors": ["modal", "navigation"],
+  "props": [
+    { "id": 1, "name": "open", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 2, "name": "items", "type": "string", "default": "", "effect": "paint", "doc": "Pipe-delimited (`|`) destination labels." },
+    { "id": 3, "name": "icons", "type": "string", "default": "", "effect": "paint", "doc": "Pipe-delimited (`|`) icon names aligned with `items`." },
+    { "id": 4, "name": "selected", "type": "string", "default": "", "effect": "paint" },
+    { "id": 5, "name": "header", "type": "string", "default": "", "effect": "paint" },
+    { "id": 6, "name": "scrim", "type": "bool", "default": true, "effect": "paint" }
+  ],
+  "events": [
+    {
+      "id": 1,
+      "name": "on_select",
+      "payload": [
+        { "id": 1, "name": "item", "type": "string", "required": true }
+      ]
+    },
+    { "id": 2, "name": "on_dismiss" }
+  ]
+}

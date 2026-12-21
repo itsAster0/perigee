@@ -1,0 +1,30 @@
+{
+  "component": "@perigee/list-item",
+  "luau": "ListItem",
+  "version": "1.0",
+  "doc": "Material 3 Expressive list row with headline, optional overline/supporting text, leading/trailing icons, and selection state.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": {
+    "text": {
+      "text": "headline",
+      "role": { "fixed": "body" },
+      "frame": { "metric": "list_item", "with": "supporting" }
+    }
+  },
+  "a11y": { "role": "button", "name_from": "headline" },
+  "behaviors": ["accessible_name", "disabled", "press"],
+  "props": [
+    { "id": 1, "name": "headline", "type": "string", "required": true },
+    { "id": 2, "name": "supporting", "type": "string", "default": "", "doc": "Optional secondary description line." },
+    { "id": 3, "name": "overline", "type": "string", "default": "", "effect": "paint" },
+    { "id": 4, "name": "trailing_text", "type": "string", "default": "", "effect": "paint" },
+    { "id": 5, "name": "leading_icon", "type": "string", "default": "", "effect": "paint" },
+    { "id": 6, "name": "trailing_icon", "type": "string", "default": "", "effect": "paint" },
+    { "id": 7, "name": "selected", "type": "bool", "default": false, "effect": "paint" },
+    { "id": 8, "name": "disabled", "type": "bool", "default": false, "effect": "paint" }
+  ],
+  "events": [
+    { "id": 1, "name": "on_press" }
+  ]
+}

@@ -211,9 +211,13 @@ open class PerigeeAppBarView(context: Context) : View(context) {
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
         val tokens = Material3ColorTokens.resolve(themeScope)
-        fillPaint.color = if (props.scrolled) tokens.surfaceContainer else tokens.surface
+        val collapse = props.collapseProgress.toFloat().coerceIn(0f, 1f)
+        val raised = props.scrolled || collapse > 0.05f
+        fillPaint.color = props.containerColor?.let { themeScope.resolve(it) }
+            ?: if (raised) tokens.surfaceContainer else tokens.surface
         canvas.drawRect(0f, 0f, w, h, fillPaint)
 
+        val titleInk = props.titleColor?.let { themeScope.resolve(it) } ?: tokens.onSurface
         val d = hostDensity
         val rowCy = AppBarSizeSpec.TOP_ROW_DP * d / 2f
         val iconPx = 24f * d
@@ -225,7 +229,7 @@ open class PerigeeAppBarView(context: Context) : View(context) {
             }
             ViewVectorIcons.draw(canvas, icon, cx, rowCy, iconPx, color, false, iconPaint, titlePaint, iconPath, rectF)
         }
-        if (hasNavigation) drawSlot(0, props.navigation, tokens.onSurface)
+        if (hasNavigation) drawSlot(0, props.navigation, titleInk)
         actions.forEachIndexed { i, icon -> drawSlot(i + 1, icon, tokens.onSurfaceVariant) }
 
         val spec = AppBarSizeSpec.of(props.size)
@@ -235,10 +239,13 @@ open class PerigeeAppBarView(context: Context) : View(context) {
         val styles = env?.styles ?: ViewTextStyles.Default
         val titleStyle = resolveTextStyle(TextRecipe(TypeRole.Title, control = key), styles, env?.metrics?.controls ?: VIEW_APP_BAR_METRICS)
         val fontScale = env?.fontScale ?: 1f
-        titlePaint.textSize = spToPx(titleStyle.fontSizeSp, d, fontScale, env?.displayMetrics)
+        val expandedSizeSp = titleStyle.fontSizeSp
+        val collapsedSizeSp = AppBarSizeSpec.Small.title.sizeSp
+        val effectiveSizeSp = expandedSizeSp + (collapsedSizeSp - expandedSizeSp) * collapse
+        titlePaint.textSize = spToPx(effectiveSizeSp, d, fontScale, env?.displayMetrics)
         titlePaint.typeface = resolvedLabelTypeface(env, titleStyle.fontWeight)
-        titlePaint.letterSpacing = if (titleStyle.fontSizeSp > 0f) titleStyle.letterSpacingSp / titleStyle.fontSizeSp else 0f
-        titlePaint.color = tokens.onSurface
+        titlePaint.letterSpacing = if (effectiveSizeSp > 0f) titleStyle.letterSpacingSp / effectiveSizeSp else 0f
+        titlePaint.color = titleInk
         subtitlePaint.textSize = spToPx(spec.subtitle.sizeSp, d, fontScale, env?.displayMetrics)
         subtitlePaint.typeface = resolvedLabelTypeface(env, spec.subtitle.weight)
         subtitlePaint.letterSpacing = spec.subtitle.trackingSp / spec.subtitle.sizeSp

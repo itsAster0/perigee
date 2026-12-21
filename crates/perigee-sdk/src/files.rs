@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -143,6 +143,22 @@ pub trait FileStore: Send + Sync {
     fn info(&self, id: &str) -> Result<Option<FileInfo>, FileStoreError>;
 
     fn read_bytes(&self, id: &str, max_bytes: usize) -> Result<Vec<u8>, FileStoreError>;
+
+    /// Reads a byte slice starting at `offset` up to `length` bytes (clamped to `limits().max_read_bytes`)
+    /// without failing just because the full file exceeds `max_read_bytes`.
+    fn read_range(&self, id: &str, offset: u64, length: usize) -> Result<Vec<u8>, FileStoreError> {
+        let cap = length.min(self.limits().max_read_bytes);
+        if cap == 0 {
+            let _ = self
+                .info(id)?
+                .ok_or_else(|| FileStoreError::NotFound("file id not found".to_owned()))?;
+            return Ok(Vec::new());
+        }
+        let all = self.read_bytes(id, self.limits().max_read_bytes)?;
+        let start = usize::try_from(offset).unwrap_or(all.len()).min(all.len());
+        let end = start.saturating_add(cap).min(all.len());
+        Ok(all[start..end].to_vec())
+    }
 
     fn rename(&self, id: &str, new_name: &str) -> Result<bool, FileStoreError>;
 
@@ -469,6 +485,20 @@ impl FileStore for MemoryFileStore {
         Ok(entry.bytes.clone())
     }
 
+    fn read_range(&self, id: &str, offset: u64, length: usize) -> Result<Vec<u8>, FileStoreError> {
+        let id = validate_file_id(id)?;
+        let cap = length.min(self.limits.max_read_bytes);
+        let map = lock(&self.entries);
+        let entry = map
+            .get(id)
+            .ok_or_else(|| FileStoreError::NotFound("file id not found".to_owned()))?;
+        let start = usize::try_from(offset)
+            .unwrap_or(entry.bytes.len())
+            .min(entry.bytes.len());
+        let end = start.saturating_add(cap).min(entry.bytes.len());
+        Ok(entry.bytes[start..end].to_vec())
+    }
+
     fn rename(&self, id: &str, new_name: &str) -> Result<bool, FileStoreError> {
         let id = validate_file_id(id)?;
         let clean = sanitize_file_name(new_name)?;
@@ -735,6 +765,34 @@ impl FileStore for LocalFileStore {
                 "file exceeds max_bytes read limit".to_owned(),
             ));
         }
+        Ok(out)
+    }
+
+    fn read_range(&self, id: &str, offset: u64, length: usize) -> Result<Vec<u8>, FileStoreError> {
+        let id = validate_file_id(id)?;
+        let cap = length.min(self.limits.max_read_bytes);
+        let (path, size) = {
+            let guard = lock(&self.state);
+            let info = guard
+                .entries
+                .get(id)
+                .ok_or_else(|| FileStoreError::NotFound("file id not found".to_owned()))?;
+            (
+                Self::blob_path(&guard.root, &info.id, &info.name),
+                info.size_bytes,
+            )
+        };
+        if cap == 0 || offset >= size {
+            return Ok(Vec::new());
+        }
+        let mut f =
+            File::open(&path).map_err(|e| FileStoreError::Io(format!("open stored file: {e}")))?;
+        f.seek(SeekFrom::Start(offset))
+            .map_err(|e| FileStoreError::Io(format!("seek stored file: {e}")))?;
+        let mut out = Vec::with_capacity(cap.min(64 * 1024));
+        f.take(cap as u64)
+            .read_to_end(&mut out)
+            .map_err(|e| FileStoreError::Io(format!("read stored file range: {e}")))?;
         Ok(out)
     }
 

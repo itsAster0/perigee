@@ -23,7 +23,9 @@
         { "id": 1, "name": "x", "type": "number", "required": true },
         { "id": 2, "name": "y", "type": "number", "required": true },
         { "id": 3, "name": "dx", "type": "number", "required": true },
-        { "id": 4, "name": "dy", "type": "number", "required": true }
+        { "id": 4, "name": "dy", "type": "number", "required": true },
+        { "id": 5, "name": "viewport_height", "type": "number" },
+        { "id": 6, "name": "content_height", "type": "number" }
       ]
     }
   ]

@@ -697,12 +697,40 @@ impl FilesModule for FilesInstance {
             }
             Some(v) => usize::try_from(v).unwrap_or(default_cap).min(default_cap),
         };
+        let range = if args.offset.is_some() || args.length.is_some() {
+            let offset = match args.offset {
+                None => 0u64,
+                Some(v) if v < 0 => {
+                    return Err(ModuleFault::invalid_argument(
+                        "offset must be a non-negative integer",
+                    ));
+                }
+                Some(v) => v as u64,
+            };
+            let length = match args.length {
+                None => cap,
+                Some(v) if v < 0 => {
+                    return Err(ModuleFault::invalid_argument(
+                        "length must be a non-negative integer",
+                    ));
+                }
+                Some(v) => usize::try_from(v).unwrap_or(cap).min(cap),
+            };
+            Some((offset, length))
+        } else {
+            None
+        };
         let id = args.id;
         Ok(Pending::worker(move |cancel| {
             if cancel.is_cancelled() {
                 return Err(ModuleFault::cancelled("file read cancelled"));
             }
-            store.read_bytes(&id, cap).map_err(map_file_error)
+            match range {
+                Some((offset, length)) => store
+                    .read_range(&id, offset, length)
+                    .map_err(map_file_error),
+                None => store.read_bytes(&id, cap).map_err(map_file_error),
+            }
         }))
     }
 

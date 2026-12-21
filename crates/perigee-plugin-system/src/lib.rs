@@ -317,4 +317,31 @@ impl SystemModule for SystemInstance {
                 .map_err(map_action_error)
         }))
     }
+
+    fn save_credentials(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: system::SaveCredentialsArgs,
+    ) -> Result<Pending<system::SaveCredentialsResult>, ModuleFault> {
+        let username = args.username.trim().to_owned();
+        if username.is_empty()
+            || username.len() > 256
+            || args.password.is_empty()
+            || args.password.len() > 1024
+        {
+            return Err(ModuleFault::invalid_argument(
+                "save_credentials requires non-empty bounded username and password",
+            ));
+        }
+        let password = args.password;
+        let actions = Arc::clone(&self.shared.actions);
+        Ok(Pending::worker(move |cancel| {
+            if cancel.is_cancelled() {
+                return Err(ModuleFault::cancelled("save_credentials cancelled"));
+            }
+            actions
+                .save_credentials(&username, &password, &cancel)
+                .map_err(map_action_error)
+        }))
+    }
 }

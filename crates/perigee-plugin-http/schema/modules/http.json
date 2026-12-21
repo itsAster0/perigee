@@ -169,7 +169,16 @@
         "timeout_ms": { "optional": "int" },
         "folder": { "optional": "string" },
         "name": { "optional": "string" },
-        "download_id": { "optional": "string" }
+        "download_id": { "optional": "string" },
+        "accept": {
+          "optional": {
+            "record": {
+              "status": { "optional": "string" },
+              "reject_mime": { "optional": { "list": "string" } },
+              "allow_mime": { "optional": { "list": "string" } }
+            }
+          }
+        }
       },
       "result": {
         "record": {
@@ -180,7 +189,8 @@
           "mime_type": "string",
           "modified_ms": "int",
           "status": "int",
-          "final_url": "string"
+          "final_url": "string",
+          "headers": { "map": "string" }
         }
       }
     },

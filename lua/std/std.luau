@@ -839,6 +839,35 @@ local function serialize_web_cookies(raw: any): string
 	return table.concat(lines, "\n")
 end
 
+export type SwapProps<T> = {
+	read key: () -> T,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read render: (T) -> Node,
+}
+
+local function Swap<T>(props: SwapProps<T>): Node
+	local key_fn = props.key
+	local render_fn = props.render
+	local transition = props.transition or "fast_effects"
+	return builtins.View({
+		style = { transition = transition },
+		flow.For({
+			each = function(): { T }
+				return { key_fn() }
+			end,
+			key = function(item: T): string | number
+				if type(item) == "number" or type(item) == "string" then
+					return item
+				end
+				return tostring(item)
+			end,
+			render = function(item: () -> T): Node
+				return render_fn(item())
+			end,
+		}),
+	})
+end
+
 local function create_web_controller(): WebController
 	local command, set_command = signals.signal("")
 	local seq, set_seq = signals.signal(0)
@@ -958,6 +987,25 @@ return table.freeze({
 	end,
 	Canvas = builtins.Canvas,
 	Overlay = builtins.Overlay,
+	Card = builtins.Card,
+	Badge = builtins.Badge,
+	Divider = builtins.Divider,
+	ListItem = builtins.ListItem,
+	Tooltip = builtins.Tooltip,
+	NavigationDrawer = builtins.NavigationDrawer,
+	BottomAppBar = builtins.BottomAppBar,
+	Carousel = builtins.Carousel,
+	Swap = Swap,
+	create_design_theme = theme.create_design_theme,
+	motion = table.freeze({
+		none = "none" :: "none",
+		fast_spatial = "fast_spatial" :: "fast_spatial",
+		default_spatial = "default_spatial" :: "default_spatial",
+		slow_spatial = "slow_spatial" :: "slow_spatial",
+		fast_effects = "fast_effects" :: "fast_effects",
+		default_effects = "default_effects" :: "default_effects",
+		slow_effects = "slow_effects" :: "slow_effects",
+	}),
 	Text = builtins.Text,
 	AppBar = builtins.AppBar,
 	Button = builtins.Button,

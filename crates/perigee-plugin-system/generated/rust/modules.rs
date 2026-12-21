@@ -328,6 +328,7 @@ pub mod system {
     pub const OP_OPEN_URL: OpId = OpId(3);
     pub const OP_HAPTIC: OpId = OpId(4);
     pub const OP_CONFIRM_DEVICE_OWNER: OpId = OpId(5);
+    pub const OP_SAVE_CREDENTIALS: OpId = OpId(6);
     #[derive(Clone, Debug, PartialEq)]
     pub struct OpenFileArgs {
         pub id: String,
@@ -479,6 +480,29 @@ pub mod system {
         }
     }
     pub type ConfirmDeviceOwnerResult = bool;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct SaveCredentialsArgs {
+        pub password: String,
+        pub username: String,
+    }
+    impl ModuleValue for SaveCredentialsArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                password: ModuleValue::from_module_value(fields.remove("password").ok_or_else(invalid)?)?,
+                username: ModuleValue::from_module_value(fields.remove("username").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("password".to_owned(), self.password.into_module_value()?);
+            fields.insert("username".to_owned(), self.username.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type SaveCredentialsResult = bool;
 
     pub fn spec() -> ModuleSpec {
         ModuleSpec {
@@ -493,6 +517,7 @@ pub mod system {
                 ModuleOpSpec::new(3, "open_url", OpMode::Async).doc("Opens an allowed URL (http/https by default) in the system browser, or in an in-app browser (Custom Tabs / SFSafariViewController) when in_app is true.").grant("system.open"),
                 ModuleOpSpec::new(4, "haptic", OpMode::Sync).doc("Triggers a semantic platform haptic feedback cue (tick, toggle_on, toggle_off, confirm, reject, threshold, long_press, open). Returns true if dispatched."),
                 ModuleOpSpec::new(5, "confirm_device_owner", OpMode::Async).doc("Prompts the user to verify device ownership via biometric or device credential authentication (Android BiometricPrompt / iOS LocalAuthentication). Returns true if authenticated.").grant("system.auth"),
+                ModuleOpSpec::new(6, "save_credentials", OpMode::Async).doc("Offers to save a username/password pair into the platform password manager (Android Credential Manager / Autofill commit, iOS AutoFill). Returns true if accepted.").grant("system.auth"),
             ],
             limits: ModuleLimits {
                 max_arg_bytes: 65536,
@@ -517,6 +542,8 @@ pub trait SystemModule {
     fn haptic(&mut self, cx: &mut Call<'_>, args: system::HapticArgs) -> Result<system::HapticResult, ModuleFault>;
     /// Prompts the user to verify device ownership via biometric or device credential authentication (Android BiometricPrompt / iOS LocalAuthentication). Returns true if authenticated.
     fn confirm_device_owner(&mut self, cx: &mut Call<'_>, args: system::ConfirmDeviceOwnerArgs) -> Result<Pending<system::ConfirmDeviceOwnerResult>, ModuleFault>;
+    /// Offers to save a username/password pair into the platform password manager (Android Credential Manager / Autofill commit, iOS AutoFill). Returns true if accepted.
+    fn save_credentials(&mut self, cx: &mut Call<'_>, args: system::SaveCredentialsArgs) -> Result<Pending<system::SaveCredentialsResult>, ModuleFault>;
 
     fn on_session_change(&mut self, _session: SessionGen) {}
 }
@@ -531,6 +558,7 @@ impl<T: SystemModule> Module for SystemAdapter<T> {
             system::OP_OPEN_URL => (OpMode::Async, Reply::Pending(self.0.open_url(cx, ModuleValue::from_module_value(args)?)?.0)),
             system::OP_HAPTIC => (OpMode::Sync, Reply::Ready(self.0.haptic(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
             system::OP_CONFIRM_DEVICE_OWNER => (OpMode::Async, Reply::Pending(self.0.confirm_device_owner(cx, ModuleValue::from_module_value(args)?)?.0)),
+            system::OP_SAVE_CREDENTIALS => (OpMode::Async, Reply::Pending(self.0.save_credentials(cx, ModuleValue::from_module_value(args)?)?.0)),
             _ => return Err(ModuleFault::invalid_argument("unknown op")),
         };
         if !reply.matches_mode(expected) {

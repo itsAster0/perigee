@@ -296,4 +296,81 @@ local function merge(...: any): any
 	return merged
 end
 
-return { Theme = Theme, merge = merge, set_display_scale = set_display_scale }
+export type DesignThemeMotion = {
+	read fast_spatial: string,
+	read default_spatial: string,
+	read slow_spatial: string,
+	read fast_effects: string,
+	read default_effects: string,
+	read slow_effects: string,
+}
+
+export type DesignTheme<T> = {
+	read defaults: T,
+	read Provider: (props: {
+		read tokens: T | () -> T,
+		read override: (any)?,
+		read display_scale: (number | () -> number)?,
+		read render: () -> any,
+	}) -> any,
+	read use: () -> () -> T,
+}
+
+local function create_design_theme<T>(defaults: T): DesignTheme<T>
+	local stack: { () -> T } = {}
+
+	local function use(): () -> T
+		local current = stack[#stack]
+		if current ~= nil then
+			return current
+		end
+		return function(): T
+			return defaults
+		end
+	end
+
+	local function Provider(props: {
+		read tokens: T | () -> T,
+		read override: (any)?,
+		read display_scale: (number | () -> number)?,
+		read render: () -> any,
+	}): any
+		local getter: () -> T = if type(props.tokens) == "function"
+			then props.tokens :: () -> T
+			else function(): T
+				return props.tokens :: T
+			end
+
+		local function build_inner(): any
+			table.insert(stack, getter)
+			local ok, result = pcall(props.render)
+			table.remove(stack)
+			if not ok then
+				error(result, 0)
+			end
+			return result
+		end
+
+		if props.override ~= nil or props.display_scale ~= nil then
+			return Theme({
+				override = props.override,
+				display_scale = props.display_scale,
+				render = build_inner,
+			})
+		end
+		return build_inner()
+	end
+
+	return table.freeze({
+		defaults = defaults,
+		Provider = Provider,
+		use = use,
+	})
+end
+
+return {
+	Theme = Theme,
+	merge = merge,
+	set_display_scale = set_display_scale,
+	create_design_theme = create_design_theme,
+}
