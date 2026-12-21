@@ -604,6 +604,9 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         // Pre-resolve shared fonts & paragraph styles serially before any parallel shaping so
         // worker threads never contend on `fontCache`, `paragraphCache`, or UIFont trait lookup.
         let missCount = missIndices.count
+        lock.lock()
+        let hostBase = baseDensity
+        lock.unlock()
         var baseFonts = [UIFont]()
         baseFonts.reserveCapacity(missCount)
         var paragraphs = [NSParagraphStyle]()
@@ -612,28 +615,45 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         lineMetricsList.reserveCapacity(missCount)
         var spanFontOverrides = [[UIFont?]]()
         spanFontOverrides.reserveCapacity(missCount)
+        var scales = [CGFloat]()
+        scales.reserveCapacity(missCount)
+        var displayScales = [CGFloat]()
+        displayScales.reserveCapacity(missCount)
+        var effectiveLeadings = [CGFloat?]()
+        effectiveLeadings.reserveCapacity(missCount)
 
         for idx in missIndices {
             let req = requests[idx]
             let traits = traitsList[idx]
             let cat = categories[idx]
+            let scale = max(1.0, CGFloat(hostBase ?? req.density))
+            let displayScale = max(0.5, min(3.0, CGFloat(req.density) / scale))
+            let effectiveFontScale = max(0.1, req.fontScale) * Double(displayScale)
+            scales.append(scale)
+            displayScales.append(displayScale)
             let baseFont = cachedFont(
                 role: req.style.role,
                 size: req.style.size,
                 weight: req.style.weight,
                 italic: false,
-                fontScale: req.fontScale,
+                fontScale: effectiveFontScale,
                 traits: traits,
                 category: cat,
-                tabularNums: false
+                tabularNums: req.style.tabularNums
             )
             baseFonts.append(baseFont)
+            let effectiveLeading: CGFloat? = if let leading = req.style.leading, leading > 0 {
+                max(CGFloat(leading * effectiveFontScale), baseFont.lineHeight)
+            } else {
+                nil
+            }
+            effectiveLeadings.append(effectiveLeading)
             let para = cachedParagraphStyle(
                 direction: req.style.direction,
                 rtl: req.rtl,
                 align: .start,
-                leading: req.style.leading,
-                fontScale: req.fontScale
+                leading: effectiveLeading.map(Double.init),
+                fontScale: 1.0
             )
             paragraphs.append(para)
             let fk = FontCacheKey(
@@ -641,16 +661,16 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
                 sizeBits: req.style.size?.bitPattern,
                 weight: req.style.weight,
                 italic: false,
-                fontScaleBits: req.fontScale.bitPattern,
+                fontScaleBits: effectiveFontScale.bitPattern,
                 category: cat,
-                tabularNums: false
+                tabularNums: req.style.tabularNums
             )
             lineMetricsList.append(cachedCoreTextLineMetrics(
                 fontKey: fk,
                 baseFont: baseFont,
                 paragraph: para,
-                leading: req.style.leading,
-                fontScale: req.fontScale
+                leading: effectiveLeading.map(Double.init),
+                fontScale: 1.0
             ))
             var overrides: [UIFont?] = []
             var anyOverride = false
@@ -669,10 +689,10 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
                             size: span.size ?? req.style.size,
                             weight: span.weight ?? req.style.weight,
                             italic: span.italic,
-                            fontScale: req.fontScale,
+                            fontScale: effectiveFontScale,
                             traits: traits,
                             category: cat,
-                            tabularNums: false
+                            tabularNums: req.style.tabularNums
                         ))
                     } else {
                         overrides.append(nil)
@@ -698,7 +718,10 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
                     baseFont: baseFonts[slot],
                     paragraph: paragraphs[slot],
                     lineMetrics: lineMetricsList[slot],
-                    spanFonts: spanFontOverrides[slot]
+                    spanFonts: spanFontOverrides[slot],
+                    scale: scales[slot],
+                    displayScale: displayScales[slot],
+                    effectiveLeading: effectiveLeadings[slot]
                 )
             }
         } else {
@@ -716,7 +739,10 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
                         baseFont: baseFonts[slot],
                         paragraph: paragraphs[slot],
                         lineMetrics: lineMetricsList[slot],
-                        spanFonts: spanFontOverrides[slot]
+                        spanFonts: spanFontOverrides[slot],
+                        scale: scales[slot],
+                        displayScale: displayScales[slot],
+                        effectiveLeading: effectiveLeadings[slot]
                     )
                 }
             }

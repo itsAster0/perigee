@@ -1676,7 +1676,6 @@ class ViewRendererTest {
         assertFalse(isPointInFloatingPill(540f, pillCustom.top - 24f, pillCustom, density = 3f))
         assertFalse(isPointInFloatingPill(540f, 2390f, pillCustom, density = 3f))
     }
-
     @Test
     fun material3_expressive_shapes_follow_the_official_polygons() {
         val shapes = Material3ExpressiveShapes
@@ -1768,5 +1767,55 @@ class ViewRendererTest {
         assertEquals(64f, Material3TabsBinding.metrics.getValue("tabs.bar.docked").inset.bottom)
         assertEquals(0f, Material3TabsBinding.metrics.getValue("tabs.bar").inset.bottom)
         assertEquals(96f, M3_NAV_RAIL_COLLAPSED_METRICS.inset.start)
+    }
+
+    @Test
+    fun leaf_text_flattening_gate_accepts_plain_text_and_rejects_decorated_or_semantic_text() {
+        val fakeLink = object : ViewLink {
+            override fun send(node: Long, generation: Int, payload: dev.perigee.api.EventPayload) {}
+            override fun reportIsland(node: Long, envRev: Long, measureRev: Long, sequence: Long, widthPx: Int, heightPx: Int) {}
+        }
+        val theme = ViewTheme.root { ViewPalette.Light }
+        val plainNode = ViewNode(
+            id = 10L,
+            binding = ViewTextBinding,
+            props = dev.perigee.builtins.generated.TextCodec.initial,
+            shared = SharedProps(),
+            place = ViewPlace(PxRect(12, 12, 200, 24), null),
+            emitter = ViewEmitter(fakeLink, 10L, Binding.None),
+            theme = theme,
+        )
+        val headingNode = ViewNode(
+            id = 11L,
+            binding = ViewTextBinding,
+            props = dev.perigee.builtins.generated.TextCodec.initial,
+            shared = SharedProps(role = RoleOverride.Heading),
+            place = ViewPlace(PxRect(12, 12, 200, 24), null),
+            emitter = ViewEmitter(fakeLink, 11L, Binding.None),
+            theme = theme,
+        )
+        val bgNode = ViewNode(
+            id = 12L,
+            binding = ViewTextBinding,
+            props = dev.perigee.builtins.generated.TextCodec.initial,
+            shared = SharedProps(background = ColorValue.Role(ColorRole.Surface, ColorPart.Fill)),
+            place = ViewPlace(PxRect(12, 12, 200, 24), null),
+            emitter = ViewEmitter(fakeLink, 12L, Binding.None),
+            theme = theme,
+        )
+        val liveNode = ViewNode(
+            id = 13L,
+            binding = ViewTextBinding,
+            props = dev.perigee.builtins.generated.TextCodec.initial,
+            shared = SharedProps(live = Live.Polite),
+            place = ViewPlace(PxRect(12, 12, 200, 24), null),
+            emitter = ViewEmitter(fakeLink, 13L, Binding.None),
+            theme = theme,
+        )
+        // Eligibility check for shared props (independent of Android Context in JVM tests).
+        assertTrue(AndroidViewMountAdapter.isFlattenableTextProps(plainNode))
+        assertFalse(AndroidViewMountAdapter.isFlattenableTextProps(headingNode))
+        assertFalse(AndroidViewMountAdapter.isFlattenableTextProps(bgNode))
+        assertFalse(AndroidViewMountAdapter.isFlattenableTextProps(liveNode))
     }
 }

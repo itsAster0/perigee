@@ -1,5 +1,6 @@
 package dev.perigee.view
 
+import android.text.Layout
 import dev.perigee.api.Binding
 import dev.perigee.api.CompactMessage
 import dev.perigee.api.EventPayload
@@ -57,6 +58,10 @@ internal class ViewNode(
     var textEnvironment: ViewTextEnvironment? = null
     var density: Float = 1f
     var rtl: Boolean = false
+    internal var isFlattenedText: Boolean = false
+    internal var flattenedLayout: Layout? = null
+    internal var flattenedLayoutWidth: Int = -1
+    internal var flattenedSpansColored: Boolean = false
     private var connected = false
     val scope: ViewNodeScope<Any> = ViewNodeScope(this)
 

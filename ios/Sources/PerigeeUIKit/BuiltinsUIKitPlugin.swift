@@ -66,6 +66,35 @@ public final class PerigeeContainerView: UIView {
         didSet { syncTapRecognizer() }
     }
 
+    internal func resetForRecycle() {
+        for sub in subviews {
+            sub.removeFromSuperview()
+        }
+        pressEmitter = nil
+        onTap = nil
+        handlesPressAccessibility = false
+        accessibilityRoleIsNone = false
+        hasExplicitAccessibilityState = false
+        isUserInteractionEnabled = true
+        isHidden = false
+        alpha = 1.0
+        transform = .identity
+        backgroundColor = nil
+        layer.borderWidth = 0
+        layer.borderColor = nil
+        layer.cornerRadius = 0
+        layer.shadowOpacity = 0
+        layer.shadowRadius = 0
+        layer.shadowOffset = .zero
+        clipsToBounds = false
+        isAccessibilityElement = false
+        accessibilityLabel = nil
+        accessibilityValue = nil
+        accessibilityTraits = []
+        accessibilityElementsHidden = false
+        tag = 0
+    }
+
     /// Fast path for `Op.bind`-only updates (e.g. keyed `For` rebind on bulk item edits).
     internal func tryUpdateEmitterOnly(_ emitter: UIKitEmitter) -> Bool {
         guard pressEmitter != nil, isUserInteractionEnabled, emitter.handles(ViewEvents.onPress) else {
@@ -329,6 +358,34 @@ public final class PerigeeTextView: UIView {
 
     public override func setNeedsLayout() {
         super.setNeedsLayout()
+    }
+
+    internal func resetForRecycle() {
+        cachedLayout = nil
+        defaultColor = .label
+        spanColors = []
+        lastProps = nil
+        lastSurroundings = nil
+        lastWidthPx = 0
+        needsDeferredDisplay = false
+        hasDeferredBackingStore = false
+        cachedScrollView = nil
+        resolvedScrollView = false
+        isHidden = false
+        alpha = 1.0
+        transform = .identity
+        backgroundColor = nil
+        layer.contents = nil
+        layer.borderWidth = 0
+        layer.borderColor = nil
+        layer.cornerRadius = 0
+        clipsToBounds = false
+        isAccessibilityElement = true
+        accessibilityLabel = nil
+        accessibilityValue = nil
+        accessibilityTraits = .staticText
+        accessibilityElementsHidden = false
+        tag = 0
     }
 
     public func resetDiagnostics() {
@@ -1097,6 +1154,7 @@ public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate, Perige
         if bounds != lastSyncedBounds {
             syncVisibleTextViews(force: false, evictOffscreen: true)
         }
+        applyStickyOffsets()
     }
 
     private func syncVisibleTextViews(force: Bool, evictOffscreen: Bool) {
@@ -1197,11 +1255,6 @@ public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate, Perige
             refreshControl?.endRefreshing()
             refreshControl = nil
         }
-    }
-
-    public override func layoutSubviews() {
-        super.layoutSubviews()
-        applyStickyOffsets()
     }
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {

@@ -238,6 +238,9 @@ fn collect_latest_text_and_root_rect(
                                 *latest_text = s.to_string();
                             }
                         }
+                        Op::SetText { prop, text, .. } if prop == components::text::TEXT => {
+                            *latest_text = text.to_string();
+                        }
                         Op::Place {
                             id: NodeId(1),
                             rect,
@@ -821,11 +824,20 @@ end
                 ToRenderer::Batch(b) => {
                     last_rev = b.rev;
                     for op in b.ops {
-                        if let Op::Set { props, .. } = op
-                            && let Some(PropValue::Str(s)) = props.get(&components::text::TEXT)
-                            && s.starts_with("round:")
-                        {
-                            latest_round = s.to_string();
+                        match op {
+                            Op::Set { props, .. } => {
+                                if let Some(PropValue::Str(s)) = props.get(&components::text::TEXT)
+                                    && s.starts_with("round:")
+                                {
+                                    latest_round = s.to_string();
+                                }
+                            }
+                            Op::SetText { prop, text, .. }
+                                if prop == components::text::TEXT && text.starts_with("round:") =>
+                            {
+                                latest_round = text.to_string();
+                            }
+                            _ => {}
                         }
                     }
                 }

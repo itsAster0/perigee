@@ -422,15 +422,93 @@ internal class AndroidViewMountAdapter(
     private val rootGroup: PerigeeCanvasGroup,
 ) : ViewMountAdapter {
     private val views = HashMap<Long, View>()
+    private val boxPool = ArrayList<PerigeeBoxView>(MAX_POOLED_BOXES)
+    private val textPool = ArrayList<PerigeeTextView>(MAX_POOLED_TEXTS)
 
     operator fun get(nodeId: Long): View? = views[nodeId]
 
-    override fun onNodeCreated(node: ViewNode) {
-        val view = node.binding.createView(context)
+    private fun acquireView(node: ViewNode): View {
+        val binding = node.binding
+        if (binding === ViewBoxBinding && boxPool.isNotEmpty()) {
+            return boxPool.removeAt(boxPool.lastIndex)
+        }
+        if (binding === ViewTextBinding && textPool.isNotEmpty()) {
+            return textPool.removeAt(textPool.lastIndex)
+        }
+        return binding.createView(context)
+    }
+
+    private fun recycleOrDestroy(node: ViewNode, view: View) {
+        (view.parent as? ViewGroup)?.removeView(view)
+        @Suppress("UNCHECKED_CAST")
+        val binding = node.binding as ViewComponentBinding<Any>
+        binding.destroyView(view, node.scope)
+        when {
+            binding === ViewBoxBinding && view is PerigeeBoxView && view.javaClass == PerigeeBoxView::class.java && boxPool.size < MAX_POOLED_BOXES -> {
+                view.resetForRecycle()
+                boxPool.add(view)
+            }
+            binding === ViewTextBinding && view is PerigeeTextView && textPool.size < MAX_POOLED_TEXTS -> {
+                view.resetForRecycle()
+                textPool.add(view)
+            }
+        }
+    }
+
+    private fun ensureMaterialized(node: ViewNode): View {
+        views[node.id]?.let { return it }
+        node.isFlattenedText = false
+        node.flattenedLayout = null
+        node.flattenedLayoutWidth = -1
+        val view = acquireView(node)
         views[node.id] = view
+        @Suppress("UNCHECKED_CAST")
+        val binding = node.binding as ViewComponentBinding<Any>
+        binding.updateView(view, node.scope)
+        return view
+    }
+
+    override fun onNodeCreated(node: ViewNode) {
+        // Defer materializing PerigeeTextView until layout confirms whether its parent flattens it.
+        if (node.binding === ViewTextBinding) return
+        views[node.id] = acquireView(node)
     }
 
     override fun onNodeUpdated(node: ViewNode) {
+        if (node.binding === ViewTextBinding) {
+            node.flattenedLayout = null
+            node.flattenedLayoutWidth = -1
+            node.flattenedSpansColored =
+                (node.props as? dev.perigee.builtins.generated.TextProps)?.text?.spans?.any { it.color != null } == true
+            if (node.isFlattenedText) {
+                val parentBox = views[node.parent] as? PerigeeBoxView
+                if (parentBox != null && canFlattenTextNode(node, parentBox)) {
+                    parentBox.invalidateFlattenedOrDefer()
+                    return
+                }
+                // Text node dynamically gained non-flattenable semantics (e.g. Heading/background):
+                // demote parent back to real child Views cleanly.
+                node.isFlattenedText = false
+                if (parentBox != null) {
+                    val siblings = parentBox.flattenedTexts
+                    parentBox.clearFlattenedTexts()
+                    if (siblings != null) {
+                        for (i in siblings.indices) {
+                            ensureMaterialized(siblings[i])
+                        }
+                        parentBox.syncChildNodes(siblings, views, node.rtl, parentBox.layoutRevision)
+                    } else {
+                        ensureMaterialized(node)
+                    }
+                    return
+                }
+            }
+            val existing = views[node.id] ?: return
+            @Suppress("UNCHECKED_CAST")
+            val binding = node.binding as ViewComponentBinding<Any>
+            binding.updateView(existing, node.scope)
+            return
+        }
         val view = views[node.id] ?: return
         @Suppress("UNCHECKED_CAST")
         val binding = node.binding as ViewComponentBinding<Any>
@@ -460,6 +538,10 @@ internal class AndroidViewMountAdapter(
             val pView = views[parentId] ?: return false
             pNode.binding.childContainer(pView) ?: return false
         }
+        if (container.hasFlattenedTexts) {
+            container.invalidateFlattenedOrDefer()
+            return true
+        }
         val ok = container.shiftChildRangeInPlace(start, count, dx, dy, rtl, revision)
         if (ok) {
             var p = container.parent
@@ -483,19 +565,55 @@ internal class AndroidViewMountAdapter(
         revision: Long,
     ) {
         if (VIEW_SURFACE_ROOT in touchedParents) {
+            for (i in roots.indices) {
+                if (roots[i].binding === ViewTextBinding) ensureMaterialized(roots[i])
+            }
             rootGroup.syncChildNodes(roots, views, rtl, revision)
         }
         for (parentId in touchedParents) {
             if (parentId == VIEW_SURFACE_ROOT) continue
             val parentNode = nodesById[parentId] ?: continue
             val parentView = views[parentId] ?: continue
+            val children = parentNode.children
+            if (parentView is PerigeeBoxView &&
+                parentNode.binding.childContainer(parentView) === parentView &&
+                canFlattenAllChildren(children, parentView)
+            ) {
+                for (i in children.indices) {
+                    val child = children[i]
+                    child.isFlattenedText = true
+                    child.flattenedSpansColored =
+                        (child.props as? dev.perigee.builtins.generated.TextProps)?.text?.spans?.any { it.color != null } == true
+                    views.remove(child.id)?.let { oldView ->
+                        recycleOrDestroy(child, oldView)
+                    }
+                }
+                parentView.setFlattenedTexts(children, rtl, revision)
+                continue
+            }
             val container = parentNode.binding.childContainer(parentView) ?: continue
-            container.syncChildNodes(parentNode.children, views, rtl, revision)
+            if (container.hasFlattenedTexts) {
+                container.clearFlattenedTexts()
+            }
+            for (i in children.indices) {
+                val child = children[i]
+                if (child.binding === ViewTextBinding) {
+                    ensureMaterialized(child)
+                }
+            }
+            container.syncChildNodes(children, views, rtl, revision)
         }
     }
 
     override fun onPaletteOnlyUpdate(nodes: Collection<ViewNode>) {
         for (node in nodes) {
+            if (node.isFlattenedText) {
+                if (node.flattenedSpansColored) {
+                    node.flattenedLayout = null
+                    node.flattenedLayoutWidth = -1
+                }
+                continue
+            }
             val view = views[node.id] ?: continue
             @Suppress("UNCHECKED_CAST")
             val binding = node.binding as ViewComponentBinding<Any>
@@ -505,15 +623,18 @@ internal class AndroidViewMountAdapter(
     }
 
     override fun onNodeRemoved(node: ViewNode) {
+        node.isFlattenedText = false
+        node.flattenedLayout = null
+        node.flattenedLayoutWidth = -1
         val view = views.remove(node.id) ?: return
-        (view.parent as? ViewGroup)?.removeView(view)
-        @Suppress("UNCHECKED_CAST")
-        val binding = node.binding as ViewComponentBinding<Any>
-        binding.destroyView(view, node.scope)
+        recycleOrDestroy(node, view)
     }
 
     override fun onCleared(nodes: List<ViewNode>) {
         for (node in nodes) {
+            node.isFlattenedText = false
+            node.flattenedLayout = null
+            node.flattenedLayoutWidth = -1
             val view = views.remove(node.id) ?: continue
             (view.parent as? ViewGroup)?.removeView(view)
             @Suppress("UNCHECKED_CAST")
@@ -522,6 +643,43 @@ internal class AndroidViewMountAdapter(
         }
         rootGroup.removeAllViews()
         views.clear()
+        boxPool.clear()
+        textPool.clear()
+    }
+
+    companion object {
+        private const val MAX_POOLED_BOXES = 32
+        private const val MAX_POOLED_TEXTS = 64
+
+        internal fun isFlattenableTextProps(node: ViewNode): Boolean {
+            if (node.binding !== ViewTextBinding) return false
+            if (node.children.isNotEmpty()) return false
+            val s = node.shared
+            return s.role == dev.perigee.api.RoleOverride.Auto &&
+                s.live == dev.perigee.api.Live.Off &&
+                !s.hidden &&
+                !s.group &&
+                s.label == null &&
+                s.value == null &&
+                s.checked == dev.perigee.api.Checked.None &&
+                !s.selected &&
+                s.background == null &&
+                s.borderWidth == 0.0 &&
+                !s.clip &&
+                s.opacity >= 1.0 &&
+                s.elevation <= 0.0
+        }
+
+        internal fun canFlattenTextNode(node: ViewNode, parentView: View): Boolean =
+            parentView is PerigeeBoxView && isFlattenableTextProps(node)
+
+        private fun canFlattenAllChildren(children: List<ViewNode>, parentView: PerigeeBoxView): Boolean {
+            if (children.isEmpty()) return false
+            for (i in children.indices) {
+                if (!canFlattenTextNode(children[i], parentView)) return false
+            }
+            return true
+        }
     }
 }
 

@@ -175,6 +175,8 @@ local function collect_deps(
 		local nested = source.deps
 		if type(nested) == "table" then
 			collect_deps(nested :: { owner.Source }, seen, out)
+		elseif source.dep1 then
+			collect_deps({ source.dep1 }, seen, out)
 		end
 	end
 end

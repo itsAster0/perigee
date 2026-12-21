@@ -553,7 +553,7 @@ local function compile_component(descriptor: Descriptor): (any) -> Node
 						scope = scope,
 					}
 				end
-				table.insert(scope.bound, id)
+				owner.add_bound(scope, id)
 			end
 			-- Copy dynamic bindings out of scratch before `bind_getter` runs user getters (re-entrant).
 			if dyn_count == 1 then
@@ -622,7 +622,7 @@ local function compile_component(descriptor: Descriptor): (any) -> Node
 		local node, slot = nodes.new(id)
 		if is_debug then
 			inspect.record_node(id, name)
-			table.insert(scope.cleanups, function()
+			owner.add_cleanup(scope, function()
 				inspect.remove_node(id)
 			end)
 		end
@@ -663,7 +663,7 @@ local function compile_component(descriptor: Descriptor): (any) -> Node
 			end
 		end
 		if bound > 0 then
-			table.insert(scope.bound, id)
+			owner.add_bound(scope, id)
 			owner.expect(host.bind(id, bound))
 		end
 		if count > 0 then

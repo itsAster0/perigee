@@ -578,10 +578,20 @@ end
                     ToRenderer::Batch(b) => {
                         *last_rev = b.rev;
                         for op in b.ops {
-                            if let Op::Set { props, .. } = op
-                                && let Some(PropValue::Str(t)) = props.get(&components::text::TEXT)
-                            {
-                                *latest_text = t.to_owned();
+                            match op {
+                                Op::Set { props, .. } => {
+                                    if let Some(PropValue::Str(t)) =
+                                        props.get(&components::text::TEXT)
+                                    {
+                                        *latest_text = t.to_owned();
+                                    }
+                                }
+                                Op::SetText { prop, text, .. }
+                                    if prop == components::text::TEXT =>
+                                {
+                                    *latest_text = text.to_owned();
+                                }
+                                _ => {}
                             }
                         }
                     }
@@ -945,10 +955,20 @@ end
                     ToRenderer::Batch(b) => {
                         *last_rev = b.rev;
                         for op in b.ops {
-                            if let Op::Set { props, .. } = op
-                                && let Some(PropValue::Str(t)) = props.get(&components::text::TEXT)
-                            {
-                                *latest = t.to_owned();
+                            match op {
+                                Op::Set { props, .. } => {
+                                    if let Some(PropValue::Str(t)) =
+                                        props.get(&components::text::TEXT)
+                                    {
+                                        *latest = t.to_owned();
+                                    }
+                                }
+                                Op::SetText { prop, text, .. }
+                                    if prop == components::text::TEXT =>
+                                {
+                                    *latest = text.to_owned();
+                                }
+                                _ => {}
                             }
                         }
                     }

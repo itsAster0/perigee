@@ -475,7 +475,7 @@ public enum SharedViewStyle {
         if let borderColor = shared.borderColor {
             let cgColor = theme.resolve(borderColor).cgColor
             view.layer.borderColor = cgColor
-            if Self.anyOrganicShapeSeen,
+            if Self.anyCustomShapeSeen,
                let organicBorder = view.layer.sublayers?.first(where: { $0.name == "perigee.organic.border" }) as? CAShapeLayer
             {
                 organicBorder.strokeColor = cgColor
@@ -980,6 +980,43 @@ public final class UIKitNodeStore {
     }
 
     private var hasThemeScopes: Bool = false
+    private var containerPool: [PerigeeContainerView] = []
+    private var textPool: [PerigeeTextView] = []
+    private static let maxPooledContainers = 32
+    private static let maxPooledTexts = 64
+
+    private func recycleDisconnectedViews(_ disconnected: [UIKitNode]) {
+        for old in disconnected {
+            guard let view = old.view else { continue }
+            if let container = view as? PerigeeContainerView,
+               old.binding.id == "@perigee/uikit-view",
+               containerPool.count < Self.maxPooledContainers
+            {
+                view.removeFromSuperview()
+                container.resetForRecycle()
+                containerPool.append(container)
+                old.view = nil
+            } else if let textView = view as? PerigeeTextView,
+                      old.binding.id == "@perigee/uikit-text",
+                      textPool.count < Self.maxPooledTexts
+            {
+                view.removeFromSuperview()
+                textView.resetForRecycle()
+                textPool.append(textView)
+                old.view = nil
+            }
+        }
+    }
+
+    private func acquireView(for node: UIKitNode) -> UIView {
+        if node.binding.id == "@perigee/uikit-view", let pooled = containerPool.popLast() {
+            return pooled
+        }
+        if node.binding.id == "@perigee/uikit-text", let pooled = textPool.popLast() {
+            return pooled
+        }
+        return node.binding.makeView(for: node)
+    }
 
     /// Validates an entire message and prepares mutations without altering the visible view tree.
     func stage(_ message: ToRenderer) throws -> Staged {
@@ -1276,6 +1313,9 @@ public final class UIKitNodeStore {
                 nodes[id] = node
             }
         }
+        if !disconnected.isEmpty {
+            recycleDisconnectedViews(disconnected)
+        }
 
         self.palette = effectiveSurroundings.palette
         self.surroundings = effectiveSurroundings
@@ -1445,7 +1485,7 @@ public final class UIKitNodeStore {
             if let existing = node.view {
                 view = existing
             } else {
-                let created = node.binding.makeView(for: node)
+                let created = acquireView(for: node)
                 created.translatesAutoresizingMaskIntoConstraints = true
                 node.view = created
                 view = created
@@ -1597,6 +1637,8 @@ public final class UIKitNodeStore {
         let all = Array(nodes.values)
         nodes.removeAll()
         roots.removeAll()
+        containerPool.removeAll()
+        textPool.removeAll()
         revision = 0
         palette = nil
         surroundings = nil

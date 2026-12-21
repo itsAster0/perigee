@@ -201,6 +201,7 @@ internal interface ViewTextShaper {
         width: TextWidth,
         environment: ViewTextEnvironment,
         align: TextAlign = TextAlign.Start,
+        batchPaints: HashMap<TextPaintTemplateKey, TextPaint>? = null,
     ): ViewShapedText
 }
 
@@ -217,12 +218,13 @@ internal object AndroidViewTextShaper : ViewTextShaper {
         width: TextWidth,
         environment: ViewTextEnvironment,
         align: TextAlign,
+        batchPaints: HashMap<TextPaintTemplateKey, TextPaint>?,
     ): ViewShapedText {
         val resolved = resolveTextStyle(recipe, environment.styles, environment.metrics.controls)
         val paint = if (width is TextWidth.Min) {
             buildScratchTextPaint(resolved, environment.density, environment.fontScale, environment.displayMetrics)
         } else {
-            buildTextPaint(resolved, environment.density, environment.fontScale, environment.displayMetrics)
+            batchTextPaint(resolved, environment.density, environment.fontScale, environment.displayMetrics, batchPaints)
         }
         val leadingPx = resolved.lineHeightSp?.let {
             spToPx(it, environment.density, environment.fontScale, environment.displayMetrics)
@@ -389,6 +391,7 @@ internal object HeadlessViewTextShaper : ViewTextShaper {
         width: TextWidth,
         environment: ViewTextEnvironment,
         align: TextAlign,
+        batchPaints: HashMap<TextPaintTemplateKey, TextPaint>?,
     ): ViewShapedText {
         val resolved = resolveTextStyle(recipe, environment.styles, environment.metrics.controls)
         val plain = buildString { spans.forEach { append(it.text) } }
@@ -587,6 +590,7 @@ class ViewTextPort internal constructor(
             val envs = arrayOfNulls<ViewTextEnvironment>(size)
             val normSpans = arrayOfNulls<List<TextSpan>>(size)
             val missIndices = IntArray(size)
+            val missKeys = arrayOfNulls<Any>(size)
             var misses = 0
             var cachedGen = Int.MIN_VALUE
             var cachedEnv: ViewTextEnvironment? = null
@@ -636,6 +640,7 @@ class ViewTextPort internal constructor(
                                     )
                                 }
                             } else {
+                                missKeys[i] = key
                                 missIndices[misses++] = i
                             }
                         }
@@ -653,6 +658,7 @@ class ViewTextPort internal constructor(
                                 hits++
                                 results[i] = cached.metrics
                             } else {
+                                missKeys[i] = key
                                 missIndices[misses++] = i
                             }
                         }
@@ -670,6 +676,7 @@ class ViewTextPort internal constructor(
                                 hits++
                                 results[i] = cached
                             } else {
+                                missKeys[i] = key
                                 missIndices[misses++] = i
                             }
                         }
@@ -684,9 +691,12 @@ class ViewTextPort internal constructor(
             }
 
             // Pass 2: shape all misses outside the cache lock (parallelized for batches >= 8).
+            // Each worker slice shares batch-local TextPaints per style (race-free: workers drop
+            // the map before Pass 3 publishes layouts to the UI thread).
             val shapedList = arrayOfNulls<ViewShapedText>(size)
             measureCounter.addAndGet(misses.toLong())
             if (misses < 8) {
+                val localPaints = HashMap<TextPaintTemplateKey, TextPaint>(4)
                 for (m in 0 until misses) {
                     val idx = missIndices[m]
                     val request = requests[idx]
@@ -698,6 +708,7 @@ class ViewTextPort internal constructor(
                         rtl = request.rtl,
                         width = request.width,
                         environment = envs[idx]!!,
+                        batchPaints = localPaints,
                     )
                     shapedList[idx] = shaped
                     results[idx] = shaped.metrics
@@ -711,6 +722,7 @@ class ViewTextPort internal constructor(
                     val start = w * chunk
                     val end = minOf(misses, start + chunk)
                     shapePool.execute {
+                        val workerPaints = HashMap<TextPaintTemplateKey, TextPaint>(4)
                         try {
                             for (m in start until end) {
                                 if (failure.get() != null) break
@@ -724,6 +736,7 @@ class ViewTextPort internal constructor(
                                     rtl = request.rtl,
                                     width = request.width,
                                     environment = envs[idx]!!,
+                                    batchPaints = workerPaints,
                                 )
                                 shapedList[idx] = shaped
                                 results[idx] = shaped.metrics
@@ -736,6 +749,7 @@ class ViewTextPort internal constructor(
                     }
                 }
                 val mainEnd = minOf(misses, chunk)
+                val mainPaints = HashMap<TextPaintTemplateKey, TextPaint>(4)
                 try {
                     for (m in 0 until mainEnd) {
                         if (failure.get() != null) break
@@ -749,6 +763,7 @@ class ViewTextPort internal constructor(
                             rtl = request.rtl,
                             width = request.width,
                             environment = envs[idx]!!,
+                            batchPaints = mainPaints,
                         )
                         shapedList[idx] = shaped
                         results[idx] = shaped.metrics
@@ -760,47 +775,16 @@ class ViewTextPort internal constructor(
                 failure.get()?.let { throw it }
             }
 
-            // Pass 3: insert all newly shaped entries under ONE lock acquisition.
+            // Pass 3: insert all newly shaped entries under ONE lock acquisition, reusing Pass 1 keys.
             layoutCache.withLock {
-                for (i in 0 until size) {
+                for (m in 0 until misses) {
+                    val i = missIndices[m]
                     val shaped = shapedList[i] ?: continue
-                    val request = requests[i]
-                    val spans = normSpans[i]!!
-                    when (val w = request.width) {
-                        is TextWidth.Definite -> layoutCache.putDefiniteUnlocked(
-                            ViewTextLayoutKey(
-                                generation = request.generation,
-                                spans = spans,
-                                recipe = request.recipe,
-                                ellipsis = request.ellipsis,
-                                maxLines = request.maxLines,
-                                rtl = request.rtl,
-                                widthPx = w.px.coerceAtLeast(0),
-                            ),
-                            shaped,
-                        )
-                        TextWidth.Max -> layoutCache.putNaturalUnlocked(
-                            ViewNaturalTextKey(
-                                generation = request.generation,
-                                spans = spans,
-                                recipe = request.recipe,
-                                ellipsis = request.ellipsis,
-                                maxLines = request.maxLines,
-                                rtl = request.rtl,
-                            ),
-                            shaped,
-                        )
-                        TextWidth.Min -> layoutCache.putMinUnlocked(
-                            ViewNaturalTextKey(
-                                generation = request.generation,
-                                spans = spans,
-                                recipe = request.recipe,
-                                ellipsis = request.ellipsis,
-                                maxLines = request.maxLines,
-                                rtl = request.rtl,
-                            ),
-                            shaped.metrics,
-                        )
+                    val key = missKeys[i] ?: continue
+                    when (requests[i].width) {
+                        is TextWidth.Definite -> layoutCache.putDefiniteUnlocked(key as ViewTextLayoutKey, shaped)
+                        TextWidth.Max -> layoutCache.putNaturalUnlocked(key as ViewNaturalTextKey, shaped)
+                        TextWidth.Min -> layoutCache.putMinUnlocked(key as ViewNaturalTextKey, shaped.metrics)
                     }
                 }
             }

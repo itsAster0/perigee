@@ -42,13 +42,51 @@ local function warn_about_snapshot()
 	end
 end
 
+local function add_sub(source: Source, reader: Reader)
+	local subs = source.subs
+	if subs then
+		subs[reader] = true
+	else
+		local s1 = source.sub1
+		if s1 == nil or s1 == reader then
+			source.sub1 = reader
+		else
+			local s2 = source.sub2
+			if s2 == nil or s2 == reader then
+				source.sub2 = reader
+			else
+				source.subs = { [s1] = true, [s2] = true, [reader] = true }
+				source.sub1 = nil
+				source.sub2 = nil
+			end
+		end
+	end
+end
+
+local function has_subs(source: Source): boolean
+	local subs = source.subs
+	if subs then
+		return next(subs) ~= nil
+	end
+	return source.sub1 ~= nil
+end
+
 local function activate(node: any)
 	if node.linked or node.closed then
 		return
 	end
 	node.linked = true
-	for _, source in node.deps do
-		source.subs[node] = true
+	local deps = node.deps
+	if deps then
+		for _, source in deps do
+			add_sub(source, node)
+			if source.compute and not source.linked then
+				activate(source)
+			end
+		end
+	elseif node.dep1 then
+		local source = node.dep1
+		add_sub(source, node)
 		if source.compute and not source.linked then
 			activate(source)
 		end
@@ -58,14 +96,51 @@ end
 local function track(source: Source)
 	local reader = now.reader
 	if reader then
-		if not reader.dep_set[source] then
-			reader.dep_set[source] = true
-			table.insert(reader.deps, source)
+		local deps = reader.deps
+		if not deps then
+			local d1 = reader.dep1
+			if d1 == source then
+				return
+			end
+			if d1 == nil then
+				reader.dep1 = source
+				if reader.dep_versions then
+					reader.dep_versions[1] = source.version
+				end
+				if reader.linked ~= false then
+					add_sub(source, reader)
+					if source.compute and not source.linked then
+						activate(source)
+					end
+				end
+				return
+			end
+			-- Promote from inline single-dep slot to multi-dep table on 2nd distinct source.
+			local new_deps: { Source } = { d1, source }
+			local new_set: { [Source]: true } = { [d1] = true, [source] = true }
+			reader.dep1 = nil
+			reader.deps = new_deps
+			reader.dep_set = new_set
 			if reader.dep_versions then
-				table.insert(reader.dep_versions, source.version)
+				reader.dep_versions[2] = source.version
 			end
 			if reader.linked ~= false then
-				source.subs[reader] = true
+				add_sub(source, reader)
+				if source.compute and not source.linked then
+					activate(source)
+				end
+			end
+			return
+		end
+		local dep_set = reader.dep_set :: { [Source]: true }
+		if not dep_set[source] then
+			dep_set[source] = true
+			deps[#deps + 1] = source
+			if reader.dep_versions then
+				reader.dep_versions[#deps] = source.version
+			end
+			if reader.linked ~= false then
+				add_sub(source, reader)
 				if source.compute and not source.linked then
 					activate(source)
 				end
@@ -85,12 +160,20 @@ local function mark(reader: Reader, state: number)
 	if before ~= CLEAN then
 		return
 	end
-	if reader.subs then
-		for sub in reader.subs do
-			mark(sub, CHECK)
+	if reader.compute then
+		local subs = reader.subs
+		if subs then
+			for sub in subs do
+				mark(sub, CHECK)
+			end
+		elseif reader.sub1 then
+			mark(reader.sub1, CHECK)
+			if reader.sub2 then
+				mark(reader.sub2, CHECK)
+			end
 		end
 	else
-		table.insert(queue, reader)
+		queue[#queue + 1] = reader
 	end
 end
 
@@ -108,7 +191,7 @@ end
 
 -- Returns the getter and the setter.
 local function signal<T>(initial: T): (() -> T, (T) -> ())
-	local source: Source = { subs = {}, value = initial, version = 0 }
+	local source: Source = { value = initial, version = 0 }
 	if inspect then
 		source.debug_id = inspect.register_signal(source, host.where(), "signal")
 	end
@@ -131,8 +214,16 @@ local function signal<T>(initial: T): (() -> T, (T) -> ())
 		end
 		source.value = value
 		source.version += 1
-		for sub in source.subs do
-			mark(sub, DIRTY)
+		local subs = source.subs
+		if subs then
+			for sub in subs do
+				mark(sub, DIRTY)
+			end
+		elseif source.sub1 then
+			mark(source.sub1, DIRTY)
+			if source.sub2 then
+				mark(source.sub2, DIRTY)
+			end
 		end
 	end
 
@@ -146,24 +237,39 @@ local function update(node: any)
 	if node.linked then
 		settle(node)
 	elseif node.state ~= DIRTY then
-		for index, source in node.deps do
+		local deps = node.deps
+		if deps then
+			for index, source in deps do
+				if source.closed then
+					node.state = DIRTY
+					break
+				end
+				if source.compute then
+					update(source)
+				end
+				if source.version ~= node.dep_versions[index] then
+					node.state = DIRTY
+					break
+				end
+			end
+		elseif node.dep1 then
+			local source = node.dep1
 			if source.closed then
 				node.state = DIRTY
-				break
-			end
-			if source.compute then
-				update(source)
-			end
-			if source.version ~= node.dep_versions[index] then
-				node.state = DIRTY
-				break
+			else
+				if source.compute then
+					update(source)
+				end
+				if source.version ~= node.dep_versions[1] then
+					node.state = DIRTY
+				end
 			end
 		end
 	end
 	if node.state ~= DIRTY then
 		return
 	end
-	local should_link = next(node.subs) ~= nil
+	local should_link = has_subs(node)
 	owner.unlink(node)
 	node.linked = should_link
 	node.state = CLEAN
@@ -182,10 +288,20 @@ local function update(node: any)
 		node.value = nil
 	end
 	if changed then
-		for sub in node.subs do
-			-- The others are running right now and get the new value anyway.
-			if sub.state == CHECK then
-				sub.state = DIRTY
+		local subs = node.subs
+		if subs then
+			for sub in subs do
+				-- The others are running right now and get the new value anyway.
+				if sub.state == CHECK then
+					sub.state = DIRTY
+				end
+			end
+		elseif node.sub1 then
+			if node.sub1.state == CHECK then
+				node.sub1.state = DIRTY
+			end
+			if node.sub2 and node.sub2.state == CHECK then
+				node.sub2.state = DIRTY
 			end
 		end
 	end
@@ -195,7 +311,22 @@ function settle(reader: Reader)
 	if reader.state ~= CHECK then
 		return
 	end
-	for _, source in reader.deps do
+	local deps = reader.deps
+	if deps then
+		for _, source in deps do
+			if source.closed then
+				reader.state = DIRTY
+				return
+			end
+			if source.compute then
+				update(source)
+				if reader.state == DIRTY then
+					return
+				end
+			end
+		end
+	elseif reader.dep1 then
+		local source = reader.dep1
 		if source.closed then
 			reader.state = DIRTY
 			return
@@ -216,9 +347,6 @@ local function computed<T>(compute: () -> T): () -> T
 	end
 	local node: any = {
 		state = DIRTY,
-		subs = {},
-		deps = {},
-		dep_set = {},
 		dep_versions = {},
 		compute = compute,
 		scope = now.scope,
@@ -232,7 +360,7 @@ local function computed<T>(compute: () -> T): () -> T
 		node.debug_id = inspect.register_signal(node, host.where(compute), "computed")
 	end
 	if now.scope then
-		table.insert(now.scope.readers, node)
+		owner.add_reader(now.scope, node)
 	end
 
 	return function(): T
@@ -275,8 +403,6 @@ local function watch(step: (reader: Reader) -> ()): Reader
 	local scope = now.scope :: owner.Scope
 	local reader: Reader = {
 		state = DIRTY,
-		deps = {},
-		dep_set = {},
 		closed = false,
 		order = made,
 		step = step,
@@ -284,7 +410,7 @@ local function watch(step: (reader: Reader) -> ()): Reader
 		turn = 0,
 		runs = 0,
 	}
-	table.insert(scope.readers, reader)
+	owner.add_reader(scope, reader)
 	return reader
 end
 
@@ -350,8 +476,6 @@ local function bind_prop_initial(
 	made += 1
 	local reader: any = {
 		state = CLEAN,
-		deps = {},
-		dep_set = {},
 		closed = false,
 		order = made,
 		step = run_prop_step,
@@ -365,7 +489,7 @@ local function bind_prop_initial(
 		apply = apply,
 		node_id = 0,
 	}
-	table.insert(scope.readers, reader)
+	owner.add_reader(scope, reader)
 	local ok, result = owner.run_in(scope, nil, reader, true, false, "getter", read)
 	if not ok then
 		error(result, 0)
@@ -380,7 +504,8 @@ local function bind(read: () -> any, apply: (any) -> (), on_track: (({ Source })
 		local ok, result = owner.run_in(scope, nil, reader, true, false, "getter", read)
 		if ok then
 			if host.debug and on_track then
-				on_track(reader.deps)
+				local tracked = reader.deps or (if reader.dep1 then { reader.dep1 } else {})
+				on_track(tracked)
 			end
 			ok, result = owner.run_in(scope, nil, nil, false, false, "getter", apply, result)
 		end

@@ -111,7 +111,7 @@ local function attach_stream(scope: Scope, entry: StreamEntry)
 	if not set then
 		set = {}
 		streams_by_scope[scope] = set
-		table.insert(scope.cleanups, function()
+		owner.add_cleanup(scope, function()
 			local active = streams_by_scope[scope]
 			streams_by_scope[scope] = nil
 			if active then

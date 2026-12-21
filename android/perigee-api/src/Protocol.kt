@@ -74,7 +74,7 @@ public object Protocol {
         read(bytes) { list(52, MAX_TEXT_BATCH) { textRequest() } }
     public fun encode(metrics: TextMetrics): ByteArray = write(64) { metrics(metrics) }
     public fun encodeTextMetricsBatch(metrics: List<TextMetrics>): ByteArray =
-        write(minOf(MAX_MESSAGE, metrics.size * 32 + 16)) {
+        write(minOf(MAX_MESSAGE, metrics.size * 48 + 16)) {
             if (metrics.size > MAX_TEXT_BATCH) fail(Malformed.TooLarge, "text batch over its limit")
             i32(metrics.size)
             for (i in metrics.indices) metrics(metrics[i])

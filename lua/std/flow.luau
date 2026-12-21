@@ -58,14 +58,17 @@ type Row = { scope: Scope, slot: Slot, item: any, set: (any) -> () }
 
 -- Presses that were meant for the old item must not reach the new one.
 local function rebind(scope: Scope)
-	for _, id in scope.bound do
-		local handlers = owner.handlers[id]
-		if handlers then
-			local events = 0
-			for event in handlers do
-				events += bit32.lshift(1, event - 1)
+	local bound = scope.bound
+	if bound then
+		for _, id in bound do
+			local handlers = owner.handlers[id]
+			if handlers then
+				local events = 0
+				for event in handlers do
+					events += bit32.lshift(1, event - 1)
+				end
+				owner.expect(host.bind(id, events))
 			end
-			owner.expect(host.bind(id, events))
 		end
 	end
 	local child = scope.last
@@ -85,11 +88,14 @@ local function For(props: {
 	local node, region = nodes.new()
 	local scope = region.scope
 	local rows: { [string | number]: Row } = {}
+	local scratch_keys: { string | number } = {}
+	local scratch_seen: { [string | number]: number } = {}
+	local scratch_kept: { [string | number]: Row } = {}
 
 	-- Checks the whole list in one protected pure scope instead of per-item `owner.run`.
 	local function read_keys_inner(items: { any }, count: number): { string | number }
-		local keys: { string | number } = table.create(count) :: any
-		local seen: { [string | number]: number } = {}
+		table.clear(scratch_keys)
+		table.clear(scratch_seen)
 		for at = 1, count do
 			local item = items[at]
 			if item == nil then
@@ -100,15 +106,15 @@ local function For(props: {
 				local message = `For · key · item {at} needs a string or number, received {type(found)}`
 				owner.raise("invalid_prop", message, key)
 			end
-			local twin = seen[found]
+			local twin = scratch_seen[found]
 			if twin then
 				-- The key itself may be private.
 				owner.raise("duplicate_key", `For · key · items {twin} and {at} have the same key`, key)
 			end
-			seen[found] = at
-			keys[at] = found
+			scratch_seen[found] = at
+			scratch_keys[at] = found
 		end
-		return keys
+		return scratch_keys
 	end
 
 	local function read_keys(items: any): { string | number }
@@ -124,7 +130,8 @@ local function For(props: {
 			end
 		end
 		if count == 0 then
-			return {}
+			table.clear(scratch_keys)
+			return scratch_keys
 		end
 		local ok, result = owner.run_in(scope, nil, nil, true, false, "setup", read_keys_inner, items, count)
 		if not ok then
@@ -137,20 +144,44 @@ local function For(props: {
 		local items = each()
 		local keys = read_keys(items)
 		local count = #keys
-		local kept: { [string | number]: Row } = {}
-		if #region.items > 0 then
+		local prev_items = region.items
+		local prev_count = #prev_items
+		local order_changed = count ~= prev_count
+		local kept = scratch_kept
+		table.clear(kept)
+		if prev_count > 0 then
 			for at = 1, count do
 				local name = keys[at]
 				kept[name] = rows[name]
+				if not order_changed and prev_items[at].key ~= name then
+					order_changed = true
+				end
 			end
-			for at = #region.items, 1, -1 do
-				local name = region.items[at].key
+			for at = prev_count, 1, -1 do
+				local name = prev_items[at].key
 				if name ~= nil and not kept[name] then
 					owner.close(rows[name].scope)
 				end
 			end
 		end
+		-- Swap `rows` and `scratch_kept` to avoid allocating a fresh map on every reconciliation,
+		-- and clear `scratch_kept` immediately so retired row scopes/signals can be GC'd.
+		scratch_kept = rows
+		table.clear(scratch_kept)
 		rows = kept
+		if not order_changed then
+			for at = 1, count do
+				local name = keys[at]
+				local item = items[at]
+				local row = kept[name]
+				if not rawequal(row.item, item) then
+					row.item = item
+					row.set(item)
+					rebind(row.scope)
+				end
+			end
+			return
+		end
 		local order: { Slot } = table.create(count) :: any
 		for at = 1, count do
 			local name = keys[at]

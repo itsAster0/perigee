@@ -20,7 +20,9 @@ export type Boundary = { read fail: (Failure) -> () }
 
 -- Something that can be read and tells its readers when it changes.
 export type Source = {
-	subs: { [Reader]: true },
+	sub1: Reader?,
+	sub2: Reader?,
+	subs: { [Reader]: true }?,
 	version: number,
 	[string]: any,
 }
@@ -28,8 +30,9 @@ export type Source = {
 -- Something that runs again when what it read has changed.
 export type Reader = {
 	state: number,
-	deps: { Source },
-	dep_set: { [Source]: true },
+	dep1: Source?,
+	deps: { Source }?,
+	dep_set: { [Source]: true }?,
 	closed: boolean,
 	[string]: any,
 }
@@ -44,10 +47,10 @@ export type Scope = {
 	-- The engine's number for it, once it has nodes.
 	host: number?,
 	closed: boolean,
-	cleanups: { () -> () },
-	readers: { Reader },
+	cleanups: { () -> () }?,
+	readers: { Reader }?,
 	-- Nodes with event handlers.
-	bound: { number },
+	bound: { number }?,
 }
 
 export type Handler = { read call: (...any) -> (), read boundary: Boundary, read scope: Scope }
@@ -207,9 +210,6 @@ local function open(parent: Scope?, boundary: Boundary?): Scope
 		boundary = boundary or (if parent then parent.boundary else terminal),
 		parent = parent,
 		closed = false,
-		cleanups = {},
-		readers = {},
-		bound = {},
 	}
 	if parent then
 		local prev = parent.last
@@ -263,33 +263,98 @@ local function host_owner(scope: Scope): number
 	return id
 end
 
-local function deactivate(node: Reader)
+local function add_reader(scope: Scope, reader: Reader)
+	local list = scope.readers
+	if list then
+		list[#list + 1] = reader
+	else
+		scope.readers = { reader }
+	end
+end
+
+local function add_bound(scope: Scope, id: number)
+	local list = scope.bound
+	if list then
+		list[#list + 1] = id
+	else
+		scope.bound = { id }
+	end
+end
+
+local function add_cleanup(scope: Scope, fn: () -> ())
+	local list = scope.cleanups
+	if list then
+		list[#list + 1] = fn
+	else
+		scope.cleanups = { fn }
+	end
+end
+
+local deactivate: (node: Reader) -> ()
+
+local function remove_sub(source: Source, reader: Reader)
+	local subs = source.subs
+	if subs then
+		subs[reader] = nil
+		if source.linked and next(subs) == nil then
+			deactivate(source :: any)
+		end
+	elseif source.sub1 == reader then
+		source.sub1 = source.sub2
+		source.sub2 = nil
+		if source.linked and source.sub1 == nil then
+			deactivate(source :: any)
+		end
+	elseif source.sub2 == reader then
+		source.sub2 = nil
+	end
+end
+
+function deactivate(node: Reader)
 	if not node.linked then
 		return
 	end
 	node.linked = false
-	for _, source in node.deps do
-		source.subs[node] = nil
-		if source.linked and next(source.subs) == nil then
-			deactivate(source :: any)
+	local deps = node.deps
+	if deps then
+		for _, source in deps do
+			remove_sub(source, node)
 		end
+	elseif node.dep1 then
+		remove_sub(node.dep1, node)
 	end
 end
 
 local function unlink(reader: Reader)
-	if reader.linked ~= false then
-		for _, source in reader.deps do
-			source.subs[reader] = nil
-			if source.linked and next(source.subs) == nil then
-				deactivate(source :: any)
+	local deps = reader.deps
+	if deps then
+		if reader.linked ~= false then
+			for _, source in deps do
+				remove_sub(source, reader)
+			end
+			if reader.linked ~= nil then
+				reader.linked = false
 			end
 		end
-		if reader.linked ~= nil then
+		table.clear(deps)
+		local dep_set = reader.dep_set
+		if dep_set then
+			table.clear(dep_set)
+		end
+	else
+		local d1 = reader.dep1
+		if d1 then
+			if reader.linked ~= false then
+				remove_sub(d1, reader)
+				if reader.linked ~= nil then
+					reader.linked = false
+				end
+			end
+			reader.dep1 = nil
+		elseif reader.linked then
 			reader.linked = false
 		end
 	end
-	table.clear(reader.deps)
-	table.clear(reader.dep_set)
 	if reader.dep_versions then
 		table.clear(reader.dep_versions)
 	end
@@ -298,22 +363,28 @@ end
 -- Nothing in the scope can be called any more, before the first cleanup runs.
 local function retire(scope: Scope)
 	scope.closed = true
-	for _, reader in scope.readers do
-		unlink(reader)
-		reader.closed = true
-		if reader.compute then
-			reader.state = 2
-			reader.value = nil
-			if reader.version ~= nil then
-				reader.version += 1
+	local readers = scope.readers
+	if readers then
+		for _, reader in readers do
+			unlink(reader)
+			reader.closed = true
+			if reader.compute then
+				reader.state = 2
+				reader.value = nil
+				if reader.version ~= nil then
+					reader.version += 1
+				end
 			end
 		end
+		table.clear(readers)
 	end
-	table.clear(scope.readers)
-	for _, id in scope.bound do
-		handlers[id] = nil
+	local bound = scope.bound
+	if bound then
+		for _, id in bound do
+			handlers[id] = nil
+		end
+		table.clear(bound)
 	end
-	table.clear(scope.bound)
 	local child = scope.last
 	while child do
 		retire(child)
@@ -329,13 +400,16 @@ local function clean(scope: Scope, failures: { Failure })
 		clean(child, failures)
 		child = child.prev
 	end
-	for at = #scope.cleanups, 1, -1 do
-		local ok, failure = run_in(nil, nil, nil, false, false, "effect", scope.cleanups[at])
-		if not ok then
-			table.insert(failures, failure)
+	local cleanups = scope.cleanups
+	if cleanups then
+		for at = #cleanups, 1, -1 do
+			local ok, failure = run_in(nil, nil, nil, false, false, "effect", cleanups[at])
+			if not ok then
+				table.insert(failures, failure)
+			end
 		end
+		table.clear(cleanups)
 	end
-	table.clear(scope.cleanups)
 	scope.last = nil
 end
 
@@ -381,7 +455,7 @@ local function on_cleanup(fn: () -> ())
 	if type(fn) ~= "function" then
 		raise("invalid_argument", `on_cleanup expects a function, received {type(fn)}`)
 	end
-	table.insert(scope.cleanups, fn)
+	add_cleanup(scope, fn)
 end
 
 return {
@@ -399,6 +473,9 @@ return {
 	current = current,
 	task_scope = task_scope,
 	host_owner = host_owner,
+	add_reader = add_reader,
+	add_bound = add_bound,
+	add_cleanup = add_cleanup,
 	unlink = unlink,
 	dispose = dispose,
 	close = close,

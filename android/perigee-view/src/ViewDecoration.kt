@@ -460,6 +460,120 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
     private var outlineClipActive: Boolean = false
     private var childrenLayoutDirty: Boolean = true
     private var lastLayoutWidth: Int = -1
+    internal var flattenedTexts: List<ViewNode>? = null
+    internal var needsDeferredInvalidate: Boolean = false
+
+    internal val hasFlattenedTexts: Boolean get() = flattenedTexts != null
+
+    internal fun setFlattenedTexts(nodes: List<ViewNode>, rtl: Boolean, revision: Long) {
+        if (childCount > 0) {
+            removeAllViews()
+        }
+        rtlMirror = rtl
+        layoutRevision = revision
+        flattenedTexts = nodes
+        if (willNotDraw()) {
+            setWillNotDraw(false)
+        }
+        invalidateFlattenedOrDefer()
+    }
+
+    internal fun clearFlattenedTexts() {
+        if (flattenedTexts == null) return
+        flattenedTexts = null
+        val needsOwnDraw = sharedProps.background != null
+        if (willNotDraw() == needsOwnDraw) {
+            setWillNotDraw(!needsOwnDraw)
+        }
+        invalidate()
+    }
+
+    internal fun invalidateFlattenedOrDefer() {
+        if (isAttachedToWindow) {
+            var cur = parent
+            var sv: PerigeeScrollView? = null
+            while (cur is View) {
+                if (cur is PerigeeScrollView) {
+                    sv = cur
+                    break
+                }
+                cur = cur.parent
+            }
+            if (sv != null) {
+                val vw = sv.width
+                val vh = sv.height
+                if (vw > 0 && vh > 0) {
+                    var x = left
+                    var y = top
+                    var p = parent
+                    while (p is View && p !== sv) {
+                        x += p.left - p.scrollX
+                        y += p.top - p.scrollY
+                        p = p.parent
+                    }
+                    val minX = sv.scrollX - vw / 2
+                    val maxX = sv.scrollX + vw + vw / 2
+                    val minY = sv.scrollY - (vh * 3) / 4
+                    val maxY = sv.scrollY + vh + (vh * 3) / 4
+                    if ((x + width) <= minX || x >= maxX || (y + height) <= minY || y >= maxY) {
+                        needsDeferredInvalidate = true
+                        invalidateCount += 1L
+                        sv.noteDeferredTextView()
+                        return
+                    }
+                }
+            }
+        }
+        invalidate()
+    }
+
+    internal fun flushDeferredInvalidateIfNeeded() {
+        if (!needsDeferredInvalidate) return
+        needsDeferredInvalidate = false
+        super.invalidate()
+    }
+
+    internal fun flattenedAccessibilityText(): String? {
+        val list = flattenedTexts ?: return null
+        if (list.isEmpty()) return null
+        var sb: StringBuilder? = null
+        for (i in list.indices) {
+            val plain = (list[i].props as? dev.perigee.builtins.generated.TextProps)?.text?.plain?.trim()
+            if (!plain.isNullOrEmpty()) {
+                if (sb == null) {
+                    sb = StringBuilder(plain)
+                } else {
+                    sb.append(", ").append(plain)
+                }
+            }
+        }
+        return sb?.toString()
+    }
+
+    override fun getContentDescription(): CharSequence? =
+        super.getContentDescription() ?: flattenedAccessibilityText()
+
+    internal open fun resetForRecycle() {
+        if (childCount > 0) removeAllViews()
+        flattenedTexts = null
+        needsDeferredInvalidate = false
+        sharedProps = SharedProps()
+        themeScope = null
+        hostDensity = 1f
+        rtlMirror = false
+        layoutRevision = 0L
+        childrenLayoutDirty = true
+        lastLayoutWidth = -1
+        if (outlineClipActive) {
+            outlineClipActive = false
+            clipToOutline = false
+            outlineProvider = ViewOutlineProvider.BACKGROUND
+        }
+        if (alpha != 1f) alpha = 1f
+        if (elevation != 0f) elevation = 0f
+        if (!willNotDraw()) setWillNotDraw(true)
+        layoutParams = null
+    }
 
     companion object {
         private val sharedDrawClipRect = Rect()
@@ -496,6 +610,7 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
     }
 
     override fun invalidate() {
+        needsDeferredInvalidate = false
         invalidateCount += 1L
         super.invalidate()
     }
@@ -878,7 +993,7 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
         val targetElevation = (shared.elevation.toFloat() * density).coerceAtLeast(0f)
         if (elevation != targetElevation) elevation = targetElevation
 
-        val needsOwnDraw = shared.background != null
+        val needsOwnDraw = shared.background != null || flattenedTexts != null
         if (willNotDraw() == needsOwnDraw) {
             setWillNotDraw(!needsOwnDraw)
         }
@@ -916,22 +1031,39 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
     }
 
     internal fun refreshSharedPalette() {
-        if (sharedProps.background != null || sharedProps.borderWidth > 0.0) {
+        val flat = flattenedTexts
+        if (flat != null) {
+            for (i in flat.indices) {
+                val child = flat[i]
+                if (child.flattenedSpansColored) {
+                    child.flattenedLayout = null
+                    child.flattenedLayoutWidth = -1
+                }
+            }
+        }
+        if (sharedProps.background != null || sharedProps.borderWidth > 0.0 || flat != null) {
             invalidate()
         }
     }
 
     override fun onDraw(canvas: Canvas) {
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0) return
         val theme = themeScope
         if (theme != null && sharedProps.background != null) {
             BoxDecorationPainter.shared.drawBackground(
                 canvas,
-                width.toFloat(),
-                height.toFloat(),
+                w.toFloat(),
+                h.toFloat(),
                 sharedProps,
                 theme,
                 hostDensity,
             )
+        }
+        val flat = flattenedTexts
+        if (flat != null && flat.isNotEmpty()) {
+            drawFlattenedTexts(canvas, w, flat, rtlMirror)
         }
     }
 

@@ -205,6 +205,19 @@ open class PerigeeBoxView(context: Context) : PerigeeCanvasGroup(context), View.
         return true
     }
 
+    override fun resetForRecycle() {
+        super.resetForRecycle()
+        boundEmitter = null
+        if (clickBound) {
+            clickBound = false
+            setOnClickListener(null)
+            isClickable = false
+        }
+        if (!isEnabled) isEnabled = true
+        lastA11y = null
+        contentDescription = null
+    }
+
     fun bindBox(node: ViewNodeScope<ViewProps>) {
         val props = node.props
         val shared = node.shared
@@ -344,6 +357,22 @@ class PerigeeTextView(context: Context) : View(context) {
         super.invalidate()
     }
 
+    internal fun resetForRecycle() {
+        props = TextCodec.initial
+        sharedProps = SharedProps()
+        textEnv = null
+        hostDensity = 1f
+        hostRtl = false
+        lastA11y = null
+        cachedLayout = null
+        cachedLayoutWidth = -1
+        cachedSpansColored = false
+        needsDeferredInvalidate = false
+        if (alpha != 1f) alpha = 1f
+        contentDescription = null
+        layoutParams = null
+    }
+
     fun bindText(node: ViewNodeScope<TextProps>) {
         val nextProps = node.props
         val nextEnv = node.textEnvironment
@@ -445,78 +474,138 @@ class PerigeeTextView(context: Context) : View(context) {
             return cachedLayout
         }
         val env = textEnv ?: return null
-        val recipe = props.toTextRecipe()
-        val spans = props.text.spans
-
-        if (!cachedSpansColored && !props.emphasized) {
-            val shaped = env.port?.resolveForDraw(
-                environment = env,
-                spans = spans,
-                recipe = recipe,
-                ellipsis = props.ellipsis,
-                maxLines = props.maxLines,
-                rtl = hostRtl,
-                widthPx = widthPx,
-                align = props.align,
-            )
-            val layout = shaped?.layout
-            if (layout != null) {
-                cachedLayout = layout
-                cachedLayoutWidth = widthPx
-                return layout
-            }
+        val layout = resolveTextDrawLayout(
+            props = props,
+            env = env,
+            theme = themeScope,
+            rtl = hostRtl,
+            widthPx = widthPx,
+            hasColoredSpans = cachedSpansColored,
+        )
+        if (layout != null) {
+            cachedLayout = layout
+            cachedLayoutWidth = widthPx
         }
-
-        // Colored spans, emphasized weight, or tabular numerals build a dedicated StaticLayout.
-        val baseResolved = resolveTextStyle(recipe, env.styles)
-        val resolved = baseResolved.copy(
-            fontWeight = if (props.emphasized && props.weight == null) {
-                (baseResolved.fontWeight + 150).coerceIn(500, 800)
-            } else {
-                baseResolved.fontWeight
-            },
-            fontFeatureSettings = if (props.tabularNums) {
-                ViewTextStyles.appendFeature(baseResolved.fontFeatureSettings, "tnum")
-            } else {
-                baseResolved.fontFeatureSettings
-            },
-        )
-        val paint = buildTextPaint(
-            resolved = resolved,
-            density = env.density,
-            fontScale = env.fontScale,
-            displayMetrics = env.displayMetrics,
-            color = themeScope.resolve(props.color ?: DEFAULT_INK),
-        )
-        val leadingPx = resolved.lineHeightSp?.let {
-            spToPx(it, env.density, env.fontScale, env.displayMetrics)
-        }
-        val text = buildTextCharSequence(
-            spans = spans,
-            density = env.density,
-            fontScale = env.fontScale,
-            displayMetrics = env.displayMetrics,
-            paintColor = themeScope::resolve,
-            leadingPx = leadingPx,
-        )
-        val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, widthPx)
-            .setAlignment(layoutAlignment(props.align, hostRtl))
-            .setTextDirection(textDirectionHeuristic(resolved.direction, hostRtl))
-            .setIncludePad(false)
-            .setMaxLines(props.maxLines?.coerceAtLeast(1) ?: Int.MAX_VALUE)
-            .apply {
-                if (props.ellipsis) {
-                    setEllipsize(TextUtils.TruncateAt.END)
-                    setEllipsizedWidth(widthPx)
-                }
-                if (props.align == dev.perigee.builtins.generated.TextAlign.Justify) {
-                    setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
-                }
-            }
-            .build()
-        cachedLayout = layout
-        cachedLayoutWidth = widthPx
         return layout
+    }
+}
+
+/**
+ * Resolves a cached or freshly shaped Android [Layout] for drawing a [TextProps] node.
+ * Shared between [PerigeeTextView] and flattened leaf-text drawing inside [PerigeeCanvasGroup].
+ */
+internal fun resolveTextDrawLayout(
+    props: TextProps,
+    env: ViewTextEnvironment,
+    theme: ViewTheme,
+    rtl: Boolean,
+    widthPx: Int,
+    hasColoredSpans: Boolean,
+): Layout? {
+    val recipe = props.toTextRecipe()
+    val spans = props.text.spans
+
+    if (!hasColoredSpans && !props.emphasized) {
+        val shaped = env.port?.resolveForDraw(
+            environment = env,
+            spans = spans,
+            recipe = recipe,
+            ellipsis = props.ellipsis,
+            maxLines = props.maxLines,
+            rtl = rtl,
+            widthPx = widthPx,
+            align = props.align,
+        )
+        val layout = shaped?.layout
+        if (layout != null) {
+            return layout
+        }
+    }
+
+    // Colored spans or emphasized weight build a dedicated StaticLayout.
+    val baseResolved = resolveTextStyle(recipe, env.styles)
+    val resolved = baseResolved.copy(
+        fontWeight = if (props.emphasized && props.weight == null) {
+            (baseResolved.fontWeight + 150).coerceIn(500, 800)
+        } else {
+            baseResolved.fontWeight
+        },
+        fontFeatureSettings = if (props.tabularNums) {
+            ViewTextStyles.appendFeature(baseResolved.fontFeatureSettings, "tnum")
+        } else {
+            baseResolved.fontFeatureSettings
+        },
+    )
+    val paint = buildTextPaint(
+        resolved = resolved,
+        density = env.density,
+        fontScale = env.fontScale,
+        displayMetrics = env.displayMetrics,
+        color = theme.resolve(props.color ?: DEFAULT_INK),
+    )
+    val leadingPx = resolved.lineHeightSp?.let {
+        spToPx(it, env.density, env.fontScale, env.displayMetrics)
+    }
+    val text = buildTextCharSequence(
+        spans = spans,
+        density = env.density,
+        fontScale = env.fontScale,
+        displayMetrics = env.displayMetrics,
+        paintColor = theme::resolve,
+        leadingPx = leadingPx,
+    )
+    return StaticLayout.Builder.obtain(text, 0, text.length, paint, widthPx)
+        .setAlignment(layoutAlignment(props.align, rtl))
+        .setTextDirection(textDirectionHeuristic(resolved.direction, rtl))
+        .setIncludePad(false)
+        .setMaxLines(props.maxLines?.coerceAtLeast(1) ?: Int.MAX_VALUE)
+        .apply {
+            if (props.ellipsis) {
+                setEllipsize(TextUtils.TruncateAt.END)
+                setEllipsizedWidth(widthPx)
+            }
+            if (props.align == dev.perigee.builtins.generated.TextAlign.Justify) {
+                setJustificationMode(Layout.JUSTIFICATION_MODE_INTER_WORD)
+            }
+        }
+        .build()
+}
+
+/** Draws flattened leaf [ViewTextBinding] children directly onto their parent [PerigeeCanvasGroup] canvas. */
+internal fun drawFlattenedTexts(
+    canvas: Canvas,
+    parentWidth: Int,
+    children: List<ViewNode>,
+    rtlMirror: Boolean,
+) {
+    for (i in children.indices) {
+        val child = children[i]
+        val rect = child.place.rect
+        val cw = rect.width
+        val ch = rect.height
+        if (cw <= 0 || ch <= 0) continue
+        val textProps = child.props as? TextProps ?: continue
+        var layout = child.flattenedLayout
+        if (layout == null || child.flattenedLayoutWidth != cw) {
+            val env = child.textEnvironment ?: continue
+            layout = resolveTextDrawLayout(
+                props = textProps,
+                env = env,
+                theme = child.theme,
+                rtl = child.rtl,
+                widthPx = cw,
+                hasColoredSpans = child.flattenedSpansColored,
+            ) ?: continue
+            child.flattenedLayout = layout
+            child.flattenedLayoutWidth = cw
+        }
+        val left = (if (rtlMirror) parentWidth - rect.x - cw else rect.x).toFloat()
+        val top = rect.y.toFloat()
+        val ink = child.theme.resolve(textProps.color ?: DEFAULT_INK)
+        layout.paint.color = ink
+        canvas.translate(left, top)
+        layout.draw(canvas)
+        canvas.translate(-left, -top)
     }
 }
 
@@ -780,6 +869,21 @@ open class PerigeeScrollView(
                     if (child.needsDeferredInvalidate) {
                         if (intersects) child.flushDeferredInvalidateIfNeeded()
                         else anyStillDeferred = true
+                    }
+                }
+                is PerigeeCanvasGroup -> {
+                    if (child.needsDeferredInvalidate) {
+                        if (intersects) child.flushDeferredInvalidateIfNeeded()
+                        else anyStillDeferred = true
+                    }
+                    if (child.childCount > 0) {
+                        if (intersects) {
+                            if (flushDeferredSubtree(child, l, t, minX, minY, maxX, maxY)) {
+                                anyStillDeferred = true
+                            }
+                        } else {
+                            anyStillDeferred = true
+                        }
                     }
                 }
                 is ViewGroup -> {

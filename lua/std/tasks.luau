@@ -120,7 +120,7 @@ local function attach_pending(scope: Scope, rec: PendingRecord)
 	if not set then
 		set = {}
 		pending_by_scope[scope] = set
-		table.insert(scope.cleanups, function()
+		owner.add_cleanup(scope, function()
 			local active = pending_by_scope[scope]
 			pending_by_scope[scope] = nil
 			if active then
@@ -149,7 +149,7 @@ local function attach_task(scope: Scope, task: TaskRecord)
 	if not set then
 		set = {}
 		tasks_by_scope[scope] = set
-		table.insert(scope.cleanups, function()
+		owner.add_cleanup(scope, function()
 			local active = tasks_by_scope[scope]
 			tasks_by_scope[scope] = nil
 			if active then
