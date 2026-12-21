@@ -228,21 +228,43 @@ public struct UIKitSurroundings: Equatable {
     public let palette: UIKitPalette
     public let traitCollection: UITraitCollection
     public let textPort: TextKit2Port?
+    public let displayScale: CGFloat
 
+    /// Native screen scale converting physical px from Rust into UIKit points.
     public var scale: CGFloat {
         max(1.0, CGFloat(environment.density))
+    }
+
+    /// Effective physical pixels per Perigee logical unit (`environment.density * displayScale`),
+    /// computed at `Float` (`f32`) precision to match Rust's `Env.density` bit-for-bit.
+    public var effectiveDensity: Double {
+        Double(environment.density * Float(displayScale))
     }
 
     public init(
         environment: Environment,
         palette: UIKitPalette,
         traitCollection: UITraitCollection = UITraitCollection(userInterfaceStyle: .light),
-        textPort: TextKit2Port? = nil
+        textPort: TextKit2Port? = nil,
+        displayScale: CGFloat = 1.0
     ) {
         self.environment = environment
         self.palette = palette
         self.traitCollection = traitCollection
         self.textPort = textPort
+        self.displayScale = max(0.5, min(3.0, displayScale))
+    }
+
+    public func withDisplayScale(_ factor: CGFloat) -> UIKitSurroundings {
+        let clamped = max(0.5, min(3.0, factor))
+        if clamped == displayScale { return self }
+        return UIKitSurroundings(
+            environment: environment,
+            palette: palette,
+            traitCollection: traitCollection,
+            textPort: textPort,
+            displayScale: clamped
+        )
     }
 
     func replacing(metrics: Metrics? = nil, paint: UIKitSurroundings? = nil) -> UIKitSurroundings {
@@ -257,7 +279,8 @@ public struct UIKitSurroundings: Equatable {
             ),
             palette: paint?.palette ?? palette,
             traitCollection: paint?.traitCollection ?? traitCollection,
-            textPort: textPort
+            textPort: textPort,
+            displayScale: displayScale
         )
     }
 
@@ -267,6 +290,7 @@ public struct UIKitSurroundings: Equatable {
             && lhs.traitCollection.userInterfaceStyle == rhs.traitCollection.userInterfaceStyle
             && lhs.traitCollection.accessibilityContrast == rhs.traitCollection.accessibilityContrast
             && lhs.traitCollection.preferredContentSizeCategory == rhs.traitCollection.preferredContentSizeCategory
+            && lhs.displayScale == rhs.displayScale
     }
 }
 #endif

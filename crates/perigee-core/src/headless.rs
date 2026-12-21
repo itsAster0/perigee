@@ -687,6 +687,7 @@ impl HeadlessContext {
         self.check_deadline(ports)?;
         let mut again = false;
         let mut host = HeadlessHost {
+            platform: ports.registry.platform(),
             owners: &mut self.owners,
             modules: &mut self.modules,
             handles: &mut self.handles,
@@ -716,6 +717,7 @@ impl HeadlessContext {
         self.streams.clear();
         let mut again = false;
         let mut host = HeadlessHost {
+            platform: ports.registry.platform(),
             owners: &mut self.owners,
             modules: &mut self.modules,
             handles: &mut self.handles,
@@ -753,6 +755,7 @@ fn release_closed_handles(modules: &mut ModuleHost, closed: Vec<ClosedHandle>) {
 }
 
 struct HeadlessHost<'a> {
+    platform: perigee_types::schema::Platform,
     owners: &'a mut OwnerTree,
     modules: &'a mut ModuleHost,
     handles: &'a mut HandleTable,
@@ -971,5 +974,9 @@ impl Host for HeadlessHost<'_> {
 
     fn wall_ms(&self) -> i64 {
         self.clock.wall_ms()
+    }
+
+    fn platform(&self) -> perigee_types::schema::Platform {
+        self.platform
     }
 }

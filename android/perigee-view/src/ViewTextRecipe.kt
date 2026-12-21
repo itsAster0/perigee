@@ -109,6 +109,23 @@ class ViewTextEnvironment internal constructor(
         this.typefaces == typefaces &&
         metrics.controls == controls &&
         this.selectionKey == selectionKey
+
+    internal fun withDensity(nextDensity: Float): ViewTextEnvironment =
+        if (nextDensity == density) {
+            this
+        } else {
+            ViewTextEnvironment(
+                styles = styles,
+                density = nextDensity,
+                fontScale = fontScale,
+                typefaces = typefaces,
+                metrics = metrics,
+                fontRevision = fontRevision,
+                selectionKey = selectionKey,
+                port = port,
+                displayMetrics = displayMetrics,
+            )
+        }
 }
 
 /**
@@ -157,7 +174,9 @@ internal fun spToPx(
 ): Float {
     if (displayMetrics != null) {
         return runCatching {
-            TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, displayMetrics)
+            val baseDensity = displayMetrics.density.takeIf { it.isFinite() && it > 0f } ?: density
+            val displayScale = if (density == baseDensity) 1f else density / baseDensity
+            TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sp, displayMetrics) * displayScale
         }.getOrElse { sp * density * fontScale }
     }
     return sp * density * fontScale

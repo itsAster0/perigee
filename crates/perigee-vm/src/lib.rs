@@ -11,7 +11,7 @@ use perigee_sdk::Scripts;
 use perigee_sdk::limits::Reservation;
 use perigee_types::error::{Diagnostic, FaultCode, Phase};
 use perigee_types::pack::Program;
-use perigee_types::schema::ComponentTable;
+use perigee_types::schema::{ComponentTable, Platform};
 use perigee_types::{
     Clock, ComponentId, Env, EventId, EventSet, Fault, NodeId, OpId, OwnerId, PropId, StreamId,
     StreamMode, TaskId, Value,
@@ -205,6 +205,26 @@ pub trait Host {
     /// Current wall-clock Unix timestamp in milliseconds from the engine clock.
     fn wall_ms(&self) -> i64 {
         0
+    }
+
+    /// Target platform this host is running on.
+    fn platform(&self) -> Platform {
+        Platform::Android
+    }
+
+    /// Original unscaled host display density (before any reactive surface `display_scale`).
+    fn system_density(&self) -> Option<f32> {
+        None
+    }
+
+    /// Current surface-root reactive display scale multiplier (default `1.0`).
+    fn display_scale(&self) -> f32 {
+        1.0
+    }
+
+    /// Sets the surface-root reactive display density multiplier (clamped to `0.5..=3.0`).
+    fn set_display_scale(&mut self, _scale: f32) -> Result<(), HostError> {
+        Ok(())
     }
 }
 

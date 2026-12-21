@@ -34,6 +34,7 @@ data class ViewTextLayoutKey(
     val rtl: Boolean,
     val widthPx: Int,
     val align: TextAlign = TextAlign.Start,
+    val densityBits: Int = 0,
 )
 
 /** Cache key for an unconstrained single-line shaped text layout. */
@@ -45,6 +46,7 @@ internal data class ViewNaturalTextKey(
     val maxLines: Int?,
     val rtl: Boolean,
     val align: TextAlign = TextAlign.Start,
+    val densityBits: Int = 0,
 )
 
 /** One shaped text result held in [ViewTextLayoutCache], pairing Android's [Layout] with [TextMetrics]. */
@@ -92,7 +94,14 @@ class ViewTextLayoutCache(maxEntries: Int = MAX_CACHED_LAYOUTS) {
                 if (hit.fitsDefinite(key.widthPx)) return hit
             }
             val naturalKey = ViewNaturalTextKey(
-                key.generation, normalizedSpans, key.recipe, key.ellipsis, key.maxLines, key.rtl, key.align,
+                key.generation,
+                normalizedSpans,
+                key.recipe,
+                key.ellipsis,
+                key.maxLines,
+                key.rtl,
+                key.align,
+                key.densityBits,
             )
             natural[naturalKey]?.let { nat ->
                 if (nat.fitsNatural(key.widthPx, key.rtl)) return nat
@@ -511,7 +520,10 @@ class ViewTextPort internal constructor(
             }
         }
 
-    private fun measureWith(request: TextRequest, env: ViewTextEnvironment): TextMetrics {
+    private fun measureWith(request: TextRequest, baseEnv: ViewTextEnvironment): TextMetrics {
+        val reqDensity = request.density.toFloat().takeIf { it.isFinite() && it > 0f } ?: baseEnv.density
+        val env = baseEnv.withDensity(reqDensity)
+        val densityBits = env.density.toBits()
         val normalizedSpans = stripSpanColors(request.spans)
         val definiteWidth = request.width as? TextWidth.Definite
         if (definiteWidth != null) {
@@ -524,6 +536,7 @@ class ViewTextPort internal constructor(
                 maxLines = request.maxLines,
                 rtl = request.rtl,
                 widthPx = widthPx,
+                densityBits = densityBits,
             )
             layoutCache.lookup(key)?.let { cached ->
                 cacheHitCounter.incrementAndGet()
@@ -552,11 +565,16 @@ class ViewTextPort internal constructor(
             width = request.width,
             environment = env,
         )
-        cacheShaped(request, normalizedSpans, shaped)
+        cacheShaped(request, normalizedSpans, shaped, densityBits)
         return shaped.metrics
     }
 
-    private fun cacheShaped(request: TextRequest, normalizedSpans: List<TextSpan>, shaped: ViewShapedText) {
+    private fun cacheShaped(
+        request: TextRequest,
+        normalizedSpans: List<TextSpan>,
+        shaped: ViewShapedText,
+        densityBits: Int,
+    ) {
         when (val width = request.width) {
             is TextWidth.Definite -> layoutCache.putDefinite(
                 ViewTextLayoutKey(
@@ -567,6 +585,7 @@ class ViewTextPort internal constructor(
                     maxLines = request.maxLines,
                     rtl = request.rtl,
                     widthPx = width.px.coerceAtLeast(0),
+                    densityBits = densityBits,
                 ),
                 shaped,
             )
@@ -579,6 +598,7 @@ class ViewTextPort internal constructor(
                         ellipsis = request.ellipsis,
                         maxLines = request.maxLines,
                         rtl = request.rtl,
+                        densityBits = densityBits,
                     ),
                     shaped,
                 )
@@ -621,6 +641,7 @@ class ViewTextPort internal constructor(
             rtl = rtl,
             widthPx = widthPx.coerceAtLeast(0),
             align = align,
+            densityBits = environment.density.toBits(),
         )
         lookupShapedForDraw(key)?.let { return it }
         // Single-line / normal-aligned text measured with default Start alignment can also be reused for LTR Justify.

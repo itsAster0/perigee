@@ -1146,3 +1146,343 @@ end
         .expect("expected updated scroll rect");
     assert_eq!(new_scroll_rect.h, initial_tabs_h);
 }
+
+#[test]
+fn reactive_display_scale_scales_layout_text_and_insets_while_preserving_unscaled_smallest_width_and_platform()
+ {
+    use perigee_types::shared;
+    use perigee_types::text::{TextMetrics, TextRequest};
+
+    struct CapturingMeasurer {
+        requests: Mutex<Vec<TextRequest>>,
+        inner: FakeMeasurer,
+    }
+    impl CapturingMeasurer {
+        fn new() -> Self {
+            Self {
+                requests: Mutex::new(Vec::new()),
+                inner: FakeMeasurer::default(),
+            }
+        }
+        fn take_requests(&self) -> Vec<TextRequest> {
+            std::mem::take(&mut *lock(&self.requests))
+        }
+    }
+    impl perigee_types::text::TextPort for CapturingMeasurer {
+        fn measure(
+            &self,
+            request: &TextRequest,
+        ) -> Result<TextMetrics, perigee_types::text::MeasureError> {
+            lock(&self.requests).push(request.clone());
+            self.inner.measure(request)
+        }
+    }
+
+    let source = r##"
+local ui = require("@perigee/std")
+
+return function()
+    local zoom, set_zoom = ui.signal(1.0)
+    return ui.Theme({
+        display_scale = zoom,
+        render = function()
+            return ui.View({
+                style = { direction = "column", width = 100 },
+                ui.Text({
+                    text = function()
+                        return string.format(
+                            "plat=%s|sw=%.1f|vw=%.1f|top=%.1f|ds=%.2f",
+                            ui.env.platform(),
+                            ui.env.smallest_width(),
+                            ui.env.viewport_width(),
+                            ui.env.insets().top,
+                            ui.env.display_scale()
+                        )
+                    end,
+                    size = 16,
+                }),
+                ui.Button({
+                    label = "Zoom110",
+                    on_press = function()
+                        set_zoom(1.1)
+                    end,
+                }),
+            })
+        end,
+    })
+end
+"##;
+
+    let phone_env = Env {
+        viewport_px: (1080, 2400),
+        insets_px: Edges {
+            top: 90,
+            bottom: 60,
+            start: 0,
+            end: 0,
+        },
+        density: 3.0,
+        font_scale: 1.25,
+        metrics: env_with_insets().metrics,
+        ..Env::default()
+    };
+
+    let sink = Arc::new(Sink::default());
+    let measurer = Arc::new(CapturingMeasurer::new());
+    let engine = EngineBuilder::new(EngineConfig {
+        admission: Admission::new(Limits::default()).expect("limits"),
+        platform: Platform::Android,
+        renderer: Some(default_renderer()),
+        debug: false,
+    })
+    .grant_policy(GrantPolicy::deny_all())
+    .vm_factory(LuauFactory::new())
+    .text_port(measurer.clone())
+    .batch_sink(sink.clone())
+    .observer(Arc::new(NoopObserver))
+    .clock(Arc::new(ManualClock::new()))
+    .plugin(Components)
+    .plugin(BundledAssets::new(build_pack(source)))
+    .provider(BundledAssets::PROVIDER)
+    .build()
+    .expect("build engine");
+
+    let mut manual: Manual = engine.manual();
+    let loaded = manual
+        .handle
+        .load_bundle(&BTreeMap::new())
+        .expect("load bundle");
+    let mount = manual
+        .handle
+        .mount_with_grants(
+            MountRequest {
+                surface: SurfaceId(1),
+                kind: MountKind::Ui,
+                bundle: loaded,
+                env: phone_env.clone(),
+                input: None,
+            },
+            GrantSet::default(),
+        )
+        .expect("mount");
+    let target = Target {
+        surface: mount.surface,
+        mount_gen: mount.mount_gen,
+        attachment: AttachmentId(1),
+    };
+    manual
+        .handle
+        .send(ToEngine::Control(Control {
+            target,
+            kind: ControlKind::Attach,
+            seen: Rev(0),
+        }))
+        .expect("attach");
+    manual
+        .handle
+        .send(ToEngine::Env(EnvUpdate {
+            target,
+            env_rev: EnvRev(1),
+            env: phone_env,
+        }))
+        .expect("env");
+    manual.settle();
+
+    let snap1 = sink
+        .take(target)
+        .into_iter()
+        .find_map(|m| match m {
+            ToRenderer::Snapshot(s) => Some(s),
+            _ => None,
+        })
+        .expect("initial snapshot");
+    // At display_scale = 1.0, density = 3.0 -> width=100 measures as 300px (100 unscaled dp).
+    assert_eq!(snap1.nodes[0].rect.w, 300);
+    assert!(
+        !snap1.nodes[0]
+            .props
+            .contains_key(&shared::id::DISPLAY_SCALE)
+    );
+    let text1 = snap1
+        .nodes
+        .iter()
+        .find_map(|n| match n.props.get(&components::text::TEXT) {
+            Some(PropValue::Str(s)) => Some(s.clone()),
+            _ => None,
+        })
+        .expect("text1");
+    assert_eq!(text1, "plat=android|sw=360.0|vw=360.0|top=30.0|ds=1.00");
+
+    let reqs1 = measurer.take_requests();
+    assert!(!reqs1.is_empty());
+    assert!((reqs1[0].content.key.density.get() - 3.0).abs() < 1e-4);
+    assert!((reqs1[0].content.key.font_scale.get() - 1.25).abs() < 1e-4);
+
+    let button = snap1
+        .nodes
+        .iter()
+        .find(|n| n.events.contains(components::button::ON_PRESS))
+        .expect("zoom button");
+    let (button_id, button_gen) = (button.id, button.binding_gen);
+
+    manual
+        .handle
+        .send(ToEngine::Ack(Ack {
+            target,
+            rev: snap1.rev,
+        }))
+        .expect("ack");
+    manual.settle();
+
+    // Press Zoom110 -> display_scale becomes 1.1 -> effective density = 3.3!
+    manual
+        .handle
+        .send(ToEngine::Event(perigee_types::wire::Event {
+            target,
+            node: button_id,
+            binding_gen: button_gen,
+            observed_rev: snap1.rev,
+            seq: 1,
+            name: components::button::ON_PRESS,
+            payload: BTreeMap::new(),
+        }))
+        .expect("press zoom");
+    manual.settle();
+
+    let snap2 = sink
+        .take(target)
+        .into_iter()
+        .find_map(|m| match m {
+            ToRenderer::Snapshot(s) => Some(s),
+            _ => None,
+        })
+        .expect("zoomed snapshot");
+    // width=100 at density 3.3 measures as 330px = 110 unscaled logical dp!
+    assert_eq!(snap2.nodes[0].rect.w, 330);
+    match snap2.nodes[0].props.get(&shared::id::DISPLAY_SCALE) {
+        Some(PropValue::Number(ds)) => assert!((*ds - 1.1).abs() < 1e-4),
+        other => panic!("expected root DISPLAY_SCALE=1.1, got {other:?}"),
+    }
+    let text2 = snap2
+        .nodes
+        .iter()
+        .find_map(|n| match n.props.get(&components::text::TEXT) {
+            Some(PropValue::Str(s)) => Some(s.clone()),
+            _ => None,
+        })
+        .expect("text2");
+    // smallest_width stays 360.0 (unscaled!), while viewport_width & insets scale cleanly by 1/1.1.
+    assert_eq!(text2, "plat=android|sw=360.0|vw=327.3|top=27.3|ds=1.10");
+
+    // Text measurement uses effective density 3.3 (16 * 1.1 = 17.6sp) while preserving OS font_scale 1.25.
+    let reqs2 = measurer.take_requests();
+    assert!(!reqs2.is_empty());
+    let text_req = reqs2
+        .iter()
+        .find(|r| r.content.style.size == Some(16.0.into()))
+        .expect("16sp text request");
+    assert!((text_req.content.key.density.get() - 3.3).abs() < 1e-3);
+    assert!((text_req.content.key.font_scale.get() - 1.25).abs() < 1e-4);
+
+    // Also verify Platform::Ios reports `ui.env.platform() == "ios"` and `ui.set_display_scale`
+    // computed from `smallest_width()` converges with zero feedback loop.
+    let ios_source = r##"
+local ui = require("@perigee/std")
+
+return function()
+    ui.effect(function()
+        local sw = ui.env.smallest_width()
+        if sw > 0 then
+            ui.set_display_scale(math.clamp(sw / 360, 0.85, 1.25))
+        end
+    end)
+    return ui.View({
+        style = { width = 100 },
+        ui.Text({ text = function() return ui.env.platform() .. ":" .. tostring(math.floor(ui.env.smallest_width() + 0.5)) end }),
+    })
+end
+"##;
+    let ios_sink = Arc::new(Sink::default());
+    let ios_engine = EngineBuilder::new(EngineConfig {
+        admission: Admission::new(Limits::default()).expect("limits"),
+        platform: Platform::Ios,
+        renderer: Some(default_renderer()),
+        debug: false,
+    })
+    .grant_policy(GrantPolicy::deny_all())
+    .vm_factory(LuauFactory::new())
+    .text_port(Arc::new(FakeMeasurer::default()))
+    .batch_sink(ios_sink.clone())
+    .observer(Arc::new(NoopObserver))
+    .clock(Arc::new(ManualClock::new()))
+    .plugin(Components)
+    .plugin(BundledAssets::new(build_pack(ios_source)))
+    .provider(BundledAssets::PROVIDER)
+    .build()
+    .expect("build ios engine");
+    let mut ios_manual = ios_engine.manual();
+    let ios_bundle = ios_manual
+        .handle
+        .load_bundle(&BTreeMap::new())
+        .expect("load");
+    let ios_env = Env {
+        viewport_px: (1179, 2556),
+        density: 3.0,
+        metrics: env_with_insets().metrics,
+        ..Env::default()
+    };
+    let ios_mount = ios_manual
+        .handle
+        .mount_with_grants(
+            MountRequest {
+                surface: SurfaceId(2),
+                kind: MountKind::Ui,
+                bundle: ios_bundle,
+                env: ios_env.clone(),
+                input: None,
+            },
+            GrantSet::default(),
+        )
+        .expect("mount");
+    let ios_target = Target {
+        surface: ios_mount.surface,
+        mount_gen: ios_mount.mount_gen,
+        attachment: AttachmentId(1),
+    };
+    ios_manual
+        .handle
+        .send(ToEngine::Control(Control {
+            target: ios_target,
+            kind: ControlKind::Attach,
+            seen: Rev(0),
+        }))
+        .expect("attach");
+    ios_manual
+        .handle
+        .send(ToEngine::Env(EnvUpdate {
+            target: ios_target,
+            env_rev: EnvRev(1),
+            env: ios_env,
+        }))
+        .expect("env");
+    ios_manual.settle();
+    let ios_snap = ios_sink
+        .take(ios_target)
+        .into_iter()
+        .find_map(|m| match m {
+            ToRenderer::Snapshot(s) => Some(s),
+            _ => None,
+        })
+        .expect("ios snapshot");
+    let ios_text = ios_snap
+        .nodes
+        .iter()
+        .find_map(|n| match n.props.get(&components::text::TEXT) {
+            Some(PropValue::Str(s)) => Some(s.clone()),
+            _ => None,
+        })
+        .expect("ios text");
+    assert_eq!(ios_text, "ios:393");
+    // 393 / 360 = 1.091667 -> density = 3.275 -> width=100 -> 328px!
+    assert_eq!(ios_snap.nodes[0].rect.w, 328);
+}

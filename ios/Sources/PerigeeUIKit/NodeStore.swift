@@ -247,7 +247,8 @@ public enum SharedViewStyle {
         in bounds: CGRect,
         shared: SharedProps,
         rtl: Bool = false,
-        inset: CGFloat = 0
+        inset: CGFloat = 0,
+        displayScale: CGFloat = 1.0
     ) -> CGPath {
         let rect = bounds.insetBy(dx: inset, dy: inset)
         guard rect.width > 0, rect.height > 0 else {
@@ -255,7 +256,8 @@ public enum SharedViewStyle {
         }
         let maxR = min(rect.width, rect.height) * 0.5
         func corner(_ specific: Double?) -> CGFloat {
-            let base = Self.clampedCornerRadius(specific ?? shared.radius, boundsSize: bounds.size)
+            let scaled = (specific ?? shared.radius) * Double(displayScale)
+            let base = Self.clampedCornerRadius(scaled, boundsSize: bounds.size)
             return min(max(0, base - inset), maxR)
         }
         let ts = corner(shared.radiusTopStart)
@@ -293,7 +295,8 @@ public enum SharedViewStyle {
         to view: UIView,
         shared: SharedProps,
         theme: UIKitTheme,
-        scale: CGFloat
+        scale: CGFloat,
+        displayScale: CGFloat = 1.0
     ) {
         if let bg = shared.background {
             view.backgroundColor = theme.resolve(bg)
@@ -304,6 +307,10 @@ public enum SharedViewStyle {
         let rtl = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
         let hasPerCorner = shared.shape == .rect && Self.hasPerCornerRadius(shared)
         let isDashed = shared.borderStyle == .dashed && shared.borderWidth > 0
+        let ds = Double(displayScale)
+        let scaledBorderWidth = CGFloat(shared.borderWidth * ds)
+        let scaledDash = max(0.5, shared.borderDash * ds)
+        let scaledGap = max(0.5, shared.borderGap * ds)
 
         if let organic = Self.organicShapePath(for: shared.shape, in: view.bounds) {
             let mask = (view.layer.mask as? CAShapeLayer) ?? CAShapeLayer()
@@ -326,13 +333,18 @@ public enum SharedViewStyle {
                 borderLayer.frame = view.bounds
                 borderLayer.path = organic
                 borderLayer.strokeColor = theme.resolve(borderColor).cgColor
-                borderLayer.lineWidth = CGFloat(shared.borderWidth) * 2.0
-                borderLayer.lineDashPattern = isDashed ? [NSNumber(value: max(0.5, shared.borderDash)), NSNumber(value: max(0.5, shared.borderGap))] : nil
+                borderLayer.lineWidth = scaledBorderWidth * 2.0
+                borderLayer.lineDashPattern = isDashed ? [NSNumber(value: scaledDash), NSNumber(value: scaledGap)] : nil
             } else {
                 view.layer.sublayers?.removeAll { $0.name == customBorderLayerName }
             }
         } else if hasPerCorner || isDashed {
-            let maskPath = Self.perCornerRoundedRectPath(in: view.bounds, shared: shared, rtl: rtl)
+            let maskPath = Self.perCornerRoundedRectPath(
+                in: view.bounds,
+                shared: shared,
+                rtl: rtl,
+                displayScale: displayScale
+            )
             if hasPerCorner {
                 let mask = (view.layer.mask as? CAShapeLayer) ?? CAShapeLayer()
                 mask.frame = view.bounds
@@ -343,7 +355,7 @@ public enum SharedViewStyle {
                 if view.layer.mask is CAShapeLayer {
                     view.layer.mask = nil
                 }
-                let requestedRadius = shared.shape == .pill ? Double.infinity : shared.radius
+                let requestedRadius = shared.shape == .pill ? Double.infinity : shared.radius * ds
                 view.layer.cornerRadius = Self.clampedCornerRadius(requestedRadius, boundsSize: view.bounds.size)
             }
             view.layer.borderWidth = 0
@@ -358,17 +370,23 @@ public enum SharedViewStyle {
                         view.layer.addSublayer(layer)
                         return layer
                     }()
-                let bw = CGFloat(shared.borderWidth)
+                let bw = scaledBorderWidth
                 borderLayer.frame = view.bounds
                 if hasPerCorner {
-                    borderLayer.path = Self.perCornerRoundedRectPath(in: view.bounds, shared: shared, rtl: rtl, inset: bw * 0.5)
+                    borderLayer.path = Self.perCornerRoundedRectPath(
+                        in: view.bounds,
+                        shared: shared,
+                        rtl: rtl,
+                        inset: bw * 0.5,
+                        displayScale: displayScale
+                    )
                 } else {
-                    let r = Self.clampedCornerRadius(shared.shape == .pill ? Double.infinity : shared.radius, boundsSize: view.bounds.size)
+                    let r = Self.clampedCornerRadius(shared.shape == .pill ? Double.infinity : shared.radius * ds, boundsSize: view.bounds.size)
                     borderLayer.path = UIBezierPath(roundedRect: view.bounds.insetBy(dx: bw * 0.5, dy: bw * 0.5), cornerRadius: max(0, r - bw * 0.5)).cgPath
                 }
                 borderLayer.strokeColor = theme.resolve(borderColor).cgColor
                 borderLayer.lineWidth = bw
-                borderLayer.lineDashPattern = isDashed ? [NSNumber(value: max(0.5, shared.borderDash)), NSNumber(value: max(0.5, shared.borderGap))] : nil
+                borderLayer.lineDashPattern = isDashed ? [NSNumber(value: scaledDash), NSNumber(value: scaledGap)] : nil
             } else {
                 view.layer.sublayers?.removeAll { $0.name == customBorderLayerName }
             }
@@ -377,13 +395,13 @@ public enum SharedViewStyle {
                 view.layer.mask = nil
             }
             view.layer.sublayers?.removeAll { $0.name == customBorderLayerName }
-            view.layer.borderWidth = CGFloat(shared.borderWidth)
+            view.layer.borderWidth = scaledBorderWidth
             if let borderColor = shared.borderColor {
                 view.layer.borderColor = theme.resolve(borderColor).cgColor
             } else {
                 view.layer.borderColor = nil
             }
-            let requestedRadius = shared.shape == .pill ? Double.infinity : shared.radius
+            let requestedRadius = shared.shape == .pill ? Double.infinity : shared.radius * ds
             view.layer.cornerRadius = Self.clampedCornerRadius(requestedRadius, boundsSize: view.bounds.size)
         }
         view.alpha = CGFloat(max(0.0, min(1.0, shared.opacity)))
@@ -912,21 +930,33 @@ public final class UIKitNodeStore {
         defer { Self.signposter.endInterval("perigee.apply", applyState) }
 
         let prevSurroundings = self.surroundings
-        let paletteChanged = self.palette != surroundings.palette
-        let scaleChanged = prevSurroundings.map { $0.environment.density != surroundings.environment.density } ?? false
+        let nextRootIds = staged.rootIds ?? roots.map(\.id)
+        let nextDisplayScale: CGFloat
+        if let firstRoot = nextRootIds.first {
+            let raw = (staged.drafts[firstRoot]?.shared ?? nodes[firstRoot]?.shared)?.displayScale ?? 1.0
+            nextDisplayScale = raw.isFinite && raw > 0 ? max(0.5, min(3.0, CGFloat(raw))) : 1.0
+        } else {
+            nextDisplayScale = 1.0
+        }
+        let effectiveSurroundings = surroundings.withDisplayScale(nextDisplayScale)
+        let paletteChanged = self.palette != effectiveSurroundings.palette
+        let scaleChanged = prevSurroundings.map {
+            $0.environment.density != effectiveSurroundings.environment.density
+                || $0.displayScale != effectiveSurroundings.displayScale
+        } ?? false
         let fontChanged = prevSurroundings.map {
-            $0.environment.fontScale != surroundings.environment.fontScale
-                || $0.environment.fontRevision != surroundings.environment.fontRevision
-                || $0.environment.locale != surroundings.environment.locale
-                || $0.traitCollection.preferredContentSizeCategory != surroundings.traitCollection.preferredContentSizeCategory
-                || $0.textPort !== surroundings.textPort
+            $0.environment.fontScale != effectiveSurroundings.environment.fontScale
+                || $0.environment.fontRevision != effectiveSurroundings.environment.fontRevision
+                || $0.environment.locale != effectiveSurroundings.environment.locale
+                || $0.traitCollection.preferredContentSizeCategory != effectiveSurroundings.traitCollection.preferredContentSizeCategory
+                || $0.textPort !== effectiveSurroundings.textPort
         } ?? false
-        let rtlChanged = prevSurroundings.map { $0.environment.rtl != surroundings.environment.rtl } ?? false
+        let rtlChanged = prevSurroundings.map { $0.environment.rtl != effectiveSurroundings.environment.rtl } ?? false
         let rootSizeChanged = prevSurroundings.map {
-            $0.environment.width != surroundings.environment.width
-                || $0.environment.height != surroundings.environment.height
+            $0.environment.width != effectiveSurroundings.environment.width
+                || $0.environment.height != effectiveSurroundings.environment.height
         } ?? false
-        let metricsChanged = prevSurroundings.map { $0.environment.metrics != surroundings.environment.metrics } ?? false
+        let metricsChanged = prevSurroundings.map { $0.environment.metrics != effectiveSurroundings.environment.metrics } ?? false
         let environmentNeedsRefresh = scaleChanged || fontChanged || rtlChanged || rootSizeChanged || metricsChanged
         let isPaletteOnly = !staged.isSnapshot
             && staged.drafts.isEmpty
@@ -935,7 +965,7 @@ public final class UIKitNodeStore {
             && !environmentNeedsRefresh
 
         if isPaletteOnly {
-            repaint(surroundings)
+            repaint(effectiveSurroundings)
             self.revision = revision
             return Changes(connected: [], reset: [], disconnected: [])
         }
@@ -951,7 +981,7 @@ public final class UIKitNodeStore {
             }
         }
 
-        let rootTheme = UIKitTheme(palette: surroundings.palette)
+        let rootTheme = UIKitTheme(palette: effectiveSurroundings.palette)
 
         for id in staged.draftOrder {
             guard let draft = staged.drafts[id], draft.node == nil else { continue }
@@ -966,7 +996,7 @@ public final class UIKitNodeStore {
                 children: [],
                 emitter: UIKitEmitter(link: link, node: draft.id, binding: draft.handlers),
                 place: draft.place,
-                surroundings: surroundings,
+                surroundings: effectiveSurroundings,
                 theme: rootTheme
             )
             node.handlers = draft.handlers
@@ -1025,7 +1055,7 @@ public final class UIKitNodeStore {
             node.children = nextChildren
             node.emitter = emitter
             node.place = draft.place
-            node.surroundings = surroundings
+            node.surroundings = effectiveSurroundings
             node.parent = draft.parent ?? perigeeSurfaceRootId
 
             if node.measureLink !== link || node.lastMeasureRev != draft.place.measureRev {
@@ -1064,8 +1094,8 @@ public final class UIKitNodeStore {
             }
         }
 
-        self.palette = surroundings.palette
-        self.surroundings = surroundings
+        self.palette = effectiveSurroundings.palette
+        self.surroundings = effectiveSurroundings
         self.revision = revision
 
         // Apply layout and retained UIView synchronization.
@@ -1077,9 +1107,9 @@ public final class UIKitNodeStore {
         syncViews(
             parentView: rootView,
             nodes: roots,
-            parentWidthPx: surroundings.environment.width,
+            parentWidthPx: effectiveSurroundings.environment.width,
             parentTheme: rootTheme,
-            surroundings: surroundings,
+            surroundings: effectiveSurroundings,
             forceAppearance: paletteChanged,
             forceFullRefresh: forceFullRefresh,
             parentSizeChanged: rootSizeChanged,
@@ -1154,7 +1184,13 @@ public final class UIKitNodeStore {
                     rtl: rtl
                 )
                 Self.applyFrame(targetFrame, to: view)
-                SharedViewStyle.applyDecoration(to: view, shared: node.shared, theme: nodeTheme, scale: scale)
+                SharedViewStyle.applyDecoration(
+                    to: view,
+                    shared: node.shared,
+                    theme: nodeTheme,
+                    scale: scale,
+                    displayScale: surroundings.displayScale
+                )
                 node.binding.updateView(view, for: node)
             } else if forceAppearance {
                 SharedViewStyle.applyAppearanceOnly(to: view, shared: node.shared, theme: nodeTheme)

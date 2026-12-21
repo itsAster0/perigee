@@ -2227,6 +2227,87 @@ final class ControlsIntegrationTests: XCTestCase {
         XCTAssertEqual(mapped[0].preferredMIMEType, xlsxMime)
         let fallback = PerigeeDocumentPicker.contentTypes(for: [])
         XCTAssertEqual(fallback.count, 1)
+
+        // Reactive display_scale (0xA002) at the surface root on iOS UIKit:
+        // At screenScale = 3.0 and display_scale = 1.1:
+        // - View(width=100) laid out by Rust at 330px renders at 110.0pt (330 / 3.0).
+        // - Text(size=16) with OS fontScale=1.25 measures & draws at 16 * 1.1 * 1.25 = 22.0pt with zero re-measure.
+        // - Decoration radius=10 scales to 11.0pt.
+        let dsEngine = FakeEngine(components: [
+            ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view"),
+            ComponentChoice(name: "@perigee/text", control: "@perigee/uikit-text"),
+        ])
+        let dsPort = TextKit2Port()
+        let dsWindow = UIWindow(frame: CGRect(x: 0, y: 0, width: 360, height: 800))
+        let dsReplay = try SurfaceReplay(engine: dsEngine, registry: registry, rootView: dsWindow)
+        let dsEnv = Environment(
+            width: 1080,
+            height: 2400,
+            insets: Edges(start: 0, top: 0, end: 0, bottom: 0),
+            density: 3.0,
+            fontScale: 1.25,
+            locale: "en",
+            rtl: false,
+            contrast: .standard,
+            reducedMotion: false,
+            reducedTransparency: false,
+            differentiateWithoutColor: false,
+            fontRevision: 0,
+            themeRevision: 1,
+            metrics: Metrics(generation: 0, controls: ButtonUIKitBinding.defaultMetrics)
+        )
+        dsReplay.attach(environment: dsEnv, palette: .defaultLight, textPort: dsPort)
+        let dsTarget = Target(surface: 1, mountGeneration: 1, attachment: 1)
+
+        // Pre-measure Text("ABC", size=16) at effective density Float(3.0) * Float(1.1) (matching Rust f32) and OS fontScale 1.25.
+        let req = TextRequest(
+            spans: [MetricSpan(text: "ABC")],
+            style: TextStyle(role: .body, size: 16.0),
+            ellipsis: true,
+            maxLines: nil,
+            density: Double(Float(3.0) * Float(1.1)),
+            fontScale: 1.25,
+            fontRevision: 0,
+            generation: 0,
+            locale: "en",
+            rtl: false,
+            width: .definite(330)
+        )
+        let measured = try dsPort.measure(req)
+        let measureCountAfterEngine = dsPort.measureCalls
+
+        dsReplay.deliver(.snapshot(Snapshot(
+            target: dsTarget,
+            revision: 1,
+            environment: 1,
+            nodes: [
+                NodeRecord(
+                    id: 1, kind: 1, parent: nil,
+                    props: [
+                        SharedPropID.displayScale: .number(1.1),
+                        SharedPropID.radius: .number(10.0),
+                    ],
+                    binding: .none,
+                    rect: PxRect(left: 0, top: 0, width: 330, height: 150),
+                    content: nil
+                ),
+                NodeRecord(
+                    id: 2, kind: 2, parent: 1,
+                    props: [1: .string("ABC"), 3: .number(16.0)],
+                    binding: .none,
+                    rect: PxRect(left: 0, top: 0, width: 330, height: measured.height),
+                    content: nil
+                ),
+            ]
+        )))
+
+        let rootBox = try XCTUnwrap(dsReplay.node(1)?.view)
+        let textView = try XCTUnwrap(dsReplay.node(2)?.view as? PerigeeTextView)
+        XCTAssertEqual(rootBox.frame.width, 110.0, accuracy: 0.2)
+        XCTAssertEqual(rootBox.layer.cornerRadius, 11.0, accuracy: 0.2)
+        XCTAssertEqual(dsPort.measureCalls, measureCountAfterEngine, "draw must reuse cached 110% layout")
+        let drawnFont = try XCTUnwrap(textView.cachedLayout?.baseFont)
+        XCTAssertEqual(drawnFont.pointSize, 22.0, accuracy: 0.1, "16 * 1.1 * 1.25 OS fontScale = 22.0pt")
     }
 }
 #endif

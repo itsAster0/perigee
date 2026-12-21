@@ -224,12 +224,18 @@ class ComposeTextPort internal constructor(internal val fonts: FontFamily.Resolv
         val style = measureStyleFor(request.recipe, text)
         val spans = measureAnnotated(request.spans)
         val direction = if (request.rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+        val reqDensity = request.density.toFloat().takeIf { it.isFinite() && it > 0f } ?: text.density.density
+        val effectiveDensity = if (reqDensity == text.density.density) {
+            text.density
+        } else {
+            Density(reqDensity, text.density.fontScale)
+        }
         val constraints = when (val width = request.width) {
             is TextWidth.Definite -> Constraints(minWidth = width.px, maxWidth = width.px)
             TextWidth.Max -> Constraints()
             TextWidth.Min -> {
                 val intrinsics = MultiParagraphIntrinsics(
-                    spans, resolveDefaults(style, direction), emptyList(), text.density, fonts, softWrap = true,
+                    spans, resolveDefaults(style, direction), emptyList(), effectiveDensity, fonts, softWrap = true,
                 )
                 Constraints(maxWidth = ceil(intrinsics.minIntrinsicWidth).toInt())
             }
@@ -244,7 +250,7 @@ class ComposeTextPort internal constructor(internal val fonts: FontFamily.Resolv
             placeholders = emptyList(),
             constraints = constraints,
             layoutDirection = direction,
-            density = text.density,
+            density = effectiveDensity,
             fontFamilyResolver = fonts,
             skipCache = true,
         )

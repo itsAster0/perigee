@@ -379,6 +379,7 @@ public final class SurfaceRenderer {
     }
 
     public func offer(_ surroundings: UIKitSurroundings) {
+        surroundings.textPort?.setBaseDensity(Double(surroundings.environment.density))
         if surroundings == newest { return }
         let previous = newest
         newest = surroundings

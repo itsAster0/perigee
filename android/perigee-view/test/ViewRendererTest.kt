@@ -1611,5 +1611,40 @@ class ViewRendererTest {
         val (multiPrimary, multiExtras) = AndroidDocumentPicker.resolveMimeFilter(listOf(xlsxMime, "text/csv"))
         assertEquals("*/*", multiPrimary)
         assertEquals(listOf(xlsxMime, "text/csv"), multiExtras?.toList())
+
+        // Reactive display_scale (0xA002): spToPx preserves OS fontScale, ViewTextPort caches by density,
+        // and ViewNodeStore propagates root displayScale into effectiveDensity across the tree.
+        val scaledShared = dev.perigee.api.SharedProps().set(0xA002, PropValue.Number(1.1))
+        assertEquals(1.1, scaledShared.displayScale, 1e-6)
+        assertEquals(1.0, scaledShared.reset(0xA002).displayScale, 1e-6)
+        // 16sp * (3.0 * 1.1) * 1.25 OS fontScale = 17.6sp * 3.0 * 1.25 = 66.0px.
+        assertEquals(66.0f, spToPx(16f, density = 3.3f, fontScale = 1.25f, displayMetrics = null), 1e-4f)
+
+        val scalePort = ViewTextPort.headless()
+        val baseTextEnv = scalePort.environment(ViewTextStyles.Default, density = 3.0f, fontScale = 1.25f)
+        val scaleSpans = listOf(TextSpan("ABC"))
+        val scaleRecipe = dev.perigee.builtins.generated.TextProps(
+            text = dev.perigee.api.RichText(scaleSpans),
+            size = 16.0,
+        ).toTextRecipe()
+        val mBase = scalePort.measure(
+            TextRequest(scaleSpans, scaleRecipe, true, null, 3.0, 1.25, baseTextEnv.fontRevision, baseTextEnv.metrics.generation, "en", false, TextWidth.Max),
+        )
+        val mZoom = scalePort.measure(
+            TextRequest(scaleSpans, scaleRecipe, true, null, 3.3, 1.25, baseTextEnv.fontRevision, baseTextEnv.metrics.generation, "en", false, TextWidth.Max),
+        )
+        assertTrue(mZoom.width > mBase.width, "110% zoomed density must measure wider than 100%")
+        val callsBeforeZoomDraw = scalePort.measureCalls
+        val zoomDraw = scalePort.resolveForDraw(
+            environment = baseTextEnv.withDensity(3.3f),
+            spans = scaleSpans,
+            recipe = scaleRecipe,
+            ellipsis = true,
+            maxLines = null,
+            rtl = false,
+            widthPx = mZoom.width,
+        )
+        assertEquals(callsBeforeZoomDraw, scalePort.measureCalls, "zoomed draw must reuse measured cache entry")
+        assertEquals(mZoom.width, zoomDraw.metrics.width)
     }
 }

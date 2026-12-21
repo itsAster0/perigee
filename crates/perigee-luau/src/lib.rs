@@ -232,9 +232,17 @@ impl ScriptVm for LuauVm {
             ScriptInput::Data(value) => self.run(Phase::Effect, "input", host, |_, lua| {
                 convert::write(lua, value)
             }),
-            ScriptInput::Env(env) => self.run(Phase::Effect, "env", host, |_, lua| {
-                convert::write(lua, &convert::environment(env))
-            }),
+            ScriptInput::Env(env) => {
+                let system_density = host.system_density().unwrap_or(env.density);
+                let display_scale = host.display_scale();
+                let platform = host.platform();
+                self.run(Phase::Effect, "env", host, |_, lua| {
+                    convert::write(
+                        lua,
+                        &convert::environment(env, system_density, display_scale, platform),
+                    )
+                })
+            }
             ScriptInput::Again => self.run(Phase::Setup, "again", host, |_, _| Ok(())),
             ScriptInput::TaskResolved {
                 task,

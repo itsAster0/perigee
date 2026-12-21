@@ -273,6 +273,16 @@ pub enum Platform {
     Ios,
 }
 
+impl Platform {
+    /// Stable lowercase platform name exposed to scripts via `ui.env.platform()`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Android => "android",
+            Self::Ios => "ios",
+        }
+    }
+}
+
 /// The prop that picks a native look, and what to use where a look doesn't exist.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Variants {

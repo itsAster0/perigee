@@ -177,6 +177,7 @@ internal class ViewNodeStore(
 
     private var lastRtl: Boolean = false
     private var lastRootWidth: Int = 0
+    private var lastDisplayScale: Float = 1f
 
     private val rootTheme: ViewTheme = ViewTheme.root { palette ?: ViewPalette.Light }
 
@@ -429,11 +430,23 @@ internal class ViewNodeStore(
         val prevText = text
         val prevRtl = lastRtl
         val prevRootWidth = lastRootWidth
+        val prevDisplayScale = lastDisplayScale
         val nextEnv = surroundings.environment
+        val nextRootIds = staged.rootIds ?: roots.map { it.id }
+        val nextDisplayScale = nextRootIds.firstOrNull()?.let { rootId ->
+            (staged.drafts[rootId]?.shared ?: nodes[rootId]?.shared)?.displayScale
+        }?.toFloat()?.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.5f, 3.0f) ?: 1f
+        val effectiveDensity = nextEnv.density * nextDisplayScale
+        val effectiveText = if (nextDisplayScale == 1f) {
+            surroundings.text
+        } else {
+            surroundings.text.withDensity(effectiveDensity)
+        }
         val paletteChanged = prevPalette != null && prevPalette != surroundings.palette
-        val geometryChanged = prevText !== surroundings.text ||
+        val geometryChanged = prevText !== effectiveText ||
             prevRtl != nextEnv.rtl ||
-            prevRootWidth != nextEnv.width
+            prevRootWidth != nextEnv.width ||
+            prevDisplayScale != nextDisplayScale
 
         // Fast path: pure palette-only surroundings update with zero tree mutations -> zero relayout!
         if (!staged.isSnapshot && staged.drafts.isEmpty() && !staged.hasRemoved && !geometryChanged) {
@@ -476,8 +489,8 @@ internal class ViewNodeStore(
                     it.measureEnvRev = envRev
                     it.lastMeasureRev = draft.place.measureRev
                     it.measureSeq = 0L
-                    it.textEnvironment = surroundings.text
-                    it.density = nextEnv.density
+                    it.textEnvironment = effectiveText
+                    it.density = effectiveDensity
                     it.rtl = nextEnv.rtl
                 }
                 (created ?: HashMap<Long, ViewNode>().also { created = it })[draft.id] = node
@@ -514,8 +527,8 @@ internal class ViewNodeStore(
             node.children = nextChildren
             node.emitter = nextEmitter
             node.place = draft.place
-            node.textEnvironment = surroundings.text
-            node.density = nextEnv.density
+            node.textEnvironment = effectiveText
+            node.density = effectiveDensity
             node.rtl = nextEnv.rtl
 
             val nextParent = draft.parent ?: VIEW_SURFACE_ROOT
@@ -543,9 +556,10 @@ internal class ViewNodeStore(
         }
 
         palette = surroundings.palette
-        text = surroundings.text
+        text = effectiveText
         lastRtl = nextEnv.rtl
         lastRootWidth = nextEnv.width
+        lastDisplayScale = nextDisplayScale
         this.revision = revision
 
         var reset: ArrayList<ViewNode>? = null
@@ -573,7 +587,7 @@ internal class ViewNodeStore(
         }
 
         // Propagate nested theme scopes top-down cleanly so every node holds its resolved ViewTheme.
-        propagateThemes(roots, rootTheme, surroundings.text, nextEnv.density, nextEnv.rtl)
+        propagateThemes(roots, rootTheme, effectiveText, effectiveDensity, nextEnv.rtl)
 
         // Drive retained platform Views incrementally.
         disconnected?.forEach { old -> mountAdapter?.onNodeRemoved(old) }

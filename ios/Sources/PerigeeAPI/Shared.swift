@@ -78,6 +78,7 @@ public enum SharedPropID {
 
     // Theme
     public static let scopes: UInt16 = 0xA001
+    public static let displayScale: UInt16 = 0xA002
 
     /// Engine-only layout props ignored on the renderer side.
     public static func isLayout(_ id: UInt16) -> Bool {
@@ -111,6 +112,7 @@ public struct SharedProps: Equatable, Hashable, Sendable {
     public var group: Bool
     public var live: Live
     public var scopes: [ScopeMap]
+    public var displayScale: Double
 
     public static let first: UInt16 = SharedPropID.first
 
@@ -138,7 +140,8 @@ public struct SharedProps: Equatable, Hashable, Sendable {
         hidden: Bool = false,
         group: Bool = false,
         live: Live = .off,
-        scopes: [ScopeMap] = []
+        scopes: [ScopeMap] = [],
+        displayScale: Double = 1.0
     ) {
         self.background = background
         self.borderWidth = borderWidth
@@ -164,6 +167,7 @@ public struct SharedProps: Equatable, Hashable, Sendable {
         self.group = group
         self.live = live
         self.scopes = scopes
+        self.displayScale = displayScale
     }
 
     public func setting(_ id: UInt16, to value: PropValue) throws -> SharedProps {
@@ -217,6 +221,8 @@ public struct SharedProps: Equatable, Hashable, Sendable {
             copy.live = try value.choiceValue(Live.allCases)
         case SharedPropID.scopes:
             copy.scopes = try value.scopesValue()
+        case SharedPropID.displayScale:
+            copy.displayScale = try value.numberValue()
         default:
             if SharedPropID.isLayout(id) {
                 return self
@@ -277,6 +283,8 @@ public struct SharedProps: Equatable, Hashable, Sendable {
             copy.live = .off
         case SharedPropID.scopes:
             copy.scopes = []
+        case SharedPropID.displayScale:
+            copy.displayScale = 1.0
         default:
             if SharedPropID.isLayout(id) {
                 return self

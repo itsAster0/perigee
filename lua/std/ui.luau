@@ -79,6 +79,8 @@ export type Host = {
 		pause_when_detached: boolean?
 	) -> (number?, string?, string?),
 	read wall_ms: () -> number,
+	-- Sets the reactive surface-root display density scale multiplier (default 1.0).
+	read set_display_scale: (factor: number) -> (string?, string?),
 }
 
 local host: Host = ...

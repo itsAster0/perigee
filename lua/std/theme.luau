@@ -132,30 +132,91 @@ local function check_override(value: any, site: any?): { [string]: any }
 	return checked
 end
 
-local function Theme(props: { read override: any, read render: () -> nodes.Node }): nodes.Node
+type DisplayScaleEntry = {
+	value: number,
+}
+
+local display_scale_stack: { DisplayScaleEntry } = {}
+
+local function check_display_scale(value: any, site: any?): number
+	if type(value) ~= "number" or value ~= value or value == math.huge or value == -math.huge or value <= 0 then
+		owner.raise("invalid_argument", "display_scale must be a positive finite number", site)
+	end
+	return value
+end
+
+local function apply_host_display_scale(factor: number, site: any?)
+	local code, message = host.set_display_scale(factor)
+	if code ~= nil then
+		owner.raise(code, message or "failed to set display_scale", site)
+	end
+end
+
+local function set_display_scale(factor: number)
+	local checked = check_display_scale(factor, nil)
+	apply_host_display_scale(checked, nil)
+end
+
+local function Theme(props: {
+	read override: any?,
+	read display_scale: any?,
+	read render: () -> nodes.Node,
+}): nodes.Node
 	if type(props) ~= "table" then
 		owner.raise("invalid_argument", `Theme expects a table, received {type(props)}`)
 	end
 	nodes.check("Theme", { render = props.render }, { "render" })
 	for name in props :: any do
-		if name ~= "override" and name ~= "render" then
+		if name ~= "override" and name ~= "display_scale" and name ~= "render" then
 			owner.raise("invalid_prop", `Theme · {tostring(name)} · no such prop`)
 		end
 	end
 	local override = props.override
-	local site = if type(override) == "function" then override else nil
+	local display_scale = props.display_scale
 	local node, region = nodes.new()
 
-	local function apply(value: any)
-		region.override = check_override(value, site)
-		nodes.retheme(region)
+	if override ~= nil or display_scale == nil then
+		local site = if type(override) == "function" then override else nil
+		local function apply(value: any)
+			region.override = check_override(value, site)
+			nodes.retheme(region)
+		end
+
+		if type(override) == "function" then
+			signals.bind(override, apply)
+		else
+			apply(override)
+		end
 	end
 
-	if type(override) == "function" then
-		signals.bind(override, apply)
-	else
-		apply(override)
+	if display_scale ~= nil then
+		local scale_site = if type(display_scale) == "function" then display_scale else nil
+		local entry: DisplayScaleEntry = { value = 1 }
+		table.insert(display_scale_stack, entry)
+		owner.on_cleanup(function()
+			for i = #display_scale_stack, 1, -1 do
+				if display_scale_stack[i] == entry then
+					table.remove(display_scale_stack, i)
+					break
+				end
+			end
+			local top = display_scale_stack[#display_scale_stack]
+			apply_host_display_scale(if top then top.value else 1, nil)
+		end)
+		local function apply_scale(value: any)
+			local checked = check_display_scale(value, scale_site)
+			entry.value = checked
+			if display_scale_stack[#display_scale_stack] == entry then
+				apply_host_display_scale(checked, scale_site)
+			end
+		end
+		if type(display_scale) == "function" then
+			signals.bind(display_scale, apply_scale)
+		else
+			apply_scale(display_scale)
+		end
 	end
+
 	local ok, slot = nodes.build(owner.open(region.scope), "what Theme renders", props.render)
 	if not ok then
 		error(slot, 0)
@@ -232,4 +293,4 @@ local function merge(...: any): any
 	return merged
 end
 
-return { Theme = Theme, merge = merge }
+return { Theme = Theme, merge = merge, set_display_scale = set_display_scale }

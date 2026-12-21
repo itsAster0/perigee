@@ -248,6 +248,7 @@ fields! {
     }
     Theme {
         THEME = 0xA001 "theme" scopes;
+        DISPLAY_SCALE = 0xA002 "display_scale" number(0.5, 3.0, 1.0);
     }
 }
 

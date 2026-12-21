@@ -191,11 +191,18 @@ pub fn write(lua: &Lua, value: &Value) -> mlua::Result<LuaValue> {
 }
 
 /// The parts of the environment that scripts can read. `lua/std/env.luau` expects these names.
-pub fn environment(env: &Env) -> Value {
+pub fn environment(
+    env: &Env,
+    system_density: f32,
+    display_scale: f32,
+    platform: perigee_types::schema::Platform,
+) -> Value {
     use perigee_types::env::Contrast;
 
     let insets = &env.insets_px;
     let logical = |px: i32| Value::Number(f64::from(px.max(0)) / f64::from(env.density.max(0.1)));
+    let smallest_px = env.viewport_px.0.min(env.viewport_px.1).max(0);
+    let smallest_width = f64::from(smallest_px) / f64::from(system_density.max(0.1));
     let contrast = match env.contrast {
         Contrast::Standard => "standard",
         Contrast::Medium => "medium",
@@ -222,6 +229,9 @@ pub fn environment(env: &Env) -> Value {
         ),
         ("viewport_width", logical(env.viewport_px.0)),
         ("viewport_height", logical(env.viewport_px.1)),
+        ("smallest_width", Value::Number(smallest_width)),
+        ("platform", platform.name().into()),
+        ("display_scale", Value::Number(f64::from(display_scale))),
         (
             "insets",
             Value::record([
@@ -331,11 +341,15 @@ mod tests {
             density: 2.0,
             ..Env::default()
         };
-        let Value::Record(fields) = environment(&env) else {
+        let Value::Record(fields) =
+            environment(&env, 2.0, 1.0, perigee_types::schema::Platform::Android)
+        else {
             panic!("record");
         };
         assert_eq!(fields.get("width"), Some(&Value::Number(0.0)));
         assert_eq!(fields.get("height"), Some(&Value::Number(0.0)));
+        assert_eq!(fields.get("smallest_width"), Some(&Value::Number(50.0)));
+        assert_eq!(fields.get("platform"), Some(&Value::Str("android".into())));
     }
 
     #[test]

@@ -13,7 +13,8 @@ use perigee_sdk::{
     CancelFlag, ContextKind, ContextScope, DesignSelection, GrantSet, LifecycleEvent, Reply,
 };
 use perigee_types::error::{Diagnostic, FaultCode, Phase};
-use perigee_types::schema::{ComponentSpec, ComponentTable, EventSpec, Kind};
+use perigee_types::schema::{ComponentSpec, ComponentTable, EventSpec, Kind, Platform};
+use perigee_types::shared;
 use perigee_types::text::MetricsKey;
 use perigee_types::wire::{Batch, Changes, EnvUpdate, Event, Op, Snapshot, Target, ToRenderer};
 use perigee_types::{
@@ -153,6 +154,11 @@ pub(crate) struct Surface {
     tasks: TaskTable,
     streams: StreamTable,
     pending_stream_events: VecDeque<ReadyStreamEvent>,
+    /// Unmodified host environment (original system density).
+    host_env: Arc<Env>,
+    /// Reactive surface-root display density multiplier (clamped to `0.5..=3.0`, default `1.0`).
+    display_scale: f32,
+    /// Effective environment (`host_env` with `density = host_env.density * display_scale`).
     env: Arc<Env>,
     env_rev: EnvRev,
     last_input: RetainedInput,
@@ -258,6 +264,7 @@ impl Surface {
             ports.workers.budgets().clone(),
         );
         let handles = HandleTable::new(limits.handles_per_context, ports.handles.clone());
+        let host_env = Arc::new(arrival.env);
         let mut surface = Self {
             vm,
             tree: Tree::new(components.clone(), ui),
@@ -275,7 +282,9 @@ impl Surface {
             tasks: TaskTable::default(),
             streams: StreamTable::new(arrival.context_gen),
             pending_stream_events: VecDeque::new(),
-            env: Arc::new(arrival.env),
+            host_env: host_env.clone(),
+            display_scale: 1.0,
+            env: host_env,
             env_rev: EnvRev::default(),
             last_input: RetainedInput::default(),
             selection,
@@ -405,7 +414,9 @@ impl Surface {
             tasks: TaskTable::default(),
             streams: StreamTable::new(context_gen),
             pending_stream_events: VecDeque::new(),
-            env: self.env.clone(),
+            host_env: self.host_env.clone(),
+            display_scale: 1.0,
+            env: self.host_env.clone(),
             env_rev: self.env_rev,
             last_input: self.last_input.clone(),
             selection: self.selection.clone(),
@@ -898,20 +909,23 @@ impl Surface {
         self.layout_due |= !link.ready;
         link.ready = true;
         self.env_rev = update.env_rev;
-        let key = metrics_key_for(&update.env, selection_id);
+        let next_host_env = Arc::new(update.env);
+        let next_effective = effective_env(&next_host_env, self.display_scale);
+        let key = metrics_key_for(&next_effective, selection_id);
         link.env_keys.insert(update.env_rev, key);
         while link.env_keys.len() > MAX_ENV_KEYS {
             link.env_keys.pop_first();
         }
-        if *self.env != update.env {
-            let layout_env_changed = self.env.viewport_px != update.env.viewport_px
-                || self.env.insets_px != update.env.insets_px
-                || self.env.density != update.env.density
-                || self.env.font_scale != update.env.font_scale
-                || self.env.locale != update.env.locale
-                || self.env.rtl != update.env.rtl
-                || self.env.font_rev != update.env.font_rev
-                || self.env.metrics != update.env.metrics;
+        let host_changed = *self.host_env != *next_host_env;
+        if host_changed || *self.env != *next_effective {
+            let layout_env_changed = self.env.viewport_px != next_effective.viewport_px
+                || self.env.insets_px != next_effective.insets_px
+                || self.env.density != next_effective.density
+                || self.env.font_scale != next_effective.font_scale
+                || self.env.locale != next_effective.locale
+                || self.env.rtl != next_effective.rtl
+                || self.env.font_rev != next_effective.font_rev
+                || self.env.metrics != next_effective.metrics;
             if layout_env_changed {
                 self.island_relayouts = 0;
                 self.island_oscillating = false;
@@ -919,7 +933,8 @@ impl Surface {
             // Deliver the new environment revision even for a paint-only change.
             // Script-driven tree changes independently trigger arrange().
             self.layout_due |= layout_env_changed;
-            self.env = Arc::new(update.env);
+            self.host_env = next_host_env;
+            self.env = next_effective;
             let input = ScriptInput::Env(self.env.clone());
             self.enter(ports, |vm, host| vm.dispatch(&input, host))?;
         }
@@ -1144,17 +1159,59 @@ impl Surface {
         ports: &Ports,
         run: impl FnOnce(&mut dyn ScriptVm, &mut dyn Host) -> Result<(), VmFault>,
     ) -> Result<(), VmFault> {
+        let mut next_scale = self.enter_once(ports, run)?;
+        // Propagate reactive display_scale changes into `ui.env` immediately (bounded to prevent
+        // feedback loops if a script computes scale from scaled `width` instead of `smallest_width`).
+        for _ in 0..2 {
+            let Some(requested) = next_scale.take() else {
+                break;
+            };
+            if (requested - self.display_scale).abs() <= 1e-5 {
+                break;
+            }
+            self.display_scale = requested;
+            self.env = effective_env(&self.host_env, self.display_scale);
+            let selection_id = self.selection_id();
+            if let Some(link) = &mut self.link
+                && link.ready
+            {
+                link.env_keys
+                    .insert(self.env_rev, metrics_key_for(&self.env, selection_id));
+            }
+            self.island_relayouts = 0;
+            self.island_oscillating = false;
+            self.layout_due = true;
+            self.snapshot_due = true;
+            let input = ScriptInput::Env(self.env.clone());
+            next_scale = self.enter_once(ports, |vm, host| vm.dispatch(&input, host))?;
+        }
+        Ok(())
+    }
+
+    fn enter_once(
+        &mut self,
+        ports: &Ports,
+        run: impl FnOnce(&mut dyn ScriptVm, &mut dyn Host) -> Result<(), VmFault>,
+    ) -> Result<Option<f32>, VmFault> {
         let span = (
             trace::enter(Stage::Vm, self.mail.id, self.sent.0),
             ports.observers.time(Stage::Vm, &*ports.clock),
         );
         let mut notes = Notes::default();
+        let mut next_display_scale: Option<f32> = None;
         let components = ports.registry.components();
+        let platform = ports.registry.platform();
+        let system_density = self.host_env.density;
+        let display_scale = self.display_scale;
         let attachment = self.link.as_ref().map(|link| link.attachment);
         let mut txn = self.tree.begin();
         let mut turn = Turn {
             txn: &mut txn,
             components,
+            platform,
+            system_density,
+            display_scale,
+            next_display_scale: &mut next_display_scale,
             attachment,
             notes: &mut notes,
             owners: &mut self.owners,
@@ -1187,7 +1244,7 @@ impl Surface {
         if notes.dropped > 0 {
             self.tell(ports, MountEvent::ReportsDropped(notes.dropped));
         }
-        result
+        result.map(|()| next_display_scale)
     }
 
     fn arrange(&mut self, ports: &Ports) {
@@ -1352,6 +1409,15 @@ impl Surface {
             if let Some(layout) = &self.layout {
                 layout.fill(&mut nodes);
             }
+            if (self.display_scale - 1.0).abs() > 1e-5 {
+                let scale_val = PropValue::Number(f64::from(self.display_scale));
+                for node in &mut nodes {
+                    if node.parent.is_none() {
+                        node.props
+                            .insert(shared::id::DISPLAY_SCALE, scale_val.clone());
+                    }
+                }
+            }
             ToRenderer::Snapshot(Snapshot {
                 target,
                 rev,
@@ -1359,12 +1425,33 @@ impl Surface {
                 nodes,
             })
         } else {
+            let mut ops = std::mem::take(&mut self.pending);
+            if (self.display_scale - 1.0).abs() > 1e-5 {
+                let scale_val = PropValue::Number(f64::from(self.display_scale));
+                let mut root_inserts = Vec::new();
+                for op in &ops {
+                    if let Op::Insert {
+                        parent: NodeId(0),
+                        id,
+                        ..
+                    } = op
+                    {
+                        root_inserts.push(*id);
+                    }
+                }
+                for id in root_inserts {
+                    ops.push(Op::Set {
+                        id,
+                        props: BTreeMap::from([(shared::id::DISPLAY_SCALE, scale_val.clone())]),
+                    });
+                }
+            }
             ToRenderer::Batch(Batch {
                 target,
                 base_rev: self.sent,
                 rev,
                 env_rev: self.env_rev,
-                ops: std::mem::take(&mut self.pending),
+                ops,
             })
         };
         let bytes = message.encode();
@@ -1440,11 +1527,19 @@ impl Surface {
         let mut notes = Notes::default();
         let components = ports.registry.components();
         let attachment = self.link.as_ref().map(|link| link.attachment);
+        let mut next_display_scale: Option<f32> = None;
+        let platform = ports.registry.platform();
+        let system_density = self.host_env.density;
+        let display_scale = self.display_scale;
         let mut txn = self.tree.begin();
         {
             let mut turn = Turn {
                 txn: &mut txn,
                 components,
+                platform,
+                system_density,
+                display_scale,
+                next_display_scale: &mut next_display_scale,
                 attachment,
                 notes: &mut notes,
                 owners: &mut self.owners,
@@ -1527,6 +1622,15 @@ fn has_room(pool: &Pool, needs: usize) -> bool {
     pool.limit() - pool.used().min(pool.limit()) >= needs
 }
 
+fn effective_env(host_env: &Arc<Env>, display_scale: f32) -> Arc<Env> {
+    if (display_scale - 1.0).abs() <= 1e-5 {
+        return host_env.clone();
+    }
+    let mut scaled = (**host_env).clone();
+    scaled.density = (host_env.density * display_scale).max(0.1);
+    Arc::new(scaled)
+}
+
 fn metrics_key_for(env: &Env, selection: u64) -> Arc<MetricsKey> {
     Arc::new(MetricsKey {
         density: env.density.into(),
@@ -1571,6 +1675,10 @@ impl Notes {
 struct Turn<'a, 'b> {
     txn: &'a mut Txn<'b>,
     components: &'a ComponentTable,
+    platform: Platform,
+    system_density: f32,
+    display_scale: f32,
+    next_display_scale: &'a mut Option<f32>,
     attachment: Option<AttachmentId>,
     notes: &'a mut Notes,
     owners: &'a mut OwnerTree,
@@ -1907,6 +2015,29 @@ impl Host for Turn<'_, '_> {
 
     fn wall_ms(&self) -> i64 {
         self.clock.wall_ms()
+    }
+
+    fn platform(&self) -> Platform {
+        self.platform
+    }
+
+    fn system_density(&self) -> Option<f32> {
+        Some(self.system_density)
+    }
+
+    fn display_scale(&self) -> f32 {
+        self.next_display_scale.unwrap_or(self.display_scale)
+    }
+
+    fn set_display_scale(&mut self, scale: f32) -> Result<(), HostError> {
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(HostError::new(
+                FaultCode::InvalidArgument,
+                "display_scale must be a positive finite number",
+            ));
+        }
+        *self.next_display_scale = Some(scale.clamp(0.5, 3.0));
+        Ok(())
     }
 }
 

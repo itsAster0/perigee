@@ -36,6 +36,7 @@ public data class SharedProps(
     val group: Boolean = false,
     val live: Live = Live.Off,
     val scopes: List<ColorScope> = emptyList(),
+    val displayScale: Double = 1.0,
 ) {
     public fun set(id: Int, value: PropValue): SharedProps = when (id) {
         0x8201 -> copy(background = value.color())
@@ -62,6 +63,7 @@ public data class SharedProps(
         0x9007 -> copy(group = value.bool())
         0x9008 -> copy(live = value.choice(Live.entries))
         0xA001 -> copy(scopes = value.scopes())
+        0xA002 -> copy(displayScale = value.number())
         in LAYOUT -> this
         else -> throw UnknownPropException("every component", id)
     }
@@ -91,6 +93,7 @@ public data class SharedProps(
         0x9007 -> copy(group = false)
         0x9008 -> copy(live = Live.Off)
         0xA001 -> copy(scopes = emptyList())
+        0xA002 -> copy(displayScale = 1.0)
         in LAYOUT -> this
         else -> throw UnknownPropException("every component", id)
     }

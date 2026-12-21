@@ -41,8 +41,8 @@ public struct TextLayoutKey: Hashable, Sendable {
         self.style = style
         self.ellipsis = ellipsis
         self.maxLines = maxLines
-        self.densityBits = density.bitPattern
-        self.fontScaleBits = fontScale.bitPattern
+        self.densityBits = Double(Float(density)).bitPattern
+        self.fontScaleBits = Double(Float(fontScale)).bitPattern
         self.fontRevision = fontRevision
         self.locale = locale
         self.rtl = rtl
@@ -328,6 +328,7 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
 
     private let lock = NSLock()
     private var traitCollection: UITraitCollection
+    private var baseDensity: Double? = nil
     private var hasRegisteredGeneration: Bool = false
     private var generationOrder: [Int32] = []
     private var generationTraits: [Int32: UITraitCollection] = [:]
@@ -383,6 +384,13 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
                 generationTraits.removeValue(forKey: evicted)
             }
         }
+        lock.unlock()
+    }
+
+    public func setBaseDensity(_ density: Double) {
+        guard density.isFinite, density > 0 else { return }
+        lock.lock()
+        baseDensity = density
         lock.unlock()
     }
 
@@ -546,13 +554,18 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         traits: UITraitCollection,
         align: TextAlign
     ) -> CachedTextLayout {
-        let scale = max(1.0, CGFloat(request.density))
+        lock.lock()
+        let hostBase = baseDensity
+        lock.unlock()
+        let scale = max(1.0, CGFloat(hostBase ?? request.density))
+        let displayScale = max(0.5, min(3.0, CGFloat(request.density) / scale))
+        let effectiveFontScale = max(0.1, request.fontScale) * Double(displayScale)
         let baseFont = resolveFont(
             role: request.style.role,
             size: request.style.size,
             weight: request.style.weight,
             italic: false,
-            fontScale: request.fontScale,
+            fontScale: effectiveFontScale,
             traits: traits,
             tabularNums: key.tabularNums
         )
@@ -561,7 +574,8 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
             spans: request.spans,
             style: request.style,
             baseFont: baseFont,
-            fontScale: request.fontScale,
+            fontScale: effectiveFontScale,
+            displayScale: displayScale,
             rtl: request.rtl,
             align: align,
             traits: traits,
@@ -728,6 +742,7 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         style: TextStyle,
         baseFont: UIFont,
         fontScale: Double,
+        displayScale: CGFloat,
         rtl: Bool,
         align: TextAlign,
         traits: UITraitCollection,
@@ -791,7 +806,7 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
                 attrs[.baselineOffset] = (effectiveLeading - font.lineHeight) * 0.5
             }
             if let tracking = style.tracking {
-                attrs[.kern] = CGFloat(tracking)
+                attrs[.kern] = CGFloat(tracking) * displayScale
             }
             let part = NSAttributedString(string: span.text, attributes: attrs)
             result.append(part)
@@ -824,7 +839,7 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         if let size {
             pointSize = max(1, CGFloat(size * max(0.1, fontScale)))
         } else {
-            pointSize = preferred.pointSize
+            pointSize = max(1, preferred.pointSize * CGFloat(max(0.1, fontScale)))
         }
 
         var font: UIFont

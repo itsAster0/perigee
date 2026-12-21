@@ -38,6 +38,7 @@ const OP_CLOSE_STREAM: i64 = 17;
 const OP_REQUEST_STREAM_SNAPSHOT: i64 = 18;
 const OP_SCHEDULE_TIMER: i64 = 19;
 const OP_WALL_MS: i64 = 20;
+const OP_SET_DISPLAY_SCALE: i64 = 21;
 
 /// Persistent wrappers installed once per VM on `@perigee/ui`. They forward to the single
 /// per-turn scoped dispatcher stored in the private `slot` table.
@@ -63,6 +64,7 @@ t.close_stream = function(stream) return slot[1](17, stream) end
 t.request_stream_snapshot = function(stream) return slot[1](18, stream) end
 t.schedule_timer = function(owner, delay_ms, pause_when_detached) return slot[1](19, owner, delay_ms, pause_when_detached) end
 t.wall_ms = function() return slot[1](20) end
+t.set_display_scale = function(factor) return slot[1](21, factor) end
 "#;
 
 fn bridge_bytecode() -> &'static [u8] {
@@ -355,6 +357,19 @@ fn dispatch_host(
             }
         }
         OP_WALL_MS => (host.borrow().wall_ms() as f64).into_lua_multi(lua),
+        OP_SET_DISPLAY_SCALE => {
+            let factor = next_arg::<f64>(lua, &mut args)?;
+            if !factor.is_finite() || factor <= 0.0 {
+                return answer_multi(
+                    lua,
+                    Err(HostError::new(
+                        FaultCode::InvalidArgument,
+                        "display_scale must be a positive finite number",
+                    )),
+                );
+            }
+            answer_multi(lua, host.borrow_mut().set_display_scale(factor as f32))
+        }
         _ => Err(Error::runtime("unknown host opcode")),
     }
 }

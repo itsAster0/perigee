@@ -17,6 +17,7 @@ export type Space = component.Space
 export type Pair = component.Pair
 export type Span = component.Span
 export type Insets = environment.Insets
+export type Platform = environment.Platform
 
 export type A11y = builtins.A11y
 export type ViewStyle = builtins.ViewStyle
@@ -400,7 +401,11 @@ export type Overrides = {
 	read outline: Pair?,
 }
 
-export type ThemeProps = { read override: Value<Overrides>, read render: () -> Node }
+export type ThemeProps = {
+	read override: Value<Overrides>?,
+	read display_scale: Value<number>?,
+	read render: () -> Node,
+}
 export type ShowProps = { read when: () -> boolean, read render: () -> Node }
 export type ForProps<T> = {
 	read each: () -> { T },
@@ -613,6 +618,7 @@ return table.freeze({
 	on_cleanup = owner.on_cleanup,
 	env = environment.env,
 	insets = environment.env.insets,
+	set_display_scale = theme.set_display_scale :: (factor: number) -> (),
 	has_module = has_module,
 	has_grant = has_grant,
 	call_sync = call_sync,

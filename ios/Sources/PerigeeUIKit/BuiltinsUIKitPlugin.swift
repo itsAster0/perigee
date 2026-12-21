@@ -326,7 +326,7 @@ public final class PerigeeTextView: UIView {
             style: props.textStyle,
             ellipsis: props.ellipsis,
             maxLines: props.maxLines,
-            density: Double(env?.density ?? 1.0),
+            density: surroundings?.effectiveDensity ?? Double(env?.density ?? 1.0),
             fontScale: Double(env?.fontScale ?? 1.0),
             fontRevision: env?.fontRevision ?? 0,
             locale: env?.locale ?? "en",
@@ -523,6 +523,7 @@ public final class PerigeeButtonView: UIButton {
     private var currentProps = ButtonProps()
     private var backdropConfiguredForTonal: Bool = false
     private var backdropInteractive: Bool = true
+    private var displayScale: CGFloat = 1.0
 
     public init(retro: Bool = false) {
         self.isRetro = retro
@@ -593,10 +594,11 @@ public final class PerigeeButtonView: UIButton {
         displayInvalidateCount = 0
     }
 
-    /// Expands hit testing to at least 44×44 pt per Apple HIG even when visual bounds are smaller.
+    /// Expands hit testing to at least 44×44 pt (scaled by displayScale) per Apple HIG.
     public override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        let dx = max(0, (Self.minHitTargetPt - bounds.width) / 2)
-        let dy = max(0, (Self.minHitTargetPt - bounds.height) / 2)
+        let minTarget = Self.minHitTargetPt * displayScale
+        let dx = max(0, (minTarget - bounds.width) / 2)
+        let dy = max(0, (minTarget - bounds.height) / 2)
         let expanded = bounds.insetBy(dx: -dx, dy: -dy)
         return expanded.contains(point)
     }
@@ -730,6 +732,7 @@ public final class PerigeeButtonView: UIButton {
 
     func configure(props: ButtonProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
         currentProps = props
+        displayScale = node.surroundings?.displayScale ?? 1.0
         isEnabled = !props.disabled
         pressHandler = {
             if !props.disabled {
@@ -741,10 +744,11 @@ public final class PerigeeButtonView: UIButton {
         let cornerRadius = resolvedCornerRadius(for: props, boundsSize: bounds.size)
         buttonTitleView.iconName = props.icon
         buttonTitleView.iconFilled = props.checked
-        buttonTitleView.fontSizePt = resolvedFontSize(for: props.size)
-        let borderWidth: CGFloat = isRetro
+        buttonTitleView.fontSizePt = resolvedFontSize(for: props.size).map { $0 * displayScale }
+            ?? (displayScale == 1.0 ? nil : 15.0 * displayScale)
+        let borderWidth: CGFloat = (isRetro
             ? (props.variant == .plain ? 0 : 2)
-            : (props.variant == .outlined ? 1 : 0)
+            : (props.variant == .outlined ? 1 : 0)) * displayScale
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -869,6 +873,7 @@ internal func parseStickyIndices(_ raw: String) -> Set<Int> {
 }
 
 public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate {
+    var displayScale: CGFloat = 1.0
     private var refreshHandler: (() -> Void)?
     private var scrollAxis: ScrollAxis = .vertical
     private var stickyIndices: Set<Int> = []
@@ -935,7 +940,8 @@ public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate {
         let dy = Double(current.y - lastReportedOffset.y)
         lastReportedOffset = current
         if dx != 0 || dy != 0 {
-            onScrollHandler?(Double(current.x), Double(current.y), dx, dy)
+            let ds = max(0.5, Double(displayScale))
+            onScrollHandler?(Double(current.x) / ds, Double(current.y) / ds, dx / ds, dy / ds)
         }
     }
 
@@ -1038,6 +1044,7 @@ public final class ScrollUIKitBinding: UIKitComponentBinding {
     public func updateView(_ view: UIView, scope: UIKitNodeScope<ScrollProps>) {
         guard let scroll = view as? PerigeeScrollView else { return }
         let scale = scope.surroundings?.scale ?? 1.0
+        scroll.displayScale = scope.surroundings?.displayScale ?? 1.0
         scroll.alwaysBounceVertical = scope.props.axis == .vertical
         scroll.alwaysBounceHorizontal = scope.props.axis == .horizontal
         scroll.contentInsetAdjustmentBehavior = scope.props.contentInset == .safeArea ? .always : .never

@@ -354,6 +354,7 @@ public final class PerigeeIconView: UIView {
     public let imageView = UIImageView()
     private let fallbackLabel = UILabel()
     private var currentProps: IconProps = IconCodec.shared.initial
+    private var displayScale: CGFloat = 1.0
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -370,7 +371,7 @@ public final class PerigeeIconView: UIView {
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        let side = min(CGFloat(currentProps.size), min(bounds.width, bounds.height))
+        let side = min(CGFloat(currentProps.size) * displayScale, min(bounds.width, bounds.height))
         let f = CGRect(
             x: (bounds.width - side) * 0.5,
             y: (bounds.height - side) * 0.5,
@@ -383,8 +384,9 @@ public final class PerigeeIconView: UIView {
 
     func configure(props: IconProps, theme: UIKitTheme, shared: SharedProps, node: UIKitNode) {
         currentProps = props
+        displayScale = node.surroundings?.displayScale ?? 1.0
         alpha = CGFloat(max(0, min(1, shared.opacity)))
-        let size = CGFloat(max(8, min(256, props.size)))
+        let size = CGFloat(max(8, min(256, props.size))) * displayScale
         if let img = PerigeeIcons.uiImage(named: props.name, filled: props.filled, pointSize: size * 0.85) {
             imageView.image = img
             imageView.isHidden = false

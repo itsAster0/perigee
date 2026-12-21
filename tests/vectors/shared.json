@@ -322,5 +322,11 @@
     "id": 40961,
     "kind": "theme overrides",
     "name": "theme"
+  },
+  {
+    "group": "theme",
+    "id": 40962,
+    "kind": "number",
+    "name": "display_scale"
   }
 ]

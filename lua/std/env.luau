@@ -5,6 +5,7 @@
 local signals = require("@perigee/signals")
 
 export type Contrast = "standard" | "medium" | "high"
+export type Platform = "android" | "ios" | "web"
 
 export type Insets = {
 	read top: number,
@@ -25,6 +26,9 @@ local width, set_width = signals.signal(0)
 local height, set_height = signals.signal(0)
 local viewport_width, set_viewport_width = signals.signal(0)
 local viewport_height, set_viewport_height = signals.signal(0)
+local smallest_width, set_smallest_width = signals.signal(0)
+local platform, set_platform = signals.signal("android" :: Platform)
+local display_scale, set_display_scale = signals.signal(1)
 local insets, set_insets = signals.signal(ZERO_INSETS)
 local font_scale, set_font_scale = signals.signal(1)
 local locale, set_locale = signals.signal("en")
@@ -41,6 +45,19 @@ local function update(env: any)
 	set_height(env.height)
 	set_viewport_width(if env.viewport_width ~= nil then env.viewport_width else env.width)
 	set_viewport_height(if env.viewport_height ~= nil then env.viewport_height else env.height)
+	if env.smallest_width ~= nil then
+		set_smallest_width(env.smallest_width)
+	else
+		local vw = if env.viewport_width ~= nil then env.viewport_width else env.width
+		local vh = if env.viewport_height ~= nil then env.viewport_height else env.height
+		set_smallest_width(math.min(vw, vh))
+	end
+	if env.platform ~= nil then
+		set_platform(env.platform)
+	end
+	if env.display_scale ~= nil then
+		set_display_scale(env.display_scale)
+	end
 	local raw_insets = env.insets
 	if raw_insets ~= nil then
 		local t = raw_insets.top or 0
@@ -79,6 +96,9 @@ return {
 		height = height,
 		viewport_width = viewport_width,
 		viewport_height = viewport_height,
+		smallest_width = smallest_width,
+		platform = platform,
+		display_scale = display_scale,
 		insets = insets,
 		font_scale = font_scale,
 		locale = locale,
