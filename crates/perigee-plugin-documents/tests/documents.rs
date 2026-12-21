@@ -1059,3 +1059,275 @@ end
         .expect("read after revoke");
     wait_for(&mut manual, &mut last_rev, &mut latest, "denied");
 }
+
+struct RecordingExporter {
+    exported: Mutex<Vec<(String, String, usize)>>,
+}
+
+impl perigee_sdk::FileExporter for RecordingExporter {
+    fn export_file(
+        &self,
+        file: &perigee_sdk::ResolvedFile,
+        bytes: &[u8],
+        _cancel: &perigee_sdk::CancelFlag,
+    ) -> Result<bool, perigee_sdk::FileStoreError> {
+        let len = if bytes.is_empty() {
+            file.info.size_bytes as usize
+        } else {
+            bytes.len()
+        };
+        lock(&self.exported).push((file.info.id.clone(), file.info.name.clone(), len));
+        Ok(true)
+    }
+}
+
+#[test]
+fn files_module_import_write_list_read_rename_export_delete_and_persistence() {
+    let dir = std::env::temp_dir().join(format!("perigee_files_e2e_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let local_store = Arc::new(perigee_sdk::LocalFileStore::new(&dir).expect("local store"));
+    let exporter = Arc::new(RecordingExporter {
+        exported: Mutex::new(Vec::new()),
+    });
+
+    let mock = Arc::new(MockDocumentPicker::new());
+    mock.push_document(PickedDocument {
+        name: "/private/Report.pdf".to_owned(),
+        mime_type: "application/pdf".to_owned(),
+        bytes: b"%PDF-1.7\x00\xffBODY".to_vec(),
+    });
+
+    let source = r#"
+local ui = require("@perigee/std")
+local documents = require("@perigee/documents")
+local files = require("@perigee/files")
+
+return function()
+    local status, set_status = ui.signal("pending")
+
+    ui.spawn(function()
+        local doc = ui.await(documents.pick({ mime_types = { "application/pdf" } }))
+        assert(doc ~= nil, "expected picked doc")
+        local imported = ui.await(files.import({
+            document = doc,
+            folder = "docs",
+            name = "Report.pdf",
+        }))
+        documents.close({ document = doc })
+
+        local txt = ui.await(files.write({
+            folder = "docs",
+            name = "notes.txt",
+            text = "hello world",
+        }))
+
+        local raw_buf = buffer.create(3)
+        buffer.writeu8(raw_buf, 0, 0x00)
+        buffer.writeu8(raw_buf, 1, 0xab)
+        buffer.writeu8(raw_buf, 2, 0xff)
+        local bin = ui.await(files.write({
+            folder = "bin",
+            name = "blob.bin",
+            bytes = raw_buf,
+        }))
+
+        local docs_list = files.list({ folder = "docs" })
+        local read_back = ui.await(files.read({ id = bin.id }))
+        local read_ok = buffer.len(read_back) == 3
+            and buffer.readu8(read_back, 0) == 0x00
+            and buffer.readu8(read_back, 1) == 0xab
+            and buffer.readu8(read_back, 2) == 0xff
+
+        local renamed = files.rename({ id = txt.id, name = "renamed.txt" })
+        local info_after = files.info({ id = txt.id })
+        local exported = ui.await(files.export({ id = imported.id }))
+        local deleted = files.delete({ id = bin.id })
+        local after_del = files.info({ id = bin.id })
+
+        set_status(
+            "FILES:"
+                .. tostring(#docs_list)
+                .. ":" .. imported.name
+                .. ":" .. imported.mime_type
+                .. ":" .. tostring(imported.size_bytes)
+                .. ":" .. tostring(read_ok)
+                .. ":" .. tostring(renamed and info_after ~= nil and info_after.name == "renamed.txt")
+                .. ":" .. tostring(exported)
+                .. ":" .. tostring(deleted and after_del == nil)
+        )
+    end)
+
+    return ui.View({
+        ui.Text({ text = status }),
+    })
+end
+"#;
+
+    let manifest = PackManifest {
+        id: "@test/files-app".to_owned(),
+        version: Version::new(1, 0),
+        kind: PackKind::Code,
+        entry: Some("main.luau".to_owned()),
+        api: "0.1..1.0".parse().expect("range"),
+        sdk: VersionRange::compatible(SDK_VERSION),
+        std: "0.1..1.0".parse().expect("range"),
+        components: BTreeMap::from([
+            (
+                "@perigee/view".to_owned(),
+                VersionRange::compatible(Version::new(1, 0)),
+            ),
+            (
+                "@perigee/text".to_owned(),
+                VersionRange::compatible(Version::new(1, 0)),
+            ),
+        ]),
+        modules: BTreeMap::from([
+            (
+                "@perigee/documents".to_owned(),
+                VersionRange::compatible(Version::new(1, 0)),
+            ),
+            (
+                "@perigee/files".to_owned(),
+                VersionRange::compatible(Version::new(1, 0)),
+            ),
+        ]),
+        optional: BTreeMap::new(),
+        grants: vec![
+            "documents.pick".to_owned(),
+            "files.read".to_owned(),
+            "files.write".to_owned(),
+            "files.export".to_owned(),
+        ],
+        files: vec![],
+    };
+    let pack_bytes = bundle(
+        "@test/files-app",
+        vec![PackSource {
+            manifest,
+            files: vec![("main.luau".to_owned(), source.as_bytes().to_vec())],
+        }],
+    )
+    .encode();
+
+    let sink = Arc::new(Sink::default());
+    let grants = [
+        "documents.pick",
+        "files.read",
+        "files.write",
+        "files.export",
+    ];
+    let policy = GrantPolicy::deny_all().allow("@test/files-app", grants);
+    let admission = Admission::new(Limits::default()).expect("limits");
+    let engine = EngineBuilder::new(EngineConfig {
+        admission,
+        platform: Platform::Android,
+        renderer: Some(default_renderer()),
+        debug: false,
+    })
+    .grant_policy(policy)
+    .vm_factory(LuauFactory::new())
+    .text_port(Arc::new(FakeMeasurer::default()))
+    .batch_sink(sink.clone())
+    .observer(Arc::new(NoopObserver))
+    .clock(Arc::new(ManualClock::new()))
+    .plugin(Components)
+    .plugin(BundledAssets::new(pack_bytes))
+    .plugin(
+        DocumentsPlugin::builder(mock)
+            .file_store(local_store.clone())
+            .file_exporter(exporter.clone())
+            .build(),
+    )
+    .provider("@perigee/bundled")
+    .build()
+    .expect("build engine");
+
+    let mut manual = engine.manual();
+    let loaded = manual
+        .handle
+        .load_bundle(&BTreeMap::new())
+        .expect("load bundle");
+    let grant_set = GrantSet::try_from_iter(grants).expect("grants");
+    let mount = manual
+        .handle
+        .mount_with_grants(
+            MountRequest {
+                surface: SurfaceId(1),
+                kind: MountKind::Ui,
+                bundle: loaded,
+                env: test_env(),
+                input: None,
+            },
+            grant_set,
+        )
+        .expect("mount");
+    let target = Target {
+        surface: mount.surface,
+        mount_gen: mount.mount_gen,
+        attachment: AttachmentId(1),
+    };
+    manual
+        .handle
+        .send(ToEngine::Control(Control {
+            target,
+            kind: ControlKind::Attach,
+            seen: Rev(0),
+        }))
+        .expect("attach");
+    manual
+        .handle
+        .send(ToEngine::Env(EnvUpdate {
+            target,
+            env_rev: EnvRev(1),
+            env: test_env(),
+        }))
+        .expect("env");
+
+    let mut latest = String::new();
+    for _ in 0..50_000 {
+        manual.settle();
+        for msg in sink.take(target) {
+            match msg {
+                ToRenderer::Snapshot(snap) => {
+                    for node in snap.nodes {
+                        if let Some(PropValue::Str(s)) = node.props.get(&components::text::TEXT) {
+                            latest = s.to_string();
+                        }
+                    }
+                }
+                ToRenderer::Batch(batch) => {
+                    for op in batch.ops {
+                        if let Op::SetText { prop, text, .. } = op
+                            && prop == components::text::TEXT
+                        {
+                            latest = text;
+                        }
+                    }
+                }
+            }
+        }
+        if latest.starts_with("FILES:") {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        latest,
+        "FILES:2:Report.pdf:application/pdf:14:true:true:true:true"
+    );
+    assert_eq!(lock(&exporter.exported).len(), 1);
+
+    // Simulate app restart: reopen LocalFileStore and verify Report.pdf + renamed.txt persist.
+    drop(manual);
+    drop(local_store);
+    let reopened = perigee_sdk::LocalFileStore::new(&dir).expect("reopen");
+    let persisted = perigee_sdk::FileStore::list(&reopened, Some("docs")).expect("list");
+    assert_eq!(persisted.len(), 2);
+    assert!(
+        persisted
+            .iter()
+            .any(|f| f.name == "Report.pdf" && f.size_bytes == 14)
+    );
+    assert!(persisted.iter().any(|f| f.name == "renamed.txt"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

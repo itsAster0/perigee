@@ -1,0 +1,233 @@
+package dev.perigee.view
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ContentValues
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.MediaStore
+import java.io.File
+import java.io.FileInputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Lightweight host helper implementing Android OS system actions (`@perigee/system`) and
+ * MediaStore export (`@perigee/files` `export`) with zero third-party dependencies:
+ * - `openFile`: launches `Intent.ACTION_VIEW` with a `content://` FileProvider URI and read grant,
+ *   returning `false` when no installed app can handle the file.
+ * - `share`: launches the OS share chooser for text, a single file, or multiple files.
+ * - `openUrl`: launches the browser, or Chrome Custom Tabs (`android.support.customtabs.extra.SESSION`)
+ *   with automatic browser fallback when `inApp == true`.
+ * - `exportToDownloads`: streams a stored file into `MediaStore.Downloads` (API 29+).
+ */
+class AndroidSystemActions(
+    private val activity: Activity,
+    private val fileProviderAuthority: String,
+    private val uriProvider: (File) -> Uri = { file -> resolveFileProviderUri(activity, fileProviderAuthority, file) },
+) {
+    /**
+     * Opens [file] in an external viewer via `Intent.ACTION_VIEW`. Returns `false` when no app on
+     * the device can handle [mimeType]. Safe to call from a Rust worker thread.
+     */
+    fun openFile(file: File, mimeType: String): Boolean {
+        if (!file.exists()) return false
+        val uri = runCatching { uriProvider(file) }.getOrNull() ?: return false
+        val intent = buildOpenFileIntent(uri, mimeType)
+        return runOnUiAndWait {
+            val pm = activity.packageManager
+            if (intent.resolveActivity(pm) == null) {
+                false
+            } else {
+                runCatching {
+                    activity.startActivity(intent)
+                    true
+                }.getOrDefault(false)
+            }
+        }
+    }
+
+    /**
+     * Opens the Android share sheet for [files] (pairs of `(File, mimeType)`), optional [text],
+     * and optional chooser [title]. Returns `true` if the share sheet was launched.
+     */
+    fun share(
+        files: List<Pair<File, String>> = emptyList(),
+        text: String? = null,
+        title: String? = null,
+    ): Boolean {
+        val resolvedUris = ArrayList<Pair<Uri, String>>(files.size)
+        for ((file, mime) in files) {
+            if (!file.exists()) return false
+            val uri = runCatching { uriProvider(file) }.getOrNull() ?: return false
+            resolvedUris += uri to mime
+        }
+        val shareIntent = buildShareIntent(resolvedUris, text, title) ?: return false
+        val chooser = Intent.createChooser(shareIntent, title)
+        return runOnUiAndWait {
+            runCatching {
+                activity.startActivity(chooser)
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    /**
+     * Opens [url] in the system browser, or in a Custom Tab when [inApp] is `true` (falling back
+     * to the system browser if no Custom Tabs provider is installed).
+     */
+    fun openUrl(url: String, inApp: Boolean = false): Boolean {
+        val intent = buildOpenUrlIntent(url, inApp) ?: return false
+        return runOnUiAndWait {
+            runCatching {
+                activity.startActivity(intent)
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    /**
+     * Copies [file] into user-visible `MediaStore.Downloads` (Android 10+ / API 29+).
+     * Returns `true` on success, `false` on older API levels or I/O failure.
+     */
+    fun exportToDownloads(file: File, displayName: String, mimeType: String): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !file.exists()) return false
+        val resolver = activity.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeType.ifBlank { "application/octet-stream" })
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return false
+        return runCatching {
+            resolver.openOutputStream(uri)?.use { out ->
+                FileInputStream(file).use { input ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                    }
+                    out.flush()
+                }
+            } ?: error("unable to open MediaStore output stream")
+            val finish = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+            resolver.update(uri, finish, null, null)
+            true
+        }.getOrElse {
+            runCatching { resolver.delete(uri, null, null) }
+            false
+        }
+    }
+
+    private fun runOnUiAndWait(action: () -> Boolean): Boolean {
+        val result = AtomicBoolean(false)
+        val latch = CountDownLatch(1)
+        activity.runOnUiThread {
+            try {
+                result.set(action())
+            } finally {
+                latch.countDown()
+            }
+        }
+        latch.await(15L, TimeUnit.SECONDS)
+        return result.get()
+    }
+
+    companion object {
+        private const val EXTRA_CUSTOM_TABS_SESSION = "android.support.customtabs.extra.SESSION"
+
+        internal fun commonMimeType(mimes: List<String>): String {
+            val cleaned = mimes.map(String::trim).filter(String::isNotEmpty)
+            if (cleaned.isEmpty()) return "*/*"
+            val first = cleaned[0]
+            if (cleaned.all { it.equals(first, ignoreCase = true) }) return first
+            val prefix = first.substringBefore('/', "")
+            if (prefix.isNotEmpty() && cleaned.all { it.substringBefore('/', "").equals(prefix, ignoreCase = true) }) {
+                return "$prefix/*"
+            }
+            return "*/*"
+        }
+
+        internal fun buildOpenFileIntent(uri: Uri, mimeType: String): Intent =
+            Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mimeType.ifBlank { "*/*" })
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+
+        internal fun buildShareIntent(
+            files: List<Pair<Uri, String>>,
+            text: String?,
+            title: String?,
+        ): Intent? {
+            if (files.isEmpty() && text.isNullOrEmpty()) return null
+            return when (files.size) {
+                0 -> Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, text)
+                    if (!title.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, title)
+                }
+                1 -> {
+                    val (uri, mime) = files[0]
+                    Intent(Intent.ACTION_SEND).apply {
+                        type = mime.ifBlank { "*/*" }
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        if (!text.isNullOrEmpty()) putExtra(Intent.EXTRA_TEXT, text)
+                        if (!title.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, title)
+                        clipData = ClipData.newRawUri(title ?: "file", uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                }
+                else -> {
+                    val uris = ArrayList<Uri>(files.size)
+                    val mimes = ArrayList<String>(files.size)
+                    var clip: ClipData? = null
+                    for ((uri, mime) in files) {
+                        uris += uri
+                        mimes += mime
+                        if (clip == null) {
+                            clip = ClipData.newRawUri(title ?: "files", uri)
+                        } else {
+                            clip.addItem(ClipData.Item(uri))
+                        }
+                    }
+                    Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                        type = commonMimeType(mimes)
+                        putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                        if (!text.isNullOrEmpty()) putExtra(Intent.EXTRA_TEXT, text)
+                        if (!title.isNullOrBlank()) putExtra(Intent.EXTRA_SUBJECT, title)
+                        clipData = clip
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                }
+            }
+        }
+
+        internal fun buildOpenUrlIntent(url: String, inApp: Boolean): Intent? {
+            val trimmed = url.trim()
+            if (trimmed.isEmpty()) return null
+            val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return null
+            return Intent(Intent.ACTION_VIEW, uri).apply {
+                if (inApp) {
+                    val extras = Bundle().apply { putBinder(EXTRA_CUSTOM_TABS_SESSION, null) }
+                    putExtras(extras)
+                }
+            }
+        }
+
+        private fun resolveFileProviderUri(activity: Activity, authority: String, file: File): Uri {
+            // Invoke androidx.core.content.FileProvider reflectively so perigee-view stays zero-dependency.
+            val providerClass = Class.forName("androidx.core.content.FileProvider")
+            val method = providerClass.getMethod(
+                "getUriForFile",
+                android.content.Context::class.java,
+                String::class.java,
+                File::class.java,
+            )
+            return method.invoke(null, activity, authority, file) as Uri
+        }
+    }
+}

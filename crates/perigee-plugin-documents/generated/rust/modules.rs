@@ -310,7 +310,7 @@ impl<T: ModuleValue> Sender<T> {
 }
 /// Every module descriptor of this plugin.
 pub fn modules() -> Vec<ModuleSpec> {
-    vec![spec_documents(), spec_spreadsheets()]
+    vec![spec_documents(), spec_files(), spec_spreadsheets()]
 }
 
 pub fn spec_documents() -> ModuleSpec {
@@ -467,6 +467,423 @@ impl<T: DocumentsModule> Module for DocumentsAdapter<T> {
             documents::OP_PICK => (OpMode::Async, Reply::Pending(self.0.pick(cx, ModuleValue::from_module_value(args)?)?.0)),
             documents::OP_INFO => (OpMode::Sync, Reply::Ready(self.0.info(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
             documents::OP_CLOSE => (OpMode::Sync, Reply::Ready(self.0.close(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            _ => return Err(ModuleFault::invalid_argument("unknown op")),
+        };
+        if !reply.matches_mode(expected) {
+            return Err(ModuleFault::internal("reply mode mismatch"));
+        }
+        Ok(reply)
+    }
+
+    fn on_session_change(&mut self, session: SessionGen) {
+        self.0.on_session_change(session);
+    }
+}
+
+pub fn spec_files() -> ModuleSpec {
+    files::spec()
+}
+
+/// App-owned sandboxed file store using opaque file IDs (never exposing raw filesystem paths to Luau). Supports importing picked documents, writing text/binary buffers, listing, reading, renaming, deleting, and optional OS export.
+pub mod files {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/files";
+    pub const SCRIPT: &str = include_str!("../luau/files.luau");
+    pub const OP_IMPORT: OpId = OpId(1);
+    pub const OP_WRITE: OpId = OpId(2);
+    pub const OP_LIST: OpId = OpId(3);
+    pub const OP_INFO: OpId = OpId(4);
+    pub const OP_READ: OpId = OpId(5);
+    pub const OP_RENAME: OpId = OpId(6);
+    pub const OP_DELETE: OpId = OpId(7);
+    pub const OP_EXPORT: OpId = OpId(8);
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ImportArgs {
+        pub document: HandleRef,
+        pub folder: Option<String>,
+        pub name: Option<String>,
+    }
+    impl ModuleValue for ImportArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                document: decode_handle(fields.remove("document").ok_or_else(invalid)?, handle_kind_hash("@perigee/documents", "document"))?,
+                folder: ModuleValue::from_module_value(fields.remove("folder").unwrap_or(Value::Null))?,
+                name: ModuleValue::from_module_value(fields.remove("name").unwrap_or(Value::Null))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("document".to_owned(), encode_handle(self.document, handle_kind_hash("@perigee/documents", "document"))?);
+            if let Some(value) = self.folder { fields.insert("folder".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.name { fields.insert("name".to_owned(), value.into_module_value()?); }
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ImportResult {
+        pub folder: String,
+        pub id: String,
+        pub mime_type: String,
+        pub modified_ms: i64,
+        pub name: String,
+        pub size_bytes: i64,
+    }
+    impl ModuleValue for ImportResult {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                folder: ModuleValue::from_module_value(fields.remove("folder").ok_or_else(invalid)?)?,
+                id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
+                mime_type: ModuleValue::from_module_value(fields.remove("mime_type").ok_or_else(invalid)?)?,
+                modified_ms: ModuleValue::from_module_value(fields.remove("modified_ms").ok_or_else(invalid)?)?,
+                name: ModuleValue::from_module_value(fields.remove("name").ok_or_else(invalid)?)?,
+                size_bytes: ModuleValue::from_module_value(fields.remove("size_bytes").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("folder".to_owned(), self.folder.into_module_value()?);
+            fields.insert("id".to_owned(), self.id.into_module_value()?);
+            fields.insert("mime_type".to_owned(), self.mime_type.into_module_value()?);
+            fields.insert("modified_ms".to_owned(), self.modified_ms.into_module_value()?);
+            fields.insert("name".to_owned(), self.name.into_module_value()?);
+            fields.insert("size_bytes".to_owned(), self.size_bytes.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct WriteArgs {
+        pub bytes: Option<Vec<u8>>,
+        pub folder: Option<String>,
+        pub mime_type: Option<String>,
+        pub name: String,
+        pub text: Option<String>,
+    }
+    impl ModuleValue for WriteArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                bytes: ModuleValue::from_module_value(fields.remove("bytes").unwrap_or(Value::Null))?,
+                folder: ModuleValue::from_module_value(fields.remove("folder").unwrap_or(Value::Null))?,
+                mime_type: ModuleValue::from_module_value(fields.remove("mime_type").unwrap_or(Value::Null))?,
+                name: ModuleValue::from_module_value(fields.remove("name").ok_or_else(invalid)?)?,
+                text: ModuleValue::from_module_value(fields.remove("text").unwrap_or(Value::Null))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.bytes { fields.insert("bytes".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.folder { fields.insert("folder".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.mime_type { fields.insert("mime_type".to_owned(), value.into_module_value()?); }
+            fields.insert("name".to_owned(), self.name.into_module_value()?);
+            if let Some(value) = self.text { fields.insert("text".to_owned(), value.into_module_value()?); }
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct WriteResult {
+        pub folder: String,
+        pub id: String,
+        pub mime_type: String,
+        pub modified_ms: i64,
+        pub name: String,
+        pub size_bytes: i64,
+    }
+    impl ModuleValue for WriteResult {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                folder: ModuleValue::from_module_value(fields.remove("folder").ok_or_else(invalid)?)?,
+                id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
+                mime_type: ModuleValue::from_module_value(fields.remove("mime_type").ok_or_else(invalid)?)?,
+                modified_ms: ModuleValue::from_module_value(fields.remove("modified_ms").ok_or_else(invalid)?)?,
+                name: ModuleValue::from_module_value(fields.remove("name").ok_or_else(invalid)?)?,
+                size_bytes: ModuleValue::from_module_value(fields.remove("size_bytes").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("folder".to_owned(), self.folder.into_module_value()?);
+            fields.insert("id".to_owned(), self.id.into_module_value()?);
+            fields.insert("mime_type".to_owned(), self.mime_type.into_module_value()?);
+            fields.insert("modified_ms".to_owned(), self.modified_ms.into_module_value()?);
+            fields.insert("name".to_owned(), self.name.into_module_value()?);
+            fields.insert("size_bytes".to_owned(), self.size_bytes.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ListArgs {
+        pub folder: Option<String>,
+    }
+    impl ModuleValue for ListArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let mut fields = match value {
+                Value::Record(fields) => fields,
+                Value::Null => BTreeMap::new(),
+                _ => return Err(invalid()),
+            };
+            let result = Self {
+                folder: ModuleValue::from_module_value(fields.remove("folder").unwrap_or(Value::Null))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.folder { fields.insert("folder".to_owned(), value.into_module_value()?); }
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ListResultItem {
+        pub folder: String,
+        pub id: String,
+        pub mime_type: String,
+        pub modified_ms: i64,
+        pub name: String,
+        pub size_bytes: i64,
+    }
+    impl ModuleValue for ListResultItem {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                folder: ModuleValue::from_module_value(fields.remove("folder").ok_or_else(invalid)?)?,
+                id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
+                mime_type: ModuleValue::from_module_value(fields.remove("mime_type").ok_or_else(invalid)?)?,
+                modified_ms: ModuleValue::from_module_value(fields.remove("modified_ms").ok_or_else(invalid)?)?,
+                name: ModuleValue::from_module_value(fields.remove("name").ok_or_else(invalid)?)?,
+                size_bytes: ModuleValue::from_module_value(fields.remove("size_bytes").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("folder".to_owned(), self.folder.into_module_value()?);
+            fields.insert("id".to_owned(), self.id.into_module_value()?);
+            fields.insert("mime_type".to_owned(), self.mime_type.into_module_value()?);
+            fields.insert("modified_ms".to_owned(), self.modified_ms.into_module_value()?);
+            fields.insert("name".to_owned(), self.name.into_module_value()?);
+            fields.insert("size_bytes".to_owned(), self.size_bytes.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type ListResult = Vec<ListResultItem>;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct InfoArgs {
+        pub id: String,
+    }
+    impl ModuleValue for InfoArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("id".to_owned(), self.id.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct InfoResultItem {
+        pub folder: String,
+        pub id: String,
+        pub mime_type: String,
+        pub modified_ms: i64,
+        pub name: String,
+        pub size_bytes: i64,
+    }
+    impl ModuleValue for InfoResultItem {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                folder: ModuleValue::from_module_value(fields.remove("folder").ok_or_else(invalid)?)?,
+                id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
+                mime_type: ModuleValue::from_module_value(fields.remove("mime_type").ok_or_else(invalid)?)?,
+                modified_ms: ModuleValue::from_module_value(fields.remove("modified_ms").ok_or_else(invalid)?)?,
+                name: ModuleValue::from_module_value(fields.remove("name").ok_or_else(invalid)?)?,
+                size_bytes: ModuleValue::from_module_value(fields.remove("size_bytes").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("folder".to_owned(), self.folder.into_module_value()?);
+            fields.insert("id".to_owned(), self.id.into_module_value()?);
+            fields.insert("mime_type".to_owned(), self.mime_type.into_module_value()?);
+            fields.insert("modified_ms".to_owned(), self.modified_ms.into_module_value()?);
+            fields.insert("name".to_owned(), self.name.into_module_value()?);
+            fields.insert("size_bytes".to_owned(), self.size_bytes.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type InfoResult = Option<InfoResultItem>;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ReadArgs {
+        pub id: String,
+        pub max_bytes: Option<i64>,
+    }
+    impl ModuleValue for ReadArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
+                max_bytes: ModuleValue::from_module_value(fields.remove("max_bytes").unwrap_or(Value::Null))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("id".to_owned(), self.id.into_module_value()?);
+            if let Some(value) = self.max_bytes { fields.insert("max_bytes".to_owned(), value.into_module_value()?); }
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type ReadResult = Vec<u8>;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct RenameArgs {
+        pub id: String,
+        pub name: String,
+    }
+    impl ModuleValue for RenameArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
+                name: ModuleValue::from_module_value(fields.remove("name").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("id".to_owned(), self.id.into_module_value()?);
+            fields.insert("name".to_owned(), self.name.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type RenameResult = bool;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct DeleteArgs {
+        pub id: String,
+    }
+    impl ModuleValue for DeleteArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("id".to_owned(), self.id.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type DeleteResult = bool;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ExportArgs {
+        pub id: String,
+    }
+    impl ModuleValue for ExportArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("id".to_owned(), self.id.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type ExportResult = bool;
+
+    pub fn spec() -> ModuleSpec {
+        ModuleSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            doc: "App-owned sandboxed file store using opaque file IDs (never exposing raw filesystem paths to Luau). Supports importing picked documents, writing text/binary buffers, listing, reading, renaming, deleting, and optional OS export.".into(),
+            platforms: vec![],
+            grants: vec!["files.read".into()],
+            ops: vec![
+                ModuleOpSpec::new(1, "import", OpMode::Async).doc("Copies an opaque @perigee/documents:document handle into app-owned storage and returns its persisted FileInfo.").grant("files.write"),
+                ModuleOpSpec::new(2, "write", OpMode::Async).doc("Writes raw bytes (buffer) or UTF-8 text into app-owned storage and returns its persisted FileInfo.").grant("files.write"),
+                ModuleOpSpec::new(3, "list", OpMode::Sync).doc("Lists saved files in app-owned storage (optionally filtered to one logical folder), newest first."),
+                ModuleOpSpec::new(4, "info", OpMode::Sync).doc("Returns metadata for one saved file by opaque ID, or nil if not found."),
+                ModuleOpSpec::new(5, "read", OpMode::Async).doc("Reads a saved file's raw bytes into a Luau buffer under the configured read ceiling."),
+                ModuleOpSpec::new(6, "rename", OpMode::Sync).doc("Renames a saved file's display name. Returns true if the file existed.").grant("files.write"),
+                ModuleOpSpec::new(7, "delete", OpMode::Sync).doc("Deletes a saved file from app-owned storage. Returns true if it existed.").grant("files.write"),
+                ModuleOpSpec::new(8, "export", OpMode::Async).doc("Exports a saved file to user-visible OS storage (e.g. Android Downloads / iOS Files) via the configured FileExporter.").grant("files.export"),
+            ],
+            limits: ModuleLimits {
+                max_arg_bytes: 4259840,
+                max_result_bytes: 4259840,
+                max_queue_items: 64,
+                max_queue_bytes: 262144,
+                default_timeout_ms: 60000,
+            },
+        }
+    }
+}
+
+/// App-owned sandboxed file store using opaque file IDs (never exposing raw filesystem paths to Luau). Supports importing picked documents, writing text/binary buffers, listing, reading, renaming, deleting, and optional OS export.
+pub trait FilesModule {
+    /// Copies an opaque @perigee/documents:document handle into app-owned storage and returns its persisted FileInfo.
+    fn import(&mut self, cx: &mut Call<'_>, args: files::ImportArgs) -> Result<Pending<files::ImportResult>, ModuleFault>;
+    /// Writes raw bytes (buffer) or UTF-8 text into app-owned storage and returns its persisted FileInfo.
+    fn write(&mut self, cx: &mut Call<'_>, args: files::WriteArgs) -> Result<Pending<files::WriteResult>, ModuleFault>;
+    /// Lists saved files in app-owned storage (optionally filtered to one logical folder), newest first.
+    fn list(&mut self, cx: &mut Call<'_>, args: files::ListArgs) -> Result<files::ListResult, ModuleFault>;
+    /// Returns metadata for one saved file by opaque ID, or nil if not found.
+    fn info(&mut self, cx: &mut Call<'_>, args: files::InfoArgs) -> Result<files::InfoResult, ModuleFault>;
+    /// Reads a saved file's raw bytes into a Luau buffer under the configured read ceiling.
+    fn read(&mut self, cx: &mut Call<'_>, args: files::ReadArgs) -> Result<Pending<files::ReadResult>, ModuleFault>;
+    /// Renames a saved file's display name. Returns true if the file existed.
+    fn rename(&mut self, cx: &mut Call<'_>, args: files::RenameArgs) -> Result<files::RenameResult, ModuleFault>;
+    /// Deletes a saved file from app-owned storage. Returns true if it existed.
+    fn delete(&mut self, cx: &mut Call<'_>, args: files::DeleteArgs) -> Result<files::DeleteResult, ModuleFault>;
+    /// Exports a saved file to user-visible OS storage (e.g. Android Downloads / iOS Files) via the configured FileExporter.
+    fn export(&mut self, cx: &mut Call<'_>, args: files::ExportArgs) -> Result<Pending<files::ExportResult>, ModuleFault>;
+
+    fn on_session_change(&mut self, _session: SessionGen) {}
+}
+
+pub struct FilesAdapter<T>(pub T);
+
+impl<T: FilesModule> Module for FilesAdapter<T> {
+    fn call(&mut self, cx: &mut Call<'_>, op: OpId, args: Value) -> Result<Reply, ModuleFault> {
+        let (expected, reply) = match op {
+            files::OP_IMPORT => (OpMode::Async, Reply::Pending(self.0.import(cx, ModuleValue::from_module_value(args)?)?.0)),
+            files::OP_WRITE => (OpMode::Async, Reply::Pending(self.0.write(cx, ModuleValue::from_module_value(args)?)?.0)),
+            files::OP_LIST => (OpMode::Sync, Reply::Ready(self.0.list(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            files::OP_INFO => (OpMode::Sync, Reply::Ready(self.0.info(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            files::OP_READ => (OpMode::Async, Reply::Pending(self.0.read(cx, ModuleValue::from_module_value(args)?)?.0)),
+            files::OP_RENAME => (OpMode::Sync, Reply::Ready(self.0.rename(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            files::OP_DELETE => (OpMode::Sync, Reply::Ready(self.0.delete(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            files::OP_EXPORT => (OpMode::Async, Reply::Pending(self.0.export(cx, ModuleValue::from_module_value(args)?)?.0)),
             _ => return Err(ModuleFault::invalid_argument("unknown op")),
         };
         if !reply.matches_mode(expected) {

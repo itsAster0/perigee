@@ -3,7 +3,7 @@
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use perigee_sdk::CancelFlag;
+use perigee_sdk::{CancelFlag, FileWriteSink};
 
 /// Standard HTTP verbs supported by [`HttpTransport`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +29,7 @@ impl HttpMethod {
     }
 }
 
-/// Outbound HTTP request handed to [`HttpTransport::execute`].
+/// Outbound HTTP request handed to [`HttpTransport::execute`] and [`HttpTransport::download`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransportRequest {
     pub method: HttpMethod,
@@ -49,6 +49,15 @@ pub struct TransportResponse {
     pub final_url: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+/// Metadata returned by [`HttpTransport::download`] once streaming finishes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransportDownloadResponse {
+    pub status: u16,
+    pub final_url: String,
+    pub headers: Vec<(String, String)>,
+    pub total_bytes: Option<u64>,
 }
 
 /// Errors produced by an [`HttpTransport`] implementation.
@@ -75,6 +84,9 @@ impl fmt::Display for HttpTransportError {
 
 impl std::error::Error for HttpTransportError {}
 
+/// Progress callback invoked as chunks arrive during [`HttpTransport::download`].
+pub type DownloadProgressFn<'a> = &'a mut dyn FnMut(u64, Option<u64>);
+
 /// Pluggable HTTP execution backend.
 ///
 /// Host apps implement this trait once to connect Perigee to `reqwest`, `ureq`, Android
@@ -85,15 +97,61 @@ pub trait HttpTransport: Send + Sync {
         request: &TransportRequest,
         cancel: &CancelFlag,
     ) -> Result<TransportResponse, HttpTransportError>;
+
+    /// Streams an HTTP response body directly into `sink`, invoking `on_progress(bytes_received, total_bytes)`.
+    ///
+    /// Native transports should override this to stream straight from the network socket to disk
+    /// without buffering the entire payload in memory. The default implementation delegates to
+    /// [`Self::execute`] and writes the body in 64 KiB chunks.
+    fn download(
+        &self,
+        request: &TransportRequest,
+        sink: &mut dyn FileWriteSink,
+        on_progress: DownloadProgressFn<'_>,
+        cancel: &CancelFlag,
+    ) -> Result<TransportDownloadResponse, HttpTransportError> {
+        let response = self.execute(request, cancel)?;
+        let total = Some(response.body.len() as u64);
+        let mut written = 0u64;
+        for chunk in response.body.chunks(64 * 1024) {
+            if cancel.is_cancelled() {
+                return Err(HttpTransportError::Cancelled);
+            }
+            sink.write_chunk(chunk).map_err(|err| match err {
+                perigee_sdk::FileStoreError::LimitExceeded(_) => {
+                    HttpTransportError::ResponseTooLarge(request.max_response_bytes)
+                }
+                other => HttpTransportError::Network(other.to_string()),
+            })?;
+            written = written.saturating_add(chunk.len() as u64);
+            on_progress(written, total);
+        }
+        Ok(TransportDownloadResponse {
+            status: response.status,
+            final_url: response.final_url,
+            headers: response.headers,
+            total_bytes: total,
+        })
+    }
 }
 
 type MockHandler = dyn Fn(&TransportRequest, &CancelFlag) -> Result<TransportResponse, HttpTransportError>
     + Send
     + Sync;
 
+type MockDownloadHandler = dyn Fn(
+        &TransportRequest,
+        &mut dyn FileWriteSink,
+        DownloadProgressFn<'_>,
+        &CancelFlag,
+    ) -> Result<TransportDownloadResponse, HttpTransportError>
+    + Send
+    + Sync;
+
 /// In-memory [`HttpTransport`] recording every executed request for deterministic headless tests.
 pub struct MockHttpTransport {
     handler: Arc<MockHandler>,
+    download_handler: Option<Arc<MockDownloadHandler>>,
     recorded: Mutex<Vec<TransportRequest>>,
 }
 
@@ -107,8 +165,26 @@ impl MockHttpTransport {
     {
         Self {
             handler: Arc::new(handler),
+            download_handler: None,
             recorded: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Configures an explicit streaming download handler for multi-chunk progress/cancel tests.
+    pub fn with_download_handler<F>(mut self, handler: F) -> Self
+    where
+        F: Fn(
+                &TransportRequest,
+                &mut dyn FileWriteSink,
+                DownloadProgressFn<'_>,
+                &CancelFlag,
+            ) -> Result<TransportDownloadResponse, HttpTransportError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.download_handler = Some(Arc::new(handler));
+        self
     }
 
     pub fn recorded_requests(&self) -> Vec<TransportRequest> {
@@ -129,5 +205,43 @@ impl HttpTransport for MockHttpTransport {
             guard.push(request.clone());
         }
         (self.handler)(request, cancel)
+    }
+
+    fn download(
+        &self,
+        request: &TransportRequest,
+        sink: &mut dyn FileWriteSink,
+        on_progress: DownloadProgressFn<'_>,
+        cancel: &CancelFlag,
+    ) -> Result<TransportDownloadResponse, HttpTransportError> {
+        if let Some(custom) = &self.download_handler {
+            {
+                let mut guard = self.recorded.lock().unwrap_or_else(PoisonError::into_inner);
+                guard.push(request.clone());
+            }
+            return custom(request, sink, on_progress, cancel);
+        }
+        let response = self.execute(request, cancel)?;
+        let total = Some(response.body.len() as u64);
+        let mut written = 0u64;
+        for chunk in response.body.chunks(64 * 1024) {
+            if cancel.is_cancelled() {
+                return Err(HttpTransportError::Cancelled);
+            }
+            sink.write_chunk(chunk).map_err(|err| match err {
+                perigee_sdk::FileStoreError::LimitExceeded(_) => {
+                    HttpTransportError::ResponseTooLarge(request.max_response_bytes)
+                }
+                other => HttpTransportError::Network(other.to_string()),
+            })?;
+            written = written.saturating_add(chunk.len() as u64);
+            on_progress(written, total);
+        }
+        Ok(TransportDownloadResponse {
+            status: response.status,
+            final_url: response.final_url,
+            headers: response.headers,
+            total_bytes: total,
+        })
     }
 }

@@ -1,0 +1,49 @@
+{
+  "module": "@perigee/system",
+  "version": "1.0",
+  "doc": "Pluggable OS system actions for sandboxed Luau packs: opening stored files via native viewers, OS share sheets (text and/or multiple stored files), and opening safe URLs in the browser or in-app browser.",
+  "grants": ["system.open"],
+  "limits": {
+    "max_arg_bytes": 65536,
+    "max_result_bytes": 4096,
+    "default_timeout_ms": 30000
+  },
+  "ops": [
+    {
+      "id": 1,
+      "name": "open_file",
+      "mode": "async",
+      "grants": ["system.open", "files.read"],
+      "doc": "Opens a saved app-owned file (by opaque ID) in an external viewer or native preview (Android ACTION_VIEW via FileProvider / iOS UIDocumentInteractionController). Returns false when no app can handle the file.",
+      "args": {
+        "id": "string"
+      },
+      "result": "bool"
+    },
+    {
+      "id": 2,
+      "name": "share",
+      "mode": "async",
+      "grants": ["system.share"],
+      "doc": "Opens the OS share sheet with optional text, title, and/or one or more saved file IDs (requires files.read grant when files is non-empty). Returns true if the share sheet was presented.",
+      "args": {
+        "files": { "optional": { "list": "string" } },
+        "text": { "optional": "string" },
+        "title": { "optional": "string" }
+      },
+      "result": "bool"
+    },
+    {
+      "id": 3,
+      "name": "open_url",
+      "mode": "async",
+      "grants": ["system.open"],
+      "doc": "Opens an allowed URL (http/https by default) in the system browser, or in an in-app browser (Custom Tabs / SFSafariViewController) when in_app is true.",
+      "args": {
+        "url": "string",
+        "in_app": { "optional": "bool" }
+      },
+      "result": "bool"
+    }
+  ]
+}

@@ -1,0 +1,150 @@
+{
+  "module": "@perigee/files",
+  "version": "1.0",
+  "doc": "App-owned sandboxed file store using opaque file IDs (never exposing raw filesystem paths to Luau). Supports importing picked documents, writing text/binary buffers, listing, reading, renaming, deleting, and optional OS export.",
+  "grants": ["files.read"],
+  "limits": {
+    "max_arg_bytes": 4259840,
+    "max_result_bytes": 4259840,
+    "default_timeout_ms": 60000
+  },
+  "ops": [
+    {
+      "id": 1,
+      "name": "import",
+      "mode": "async",
+      "grants": ["files.write"],
+      "doc": "Copies an opaque @perigee/documents:document handle into app-owned storage and returns its persisted FileInfo.",
+      "args": {
+        "document": {
+          "type": "handle",
+          "provider": "@perigee/documents",
+          "resource": "document"
+        },
+        "folder": { "optional": "string" },
+        "name": { "optional": "string" }
+      },
+      "result": {
+        "record": {
+          "id": "string",
+          "folder": "string",
+          "name": "string",
+          "size_bytes": "int",
+          "mime_type": "string",
+          "modified_ms": "int"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "write",
+      "mode": "async",
+      "grants": ["files.write"],
+      "doc": "Writes raw bytes (buffer) or UTF-8 text into app-owned storage and returns its persisted FileInfo.",
+      "args": {
+        "folder": { "optional": "string" },
+        "name": "string",
+        "bytes": { "optional": "bytes" },
+        "text": { "optional": "string" },
+        "mime_type": { "optional": "string" }
+      },
+      "result": {
+        "record": {
+          "id": "string",
+          "folder": "string",
+          "name": "string",
+          "size_bytes": "int",
+          "mime_type": "string",
+          "modified_ms": "int"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "list",
+      "mode": "sync",
+      "doc": "Lists saved files in app-owned storage (optionally filtered to one logical folder), newest first.",
+      "args": {
+        "folder": { "optional": "string" }
+      },
+      "result": {
+        "list": {
+          "record": {
+            "id": "string",
+            "folder": "string",
+            "name": "string",
+            "size_bytes": "int",
+            "mime_type": "string",
+            "modified_ms": "int"
+          }
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "info",
+      "mode": "sync",
+      "doc": "Returns metadata for one saved file by opaque ID, or nil if not found.",
+      "args": {
+        "id": "string"
+      },
+      "result": {
+        "optional": {
+          "record": {
+            "id": "string",
+            "folder": "string",
+            "name": "string",
+            "size_bytes": "int",
+            "mime_type": "string",
+            "modified_ms": "int"
+          }
+        }
+      }
+    },
+    {
+      "id": 5,
+      "name": "read",
+      "mode": "async",
+      "doc": "Reads a saved file's raw bytes into a Luau buffer under the configured read ceiling.",
+      "args": {
+        "id": "string",
+        "max_bytes": { "optional": "int" }
+      },
+      "result": "bytes"
+    },
+    {
+      "id": 6,
+      "name": "rename",
+      "mode": "sync",
+      "grants": ["files.write"],
+      "doc": "Renames a saved file's display name. Returns true if the file existed.",
+      "args": {
+        "id": "string",
+        "name": "string"
+      },
+      "result": "bool"
+    },
+    {
+      "id": 7,
+      "name": "delete",
+      "mode": "sync",
+      "grants": ["files.write"],
+      "doc": "Deletes a saved file from app-owned storage. Returns true if it existed.",
+      "args": {
+        "id": "string"
+      },
+      "result": "bool"
+    },
+    {
+      "id": 8,
+      "name": "export",
+      "mode": "async",
+      "grants": ["files.export"],
+      "doc": "Exports a saved file to user-visible OS storage (e.g. Android Downloads / iOS Files) via the configured FileExporter.",
+      "args": {
+        "id": "string"
+      },
+      "result": "bool"
+    }
+  ]
+}

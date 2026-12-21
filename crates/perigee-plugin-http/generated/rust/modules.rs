@@ -329,6 +329,8 @@ pub mod http {
     pub const OP_EXPORT_COOKIES: OpId = OpId(4);
     pub const OP_IMPORT_COOKIES: OpId = OpId(5);
     pub const OP_CLEAR_COOKIES: OpId = OpId(6);
+    pub const OP_DOWNLOAD: OpId = OpId(7);
+    pub const OP_DOWNLOAD_PROGRESS: OpId = OpId(8);
     #[derive(Clone, Debug, PartialEq)]
     pub struct CreateSessionArgs {
         pub default_headers: Option<BTreeMap<String, String>>,
@@ -636,6 +638,184 @@ pub mod http {
         }
     }
     pub type ClearCookiesResult = bool;
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum DownloadArgsMethod {
+        Get,
+        Post,
+        Put,
+        Patch,
+        Delete,
+        Head,
+    }
+    impl ModuleValue for DownloadArgsMethod {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            match String::from_module_value(value)?.as_str() {
+                "get" => Ok(Self::Get),
+                "post" => Ok(Self::Post),
+                "put" => Ok(Self::Put),
+                "patch" => Ok(Self::Patch),
+                "delete" => Ok(Self::Delete),
+                "head" => Ok(Self::Head),
+                _ => Err(invalid()),
+            }
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            Ok(Value::Str(match self {
+                Self::Get => "get",
+                Self::Post => "post",
+                Self::Put => "put",
+                Self::Patch => "patch",
+                Self::Delete => "delete",
+                Self::Head => "head",
+            }.to_owned()))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct DownloadArgs {
+        pub body: Option<String>,
+        pub body_base64: Option<String>,
+        pub download_id: Option<String>,
+        pub folder: Option<String>,
+        pub follow_redirects: Option<bool>,
+        pub form: Option<BTreeMap<String, String>>,
+        pub headers: Option<BTreeMap<String, String>>,
+        pub method: Option<DownloadArgsMethod>,
+        pub name: Option<String>,
+        pub session: HandleRef,
+        pub timeout_ms: Option<i64>,
+        pub url: String,
+    }
+    impl ModuleValue for DownloadArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                body: ModuleValue::from_module_value(fields.remove("body").unwrap_or(Value::Null))?,
+                body_base64: ModuleValue::from_module_value(fields.remove("body_base64").unwrap_or(Value::Null))?,
+                download_id: ModuleValue::from_module_value(fields.remove("download_id").unwrap_or(Value::Null))?,
+                folder: ModuleValue::from_module_value(fields.remove("folder").unwrap_or(Value::Null))?,
+                follow_redirects: ModuleValue::from_module_value(fields.remove("follow_redirects").unwrap_or(Value::Null))?,
+                form: ModuleValue::from_module_value(fields.remove("form").unwrap_or(Value::Null))?,
+                headers: ModuleValue::from_module_value(fields.remove("headers").unwrap_or(Value::Null))?,
+                method: ModuleValue::from_module_value(fields.remove("method").unwrap_or(Value::Null))?,
+                name: ModuleValue::from_module_value(fields.remove("name").unwrap_or(Value::Null))?,
+                session: decode_handle(fields.remove("session").ok_or_else(invalid)?, handle_kind_hash("@perigee/http", "session"))?,
+                timeout_ms: ModuleValue::from_module_value(fields.remove("timeout_ms").unwrap_or(Value::Null))?,
+                url: ModuleValue::from_module_value(fields.remove("url").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.body { fields.insert("body".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.body_base64 { fields.insert("body_base64".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.download_id { fields.insert("download_id".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.folder { fields.insert("folder".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.follow_redirects { fields.insert("follow_redirects".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.form { fields.insert("form".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.headers { fields.insert("headers".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.method { fields.insert("method".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.name { fields.insert("name".to_owned(), value.into_module_value()?); }
+            fields.insert("session".to_owned(), encode_handle(self.session, handle_kind_hash("@perigee/http", "session"))?);
+            if let Some(value) = self.timeout_ms { fields.insert("timeout_ms".to_owned(), value.into_module_value()?); }
+            fields.insert("url".to_owned(), self.url.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct DownloadResult {
+        pub final_url: String,
+        pub folder: String,
+        pub id: String,
+        pub mime_type: String,
+        pub modified_ms: i64,
+        pub name: String,
+        pub size_bytes: i64,
+        pub status: i64,
+    }
+    impl ModuleValue for DownloadResult {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                final_url: ModuleValue::from_module_value(fields.remove("final_url").ok_or_else(invalid)?)?,
+                folder: ModuleValue::from_module_value(fields.remove("folder").ok_or_else(invalid)?)?,
+                id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
+                mime_type: ModuleValue::from_module_value(fields.remove("mime_type").ok_or_else(invalid)?)?,
+                modified_ms: ModuleValue::from_module_value(fields.remove("modified_ms").ok_or_else(invalid)?)?,
+                name: ModuleValue::from_module_value(fields.remove("name").ok_or_else(invalid)?)?,
+                size_bytes: ModuleValue::from_module_value(fields.remove("size_bytes").ok_or_else(invalid)?)?,
+                status: ModuleValue::from_module_value(fields.remove("status").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("final_url".to_owned(), self.final_url.into_module_value()?);
+            fields.insert("folder".to_owned(), self.folder.into_module_value()?);
+            fields.insert("id".to_owned(), self.id.into_module_value()?);
+            fields.insert("mime_type".to_owned(), self.mime_type.into_module_value()?);
+            fields.insert("modified_ms".to_owned(), self.modified_ms.into_module_value()?);
+            fields.insert("name".to_owned(), self.name.into_module_value()?);
+            fields.insert("size_bytes".to_owned(), self.size_bytes.into_module_value()?);
+            fields.insert("status".to_owned(), self.status.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct DownloadProgressArgs {
+        pub download_id: Option<String>,
+    }
+    impl ModuleValue for DownloadProgressArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let mut fields = match value {
+                Value::Record(fields) => fields,
+                Value::Null => BTreeMap::new(),
+                _ => return Err(invalid()),
+            };
+            let result = Self {
+                download_id: ModuleValue::from_module_value(fields.remove("download_id").unwrap_or(Value::Null))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.download_id { fields.insert("download_id".to_owned(), value.into_module_value()?); }
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct DownloadProgressResult {
+        pub bytes_received: i64,
+        pub done: bool,
+        pub download_id: String,
+        pub total_bytes: Option<i64>,
+        pub url: String,
+    }
+    impl ModuleValue for DownloadProgressResult {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                bytes_received: ModuleValue::from_module_value(fields.remove("bytes_received").ok_or_else(invalid)?)?,
+                done: ModuleValue::from_module_value(fields.remove("done").ok_or_else(invalid)?)?,
+                download_id: ModuleValue::from_module_value(fields.remove("download_id").ok_or_else(invalid)?)?,
+                total_bytes: ModuleValue::from_module_value(fields.remove("total_bytes").unwrap_or(Value::Null))?,
+                url: ModuleValue::from_module_value(fields.remove("url").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("bytes_received".to_owned(), self.bytes_received.into_module_value()?);
+            fields.insert("done".to_owned(), self.done.into_module_value()?);
+            fields.insert("download_id".to_owned(), self.download_id.into_module_value()?);
+            if let Some(value) = self.total_bytes { fields.insert("total_bytes".to_owned(), value.into_module_value()?); }
+            fields.insert("url".to_owned(), self.url.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
 
     pub fn spec() -> ModuleSpec {
         ModuleSpec {
@@ -651,6 +831,8 @@ pub mod http {
                 ModuleOpSpec::new(4, "export_cookies", OpMode::Sync).doc("Exports all cookies currently stored in the session's cookie jar.").grant("http.cookies"),
                 ModuleOpSpec::new(5, "import_cookies", OpMode::Sync).doc("Imports cookies into the session's cookie jar and returns how many were stored.").grant("http.cookies"),
                 ModuleOpSpec::new(6, "clear_cookies", OpMode::Sync).doc("Clears all cookies stored in the session's cookie jar.").grant("http.cookies"),
+                ModuleOpSpec::new(7, "download", OpMode::Async).doc("Streams an HTTP response off-thread directly into the app-owned FileStore using the session's cookie jar, honoring Content-Disposition when name is omitted and supporting cancellation.").grant("http.request").grant("files.write"),
+                ModuleOpSpec::new(8, "download_progress", OpMode::Stream(StreamMode::Ordered)).doc("Subscribes to ordered download progress events (bytes_received, total_bytes, done), optionally filtered to one download_id.").grant("http.request"),
             ],
             limits: ModuleLimits {
                 max_arg_bytes: 1114112,
@@ -677,6 +859,10 @@ pub trait HttpModule {
     fn import_cookies(&mut self, cx: &mut Call<'_>, args: http::ImportCookiesArgs) -> Result<http::ImportCookiesResult, ModuleFault>;
     /// Clears all cookies stored in the session's cookie jar.
     fn clear_cookies(&mut self, cx: &mut Call<'_>, args: http::ClearCookiesArgs) -> Result<http::ClearCookiesResult, ModuleFault>;
+    /// Streams an HTTP response off-thread directly into the app-owned FileStore using the session's cookie jar, honoring Content-Disposition when name is omitted and supporting cancellation.
+    fn download(&mut self, cx: &mut Call<'_>, args: http::DownloadArgs) -> Result<Pending<http::DownloadResult>, ModuleFault>;
+    /// Subscribes to ordered download progress events (bytes_received, total_bytes, done), optionally filtered to one download_id.
+    fn download_progress(&mut self, cx: &mut Call<'_>, args: http::DownloadProgressArgs) -> Result<Stream<http::DownloadProgressResult>, ModuleFault>;
 
     fn on_session_change(&mut self, _session: SessionGen) {}
 }
@@ -692,6 +878,8 @@ impl<T: HttpModule> Module for HttpAdapter<T> {
             http::OP_EXPORT_COOKIES => (OpMode::Sync, Reply::Ready(self.0.export_cookies(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
             http::OP_IMPORT_COOKIES => (OpMode::Sync, Reply::Ready(self.0.import_cookies(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
             http::OP_CLEAR_COOKIES => (OpMode::Sync, Reply::Ready(self.0.clear_cookies(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            http::OP_DOWNLOAD => (OpMode::Async, Reply::Pending(self.0.download(cx, ModuleValue::from_module_value(args)?)?.0)),
+            http::OP_DOWNLOAD_PROGRESS => (OpMode::Stream(StreamMode::Ordered), Reply::Stream(self.0.download_progress(cx, ModuleValue::from_module_value(args)?)?.0)),
             _ => return Err(ModuleFault::invalid_argument("unknown op")),
         };
         if !reply.matches_mode(expected) {

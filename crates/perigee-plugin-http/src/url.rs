@@ -201,3 +201,93 @@ pub fn decode_base64(input: &str) -> Result<Vec<u8>, &'static str> {
     }
     Ok(out)
 }
+
+/// Extracts a filename from an HTTP `Content-Disposition` header, preferring RFC 5987
+/// `filename*=UTF-8''...` over `filename="..."` or unquoted `filename=...`.
+pub fn parse_content_disposition_filename(header: &str) -> Option<String> {
+    let mut ext_name: Option<String> = None;
+    let mut plain_name: Option<String> = None;
+
+    for part in header.split(';').skip(1) {
+        let Some((raw_key, raw_val)) = part.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        let val = raw_val.trim();
+        if key.eq_ignore_ascii_case("filename*") {
+            // RFC 5987 format: charset'language'percent-encoded-value
+            if let Some((_, after_charset)) = val.split_once('\'')
+                && let Some((_, encoded)) = after_charset.split_once('\'')
+                && let Some(decoded) = percent_decode_utf8(encoded.trim_matches('"'))
+                && !decoded.trim().is_empty()
+            {
+                ext_name = Some(decoded);
+            }
+        } else if key.eq_ignore_ascii_case("filename") {
+            let unquoted =
+                if let Some(inner) = val.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+                    unescape_quoted_string(inner)
+                } else {
+                    val.to_owned()
+                };
+            if !unquoted.trim().is_empty() {
+                plain_name = Some(unquoted);
+            }
+        }
+    }
+
+    ext_name.or(plain_name)
+}
+
+/// Extracts the last non-empty decoded path segment from a URL as a fallback download filename.
+pub fn url_fallback_filename(url: &str) -> Option<String> {
+    let without_frag = url.split_once('#').map_or(url, |(b, _)| b);
+    let without_query = without_frag
+        .split_once('?')
+        .map_or(without_frag, |(b, _)| b);
+    let after_scheme = without_query
+        .split_once("://")
+        .map_or(without_query, |(_, rest)| rest);
+    let path = after_scheme.split_once('/').map(|(_, p)| p)?;
+    let last = path.rsplit('/').find(|seg| !seg.is_empty())?;
+    let decoded = percent_decode_utf8(last).unwrap_or_else(|| last.to_owned());
+    let trimmed = decoded.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn unescape_quoted_string(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\'
+            && let Some(escaped) = chars.next()
+        {
+            out.push(escaped);
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn percent_decode_utf8(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16)?;
+            let lo = (bytes[i + 2] as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}

@@ -1876,6 +1876,12 @@ class ViewRendererTest {
         assertTrue(argbLuminance(lightOnDarkTokens.surfaceContainerHighest) > 0.7)
         assertTrue(argbLuminance(lightOnDarkTokens.secondaryContainer) > 0.7)
         assertTrue(lightOnDarkTokens.secondaryContainer != ViewPalette.Dark.tonal)
+
+        // AndroidSystemActions MIME collapsing for multi-file share intents.
+        assertEquals("*/*", AndroidSystemActions.commonMimeType(emptyList()))
+        assertEquals("application/pdf", AndroidSystemActions.commonMimeType(listOf("application/pdf", "application/pdf")))
+        assertEquals("image/*", AndroidSystemActions.commonMimeType(listOf("image/png", "image/jpeg")))
+        assertEquals("*/*", AndroidSystemActions.commonMimeType(listOf("application/pdf", "image/png")))
     }
 
     private val silentLink = object : ViewLink {

@@ -26,16 +26,27 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use perigee_sdk::{
-    Call, CancelFlag, ContextScope, Module, ModuleFactory, Plugin, PluginError, Registrar, Reply,
-    SDK_VERSION,
+    Call, CancelFlag, ContextScope, FileExporter, FileInfo, FileStore, FileStoreError,
+    MemoryFileStore, Module, ModuleFactory, Plugin, PluginError, Registrar, Reply, SDK_VERSION,
+    infer_mime_type,
 };
 use perigee_types::{
     ContextGen, HandleRef, ModuleFault, ModuleSpec, OpId, SessionGen, Value, VersionRange,
 };
 
 use crate::modules::{
-    DocumentsAdapter, DocumentsModule, Pending, SpreadsheetsAdapter, SpreadsheetsModule, documents,
-    spreadsheets,
+    DocumentsAdapter, DocumentsModule, FilesAdapter, FilesModule, Pending, SpreadsheetsAdapter,
+    SpreadsheetsModule, documents, files, spreadsheets,
+};
+
+pub use perigee_sdk::files::{
+    FileStoreLimits, FileWriteSink, LocalFileStore, ResolvedFile, sanitize_file_name,
+    validate_file_id, validate_folder,
+};
+pub use perigee_sdk::{
+    FileExporter as DocumentsFileExporter, FileInfo as StoredFileInfo,
+    FileStore as DocumentsFileStore, FileStoreError as DocumentsFileStoreError,
+    MemoryFileStore as DocumentsMemoryFileStore,
 };
 
 pub use crate::picker::{
@@ -58,6 +69,8 @@ fn bridge_cancel(cancel: &CancelFlag) -> Arc<AtomicBool> {
 /// Builder for [`DocumentsPlugin`].
 pub struct DocumentsPluginBuilder {
     picker: Arc<dyn DocumentPicker>,
+    file_store: Arc<dyn FileStore>,
+    file_exporter: Option<Arc<dyn FileExporter>>,
     max_document_bytes: usize,
     max_handles: usize,
     spreadsheet_limits: SpreadsheetReadLimits,
@@ -67,10 +80,24 @@ impl DocumentsPluginBuilder {
     pub fn new(picker: Arc<dyn DocumentPicker>) -> Self {
         Self {
             picker,
+            file_store: Arc::new(MemoryFileStore::default()),
+            file_exporter: None,
             max_document_bytes: 8 * 1024 * 1024,
             max_handles: 8,
             spreadsheet_limits: SpreadsheetReadLimits::default(),
         }
+    }
+
+    /// Configures the app-owned [`FileStore`] backing `@perigee/files` (default: [`MemoryFileStore`]).
+    pub fn file_store(mut self, store: Arc<dyn FileStore>) -> Self {
+        self.file_store = store;
+        self
+    }
+
+    /// Configures an optional [`FileExporter`] for `files.export` (e.g. Android MediaStore / iOS Files).
+    pub fn file_exporter(mut self, exporter: Arc<dyn FileExporter>) -> Self {
+        self.file_exporter = Some(exporter);
+        self
     }
 
     /// Sets the maximum accepted raw document size in bytes (default: 8 MiB).
@@ -95,6 +122,8 @@ impl DocumentsPluginBuilder {
         DocumentsPlugin {
             shared: Arc::new(DocumentsShared {
                 picker: self.picker,
+                file_store: self.file_store,
+                file_exporter: self.file_exporter,
                 max_document_bytes: self.max_document_bytes,
                 max_handles: self.max_handles,
                 spreadsheet_limits: self.spreadsheet_limits,
@@ -106,6 +135,8 @@ impl DocumentsPluginBuilder {
 
 struct DocumentsShared {
     picker: Arc<dyn DocumentPicker>,
+    file_store: Arc<dyn FileStore>,
+    file_exporter: Option<Arc<dyn FileExporter>>,
     max_document_bytes: usize,
     max_handles: usize,
     spreadsheet_limits: SpreadsheetReadLimits,
@@ -180,6 +211,17 @@ impl Plugin for DocumentsPlugin {
             shared: Arc::clone(&self.shared),
         }));
         registrar.module_script(spreadsheets::NAME, spreadsheets::SCRIPT);
+
+        let mut files_spec = files::spec();
+        let read_cap = self.shared.file_store.limits().max_read_bytes;
+        let files_cap = read_cap.saturating_add(64 * 1024);
+        files_spec.limits.max_arg_bytes = files_spec.limits.max_arg_bytes.max(files_cap);
+        files_spec.limits.max_result_bytes = files_spec.limits.max_result_bytes.max(files_cap);
+        registrar.module(Arc::new(FilesFactory {
+            spec: files_spec,
+            shared: Arc::clone(&self.shared),
+        }));
+        registrar.module_script(files::NAME, files::SCRIPT);
         Ok(())
     }
 }
@@ -453,6 +495,267 @@ impl SpreadsheetsModule for SpreadsheetsInstance {
                     truncated: sheet.truncated,
                 })
                 .collect())
+        }))
+    }
+}
+
+// --- @perigee/files ---
+
+struct FilesFactory {
+    spec: ModuleSpec,
+    shared: Arc<DocumentsShared>,
+}
+
+impl ModuleFactory for FilesFactory {
+    fn spec(&self) -> &ModuleSpec {
+        &self.spec
+    }
+
+    fn open(&self, scope: ContextScope) -> Result<Box<dyn Module>, ModuleFault> {
+        Ok(Box::new(FilesAdapter(FilesInstance {
+            context: scope.context,
+            shared: Arc::clone(&self.shared),
+        })))
+    }
+}
+
+struct FilesInstance {
+    context: ContextGen,
+    shared: Arc<DocumentsShared>,
+}
+
+fn map_file_error(err: FileStoreError) -> ModuleFault {
+    match err {
+        FileStoreError::InvalidArgument(_) => {
+            ModuleFault::invalid_argument("invalid file store argument")
+        }
+        FileStoreError::NotFound(_) => ModuleFault::invalid_argument("file id not found"),
+        FileStoreError::LimitExceeded(_) => ModuleFault::limit("file store limit exceeded"),
+        FileStoreError::Unavailable(_) => ModuleFault::unavailable("file store unavailable"),
+        FileStoreError::Io(_) => ModuleFault::unavailable("file store I/O error"),
+    }
+}
+
+fn file_info_to_import(info: FileInfo) -> files::ImportResult {
+    files::ImportResult {
+        id: info.id,
+        folder: info.folder,
+        name: info.name,
+        size_bytes: info.size_bytes as i64,
+        mime_type: info.mime_type,
+        modified_ms: info.modified_ms,
+    }
+}
+
+fn file_info_to_write(info: FileInfo) -> files::WriteResult {
+    files::WriteResult {
+        id: info.id,
+        folder: info.folder,
+        name: info.name,
+        size_bytes: info.size_bytes as i64,
+        mime_type: info.mime_type,
+        modified_ms: info.modified_ms,
+    }
+}
+
+fn file_info_to_list_item(info: FileInfo) -> files::ListResultItem {
+    files::ListResultItem {
+        id: info.id,
+        folder: info.folder,
+        name: info.name,
+        size_bytes: info.size_bytes as i64,
+        mime_type: info.mime_type,
+        modified_ms: info.modified_ms,
+    }
+}
+
+fn file_info_to_info_item(info: FileInfo) -> files::InfoResultItem {
+    files::InfoResultItem {
+        id: info.id,
+        folder: info.folder,
+        name: info.name,
+        size_bytes: info.size_bytes as i64,
+        mime_type: info.mime_type,
+        modified_ms: info.modified_ms,
+    }
+}
+
+impl FilesModule for FilesInstance {
+    fn import(
+        &mut self,
+        cx: &mut Call<'_>,
+        args: files::ImportArgs,
+    ) -> Result<Pending<files::ImportResult>, ModuleFault> {
+        cx.verify_foreign_handle(args.document, documents::NAME, "document")?;
+        let doc = self
+            .shared
+            .get(self.context, args.document)
+            .ok_or_else(|| ModuleFault::stale_handle("document handle is closed or unknown"))?;
+        let folder = args.folder.unwrap_or_else(|| "default".to_owned());
+        let name = args.name.unwrap_or_else(|| doc.name.clone());
+        let mime = if doc.mime_type.trim().is_empty() {
+            infer_mime_type(&name).to_owned()
+        } else {
+            doc.mime_type.clone()
+        };
+        let store = Arc::clone(&self.shared.file_store);
+        Ok(Pending::worker(move |cancel| {
+            if cancel.is_cancelled() {
+                return Err(ModuleFault::cancelled("file import cancelled"));
+            }
+            let info = store
+                .write_bytes(&folder, &name, &mime, &doc.bytes)
+                .map_err(map_file_error)?;
+            Ok(file_info_to_import(info))
+        }))
+    }
+
+    fn write(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: files::WriteArgs,
+    ) -> Result<Pending<files::WriteResult>, ModuleFault> {
+        let (data, default_mime) = match (args.bytes, args.text) {
+            (Some(bytes), None) => (bytes, infer_mime_type(&args.name)),
+            (None, Some(text)) => {
+                let inferred = infer_mime_type(&args.name);
+                let mime = if inferred == "application/octet-stream" {
+                    "text/plain; charset=utf-8"
+                } else {
+                    inferred
+                };
+                (text.into_bytes(), mime)
+            }
+            (Some(_), Some(_)) => {
+                return Err(ModuleFault::invalid_argument(
+                    "specify only one of `bytes` or `text`",
+                ));
+            }
+            (None, None) => {
+                return Err(ModuleFault::invalid_argument(
+                    "specify either `bytes` or `text`",
+                ));
+            }
+        };
+        let folder = args.folder.unwrap_or_else(|| "default".to_owned());
+        let name = args.name;
+        let mime = args
+            .mime_type
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| default_mime.to_owned());
+        let store = Arc::clone(&self.shared.file_store);
+        Ok(Pending::worker(move |cancel| {
+            if cancel.is_cancelled() {
+                return Err(ModuleFault::cancelled("file write cancelled"));
+            }
+            let info = store
+                .write_bytes(&folder, &name, &mime, &data)
+                .map_err(map_file_error)?;
+            Ok(file_info_to_write(info))
+        }))
+    }
+
+    fn list(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: files::ListArgs,
+    ) -> Result<files::ListResult, ModuleFault> {
+        let items = self
+            .shared
+            .file_store
+            .list(args.folder.as_deref())
+            .map_err(map_file_error)?;
+        Ok(items.into_iter().map(file_info_to_list_item).collect())
+    }
+
+    fn info(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: files::InfoArgs,
+    ) -> Result<files::InfoResult, ModuleFault> {
+        let found = self
+            .shared
+            .file_store
+            .info(&args.id)
+            .map_err(map_file_error)?;
+        Ok(found.map(file_info_to_info_item))
+    }
+
+    fn read(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: files::ReadArgs,
+    ) -> Result<Pending<files::ReadResult>, ModuleFault> {
+        let store = Arc::clone(&self.shared.file_store);
+        let default_cap = store.limits().max_read_bytes;
+        let cap = match args.max_bytes {
+            None => default_cap,
+            Some(v) if v <= 0 => {
+                return Err(ModuleFault::invalid_argument(
+                    "max_bytes must be a positive integer",
+                ));
+            }
+            Some(v) => usize::try_from(v).unwrap_or(default_cap).min(default_cap),
+        };
+        let id = args.id;
+        Ok(Pending::worker(move |cancel| {
+            if cancel.is_cancelled() {
+                return Err(ModuleFault::cancelled("file read cancelled"));
+            }
+            store.read_bytes(&id, cap).map_err(map_file_error)
+        }))
+    }
+
+    fn rename(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: files::RenameArgs,
+    ) -> Result<files::RenameResult, ModuleFault> {
+        self.shared
+            .file_store
+            .rename(&args.id, &args.name)
+            .map_err(map_file_error)
+    }
+
+    fn delete(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: files::DeleteArgs,
+    ) -> Result<files::DeleteResult, ModuleFault> {
+        self.shared
+            .file_store
+            .delete(&args.id)
+            .map_err(map_file_error)
+    }
+
+    fn export(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: files::ExportArgs,
+    ) -> Result<Pending<files::ExportResult>, ModuleFault> {
+        let Some(exporter) = self.shared.file_exporter.clone() else {
+            return Err(ModuleFault::unavailable(
+                "file export is not configured on this host",
+            ));
+        };
+        let store = Arc::clone(&self.shared.file_store);
+        let id = args.id;
+        Ok(Pending::worker(move |cancel| {
+            if cancel.is_cancelled() {
+                return Err(ModuleFault::cancelled("file export cancelled"));
+            }
+            let Some(resolved) = store.resolve(&id).map_err(map_file_error)? else {
+                return Err(ModuleFault::invalid_argument("file id not found"));
+            };
+            let bytes = if resolved.path.is_some() {
+                Vec::new()
+            } else {
+                let cap = usize::try_from(store.limits().max_file_bytes).unwrap_or(usize::MAX);
+                store.read_bytes(&id, cap).map_err(map_file_error)?
+            };
+            exporter
+                .export_file(&resolved, &bytes, &cancel)
+                .map_err(map_file_error)
         }))
     }
 }

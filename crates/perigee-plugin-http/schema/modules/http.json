@@ -142,6 +142,66 @@
         }
       },
       "result": "bool"
+    },
+    {
+      "id": 7,
+      "name": "download",
+      "mode": "async",
+      "doc": "Streams an HTTP response off-thread directly into the app-owned FileStore using the session's cookie jar, honoring Content-Disposition when name is omitted and supporting cancellation.",
+      "grants": ["http.request", "files.write"],
+      "args": {
+        "session": {
+          "type": "handle",
+          "provider": "@perigee/http",
+          "resource": "session"
+        },
+        "url": "string",
+        "method": {
+          "optional": {
+            "choice": ["get", "post", "put", "patch", "delete", "head"]
+          }
+        },
+        "headers": { "optional": { "map": "string" } },
+        "body": { "optional": "string" },
+        "body_base64": { "optional": "string" },
+        "form": { "optional": { "map": "string" } },
+        "follow_redirects": { "optional": "bool" },
+        "timeout_ms": { "optional": "int" },
+        "folder": { "optional": "string" },
+        "name": { "optional": "string" },
+        "download_id": { "optional": "string" }
+      },
+      "result": {
+        "record": {
+          "id": "string",
+          "folder": "string",
+          "name": "string",
+          "size_bytes": "int",
+          "mime_type": "string",
+          "modified_ms": "int",
+          "status": "int",
+          "final_url": "string"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "name": "download_progress",
+      "mode": "ordered",
+      "doc": "Subscribes to ordered download progress events (bytes_received, total_bytes, done), optionally filtered to one download_id.",
+      "grants": ["http.request"],
+      "args": {
+        "download_id": { "optional": "string" }
+      },
+      "result": {
+        "record": {
+          "download_id": "string",
+          "url": "string",
+          "bytes_received": "int",
+          "total_bytes": { "optional": "int" },
+          "done": "bool"
+        }
+      }
     }
   ]
 }

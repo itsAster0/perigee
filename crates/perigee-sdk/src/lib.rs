@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod bundle;
+pub mod files;
 pub mod grants;
 pub mod limits;
 pub mod module;
@@ -13,6 +14,11 @@ pub mod observer;
 mod registry;
 
 pub use bundle::{BundleProvider, BundleRequest, ProviderError};
+pub use files::{
+    FileExporter, FileInfo, FileStore, FileStoreError, FileStoreLimits, FileWriteSink,
+    LocalFileStore, MemoryFileStore, ResolvedFile, infer_mime_type, sanitize_file_name,
+    validate_file_id, validate_folder,
+};
 pub use grants::{GrantPolicy, GrantSet, InvalidGrant};
 pub use module::{
     Call, CancelFlag, ContextKind, ContextScope, DeferredSubmit, DeliveryClosed, ExitGuard,

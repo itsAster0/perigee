@@ -57,6 +57,29 @@ export type ClearCookiesArgs = {
 
 export type ClearCookiesResult = boolean
 
+export type DownloadArgs = {
+	read body: string?,
+	read body_base64: string?,
+	read download_id: string?,
+	read folder: string?,
+	read follow_redirects: boolean?,
+	read form: { [string]: string }?,
+	read headers: { [string]: string }?,
+	read method: ("get" | "post" | "put" | "patch" | "delete" | "head")?,
+	read name: string?,
+	read session: Handle_perigee_http_session,
+	read timeout_ms: number?,
+	read url: string,
+}
+
+export type DownloadResult = { read final_url: string, read folder: string, read id: string, read mime_type: string, read modified_ms: number, read name: string, read size_bytes: number, read status: number }
+
+export type DownloadProgressArgs = {
+	read download_id: string?,
+}
+
+export type DownloadProgressResult = { read bytes_received: number, read done: boolean, read download_id: string, read total_bytes: number?, read url: string }
+
 -- Pluggable handle-scoped HTTP client with cookie jar, policy enforcement, and cancellation.
 export type Http = {
 	-- Opens a handle-scoped HTTP session with its own cookie jar and optional default headers.
@@ -71,6 +94,10 @@ export type Http = {
 	read import_cookies: (args: ImportCookiesArgs) -> ImportCookiesResult,
 	-- Clears all cookies stored in the session's cookie jar.
 	read clear_cookies: (args: ClearCookiesArgs) -> ClearCookiesResult,
+	-- Streams an HTTP response off-thread directly into the app-owned FileStore using the session's cookie jar, honoring Content-Disposition when name is omitted and supporting cancellation.
+	read download: (args: DownloadArgs) -> Pending<DownloadResult>,
+	-- Subscribes to ordered download progress events (bytes_received, total_bytes, done), optionally filtered to one download_id.
+	read download_progress: (args: DownloadProgressArgs?, on_item: (item: DownloadProgressResult) -> (), options: OrderedOptions?) -> OrderedStream,
 }
 
 local client: Http = {
@@ -91,6 +118,12 @@ local client: Http = {
 	end,
 	clear_cookies = function(args: ClearCookiesArgs): ClearCookiesResult
 		return std.call_sync("@perigee/http", 6, args)
+	end,
+	download = function(args: DownloadArgs): Pending<DownloadResult>
+		return std.call_async("@perigee/http", 7, args) :: any
+	end,
+	download_progress = function(args: DownloadProgressArgs?, on_item: (item: DownloadProgressResult) -> (), options: OrderedOptions?): OrderedStream
+		return std.subscribe_ordered("@perigee/http", 8, args or {}, on_item, options)
 	end,
 }
 

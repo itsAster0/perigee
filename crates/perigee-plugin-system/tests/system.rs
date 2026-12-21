@@ -1,0 +1,392 @@
+//! End-to-end Luau and unit tests for `perigee-plugin-system` (`@perigee/system`).
+
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use perigee_builtins::{BundledAssets, Components, components};
+use perigee_core::{
+    Admission, BatchSink, EngineBuilder, EngineConfig, GrantPolicy, GrantSet, Limits, Manual,
+    MountEvent, MountId, MountKind, MountRequest, Observer as MountObserver, Renderer, SinkError,
+};
+use perigee_luau::LuauFactory;
+use perigee_pack::{PackSource, bundle};
+use perigee_plugin_system::{MockSystemActions, RecordedSystemCall, SystemPlugin};
+use perigee_sdk::{FileStore, MemoryFileStore, SDK_VERSION};
+use perigee_test::{FakeMeasurer, ManualClock};
+use perigee_types::env::{ControlMetrics, Metrics};
+use perigee_types::pack::{PackKind, PackManifest};
+use perigee_types::schema::{ComponentSpec, Kind, Platform, ProviderSpec};
+use perigee_types::wire::{Control, ControlKind, EnvUpdate, Op, Target, ToEngine, ToRenderer};
+use perigee_types::{AttachmentId, Env, EnvRev, PropValue, Rev, SurfaceId, Version, VersionRange};
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[derive(Default)]
+struct Sink {
+    messages: Mutex<Vec<(Target, Vec<u8>)>>,
+}
+
+impl BatchSink for Sink {
+    fn deliver(&self, target: Target, message: Vec<u8>) -> Result<(), SinkError> {
+        lock(&self.messages).push((target, message));
+        Ok(())
+    }
+}
+
+impl Sink {
+    fn take(&self, target: Target) -> Vec<ToRenderer> {
+        let mut messages = lock(&self.messages);
+        let (mine, others): (Vec<_>, Vec<_>) =
+            messages.drain(..).partition(|(to, _)| *to == target);
+        *messages = others;
+        mine.into_iter()
+            .map(|(_, bytes)| ToRenderer::decode(&bytes).expect("valid wire message"))
+            .collect()
+    }
+}
+
+struct NoopObserver;
+
+impl MountObserver for NoopObserver {
+    fn notify(&self, _mount: MountId, _event: MountEvent) {}
+}
+
+fn default_renderer() -> Renderer {
+    let specs = components::components();
+    let control = |spec: &ComponentSpec| ProviderSpec {
+        id: format!("{}.test", spec.name).into(),
+        design: "@test/design".into(),
+        component: spec.name.clone(),
+        fingerprint: spec.fingerprint,
+        behaviors: spec.behaviors.clone(),
+        variants: match &spec.variants {
+            Some(variants) => {
+                let prop = spec.props.iter().find(|prop| prop.id == variants.prop);
+                match prop.map(|prop| &prop.kind) {
+                    Some(Kind::Choice(names)) => names.clone(),
+                    _ => vec![],
+                }
+            }
+            None => vec![],
+        },
+    };
+    Renderer {
+        controls: specs.iter().map(control).collect(),
+        design: Some("@test/design".into()),
+        overrides: BTreeMap::new(),
+    }
+}
+
+fn env() -> Env {
+    Env {
+        viewport_px: (390, 844),
+        metrics: Arc::new(Metrics {
+            generation: 1,
+            controls: BTreeMap::from([(
+                "image".to_owned(),
+                ControlMetrics {
+                    min_width: 48.0,
+                    min_height: 48.0,
+                    ..ControlMetrics::default()
+                },
+            )]),
+        }),
+        ..Env::default()
+    }
+}
+
+fn run_system_luau(
+    plugin: SystemPlugin,
+    source: &str,
+    grants: &[&str],
+    wait_prefix: &str,
+) -> String {
+    let manifest = PackManifest {
+        id: "@test/sys".to_owned(),
+        version: Version::new(1, 0),
+        kind: PackKind::Code,
+        entry: Some("main.luau".to_owned()),
+        api: "0.1..1.0".parse().expect("range"),
+        sdk: VersionRange::compatible(SDK_VERSION),
+        std: "0.1..1.0".parse().expect("range"),
+        components: BTreeMap::from([
+            (
+                "@perigee/view".to_owned(),
+                VersionRange::compatible(Version::new(1, 0)),
+            ),
+            (
+                "@perigee/text".to_owned(),
+                VersionRange::compatible(Version::new(1, 0)),
+            ),
+        ]),
+        modules: BTreeMap::from([(
+            "@perigee/system".to_owned(),
+            VersionRange::compatible(Version::new(1, 0)),
+        )]),
+        optional: BTreeMap::new(),
+        grants: grants.iter().map(|g| (*g).to_owned()).collect(),
+        files: vec![],
+    };
+    let pack_bytes = bundle(
+        "@test/sys",
+        vec![PackSource {
+            manifest,
+            files: vec![("main.luau".to_owned(), source.as_bytes().to_vec())],
+        }],
+    )
+    .encode();
+
+    let sink = Arc::new(Sink::default());
+    let policy = GrantPolicy::deny_all().allow("@test/sys", grants.iter().copied());
+    let admission = Admission::new(Limits::default()).expect("limits");
+    let engine = EngineBuilder::new(EngineConfig {
+        admission,
+        platform: Platform::Android,
+        renderer: Some(default_renderer()),
+        debug: false,
+    })
+    .grant_policy(policy)
+    .vm_factory(LuauFactory::new())
+    .text_port(Arc::new(FakeMeasurer::default()))
+    .batch_sink(sink.clone())
+    .observer(Arc::new(NoopObserver))
+    .clock(Arc::new(ManualClock::new()))
+    .plugin(Components)
+    .plugin(BundledAssets::new(pack_bytes))
+    .plugin(plugin)
+    .provider("@perigee/bundled")
+    .build()
+    .expect("build engine");
+
+    let mut manual: Manual = engine.manual();
+    let loaded = manual
+        .handle
+        .load_bundle(&BTreeMap::new())
+        .expect("load bundle");
+    let grant_set = GrantSet::try_from_iter(grants.iter().copied()).expect("grants");
+    let mount = manual
+        .handle
+        .mount_with_grants(
+            MountRequest {
+                surface: SurfaceId(1),
+                kind: MountKind::Ui,
+                bundle: loaded,
+                env: env(),
+                input: None,
+            },
+            grant_set,
+        )
+        .expect("mount");
+    let target = Target {
+        surface: mount.surface,
+        mount_gen: mount.mount_gen,
+        attachment: AttachmentId(1),
+    };
+    manual
+        .handle
+        .send(ToEngine::Control(Control {
+            target,
+            kind: ControlKind::Attach,
+            seen: Rev(0),
+        }))
+        .expect("attach");
+    manual
+        .handle
+        .send(ToEngine::Env(EnvUpdate {
+            target,
+            env_rev: EnvRev(1),
+            env: env(),
+        }))
+        .expect("env");
+
+    let mut latest = String::new();
+    for _ in 0..50_000 {
+        manual.settle();
+        for msg in sink.take(target) {
+            match msg {
+                ToRenderer::Snapshot(snap) => {
+                    for node in snap.nodes {
+                        if let Some(PropValue::Str(s)) = node.props.get(&components::text::TEXT) {
+                            latest = s.to_string();
+                        }
+                    }
+                }
+                ToRenderer::Batch(batch) => {
+                    for op in batch.ops {
+                        if let Op::SetText { prop, text, .. } = op
+                            && prop == components::text::TEXT
+                        {
+                            latest = text;
+                        }
+                    }
+                }
+            }
+        }
+        if latest.starts_with(wait_prefix) {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    latest
+}
+
+#[test]
+fn system_open_file_share_and_open_url_with_policy_and_grants() {
+    let store = Arc::new(MemoryFileStore::default());
+    let f1 = store
+        .write_bytes("docs", "Report.pdf", "application/pdf", b"%PDF")
+        .expect("f1");
+    let f2 = store
+        .write_bytes("docs", "Summary.txt", "text/plain", b"summary")
+        .expect("f2");
+
+    let mock = Arc::new(MockSystemActions::new());
+    let plugin = SystemPlugin::builder(mock.clone())
+        .file_store(store)
+        .build();
+
+    let script = format!(
+        r#"
+local ui = require("@perigee/std")
+local system = require("@perigee/system")
+
+return function()
+    local status, set_status = ui.signal("pending")
+    ui.spawn(function()
+        local opened = ui.await(system.open_file({{ id = "{id1}" }}))
+        local shared = ui.await(system.share({{
+            files = {{ "{id1}", "{id2}" }},
+            text = "See attached",
+            title = "Reports",
+        }}))
+        local url_ext = ui.await(system.open_url({{ url = "https://example.org/docs" }}))
+        local url_in_app = ui.await(system.open_url({{ url = "https://example.org/help", in_app = true }}))
+        local ok_js, _ = pcall(function()
+            return ui.await(system.open_url({{ url = "javascript:alert(1)" }}))
+        end)
+        local ok_file, _ = pcall(function()
+            return ui.await(system.open_url({{ url = "file:///etc/passwd" }}))
+        end)
+        local ok_missing, _ = pcall(function()
+            return ui.await(system.open_file({{ id = "missing_id" }}))
+        end)
+        set_status(
+            "SYS:"
+                .. tostring(opened)
+                .. ":" .. tostring(shared)
+                .. ":" .. tostring(url_ext)
+                .. ":" .. tostring(url_in_app)
+                .. ":" .. tostring(ok_js)
+                .. ":" .. tostring(ok_file)
+                .. ":" .. tostring(ok_missing)
+        )
+    end)
+    return ui.View({{ ui.Text({{ text = status }}) }})
+end
+"#,
+        id1 = f1.id,
+        id2 = f2.id
+    );
+
+    let result = run_system_luau(
+        plugin,
+        &script,
+        &["system.open", "system.share", "files.read"],
+        "SYS:",
+    );
+    assert_eq!(result, "SYS:true:true:true:true:false:false:false");
+    assert_eq!(
+        mock.recorded_calls(),
+        vec![
+            RecordedSystemCall::OpenFile {
+                id: f1.id.clone(),
+                name: "Report.pdf".to_owned(),
+                mime_type: "application/pdf".to_owned(),
+            },
+            RecordedSystemCall::Share {
+                file_ids: vec![f1.id, f2.id],
+                text: Some("See attached".to_owned()),
+                title: Some("Reports".to_owned()),
+            },
+            RecordedSystemCall::OpenUrl {
+                url: "https://example.org/docs".to_owned(),
+                in_app: false,
+            },
+            RecordedSystemCall::OpenUrl {
+                url: "https://example.org/help".to_owned(),
+                in_app: true,
+            },
+        ]
+    );
+}
+
+#[test]
+fn system_open_file_returns_false_when_unhandled_and_share_files_checks_read_grant() {
+    let store = Arc::new(MemoryFileStore::default());
+    let f1 = store
+        .write_bytes("docs", "Weird.xyz", "application/x-unknown", b"data")
+        .expect("f1");
+
+    let mock = Arc::new(MockSystemActions::new());
+    mock.set_open_file_result(false);
+    let plugin = SystemPlugin::builder(mock.clone())
+        .file_store(store)
+        .build();
+
+    let script = format!(
+        r#"
+local ui = require("@perigee/std")
+local system = require("@perigee/system")
+
+return function()
+    local status, set_status = ui.signal("pending")
+    ui.spawn(function()
+        local text_ok = ui.await(system.share({{ text = "just text" }}))
+        local ok_files, _ = pcall(function()
+            return ui.await(system.share({{ files = {{ "{id1}" }} }}))
+        end)
+        set_status("GRANT:" .. tostring(text_ok) .. ":" .. tostring(ok_files))
+    end)
+    return ui.View({{ ui.Text({{ text = status }}) }})
+end
+"#,
+        id1 = f1.id
+    );
+
+    // Without files.read grant, text share succeeds while file share is denied.
+    let res = run_system_luau(
+        plugin.clone(),
+        &script,
+        &["system.open", "system.share"],
+        "GRANT:",
+    );
+    assert_eq!(res, "GRANT:true:false");
+
+    // With files.read, open_file returns false cleanly when no OS handler exists.
+    let unhandled_script = format!(
+        r#"
+local ui = require("@perigee/std")
+local system = require("@perigee/system")
+return function()
+    local status, set_status = ui.signal("pending")
+    ui.spawn(function()
+        local handled = ui.await(system.open_file({{ id = "{id1}" }}))
+        set_status("OPEN:" .. tostring(handled))
+    end)
+    return ui.View({{ ui.Text({{ text = status }}) }})
+end
+"#,
+        id1 = f1.id
+    );
+    let res2 = run_system_luau(
+        plugin,
+        &unhandled_script,
+        &["system.open", "files.read"],
+        "OPEN:",
+    );
+    assert_eq!(res2, "OPEN:false");
+}

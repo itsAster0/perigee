@@ -911,3 +911,144 @@ end
     }
     assert_eq!(latest, "BURST:6:1");
 }
+
+#[test]
+fn streaming_http_download_writes_to_file_store_with_cookies_disposition_and_progress() {
+    use perigee_plugin_http::{
+        TransportDownloadResponse, parse_content_disposition_filename, url_fallback_filename,
+    };
+    use perigee_sdk::{FileStore, MemoryFileStore};
+
+    // Unit checks for Content-Disposition (RFC 5987 + quoted + unquoted) & URL fallback.
+    assert_eq!(
+        parse_content_disposition_filename(
+            r#"attachment; filename="fallback.pdf"; filename*=UTF-8''Final%20Report.pdf"#
+        ),
+        Some("Final Report.pdf".to_owned())
+    );
+    assert_eq!(
+        parse_content_disposition_filename(r#"attachment; filename="Syllabus (2026).pdf""#),
+        Some("Syllabus (2026).pdf".to_owned())
+    );
+    assert_eq!(
+        url_fallback_filename("https://example.com/files/lecture%201.pdf?token=abc#p=2"),
+        Some("lecture 1.pdf".to_owned())
+    );
+
+    let store = Arc::new(MemoryFileStore::default());
+    // Stream a 5 MiB PDF directly into FileStore (far larger than http.request max_response_bytes!).
+    let total_bytes: usize = 5 * 1024 * 1024;
+    let transport = Arc::new(
+        MockHttpTransport::new(|_, _| {
+            Ok(TransportResponse {
+                status: 200,
+                final_url: "https://files.example.com/login".to_owned(),
+                headers: vec![("Set-Cookie".to_owned(), "sid=dl_cookie; Path=/".to_owned())],
+                body: b"ok".to_vec(),
+            })
+        })
+        .with_download_handler(move |req, sink, on_progress, cancel| {
+            let has_cookie = req
+                .headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("cookie") && v.contains("sid=dl_cookie"));
+            assert!(
+                has_cookie,
+                "download must carry session cookies: {:?}",
+                req.headers
+            );
+
+            let chunk = vec![b'P'; 512 * 1024];
+            let mut sent = 0usize;
+            while sent < total_bytes {
+                if cancel.is_cancelled() {
+                    return Err(perigee_plugin_http::HttpTransportError::Cancelled);
+                }
+                let take = chunk.len().min(total_bytes - sent);
+                sink.write_chunk(&chunk[..take])
+                    .map_err(|e| perigee_plugin_http::HttpTransportError::Network(e.to_string()))?;
+                sent += take;
+                on_progress(sent as u64, Some(total_bytes as u64));
+            }
+            Ok(TransportDownloadResponse {
+                status: 200,
+                final_url: req.url.clone(),
+                headers: vec![
+                    (
+                        "Content-Disposition".to_owned(),
+                        r#"attachment; filename*=UTF-8''Course%20Pack.pdf"#.to_owned(),
+                    ),
+                    ("Content-Type".to_owned(), "application/pdf".to_owned()),
+                ],
+                total_bytes: Some(total_bytes as u64),
+            })
+        }),
+    );
+
+    let http_plugin = HttpPlugin::builder(transport)
+        .allow_host("files.example.com")
+        .max_response_bytes(64 * 1024) // Deliberately tiny for http.request!
+        .max_download_bytes(16 * 1024 * 1024)
+        .file_store(store.clone())
+        .build();
+
+    let script = r#"
+local ui = require("@perigee/std")
+local http = require("@perigee/http")
+
+return function()
+    local status, set_status = ui.signal("pending")
+    local progress_events = 0
+    local saw_done = false
+
+    local _sub = http.download_progress({ download_id = "dl-pdf" }, function(ev)
+        progress_events = progress_events + 1
+        if ev.done then
+            saw_done = true
+        end
+    end)
+
+    ui.spawn(function()
+        local s = http.create_session()
+        ui.await(http.request({
+            session = s,
+            method = "get",
+            url = "https://files.example.com/login",
+        }))
+        local file = ui.await(http.download({
+            session = s,
+            url = "https://files.example.com/archive/123",
+            folder = "downloads",
+            download_id = "dl-pdf",
+        }))
+        http.close_session({ session = s })
+        set_status(
+            "DL:"
+                .. file.name
+                .. ":" .. file.mime_type
+                .. ":" .. tostring(file.size_bytes)
+                .. ":" .. tostring(file.status)
+                .. ":" .. tostring(progress_events >= 1)
+        )
+    end)
+
+    return ui.View({ ui.Text({ text = status }) })
+end
+"#;
+
+    let result = run_luau_until_text_with_limits(
+        http_plugin,
+        Limits::default(),
+        script,
+        &["http.request", "files.write"],
+        "DL:",
+    );
+    assert_eq!(
+        result,
+        format!("DL:Course Pack.pdf:application/pdf:{total_bytes}:200:true")
+    );
+    let stored = store.list(Some("downloads")).expect("list downloads");
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].name, "Course Pack.pdf");
+    assert_eq!(stored[0].size_bytes, total_bytes as u64);
+}

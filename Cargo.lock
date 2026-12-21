@@ -744,6 +744,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "perigee-plugin-system"
+version = "0.0.0"
+dependencies = [
+ "perigee-builtins",
+ "perigee-core",
+ "perigee-luau",
+ "perigee-pack",
+ "perigee-sdk",
+ "perigee-test",
+ "perigee-types",
+]
+
+[[package]]
 name = "perigee-plugin-util"
 version = "0.0.0"
 dependencies = [

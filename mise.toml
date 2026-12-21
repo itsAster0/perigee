@@ -33,6 +33,7 @@ perigee generate --plugin crates/perigee-plugin-storage --check
 perigee generate --plugin crates/perigee-plugin-http --check
 perigee generate --plugin crates/perigee-plugin-util --check
 perigee generate --plugin crates/perigee-plugin-documents --check
+perigee generate --plugin crates/perigee-plugin-system --check
 perigee generate --app tests/luau-tools
 perigee check tests/luau-tools/valid
 perigee generate --app samples/cards
@@ -72,6 +73,7 @@ perigee generate --plugin crates/perigee-plugin-storage
 perigee generate --plugin crates/perigee-plugin-http
 perigee generate --plugin crates/perigee-plugin-util
 perigee generate --plugin crates/perigee-plugin-documents
+perigee generate --plugin crates/perigee-plugin-system
 perigee generate --plugin tests/external-plugin
 perigee generate --app tests/extension-host
 perigee generate --app tests/luau-tools

@@ -18,24 +18,29 @@ mod transport;
 mod url;
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use perigee_sdk::{
-    Call, ContextScope, Module, ModuleFactory, Plugin, PluginError, Registrar, Reply, SDK_VERSION,
+    Call, ContextScope, FileStore, FileStoreError, Module, ModuleFactory, Plugin, PluginError,
+    Registrar, Reply, SDK_VERSION, StreamControl, infer_mime_type,
 };
 use perigee_types::{
     HandleRef, ModuleFault, ModuleLimits, ModuleSpec, OpId, SessionGen, Value, VersionRange,
 };
 
-use crate::modules::{HttpAdapter, HttpModule, Pending, http};
+use crate::modules::{HttpAdapter, HttpModule, Pending, Sender, Stream, Update, http};
 
 pub use crate::cookies::{CookieEntry, CookieStore, MemoryCookieStore, format_cookie_header};
 pub use crate::policy::{DefaultHttpPolicy, HttpPolicy, HttpPolicyRequest};
 pub use crate::transport::{
-    HttpMethod, HttpTransport, HttpTransportError, MockHttpTransport, TransportRequest,
-    TransportResponse,
+    DownloadProgressFn, HttpMethod, HttpTransport, HttpTransportError, MockHttpTransport,
+    TransportDownloadResponse, TransportRequest, TransportResponse,
 };
-pub use crate::url::{ParsedUrl, decode_base64, encode_base64, encode_form_urlencoded};
+pub use crate::url::{
+    ParsedUrl, decode_base64, encode_base64, encode_form_urlencoded,
+    parse_content_disposition_filename, url_fallback_filename,
+};
 
 /// Factory creating a fresh [`CookieStore`] for each newly opened HTTP session.
 pub type CookieStoreFactory = Arc<dyn Fn() -> Arc<dyn CookieStore> + Send + Sync>;
@@ -54,6 +59,8 @@ pub struct HttpPluginBuilder {
     policy: Option<Arc<dyn HttpPolicy>>,
     default_policy: DefaultHttpPolicy,
     cookie_store_factory: CookieStoreFactory,
+    file_store: Option<Arc<dyn FileStore>>,
+    max_download_bytes: usize,
     max_sessions: usize,
     max_arg_bytes_override: Option<usize>,
     max_result_bytes_override: Option<usize>,
@@ -66,10 +73,25 @@ impl HttpPluginBuilder {
             policy: None,
             default_policy: DefaultHttpPolicy::default(),
             cookie_store_factory: Arc::new(|| Arc::new(MemoryCookieStore::default())),
+            file_store: None,
+            max_download_bytes: 64 * 1024 * 1024,
             max_sessions: 16,
             max_arg_bytes_override: None,
             max_result_bytes_override: None,
         }
+    }
+
+    /// Attaches an app-owned [`FileStore`] enabling `http.download` to stream payloads directly
+    /// to disk off-thread without passing raw bytes through Luau.
+    pub fn file_store(mut self, store: Arc<dyn FileStore>) -> Self {
+        self.file_store = Some(store);
+        self
+    }
+
+    /// Sets the maximum size in bytes allowed for streaming `http.download` payloads (default: 64 MiB).
+    pub fn max_download_bytes(mut self, max_bytes: usize) -> Self {
+        self.max_download_bytes = max_bytes.max(1);
+        self
     }
 
     /// Replaces the default policy with a custom [`HttpPolicy`] implementation.
@@ -176,6 +198,8 @@ impl HttpPluginBuilder {
                 transport: self.transport,
                 policy,
                 cookie_store_factory: self.cookie_store_factory,
+                file_store: self.file_store,
+                max_download_bytes: self.max_download_bytes,
                 max_sessions: self.max_sessions,
                 max_arg_bytes: self.max_arg_bytes_override.unwrap_or(derived_arg_bytes),
                 max_result_bytes: self
@@ -191,6 +215,8 @@ struct HttpShared {
     transport: Arc<dyn HttpTransport>,
     policy: Arc<dyn HttpPolicy>,
     cookie_store_factory: CookieStoreFactory,
+    file_store: Option<Arc<dyn FileStore>>,
+    max_download_bytes: usize,
     max_sessions: usize,
     max_arg_bytes: usize,
     max_result_bytes: usize,
@@ -246,6 +272,7 @@ impl ModuleFactory for HttpFactory {
         Ok(Box::new(HttpModuleInstance(HttpAdapter(HttpInstance {
             shared: Arc::clone(&self.shared),
             sessions: Arc::new(Mutex::new(BTreeMap::new())),
+            progress_subs: Arc::new(Mutex::new(Vec::new())),
         }))))
     }
 }
@@ -255,9 +282,45 @@ struct SessionState {
     cookies: Arc<dyn CookieStore>,
 }
 
+struct ProgressSubscriber {
+    id: u64,
+    filter: Option<String>,
+    sender: Sender<http::DownloadProgressResult>,
+}
+
+struct ProgressControl {
+    id: u64,
+    subs: Arc<Mutex<Vec<ProgressSubscriber>>>,
+}
+
+impl StreamControl for ProgressControl {
+    fn cancel(&mut self) {
+        lock(&self.subs).retain(|s| s.id != self.id);
+    }
+}
+
+static PROGRESS_SUB_SEQ: AtomicU64 = AtomicU64::new(1);
+static DOWNLOAD_ID_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn broadcast_progress(subs: &Mutex<Vec<ProgressSubscriber>>, event: &http::DownloadProgressResult) {
+    let mut guard = lock(subs);
+    guard.retain(|sub| {
+        if let Some(filter) = &sub.filter
+            && filter != &event.download_id
+        {
+            return true;
+        }
+        match sub.sender.try_send(Update::Item(event.clone())) {
+            Ok(()) | Err(perigee_sdk::StreamSendError::Full) => true,
+            Err(_) => false,
+        }
+    });
+}
+
 struct HttpInstance {
     shared: Arc<HttpShared>,
     sessions: Arc<Mutex<BTreeMap<HandleRef, Arc<SessionState>>>>,
+    progress_subs: Arc<Mutex<Vec<ProgressSubscriber>>>,
 }
 
 impl HttpInstance {
@@ -282,6 +345,29 @@ fn map_method(method: http::RequestArgsMethod) -> HttpMethod {
         http::RequestArgsMethod::Patch => HttpMethod::Patch,
         http::RequestArgsMethod::Delete => HttpMethod::Delete,
         http::RequestArgsMethod::Head => HttpMethod::Head,
+    }
+}
+
+fn map_download_method(method: Option<http::DownloadArgsMethod>) -> HttpMethod {
+    match method.unwrap_or(http::DownloadArgsMethod::Get) {
+        http::DownloadArgsMethod::Get => HttpMethod::Get,
+        http::DownloadArgsMethod::Post => HttpMethod::Post,
+        http::DownloadArgsMethod::Put => HttpMethod::Put,
+        http::DownloadArgsMethod::Patch => HttpMethod::Patch,
+        http::DownloadArgsMethod::Delete => HttpMethod::Delete,
+        http::DownloadArgsMethod::Head => HttpMethod::Head,
+    }
+}
+
+fn map_file_store_error(err: FileStoreError) -> ModuleFault {
+    match err {
+        FileStoreError::InvalidArgument(_) | FileStoreError::NotFound(_) => {
+            ModuleFault::invalid_argument("invalid download destination")
+        }
+        FileStoreError::LimitExceeded(_) => ModuleFault::limit("download exceeds file store limit"),
+        FileStoreError::Unavailable(_) | FileStoreError::Io(_) => {
+            ModuleFault::unavailable("failed to write downloaded file")
+        }
     }
 }
 
@@ -539,6 +625,235 @@ impl HttpModule for HttpInstance {
         let session = self.session_for(cx, args.session)?;
         session.cookies.clear();
         Ok(true)
+    }
+
+    fn download(
+        &mut self,
+        cx: &mut Call<'_>,
+        args: http::DownloadArgs,
+    ) -> Result<Pending<http::DownloadResult>, ModuleFault> {
+        let Some(file_store) = self.shared.file_store.clone() else {
+            return Err(ModuleFault::unavailable(
+                "HTTP file downloads require a configured FileStore on HttpPlugin",
+            ));
+        };
+        let session = self.session_for(cx, args.session)?;
+        let parsed_url = ParsedUrl::parse(&args.url)
+            .map_err(|_| ModuleFault::invalid_argument("invalid URL"))?;
+        let method = map_download_method(args.method);
+
+        let body_sources = usize::from(args.body.is_some())
+            + usize::from(args.body_base64.is_some())
+            + usize::from(args.form.is_some());
+        if body_sources > 1 {
+            return Err(ModuleFault::invalid_argument(
+                "specify at most one of `body`, `body_base64`, or `form`",
+            ));
+        }
+
+        let mut headers = merge_headers(&session.default_headers, args.headers.as_ref());
+        let body = if let Some(text) = args.body {
+            text.into_bytes()
+        } else if let Some(b64) = args.body_base64 {
+            decode_base64(&b64).map_err(ModuleFault::invalid_argument)?
+        } else if let Some(form) = args.form {
+            if !has_header(&headers, "content-type") {
+                headers.push((
+                    "Content-Type".to_owned(),
+                    "application/x-www-form-urlencoded".to_owned(),
+                ));
+            }
+            encode_form_urlencoded(&form)
+        } else {
+            Vec::new()
+        };
+
+        let follow_redirects = args.follow_redirects.unwrap_or(true);
+        let requested_timeout = args.timeout_ms.and_then(|ms| u64::try_from(ms).ok());
+        let timeout_ms = self.shared.policy.clamp_timeout_ms(requested_timeout);
+
+        let policy_req = HttpPolicyRequest {
+            method,
+            url: &parsed_url,
+            headers: &headers,
+            body_bytes: body.len(),
+            timeout_ms,
+            follow_redirects,
+        };
+        self.shared
+            .policy
+            .validate_request(&policy_req)
+            .map_err(|_| ModuleFault::denied("HTTP download rejected by policy"))?;
+
+        if !has_header(&headers, "cookie") {
+            let matching = session.cookies.cookies_for_url(&parsed_url);
+            if let Some(cookie_header) = format_cookie_header(&matching) {
+                headers.push(("Cookie".to_owned(), cookie_header));
+            }
+        }
+
+        let folder = args.folder.unwrap_or_else(|| "downloads".to_owned());
+        let explicit_name = args.name.filter(|s| !s.trim().is_empty());
+        let initial_name = explicit_name
+            .clone()
+            .or_else(|| url_fallback_filename(&parsed_url.raw))
+            .unwrap_or_else(|| "download".to_owned());
+        let download_id = args
+            .download_id
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("dl_{}", DOWNLOAD_ID_SEQ.fetch_add(1, Ordering::Relaxed)));
+
+        let store_cap = usize::try_from(file_store.limits().max_file_bytes).unwrap_or(usize::MAX);
+        let max_download_bytes = self.shared.max_download_bytes.min(store_cap);
+        let max_redirects = self.shared.policy.max_redirects();
+        let transport_req = TransportRequest {
+            method,
+            url: parsed_url.raw.clone(),
+            headers,
+            body,
+            timeout_ms,
+            follow_redirects,
+            max_redirects,
+            max_response_bytes: max_download_bytes,
+        };
+        let transport = Arc::clone(&self.shared.transport);
+        let progress_subs = Arc::clone(&self.progress_subs);
+
+        Ok(Pending::worker(move |cancel| {
+            if cancel.is_cancelled() {
+                return Err(ModuleFault::cancelled("HTTP download cancelled"));
+            }
+            let mut sink = file_store
+                .begin_write(&folder, &initial_name, "application/octet-stream")
+                .map_err(map_file_store_error)?;
+
+            let mut last_bytes = 0u64;
+            let mut last_total: Option<u64> = None;
+            let mut on_progress = |bytes_received: u64, total_bytes: Option<u64>| {
+                last_bytes = bytes_received;
+                last_total = total_bytes;
+                broadcast_progress(
+                    &progress_subs,
+                    &http::DownloadProgressResult {
+                        bytes_received: bytes_received as i64,
+                        done: false,
+                        download_id: download_id.clone(),
+                        total_bytes: total_bytes.map(|n| n as i64),
+                        url: transport_req.url.clone(),
+                    },
+                );
+            };
+
+            let response = match transport.download(
+                &transport_req,
+                sink.as_mut(),
+                &mut on_progress,
+                &cancel,
+            ) {
+                Ok(resp) => resp,
+                Err(err) => {
+                    sink.abort();
+                    return Err(match err {
+                        HttpTransportError::Cancelled => {
+                            ModuleFault::cancelled("HTTP download cancelled")
+                        }
+                        HttpTransportError::Timeout(_) => {
+                            ModuleFault::deadline("HTTP download timed out")
+                        }
+                        HttpTransportError::ResponseTooLarge(_) => {
+                            ModuleFault::limit("HTTP download exceeded limit")
+                        }
+                        HttpTransportError::Network(_) => {
+                            ModuleFault::unavailable("HTTP download transport error")
+                        }
+                    });
+                }
+            };
+
+            if cancel.is_cancelled() {
+                sink.abort();
+                return Err(ModuleFault::cancelled("HTTP download cancelled"));
+            }
+
+            let mut set_cookies = Vec::new();
+            let mut content_disposition: Option<String> = None;
+            let mut content_type: Option<String> = None;
+            for (k, v) in &response.headers {
+                if k.eq_ignore_ascii_case("set-cookie") {
+                    set_cookies.push(v.clone());
+                } else if k.eq_ignore_ascii_case("content-disposition")
+                    && content_disposition.is_none()
+                {
+                    content_disposition = Some(v.clone());
+                } else if k.eq_ignore_ascii_case("content-type") && content_type.is_none() {
+                    let base_mime = v.split(';').next().unwrap_or(v).trim();
+                    if !base_mime.is_empty() {
+                        content_type = Some(base_mime.to_owned());
+                    }
+                }
+            }
+
+            if !set_cookies.is_empty() {
+                let cookie_url = ParsedUrl::parse(&response.final_url).unwrap_or(parsed_url);
+                session.cookies.store_set_cookies(&cookie_url, &set_cookies);
+            }
+
+            let resolved_name = explicit_name
+                .or_else(|| {
+                    content_disposition
+                        .as_deref()
+                        .and_then(parse_content_disposition_filename)
+                })
+                .or_else(|| url_fallback_filename(&response.final_url))
+                .unwrap_or_else(|| initial_name.clone());
+            let resolved_mime =
+                content_type.unwrap_or_else(|| infer_mime_type(&resolved_name).to_owned());
+            if let Err(err) = sink.set_metadata(Some(&resolved_name), Some(&resolved_mime)) {
+                sink.abort();
+                return Err(map_file_store_error(err));
+            }
+
+            let info = sink.commit().map_err(map_file_store_error)?;
+            broadcast_progress(
+                &progress_subs,
+                &http::DownloadProgressResult {
+                    bytes_received: info.size_bytes as i64,
+                    done: true,
+                    download_id,
+                    total_bytes: response
+                        .total_bytes
+                        .or(last_total)
+                        .or(Some(info.size_bytes))
+                        .map(|n| n as i64),
+                    url: response.final_url.clone(),
+                },
+            );
+
+            Ok(http::DownloadResult {
+                final_url: response.final_url,
+                folder: info.folder,
+                id: info.id,
+                mime_type: info.mime_type,
+                modified_ms: info.modified_ms,
+                name: info.name,
+                size_bytes: info.size_bytes as i64,
+                status: i64::from(response.status),
+            })
+        }))
+    }
+
+    fn download_progress(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: http::DownloadProgressArgs,
+    ) -> Result<Stream<http::DownloadProgressResult>, ModuleFault> {
+        let subs = Arc::clone(&self.progress_subs);
+        let filter = args.download_id.filter(|s| !s.trim().is_empty());
+        Ok(Stream::ordered(move |sender, _cancel| {
+            let id = PROGRESS_SUB_SEQ.fetch_add(1, Ordering::Relaxed);
+            lock(&subs).push(ProgressSubscriber { id, filter, sender });
+            Box::new(ProgressControl { id, subs })
+        }))
     }
 }
 
