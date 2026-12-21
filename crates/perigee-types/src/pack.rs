@@ -17,7 +17,7 @@ use crate::wire::{
 pub const ENGINE_API: Version = Version::new(0, 1);
 
 /// Leads every manifest and bundle.
-pub const FORMAT_VERSION: u16 = 2;
+pub const FORMAT_VERSION: u16 = 3;
 
 pub const MAX_FILES: usize = 256;
 pub const MAX_PACKS: usize = 16;
@@ -59,6 +59,18 @@ pub enum PackKind {
     Data,
 }
 
+/// Per-pack Luau native codegen preference (honored on hosts built with `feature = "codegen"`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CodegenPreference {
+    /// Always run on the bytecode interpreter (even if `--!native` is present).
+    Never,
+    /// Default: interpreter for general UI code, selective JIT for `--!native` / `@native` chunks.
+    #[default]
+    Auto,
+    /// Pre-warm native code for the pack on a background VM before activation.
+    Eager,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileEntry {
     /// Relative, with `/` between its parts.
@@ -78,11 +90,17 @@ pub struct PackManifest {
     pub std: VersionRange,
     /// Required components and modules, by qualified name.
     pub components: BTreeMap<String, VersionRange>,
+    /// Required components scoped to one target platform (checked only when running on that platform).
+    pub platform_components: BTreeMap<Platform, BTreeMap<String, VersionRange>>,
+    /// Components the pack can branch around via `ui.has_component(name)`.
+    pub optional_components: BTreeMap<String, VersionRange>,
     pub modules: BTreeMap<String, VersionRange>,
     /// Modules the pack can do without.
     pub optional: BTreeMap<String, VersionRange>,
     /// Named grants requested by this pack.
     pub grants: Vec<String>,
+    /// Per-pack Luau codegen preference.
+    pub codegen: CodegenPreference,
     /// A list, so that a path that appears twice can be seen and refused.
     pub files: Vec<FileEntry>,
 }
@@ -173,7 +191,7 @@ wire_structs! {
     Version { major, minor }
     FileEntry { path, hash, size }
     PackManifest {
-        id, version, kind, entry, api, sdk, std, components, modules, optional, grants, files
+        id, version, kind, entry, api, sdk, std, components, platform_components, optional_components, modules, optional, grants, codegen, files
     }
     BundleMember { id, hash }
     BundleManifest { entry, packs }
@@ -183,6 +201,8 @@ wire_structs! {
 
 wire_enums! {
     PackKind, "pack kind" { 1 => Code, 2 => Data, }
+    Platform, "platform" { 1 => Android, 2 => Ios, }
+    CodegenPreference, "codegen preference" { 0 => Never, 1 => Auto, 2 => Eager, }
 }
 
 impl Wire for Hash {

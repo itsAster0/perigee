@@ -214,12 +214,15 @@ fn make_bundle(
         sdk: range("0.1..1.0"),
         std: range("0.1..1.0"),
         components: BTreeMap::new(),
+        platform_components: Default::default(),
+        optional_components: Default::default(),
         modules: modules
             .iter()
             .map(|(name, ver)| ((*name).to_owned(), range(ver)))
             .collect(),
         optional: BTreeMap::new(),
         grants: grants.iter().map(|g| (*g).to_owned()).collect(),
+        codegen: Default::default(),
         files: vec![],
     };
     let owned_files: Vec<(String, Vec<u8>)> = files

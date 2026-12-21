@@ -199,9 +199,12 @@ fn build_pack(source: &str) -> Vec<u8> {
                 VersionRange::compatible(Version::new(1, 0)),
             ),
         ]),
+        platform_components: Default::default(),
+        optional_components: Default::default(),
         modules: BTreeMap::new(),
         optional: BTreeMap::new(),
         grants: vec![],
+        codegen: Default::default(),
         files: vec![],
     };
     let files = vec![("main.luau".to_owned(), source.as_bytes().to_vec())];

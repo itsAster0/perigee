@@ -289,6 +289,8 @@ fn build_pack(source: &str, grants: Vec<&str>) -> Vec<u8> {
                 VersionRange::compatible(Version::new(1, 0)),
             ),
         ]),
+        platform_components: Default::default(),
+        optional_components: Default::default(),
         modules: BTreeMap::from([
             (
                 "@perigee/documents".to_owned(),
@@ -301,6 +303,7 @@ fn build_pack(source: &str, grants: Vec<&str>) -> Vec<u8> {
         ]),
         optional: BTreeMap::new(),
         grants: grants.into_iter().map(str::to_owned).collect(),
+        codegen: Default::default(),
         files: vec![],
     };
     bundle(
@@ -1181,6 +1184,8 @@ end
                 VersionRange::compatible(Version::new(1, 0)),
             ),
         ]),
+        platform_components: Default::default(),
+        optional_components: Default::default(),
         modules: BTreeMap::from([
             (
                 "@perigee/documents".to_owned(),
@@ -1198,6 +1203,7 @@ end
             "files.write".to_owned(),
             "files.export".to_owned(),
         ],
+        codegen: Default::default(),
         files: vec![],
     };
     let pack_bytes = bundle(

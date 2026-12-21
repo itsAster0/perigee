@@ -8,7 +8,9 @@ use perigee_luau::{RUNTIME, STD_VERSION};
 use perigee_pack::PackSource;
 use perigee_sdk::SDK_VERSION;
 use perigee_types::VersionRange;
-use perigee_types::pack::{Candidate, ENGINE_API, Installed, PackKind, PackManifest};
+use perigee_types::pack::{
+    Candidate, CodegenPreference, ENGINE_API, Installed, PackKind, PackManifest,
+};
 use perigee_types::schema::Platform;
 
 use crate::Result;
@@ -69,22 +71,69 @@ pub(crate) fn bundle_candidate(app: &App, path: &Path) -> Result<Candidate> {
     validate_grants(&pack.json.grants).map_err(|error| format!("{id}: {error}"))?;
     let version = (pack.json.version.as_deref())
         .ok_or_else(|| format!("{id} needs a `version` in its pack.json"))?;
-    let components = (pack.imports.keys())
-        .filter(|module| !pack.json.optional.contains_key(module))
-        .filter_map(|module| Some((app.provider(module)?, used(&pack.sources, module))))
-        .flat_map(|(plugin, names)| {
-            (plugin.components.iter()).filter(move |component| {
-                (names.as_ref()).is_none_or(|names| names.contains(component.luau.as_str()))
-            })
-        })
-        .map(|component| &component.spec)
-        .map(|spec| {
-            (
-                spec.name.to_string(),
-                VersionRange::compatible(spec.version),
-            )
-        })
+    let mut components = BTreeMap::new();
+    let mut platform_components: BTreeMap<Platform, BTreeMap<String, VersionRange>> =
+        BTreeMap::new();
+    let mut optional_components = BTreeMap::new();
+    let optional_component_names: BTreeSet<&str> = pack
+        .json
+        .optional_components
+        .iter()
+        .map(String::as_str)
         .collect();
+    let app_platforms = app.platforms();
+    for module in pack.imports.keys() {
+        let Some(plugin) = app.provider(module) else {
+            continue;
+        };
+        let names = used(&pack.sources, module);
+        let module_is_optional = pack.json.optional.contains_key(module);
+        for component in &plugin.components {
+            if !names
+                .as_ref()
+                .is_none_or(|used_names| used_names.contains(component.luau.as_str()))
+            {
+                continue;
+            }
+            let spec = &component.spec;
+            let name = spec.name.to_string();
+            let range = VersionRange::compatible(spec.version);
+            if module_is_optional || optional_component_names.contains(name.as_str()) {
+                optional_components.insert(name, range);
+                continue;
+            }
+            let supports_all_targets = app.ships_everywhere(plugin)
+                && app_platforms
+                    .iter()
+                    .all(|target| component.supports_platform(*target));
+            if supports_all_targets {
+                components.insert(name, range);
+            } else {
+                for platform in &spec.platforms {
+                    let pj = match platform {
+                        Platform::Android => PlatformJson::Android,
+                        Platform::Ios => PlatformJson::Ios,
+                    };
+                    if component.supports_platform(pj) && plugin.supports_platform(pj) {
+                        platform_components
+                            .entry(*platform)
+                            .or_default()
+                            .insert(name.clone(), range);
+                    }
+                }
+            }
+        }
+    }
+    let codegen = match pack.json.codegen.as_deref().map(str::trim) {
+        None | Some("") | Some("auto") => CodegenPreference::Auto,
+        Some("never") => CodegenPreference::Never,
+        Some("eager") => CodegenPreference::Eager,
+        Some(other) => {
+            return Err(format!(
+                "{id}: unknown codegen preference `{other}` (expected `never`, `auto`, or `eager`)"
+            ));
+        }
+    };
     let mut modules = BTreeMap::new();
     let mut optional = BTreeMap::new();
     for name in pack.json.modules.names() {
@@ -127,9 +176,12 @@ pub(crate) fn bundle_candidate(app: &App, path: &Path) -> Result<Candidate> {
         sdk: VersionRange::compatible(SDK_VERSION),
         std: VersionRange::compatible(STD_VERSION),
         components,
+        platform_components,
+        optional_components,
         modules,
         optional,
         grants: pack.json.grants.clone(),
+        codegen,
         files: vec![],
     };
     let files = (pack.sources.iter())

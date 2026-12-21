@@ -354,9 +354,26 @@ impl Pack {
                 installed.components.get(name).copied(),
             )
         });
+        let platform_components = manifest
+            .platform_components
+            .get(&installed.platform)
+            .into_iter()
+            .flat_map(|map| map.iter())
+            .map(|(name, range)| {
+                (
+                    name.as_str(),
+                    *range,
+                    installed.components.get(name).copied(),
+                )
+            });
         let modules = (manifest.modules.iter())
             .map(|(name, range)| (name.as_str(), *range, installed.modules.get(name).copied()));
-        for (needs, range, found) in engine.into_iter().chain(components).chain(modules) {
+        for (needs, range, found) in engine
+            .into_iter()
+            .chain(components)
+            .chain(platform_components)
+            .chain(modules)
+        {
             if !found.is_some_and(|version| range.contains(version)) {
                 return Err(PackError::Incompatible {
                     pack: manifest.id.clone(),

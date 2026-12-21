@@ -457,9 +457,12 @@ fn virtual_list_bundle_bytes() -> Vec<u8> {
         sdk: range("0.1..1.0"),
         std: range("0.1..1.0"),
         components: BTreeMap::new(),
+        platform_components: Default::default(),
+        optional_components: Default::default(),
         modules: BTreeMap::new(),
         optional: BTreeMap::new(),
         grants: vec![],
+        codegen: Default::default(),
         files: vec![],
     };
     let built = bundle(

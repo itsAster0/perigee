@@ -37,9 +37,12 @@ fn manifest(id: &str) -> PackManifest {
         sdk: range("0.1..1.0"),
         std: range("1.0..2.0"),
         components: [("@perigee/view".to_owned(), range("1.0..2.0"))].into(),
+        platform_components: Default::default(),
+        optional_components: Default::default(),
         modules: BTreeMap::new(),
         optional: BTreeMap::new(),
         grants: vec![],
+        codegen: Default::default(),
         files: vec![],
     }
 }
@@ -112,7 +115,7 @@ fn hashes_are_fixed_and_ignore_order() {
     // Changing this changes the identity of every bundle that exists.
     assert_eq!(
         first.to_string(),
-        "8d057c57393acd345fcaea7df33207724c09388c4617104991714d7fd3cdd780"
+        "319b7b7ea38bdf8e3b5350041c0993b740a9d523b4f65be008895c5b2279bb99"
     );
     let changed = hash_of(with(|source| source.files[1].1.push(b' ')));
     assert_ne!(first, changed);
@@ -569,4 +572,55 @@ fn grants_roundtrip_and_are_validated() {
     });
     let snap = verify(at_limit, &installed()).expect("at limit");
     assert_eq!(snap.grants().len(), MAX_GRANTS);
+}
+
+#[test]
+fn platform_components_and_optional_components_validate_per_target_platform() {
+    use perigee_types::schema::Platform;
+
+    let candidate = with(|s| {
+        s.manifest.platform_components.insert(
+            Platform::Android,
+            BTreeMap::from([("@acme/android-card".to_owned(), range("1.0..2.0"))]),
+        );
+        s.manifest.platform_components.insert(
+            Platform::Ios,
+            BTreeMap::from([("@acme/ios-glass".to_owned(), range("1.0..2.0"))]),
+        );
+        s.manifest
+            .optional_components
+            .insert("@acme/opt-chart".to_owned(), range("1.0..2.0"));
+    });
+
+    // On Android with @acme/android-card installed (and neither iOS nor optional present): passes!
+    let mut on_android = installed();
+    on_android.platform = Platform::Android;
+    on_android
+        .components
+        .insert("@acme/android-card".to_owned(), Version::new(1, 0));
+    assert!(verify(candidate.clone(), &on_android).is_ok());
+
+    // On Android without @acme/android-card: fails with Incompatible on @acme/android-card!
+    let mut missing_android = installed();
+    missing_android.platform = Platform::Android;
+    assert!(matches!(
+        verify(candidate.clone(), &missing_android),
+        Err(PackError::Incompatible { needs, .. }) if needs == "@acme/android-card"
+    ));
+
+    // On iOS with @acme/ios-glass installed (and without @acme/android-card): passes!
+    let mut on_ios = installed();
+    on_ios.platform = Platform::Ios;
+    on_ios
+        .components
+        .insert("@acme/ios-glass".to_owned(), Version::new(1, 2));
+    assert!(verify(candidate.clone(), &on_ios).is_ok());
+
+    // On iOS without @acme/ios-glass: fails with Incompatible on @acme/ios-glass!
+    let mut missing_ios = installed();
+    missing_ios.platform = Platform::Ios;
+    assert!(matches!(
+        verify(candidate, &missing_ios),
+        Err(PackError::Incompatible { needs, .. }) if needs == "@acme/ios-glass"
+    ));
 }

@@ -74,6 +74,7 @@ export type Host = {
 	-- Module dispatch, grants, tasks, and owner-bound subscriptions.
 	read has_module: (name: string) -> boolean,
 	read has_grant: (grant: string) -> boolean,
+	read has_component: (name: string) -> boolean,
 	read call_module: (
 		owner: number,
 		module: string,

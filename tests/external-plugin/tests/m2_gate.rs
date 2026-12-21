@@ -219,6 +219,8 @@ fn make_bundle(
         sdk: range("0.1..1.0"),
         std: range("0.1..1.0"),
         components: BTreeMap::new(),
+        platform_components: Default::default(),
+        optional_components: Default::default(),
         modules: required_modules
             .iter()
             .map(|name| ((*name).to_owned(), range("1.0..2.0")))
@@ -229,6 +231,7 @@ fn make_bundle(
         } else {
             vec![]
         },
+        codegen: Default::default(),
         files: vec![],
     };
     let owned_files: Vec<(String, Vec<u8>)> = files

@@ -7,6 +7,21 @@ local signals = require("@perigee/signals")
 export type Contrast = "standard" | "medium" | "high"
 export type Platform = "android" | "ios" | "web"
 
+export type PlatformChoices<T> = {
+	read android: T?,
+	read ios: T?,
+	read web: T?,
+	read default: T?,
+}
+
+export type PlatformInfo = {
+	read os: Platform,
+	read is_android: boolean,
+	read is_ios: boolean,
+	read is_web: boolean,
+	read select: <T>(choices: PlatformChoices<T>) -> T,
+}
+
 export type Insets = {
 	read top: number,
 	read bottom: number,
@@ -39,6 +54,38 @@ local reduced_transparency, set_reduced_transparency = signals.signal(false)
 local without_color, set_without_color = signals.signal(false)
 
 local current_insets: Insets = ZERO_INSETS
+local current_platform: Platform = "android"
+
+local function select_platform<T>(choices: PlatformChoices<T>): T
+	local chosen = (choices :: any)[current_platform]
+	if chosen ~= nil then
+		return chosen :: T
+	end
+	return choices.default :: any
+end
+
+local platform_info: PlatformInfo = (
+	setmetatable({}, {
+		__index = function(_self: any, key: string): any
+			if key == "os" then
+				return current_platform
+			elseif key == "is_android" then
+				return current_platform == "android"
+			elseif key == "is_ios" then
+				return current_platform == "ios"
+			elseif key == "is_web" then
+				return current_platform == "web"
+			elseif key == "select" then
+				return select_platform
+			end
+			return nil
+		end,
+		__newindex = function()
+			error("ui.platform is read-only", 2)
+		end,
+		__metatable = "locked",
+	}) :: any
+) :: PlatformInfo
 
 local function update(env: any)
 	set_width(env.width)
@@ -53,6 +100,7 @@ local function update(env: any)
 		set_smallest_width(math.min(vw, vh))
 	end
 	if env.platform ~= nil then
+		current_platform = env.platform
 		set_platform(env.platform)
 	end
 	if env.display_scale ~= nil then
@@ -91,6 +139,7 @@ end
 
 return {
 	update = update,
+	platform = platform_info,
 	env = table.freeze({
 		width = width,
 		height = height,

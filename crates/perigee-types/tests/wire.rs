@@ -650,7 +650,7 @@ fn handles_roundtrip_on_props_but_are_refused_on_events_and_host_data() {
 fn pack_manifest_grants_roundtrip() {
     use perigee_types::pack::{FORMAT_VERSION, PackKind, PackManifest};
 
-    assert_eq!(FORMAT_VERSION, 2);
+    assert_eq!(FORMAT_VERSION, 3);
     let manifest = PackManifest {
         id: "cards".to_owned(),
         version: Version::new(1, 0),
@@ -660,9 +660,12 @@ fn pack_manifest_grants_roundtrip() {
         sdk: "0.1..1.0".parse().unwrap(),
         std: "0.1..1.0".parse().unwrap(),
         components: Default::default(),
+        platform_components: Default::default(),
+        optional_components: Default::default(),
         modules: Default::default(),
         optional: Default::default(),
         grants: vec!["camera.use".to_owned(), "location.read".to_owned()],
+        codegen: Default::default(),
         files: vec![],
     };
     assert_eq!(PackManifest::decode(&manifest.encode()), Ok(manifest));

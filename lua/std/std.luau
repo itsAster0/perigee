@@ -18,6 +18,8 @@ export type Pair = component.Pair
 export type Span = component.Span
 export type Insets = environment.Insets
 export type Platform = environment.Platform
+export type PlatformChoices<T> = environment.PlatformChoices<T>
+export type PlatformInfo = environment.PlatformInfo
 
 export type A11y = builtins.A11y
 export type ViewStyle = builtins.ViewStyle
@@ -529,6 +531,10 @@ local function has_grant(grant: string): boolean
 	return load_tasks().has_grant(grant)
 end
 
+local function has_component(name: string): boolean
+	return load_tasks().has_component(name)
+end
+
 local function call_sync(module: string, op: number, args: any, timeout_ms: number?): any
 	return load_tasks().call_sync(module, op, args, timeout_ms)
 end
@@ -876,11 +882,13 @@ return table.freeze({
 	untrack = signals.untrack,
 	on_cleanup = owner.on_cleanup,
 	env = environment.env,
+	platform = environment.platform,
 	insets = environment.env.insets,
 	set_display_scale = theme.set_display_scale :: (factor: number) -> (),
 	register_icons = register_icons,
 	has_module = has_module,
 	has_grant = has_grant,
+	has_component = has_component,
 	call_sync = call_sync,
 	call_async = call_async,
 	spawn = spawn,

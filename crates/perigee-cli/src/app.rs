@@ -175,9 +175,15 @@ pub struct PackJson {
     /// Imports the pack can do without, and what it does then.
     #[serde(default)]
     pub optional: PackOptionalJson,
+    /// Components the pack branches around via `ui.has_component(name)`.
+    #[serde(default)]
+    pub optional_components: Vec<String>,
     /// Named grants requested by this pack.
     #[serde(default)]
     pub grants: Vec<String>,
+    /// Optional per-pack Luau codegen preference (`"never" | "auto" | "eager"`).
+    #[serde(default)]
+    pub codegen: Option<String>,
 }
 
 pub struct App {

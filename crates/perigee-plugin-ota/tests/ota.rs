@@ -192,9 +192,12 @@ fn make_bundle_from_source(
                 VersionRange::compatible(Version::new(1, 0)),
             ),
         ]),
+        platform_components: BTreeMap::new(),
+        optional_components: BTreeMap::new(),
         modules,
         optional: BTreeMap::new(),
         grants: grants.iter().map(|g| (*g).to_owned()).collect(),
+        codegen: Default::default(),
         files: vec![],
     };
     let files = vec![("main.luau".to_owned(), source.as_bytes().to_vec())];

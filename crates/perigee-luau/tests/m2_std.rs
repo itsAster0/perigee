@@ -1248,3 +1248,38 @@ fn pdf_and_web_views_serialize_cookies_and_drive_web_controller() {
     );
     assert!(screen.warnings().is_empty());
 }
+
+#[test]
+fn ui_platform_and_has_component_work_in_setup_without_snapshot_warnings() {
+    let mut screen = Screen::of(
+        r#"
+        local os_name = ui.platform.os
+        local is_and = ui.platform.is_android
+        local is_ios = ui.platform.is_ios
+        local pad = ui.platform.select({ android = 16, ios = 20, default = 12 })
+        local flag = ui.platform.select({ android = false, ios = true, default = true })
+        local has_btn = ui.has_component("@perigee/button")
+        local has_fake = ui.has_component("@acme/missing-widget")
+        local ok_mutate = pcall(function()
+            (ui.platform :: any).os = "ios"
+        end)
+        assert(not ok_mutate, "ui.platform must be read-only")
+
+        return ui.View {
+            ui.Text {
+                text = `{os_name}|{is_and}|{is_ios}|{pad}|{flag}|{has_btn}|{has_fake}`,
+            },
+        }
+    "#,
+    );
+
+    assert_eq!(
+        screen.texts(),
+        vec!["android|true|false|16|false|true|false"]
+    );
+    assert!(
+        screen.warnings().is_empty(),
+        "reading ui.platform in setup must not emit snapshot warnings: {:?}",
+        screen.warnings()
+    );
+}

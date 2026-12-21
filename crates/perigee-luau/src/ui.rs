@@ -39,6 +39,7 @@ const OP_REQUEST_STREAM_SNAPSHOT: i64 = 18;
 const OP_SCHEDULE_TIMER: i64 = 19;
 const OP_WALL_MS: i64 = 20;
 const OP_SET_DISPLAY_SCALE: i64 = 21;
+const OP_HAS_COMPONENT: i64 = 22;
 
 /// Persistent wrappers installed once per VM on `@perigee/ui`. Hot UI tree operations forward
 /// to dedicated typed scoped closures in `slot[2..=8]` (no `MultiValue` boxing); infrequent
@@ -69,6 +70,7 @@ t.request_stream_snapshot = function(stream) return slot[1](18, stream) end
 t.schedule_timer = function(owner, delay_ms, pause_when_detached) return slot[1](19, owner, delay_ms, pause_when_detached) end
 t.wall_ms = function() return slot[1](20) end
 t.set_display_scale = function(factor) return slot[1](21, factor) end
+t.has_component = function(name) return slot[1](22, name) end
 "#;
 
 const SLOT_COUNT: usize = 9;
@@ -261,6 +263,7 @@ fn set_host_prop(
 fn dispatch_host(
     lua: &Lua,
     host: &RefCell<&mut dyn Host>,
+    components: &ComponentTable,
     declared: &Rc<RefCell<BTreeSet<String>>>,
     debug: bool,
     mut args: MultiValue,
@@ -353,6 +356,10 @@ fn dispatch_host(
         OP_HAS_GRANT => {
             let grant = next_arg::<String>(lua, &mut args)?;
             host.borrow().has_grant(&grant).into_lua_multi(lua)
+        }
+        OP_HAS_COMPONENT => {
+            let name = next_arg::<String>(lua, &mut args)?;
+            components.find(&name).is_some().into_lua_multi(lua)
         }
         OP_CHECK_MODULE_ACCESS => {
             let name = next_arg::<String>(lua, &mut args)?;
@@ -550,7 +557,7 @@ pub fn with_host(
         let g1 = gate.clone();
         let declared = declared.clone();
         let dispatcher = scope.create_function(move |lua, args: MultiValue| {
-            g1.serve(|| dispatch_host(lua, host, &declared, debug, args))
+            g1.serve(|| dispatch_host(lua, host, components, &declared, debug, args))
         })?;
         let g2 = gate.clone();
         let set_fn =
