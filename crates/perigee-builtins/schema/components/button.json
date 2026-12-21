@@ -28,7 +28,8 @@
     { "id": 10, "name": "loading", "type": "bool", "default": false, "effect": "paint", "doc": "Shows an indeterminate loading indicator while retaining the button's width and blocking presses." },
     { "id": 11, "name": "container_color", "type": "color", "effect": "paint", "doc": "Optional override for the button container fill color." },
     { "id": 12, "name": "content_color", "type": "color", "effect": "paint", "doc": "Optional override for the button label/icon color." },
-    { "id": 13, "name": "pressed_radius", "type": { "number": { "min": 0, "max": 64 } }, "effect": "paint", "doc": "Optional corner radius in logical units when pressed." }
+    { "id": 13, "name": "pressed_radius", "type": { "number": { "min": 0, "max": 64 } }, "effect": "paint", "doc": "Optional corner radius in logical units when pressed." },
+    { "id": 14, "name": "loading_indicator", "type": { "choice": ["expressive", "circular"] }, "default": "expressive", "effect": "paint", "doc": "Indicator style drawn when loading is true: expressive (M3E morphing polygon) or circular (arc spinner)." }
   ],
   "events": [
     { "id": 1, "name": "on_press" }

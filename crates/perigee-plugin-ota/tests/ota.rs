@@ -17,8 +17,9 @@ use perigee_core::{
 use perigee_luau::LuauFactory;
 use perigee_pack::{PackSource, bundle};
 use perigee_plugin_ota::{
-    BootSource, FetchedUpdate, OtaContext, OtaError, OtaManifest, OtaPlugin, OtaPolicy, OtaSource,
-    OtaTransport, StageOutcome, TransportError, UpdateCheck, VerifyError, blake3_hex, sha256_hex,
+    BootSource, FetchedUpdate, OtaContext, OtaError, OtaManifest, OtaManifestCandidate, OtaPlugin,
+    OtaPolicy, OtaSource, OtaTransport, StageOutcome, TransportError, UpdateCheck, VerifyError,
+    blake3_hex, sha256_hex,
 };
 use perigee_sdk::SDK_VERSION;
 use perigee_test::{FakeMeasurer, ManualClock};
@@ -377,8 +378,7 @@ fn full_ota_lifecycle_stage_trial_promote_and_short_circuit() {
         blake3: Some(blake3_hex(&v2_bundle)),
         sha256: Some(sha256_hex(&v2_bundle)),
         size: v2_bundle.len() as u64,
-        signature: None,
-        metadata: serde_json::Value::Null,
+        ..OtaManifest::default()
     };
     let transport = FakeTransport::new(&v2_manifest, v2_bundle.clone());
 
@@ -893,4 +893,416 @@ fn corrupt_staged_bundle_on_disk_quarantines_and_falls_back_cleanly() {
     assert_eq!(ctrl2.status().source, BootSource::Bundled);
     assert!(ctrl2.is_quarantined(&v2_hash));
     assert!(!bundle_file.exists());
+}
+
+#[test]
+fn tiered_manifest_selects_highest_compatible_candidate_using_auto_targeting() {
+    let dir = TempDir::new("tiered-candidates");
+    let v1_bundle = make_bundle("v1-base", "", &[], false);
+    let v2_android = make_bundle("v2-android-track", "", &[], false);
+    let v2_ios = make_bundle("v2-ios-track", "", &[], false);
+    let v3_future = make_bundle("v3-future-engine", "", &[], false);
+
+    let tiered_manifest = OtaManifest {
+        version: "2.0.0".to_owned(),
+        candidates: vec![
+            // Future engine tier (min 9.0) must be skipped by this 0.1 engine.
+            OtaManifestCandidate {
+                version: "3.0.0".to_owned(),
+                url: "https://updates.example.com/v3.bundle".to_owned(),
+                blake3: Some(blake3_hex(&v3_future)),
+                size: v3_future.len() as u64,
+                min_engine_api: Some("9.0".to_owned()),
+                ..OtaManifestCandidate::default()
+            },
+            // Generic compatible track (no platform filter).
+            OtaManifestCandidate {
+                version: "2.0.0-generic".to_owned(),
+                url: "https://updates.example.com/v2-ios.bundle".to_owned(),
+                blake3: Some(blake3_hex(&v2_ios)),
+                size: v2_ios.len() as u64,
+                min_engine_api: Some("0.1".to_owned()),
+                max_engine_api: Some("1.0".to_owned()),
+                ..OtaManifestCandidate::default()
+            },
+            // Android-specific track at same engine tier beats generic track!
+            OtaManifestCandidate {
+                version: "2.0.0-android".to_owned(),
+                url: "https://updates.example.com/v2-android.bundle".to_owned(),
+                blake3: Some(blake3_hex(&v2_android)),
+                size: v2_android.len() as u64,
+                min_engine_api: Some("0.1".to_owned()),
+                max_engine_api: Some("1.0".to_owned()),
+                platform: Some("android".to_owned()),
+                ..OtaManifestCandidate::default()
+            },
+            // iOS-specific track must be skipped on Android.
+            OtaManifestCandidate {
+                version: "2.0.0-ios".to_owned(),
+                url: "https://updates.example.com/v2-ios.bundle".to_owned(),
+                blake3: Some(blake3_hex(&v2_ios)),
+                size: v2_ios.len() as u64,
+                min_engine_api: Some("0.1".to_owned()),
+                platform: Some("ios".to_owned()),
+                ..OtaManifestCandidate::default()
+            },
+        ],
+        ..OtaManifest::default()
+    };
+
+    struct TieredTransport {
+        manifest_json: Vec<u8>,
+        bundles: BTreeMap<String, Vec<u8>>,
+        seen_targeting: Mutex<Option<BTreeMap<String, String>>>,
+    }
+    impl OtaTransport for TieredTransport {
+        fn fetch_manifest(
+            &self,
+            context: &OtaContext,
+            _max_bytes: usize,
+        ) -> Result<Vec<u8>, TransportError> {
+            *lock(&self.seen_targeting) = Some(context.targeting.clone());
+            Ok(self.manifest_json.clone())
+        }
+        fn fetch_bundle(
+            &self,
+            manifest: &OtaManifest,
+            _context: &OtaContext,
+            _max_bytes: usize,
+        ) -> Result<Vec<u8>, TransportError> {
+            self.bundles
+                .get(&manifest.url)
+                .cloned()
+                .ok_or_else(|| TransportError::Rejected(format!("unknown url {}", manifest.url)))
+        }
+    }
+
+    let transport = Arc::new(TieredTransport {
+        manifest_json: serde_json::to_vec(&tiered_manifest).expect("serialize tiered"),
+        bundles: BTreeMap::from([
+            (
+                "https://updates.example.com/v2-android.bundle".to_owned(),
+                v2_android.clone(),
+            ),
+            (
+                "https://updates.example.com/v2-ios.bundle".to_owned(),
+                v2_ios.clone(),
+            ),
+            (
+                "https://updates.example.com/v3.bundle".to_owned(),
+                v3_future.clone(),
+            ),
+        ]),
+        seen_targeting: Mutex::new(None),
+    });
+
+    struct ArcTransport(Arc<TieredTransport>);
+    impl OtaTransport for ArcTransport {
+        fn fetch_manifest(
+            &self,
+            context: &OtaContext,
+            max_bytes: usize,
+        ) -> Result<Vec<u8>, TransportError> {
+            self.0.fetch_manifest(context, max_bytes)
+        }
+        fn fetch_bundle(
+            &self,
+            manifest: &OtaManifest,
+            context: &OtaContext,
+            max_bytes: usize,
+        ) -> Result<Vec<u8>, TransportError> {
+            self.0.fetch_bundle(manifest, context, max_bytes)
+        }
+    }
+
+    let ota1 = OtaPlugin::builder(dir.path(), BundledAssets::new(v1_bundle.clone()))
+        .default_manifest_url("https://updates.example.com/tiered.json")
+        .transport(ArcTransport(transport.clone()))
+        .build()
+        .expect("ota1");
+    let ctrl1 = ota1.controller();
+    let (mut m1, s1, _) = build_manual_engine(ota1, GrantPolicy::deny_all());
+    let _ = mount_and_extract_texts(&mut m1, &s1, &[], true);
+
+    let outcome = ctrl1.check_and_stage(None).expect("stage tiered");
+    match outcome {
+        StageOutcome::Staged { version, .. } => assert_eq!(version, "2.0.0-android"),
+        other => panic!("expected android track staged, got {other:?}"),
+    }
+
+    let seen = lock(&transport.seen_targeting)
+        .clone()
+        .expect("targeting populated");
+    assert_eq!(seen.get("engine_api").map(String::as_str), Some("0.1"));
+    assert_eq!(seen.get("sdk").map(String::as_str), Some("0.1"));
+    assert_eq!(seen.get("std").map(String::as_str), Some("0.1"));
+    assert_eq!(seen.get("platform").map(String::as_str), Some("android"));
+
+    // Boot 2 runs the selected Android track!
+    let ota2 = OtaPlugin::builder(dir.path(), BundledAssets::new(v1_bundle))
+        .build()
+        .expect("ota2");
+    let (mut m2, s2, _) = build_manual_engine(ota2, GrantPolicy::deny_all());
+    let (_, texts2) = mount_and_extract_texts(&mut m2, &s2, &[], true);
+    assert_eq!(texts2, vec!["v2-android-track"]);
+}
+
+fn make_multi_pack_bundle(app_text_expr: &str, lib_value: &str) -> Vec<u8> {
+    let app_script = format!(
+        r#"
+local ui = require("@perigee/std")
+local lib = require("@acme/lib")
+return function()
+    return ui.View({{
+        ui.Text({{ text = {app_text_expr} }})
+    }})
+end
+"#
+    );
+    let lib_script = format!("return {{ label = {lib_value:?} }}\n");
+    let app_manifest = PackManifest {
+        id: "app".to_owned(),
+        version: Version::new(1, 0),
+        kind: PackKind::Code,
+        entry: Some("main.luau".to_owned()),
+        api: VersionRange::compatible(Version::new(0, 1)),
+        sdk: VersionRange::compatible(SDK_VERSION),
+        std: VersionRange::compatible(Version::new(0, 1)),
+        components: BTreeMap::from([
+            (
+                components::view::NAME.to_owned(),
+                VersionRange::compatible(Version::new(1, 0)),
+            ),
+            (
+                components::text::NAME.to_owned(),
+                VersionRange::compatible(Version::new(1, 0)),
+            ),
+        ]),
+        platform_components: BTreeMap::new(),
+        optional_components: BTreeMap::new(),
+        modules: BTreeMap::new(),
+        optional: BTreeMap::new(),
+        grants: vec![],
+        codegen: Default::default(),
+        files: vec![],
+    };
+    let lib_manifest = PackManifest {
+        id: "@acme/lib".to_owned(),
+        version: Version::new(1, 0),
+        kind: PackKind::Code,
+        entry: Some("init.luau".to_owned()),
+        api: VersionRange::compatible(Version::new(0, 1)),
+        sdk: VersionRange::compatible(SDK_VERSION),
+        std: VersionRange::compatible(Version::new(0, 1)),
+        components: BTreeMap::new(),
+        platform_components: BTreeMap::new(),
+        optional_components: BTreeMap::new(),
+        modules: BTreeMap::new(),
+        optional: BTreeMap::new(),
+        grants: vec![],
+        codegen: Default::default(),
+        files: vec![],
+    };
+    bundle(
+        "app",
+        vec![
+            PackSource {
+                manifest: app_manifest,
+                files: vec![("main.luau".to_owned(), app_script.into_bytes())],
+            },
+            PackSource {
+                manifest: lib_manifest,
+                files: vec![("init.luau".to_owned(), lib_script.into_bytes())],
+            },
+        ],
+    )
+    .encode()
+}
+
+#[test]
+fn per_pack_slots_promote_independently_and_rollback_composite_generation_on_crash() {
+    let dir = TempDir::new("per-pack-slots");
+    let base_bundle = make_multi_pack_bundle(r#""app:" .. lib.label"#, "lib-v1");
+    let lib_v2_bundle = make_multi_pack_bundle(r#""unused""#, "lib-v2");
+    let lib_v3_bad_bundle = make_multi_pack_bundle(r#""unused""#, "lib-v3-crash");
+
+    // Boot 1: base bundle runs app + lib-v1. Stage independent @acme/lib v2 overlay.
+    let ota1 = OtaPlugin::from_bundled(dir.path(), base_bundle.clone())
+        .build()
+        .expect("ota1");
+    let ctrl1 = ota1.controller();
+    let (mut m1, s1, _) = build_manual_engine(ota1, GrantPolicy::deny_all());
+    let (_, texts1) = mount_and_extract_texts(&mut m1, &s1, &[], true);
+    assert_eq!(texts1, vec!["app:lib-v1"]);
+
+    let StageOutcome::Staged { hash: v2_hash, .. } = ctrl1
+        .stage_pack_bytes("@acme/lib", "2.0.0", lib_v2_bundle, None)
+        .expect("stage lib v2")
+    else {
+        panic!("expected lib v2 staged");
+    };
+    assert_eq!(
+        ctrl1
+            .pack_slots()
+            .get("@acme/lib")
+            .and_then(|s| s.staged_version.as_deref()),
+        Some("2.0.0")
+    );
+
+    // Boot 2: trials @acme/lib v2 spliced into base app -> MountHealthy promotes @acme/lib v2!
+    let ota2 = OtaPlugin::from_bundled(dir.path(), base_bundle.clone())
+        .build()
+        .expect("ota2");
+    let ctrl2 = ota2.controller();
+    let (mut m2, s2, _) = build_manual_engine(ota2, GrantPolicy::deny_all());
+    let (_, texts2) = mount_and_extract_texts(&mut m2, &s2, &[], true);
+    assert_eq!(texts2, vec!["app:lib-v2"]);
+    assert_eq!(ctrl2.status().boot_generation, 1);
+    assert_eq!(
+        ctrl2
+            .pack_slots()
+            .get("@acme/lib")
+            .and_then(|s| s.active_hash.as_deref()),
+        Some(v2_hash.as_str())
+    );
+
+    // Stage @acme/lib v3, simulate a crash before MountHealthy (no Ack sent).
+    let StageOutcome::Staged { hash: v3_hash, .. } = ctrl2
+        .stage_pack_bytes("@acme/lib", "3.0.0", lib_v3_bad_bundle, None)
+        .expect("stage lib v3")
+    else {
+        panic!("expected lib v3 staged");
+    };
+
+    // Boot 3: loads v3 trial (increments attempts to 1), crashes before Ack!
+    let ota3 = OtaPlugin::from_bundled(dir.path(), base_bundle.clone())
+        .build()
+        .expect("ota3");
+    let (mut m3, s3, _) = build_manual_engine(ota3, GrantPolicy::deny_all());
+    let (_, texts3) = mount_and_extract_texts(&mut m3, &s3, &[], false);
+    assert_eq!(texts3, vec!["app:lib-v3-crash"]);
+    drop(m3);
+
+    // Boot 4: detects crash-before-healthy on composite generation, quarantines v3, restores active lib-v2!
+    let ota4 = OtaPlugin::from_bundled(dir.path(), base_bundle)
+        .build()
+        .expect("ota4");
+    let ctrl4 = ota4.controller();
+    let (mut m4, s4, _) = build_manual_engine(ota4, GrantPolicy::deny_all());
+    let (_, texts4) = mount_and_extract_texts(&mut m4, &s4, &[], true);
+    assert_eq!(texts4, vec!["app:lib-v2"]);
+    assert!(ctrl4.is_quarantined(&v3_hash));
+}
+
+#[test]
+fn live_reload_preserves_pack_state_via_on_export_state_and_restored_state() {
+    let make_stateful_bundle = |tag: &str| {
+        let script = format!(
+            r#"
+local ui = require("@perigee/std")
+return function()
+    local saved = ui.restored_state()
+    local step = if type(saved) == "table" and type(saved.step) == "number" then saved.step else 1
+    local count, _ = ui.signal(step + 10)
+    ui.on_export_state(function()
+        return {{ step = count() }}
+    end)
+    return ui.View({{
+        ui.Text({{ text = "{tag}:" .. tostring(count()) }})
+    }})
+end
+"#
+        );
+        let manifest = PackManifest {
+            id: "stateful".to_owned(),
+            version: Version::new(1, 0),
+            kind: PackKind::Code,
+            entry: Some("main.luau".to_owned()),
+            api: VersionRange::compatible(Version::new(0, 1)),
+            sdk: VersionRange::compatible(SDK_VERSION),
+            std: VersionRange::compatible(Version::new(0, 1)),
+            components: BTreeMap::from([
+                (
+                    components::view::NAME.to_owned(),
+                    VersionRange::compatible(Version::new(1, 0)),
+                ),
+                (
+                    components::text::NAME.to_owned(),
+                    VersionRange::compatible(Version::new(1, 0)),
+                ),
+            ]),
+            platform_components: BTreeMap::new(),
+            optional_components: BTreeMap::new(),
+            modules: BTreeMap::new(),
+            optional: BTreeMap::new(),
+            grants: vec![],
+            codegen: Default::default(),
+            files: vec![],
+        };
+        bundle(
+            "stateful",
+            vec![PackSource {
+                manifest,
+                files: vec![("main.luau".to_owned(), script.into_bytes())],
+            }],
+        )
+    };
+
+    let v1 = make_stateful_bundle("v1");
+    let v2 = make_stateful_bundle("v2");
+    let ota = OtaPlugin::from_bundled(None, v1.encode())
+        .build()
+        .expect("ota");
+
+    let clock = Arc::new(ManualClock::new());
+    let sink = Arc::new(Sink::default());
+    let admission = Admission::new(Limits::default()).expect("limits");
+    let events = Arc::new(MountEvents::default());
+    let mut manual = EngineBuilder::new(EngineConfig {
+        admission,
+        platform: Platform::Android,
+        renderer: Some(default_renderer()),
+        debug: true,
+    })
+    .vm_factory(LuauFactory::new())
+    .plugin(Components)
+    .plugin(ota)
+    .provider(OtaPlugin::PROVIDER)
+    .grant_policy(GrantPolicy::deny_all())
+    .text_port(Arc::new(FakeMeasurer::default()))
+    .batch_sink(sink.clone())
+    .observer(events.clone())
+    .clock(clock)
+    .build()
+    .expect("engine")
+    .manual();
+
+    let (mount, texts1) = mount_and_extract_texts(&mut manual, &sink, &[], true);
+    assert_eq!(texts1, vec!["v1:11"], "events={:?}", events.take(mount));
+    let target = Target {
+        surface: mount.surface,
+        mount_gen: mount.mount_gen,
+        attachment: AttachmentId(1),
+    };
+
+    // Live reload swaps to v2: v1 exports `{ step = 11 }`, v2 restores it -> renders `v2:21`!
+    manual
+        .handle
+        .reload_candidate(v2)
+        .expect("reload v2 accepted");
+    for _ in 0..8 {
+        manual.turn();
+    }
+    let msgs = sink.take(target);
+    let mut texts2 = Vec::new();
+    for msg in msgs {
+        if let ToRenderer::Snapshot(snap) = msg {
+            for node in snap.nodes {
+                if let Some(PropValue::Str(s)) = node.props.get(&components::text::TEXT) {
+                    texts2.push(s.to_string());
+                }
+            }
+        }
+    }
+    assert_eq!(texts2, vec!["v2:21"]);
 }

@@ -3,7 +3,7 @@
 //! All state transitions write to a sibling `.tmp` file, `sync_all()` it, rename atomically into
 //! place, and sync the containing directory where supported by the OS.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -36,6 +36,16 @@ pub struct TrialSlot {
     pub archive_sha256: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackSlotState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<BundleSlot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial: Option<TrialSlot>,
+    #[serde(default)]
+    pub trial_generation: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OtaDiskState {
     #[serde(default = "default_schema_version")]
@@ -46,6 +56,10 @@ pub struct OtaDiskState {
     pub active: Option<BundleSlot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trial: Option<TrialSlot>,
+    #[serde(default)]
+    pub boot_generation: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub packs: BTreeMap<String, PackSlotState>,
     #[serde(default)]
     pub quarantined: Vec<String>,
 }
@@ -61,6 +75,8 @@ impl Default for OtaDiskState {
             manifest_url: None,
             active: None,
             trial: None,
+            boot_generation: 0,
+            packs: BTreeMap::new(),
             quarantined: Vec::new(),
         }
     }
@@ -152,6 +168,14 @@ impl OtaStorage {
         }
         if let Some(trial) = &state.trial {
             keep.insert(format!("{}.bundle", trial.hash));
+        }
+        for slot in state.packs.values() {
+            if let Some(active) = &slot.active {
+                keep.insert(format!("{}.bundle", active.hash));
+            }
+            if let Some(trial) = &slot.trial {
+                keep.insert(format!("{}.bundle", trial.hash));
+            }
         }
         let Ok(entries) = fs::read_dir(self.bundles_dir()) else {
             return;

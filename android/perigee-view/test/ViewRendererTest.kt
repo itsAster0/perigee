@@ -2327,5 +2327,12 @@ class ViewRendererTest {
         assertEquals("7", formatBadgeText("", 7, 99))
         assertEquals("99+", formatBadgeText("", 120, 99))
         assertEquals("NEW", formatBadgeText("NEW", 5, 99))
+
+        // Device-owner auth biometric error classification distinguishes no_lock vs cancelled vs unavailable.
+        assertEquals("no_lock", AndroidSystemActions.classifyBiometricError(14))
+        assertEquals("cancelled", AndroidSystemActions.classifyBiometricError(10))
+        assertEquals("cancelled", AndroidSystemActions.classifyBiometricError(5))
+        assertEquals("cancelled", AndroidSystemActions.classifyBiometricError(13))
+        assertEquals("unavailable", AndroidSystemActions.classifyBiometricError(1))
     }
 }

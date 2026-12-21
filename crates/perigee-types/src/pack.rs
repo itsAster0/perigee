@@ -143,17 +143,26 @@ pub struct Installed {
 }
 
 /// The sources of one verified bundle, ready to run.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Program {
     /// The pack that mounts.
     pub pack: String,
     pub entry: String,
     /// By path, as it appears in messages.
     pub sources: BTreeMap<String, Arc<str>>,
+    /// Entry module paths of secondary code packs in the same verified bundle, keyed by pack ID.
+    pub pack_entries: BTreeMap<String, String>,
+    /// Verified Luau sources of secondary code packs in the same bundle (`pack_id -> (path -> source)`).
+    pub extra_packs: BTreeMap<String, BTreeMap<String, Arc<str>>>,
     /// The modules that the pack declared and the app offers.
     pub modules: Vec<String>,
     /// Named grants declared by the entry pack's manifest.
     pub grants: Vec<String>,
+    /// Entry pack's declared native codegen preference.
+    pub codegen: CodegenPreference,
+    /// Optional locally-compiled trusted Luau bytecode keyed by module key (never accepted from
+    /// untrusted network/bundle inputs; populated only by local verified device caches).
+    pub compiled_bytecode: BTreeMap<String, Arc<[u8]>>,
 }
 
 impl PackManifest {

@@ -104,6 +104,23 @@ local function on_stream_update(stream_id: number, owner_id: number, event_data:
 	return finish()
 end
 
+local function restore(value: any)
+	owner.swap.restored = value
+	return finish()
+end
+
+local function export_state(): any
+	local exporter = owner.swap.exporter
+	if type(exporter) ~= "function" then
+		return nil
+	end
+	local ok, result = owner.run({ phase = "effect", untracked = true }, exporter)
+	if not ok then
+		return nil
+	end
+	return result
+end
+
 local function debug_inspect(): typeof(load_inspect().snapshot())
 	if not host.debug then
 		return nil
@@ -112,6 +129,8 @@ local function debug_inspect(): typeof(load_inspect().snapshot())
 end
 
 local function dispose()
+	owner.swap.exporter = nil
+	owner.swap.restored = nil
 	owner.close(root)
 end
 
@@ -123,6 +142,8 @@ return {
 	again = again,
 	on_task_resolved = on_task_resolved,
 	on_stream_update = on_stream_update,
+	restore = restore,
+	export_state = export_state,
 	debug_inspect = debug_inspect,
 	dispose = dispose,
 }

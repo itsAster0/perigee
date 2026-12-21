@@ -19,6 +19,37 @@ pub enum HapticKind {
     Open,
 }
 
+/// Structured outcome of a device-owner authentication prompt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceOwnerAuthStatus {
+    /// The user authenticated with biometrics or device credentials.
+    Passed,
+    /// The user cancelled or dismissed the authentication prompt.
+    Cancelled,
+    /// The device has no screen lock / passcode configured.
+    NoLock,
+    /// Device-owner authentication is unsupported or unavailable on this host.
+    Unavailable,
+}
+
+/// A username/password credential returned by [`SystemActions::pick_credentials`].
+///
+/// `Debug` redacts `password` so secrets never leak into logs or panic output.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SavedCredential {
+    pub username: String,
+    pub password: String,
+}
+
+impl fmt::Debug for SavedCredential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SavedCredential")
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
 /// Share payload passed to [`SystemActions::share`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShareRequest {
@@ -81,6 +112,22 @@ pub trait SystemActions: Send + Sync {
         ))
     }
 
+    /// Prompts for biometric / device-credential verification with a structured outcome
+    /// distinguishing user cancellation from a device with no screen lock configured.
+    fn confirm_device_owner_status(
+        &self,
+        reason: &str,
+        cancel: &CancelFlag,
+    ) -> Result<DeviceOwnerAuthStatus, SystemActionError> {
+        match self.confirm_device_owner(reason, cancel) {
+            Ok(true) => Ok(DeviceOwnerAuthStatus::Passed),
+            Ok(false) => Ok(DeviceOwnerAuthStatus::Cancelled),
+            Err(SystemActionError::Cancelled) => Ok(DeviceOwnerAuthStatus::Cancelled),
+            Err(SystemActionError::Unavailable(_)) => Ok(DeviceOwnerAuthStatus::Unavailable),
+            Err(other) => Err(other),
+        }
+    }
+
     /// Offers to save credentials into the platform password manager. Default returns `Ok(false)`.
     fn save_credentials(
         &self,
@@ -89,6 +136,15 @@ pub trait SystemActions: Send + Sync {
         _cancel: &CancelFlag,
     ) -> Result<bool, SystemActionError> {
         Ok(false)
+    }
+
+    /// Prompts the platform password manager to pick a saved credential pair. Default returns `Ok(None)`.
+    fn pick_credentials(
+        &self,
+        _domain: Option<&str>,
+        _cancel: &CancelFlag,
+    ) -> Result<Option<SavedCredential>, SystemActionError> {
+        Ok(None)
     }
 }
 
@@ -215,6 +271,9 @@ pub enum RecordedSystemCall {
     SaveCredentials {
         username: String,
     },
+    PickCredentials {
+        domain: Option<String>,
+    },
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -226,7 +285,8 @@ pub struct MockSystemActions {
     open_file_result: Mutex<bool>,
     share_result: Mutex<bool>,
     open_url_result: Mutex<bool>,
-    auth_result: Mutex<bool>,
+    auth_status: Mutex<DeviceOwnerAuthStatus>,
+    saved_credential: Mutex<Option<SavedCredential>>,
     recorded: Mutex<Vec<RecordedSystemCall>>,
 }
 
@@ -242,7 +302,8 @@ impl MockSystemActions {
             open_file_result: Mutex::new(true),
             share_result: Mutex::new(true),
             open_url_result: Mutex::new(true),
-            auth_result: Mutex::new(true),
+            auth_status: Mutex::new(DeviceOwnerAuthStatus::Passed),
+            saved_credential: Mutex::new(None),
             recorded: Mutex::new(Vec::new()),
         }
     }
@@ -260,7 +321,19 @@ impl MockSystemActions {
     }
 
     pub fn set_auth_result(&self, authenticated: bool) {
-        *lock(&self.auth_result) = authenticated;
+        *lock(&self.auth_status) = if authenticated {
+            DeviceOwnerAuthStatus::Passed
+        } else {
+            DeviceOwnerAuthStatus::Cancelled
+        };
+    }
+
+    pub fn set_auth_status(&self, status: DeviceOwnerAuthStatus) {
+        *lock(&self.auth_status) = status;
+    }
+
+    pub fn set_saved_credential(&self, credential: Option<SavedCredential>) {
+        *lock(&self.saved_credential) = credential;
     }
 
     pub fn recorded_calls(&self) -> Vec<RecordedSystemCall> {
@@ -327,13 +400,21 @@ impl SystemActions for MockSystemActions {
         reason: &str,
         cancel: &CancelFlag,
     ) -> Result<bool, SystemActionError> {
+        Ok(self.confirm_device_owner_status(reason, cancel)? == DeviceOwnerAuthStatus::Passed)
+    }
+
+    fn confirm_device_owner_status(
+        &self,
+        reason: &str,
+        cancel: &CancelFlag,
+    ) -> Result<DeviceOwnerAuthStatus, SystemActionError> {
         if cancel.is_cancelled() {
             return Err(SystemActionError::Cancelled);
         }
         lock(&self.recorded).push(RecordedSystemCall::ConfirmDeviceOwner {
             reason: reason.to_owned(),
         });
-        Ok(*lock(&self.auth_result))
+        Ok(*lock(&self.auth_status))
     }
 
     fn save_credentials(
@@ -348,6 +429,20 @@ impl SystemActions for MockSystemActions {
         lock(&self.recorded).push(RecordedSystemCall::SaveCredentials {
             username: username.to_owned(),
         });
-        Ok(*lock(&self.auth_result))
+        Ok(*lock(&self.auth_status) == DeviceOwnerAuthStatus::Passed)
+    }
+
+    fn pick_credentials(
+        &self,
+        domain: Option<&str>,
+        cancel: &CancelFlag,
+    ) -> Result<Option<SavedCredential>, SystemActionError> {
+        if cancel.is_cancelled() {
+            return Err(SystemActionError::Cancelled);
+        }
+        lock(&self.recorded).push(RecordedSystemCall::PickCredentials {
+            domain: domain.map(str::to_owned),
+        });
+        Ok(lock(&self.saved_credential).clone())
     }
 }

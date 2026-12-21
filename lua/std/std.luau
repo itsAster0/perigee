@@ -961,6 +961,23 @@ return table.freeze({
 	utf16 = utf16,
 	virtual_list = virtual_list,
 	debug_inspect = debug_inspect,
+	on_export_state = function(fn: () -> any)
+		if type(fn) ~= "function" then
+			owner.raise("invalid_argument", `on_export_state expects a function, received {type(fn)}`)
+		end
+		owner.swap.exporter = fn
+		local scope = owner.now.scope
+		if scope then
+			owner.add_cleanup(scope, function()
+				if owner.swap.exporter == fn then
+					owner.swap.exporter = nil
+				end
+			end)
+		end
+	end,
+	restored_state = function(): any
+		return owner.swap.restored
+	end,
 
 	View = builtins.View,
 	Pressable = function(props: PressableProps): Node

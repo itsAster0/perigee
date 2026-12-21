@@ -763,6 +763,8 @@ pub mod http {
         pub mime_type: String,
         pub modified_ms: i64,
         pub name: String,
+        pub reject_reason: Option<String>,
+        pub rejected: Option<bool>,
         pub size_bytes: i64,
         pub status: i64,
     }
@@ -777,6 +779,8 @@ pub mod http {
                 mime_type: ModuleValue::from_module_value(fields.remove("mime_type").ok_or_else(invalid)?)?,
                 modified_ms: ModuleValue::from_module_value(fields.remove("modified_ms").ok_or_else(invalid)?)?,
                 name: ModuleValue::from_module_value(fields.remove("name").ok_or_else(invalid)?)?,
+                reject_reason: ModuleValue::from_module_value(fields.remove("reject_reason").unwrap_or(Value::Null))?,
+                rejected: ModuleValue::from_module_value(fields.remove("rejected").unwrap_or(Value::Null))?,
                 size_bytes: ModuleValue::from_module_value(fields.remove("size_bytes").ok_or_else(invalid)?)?,
                 status: ModuleValue::from_module_value(fields.remove("status").ok_or_else(invalid)?)?,
             };
@@ -792,6 +796,8 @@ pub mod http {
             fields.insert("mime_type".to_owned(), self.mime_type.into_module_value()?);
             fields.insert("modified_ms".to_owned(), self.modified_ms.into_module_value()?);
             fields.insert("name".to_owned(), self.name.into_module_value()?);
+            if let Some(value) = self.reject_reason { fields.insert("reject_reason".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.rejected { fields.insert("rejected".to_owned(), value.into_module_value()?); }
             fields.insert("size_bytes".to_owned(), self.size_bytes.into_module_value()?);
             fields.insert("status".to_owned(), self.status.into_module_value()?);
             Ok(Value::Record(fields))

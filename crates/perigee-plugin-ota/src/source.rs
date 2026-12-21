@@ -7,16 +7,18 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use perigee_types::Version;
 use perigee_types::pack::Hash;
 use serde::{Deserialize, Serialize};
 
-/// Generic JSON update manifest supported out of the box by [`ManifestSource`].
+/// Engine- and platform-targeted bundle candidate inside an [`OtaManifest`].
 ///
-/// `blake3` and `sha256` are lowercase 64-character hex digests of the raw `.bundle` archive bytes
-/// (matching `b3sum` / `sha256sum`). At least one digest is required unless overridden by a custom
-/// [`OtaSource`]. Extra app-specific fields are preserved in `metadata` for [`OtaPolicy`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OtaManifest {
+/// Older and newer apps can share one manifest URL: each device filters `candidates` against its
+/// [`OtaContext::targeting`] (`engine_api`, `sdk`, `std`, `platform`) and picks the highest
+/// compatible track.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OtaManifestCandidate {
+    #[serde(default)]
     pub version: String,
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -26,8 +28,204 @@ pub struct OtaManifest {
     pub size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
+    /// Optional target pack ID when updating one pack slot independently.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_id: Option<String>,
+    /// Inclusive minimum engine API version (e.g. `"0.1"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_engine_api: Option<String>,
+    /// Exclusive maximum engine API version (e.g. `"1.0"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_engine_api: Option<String>,
+    /// Inclusive minimum SDK version (e.g. `"0.1"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_sdk: Option<String>,
+    /// Exclusive maximum SDK version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_sdk: Option<String>,
+    /// Inclusive minimum stdlib version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_std: Option<String>,
+    /// Exclusive maximum stdlib version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_std: Option<String>,
+    /// Optional platform filter (`"android"` or `"ios"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
     #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
     pub metadata: serde_json::Value,
+}
+
+/// Generic JSON update manifest supported out of the box by [`ManifestSource`].
+///
+/// Supports both flat single-bundle manifests and engine-tiered multi-track manifests via
+/// `candidates`. `blake3` and `sha256` are lowercase 64-character hex digests of the raw `.bundle`
+/// archive bytes (matching `b3sum` / `sha256sum`). At least one digest is required unless
+/// overridden by a custom [`OtaSource`]. Extra app-specific fields are preserved in `metadata` for
+/// [`OtaPolicy`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OtaManifest {
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blake3: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<OtaManifestCandidate>,
+    #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+    pub metadata: serde_json::Value,
+}
+
+impl OtaManifest {
+    /// Selects the highest compatible candidate for `context` when `candidates` is non-empty, or
+    /// returns `Some(self.clone())` for flat single-bundle manifests. Returns `Ok(None)` when a
+    /// tiered manifest has no candidate compatible with this device's targeting.
+    pub fn select_for_context(
+        &self,
+        context: &OtaContext,
+    ) -> Result<Option<OtaManifest>, TransportError> {
+        if self.candidates.is_empty() {
+            return Ok(Some(self.clone()));
+        }
+
+        let device_api = context
+            .targeting
+            .get("engine_api")
+            .and_then(|v| parse_version(v));
+        let device_sdk = context.targeting.get("sdk").and_then(|v| parse_version(v));
+        let device_std = context.targeting.get("std").and_then(|v| parse_version(v));
+        let device_platform = context.targeting.get("platform").map(String::as_str);
+
+        type CandidateRank = (Version, Version, Version, bool, usize);
+        let mut best: Option<(CandidateRank, &OtaManifestCandidate)> = None;
+
+        for (index, candidate) in self.candidates.iter().enumerate() {
+            if let Some(required_platform) = candidate.platform.as_deref() {
+                let Some(actual_platform) = device_platform else {
+                    continue;
+                };
+                if !actual_platform.eq_ignore_ascii_case(required_platform) {
+                    continue;
+                }
+            }
+            if !version_in_bounds(
+                device_api,
+                candidate.min_engine_api.as_deref(),
+                candidate.max_engine_api.as_deref(),
+            )? {
+                continue;
+            }
+            if !version_in_bounds(
+                device_sdk,
+                candidate.min_sdk.as_deref(),
+                candidate.max_sdk.as_deref(),
+            )? {
+                continue;
+            }
+            if !version_in_bounds(
+                device_std,
+                candidate.min_std.as_deref(),
+                candidate.max_std.as_deref(),
+            )? {
+                continue;
+            }
+
+            let rank = (
+                candidate
+                    .min_engine_api
+                    .as_deref()
+                    .and_then(parse_version)
+                    .unwrap_or(Version::new(0, 0)),
+                candidate
+                    .min_sdk
+                    .as_deref()
+                    .and_then(parse_version)
+                    .unwrap_or(Version::new(0, 0)),
+                candidate
+                    .min_std
+                    .as_deref()
+                    .and_then(parse_version)
+                    .unwrap_or(Version::new(0, 0)),
+                candidate.platform.is_some(),
+                index,
+            );
+            if best.is_none_or(|(best_rank, _)| rank > best_rank) {
+                best = Some((rank, candidate));
+            }
+        }
+
+        let Some((_, chosen)) = best else {
+            return Ok(None);
+        };
+
+        let version = if chosen.version.trim().is_empty() {
+            self.version.clone()
+        } else {
+            chosen.version.clone()
+        };
+        let metadata = if chosen.metadata.is_null() {
+            self.metadata.clone()
+        } else {
+            chosen.metadata.clone()
+        };
+
+        Ok(Some(OtaManifest {
+            version,
+            url: chosen.url.clone(),
+            blake3: chosen.blake3.clone(),
+            sha256: chosen.sha256.clone(),
+            size: chosen.size,
+            signature: chosen.signature.clone().or_else(|| self.signature.clone()),
+            pack_id: chosen.pack_id.clone().or_else(|| self.pack_id.clone()),
+            candidates: Vec::new(),
+            metadata,
+        }))
+    }
+}
+
+fn parse_version(raw: &str) -> Option<Version> {
+    let trimmed = raw.trim();
+    let (major, minor) = trimmed.split_once('.')?;
+    Some(Version::new(major.parse().ok()?, minor.parse().ok()?))
+}
+
+fn version_in_bounds(
+    actual: Option<Version>,
+    min: Option<&str>,
+    max: Option<&str>,
+) -> Result<bool, TransportError> {
+    if let Some(min_raw) = min {
+        let min_ver = parse_version(min_raw).ok_or_else(|| {
+            TransportError::Rejected(format!("invalid min version `{min_raw}` in manifest"))
+        })?;
+        let Some(actual) = actual else {
+            return Ok(false);
+        };
+        if actual < min_ver {
+            return Ok(false);
+        }
+    }
+    if let Some(max_raw) = max {
+        let max_ver = parse_version(max_raw).ok_or_else(|| {
+            TransportError::Rejected(format!("invalid max version `{max_raw}` in manifest"))
+        })?;
+        let Some(actual) = actual else {
+            return Ok(false);
+        };
+        if actual >= max_ver {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Snapshot of current OTA state passed to [`OtaSource`], [`OtaTransport`], and [`OtaPolicy`].
@@ -185,8 +383,11 @@ impl<T: OtaTransport> OtaSource for ManifestSource<T> {
         if raw_manifest.len() > max_manifest_bytes {
             return Err(TransportError::TooLarge);
         }
-        let manifest: OtaManifest = serde_json::from_slice(&raw_manifest)
+        let raw_manifest: OtaManifest = serde_json::from_slice(&raw_manifest)
             .map_err(|err| TransportError::Rejected(format!("invalid manifest JSON: {err}")))?;
+        let Some(manifest) = raw_manifest.select_for_context(context)? else {
+            return Ok(UpdateCheck::UpToDate);
+        };
 
         if manifest.version.trim().is_empty() || manifest.version.len() > 128 {
             return Err(TransportError::Rejected(

@@ -507,8 +507,7 @@ fn keyed_for_uses_lis_to_minimize_place_calls() {
         pack: "test".into(),
         entry: "main.luau".into(),
         sources: [("main.luau".to_owned(), main.into())].into(),
-        modules: vec![],
-        grants: vec![],
+        ..Program::default()
     };
     {
         let mut txn = tree.begin();
@@ -1264,8 +1263,7 @@ return table.freeze({
             pack: "test".into(),
             entry: "main.luau".into(),
             sources: [("main.luau".to_owned(), main.into())].into(),
-            modules: vec![],
-            grants: vec![],
+            ..Program::default()
         };
         let res = {
             let mut txn = tree.begin();
@@ -1631,8 +1629,7 @@ return table.freeze({
         pack: "test".into(),
         entry: "main.luau".into(),
         sources: [("main.luau".to_owned(), main.into())].into(),
-        modules: vec![],
-        grants: vec![],
+        ..Program::default()
     };
     let reports = {
         let mut txn = tree.begin();
@@ -1815,8 +1812,7 @@ fn unscoped_computed_subscriptions_do_not_pin_memory_on_long_lived_signal() {
         pack: "test".into(),
         entry: "main.luau".into(),
         sources: [("main.luau".to_owned(), main.into())].into(),
-        modules: vec![],
-        grants: vec![],
+        ..Program::default()
     };
     {
         let mut txn = tree.begin();
@@ -1864,4 +1860,116 @@ fn unscoped_computed_subscriptions_do_not_pin_memory_on_long_lived_signal() {
             txn.commit();
         }
     }
+}
+
+#[test]
+fn cross_pack_require_resolves_entry_and_subpaths_and_blocks_escapes() {
+    use std::collections::BTreeMap;
+
+    use perigee_luau::LuauFactory;
+    use perigee_sdk::limits::Pool;
+    use perigee_test::{ManualClock, RecordingHost};
+    use perigee_types::pack::Program;
+    use perigee_types::schema::ComponentTable;
+    use perigee_vm::{ScriptVm, VmConfig};
+
+    let components = Arc::new(
+        ComponentTable::new(perigee_builtins::components::components()).expect("unique names"),
+    );
+    let scripts = Arc::new(BTreeMap::from([(
+        "@perigee/builtins".to_owned(),
+        perigee_builtins::components::SCRIPT.into(),
+    )]));
+    let mut vm = LuauFactory::new()
+        .create_luau(VmConfig {
+            heap: Pool::new(4 << 20).reserve(4 << 20).expect("room"),
+            turn_ms: 1_000,
+            turn_elapsed_ms: 1_000,
+            clock: Arc::new(ManualClock::new()),
+            components: components.clone(),
+            scripts: scripts.clone(),
+            debug: true,
+        })
+        .expect("vm");
+
+    let program = Program {
+        pack: "app".into(),
+        entry: "main.luau".into(),
+        sources: [(
+            "main.luau".to_owned(),
+            r#"
+local ui = require("@perigee/std")
+local kit = require("@acme/ui")
+local badge = require("@acme/ui/badge")
+return function()
+    return ui.View({
+        ui.Text({ text = kit.prefix .. ":" .. badge.format(42) }),
+    })
+end
+"#
+            .into(),
+        )]
+        .into(),
+        pack_entries: [("@acme/ui".to_owned(), "index.luau".to_owned())].into(),
+        extra_packs: [(
+            "@acme/ui".to_owned(),
+            [
+                (
+                    "index.luau".to_owned(),
+                    "local t = require('./tokens')\nreturn { prefix = t.brand }\n".into(),
+                ),
+                (
+                    "tokens.luau".to_owned(),
+                    "return { brand = 'M3E' }\n".into(),
+                ),
+                (
+                    "badge.luau".to_owned(),
+                    "local t = require('./tokens')\nreturn { format = function(n) return t.brand .. '-' .. tostring(n) end }\n".into(),
+                ),
+            ]
+            .into(),
+        )]
+        .into(),
+        ..Program::default()
+    };
+
+    let mut host = RecordingHost::default();
+    vm.mount(&program, &mut host)
+        .expect("cross-pack require mounts cleanly");
+    assert!(
+        host.changes
+            .iter()
+            .any(|entry| format!("{entry:?}").contains("M3E:M3E-42")),
+        "expected cross-pack text in host changes: {:?}",
+        host.changes
+    );
+
+    // Path traversal inside cross-pack require must be refused.
+    let escape_program = Program {
+        pack: "app".into(),
+        entry: "main.luau".into(),
+        sources: [(
+            "main.luau".to_owned(),
+            "local bad = require('@acme/ui/../secret')\nreturn function() return bad end\n".into(),
+        )]
+        .into(),
+        pack_entries: program.pack_entries,
+        extra_packs: program.extra_packs,
+        ..Program::default()
+    };
+    let mut vm2 = LuauFactory::new()
+        .create_luau(VmConfig {
+            heap: Pool::new(4 << 20).reserve(4 << 20).expect("room"),
+            turn_ms: 1_000,
+            turn_elapsed_ms: 1_000,
+            clock: Arc::new(ManualClock::new()),
+            components,
+            scripts,
+            debug: true,
+        })
+        .expect("vm2");
+    assert!(
+        vm2.mount(&escape_program, &mut RecordingHost::default())
+            .is_err()
+    );
 }

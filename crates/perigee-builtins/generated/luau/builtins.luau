@@ -292,6 +292,8 @@ export type ButtonProps = {
 	read content_color: component.Value<component.Color?>?,
 	-- Optional corner radius in logical units when pressed.
 	read pressed_radius: component.Value<number?>?,
+	-- Indicator style drawn when loading is true: expressive (M3E morphing polygon) or circular (arc spinner).
+	read loading_indicator: component.Value<("expressive" | "circular")?>?,
 	read on_press: (() -> ())?,
 	read style: component.Value<ButtonStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -3711,7 +3713,7 @@ return table.freeze({
 	}) :: (BottomAppBarProps) -> component.Node,
 	Button = component.define({
 		name = "@perigee/button",
-		fingerprint = "4375fdbb1e22cf96",
+		fingerprint = "551dee839796fa29",
 		children = "none",
 		props = {
 			label = { 1 },
@@ -3727,6 +3729,7 @@ return table.freeze({
 			container_color = { 11 },
 			content_color = { 12 },
 			pressed_radius = { 13 },
+			loading_indicator = { 14 },
 		},
 		required = { "label" },
 		style = _style_1,

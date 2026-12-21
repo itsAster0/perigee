@@ -329,6 +329,8 @@ pub mod system {
     pub const OP_HAPTIC: OpId = OpId(4);
     pub const OP_CONFIRM_DEVICE_OWNER: OpId = OpId(5);
     pub const OP_SAVE_CREDENTIALS: OpId = OpId(6);
+    pub const OP_CONFIRM_DEVICE_OWNER_STATUS: OpId = OpId(7);
+    pub const OP_PICK_CREDENTIALS: OpId = OpId(8);
     #[derive(Clone, Debug, PartialEq)]
     pub struct OpenFileArgs {
         pub id: String,
@@ -462,12 +464,14 @@ pub mod system {
     pub type HapticResult = bool;
     #[derive(Clone, Debug, PartialEq)]
     pub struct ConfirmDeviceOwnerArgs {
+        pub pass_without_lock: Option<bool>,
         pub reason: String,
     }
     impl ModuleValue for ConfirmDeviceOwnerArgs {
         fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
             let Value::Record(mut fields) = value else { return Err(invalid()) };
             let result = Self {
+                pass_without_lock: ModuleValue::from_module_value(fields.remove("pass_without_lock").unwrap_or(Value::Null))?,
                 reason: ModuleValue::from_module_value(fields.remove("reason").ok_or_else(invalid)?)?,
             };
             if !fields.is_empty() { return Err(invalid()) }
@@ -475,6 +479,7 @@ pub mod system {
         }
         fn into_module_value(self) -> Result<Value, ModuleFault> {
             let mut fields = BTreeMap::new();
+            if let Some(value) = self.pass_without_lock { fields.insert("pass_without_lock".to_owned(), value.into_module_value()?); }
             fields.insert("reason".to_owned(), self.reason.into_module_value()?);
             Ok(Value::Record(fields))
         }
@@ -503,6 +508,97 @@ pub mod system {
         }
     }
     pub type SaveCredentialsResult = bool;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ConfirmDeviceOwnerStatusArgs {
+        pub reason: String,
+    }
+    impl ModuleValue for ConfirmDeviceOwnerStatusArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                reason: ModuleValue::from_module_value(fields.remove("reason").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("reason".to_owned(), self.reason.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum ConfirmDeviceOwnerStatusResult {
+        Passed,
+        Cancelled,
+        NoLock,
+        Unavailable,
+    }
+    impl ModuleValue for ConfirmDeviceOwnerStatusResult {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            match String::from_module_value(value)?.as_str() {
+                "passed" => Ok(Self::Passed),
+                "cancelled" => Ok(Self::Cancelled),
+                "no_lock" => Ok(Self::NoLock),
+                "unavailable" => Ok(Self::Unavailable),
+                _ => Err(invalid()),
+            }
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            Ok(Value::Str(match self {
+                Self::Passed => "passed",
+                Self::Cancelled => "cancelled",
+                Self::NoLock => "no_lock",
+                Self::Unavailable => "unavailable",
+            }.to_owned()))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct PickCredentialsArgs {
+        pub domain: Option<String>,
+    }
+    impl ModuleValue for PickCredentialsArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let mut fields = match value {
+                Value::Record(fields) => fields,
+                Value::Null => BTreeMap::new(),
+                _ => return Err(invalid()),
+            };
+            let result = Self {
+                domain: ModuleValue::from_module_value(fields.remove("domain").unwrap_or(Value::Null))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.domain { fields.insert("domain".to_owned(), value.into_module_value()?); }
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct PickCredentialsResultItem {
+        pub password: String,
+        pub username: String,
+    }
+    impl ModuleValue for PickCredentialsResultItem {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                password: ModuleValue::from_module_value(fields.remove("password").ok_or_else(invalid)?)?,
+                username: ModuleValue::from_module_value(fields.remove("username").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("password".to_owned(), self.password.into_module_value()?);
+            fields.insert("username".to_owned(), self.username.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type PickCredentialsResult = Option<PickCredentialsResultItem>;
 
     pub fn spec() -> ModuleSpec {
         ModuleSpec {
@@ -516,8 +612,10 @@ pub mod system {
                 ModuleOpSpec::new(2, "share", OpMode::Async).doc("Opens the OS share sheet with optional text, title, and/or one or more saved file IDs (requires files.read grant when files is non-empty). Returns true if the share sheet was presented.").grant("system.share"),
                 ModuleOpSpec::new(3, "open_url", OpMode::Async).doc("Opens an allowed URL (http/https by default) in the system browser, or in an in-app browser (Custom Tabs / SFSafariViewController) when in_app is true.").grant("system.open"),
                 ModuleOpSpec::new(4, "haptic", OpMode::Sync).doc("Triggers a semantic platform haptic feedback cue (tick, toggle_on, toggle_off, confirm, reject, threshold, long_press, open). Returns true if dispatched."),
-                ModuleOpSpec::new(5, "confirm_device_owner", OpMode::Async).doc("Prompts the user to verify device ownership via biometric or device credential authentication (Android BiometricPrompt / iOS LocalAuthentication). Returns true if authenticated.").grant("system.auth"),
+                ModuleOpSpec::new(5, "confirm_device_owner", OpMode::Async).doc("Prompts the user to verify device ownership via biometric or device credential authentication (Android BiometricPrompt / iOS LocalAuthentication). Returns true if authenticated, or if pass_without_lock is true and the device has no screen lock configured.").grant("system.auth"),
                 ModuleOpSpec::new(6, "save_credentials", OpMode::Async).doc("Offers to save a username/password pair into the platform password manager (Android Credential Manager / Autofill commit, iOS AutoFill). Returns true if accepted.").grant("system.auth"),
+                ModuleOpSpec::new(7, "confirm_device_owner_status", OpMode::Async).doc("Prompts the user to verify device ownership and returns a structured status distinguishing authentication success, user cancellation, missing screen lock/passcode, and unavailability.").grant("system.auth"),
+                ModuleOpSpec::new(8, "pick_credentials", OpMode::Async).doc("Prompts the platform password manager (Android Credential Manager / iOS Keychain) to pick a saved username/password pair for sign-in prefill. Returns nil if cancelled or none available.").grant("system.auth"),
             ],
             limits: ModuleLimits {
                 max_arg_bytes: 65536,
@@ -540,10 +638,14 @@ pub trait SystemModule {
     fn open_url(&mut self, cx: &mut Call<'_>, args: system::OpenUrlArgs) -> Result<Pending<system::OpenUrlResult>, ModuleFault>;
     /// Triggers a semantic platform haptic feedback cue (tick, toggle_on, toggle_off, confirm, reject, threshold, long_press, open). Returns true if dispatched.
     fn haptic(&mut self, cx: &mut Call<'_>, args: system::HapticArgs) -> Result<system::HapticResult, ModuleFault>;
-    /// Prompts the user to verify device ownership via biometric or device credential authentication (Android BiometricPrompt / iOS LocalAuthentication). Returns true if authenticated.
+    /// Prompts the user to verify device ownership via biometric or device credential authentication (Android BiometricPrompt / iOS LocalAuthentication). Returns true if authenticated, or if pass_without_lock is true and the device has no screen lock configured.
     fn confirm_device_owner(&mut self, cx: &mut Call<'_>, args: system::ConfirmDeviceOwnerArgs) -> Result<Pending<system::ConfirmDeviceOwnerResult>, ModuleFault>;
     /// Offers to save a username/password pair into the platform password manager (Android Credential Manager / Autofill commit, iOS AutoFill). Returns true if accepted.
     fn save_credentials(&mut self, cx: &mut Call<'_>, args: system::SaveCredentialsArgs) -> Result<Pending<system::SaveCredentialsResult>, ModuleFault>;
+    /// Prompts the user to verify device ownership and returns a structured status distinguishing authentication success, user cancellation, missing screen lock/passcode, and unavailability.
+    fn confirm_device_owner_status(&mut self, cx: &mut Call<'_>, args: system::ConfirmDeviceOwnerStatusArgs) -> Result<Pending<system::ConfirmDeviceOwnerStatusResult>, ModuleFault>;
+    /// Prompts the platform password manager (Android Credential Manager / iOS Keychain) to pick a saved username/password pair for sign-in prefill. Returns nil if cancelled or none available.
+    fn pick_credentials(&mut self, cx: &mut Call<'_>, args: system::PickCredentialsArgs) -> Result<Pending<system::PickCredentialsResult>, ModuleFault>;
 
     fn on_session_change(&mut self, _session: SessionGen) {}
 }
@@ -559,6 +661,8 @@ impl<T: SystemModule> Module for SystemAdapter<T> {
             system::OP_HAPTIC => (OpMode::Sync, Reply::Ready(self.0.haptic(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
             system::OP_CONFIRM_DEVICE_OWNER => (OpMode::Async, Reply::Pending(self.0.confirm_device_owner(cx, ModuleValue::from_module_value(args)?)?.0)),
             system::OP_SAVE_CREDENTIALS => (OpMode::Async, Reply::Pending(self.0.save_credentials(cx, ModuleValue::from_module_value(args)?)?.0)),
+            system::OP_CONFIRM_DEVICE_OWNER_STATUS => (OpMode::Async, Reply::Pending(self.0.confirm_device_owner_status(cx, ModuleValue::from_module_value(args)?)?.0)),
+            system::OP_PICK_CREDENTIALS => (OpMode::Async, Reply::Pending(self.0.pick_credentials(cx, ModuleValue::from_module_value(args)?)?.0)),
             _ => return Err(ModuleFault::invalid_argument("unknown op")),
         };
         if !reply.matches_mode(expected) {

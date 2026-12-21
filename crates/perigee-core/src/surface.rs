@@ -333,16 +333,54 @@ impl Surface {
         Ok(surface)
     }
 
+    /// Exports a bounded state snapshot from the outgoing live VM without committing any tree
+    /// mutations or risking the live mount.
+    fn export_state(&mut self, ports: &Ports) -> Option<Value> {
+        let mut notes = Notes::default();
+        let mut next_display_scale: Option<f32> = None;
+        let components = ports.registry.components();
+        let platform = ports.registry.platform();
+        let system_density = self.host_env.density;
+        let display_scale = self.display_scale;
+        let attachment = self.link.as_ref().map(|link| link.attachment);
+        let mut txn = self.tree.begin();
+        let mut turn = Turn {
+            txn: &mut txn,
+            components,
+            platform,
+            system_density,
+            display_scale,
+            next_display_scale: &mut next_display_scale,
+            attachment,
+            notes: &mut notes,
+            owners: &mut self.owners,
+            modules: &mut self.modules,
+            handles: &mut self.handles,
+            gated: &mut self.gated,
+            tasks: &mut self.tasks,
+            streams: &mut self.streams,
+            workers: &ports.workers,
+            stream_hub: &ports.streams,
+            observers: &ports.observers,
+            clock: &*ports.clock,
+        };
+        let exported = self.vm.export_state(&mut turn);
+        // State export is strictly read-only; discard any accidental tree edits.
+        txn.abort();
+        exported
+    }
+
     /// Builds a fresh shadow surface for hot reload without disturbing `self`. If mounting fails,
     /// `self` remains untouched and active.
     pub fn reload_shadow(
-        &self,
+        &mut self,
         bundle: Arc<BundleSnapshot>,
         context_gen: ContextGen,
         heap: Reservation,
         context: Reservation,
         ports: &Ports,
     ) -> Result<Self, VmFault> {
+        let handed_off = self.export_state(ports);
         let limits = &ports.limits;
         let components = ports.registry.components();
         let vm = ports.factory.create(VmConfig {
@@ -447,6 +485,9 @@ impl Surface {
             vm.dispatch(&env, host)?;
             if let Some(value) = preserved {
                 vm.dispatch(&ScriptInput::Data(value), host)?;
+            }
+            if let Some(state) = handed_off.as_ref() {
+                vm.restore(state, host)?;
             }
             vm.mount(&program, host)
         })?;

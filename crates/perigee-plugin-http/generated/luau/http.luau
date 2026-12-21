@@ -73,7 +73,7 @@ export type DownloadArgs = {
 	read url: string,
 }
 
-export type DownloadResult = { read final_url: string, read folder: string, read headers: { [string]: string }, read id: string, read mime_type: string, read modified_ms: number, read name: string, read size_bytes: number, read status: number }
+export type DownloadResult = { read final_url: string, read folder: string, read headers: { [string]: string }, read id: string, read mime_type: string, read modified_ms: number, read name: string, read reject_reason: string?, read rejected: boolean?, read size_bytes: number, read status: number }
 
 export type DownloadProgressArgs = {
 	read download_id: string?,

@@ -2,6 +2,7 @@
 import Foundation
 import LocalAuthentication
 import SafariServices
+import Security
 import UIKit
 
 /// File descriptor passed to `PerigeeSystemActions.share(files:...)` carrying an optional
@@ -292,18 +293,127 @@ public final class PerigeeSystemActions: NSObject, UIDocumentInteractionControll
 
     /// Prompts the user to authenticate via Face ID / Touch ID or device passcode using
     /// `LocalAuthentication.LAContext` (`.deviceOwnerAuthentication`).
-    public func confirmDeviceOwner(reason: String, completion: @escaping @Sendable (Bool) -> Void) {
+    public func confirmDeviceOwner(
+        reason: String,
+        passWithoutLock: Bool = false,
+        completion: @escaping @Sendable (Bool) -> Void
+    ) {
+        confirmDeviceOwnerStatus(reason: reason) { status in
+            switch status {
+            case "passed":
+                completion(true)
+            case "no_lock":
+                completion(passWithoutLock)
+            default:
+                completion(false)
+            }
+        }
+    }
+
+    /// Prompts the user to authenticate via Face ID / Touch ID or device passcode and returns a
+    /// structured status: `"passed"`, `"cancelled"`, `"no_lock"`, or `"unavailable"`.
+    public func confirmDeviceOwnerStatus(
+        reason: String,
+        completion: @escaping @Sendable (String) -> Void
+    ) {
         let context = LAContext()
         var authError: NSError?
         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
-            completion(false)
+            completion(Self.classifyAuthError(authError))
             return
         }
         let prompt = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         let localizedReason = prompt.isEmpty ? "Confirm your identity" : prompt
-        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: localizedReason) { success, _ in
-            completion(success)
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: localizedReason) { success, evalError in
+            if success {
+                completion("passed")
+            } else {
+                completion(Self.classifyAuthError(evalError as NSError?))
+            }
         }
+    }
+
+    internal static func classifyAuthError(_ error: NSError?) -> String {
+        guard let error, error.domain == LAErrorDomain, let code = LAError.Code(rawValue: error.code) else {
+            return "unavailable"
+        }
+        switch code {
+        case .passcodeNotSet:
+            return "no_lock"
+        case .userCancel, .systemCancel, .appCancel, .userFallback:
+            return "cancelled"
+        default:
+            return "unavailable"
+        }
+    }
+
+    /// Saves or updates a username/password pair in the app's Keychain (scoped by `domain` or
+    /// bundle identifier, `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`).
+    public func saveCredentials(
+        username: String,
+        password: String,
+        domain: String? = nil,
+        completion: @escaping @Sendable (Bool) -> Void
+    ) {
+        let user = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !user.isEmpty, !password.isEmpty, let passwordData = password.data(using: .utf8) else {
+            completion(false)
+            return
+        }
+        let service = Self.credentialServiceName(domain: domain)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: user,
+        ]
+        let attributes: [String: Any] = [
+            kSecValueData as String: passwordData,
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+        ]
+        var status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        if status == errSecItemNotFound {
+            var addQuery = query
+            addQuery[kSecValueData as String] = passwordData
+            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            status = SecItemAdd(addQuery as CFDictionary, nil)
+        }
+        completion(status == errSecSuccess)
+    }
+
+    /// Retrieves a previously saved username/password pair from the app's Keychain for `domain`
+    /// (or the default bundle service), returning `nil` if none is stored.
+    public func pickCredentials(
+        domain: String? = nil,
+        completion: @escaping @Sendable ((username: String, password: String)?) -> Void
+    ) {
+        let service = Self.credentialServiceName(domain: domain)
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess,
+              let dict = item as? [String: Any],
+              let account = dict[kSecAttrAccount as String] as? String,
+              let data = dict[kSecValueData as String] as? Data,
+              let password = String(data: data, encoding: .utf8)
+        else {
+            completion(nil)
+            return
+        }
+        completion((username: account, password: password))
+    }
+
+    private static func credentialServiceName(domain: String?) -> String {
+        let trimmed = domain?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmed.isEmpty {
+            return "perigee.credentials.\(trimmed)"
+        }
+        return "\(Bundle.main.bundleIdentifier ?? "dev.perigee.app").credentials"
     }
 
     /// Presents the iOS Files export sheet for `url` (using a named alias when `displayName` is set).

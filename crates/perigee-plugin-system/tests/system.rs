@@ -449,3 +449,85 @@ end
     let denied = run_system_luau(plugin, denied_script, &[], "DENY:");
     assert_eq!(denied, "DENY:true:false");
 }
+
+#[test]
+fn confirm_device_owner_distinguishes_no_lock_from_cancelled_and_honors_pass_without_lock() {
+    use perigee_plugin_system::DeviceOwnerAuthStatus;
+
+    let mock = Arc::new(MockSystemActions::new());
+    mock.set_auth_status(DeviceOwnerAuthStatus::NoLock);
+    let plugin = SystemPlugin::builder(mock.clone()).build();
+
+    let script = r#"
+local ui = require("@perigee/std")
+local system = require("@perigee/system")
+
+return function()
+    local out, set_out = ui.signal("pending")
+    ui.spawn(function()
+        local strict = ui.await(system.confirm_device_owner({ reason = "Unlock" }))
+        local lenient = ui.await(system.confirm_device_owner({ reason = "Unlock", pass_without_lock = true }))
+        local status = ui.await(system.confirm_device_owner_status({ reason = "Unlock" }))
+        set_out("AUTH:" .. tostring(strict) .. ":" .. tostring(lenient) .. ":" .. status)
+    end)
+    return ui.View({ ui.Text({ text = out }) })
+end
+"#;
+    let res = run_system_luau(plugin.clone(), script, &["system.auth"], "AUTH:");
+    assert_eq!(res, "AUTH:false:true:no_lock");
+
+    // User cancellation must still resolve false even when pass_without_lock is true.
+    mock.set_auth_status(DeviceOwnerAuthStatus::Cancelled);
+    let cancel_res = run_system_luau(plugin.clone(), script, &["system.auth"], "AUTH:");
+    assert_eq!(cancel_res, "AUTH:false:false:cancelled");
+
+    // Unavailable reports "unavailable" and false.
+    mock.set_auth_status(DeviceOwnerAuthStatus::Unavailable);
+    let unavail_res = run_system_luau(plugin, script, &["system.auth"], "AUTH:");
+    assert_eq!(unavail_res, "AUTH:false:false:unavailable");
+}
+
+#[test]
+fn save_and_pick_credentials_roundtrip_and_redact_password_in_debug() {
+    use perigee_plugin_system::SavedCredential;
+
+    let cred = SavedCredential {
+        username: "student@example.edu".to_owned(),
+        password: "super-secret-value".to_owned(),
+    };
+    let debug_str = format!("{cred:?}");
+    assert!(debug_str.contains("student@example.edu"));
+    assert!(!debug_str.contains("super-secret-value"));
+
+    let mock = Arc::new(MockSystemActions::new());
+    mock.set_saved_credential(Some(cred));
+    let plugin = SystemPlugin::builder(mock.clone()).build();
+
+    let script = r#"
+local ui = require("@perigee/std")
+local system = require("@perigee/system")
+
+return function()
+    local out, set_out = ui.signal("pending")
+    ui.spawn(function()
+        local saved = ui.await(system.save_credentials({
+            username = "student@example.edu",
+            password = "super-secret-value",
+        }))
+        local picked = ui.await(system.pick_credentials({ domain = "portal.example.edu" }))
+        set_out("CRED:" .. tostring(saved) .. ":" .. (picked and picked.username or "nil") .. ":" .. (picked and picked.password or "nil"))
+    end)
+    return ui.View({ ui.Text({ text = out }) })
+end
+"#;
+    let res = run_system_luau(plugin, script, &["system.auth"], "CRED:");
+    assert_eq!(res, "CRED:true:student@example.edu:super-secret-value");
+
+    let calls = mock.recorded_calls();
+    assert!(calls.contains(&RecordedSystemCall::SaveCredentials {
+        username: "student@example.edu".to_owned(),
+    }));
+    assert!(calls.contains(&RecordedSystemCall::PickCredentials {
+        domain: Some("portal.example.edu".to_owned()),
+    }));
+}

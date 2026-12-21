@@ -274,6 +274,45 @@ impl ScriptVm for LuauVm {
         }
     }
 
+    fn export_state(&mut self, host: &mut dyn Host) -> Option<Value> {
+        if !matches!(self.state, State::Mounted) {
+            return None;
+        }
+        let mut exported = None;
+        let ok = self
+            .sandbox
+            .enter(|lua| {
+                let gate = self.sandbox.gate();
+                ui::with_host(
+                    lua,
+                    &self.functions,
+                    &gate,
+                    self.debug,
+                    &self.declared,
+                    host,
+                    || {
+                        let hook: Function = self.init.raw_get("export_state")?;
+                        let value: LuaValue = hook.call(())?;
+                        if !value.is_nil() {
+                            exported = Some(
+                                convert::read_with(&value, ValueLimits::SCRIPT)
+                                    .map_err(mlua::Error::runtime)?,
+                            );
+                        }
+                        Ok(())
+                    },
+                )
+            })
+            .is_ok();
+        if ok { exported } else { None }
+    }
+
+    fn restore(&mut self, state: &Value, host: &mut dyn Host) -> Result<(), VmFault> {
+        self.run(Phase::Setup, "restore", host, |_, lua| {
+            convert::write(lua, state)
+        })
+    }
+
     fn heap_bytes(&self) -> usize {
         self.sandbox.heap_bytes()
     }
@@ -321,7 +360,7 @@ mod tests {
             entry: "main.luau".into(),
             sources: BTreeMap::from([("main.luau".to_owned(), source.into())]),
             modules,
-            grants: vec![],
+            ..Program::default()
         }
     }
 

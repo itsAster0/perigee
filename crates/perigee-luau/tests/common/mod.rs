@@ -140,8 +140,7 @@ impl Screen {
             sources: (files.iter())
                 .map(|(path, source)| ((*path).to_owned(), (*source).into()))
                 .collect(),
-            modules: vec![],
-            grants: vec![],
+            ..Program::default()
         };
         self.turn(|vm, host| vm.mount(&program, host))
     }

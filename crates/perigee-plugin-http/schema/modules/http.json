@@ -190,7 +190,9 @@
           "modified_ms": "int",
           "status": "int",
           "final_url": "string",
-          "headers": { "map": "string" }
+          "headers": { "map": "string" },
+          "rejected": { "optional": "bool" },
+          "reject_reason": { "optional": "string" }
         }
       }
     },

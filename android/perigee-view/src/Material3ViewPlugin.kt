@@ -22,6 +22,7 @@ import dev.perigee.api.ControlMetrics
 import dev.perigee.api.Edges
 import dev.perigee.api.ShapeKind
 import dev.perigee.builtins.generated.ButtonCodec
+import dev.perigee.builtins.generated.ButtonLoadingIndicator
 import dev.perigee.builtins.generated.ButtonProps
 import dev.perigee.builtins.generated.ButtonShape
 import dev.perigee.builtins.generated.ButtonSize
@@ -419,7 +420,12 @@ class Material3ButtonView(context: Context) : View(context) {
     private var pressMorphProgress: Float = 0f
     private var morphAnimator: ValueAnimator? = null
     private var loadingAngle: Float = 0f
+    private var loadingMorphStep: Int = 0
+    private var loadingMorphProgress: Float = 0f
+    private var loadingMorphRotationDeg: Float = 90f
+    private var loadingGlobalRotationDeg: Float = 0f
     private var loadingAnimator: ValueAnimator? = null
+    private var loadingRotationAnimator: ValueAnimator? = null
     private var onPressCallback: (() -> Unit)? = null
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -548,7 +554,51 @@ class Material3ButtonView(context: Context) : View(context) {
     }
 
     private fun syncLoadingAnimator() {
-        if (props.loading && isAttachedToWindow && canRunViewAnimators()) {
+        val shouldAnimate = props.loading && isAttachedToWindow && canRunViewAnimators()
+        if (!shouldAnimate) {
+            loadingAnimator?.cancel()
+            loadingAnimator = null
+            loadingRotationAnimator?.cancel()
+            loadingRotationAnimator = null
+            return
+        }
+        val expressive = props.loadingIndicator == ButtonLoadingIndicator.Expressive
+        if (expressive) {
+            if (loadingAnimator == null || loadingRotationAnimator == null) {
+                loadingAnimator?.cancel()
+                loadingRotationAnimator?.cancel()
+                loadingAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = Material3ExpressiveShapes.MORPH_INTERVAL_MS
+                    repeatCount = ValueAnimator.INFINITE
+                    repeatMode = ValueAnimator.RESTART
+                    interpolator = Material3ExpressiveShapes.MorphInterpolator
+                    addListener(object : android.animation.AnimatorListenerAdapter() {
+                        override fun onAnimationRepeat(animation: android.animation.Animator) {
+                            loadingMorphStep =
+                                (loadingMorphStep + 1) % Material3ExpressiveShapes.IndeterminateSequence.size
+                            loadingMorphRotationDeg = (loadingMorphRotationDeg + 90f) % 360f
+                        }
+                    })
+                    addUpdateListener { anim ->
+                        loadingMorphProgress = anim.animatedValue as Float
+                        invalidate()
+                    }
+                    start()
+                }
+                loadingRotationAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
+                    duration = Material3ExpressiveShapes.GLOBAL_ROTATION_DURATION_MS
+                    repeatCount = ValueAnimator.INFINITE
+                    repeatMode = ValueAnimator.RESTART
+                    interpolator = android.view.animation.LinearInterpolator()
+                    addUpdateListener { anim ->
+                        loadingGlobalRotationDeg = anim.animatedValue as Float
+                    }
+                    start()
+                }
+            }
+        } else {
+            loadingRotationAnimator?.cancel()
+            loadingRotationAnimator = null
             if (loadingAnimator == null) {
                 loadingAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
                     duration = 900L
@@ -561,9 +611,6 @@ class Material3ButtonView(context: Context) : View(context) {
                     start()
                 }
             }
-        } else {
-            loadingAnimator?.cancel()
-            loadingAnimator = null
         }
     }
 
@@ -577,6 +624,8 @@ class Material3ButtonView(context: Context) : View(context) {
         morphAnimator = null
         loadingAnimator?.cancel()
         loadingAnimator = null
+        loadingRotationAnimator?.cancel()
+        loadingRotationAnimator = null
         super.onDetachedFromWindow()
     }
 
@@ -657,12 +706,28 @@ class Material3ButtonView(context: Context) : View(context) {
         val fm = labelPaint.fontMetrics
         val baseline = h / 2f - (fm.ascent + fm.descent) / 2f
         if (props.loading) {
-            val spinnerR = (min(spec.iconDp, 18f) * 0.5f * hostDensity).coerceAtMost(visualH * 0.34f)
-            strokePaint.color = colors.ink
-            strokePaint.strokeWidth = 2.4f * hostDensity
-            strokePaint.strokeCap = Paint.Cap.ROUND
-            rectF.set(w * 0.5f - spinnerR, h * 0.5f - spinnerR, w * 0.5f + spinnerR, h * 0.5f + spinnerR)
-            canvas.drawArc(rectF, loadingAngle, 260f, false, strokePaint)
+            if (props.loadingIndicator == ButtonLoadingIndicator.Expressive) {
+                val activeDiameter = (min(spec.iconDp + 4f, 22f) * hostDensity).coerceAtMost(visualH * 0.62f)
+                val rotation = loadingMorphProgress * 90f + loadingMorphRotationDeg + loadingGlobalRotationDeg
+                Material3ExpressiveShapes.buildMorphedPath(
+                    fromIndex = loadingMorphStep,
+                    progress = loadingMorphProgress,
+                    centerX = w * 0.5f,
+                    centerY = h * 0.5f,
+                    diameter = activeDiameter,
+                    rotationDeg = rotation,
+                    outPath = iconPath,
+                )
+                fillPaint.color = colors.ink
+                canvas.drawPath(iconPath, fillPaint)
+            } else {
+                val spinnerR = (min(spec.iconDp, 18f) * 0.5f * hostDensity).coerceAtMost(visualH * 0.34f)
+                strokePaint.color = colors.ink
+                strokePaint.strokeWidth = 2.4f * hostDensity
+                strokePaint.strokeCap = Paint.Cap.ROUND
+                rectF.set(w * 0.5f - spinnerR, h * 0.5f - spinnerR, w * 0.5f + spinnerR, h * 0.5f + spinnerR)
+                canvas.drawArc(rectF, loadingAngle, 260f, false, strokePaint)
+            }
         } else if (props.icon.isNotEmpty()) {
             val iconPx = (spec.iconDp * hostDensity).coerceAtMost(visualH * 0.58f)
             val gap = spec.iconGapDp * hostDensity

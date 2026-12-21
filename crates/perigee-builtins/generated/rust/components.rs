@@ -170,13 +170,14 @@ pub mod button {
     pub const CONTAINER_COLOR: PropId = PropId(11);
     pub const CONTENT_COLOR: PropId = PropId(12);
     pub const PRESSED_RADIUS: PropId = PropId(13);
+    pub const LOADING_INDICATOR: PropId = PropId(14);
     pub const ON_PRESS: EventId = EventId(1);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x4375fdbb1e22cf96,
+            fingerprint: 0x551dee839796fa29,
             groups: vec![Group::Item],
             props: vec![
                 PropSpec::new(1, "label", Kind::Str).required(),
@@ -192,6 +193,7 @@ pub mod button {
                 PropSpec::new(11, "container_color", Kind::Color).paint(),
                 PropSpec::new(12, "content_color", Kind::Color).paint(),
                 PropSpec::new(13, "pressed_radius", Kind::Number { min: 0.0, max: 64.0 }).paint(),
+                PropSpec::new(14, "loading_indicator", Kind::Choice(vec!["expressive".into(), "circular".into()])).paint().default(PropValue::Choice(0)),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_press".into(), payload: vec![], positional: false },

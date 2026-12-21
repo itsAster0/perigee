@@ -819,15 +819,6 @@ impl HttpModule for HttpInstance {
                 session.cookies.store_set_cookies(&cookie_url, &set_cookies);
             }
 
-            if let Some(ref rule) = accept_status
-                && !matches_status_rule(response.status, rule)
-            {
-                sink.abort();
-                return Err(ModuleFault::denied(
-                    "HTTP download status rejected by accept.status",
-                ));
-            }
-
             let resolved_name = explicit_name
                 .or_else(|| {
                     content_disposition
@@ -838,6 +829,26 @@ impl HttpModule for HttpInstance {
                 .unwrap_or_else(|| initial_name.clone());
             let resolved_mime =
                 content_type.unwrap_or_else(|| infer_mime_type(&resolved_name).to_owned());
+
+            if let Some(ref rule) = accept_status
+                && !matches_status_rule(response.status, rule)
+            {
+                sink.abort();
+                return Ok(http::DownloadResult {
+                    final_url: response.final_url,
+                    folder,
+                    headers: headers_map,
+                    id: String::new(),
+                    mime_type: resolved_mime,
+                    modified_ms: 0,
+                    name: resolved_name,
+                    reject_reason: Some("status".to_owned()),
+                    rejected: Some(true),
+                    size_bytes: 0,
+                    status: i64::from(response.status),
+                });
+            }
+
             let mime_lower = resolved_mime.to_ascii_lowercase();
             if accept_reject_mime.iter().any(|r| {
                 let pat = r.trim().to_ascii_lowercase();
@@ -847,9 +858,19 @@ impl HttpModule for HttpInstance {
                         || mime_lower.starts_with(&pat))
             }) {
                 sink.abort();
-                return Err(ModuleFault::denied(
-                    "HTTP download MIME rejected by accept.reject_mime",
-                ));
+                return Ok(http::DownloadResult {
+                    final_url: response.final_url,
+                    folder,
+                    headers: headers_map,
+                    id: String::new(),
+                    mime_type: resolved_mime,
+                    modified_ms: 0,
+                    name: resolved_name,
+                    reject_reason: Some("reject_mime".to_owned()),
+                    rejected: Some(true),
+                    size_bytes: 0,
+                    status: i64::from(response.status),
+                });
             }
             if !accept_allow_mime.is_empty()
                 && !accept_allow_mime.iter().any(|a| {
@@ -858,9 +879,19 @@ impl HttpModule for HttpInstance {
                 })
             {
                 sink.abort();
-                return Err(ModuleFault::denied(
-                    "HTTP download MIME rejected by accept.allow_mime",
-                ));
+                return Ok(http::DownloadResult {
+                    final_url: response.final_url,
+                    folder,
+                    headers: headers_map,
+                    id: String::new(),
+                    mime_type: resolved_mime,
+                    modified_ms: 0,
+                    name: resolved_name,
+                    reject_reason: Some("allow_mime".to_owned()),
+                    rejected: Some(true),
+                    size_bytes: 0,
+                    status: i64::from(response.status),
+                });
             }
             if let Err(err) = sink.set_metadata(Some(&resolved_name), Some(&resolved_mime)) {
                 sink.abort();
@@ -891,6 +922,8 @@ impl HttpModule for HttpInstance {
                 mime_type: info.mime_type,
                 modified_ms: info.modified_ms,
                 name: info.name,
+                reject_reason: None,
+                rejected: None,
                 size_bytes: info.size_bytes as i64,
                 status: i64::from(response.status),
             })

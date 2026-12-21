@@ -409,17 +409,53 @@ impl BundleSnapshot {
         &self.packs[&self.entry].manifest.grants
     }
 
-    /// The entry pack's sources and the modules it may import.
+    /// The entry pack's sources, secondary code packs in the same verified bundle, and the
+    /// modules it may import.
     pub fn program(&self, installed: &Installed) -> Program {
         let pack = &self.packs[&self.entry];
         let source = |(path, bytes): (&String, &Arc<[u8]>)| {
             let text = std::str::from_utf8(bytes).ok()?;
             Some((path.clone(), Arc::from(text)))
         };
-        let modules = pack.manifest.modules.keys();
-        let optional = (pack.manifest.optional.iter()).filter(|(name, range)| {
-            (installed.modules.get(*name)).is_some_and(|version| range.contains(*version))
-        });
+        let mut modules: BTreeSet<String> = pack.manifest.modules.keys().cloned().collect();
+        for (name, range) in &pack.manifest.optional {
+            if installed
+                .modules
+                .get(name)
+                .is_some_and(|version| range.contains(*version))
+            {
+                modules.insert(name.clone());
+            }
+        }
+        let mut pack_entries = BTreeMap::new();
+        let mut extra_packs = BTreeMap::new();
+        for (id, other) in &self.packs {
+            if id == &self.entry || other.manifest.kind != PackKind::Code {
+                continue;
+            }
+            if let Some(entry) = &other.manifest.entry {
+                pack_entries.insert(id.clone(), entry.clone());
+            }
+            let files: BTreeMap<String, Arc<str>> = other
+                .files
+                .iter()
+                .filter(|(path, _)| path.ends_with(MODULE))
+                .filter_map(source)
+                .collect();
+            extra_packs.insert(id.clone(), files);
+            for name in other.manifest.modules.keys() {
+                modules.insert(name.clone());
+            }
+            for (name, range) in &other.manifest.optional {
+                if installed
+                    .modules
+                    .get(name)
+                    .is_some_and(|version| range.contains(*version))
+                {
+                    modules.insert(name.clone());
+                }
+            }
+        }
         Program {
             pack: self.entry.clone(),
             entry: pack.manifest.entry.clone().unwrap_or_default(),
@@ -427,11 +463,12 @@ impl BundleSnapshot {
                 .filter(|(path, _)| path.ends_with(MODULE))
                 .filter_map(source)
                 .collect(),
-            modules: modules
-                .chain(optional.map(|(name, _)| name))
-                .cloned()
-                .collect(),
+            pack_entries,
+            extra_packs,
+            modules: modules.into_iter().collect(),
             grants: pack.manifest.grants.clone(),
+            codegen: pack.manifest.codegen,
+            compiled_bytecode: BTreeMap::new(),
         }
     }
 }

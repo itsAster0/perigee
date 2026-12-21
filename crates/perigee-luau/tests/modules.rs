@@ -238,7 +238,7 @@ impl Harness {
                 .map(|(path, src)| ((*path).to_owned(), (*src).into()))
                 .collect(),
             modules: declared_modules.iter().map(|s| (*s).to_owned()).collect(),
-            grants: vec![],
+            ..Program::default()
         };
         self.turn(|vm, host| vm.mount(&program, host))
     }

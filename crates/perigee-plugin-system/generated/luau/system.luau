@@ -37,6 +37,7 @@ export type HapticArgs = {
 export type HapticResult = boolean
 
 export type ConfirmDeviceOwnerArgs = {
+	read pass_without_lock: boolean?,
 	read reason: string,
 }
 
@@ -49,6 +50,18 @@ export type SaveCredentialsArgs = {
 
 export type SaveCredentialsResult = boolean
 
+export type ConfirmDeviceOwnerStatusArgs = {
+	read reason: string,
+}
+
+export type ConfirmDeviceOwnerStatusResult = "passed" | "cancelled" | "no_lock" | "unavailable"
+
+export type PickCredentialsArgs = {
+	read domain: string?,
+}
+
+export type PickCredentialsResult = { read password: string, read username: string }?
+
 -- Pluggable OS system actions for sandboxed Luau packs: opening stored files via native viewers, OS share sheets (text and/or multiple stored files), and opening safe URLs in the browser or in-app browser.
 export type System = {
 	-- Opens a saved app-owned file (by opaque ID) in an external viewer or native preview (Android ACTION_VIEW via FileProvider / iOS UIDocumentInteractionController). Returns false when no app can handle the file.
@@ -59,10 +72,14 @@ export type System = {
 	read open_url: (args: OpenUrlArgs) -> Pending<OpenUrlResult>,
 	-- Triggers a semantic platform haptic feedback cue (tick, toggle_on, toggle_off, confirm, reject, threshold, long_press, open). Returns true if dispatched.
 	read haptic: (args: HapticArgs) -> HapticResult,
-	-- Prompts the user to verify device ownership via biometric or device credential authentication (Android BiometricPrompt / iOS LocalAuthentication). Returns true if authenticated.
+	-- Prompts the user to verify device ownership via biometric or device credential authentication (Android BiometricPrompt / iOS LocalAuthentication). Returns true if authenticated, or if pass_without_lock is true and the device has no screen lock configured.
 	read confirm_device_owner: (args: ConfirmDeviceOwnerArgs) -> Pending<ConfirmDeviceOwnerResult>,
 	-- Offers to save a username/password pair into the platform password manager (Android Credential Manager / Autofill commit, iOS AutoFill). Returns true if accepted.
 	read save_credentials: (args: SaveCredentialsArgs) -> Pending<SaveCredentialsResult>,
+	-- Prompts the user to verify device ownership and returns a structured status distinguishing authentication success, user cancellation, missing screen lock/passcode, and unavailability.
+	read confirm_device_owner_status: (args: ConfirmDeviceOwnerStatusArgs) -> Pending<ConfirmDeviceOwnerStatusResult>,
+	-- Prompts the platform password manager (Android Credential Manager / iOS Keychain) to pick a saved username/password pair for sign-in prefill. Returns nil if cancelled or none available.
+	read pick_credentials: (args: PickCredentialsArgs?) -> Pending<PickCredentialsResult>,
 }
 
 local client: System = {
@@ -83,6 +100,12 @@ local client: System = {
 	end,
 	save_credentials = function(args: SaveCredentialsArgs): Pending<SaveCredentialsResult>
 		return std.call_async("@perigee/system", 6, args) :: any
+	end,
+	confirm_device_owner_status = function(args: ConfirmDeviceOwnerStatusArgs): Pending<ConfirmDeviceOwnerStatusResult>
+		return std.call_async("@perigee/system", 7, args) :: any
+	end,
+	pick_credentials = function(args: PickCredentialsArgs?): Pending<PickCredentialsResult>
+		return std.call_async("@perigee/system", 8, args or {}) :: any
 	end,
 }
 

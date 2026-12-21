@@ -28,15 +28,19 @@ use perigee_sdk::{
     BundleProvider, BundleRequest, Call, CancelFlag, ContextScope, LifecycleEvent, Module,
     ModuleFactory, Observer, Plugin, PluginError, ProviderError, Registrar, SDK_VERSION,
 };
-use perigee_types::pack::{Candidate, Hash, Installed, MAX_BUNDLE_BYTES};
+use perigee_types::pack::{
+    BundleManifest, BundleMember, Candidate, ENGINE_API, Hash, Installed, MAX_BUNDLE_BYTES,
+    PackManifest,
+};
+use perigee_types::schema::Platform;
 use perigee_types::{ModuleFault, ModuleSpec, VersionRange};
 
 use crate::modules::{OtaAdapter, OtaModule, Pending, ota};
 use crate::storage::{BundleSlot, OtaDiskState, OtaStorage, TrialSlot};
 
 pub use crate::source::{
-    DefaultOtaPolicy, FetchedUpdate, ManifestSource, OtaContext, OtaManifest, OtaPolicy, OtaSource,
-    OtaTransport, TransportError, UpdateCheck, default_validate_https_url,
+    DefaultOtaPolicy, FetchedUpdate, ManifestSource, OtaContext, OtaManifest, OtaManifestCandidate,
+    OtaPolicy, OtaSource, OtaTransport, TransportError, UpdateCheck, default_validate_https_url,
 };
 pub use crate::verify::{VerifyError, blake3_hex, content_hash, sha256_hex};
 
@@ -75,6 +79,17 @@ pub enum BootSource {
     Trial,
 }
 
+/// Snapshot of one per-pack OTA slot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackSlotStatus {
+    pub active_hash: Option<String>,
+    pub active_version: Option<String>,
+    pub staged_hash: Option<String>,
+    pub staged_version: Option<String>,
+    pub staged_attempts: u32,
+    pub trial_generation: u64,
+}
+
 /// Snapshot of current OTA status exposed to both Rust callers and `@perigee/ota.status()`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OtaStatus {
@@ -88,6 +103,7 @@ pub struct OtaStatus {
     pub staged_attempts: u32,
     pub manifest_url: Option<String>,
     pub quarantined_count: usize,
+    pub boot_generation: u64,
 }
 
 /// Result of checking or staging an update.
@@ -220,6 +236,7 @@ impl BootState {
 struct OtaInner {
     disk: OtaDiskState,
     boot: BootState,
+    boot_pack_trials: Vec<(String, TrialSlot)>,
     healthy: bool,
     installed: Option<Installed>,
     targeting: BTreeMap<String, String>,
@@ -256,7 +273,30 @@ impl OtaShared {
             staged_attempts: inner.disk.trial.as_ref().map_or(0, |s| s.attempts),
             manifest_url: self.effective_manifest_url(&inner.disk).map(str::to_owned),
             quarantined_count: inner.disk.quarantined.len(),
+            boot_generation: inner.disk.boot_generation,
         }
+    }
+
+    fn pack_slots(&self) -> BTreeMap<String, PackSlotStatus> {
+        let inner = lock(&self.inner);
+        inner
+            .disk
+            .packs
+            .iter()
+            .map(|(pack_id, slot)| {
+                (
+                    pack_id.clone(),
+                    PackSlotStatus {
+                        active_hash: slot.active.as_ref().map(|s| s.hash.clone()),
+                        active_version: slot.active.as_ref().map(|s| s.version.clone()),
+                        staged_hash: slot.trial.as_ref().map(|s| s.hash.clone()),
+                        staged_version: slot.trial.as_ref().map(|s| s.version.clone()),
+                        staged_attempts: slot.trial.as_ref().map_or(0, |s| s.attempts),
+                        trial_generation: slot.trial_generation,
+                    },
+                )
+            })
+            .collect()
     }
 
     fn set_manifest_url(&self, url: String) -> Result<bool, OtaError> {
@@ -281,13 +321,33 @@ impl OtaShared {
         let storage = self.storage.as_ref().ok_or(OtaError::StorageUnavailable)?;
         let _gate = lock(&self.stage_gate);
         let mut inner = lock(&self.inner);
-        let had_ota = inner.disk.active.is_some() || inner.disk.trial.is_some();
+        let had_ota = inner.disk.active.is_some()
+            || inner.disk.trial.is_some()
+            || !inner.disk.packs.is_empty();
         if !had_ota {
             return Ok(false);
         }
         let mut next = inner.disk.clone();
         next.active = None;
         next.trial = None;
+        next.packs.clear();
+        storage
+            .save_state(&next)
+            .map_err(|err| OtaError::Io(err.to_string()))?;
+        storage.prune_unreferenced(&next);
+        inner.disk = next;
+        Ok(true)
+    }
+
+    fn rollback_pack(&self, pack_id: &str) -> Result<bool, OtaError> {
+        let storage = self.storage.as_ref().ok_or(OtaError::StorageUnavailable)?;
+        let _gate = lock(&self.stage_gate);
+        let mut inner = lock(&self.inner);
+        if !inner.disk.packs.contains_key(pack_id) {
+            return Ok(false);
+        }
+        let mut next = inner.disk.clone();
+        next.packs.remove(pack_id);
         storage
             .save_state(&next)
             .map_err(|err| OtaError::Io(err.to_string()))?;
@@ -323,6 +383,28 @@ impl OtaShared {
             .running_hash()
             .and_then(|hex| blake3::Hash::from_hex(hex).ok())
             .map(|h| Hash(*h.as_bytes()));
+        let mut targeting = inner.targeting.clone();
+        if let Some(installed) = &inner.installed {
+            targeting
+                .entry("engine_api".to_owned())
+                .or_insert_with(|| installed.api.to_string());
+            targeting
+                .entry("sdk".to_owned())
+                .or_insert_with(|| installed.sdk.to_string());
+            targeting
+                .entry("std".to_owned())
+                .or_insert_with(|| installed.std.to_string());
+            targeting
+                .entry("platform".to_owned())
+                .or_insert_with(|| platform_name(installed.platform).to_owned());
+        } else {
+            targeting
+                .entry("engine_api".to_owned())
+                .or_insert_with(|| ENGINE_API.to_string());
+            targeting
+                .entry("sdk".to_owned())
+                .or_insert_with(|| SDK_VERSION.to_string());
+        }
         let ctx = OtaContext {
             manifest_url,
             current_hash,
@@ -347,7 +429,7 @@ impl OtaShared {
                 .trial
                 .as_ref()
                 .and_then(|s| s.archive_sha256.clone()),
-            targeting: inner.targeting.clone(),
+            targeting,
         };
         (ctx, inner.installed.clone())
     }
@@ -494,6 +576,104 @@ impl OtaShared {
         })
     }
 
+    fn stage_pack_with_context(
+        &self,
+        pack_id: &str,
+        update: FetchedUpdate,
+        installed_override: Option<&Installed>,
+        context: &OtaContext,
+        cancel: Option<&CancelFlag>,
+    ) -> Result<StageOutcome, OtaError> {
+        let storage = self.storage.as_ref().ok_or(OtaError::StorageUnavailable)?;
+        let pack_id = pack_id.trim();
+        if pack_id.is_empty() || pack_id.len() > 128 {
+            return Err(OtaError::InvalidArgument(
+                "pack_id must be a nonempty string <= 128 bytes".to_owned(),
+            ));
+        }
+        if update.version.trim().is_empty() || update.version.len() > 128 {
+            return Err(OtaError::InvalidArgument(
+                "version must be a nonempty string <= 128 bytes".to_owned(),
+            ));
+        }
+
+        let (archive_blake3, archive_sha256) = verify::verify_archive_digests(
+            &update.bytes,
+            update.blake3.as_deref(),
+            update.sha256.as_deref(),
+        )
+        .map_err(OtaError::Verify)?;
+
+        let cached_installed = if installed_override.is_none() {
+            lock(&self.inner).installed.clone()
+        } else {
+            None
+        };
+        let installed = installed_override.or(cached_installed.as_ref());
+
+        let (candidate, bundle_hash) = verify::decode_and_verify_bundle(
+            &update.bytes,
+            self.config.max_bundle_bytes,
+            installed,
+        )
+        .map_err(OtaError::Verify)?;
+        if extract_pack_from_candidate(&candidate, pack_id).is_none() {
+            return Err(OtaError::InvalidArgument(format!(
+                "bundle does not contain pack `{pack_id}`"
+            )));
+        }
+        let hash_hex = bundle_hash.to_string();
+
+        self.policy
+            .verify_bundle(&update, bundle_hash, context)
+            .map_err(OtaError::PolicyRejected)?;
+
+        if cancel.is_some_and(CancelFlag::is_cancelled) {
+            return Err(OtaError::Cancelled);
+        }
+
+        let _gate = lock(&self.stage_gate);
+        {
+            let inner = lock(&self.inner);
+            if inner.disk.is_quarantined(&hash_hex) {
+                return Err(OtaError::Quarantined(hash_hex));
+            }
+            if let Some(slot) = inner.disk.packs.get(pack_id) {
+                let already_active = slot.active.as_ref().is_some_and(|s| s.hash == hash_hex);
+                let already_trial = slot.trial.as_ref().is_some_and(|s| s.hash == hash_hex);
+                if already_active || already_trial {
+                    return Ok(StageOutcome::UpToDate);
+                }
+            }
+        }
+
+        storage
+            .write_bundle(&hash_hex, &update.bytes)
+            .map_err(|err| OtaError::Io(err.to_string()))?;
+
+        let mut inner = lock(&self.inner);
+        let mut next = inner.disk.clone();
+        let entry = next.packs.entry(pack_id.to_owned()).or_default();
+        entry.trial = Some(TrialSlot {
+            hash: hash_hex.clone(),
+            version: update.version.clone(),
+            attempts: 0,
+            archive_blake3: Some(archive_blake3),
+            archive_sha256,
+        });
+        entry.trial_generation = 0;
+        storage
+            .save_state(&next)
+            .map_err(|err| OtaError::Io(err.to_string()))?;
+        storage.prune_unreferenced(&next);
+        inner.disk = next;
+
+        Ok(StageOutcome::Staged {
+            hash: hash_hex,
+            version: update.version,
+        })
+    }
+
     fn resolve_bundle(&self, request: &BundleRequest<'_>) -> Result<Candidate, ProviderError> {
         let Some(storage) = self.storage.as_ref() else {
             let candidate = self.fallback.resolve(request)?;
@@ -504,6 +684,7 @@ impl OtaShared {
             inner.boot = BootState::Bundled {
                 hash: Some(fallback_hash),
             };
+            inner.boot_pack_trials.clear();
             inner.healthy = false;
             return Ok(candidate);
         };
@@ -512,21 +693,61 @@ impl OtaShared {
         let mut inner = lock(&self.inner);
         inner.installed = Some(request.installed.clone());
         inner.targeting = request.targeting.clone();
+        inner.boot_pack_trials.clear();
         inner.healthy = false;
 
         // Reload disk state in case another instance or background job updated it before mount.
         let mut disk = storage.load_state();
         let mut disk_dirty = false;
 
-        // 1. Check staged trial bundle first.
+        // 0. Check composite boot-generation crash rollback across per-pack trial slots.
+        let mut failed_generations = Vec::new();
+        let mut failed_pack_ids = Vec::new();
+        for (pack_id, slot) in &disk.packs {
+            if let Some(trial) = &slot.trial {
+                if disk.is_quarantined(&trial.hash) {
+                    failed_pack_ids.push(pack_id.clone());
+                } else if trial.attempts >= self.config.max_trial_attempts {
+                    if slot.trial_generation > 0 {
+                        failed_generations.push(slot.trial_generation);
+                    }
+                    failed_pack_ids.push(pack_id.clone());
+                }
+            }
+        }
+        if !failed_generations.is_empty() || !failed_pack_ids.is_empty() {
+            let mut to_rollback = Vec::new();
+            for (pack_id, slot) in &disk.packs {
+                if let Some(trial) = &slot.trial
+                    && (failed_pack_ids.contains(pack_id)
+                        || (slot.trial_generation > 0
+                            && failed_generations.contains(&slot.trial_generation)))
+                {
+                    to_rollback.push((pack_id.clone(), trial.hash.clone()));
+                }
+            }
+            for (pack_id, hash) in to_rollback {
+                disk.quarantine(hash.clone(), self.config.max_quarantine);
+                if let Some(slot) = disk.packs.get_mut(&pack_id) {
+                    slot.trial = None;
+                    slot.trial_generation = 0;
+                }
+                storage.remove_bundle(&hash);
+                disk_dirty = true;
+            }
+            disk.packs
+                .retain(|_, slot| slot.active.is_some() || slot.trial.is_some());
+        }
+
+        // 1. Resolve base candidate (staged full trial -> promoted active -> bundled fallback).
+        let mut resolved_base: Option<(Candidate, BootState)> = None;
+
         if let Some(mut trial) = disk.trial.clone() {
             if disk.is_quarantined(&trial.hash) {
                 disk.trial = None;
                 storage.remove_bundle(&trial.hash);
                 disk_dirty = true;
             } else if trial.attempts >= self.config.max_trial_attempts {
-                // Previous boot tried this bundle and crashed/exited before MountHealthy:
-                // automatically quarantine and roll back to last-known-good or fallback.
                 disk.quarantine(trial.hash.clone(), self.config.max_quarantine);
                 disk.trial = None;
                 storage.remove_bundle(&trial.hash);
@@ -534,21 +755,18 @@ impl OtaShared {
             } else {
                 match self.load_verified_slot(storage, &trial.hash, request.installed) {
                     Ok(candidate) => {
-                        // Persist incremented attempt counter BEFORE returning the candidate so a
-                        // crash during startup is detected on the next boot.
                         trial.attempts = trial.attempts.saturating_add(1);
                         disk.trial = Some(trial.clone());
-                        if storage.save_state(&disk).is_ok() {
-                            inner.disk = disk;
-                            inner.boot = BootState::Trial {
+                        disk_dirty = true;
+                        resolved_base = Some((
+                            candidate,
+                            BootState::Trial {
                                 hash: trial.hash,
                                 version: trial.version,
                                 archive_blake3: trial.archive_blake3,
                                 archive_sha256: trial.archive_sha256,
-                            };
-                            return Ok(candidate);
-                        }
-                        // If state persistence failed, refuse to boot an untracked trial and fall back.
+                            },
+                        ));
                     }
                     Err(SlotFailure::Corrupt) => {
                         disk.quarantine(trial.hash.clone(), self.config.max_quarantine);
@@ -557,7 +775,6 @@ impl OtaShared {
                         disk_dirty = true;
                     }
                     Err(SlotFailure::Incompatible) => {
-                        // Do not quarantine on binary upgrade incompatibility; clear and fall back.
                         disk.trial = None;
                         storage.remove_bundle(&trial.hash);
                         disk_dirty = true;
@@ -566,8 +783,9 @@ impl OtaShared {
             }
         }
 
-        // 2. Try promoted last-known-good active OTA bundle.
-        if let Some(active) = disk.active.clone() {
+        if resolved_base.is_none()
+            && let Some(active) = disk.active.clone()
+        {
             if disk.is_quarantined(&active.hash) {
                 disk.active = None;
                 storage.remove_bundle(&active.hash);
@@ -575,16 +793,13 @@ impl OtaShared {
             } else {
                 match self.load_verified_slot(storage, &active.hash, request.installed) {
                     Ok(candidate) => {
-                        if disk_dirty {
-                            let _ = storage.save_state(&disk);
-                            storage.prune_unreferenced(&disk);
-                        }
-                        inner.disk = disk;
-                        inner.boot = BootState::Active {
-                            hash: active.hash,
-                            version: active.version,
-                        };
-                        return Ok(candidate);
+                        resolved_base = Some((
+                            candidate,
+                            BootState::Active {
+                                hash: active.hash,
+                                version: active.version,
+                            },
+                        ));
                     }
                     Err(SlotFailure::Corrupt) => {
                         disk.quarantine(active.hash.clone(), self.config.max_quarantine);
@@ -601,21 +816,159 @@ impl OtaShared {
             }
         }
 
+        let (base_candidate, mut boot_state) = match resolved_base {
+            Some(pair) => pair,
+            None => {
+                if disk_dirty {
+                    let _ = storage.save_state(&disk);
+                    storage.prune_unreferenced(&disk);
+                    disk_dirty = false;
+                }
+                inner.disk = disk.clone();
+                drop(inner);
+                let fallback_candidate = self.fallback.resolve(request)?;
+                let fallback_hash = verify::content_hash(&fallback_candidate.manifest).to_string();
+                inner = lock(&self.inner);
+                (
+                    fallback_candidate,
+                    BootState::Bundled {
+                        hash: Some(fallback_hash),
+                    },
+                )
+            }
+        };
+
+        // 2. Apply per-pack slot overlays (if any) with composite boot-generation accounting.
+        let mut final_candidate = base_candidate;
+        let mut boot_pack_trials: Vec<(String, TrialSlot)> = Vec::new();
+
+        if !disk.packs.is_empty() {
+            let has_pack_trials = disk.packs.values().any(|s| s.trial.is_some());
+            let mut composed = final_candidate.clone();
+            let mut overlay_failed_corrupt = false;
+            let mut overlay_failed_incompat = false;
+            let mut staged_trials: Vec<(String, TrialSlot)> = Vec::new();
+            let mut used_active_pack = false;
+
+            for (pack_id, slot) in &disk.packs {
+                let target_hash = if let Some(trial) = &slot.trial {
+                    staged_trials.push((pack_id.clone(), trial.clone()));
+                    trial.hash.as_str()
+                } else if let Some(active) = &slot.active {
+                    used_active_pack = true;
+                    active.hash.as_str()
+                } else {
+                    continue;
+                };
+                match self.load_verified_slot(storage, target_hash, request.installed) {
+                    Ok(overlay_bundle) => {
+                        match splice_pack_into_bundle(&composed, pack_id, &overlay_bundle) {
+                            Some(next_candidate) => composed = next_candidate,
+                            None => {
+                                overlay_failed_corrupt = true;
+                                break;
+                            }
+                        }
+                    }
+                    Err(SlotFailure::Corrupt) => {
+                        overlay_failed_corrupt = true;
+                        break;
+                    }
+                    Err(SlotFailure::Incompatible) => {
+                        overlay_failed_incompat = true;
+                        break;
+                    }
+                }
+            }
+
+            if !overlay_failed_corrupt && !overlay_failed_incompat {
+                match verify::verify_candidate(
+                    &composed,
+                    self.config.max_bundle_bytes,
+                    Some(request.installed),
+                ) {
+                    Ok(_) => {
+                        if has_pack_trials {
+                            let next_gen = disk.boot_generation.saturating_add(1);
+                            disk.boot_generation = next_gen;
+                            for (pack_id, trial) in &mut staged_trials {
+                                trial.attempts = trial.attempts.saturating_add(1);
+                                if let Some(slot) = disk.packs.get_mut(pack_id) {
+                                    slot.trial = Some(trial.clone());
+                                    slot.trial_generation = next_gen;
+                                }
+                            }
+                            disk_dirty = true;
+                            boot_pack_trials = std::mem::take(&mut staged_trials);
+                            if matches!(boot_state, BootState::Bundled { .. })
+                                && let Some((_, first)) = boot_pack_trials.first()
+                            {
+                                boot_state = BootState::Trial {
+                                    hash: first.hash.clone(),
+                                    version: first.version.clone(),
+                                    archive_blake3: first.archive_blake3.clone(),
+                                    archive_sha256: first.archive_sha256.clone(),
+                                };
+                            }
+                        } else if used_active_pack
+                            && matches!(boot_state, BootState::Bundled { .. })
+                        {
+                            let composed_hash =
+                                verify::content_hash(&composed.manifest).to_string();
+                            boot_state = BootState::Active {
+                                hash: composed_hash,
+                                version: "packs".to_owned(),
+                            };
+                        }
+                        final_candidate = composed;
+                    }
+                    Err(VerifyError::Incompatible(_)) => {
+                        overlay_failed_incompat = true;
+                    }
+                    Err(_) => {
+                        overlay_failed_corrupt = true;
+                    }
+                }
+            }
+
+            if overlay_failed_corrupt || overlay_failed_incompat {
+                // Roll back trialed pack set atomically; keep known-good base/active slots.
+                for (pack_id, trial) in staged_trials {
+                    if overlay_failed_corrupt {
+                        disk.quarantine(trial.hash.clone(), self.config.max_quarantine);
+                    }
+                    if let Some(slot) = disk.packs.get_mut(&pack_id) {
+                        slot.trial = None;
+                        slot.trial_generation = 0;
+                    }
+                    storage.remove_bundle(&trial.hash);
+                    disk_dirty = true;
+                }
+                disk.packs
+                    .retain(|_, slot| slot.active.is_some() || slot.trial.is_some());
+            }
+        }
+
         if disk_dirty {
-            let _ = storage.save_state(&disk);
+            if storage.save_state(&disk).is_err() && matches!(boot_state, BootState::Trial { .. }) {
+                // Refuse to boot an untracked trial if state persistence failed; fall back cleanly.
+                drop(inner);
+                let fallback_candidate = self.fallback.resolve(request)?;
+                let fallback_hash = verify::content_hash(&fallback_candidate.manifest).to_string();
+                let mut inner = lock(&self.inner);
+                inner.boot = BootState::Bundled {
+                    hash: Some(fallback_hash),
+                };
+                inner.boot_pack_trials.clear();
+                return Ok(fallback_candidate);
+            }
             storage.prune_unreferenced(&disk);
         }
-        inner.disk = disk;
-        drop(inner);
 
-        // 3. Fall back to the wrapped BundleProvider (e.g. BundledAssets).
-        let candidate = self.fallback.resolve(request)?;
-        let fallback_hash = verify::content_hash(&candidate.manifest).to_string();
-        let mut inner = lock(&self.inner);
-        inner.boot = BootState::Bundled {
-            hash: Some(fallback_hash),
-        };
-        Ok(candidate)
+        inner.disk = disk;
+        inner.boot = boot_state;
+        inner.boot_pack_trials = boot_pack_trials;
+        Ok(final_candidate)
     }
 
     fn load_verified_slot(
@@ -644,28 +997,56 @@ impl OtaShared {
             LifecycleEvent::MountHealthy { .. } => {
                 let mut inner = lock(&self.inner);
                 inner.healthy = true;
+                let Some(storage) = self.storage.as_ref() else {
+                    return;
+                };
+                let mut next = inner.disk.clone();
+                let mut changed = false;
+                let mut promoted_boot = None;
+
+                if !inner.boot_pack_trials.is_empty() {
+                    for (pack_id, trial) in inner.boot_pack_trials.clone() {
+                        let slot = next.packs.entry(pack_id).or_default();
+                        slot.active = Some(BundleSlot {
+                            hash: trial.hash.clone(),
+                            version: trial.version.clone(),
+                            archive_blake3: trial.archive_blake3,
+                            archive_sha256: trial.archive_sha256,
+                        });
+                        if slot.trial.as_ref().is_some_and(|t| t.hash == trial.hash) {
+                            slot.trial = None;
+                            slot.trial_generation = 0;
+                        }
+                        changed = true;
+                    }
+                }
+
                 if let BootState::Trial {
                     hash,
                     version,
                     archive_blake3,
                     archive_sha256,
                 } = inner.boot.clone()
-                    && let Some(storage) = self.storage.as_ref()
                 {
-                    let mut next = inner.disk.clone();
-                    next.active = Some(BundleSlot {
-                        hash: hash.clone(),
-                        version: version.clone(),
-                        archive_blake3,
-                        archive_sha256,
-                    });
                     if next.trial.as_ref().is_some_and(|t| t.hash == hash) {
+                        next.active = Some(BundleSlot {
+                            hash: hash.clone(),
+                            version: version.clone(),
+                            archive_blake3,
+                            archive_sha256,
+                        });
                         next.trial = None;
+                        changed = true;
                     }
-                    if storage.save_state(&next).is_ok() {
-                        storage.prune_unreferenced(&next);
-                        inner.disk = next;
-                        inner.boot = BootState::Active { hash, version };
+                    promoted_boot = Some(BootState::Active { hash, version });
+                }
+
+                if changed && storage.save_state(&next).is_ok() {
+                    storage.prune_unreferenced(&next);
+                    inner.disk = next;
+                    inner.boot_pack_trials.clear();
+                    if let Some(boot) = promoted_boot {
+                        inner.boot = boot;
                     }
                 }
             }
@@ -678,37 +1059,114 @@ impl OtaShared {
                 let Some(storage) = self.storage.as_ref() else {
                     return;
                 };
+                let mut next = inner.disk.clone();
+                let mut changed = false;
+                let mut to_remove = Vec::new();
+
+                if !inner.boot_pack_trials.is_empty() {
+                    for (pack_id, trial) in inner.boot_pack_trials.clone() {
+                        next.quarantine(trial.hash.clone(), self.config.max_quarantine);
+                        if let Some(slot) = next.packs.get_mut(&pack_id)
+                            && slot.trial.as_ref().is_some_and(|t| t.hash == trial.hash)
+                        {
+                            slot.trial = None;
+                            slot.trial_generation = 0;
+                        }
+                        to_remove.push(trial.hash);
+                        changed = true;
+                    }
+                    next.packs
+                        .retain(|_, slot| slot.active.is_some() || slot.trial.is_some());
+                }
+
                 match inner.boot.clone() {
                     BootState::Trial { hash, .. } => {
-                        let mut next = inner.disk.clone();
-                        next.quarantine(hash.clone(), self.config.max_quarantine);
                         if next.trial.as_ref().is_some_and(|t| t.hash == hash) {
+                            next.quarantine(hash.clone(), self.config.max_quarantine);
                             next.trial = None;
-                        }
-                        if storage.save_state(&next).is_ok() {
-                            storage.remove_bundle(&hash);
-                            storage.prune_unreferenced(&next);
-                            inner.disk = next;
+                            to_remove.push(hash);
+                            changed = true;
                         }
                     }
                     BootState::Active { hash, .. } => {
-                        let mut next = inner.disk.clone();
-                        next.quarantine(hash.clone(), self.config.max_quarantine);
                         if next.active.as_ref().is_some_and(|a| a.hash == hash) {
+                            next.quarantine(hash.clone(), self.config.max_quarantine);
                             next.active = None;
-                        }
-                        if storage.save_state(&next).is_ok() {
-                            storage.remove_bundle(&hash);
-                            storage.prune_unreferenced(&next);
-                            inner.disk = next;
+                            to_remove.push(hash);
+                            changed = true;
                         }
                     }
                     BootState::Bundled { .. } => {}
+                }
+
+                if changed && storage.save_state(&next).is_ok() {
+                    for hash in to_remove {
+                        storage.remove_bundle(&hash);
+                    }
+                    storage.prune_unreferenced(&next);
+                    inner.disk = next;
+                    inner.boot_pack_trials.clear();
                 }
             }
             _ => {}
         }
     }
+}
+
+fn platform_name(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Android => "android",
+        Platform::Ios => "ios",
+    }
+}
+
+fn extract_pack_from_candidate(
+    candidate: &Candidate,
+    pack_id: &str,
+) -> Option<perigee_types::pack::CandidatePack> {
+    if let Ok(bundle_manifest) = BundleManifest::decode(&candidate.manifest)
+        && let Some(member) = bundle_manifest.packs.iter().find(|m| m.id == pack_id)
+        && let Some(pack) = candidate
+            .packs
+            .iter()
+            .find(|p| verify::content_hash(&p.manifest) == member.hash)
+    {
+        return Some(pack.clone());
+    }
+    candidate
+        .packs
+        .iter()
+        .find(|p| PackManifest::decode(&p.manifest).is_ok_and(|m| m.id == pack_id))
+        .cloned()
+}
+
+fn splice_pack_into_bundle(
+    base: &Candidate,
+    pack_id: &str,
+    overlay_bundle: &Candidate,
+) -> Option<Candidate> {
+    let overlay_pack = extract_pack_from_candidate(overlay_bundle, pack_id)?;
+    let overlay_hash = verify::content_hash(&overlay_pack.manifest);
+    let mut base_manifest = BundleManifest::decode(&base.manifest).ok()?;
+    let mut next_packs = base.packs.clone();
+
+    if let Some(member) = base_manifest.packs.iter_mut().find(|m| m.id == pack_id) {
+        let old_hash = member.hash;
+        member.hash = overlay_hash;
+        next_packs.retain(|p| verify::content_hash(&p.manifest) != old_hash);
+    } else {
+        base_manifest.packs.push(BundleMember {
+            id: pack_id.to_owned(),
+            hash: overlay_hash,
+        });
+    }
+    next_packs.retain(|p| verify::content_hash(&p.manifest) != overlay_hash);
+    next_packs.push(overlay_pack);
+
+    Some(Candidate {
+        manifest: base_manifest.encode(),
+        packs: next_packs,
+    })
 }
 
 enum SlotFailure {
@@ -779,6 +1237,52 @@ impl OtaController {
     /// Clears active and staged OTA bundles so the next launch falls back to the bundled pack.
     pub fn rollback(&self) -> Result<bool, OtaError> {
         self.shared.rollback()
+    }
+
+    /// Returns the status of all per-pack OTA slots.
+    pub fn pack_slots(&self) -> BTreeMap<String, PackSlotStatus> {
+        self.shared.pack_slots()
+    }
+
+    /// Verifies and stages a pre-fetched [`FetchedUpdate`] into a per-pack slot (`pack_id`) for
+    /// atomic composite trial on next launch.
+    pub fn stage_pack(
+        &self,
+        pack_id: impl Into<String>,
+        update: FetchedUpdate,
+        installed: Option<&Installed>,
+    ) -> Result<StageOutcome, OtaError> {
+        let manifest_url = self.shared.status().manifest_url.unwrap_or_default();
+        let (context, _) = self.shared.build_context(manifest_url);
+        self.shared
+            .stage_pack_with_context(&pack_id.into(), update, installed, &context, None)
+    }
+
+    /// Verifies and stages raw `.bundle` bytes containing `pack_id` into that per-pack slot.
+    pub fn stage_pack_bytes(
+        &self,
+        pack_id: impl Into<String>,
+        version: impl Into<String>,
+        bytes: Vec<u8>,
+        installed: Option<&Installed>,
+    ) -> Result<StageOutcome, OtaError> {
+        self.stage_pack(
+            pack_id,
+            FetchedUpdate {
+                version: version.into(),
+                bytes,
+                blake3: None,
+                sha256: None,
+                signature: None,
+                metadata: serde_json::Value::Null,
+            },
+            installed,
+        )
+    }
+
+    /// Clears the active and staged OTA slots for one pack ID.
+    pub fn rollback_pack(&self, pack_id: &str) -> Result<bool, OtaError> {
+        self.shared.rollback_pack(pack_id)
     }
 
     /// Returns true if `hash` is currently quarantined.
@@ -866,6 +1370,7 @@ impl OtaPluginBuilder {
             inner: Mutex::new(OtaInner {
                 disk,
                 boot: BootState::Bundled { hash: None },
+                boot_pack_trials: Vec::new(),
                 healthy: false,
                 installed: None,
                 targeting: BTreeMap::new(),

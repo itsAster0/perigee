@@ -1105,22 +1105,18 @@ return function()
     local status, set_status = ui.signal("pending")
     ui.spawn(function()
         local s = http.create_session({})
-        local ok_html = pcall(function()
-            return ui.await(http.download({
-                session = s,
-                url = "https://files.example.com/login",
-                folder = "docs",
-                accept = { status = "2xx", reject_mime = { "text/html" } },
-            }))
-        end)
-        local ok_500 = pcall(function()
-            return ui.await(http.download({
-                session = s,
-                url = "https://files.example.com/500",
-                folder = "docs",
-                accept = { status = "2xx" },
-            }))
-        end)
+        local rej_html = ui.await(http.download({
+            session = s,
+            url = "https://files.example.com/login",
+            folder = "docs",
+            accept = { status = "2xx", reject_mime = { "text/html" } },
+        }))
+        local rej_500 = ui.await(http.download({
+            session = s,
+            url = "https://files.example.com/500",
+            folder = "docs",
+            accept = { status = "2xx" },
+        }))
         local good = ui.await(http.download({
             session = s,
             url = "https://files.example.com/report.pdf",
@@ -1130,10 +1126,10 @@ return function()
         http.close_session({ session = s })
         set_status(
             "ACC:"
-                .. tostring(ok_html)
-                .. ":" .. tostring(ok_500)
-                .. ":" .. (good.headers["x-request-id"] or "missing")
-                .. ":" .. good.name
+                .. tostring(rej_html.rejected) .. "/" .. tostring(rej_html.reject_reason) .. "/" .. rej_html.mime_type .. "/" .. rej_html.final_url
+                .. "|" .. tostring(rej_500.rejected) .. "/" .. tostring(rej_500.reject_reason) .. "/" .. tostring(rej_500.status)
+                .. "|" .. tostring(good.rejected) .. "/" .. (good.headers["x-request-id"] or "missing")
+                .. "/" .. good.name
         )
     end)
     return ui.View({ ui.Text({ text = status }) })
@@ -1147,7 +1143,10 @@ end
         &["http.request", "files.write"],
         "ACC:",
     );
-    assert_eq!(result, "ACC:false:false:req-42:report.pdf");
+    assert_eq!(
+        result,
+        "ACC:true/reject_mime/text/html/https://files.example.com/login|true/status/500|nil/req-42/report.pdf"
+    );
     // Only the accepted PDF was committed; rejected HTML/500 responses were aborted before commit.
     let saved = store.list(Some("docs")).expect("list");
     assert_eq!(saved.len(), 1);

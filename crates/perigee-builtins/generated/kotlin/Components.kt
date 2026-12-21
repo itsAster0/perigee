@@ -166,6 +166,8 @@ public enum class ButtonSize { Xsmall, Small, Medium, Large, Xlarge }
 
 public enum class ButtonShape { Round, Square }
 
+public enum class ButtonLoadingIndicator { Expressive, Circular }
+
 /** The platform's own button. */
 public data class ButtonProps(
     val label: String = "",
@@ -181,12 +183,13 @@ public data class ButtonProps(
     val containerColor: ColorValue? = null,
     val contentColor: ColorValue? = null,
     val pressedRadius: Double? = null,
+    val loadingIndicator: ButtonLoadingIndicator = ButtonLoadingIndicator.Expressive,
 )
 
 public object ButtonCodec : ComponentCodec<ButtonProps> {
     override val name: String = "@perigee/button"
     override val version: String = "1.0"
-    override val fingerprint: Long = 4861070352922627990L
+    override val fingerprint: Long = 6133320516499864105L
     override val initial: ButtonProps = ButtonProps()
     public const val ON_PRESS: Int = 1
 
@@ -204,6 +207,7 @@ public object ButtonCodec : ComponentCodec<ButtonProps> {
         11 -> props.copy(containerColor = value.color())
         12 -> props.copy(contentColor = value.color())
         13 -> props.copy(pressedRadius = value.number())
+        14 -> props.copy(loadingIndicator = value.choice(ButtonLoadingIndicator.entries))
         else -> throw UnknownPropException(name, id)
     }
 
@@ -221,6 +225,7 @@ public object ButtonCodec : ComponentCodec<ButtonProps> {
         11 -> props.copy(containerColor = initial.containerColor)
         12 -> props.copy(contentColor = initial.contentColor)
         13 -> props.copy(pressedRadius = initial.pressedRadius)
+        14 -> props.copy(loadingIndicator = initial.loadingIndicator)
         else -> throw UnknownPropException(name, id)
     }
 

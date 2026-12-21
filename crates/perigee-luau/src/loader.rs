@@ -98,15 +98,30 @@ fn plugin_bytecode(source: &str) -> Option<Arc<[u8]>> {
 enum Module {
     Runtime(String),
     Plugin(String),
-    /// By its path in the pack.
+    /// By its path in the entry pack.
     Pack(String),
+    /// By `(pack_id, path)` in a secondary code pack inside the same verified bundle.
+    ExtraPack {
+        pack: String,
+        path: String,
+    },
 }
 
 impl Module {
     /// As messages show it.
-    fn name(&self) -> &str {
+    fn name(&self) -> String {
         match self {
-            Self::Runtime(name) | Self::Plugin(name) | Self::Pack(name) => name,
+            Self::Runtime(name) | Self::Plugin(name) | Self::Pack(name) => name.clone(),
+            Self::ExtraPack { pack, path } => format!("{pack}/{path}"),
+        }
+    }
+
+    /// Key used when looking up locally-compiled trusted bytecode in `Program::compiled_bytecode`.
+    fn cache_key(&self) -> Option<String> {
+        match self {
+            Self::Pack(path) => Some(path.clone()),
+            Self::ExtraPack { pack, path } => Some(format!("{pack}/{path}")),
+            Self::Runtime(_) | Self::Plugin(_) => None,
         }
     }
 }
@@ -123,6 +138,9 @@ pub struct Loader {
     debug: bool,
     declared: Rc<RefCell<BTreeSet<String>>>,
     pack: RefCell<BTreeMap<String, Arc<str>>>,
+    pack_entries: RefCell<BTreeMap<String, String>>,
+    extra_packs: RefCell<BTreeMap<String, BTreeMap<String, Arc<str>>>>,
+    compiled_bytecode: RefCell<BTreeMap<String, Arc<[u8]>>>,
     modules: RefCell<BTreeMap<Module, State>>,
     release_inspect_stub: RefCell<Option<Value>>,
 }
@@ -148,6 +166,9 @@ impl Loader {
             debug,
             declared,
             pack: RefCell::default(),
+            pack_entries: RefCell::default(),
+            extra_packs: RefCell::default(),
+            compiled_bytecode: RefCell::default(),
             modules: RefCell::default(),
             release_inspect_stub: RefCell::default(),
         }))
@@ -175,6 +196,10 @@ impl Loader {
     /// Runs the entry module, which must return the function that builds the screen.
     pub fn entry(self: &Rc<Self>, lua: &Lua, program: &Program) -> mlua::Result<Function> {
         self.pack.replace(program.sources.clone());
+        self.pack_entries.replace(program.pack_entries.clone());
+        self.extra_packs.replace(program.extra_packs.clone());
+        self.compiled_bytecode
+            .replace(program.compiled_bytecode.clone());
         self.declared
             .replace(program.modules.iter().cloned().collect());
         let value = self.load(lua, Module::Pack(program.entry.clone()))?;
@@ -251,18 +276,91 @@ impl Loader {
             if self.scripts.contains_key(name) {
                 return Ok(Module::Plugin(name.to_owned()));
             }
+            if let Some(resolved) = self.resolve_extra_pack(name) {
+                return resolved;
+            }
             return refuse("this app doesn't have it");
         }
-        let Module::Pack(path) = from else {
-            return refuse("only packs have files");
-        };
-        let Some(path) = relative(path, name) else {
-            return refuse("a path starts with `./` or `../` and stays in its pack");
-        };
-        if !self.pack.borrow().contains_key(&path) {
-            return refuse("there is no such file");
+        match from {
+            Module::Pack(path) => {
+                let Some(path) = relative(path, name) else {
+                    return refuse("a path starts with `./` or `../` and stays in its pack");
+                };
+                if !self.pack.borrow().contains_key(&path) {
+                    return refuse("there is no such file");
+                }
+                Ok(Module::Pack(path))
+            }
+            Module::ExtraPack { pack, path } => {
+                let Some(next_path) = relative(path, name) else {
+                    return refuse("a path starts with `./` or `../` and stays in its pack");
+                };
+                let exists = self
+                    .extra_packs
+                    .borrow()
+                    .get(pack)
+                    .is_some_and(|files| files.contains_key(&next_path));
+                if !exists {
+                    return refuse("there is no such file");
+                }
+                Ok(Module::ExtraPack {
+                    pack: pack.clone(),
+                    path: next_path,
+                })
+            }
+            Module::Runtime(_) | Module::Plugin(_) => refuse("only packs have files"),
         }
-        Ok(Module::Pack(path))
+    }
+
+    fn resolve_extra_pack(&self, name: &str) -> Option<mlua::Result<Module>> {
+        let extra = self.extra_packs.borrow();
+        if extra.is_empty() {
+            return None;
+        }
+        let entries = self.pack_entries.borrow();
+        for (pack_id, files) in extra.iter() {
+            let prefix = if pack_id.starts_with('@') {
+                pack_id.clone()
+            } else {
+                format!("@{pack_id}")
+            };
+            if name == prefix {
+                let Some(entry) = entries.get(pack_id) else {
+                    return Some(Err(Error::runtime(format!(
+                        "can't import `{name}`: pack has no entry module"
+                    ))));
+                };
+                if !files.contains_key(entry) {
+                    return Some(Err(Error::runtime(format!(
+                        "can't import `{name}`: there is no such file"
+                    ))));
+                }
+                return Some(Ok(Module::ExtraPack {
+                    pack: pack_id.clone(),
+                    path: entry.clone(),
+                }));
+            }
+            if let Some(sub) = name
+                .strip_prefix(&prefix)
+                .and_then(|rest| rest.strip_prefix('/'))
+            {
+                let Some(rel_path) = normalize_cross_pack_path(sub) else {
+                    return Some(Err(Error::runtime(format!(
+                        "can't import `{name}`: invalid cross-pack path"
+                    ))));
+                };
+                if !files.contains_key(&rel_path) {
+                    return Some(Err(Error::runtime(format!(
+                        "can't import `{name}`: there is no such file"
+                    ))));
+                }
+                return Some(Ok(Module::ExtraPack {
+                    pack: pack_id.clone(),
+                    path: rel_path,
+                }));
+            }
+        }
+        None
     }
 
     fn source(&self, module: &Module) -> Option<Arc<str>> {
@@ -270,6 +368,9 @@ impl Loader {
             Module::Runtime(name) => runtime(name).map(|module| module.source.into()),
             Module::Plugin(name) => self.scripts.get(name).cloned(),
             Module::Pack(path) => self.pack.borrow().get(path).cloned(),
+            Module::ExtraPack { pack, path } => {
+                self.extra_packs.borrow().get(pack)?.get(path).cloned()
+            }
         }
     }
 
@@ -328,20 +429,28 @@ impl Loader {
                 evaluate_bytecode(lua, name, runtime_bytecode(index), env, host)?
             }
             Module::Plugin(_) => {
+                let name = module.name();
                 let source = self
                     .source(module)
-                    .ok_or_else(|| Error::runtime(format!("there is no file {}", module.name())))?;
+                    .ok_or_else(|| Error::runtime(format!("there is no file {name}")))?;
                 if let Some(bytecode) = plugin_bytecode(&source) {
-                    evaluate_bytecode(lua, module.name(), &bytecode, env, host)?
+                    evaluate_bytecode(lua, &name, &bytecode, env, host)?
                 } else {
-                    evaluate(lua, module.name(), &source, env, host)?
+                    evaluate(lua, &name, &source, env, host)?
                 }
             }
-            Module::Pack(_) => {
-                let source = self
-                    .source(module)
-                    .ok_or_else(|| Error::runtime(format!("there is no file {}", module.name())))?;
-                evaluate(lua, module.name(), &source, env, host)?
+            Module::Pack(_) | Module::ExtraPack { .. } => {
+                let name = module.name();
+                if let Some(key) = module.cache_key()
+                    && let Some(bytecode) = self.compiled_bytecode.borrow().get(&key).cloned()
+                {
+                    evaluate_bytecode(lua, &name, &bytecode, env, host)?
+                } else {
+                    let source = self
+                        .source(module)
+                        .ok_or_else(|| Error::runtime(format!("there is no file {name}")))?;
+                    evaluate(lua, &name, &source, env, host)?
+                }
             }
         };
         match &value {
@@ -373,6 +482,22 @@ fn relative(from: &str, name: &str) -> Option<String> {
             "" => return None,
             part => parts.push(part),
         }
+    }
+    Some(parts.join("/") + ".luau")
+}
+
+/// Normalizes `sub` in `require("@pack-id/sub")` to a plain relative `.luau` path inside that pack.
+fn normalize_cross_pack_path(sub: &str) -> Option<String> {
+    if sub.is_empty() || sub.len() > 256 || sub.contains(['\\', '\0', ':']) {
+        return None;
+    }
+    let trimmed = sub.strip_suffix(".luau").unwrap_or(sub);
+    let mut parts = Vec::new();
+    for part in trimmed.split('/') {
+        if part.is_empty() || part == "." || part == ".." {
+            return None;
+        }
+        parts.push(part);
     }
     Some(parts.join("/") + ".luau")
 }

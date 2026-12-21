@@ -306,6 +306,11 @@ public enum ButtonShape: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case square = 1
 }
 
+public enum ButtonLoadingIndicator: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case expressive = 0
+    case circular = 1
+}
+
 public enum ButtonEvents {
     public static let onPress: UInt8 = 1
 }
@@ -335,6 +340,8 @@ public struct ButtonProps: Equatable, Hashable, Sendable {
     public var contentColor: ColorValue?
     /// Optional corner radius in logical units when pressed.
     public var pressedRadius: Double?
+    /// Indicator style drawn when loading is true: expressive (M3E morphing polygon) or circular (arc spinner).
+    public var loadingIndicator: ButtonLoadingIndicator
 
     public init(
         label: String = "",
@@ -349,7 +356,8 @@ public struct ButtonProps: Equatable, Hashable, Sendable {
         loading: Bool = false,
         containerColor: ColorValue? = nil,
         contentColor: ColorValue? = nil,
-        pressedRadius: Double? = nil
+        pressedRadius: Double? = nil,
+        loadingIndicator: ButtonLoadingIndicator = ButtonLoadingIndicator.expressive
     ) {
         self.label = label
         self.variant = variant
@@ -364,6 +372,7 @@ public struct ButtonProps: Equatable, Hashable, Sendable {
         self.containerColor = containerColor
         self.contentColor = contentColor
         self.pressedRadius = pressedRadius
+        self.loadingIndicator = loadingIndicator
     }
 }
 
@@ -372,7 +381,7 @@ public struct ButtonCodec: ComponentCodec {
 
     public let name: String = "@perigee/button"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 4861070352922627990
+    public let fingerprint: UInt64 = 6133320516499864105
     public let initial: ButtonProps = ButtonProps()
 
     public init() {}
@@ -393,6 +402,7 @@ public struct ButtonCodec: ComponentCodec {
         case 11: copy.containerColor = try value.colorValue()
         case 12: copy.contentColor = try value.colorValue()
         case 13: copy.pressedRadius = try value.numberValue()
+        case 14: copy.loadingIndicator = try value.choiceValue(ButtonLoadingIndicator.allCases)
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -414,6 +424,7 @@ public struct ButtonCodec: ComponentCodec {
         case 11: copy.containerColor = initial.containerColor
         case 12: copy.contentColor = initial.contentColor
         case 13: copy.pressedRadius = initial.pressedRadius
+        case 14: copy.loadingIndicator = initial.loadingIndicator
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy

@@ -53,6 +53,17 @@ pub trait ScriptVm {
     /// Runs cleanups. The tree is released separately, so failures here change nothing.
     fn dispose(&mut self, host: &mut dyn Host);
 
+    /// Exports a bounded state snapshot from a live mounted context before a live pack swap.
+    /// Returns `None` if no exporter was registered or export failed/exceeded bounds.
+    fn export_state(&mut self, _host: &mut dyn Host) -> Option<Value> {
+        None
+    }
+
+    /// Delivers a bounded state snapshot exported from a previous context before `mount`.
+    fn restore(&mut self, _state: &Value, _host: &mut dyn Host) -> Result<(), VmFault> {
+        Ok(())
+    }
+
     fn heap_bytes(&self) -> usize;
 }
 

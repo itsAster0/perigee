@@ -1,6 +1,7 @@
 #if canImport(UIKit)
 import CoreGraphics
 import Foundation
+import LocalAuthentication
 import PerigeeAPI
 import UIKit
 import XCTest
@@ -2461,6 +2462,15 @@ final class ControlsIntegrationTests: XCTestCase {
         XCTAssertNil(formatUIKitBadgeText(text: "", count: nil, maxCount: 99))
         XCTAssertEqual(formatUIKitBadgeText(text: "", count: 7, maxCount: 99), "7")
         XCTAssertEqual(formatUIKitBadgeText(text: "", count: 120, maxCount: 99), "99+")
+
+        // Device-owner auth error classification distinguishes no_lock (passcodeNotSet) vs cancelled vs unavailable.
+        let noLockErr = NSError(domain: LAErrorDomain, code: LAError.passcodeNotSet.rawValue)
+        let cancelErr = NSError(domain: LAErrorDomain, code: LAError.userCancel.rawValue)
+        let unavailErr = NSError(domain: LAErrorDomain, code: LAError.biometryNotAvailable.rawValue)
+        XCTAssertEqual(PerigeeSystemActions.classifyAuthError(noLockErr), "no_lock")
+        XCTAssertEqual(PerigeeSystemActions.classifyAuthError(cancelErr), "cancelled")
+        XCTAssertEqual(PerigeeSystemActions.classifyAuthError(unavailErr), "unavailable")
+        XCTAssertEqual(PerigeeSystemActions.classifyAuthError(nil), "unavailable")
     }
 }
 #endif

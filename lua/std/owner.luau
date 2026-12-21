@@ -71,6 +71,12 @@ local now = {
 
 local handlers: { [number]: { [number]: Handler } } = {}
 
+-- Bounded state handoff across live hot-reload / OTA swaps.
+local swap = {
+	restored = nil :: any,
+	exporter = nil :: (() -> any)?,
+}
+
 -- Failures
 
 local known: { [any]: true } = setmetatable({}, { __mode = "k" }) :: any
@@ -461,6 +467,7 @@ end
 return {
 	now = now,
 	handlers = handlers,
+	swap = swap,
 	terminal = terminal,
 	new_failure = new_failure,
 	to_failure = to_failure,

@@ -68,8 +68,7 @@ fn program(files: &[(&str, &str)]) -> Program {
         sources: sources
             .map(|(path, source)| ((*path).to_owned(), (*source).into()))
             .collect(),
-        modules: vec![],
-        grants: vec![],
+        ..Program::default()
     }
 }
 

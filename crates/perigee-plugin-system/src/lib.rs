@@ -23,8 +23,9 @@ use perigee_types::{ModuleFault, ModuleSpec, VersionRange};
 use crate::modules::{Pending, SystemAdapter, SystemModule, system};
 
 pub use crate::actions::{
-    CallbackSystemActions, HapticKind, MockSystemActions, RecordedSystemCall, ShareRequest,
-    SystemActionError, SystemActions, UnavailableSystemActions,
+    CallbackSystemActions, DeviceOwnerAuthStatus, HapticKind, MockSystemActions,
+    RecordedSystemCall, SavedCredential, ShareRequest, SystemActionError, SystemActions,
+    UnavailableSystemActions,
 };
 
 const MAX_SHARE_FILES: usize = 32;
@@ -307,14 +308,54 @@ impl SystemModule for SystemInstance {
                 "confirm_device_owner reason must be 1..=256 bytes",
             ));
         }
+        let pass_without_lock = args.pass_without_lock.unwrap_or(false);
         let actions = Arc::clone(&self.shared.actions);
         Ok(Pending::worker(move |cancel| {
             if cancel.is_cancelled() {
                 return Err(ModuleFault::cancelled("confirm_device_owner cancelled"));
             }
-            actions
-                .confirm_device_owner(&reason, &cancel)
-                .map_err(map_action_error)
+            let status = actions
+                .confirm_device_owner_status(&reason, &cancel)
+                .map_err(map_action_error)?;
+            Ok(match status {
+                DeviceOwnerAuthStatus::Passed => true,
+                DeviceOwnerAuthStatus::NoLock => pass_without_lock,
+                DeviceOwnerAuthStatus::Cancelled | DeviceOwnerAuthStatus::Unavailable => false,
+            })
+        }))
+    }
+
+    fn confirm_device_owner_status(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: system::ConfirmDeviceOwnerStatusArgs,
+    ) -> Result<Pending<system::ConfirmDeviceOwnerStatusResult>, ModuleFault> {
+        let reason = args.reason.trim().to_owned();
+        if reason.is_empty() || reason.len() > 256 {
+            return Err(ModuleFault::invalid_argument(
+                "confirm_device_owner_status reason must be 1..=256 bytes",
+            ));
+        }
+        let actions = Arc::clone(&self.shared.actions);
+        Ok(Pending::worker(move |cancel| {
+            if cancel.is_cancelled() {
+                return Err(ModuleFault::cancelled(
+                    "confirm_device_owner_status cancelled",
+                ));
+            }
+            let status = actions
+                .confirm_device_owner_status(&reason, &cancel)
+                .map_err(map_action_error)?;
+            Ok(match status {
+                DeviceOwnerAuthStatus::Passed => system::ConfirmDeviceOwnerStatusResult::Passed,
+                DeviceOwnerAuthStatus::Cancelled => {
+                    system::ConfirmDeviceOwnerStatusResult::Cancelled
+                }
+                DeviceOwnerAuthStatus::NoLock => system::ConfirmDeviceOwnerStatusResult::NoLock,
+                DeviceOwnerAuthStatus::Unavailable => {
+                    system::ConfirmDeviceOwnerStatusResult::Unavailable
+                }
+            })
         }))
     }
 
@@ -342,6 +383,35 @@ impl SystemModule for SystemInstance {
             actions
                 .save_credentials(&username, &password, &cancel)
                 .map_err(map_action_error)
+        }))
+    }
+
+    fn pick_credentials(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: system::PickCredentialsArgs,
+    ) -> Result<Pending<system::PickCredentialsResult>, ModuleFault> {
+        let domain = args
+            .domain
+            .map(|d| d.trim().to_owned())
+            .filter(|d| !d.is_empty());
+        if domain.as_ref().is_some_and(|d| d.len() > 256) {
+            return Err(ModuleFault::invalid_argument(
+                "pick_credentials domain exceeds 256 bytes",
+            ));
+        }
+        let actions = Arc::clone(&self.shared.actions);
+        Ok(Pending::worker(move |cancel| {
+            if cancel.is_cancelled() {
+                return Err(ModuleFault::cancelled("pick_credentials cancelled"));
+            }
+            let picked = actions
+                .pick_credentials(domain.as_deref(), &cancel)
+                .map_err(map_action_error)?;
+            Ok(picked.map(|cred| system::PickCredentialsResultItem {
+                password: cred.password,
+                username: cred.username,
+            }))
         }))
     }
 }

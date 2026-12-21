@@ -39,8 +39,7 @@ fn program_of(body: &str) -> Program {
         pack: "m2-test".into(),
         entry: "main.luau".into(),
         sources: [("main.luau".to_owned(), setup(body).into())].into(),
-        modules: vec![],
-        grants: vec![],
+        ..Program::default()
     }
 }
 

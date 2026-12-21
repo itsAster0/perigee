@@ -1,22 +1,35 @@
 package dev.perigee.view
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.ClipData
 import android.content.ContentValues
+import android.content.Context
 import android.content.Intent
+import android.credentials.CreateCredentialException
+import android.credentials.CreateCredentialRequest
+import android.credentials.CreateCredentialResponse
+import android.credentials.CredentialManager
+import android.credentials.CredentialOption
+import android.credentials.GetCredentialException
+import android.credentials.GetCredentialRequest
+import android.credentials.GetCredentialResponse
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
+import android.os.OutcomeReceiver
 import android.provider.MediaStore
 import android.view.HapticFeedbackConstants
+import android.view.autofill.AutofillManager
 import java.io.File
 import java.io.FileInputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** File descriptor passed to [AndroidSystemActions.shareFiles] carrying an optional user-visible display name. */
 data class ShareFile(
@@ -188,9 +201,27 @@ class AndroidSystemActions(
      * using Android's built-in `BiometricPrompt` (API 29+, zero third-party dependencies).
      * Blocks the calling worker thread until authentication succeeds, fails, or is cancelled.
      */
-    fun confirmDeviceOwner(reason: String): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
-        val result = AtomicBoolean(false)
+    @JvmOverloads
+    fun confirmDeviceOwner(reason: String, passWithoutLock: Boolean = false): Boolean =
+        when (confirmDeviceOwnerStatus(reason)) {
+            "passed" -> true
+            "no_lock" -> passWithoutLock
+            else -> false
+        }
+
+    /**
+     * Prompts the user to authenticate via platform biometrics or device credential and returns a
+     * structured status: `"passed"`, `"cancelled"`, `"no_lock"`, or `"unavailable"`.
+     */
+    fun confirmDeviceOwnerStatus(reason: String): String {
+        val keyguard = activity.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        if (keyguard != null && !keyguard.isDeviceSecure) {
+            return "no_lock"
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return "unavailable"
+        }
+        val result = AtomicReference("unavailable")
         val latch = CountDownLatch(1)
         val promptTitle = reason.trim().ifEmpty { "Confirm your identity" }
         activity.runOnUiThread {
@@ -213,22 +244,147 @@ class AndroidSystemActions(
                     activity.mainExecutor,
                     object : BiometricPrompt.AuthenticationCallback() {
                         override fun onAuthenticationSucceeded(authResult: BiometricPrompt.AuthenticationResult?) {
-                            result.set(true)
+                            result.set("passed")
                             latch.countDown()
                         }
 
                         override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
-                            result.set(false)
+                            result.set(classifyBiometricError(errorCode))
                             latch.countDown()
                         }
                     },
                 )
             }.onFailure {
-                result.set(false)
+                result.set("unavailable")
                 latch.countDown()
             }
         }
         latch.await(120L, TimeUnit.SECONDS)
+        return result.get()
+    }
+
+    /**
+     * Offers to save a username/password pair into Android's Credential Manager (`CreateCredentialRequest`
+     * with password credential type on API 34+), falling back to `AutofillManager.commit()` on API 26–33.
+     * Blocks the calling worker thread until accepted, dismissed, or timed out.
+     */
+    fun saveCredentials(username: String, password: String): Boolean {
+        if (username.isBlank() || password.isEmpty()) return false
+        if (Build.VERSION.SDK_INT >= 34) {
+            val manager = activity.getSystemService(CredentialManager::class.java)
+            if (manager != null) {
+                val result = AtomicBoolean(false)
+                val latch = CountDownLatch(1)
+                val data = Bundle().apply {
+                    putString(CREDENTIAL_KEY_ID, username)
+                    putString(CREDENTIAL_KEY_PASSWORD, password)
+                }
+                val candidateData = Bundle()
+                val request = CreateCredentialRequest.Builder(
+                    TYPE_PASSWORD_CREDENTIAL,
+                    data,
+                    candidateData,
+                )
+                    .setIsSystemProviderRequired(false)
+                    .setAlwaysSendAppInfoToProvider(true)
+                    .build()
+                val cancel = CancellationSignal()
+                activity.runOnUiThread {
+                    runCatching {
+                        manager.createCredential(
+                            activity,
+                            request,
+                            cancel,
+                            activity.mainExecutor,
+                            object : OutcomeReceiver<CreateCredentialResponse, CreateCredentialException> {
+                                override fun onResult(response: CreateCredentialResponse) {
+                                    result.set(true)
+                                    latch.countDown()
+                                }
+
+                                override fun onError(error: CreateCredentialException) {
+                                    result.set(false)
+                                    latch.countDown()
+                                }
+                            },
+                        )
+                    }.onFailure {
+                        result.set(false)
+                        latch.countDown()
+                    }
+                }
+                latch.await(60L, TimeUnit.SECONDS)
+                return result.get()
+            }
+        }
+        return runOnUiAndWait {
+            val afm = activity.getSystemService(AutofillManager::class.java)
+            if (afm != null && afm.isEnabled) {
+                afm.commit()
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    /**
+     * Prompts Android's Credential Manager (API 34+) to pick a saved password credential.
+     * Returns `(username, password)` or `null` if cancelled, unavailable, or none saved.
+     */
+    @JvmOverloads
+    fun pickCredentials(domain: String? = null): Pair<String, String>? {
+        if (Build.VERSION.SDK_INT < 34) return null
+        val manager = activity.getSystemService(CredentialManager::class.java) ?: return null
+        val result = AtomicReference<Pair<String, String>?>(null)
+        val latch = CountDownLatch(1)
+        val retrievalData = Bundle().apply {
+            if (!domain.isNullOrBlank()) {
+                putString(CREDENTIAL_KEY_DOMAIN, domain.trim())
+            }
+        }
+        val candidateData = Bundle()
+        val option = CredentialOption.Builder(
+            TYPE_PASSWORD_CREDENTIAL,
+            retrievalData,
+            candidateData,
+        )
+            .setIsSystemProviderRequired(false)
+            .build()
+        val request = GetCredentialRequest.Builder(Bundle())
+            .addCredentialOption(option)
+            .build()
+        val cancel = CancellationSignal()
+        activity.runOnUiThread {
+            runCatching {
+                manager.getCredential(
+                    activity,
+                    request,
+                    cancel,
+                    activity.mainExecutor,
+                    object : OutcomeReceiver<GetCredentialResponse, GetCredentialException> {
+                        override fun onResult(response: GetCredentialResponse) {
+                            val data = response.credential.data
+                            val id = data.getString(CREDENTIAL_KEY_ID)
+                            val pwd = data.getString(CREDENTIAL_KEY_PASSWORD)
+                            if (!id.isNullOrEmpty() && !pwd.isNullOrEmpty()) {
+                                result.set(id to pwd)
+                            }
+                            latch.countDown()
+                        }
+
+                        override fun onError(error: GetCredentialException) {
+                            result.set(null)
+                            latch.countDown()
+                        }
+                    },
+                )
+            }.onFailure {
+                result.set(null)
+                latch.countDown()
+            }
+        }
+        latch.await(60L, TimeUnit.SECONDS)
         return result.get()
     }
 
@@ -248,6 +404,19 @@ class AndroidSystemActions(
 
     companion object {
         private const val EXTRA_CUSTOM_TABS_SESSION = "android.support.customtabs.extra.SESSION"
+        private const val TYPE_PASSWORD_CREDENTIAL = "android.credentials.TYPE_PASSWORD_CREDENTIAL"
+        private const val CREDENTIAL_KEY_ID = "androidx.credentials.BUNDLE_KEY_ID"
+        private const val CREDENTIAL_KEY_PASSWORD = "androidx.credentials.BUNDLE_KEY_PASSWORD"
+        private const val CREDENTIAL_KEY_DOMAIN = "dev.perigee.credential.DOMAIN"
+
+        internal fun classifyBiometricError(errorCode: Int): String = when (errorCode) {
+            BiometricPrompt.BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL -> "no_lock"
+            BiometricPrompt.BIOMETRIC_ERROR_CANCELED,
+            BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED,
+            13, // BIOMETRIC_ERROR_NEGATIVE_BUTTON (not exposed as a constant on framework BiometricPrompt)
+            -> "cancelled"
+            else -> "unavailable"
+        }
 
         internal fun resolveHapticConstant(kind: String): Int = when (kind) {
             "tick" -> HapticFeedbackConstants.CLOCK_TICK
