@@ -372,3 +372,239 @@ fn bench_engine_suite() {
         println!("{:<18} {:>10.1} {:>10.1} {:>10.1}", name, med, p95, min);
     }
 }
+
+const VIRTUAL_LIST_LUAU: &str = r##"
+local ui = require("@perigee/std")
+
+type Card = { read id: number, read title: string, read body: string }
+type Input = { read op: string?, read count: number?, read card: Card? }
+
+local card_style: ui.ViewStyle = {
+	padding = 12,
+	gap = 4,
+	radius = 12,
+	clip = true,
+	background = { kind = "color", light = "#ECE6F0", dark = "#2B2930" },
+}
+
+local SAMPLE_BODY = "This card exercises layout, typography, and reactive binding inside a virtualized list window."
+
+local App: ui.Screen<Input> = function(input)
+	local items_ref: { Card } = {}
+	local positions: { [number]: number } = {}
+	local vlist = ui.virtual_list.create({
+		key = function(c: Card): ui.RowKey return c.id end,
+		estimate_height_px = 112,
+		width_px = 368,
+		metrics_gen = 1,
+		max_rows = 24,
+	})
+	vlist.update_viewport({ viewport_top = 0, viewport_height = 720 })
+
+	ui.effect(function()
+		local msg = input()
+		if msg.op == "edit" and msg.card then
+			local c = msg.card
+			local at = positions[c.id]
+			if at then
+				local next_list = table.clone(items_ref)
+				next_list[at] = c
+				items_ref = next_list
+				vlist.set_items(items_ref)
+			end
+		elseif msg.count then
+			local n = msg.count
+			local built = table.create(n) :: { Card }
+			table.clear(positions)
+			for i = 1, n do
+				built[i] = { id = i, title = `Card {i}`, body = SAMPLE_BODY }
+				positions[i] = i
+			end
+			items_ref = built
+			vlist.set_items(items_ref)
+		end
+	end)
+
+	return ui.View({
+		style = { grow = 1, padding = 16, gap = 8, background = ui.surface.fill },
+		vlist.render({
+			style = { grow = 1, basis = 0 },
+			overscan = 2,
+			render = function(card)
+				return ui.View({
+					style = card_style,
+					ui.Text({ text = function() return card().title end, size = 16, weight = 500 }),
+					ui.Text({ text = function() return card().body end }),
+				})
+			end,
+		}),
+	})
+end
+
+return App
+"##;
+
+fn virtual_list_bundle_bytes() -> Vec<u8> {
+    use perigee_pack::{PackSource, bundle};
+    use perigee_types::pack::{PackKind, PackManifest};
+
+    let range = |text: &str| text.parse().expect("valid version range");
+    let manifest = PackManifest {
+        id: "@bench/virtual-cards".to_owned(),
+        version: Version::new(1, 0),
+        kind: PackKind::Code,
+        entry: Some("main.luau".to_owned()),
+        api: range("0.1..1.0"),
+        sdk: range("0.1..1.0"),
+        std: range("0.1..1.0"),
+        components: BTreeMap::new(),
+        modules: BTreeMap::new(),
+        optional: BTreeMap::new(),
+        grants: vec![],
+        files: vec![],
+    };
+    let built = bundle(
+        "@bench/virtual-cards",
+        vec![PackSource {
+            manifest,
+            files: vec![(
+                "main.luau".to_owned(),
+                VIRTUAL_LIST_LUAU.as_bytes().to_vec(),
+            )],
+        }],
+    );
+    built.encode()
+}
+
+#[test]
+#[ignore]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "wall-clock benchmark timer for ignored perf suite"
+)]
+fn bench_virtual_list_suite() {
+    use perigee_builtins::components::list;
+
+    let bytes = virtual_list_bundle_bytes();
+    let cards_1000 = scaled_data(1000);
+    let feed_1000 = Value::record([("count", Value::Number(1000.0))]);
+    let feed_10000 = Value::record([("count", Value::Number(10_000.0))]);
+
+    let mut rig = make_release_rig(bytes);
+
+    // 1. Virtualized mount 1,000 cards (compare against eager mount_1000_warm!)
+    let mut vmount1k = Vec::new();
+    for i in 1..=8u32 {
+        let input = feed_1000.clone();
+        let t0 = Instant::now();
+        let client = mount_and_settle(&mut rig, i, input);
+        let dt = t0.elapsed().as_secs_f64() * 1e6;
+        if i > 2 {
+            vmount1k.push(dt);
+        }
+        rig.engine.handle.dispose(client.mount).expect("dispose");
+        rig.settle();
+    }
+
+    // 2. Virtualized mount 10,000 cards
+    let mut vmount10k = Vec::new();
+    for i in 50..=55u32 {
+        let input = feed_10000.clone();
+        let t0 = Instant::now();
+        let client = mount_and_settle(&mut rig, i, input);
+        let dt = t0.elapsed().as_secs_f64() * 1e6;
+        if i > 50 {
+            vmount10k.push(dt);
+        }
+        rig.engine.handle.dispose(client.mount).expect("dispose");
+        rig.settle();
+    }
+
+    // 3. Steady-state scroll & edit on 10,000-card virtualized list
+    let mut client = mount_and_settle(&mut rig, 200, feed_10000.clone());
+    let list_node = client
+        .mirror
+        .records()
+        .into_iter()
+        .find(|r| r.props.contains_key(&list::CONTENT_EXTENT))
+        .expect("List node mounted");
+    let mounted_node_count = client.mirror.records().len();
+
+    let send_viewport = |rig: &mut Rig, client: &mut Client, seq: u64, top_px: i32| {
+        let mut payload = PropSet::new();
+        payload.insert(PropId(1), PropValue::Int(top_px));
+        payload.insert(PropId(2), PropValue::Int(720));
+        payload.insert(PropId(3), PropValue::Number(0.0));
+        payload.insert(PropId(4), PropValue::Number(1.0));
+        payload.insert(PropId(5), PropValue::Int(2));
+        payload.insert(PropId(6), PropValue::Int(0));
+        client
+            .send(Event {
+                target: client.target,
+                node: list_node.id,
+                binding_gen: list_node.binding_gen,
+                observed_rev: client.rev,
+                name: list::ON_VIEWPORT,
+                seq,
+                payload,
+            })
+            .expect("viewport");
+        turn(rig, client)
+    };
+
+    // 3a. Scroll within the same prefetch window (O(1) no-op fast path!)
+    let _ = send_viewport(&mut rig, &mut client, 1, 200);
+    let mut scroll_noop = Vec::new();
+    for step in 0..120u64 {
+        let top = 200 + ((step % 5) as i32) * 4;
+        let t0 = Instant::now();
+        let _ops = send_viewport(&mut rig, &mut client, step + 2, top);
+        if step >= 20 {
+            scroll_noop.push(t0.elapsed().as_secs_f64() * 1e6);
+        }
+    }
+
+    // 3b. Scroll advancing window by 1 row (recycles 1 cell per step across 10,000 cards!)
+    let mut scroll_step = Vec::new();
+    for step in 0..120u64 {
+        let top = 500 + (step as i32) * 112;
+        let t0 = Instant::now();
+        let _ops = send_viewport(&mut rig, &mut client, step + 200, top);
+        if step >= 20 {
+            scroll_step.push(t0.elapsed().as_secs_f64() * 1e6);
+        }
+    }
+
+    // 3c. Single visible card edit on 1,000-card virtualized list
+    let mut client1k = mount_and_settle(&mut rig, 201, feed_1000.clone());
+    let mut vedit_1k = Vec::new();
+    for step in 1..=80usize {
+        let mut c = cards_1000[step % 6].clone();
+        c.body = format!("{} Update {step}.", c.body);
+        let delta = edit_delta(step, &c);
+        let t0 = Instant::now();
+        let _ops = tell(&mut rig, &mut client1k, delta);
+        if step > 10 {
+            vedit_1k.push(t0.elapsed().as_secs_f64() * 1e6);
+        }
+    }
+
+    let rows = [
+        ("vlist_mount_1000", vmount1k),
+        ("vlist_mount_10000", vmount10k),
+        ("vlist_scroll_noop", scroll_noop),
+        ("vlist_scroll_step", scroll_step),
+        ("vlist_edit_1k", vedit_1k),
+    ];
+    println!(
+        "\n=== PERIGEE VIRTUALIZED ui.List BENCHMARK (release, us; mounted_nodes_for_10k={mounted_node_count}) ==="
+    );
+    println!(
+        "{:<18} {:>10} {:>10} {:>10}",
+        "benchmark", "median_us", "p95_us", "min_us"
+    );
+    for (name, samples) in rows {
+        let (med, p95, min) = median_us(samples);
+        println!("{:<18} {:>10.1} {:>10.1} {:>10.1}", name, med, p95, min);
+    }
+}

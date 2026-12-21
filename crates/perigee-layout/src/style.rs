@@ -56,6 +56,20 @@ impl Props<'_> {
         }
     }
 
+    /// Snaps standard integer / half-dp logical spacing (padding, margin, gap) to whole physical
+    /// pixels so stacked items at fractional densities (e.g. 420dpi / 2.625x) keep stable integer
+    /// heights across reorders instead of alternating ±1px on every list move.
+    fn px_whole(&self, logical: f64) -> f32 {
+        let px = logical * f64::from(self.density);
+        if !px.is_finite() {
+            0.0
+        } else if px.abs() <= snap::MAX_PX && (logical * 2.0).fract() == 0.0 {
+            snap::nearest(px) as f32
+        } else {
+            px.clamp(-2.0 * snap::MAX_PX, 2.0 * snap::MAX_PX) as f32
+        }
+    }
+
     fn percent(value: f64) -> f32 {
         let ratio = value / 100.0;
         if ratio.is_finite() {
@@ -68,8 +82,8 @@ impl Props<'_> {
     /// A length that can't be `auto`, or a fraction of the parent.
     fn spacing_from(&self, value: &PropValue) -> f32 {
         match value {
-            PropValue::Length(Length::Fixed(v)) => self.px(*v),
-            PropValue::Length(Length::Space(space)) => self.px(space.logical().into()),
+            PropValue::Length(Length::Fixed(v)) => self.px_whole(*v),
+            PropValue::Length(Length::Space(space)) => self.px_whole(space.logical().into()),
             _ => 0.0,
         }
     }

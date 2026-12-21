@@ -182,7 +182,7 @@ class ViewTextLayoutCache(maxEntries: Int = MAX_CACHED_LAYOUTS) {
     val naturalSize: Int get() = synchronized(lock) { natural.size }
 
     companion object {
-        const val MAX_CACHED_LAYOUTS: Int = 1024
+        const val MAX_CACHED_LAYOUTS: Int = 2048
 
         private fun <K, V> lruMap(maxEntries: Int) = object : LinkedHashMap<K, V>(128, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>): Boolean = size > maxEntries

@@ -631,11 +631,21 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 	local last_direction = 0
 	local prev_vis_start = 0
 	local prev_vis_end = 0
+	local prev_pref_start = 0
+	local prev_pref_end = 0
+	local prev_focused_idx: number? = nil
+	local window_dirty = true
 	local current_window_gen = 0
 	local total_cancelled_windows = 0
 	local focused_key: RowKey? = nil
 	local anchor_key: RowKey? = nil
 	local anchor_offset_px = 0
+
+	-- Reusable scratch tables for `reconcile_window` to avoid per-scroll-tick allocations.
+	local scratch_selected_set: { [number]: true } = {}
+	local scratch_selected_indices: { number } = {}
+	local scratch_desired_keys: { [RowKey]: true } = {}
+	local scratch_leaving: { MutableCell<T> } = {}
 
 	-- Cell pool and active bindings.
 	local next_cell_id = 0
@@ -806,6 +816,10 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 			mounted_set(table.freeze(empty_mounted))
 			prev_vis_start = 0
 			prev_vis_end = 0
+			prev_pref_start = 0
+			prev_pref_end = 0
+			prev_focused_idx = nil
+			window_dirty = false
 			return
 		end
 
@@ -835,8 +849,6 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 		if dir ~= 0 then
 			last_direction = dir
 		end
-		prev_vis_start = vis_start
-		prev_vis_end = vis_end
 
 		local travel_px = math.abs(current_velocity) * (current_prep_ms / 1000)
 		local margin = if overscan_rows ~= nil then 0 else current_margin_px
@@ -864,9 +876,34 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 			pref_end = math.min(row_count, pref_end + overscan_rows)
 		end
 
+		local focused_idx: number? = if focused_key ~= nil then key_to_index[focused_key] else nil
+
+		-- O(1) no-op fast path: when scrolling stays within the exact same prefetch & visible
+		-- window with no item/height/focus mutations, skip all table rebuilds and engine ops.
+		if
+			not window_dirty
+			and prev_vis_start == vis_start
+			and prev_vis_end == vis_end
+			and prev_pref_start == pref_start
+			and prev_pref_end == pref_end
+			and prev_focused_idx == focused_idx
+		then
+			return
+		end
+
+		prev_vis_start = vis_start
+		prev_vis_end = vis_end
+		prev_pref_start = pref_start
+		prev_pref_end = pref_end
+		prev_focused_idx = focused_idx
+		window_dirty = false
+
 		-- Select rows in priority order: pinned focused row -> visible -> leading prefetch -> trailing margin.
-		local selected_set: { [number]: true } = {}
-		local selected_indices: { number } = {}
+		table.clear(scratch_selected_set)
+		table.clear(scratch_selected_indices)
+		local selected_set = scratch_selected_set
+		local selected_indices = scratch_selected_indices
+		local selected_count = 0
 		local used_bytes = 0
 
 		local function try_add(idx: number, force_pin: boolean): boolean
@@ -878,7 +915,7 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 			end
 			local cost = bytes_for(row_items[idx])
 			if not force_pin then
-				if #selected_indices >= max_rows then
+				if selected_count >= max_rows then
 					return false
 				end
 				if used_bytes + cost > max_bytes then
@@ -886,12 +923,12 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 				end
 			end
 			selected_set[idx] = true
-			table.insert(selected_indices, idx)
+			selected_count += 1
+			selected_indices[selected_count] = idx
 			used_bytes += cost
 			return true
 		end
 
-		local focused_idx: number? = if focused_key ~= nil then key_to_index[focused_key] else nil
 		if focused_idx ~= nil then
 			try_add(focused_idx, true)
 		end
@@ -926,13 +963,15 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 
 		table.sort(selected_indices)
 
-		local desired_keys: { [RowKey]: true } = {}
+		table.clear(scratch_desired_keys)
+		local desired_keys = scratch_desired_keys
 		for _, idx in selected_indices do
 			desired_keys[row_keys[idx]] = true
 		end
 
 		-- Recycle cells leaving the window BEFORE acquiring cells for entering rows.
-		local leaving: { MutableCell<T> } = {}
+		table.clear(scratch_leaving)
+		local leaving = scratch_leaving
 		for key, cell in active_cells_by_key do
 			if not desired_keys[key] then
 				table.insert(leaving, cell)
@@ -943,7 +982,7 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 		end
 
 		-- Compute offsets incrementally for contiguous spans, falling back to O(log N) prefix sum on gaps.
-		local next_mounted: { CellSlot<T> } = {}
+		local next_mounted: { CellSlot<T> } = table.create(selected_count) :: any
 		local next_map: { [RowKey]: CellSlot<T> } = {}
 		local prev_idx = -1
 		local running_top = 0
@@ -1005,6 +1044,7 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 		else
 			sync_anchor_from_viewport()
 		end
+		window_dirty = true
 		reconcile_window(false)
 	end
 
@@ -1101,6 +1141,7 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 				row_heights[idx] = lookup_height(row_keys[idx], row_revs[idx] or 0, row_items[idx])
 			end
 			bit_tree = bit_build(row_heights, row_count)
+			window_dirty = true
 		end
 		sync_anchor_from_viewport()
 		reconcile_window(true, from_native)
@@ -1159,6 +1200,7 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 				current_viewport_top = math.max(0, current_viewport_top + delta)
 			end
 		end
+		window_dirty = true
 		reconcile_window(false)
 		return true
 	end
@@ -1186,6 +1228,7 @@ local function create_virtual_list<T>(config: VirtualListConfig<T>): VirtualList
 			return
 		end
 		focused_key = key
+		window_dirty = true
 		reconcile_window(false)
 	end
 

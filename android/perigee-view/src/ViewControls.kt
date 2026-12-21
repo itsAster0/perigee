@@ -764,16 +764,36 @@ internal class PerigeeListContentGroup(context: Context) : PerigeeCanvasGroup(co
     var windowOriginPx: Int = 0
 
     override fun layoutManagedChildren(parentWidth: Int) {
+        val horiz = horizontal
+        val origin = windowOriginPx
+        val rtl = rtlMirror
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             val lp = child.layoutParams as? LayoutParams ?: continue
-            val adjusted = if (horizontal) {
-                PxRect(lp.rect.x + windowOriginPx, lp.rect.y, lp.rect.width, lp.rect.height)
+            val r = lp.rect
+            val cw = r.width.coerceAtLeast(0)
+            val ch = r.height.coerceAtLeast(0)
+            val adjX = if (horiz) r.x + origin else r.x
+            val adjY = if (horiz) r.y else r.y + origin
+            val left = if (rtl) parentWidth - adjX - cw else adjX
+            val top = adjY
+            val right = left + cw
+            val bottom = top + ch
+            if (child.isLayoutRequested || child.width != cw || child.height != ch) {
+                if (child.isLayoutRequested ||
+                    child.left != left ||
+                    child.top != top ||
+                    child.right != right ||
+                    child.bottom != bottom
+                ) {
+                    child.layout(left, top, right, bottom)
+                }
             } else {
-                PxRect(lp.rect.x, lp.rect.y + windowOriginPx, lp.rect.width, lp.rect.height)
+                val dx = left - child.left
+                val dy = top - child.top
+                if (dx != 0) child.offsetLeftAndRight(dx)
+                if (dy != 0) child.offsetTopAndBottom(dy)
             }
-            val bounds = resolveChildBounds(adjusted, parentWidth, rtlMirror)
-            child.layout(bounds.left, bounds.top, bounds.right, bounds.bottom)
         }
     }
 }
@@ -828,6 +848,7 @@ class PerigeeListView(context: Context) : PerigeeScrollView(context, PerigeeList
     }
 
     override fun onScrollPositionChanged(moving: Boolean) {
+        super.onScrollPositionChanged(moving)
         val node = boundNode ?: return
         if (!node.emitter.handles(ListCodec.ON_VIEWPORT)) return
         val horizontal = props.axis == ListAxis.Horizontal
