@@ -386,6 +386,9 @@ public final class PerigeeTextView: UIView {
     internal func flushDeferredDisplayIfNeeded() {
         guard needsDeferredDisplay else { return }
         needsDeferredDisplay = false
+        if cachedLayout == nil, let props = lastProps, let surroundings = lastSurroundings {
+            resolveCachedLayout(props: props, surroundings: surroundings, widthPx: lastWidthPx)
+        }
         setNeedsDisplay()
     }
 
@@ -439,7 +442,14 @@ public final class PerigeeTextView: UIView {
         lastWidthPx = widthPx
 
         if geometryChanged {
-            resolveCachedLayout(props: props, surroundings: surroundings, widthPx: widthPx)
+            // If attached to a window and currently outside the enclosing scroll viewport's
+            // prefetch band, defer layout cache lookup until scroll/draw brings this view near
+            // the viewport — saving main-thread key hashing & lock traffic during bulk updates.
+            if window != nil && !isWithinScrollPrefetchViewport() {
+                cachedLayout = nil
+            } else {
+                resolveCachedLayout(props: props, surroundings: surroundings, widthPx: widthPx)
+            }
         }
         if geometryChanged || colorChanged {
             requestDisplayOrDefer()

@@ -16,6 +16,48 @@ public enum class Malformed {
 public class ProtocolException(public val reason: Malformed, message: String) : Exception(message)
 
 /**
+ * Primitive-array container for trailing `Op.Place` entries in a decoded batch, avoiding per-node
+ * `Op.Place`, `PxRect`, `PxSize`, and boxed `Long` allocations on large reorders and edits.
+ */
+public class PackedPlaces(
+    public val count: Int,
+    public val ids: LongArray,
+    public val xs: IntArray,
+    public val ys: IntArray,
+    public val ws: IntArray,
+    public val hs: IntArray,
+    public val hasContent: BooleanArray,
+    public val contentWs: IntArray,
+    public val contentHs: IntArray,
+    public val hasMeasureRev: BooleanArray,
+    public val measureRevs: LongArray,
+)
+
+/** Compact decoded renderer message keeping trailing `Op.Place` ops in primitive arrays. */
+public sealed interface CompactMessage {
+    public val target: Target
+    public val revision: Long
+    public val environment: Long
+
+    public class Batch(
+        override val target: Target,
+        public val base: Long,
+        override val revision: Long,
+        override val environment: Long,
+        public val ops: List<Op>,
+        public val places: PackedPlaces?,
+    ) : CompactMessage
+
+    public class Snapshot(
+        public val snapshot: ToRenderer.Snapshot,
+    ) : CompactMessage {
+        override val target: Target get() = snapshot.target
+        override val revision: Long get() = snapshot.revision
+        override val environment: Long get() = snapshot.environment
+    }
+}
+
+/**
  * Perigee's own bytes, the same over every transport. `perigee-types` defines them and
  * `tests/vectors` pins them.
  */
@@ -23,6 +65,7 @@ public object Protocol {
     public const val VERSION: Int = 3
 
     public fun decode(bytes: ByteArray): ToRenderer = read(bytes) { toRenderer() }
+    public fun decodeCompact(bytes: ByteArray): CompactMessage = read(bytes) { toRendererCompact() }
     public fun decodeToEngine(bytes: ByteArray): ToEngine = read(bytes) { toEngine() }
     public fun encode(message: ToEngine): ByteArray = write(64) { message(message) }
     public fun encode(environment: Environment): ByteArray = write(256) { environment(environment) }
@@ -270,6 +313,126 @@ private class Reader(val input: ByteBuffer) {
     fun toRenderer(): ToRenderer = when (u8()) {
         1 -> ToRenderer.Batch(target(), i64(), i64(), i64(), list(9, MAX_MESSAGE) { op() })
         2 -> ToRenderer.Snapshot(target(), i64(), i64(), list(41, MAX_MESSAGE) { node() })
+        else -> tag("message")
+    }
+
+    fun toRendererCompact(): CompactMessage = when (u8()) {
+        1 -> {
+            val target = target()
+            val base = i64()
+            val revision = i64()
+            val environment = i64()
+            val opCount = count(9, MAX_MESSAGE)
+            if (opCount == 0) {
+                CompactMessage.Batch(target, base, revision, environment, emptyList(), null)
+            } else {
+                var ops: ArrayList<Op>? = null
+                var pCount = 0
+                var ids: LongArray? = null
+                var xs: IntArray? = null
+                var ys: IntArray? = null
+                var ws: IntArray? = null
+                var hs: IntArray? = null
+                var hasContent: BooleanArray? = null
+                var contentWs: IntArray? = null
+                var contentHs: IntArray? = null
+                var hasMeasureRev: BooleanArray? = null
+                var measureRevs: LongArray? = null
+                for (i in 0 until opCount) {
+                    val tagByte = u8()
+                    if (tagByte == 8) {
+                        val rem = opCount - i
+                        if (ids == null) {
+                            val cap = rem.coerceAtLeast(4)
+                            ids = LongArray(cap)
+                            xs = IntArray(cap)
+                            ys = IntArray(cap)
+                            ws = IntArray(cap)
+                            hs = IntArray(cap)
+                            hasContent = BooleanArray(cap)
+                            contentWs = IntArray(cap)
+                            contentHs = IntArray(cap)
+                            hasMeasureRev = BooleanArray(cap)
+                            measureRevs = LongArray(cap)
+                        } else if (pCount == ids.size) {
+                            val next = ids.size * 2
+                            ids = ids.copyOf(next)
+                            xs = xs!!.copyOf(next)
+                            ys = ys!!.copyOf(next)
+                            ws = ws!!.copyOf(next)
+                            hs = hs!!.copyOf(next)
+                            hasContent = hasContent!!.copyOf(next)
+                            contentWs = contentWs!!.copyOf(next)
+                            contentHs = contentHs!!.copyOf(next)
+                            hasMeasureRev = hasMeasureRev!!.copyOf(next)
+                            measureRevs = measureRevs!!.copyOf(next)
+                        }
+                        ids[pCount] = i64()
+                        xs!![pCount] = i32()
+                        ys!![pCount] = i32()
+                        ws!![pCount] = i32()
+                        hs!![pCount] = i32()
+                        val hc = bool()
+                        hasContent!![pCount] = hc
+                        if (hc) {
+                            contentWs!![pCount] = i32()
+                            contentHs!![pCount] = i32()
+                        }
+                        val hm = bool()
+                        hasMeasureRev!![pCount] = hm
+                        if (hm) {
+                            measureRevs!![pCount] = i64()
+                        }
+                        pCount++
+                    } else {
+                        val list = ops ?: ArrayList<Op>().also { ops = it }
+                        // Preserve exact ordering if a non-Place op appears after Place ops.
+                        if (pCount > 0) {
+                            for (p in 0 until pCount) {
+                                list += Op.Place(
+                                    id = ids!![p],
+                                    rect = PxRect(xs!![p], ys!![p], ws!![p], hs!![p]),
+                                    content = if (hasContent!![p]) PxSize(contentWs!![p], contentHs!![p]) else null,
+                                    measureRev = if (hasMeasureRev!![p]) measureRevs!![p] else null,
+                                )
+                            }
+                            pCount = 0
+                        }
+                        list += when (tagByte) {
+                            1 -> Op.Create(i64(), u16())
+                            2 -> Op.Set(i64(), props())
+                            3 -> Op.Reset(i64(), u16())
+                            4 -> { val parent = i64(); Op.Insert(i64(), parent, i32()) }
+                            5 -> { val parent = i64(); Op.Move(i64(), parent, i32()) }
+                            6 -> Op.Remove(i64())
+                            7 -> Op.Bind(i64(), binding())
+                            else -> tag("operation")
+                        }
+                    }
+                }
+                val packed = if (pCount > 0) {
+                    PackedPlaces(
+                        count = pCount,
+                        ids = ids!!,
+                        xs = xs!!,
+                        ys = ys!!,
+                        ws = ws!!,
+                        hs = hs!!,
+                        hasContent = hasContent!!,
+                        contentWs = contentWs!!,
+                        contentHs = contentHs!!,
+                        hasMeasureRev = hasMeasureRev!!,
+                        measureRevs = measureRevs!!,
+                    )
+                } else {
+                    null
+                }
+                CompactMessage.Batch(target, base, revision, environment, ops ?: emptyList(), packed)
+            }
+        }
+        2 -> CompactMessage.Snapshot(
+            ToRenderer.Snapshot(target(), i64(), i64(), list(41, MAX_MESSAGE) { node() }),
+        )
         else -> tag("message")
     }
 

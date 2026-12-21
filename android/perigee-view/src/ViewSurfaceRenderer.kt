@@ -1,6 +1,7 @@
 package dev.perigee.view
 
 import dev.perigee.api.Attachment
+import dev.perigee.api.CompactMessage
 import dev.perigee.api.ErrorCode
 import dev.perigee.api.EventPayload
 import dev.perigee.api.MountId
@@ -144,6 +145,27 @@ internal class ViewSurfaceRenderer(
             }
         }
 
+        fun receiveCompact(message: CompactMessage) {
+            if (!live || message.target != attachment.target) return
+            seen = maxOf(seen, message.revision)
+            if (message is CompactMessage.Batch) {
+                if (repairing) return
+                if (message.revision <= store.revision) {
+                    if (message.revision == store.revision) tell { attachment.ack(message.revision) }
+                    return
+                }
+            }
+            val surroundings = staged[message.environment] ?: return repair()
+            val prepared = try {
+                store.stageCompact(message)
+            } catch (refusal: ViewRefusal) {
+                if (refusal is ViewRefusal.Gap && message is CompactMessage.Batch) repair()
+                else fail("incompatible", refusal.message.orEmpty())
+                return
+            }
+            publish(message.revision, message.environment, prepared, surroundings)
+        }
+
         fun receive(message: ToRenderer) {
             if (!live || message.target != attachment.target) return
             seen = maxOf(seen, message.revision)
@@ -162,16 +184,17 @@ internal class ViewSurfaceRenderer(
                 else fail("incompatible", refusal.message.orEmpty())
                 return
             }
-            publish(message, prepared, surroundings)
+            publish(message.revision, message.environment, prepared, surroundings)
         }
 
         private fun publish(
-            message: ToRenderer,
+            messageRevision: Long,
+            messageEnvironment: Long,
             prepared: ViewNodeStore.Staged,
             surroundings: ViewSurroundings,
         ) {
             val pendingPalette = localPalette
-            val effectiveSurroundings = if (pendingPalette != null && message.environment < localPaletteEnv) {
+            val effectiveSurroundings = if (pendingPalette != null && messageEnvironment < localPaletteEnv) {
                 surroundings.copy(palette = pendingPalette)
             } else {
                 surroundings
@@ -180,7 +203,7 @@ internal class ViewSurfaceRenderer(
             var gone = emptyList<ViewNode>()
             try {
                 val changes = store.commit(
-                    prepared, message.revision, message.environment, effectiveSurroundings, this,
+                    prepared, messageRevision, messageEnvironment, effectiveSurroundings, this,
                 )
                 gone = changes.disconnected
                 gone.forEach(ViewNode::disconnect)
@@ -200,18 +223,18 @@ internal class ViewSurfaceRenderer(
                 publishing = false
             }
             onTakeoverFailed = null
-            good = message.revision
+            good = messageRevision
             publishedSurroundings = surroundings
-            if (message.environment >= localPaletteEnv) {
+            if (messageEnvironment >= localPaletteEnv) {
                 localPalette = null
                 localPaletteEnv = 0L
             }
             if (staged.size > 1) {
-                staged.keys.removeAll { it < message.environment }
+                staged.keys.removeAll { it < messageEnvironment }
             }
             repairing = false
             onFramePending?.invoke()
-            tell { attachment.ack(message.revision) }
+            tell { attachment.ack(messageRevision) }
             if (deferred.isNotEmpty()) {
                 deferred.toList().also { deferred.clear() }.forEach { it() }
             }
@@ -252,9 +275,9 @@ internal class ViewSurfaceRenderer(
         connection = next
         try {
             next.attachment = engine.attach(mount) { bytes ->
-                val decoded = runCatching { Protocol.decode(bytes) }
+                val decoded = runCatching { Protocol.decodeCompact(bytes) }
                 post {
-                    decoded.fold(next::receive) { error ->
+                    decoded.fold(next::receiveCompact) { error ->
                         if (!next.live) return@fold
                         val code = (error as? ProtocolException)?.reason?.name ?: "Malformed"
                         fail(code.lowercase(), error.message.orEmpty())

@@ -19,7 +19,7 @@ use perigee_types::{
 };
 use taffy::prelude::{AlignItems, Dimension, FlexDirection, Size, Style, TaffyMaxContent};
 
-use crate::cache::{CacheLimits, TextCache};
+use crate::cache::{CacheLimits, Measured, TextCache};
 use crate::measure::{Island, Leaf, LeafKind, Measurer, Text};
 use crate::snap::Edge;
 use crate::style::{Flow, Parent, Props};
@@ -84,6 +84,10 @@ pub struct Layout {
     capped: BTreeSet<NodeId>,
     /// Text leaves whose content or width constraints changed since the last measurement batch.
     dirty_texts: BTreeSet<NodeId>,
+    /// Definite-width text leaves whose content changed without style/structural changes; if
+    /// re-measuring at their existing box width produces identical height and baselines, Taffy
+    /// layout can be skipped completely.
+    deferred_text_checks: Vec<(NodeId, i32, Measured)>,
     /// Active provider selection ID included in `MetricsKey`.
     selection: u64,
     /// Monotonic counter for island `MeasureRev`.
@@ -114,6 +118,7 @@ impl Layout {
             waiting: BTreeSet::new(),
             capped: BTreeSet::new(),
             dirty_texts: BTreeSet::new(),
+            deferred_text_checks: Vec::new(),
             selection: 0,
             next_measure_rev: 0,
             now: None,
@@ -175,6 +180,7 @@ impl Layout {
             .extend(changes.dirty.geometry.iter().filter(known));
         self.surround(env);
         self.restyle()?;
+        self.check_deferred_texts(text)?;
         if let Some(island) = self.waiting.first() {
             return Err(LayoutFault::AwaitingIsland(*island));
         }
@@ -600,18 +606,84 @@ impl Layout {
             self.pending.extend(children);
         }
         let old = self.taffy.style(taffy).expect("the node exists");
-        if *old != style {
+        let style_changed = *old != style;
+        if style_changed {
             self.taffy.set_style(taffy, style).expect("the node exists");
         }
         if let Some(kind) = leaf {
-            let is_text = matches!(kind, LeafKind::Text(_));
-            let old = self.taffy.get_node_context(taffy);
-            if !old.is_some_and(|old| old.kind.same(&kind)) {
-                let leaf = Leaf { node: id, kind };
-                (self.taffy.set_node_context(taffy, Some(leaf))).expect("the node exists");
-            }
-            if is_text {
-                self.dirty_texts.insert(id);
+            match kind {
+                LeafKind::Text(new_text) => {
+                    let unchanged = self
+                        .taffy
+                        .get_node_context(taffy)
+                        .is_some_and(|old| matches!(&old.kind, LeafKind::Text(t) if t.content == new_text.content && t.min == new_text.min));
+                    if !unchanged {
+                        // Fast path: if style didn't change and this text leaf has a definite known
+                        // box width matching its last layout, update content in-place without marking
+                        // Taffy dirty yet; `check_deferred_texts` will measure it in one batch and
+                        // skip Taffy completely if height & baselines are unchanged.
+                        let can_defer = !style_changed
+                            && !self.failed
+                            && self.taffy.get_node_context(taffy).is_some_and(|old| {
+                                matches!(
+                                    &old.kind,
+                                    LeafKind::Text(t)
+                                        if t.cap.is_none()
+                                            && t.min == new_text.min
+                                            && t.last.is_some()
+                                )
+                            });
+                        let deferred = if can_defer {
+                            let old_last = self.taffy.get_node_context(taffy).and_then(|old| {
+                                match &old.kind {
+                                    LeafKind::Text(t) => t.last,
+                                    _ => None,
+                                }
+                            });
+                            if let Some((old_w, old_measured)) = old_last
+                                && self.known_text_width(id, &new_text) == Some(old_w)
+                            {
+                                if let Some(Leaf {
+                                    kind: LeafKind::Text(old_text),
+                                    ..
+                                }) = self.taffy.get_node_context_mut(taffy)
+                                {
+                                    old_text.content = new_text.content.clone();
+                                    old_text.last = None;
+                                    self.deferred_text_checks.push((id, old_w, old_measured));
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        };
+                        if !deferred {
+                            let leaf = Leaf {
+                                node: id,
+                                kind: LeafKind::Text(new_text),
+                            };
+                            (self.taffy.set_node_context(taffy, Some(leaf)))
+                                .expect("the node exists");
+                            self.dirty_texts.insert(id);
+                        }
+                    } else if style_changed {
+                        self.dirty_texts.insert(id);
+                    }
+                }
+                other => {
+                    let old = self.taffy.get_node_context(taffy);
+                    if !old.is_some_and(|old| old.kind.same(&other)) {
+                        let leaf = Leaf {
+                            node: id,
+                            kind: other,
+                        };
+                        (self.taffy.set_node_context(taffy, Some(leaf))).expect("the node exists");
+                    }
+                }
             }
             self.await_island(id, taffy);
         }
@@ -804,6 +876,125 @@ impl Layout {
             );
         }
         (Some(TextWidth::MaxContent), None)
+    }
+
+    /// Batch-measures definite-width text leaves whose content changed without style/structural
+    /// edits, marking Taffy dirty only for leaves whose height or baselines actually changed.
+    fn check_deferred_texts(&mut self, port: &dyn TextPort) -> Result<()> {
+        if self.deferred_text_checks.is_empty() {
+            return Ok(());
+        }
+        let checks = std::mem::take(&mut self.deferred_text_checks);
+        let mut nodes = Vec::new();
+        let mut requests = Vec::new();
+        let mut seen = HashSet::new();
+        for &(id, width_px, _) in &checks {
+            let Some(node) = self.nodes.get(&id) else {
+                continue;
+            };
+            let Some(LeafKind::Text(text)) = self
+                .taffy
+                .get_node_context(node.taffy)
+                .map(|leaf| &leaf.kind)
+            else {
+                continue;
+            };
+            let request = TextRequest {
+                content: text.content.clone(),
+                width: TextWidth::Definite(width_px),
+            };
+            if self.cache.get(&request).is_some() || !seen.insert(request.clone()) {
+                continue;
+            }
+            nodes.push(id);
+            requests.push(request);
+        }
+        if !requests.is_empty() {
+            for (node_chunk, req_chunk) in nodes
+                .chunks(MAX_TEXT_BATCH)
+                .zip(requests.chunks(MAX_TEXT_BATCH))
+            {
+                self.stats.port_calls += 1;
+                let measured_batch = port
+                    .measure_batch(req_chunk)
+                    .map_err(|error| LayoutFault::Measure {
+                        node: node_chunk[0],
+                        error,
+                    })
+                    .and_then(|metrics| {
+                        if metrics.len() != req_chunk.len() {
+                            return Err(LayoutFault::Measure {
+                                node: node_chunk[0],
+                                error: MeasureError::Failed,
+                            });
+                        }
+                        let mut checked = Vec::with_capacity(metrics.len());
+                        for (&node, metric) in node_chunk.iter().zip(metrics.iter()) {
+                            checked.push(
+                                crate::measure::check(metric)
+                                    .map_err(|error| LayoutFault::Measure { node, error })?,
+                            );
+                        }
+                        Ok(checked)
+                    });
+                match measured_batch {
+                    Ok(checked) => {
+                        for (request, measured) in req_chunk.iter().zip(checked) {
+                            self.cache.insert(request.clone(), measured);
+                        }
+                    }
+                    Err(fault) => {
+                        for &(id, _, _) in &checks {
+                            if let Some(taffy) = self.nodes.get(&id).map(|n| n.taffy) {
+                                self.taffy.mark_dirty(taffy).expect("the node exists");
+                                self.dirty_texts.insert(id);
+                            }
+                        }
+                        return Err(fault);
+                    }
+                }
+            }
+        }
+        let surface_dirty = self.failed || self.taffy.dirty(self.surface).unwrap_or(true);
+        let mut any_dirty = false;
+        for (id, width_px, old_measured) in checks {
+            let Some(taffy) = self.nodes.get(&id).map(|n| n.taffy) else {
+                continue;
+            };
+            let request = match self.taffy.get_node_context(taffy).map(|leaf| &leaf.kind) {
+                Some(LeafKind::Text(text)) => TextRequest {
+                    content: text.content.clone(),
+                    width: TextWidth::Definite(width_px),
+                },
+                _ => continue,
+            };
+            let Some(new_measured) = self.cache.get(&request) else {
+                self.taffy.mark_dirty(taffy).expect("the node exists");
+                self.dirty_texts.insert(id);
+                any_dirty = true;
+                continue;
+            };
+            if let Some(Leaf {
+                kind: LeafKind::Text(text),
+                ..
+            }) = self.taffy.get_node_context_mut(taffy)
+            {
+                text.last = Some((width_px, new_measured));
+            }
+            let geometry_changed = new_measured.height != old_measured.height
+                || new_measured.first != old_measured.first
+                || new_measured.last != old_measured.last
+                || (surface_dirty && new_measured != old_measured);
+            if geometry_changed {
+                self.taffy.mark_dirty(taffy).expect("the node exists");
+                self.dirty_texts.insert(id);
+                any_dirty = true;
+            }
+        }
+        if !surface_dirty && !any_dirty {
+            self.stats.passes += 1;
+        }
+        Ok(())
     }
 
     /// Pre-measures dirty, uncached text leaves in a single batched host call before Taffy runs.

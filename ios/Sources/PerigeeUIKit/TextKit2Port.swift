@@ -109,18 +109,23 @@ internal struct NaturalTextLayoutKey: Hashable, Sendable {
     let tabularNums: Bool
 }
 
-/// Pre-laid-out TextKit 2 object graph retained for drawing without re-measuring.
+/// Pre-laid-out text object graph retained for drawing without re-measuring.
+/// Uses CoreText (`CTLine`) directly for plain LTR ASCII runs and TextKit 2 (`NSTextLayoutManager`)
+/// for rich spans, RTL, complex scripts, and ellipsized truncation.
 public final class CachedTextLayout: @unchecked Sendable {
+    internal enum Backend {
+        case coreText(lines: [CTLine], baselinePts: [CGFloat])
+        case textKit2(storage: NSTextContentStorage, layoutManager: NSTextLayoutManager, textContainer: NSTextContainer)
+    }
+
     public let key: TextLayoutKey
     public let metrics: TextMetrics
-    public let storage: NSTextContentStorage
-    public let layoutManager: NSTextLayoutManager
-    public let textContainer: NSTextContainer
     public let baseFont: UIFont
     public let scale: CGFloat
     public let spanRanges: [NSRange]
     public let isLtrOrEmpty: Bool
 
+    internal let backend: Backend
     private let drawLock = NSLock()
     private var lastDefaultColor: UIColor?
     private var lastSpanColors: [UIColor?] = []
@@ -138,9 +143,26 @@ public final class CachedTextLayout: @unchecked Sendable {
     ) {
         self.key = key
         self.metrics = metrics
-        self.storage = storage
-        self.layoutManager = layoutManager
-        self.textContainer = textContainer
+        self.backend = .textKit2(storage: storage, layoutManager: layoutManager, textContainer: textContainer)
+        self.baseFont = baseFont
+        self.scale = scale
+        self.spanRanges = spanRanges
+        self.isLtrOrEmpty = isLtrOrEmpty
+    }
+
+    init(
+        key: TextLayoutKey,
+        metrics: TextMetrics,
+        ctLines: [CTLine],
+        baselinePts: [CGFloat],
+        baseFont: UIFont,
+        scale: CGFloat,
+        spanRanges: [NSRange],
+        isLtrOrEmpty: Bool = true
+    ) {
+        self.key = key
+        self.metrics = metrics
+        self.backend = .coreText(lines: ctLines, baselinePts: baselinePts)
         self.baseFont = baseFont
         self.scale = scale
         self.spanRanges = spanRanges
@@ -159,28 +181,40 @@ public final class CachedTextLayout: @unchecked Sendable {
         return true
     }
 
-    /// Applies paint colors via TextKit 2 rendering attributes without invalidating layout, then draws.
-    /// Serialized via `drawLock` so shared cached layouts can be drawn safely across concurrent callers.
+    /// Applies paint colors without invalidating layout, then draws into `context`.
     public func draw(in context: CGContext, defaultColor: UIColor, spanColors: [UIColor?]) {
-        drawLock.lock()
-        defer { drawLock.unlock() }
-        let colorsChanged = lastDefaultColor != defaultColor || lastSpanColors != spanColors
-        if colorsChanged, let docRange = layoutManager.documentRange as NSTextRange? {
-            layoutManager.setRenderingAttributes([.foregroundColor: defaultColor], for: docRange)
-            for (index, range) in spanRanges.enumerated() where index < spanColors.count {
-                guard let color = spanColors[index], range.length > 0 else { continue }
-                if let start = storage.location(docRange.location, offsetBy: range.location),
-                   let end = storage.location(start, offsetBy: range.length),
-                   let textRange = NSTextRange(location: start, end: end) {
-                    layoutManager.setRenderingAttributes([.foregroundColor: color], for: textRange)
-                }
+        switch backend {
+        case let .coreText(lines, baselinePts):
+            let effectiveColor = (spanColors.count == 1 ? spanColors[0] : nil) ?? defaultColor
+            context.saveGState()
+            context.setFillColor(effectiveColor.cgColor)
+            context.textMatrix = CGAffineTransform(scaleX: 1.0, y: -1.0)
+            for i in 0..<lines.count {
+                context.textPosition = CGPoint(x: 0, y: baselinePts[i])
+                CTLineDraw(lines[i], context)
             }
-            lastDefaultColor = defaultColor
-            lastSpanColors = spanColors
-        }
-        layoutManager.enumerateTextLayoutFragments(from: nil, options: [.ensuresLayout]) { fragment in
-            fragment.draw(at: fragment.layoutFragmentFrame.origin, in: context)
-            return true
+            context.restoreGState()
+        case let .textKit2(storage, layoutManager, _):
+            drawLock.lock()
+            defer { drawLock.unlock() }
+            let colorsChanged = lastDefaultColor != defaultColor || lastSpanColors != spanColors
+            if colorsChanged, let docRange = layoutManager.documentRange as NSTextRange? {
+                layoutManager.setRenderingAttributes([.foregroundColor: defaultColor], for: docRange)
+                for (index, range) in spanRanges.enumerated() where index < spanColors.count {
+                    guard let color = spanColors[index], range.length > 0 else { continue }
+                    if let start = storage.location(docRange.location, offsetBy: range.location),
+                       let end = storage.location(start, offsetBy: range.length),
+                       let textRange = NSTextRange(location: start, end: end) {
+                        layoutManager.setRenderingAttributes([.foregroundColor: color], for: textRange)
+                    }
+                }
+                lastDefaultColor = defaultColor
+                lastSpanColors = spanColors
+            }
+            layoutManager.enumerateTextLayoutFragments(from: nil, options: [.ensuresLayout]) { fragment in
+                fragment.draw(at: fragment.layoutFragmentFrame.origin, in: context)
+                return true
+            }
         }
     }
 }
@@ -363,6 +397,18 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         let fontScaleBits: UInt64
     }
 
+    private struct LineMetricsKey: Hashable {
+        let fontKey: FontCacheKey
+        let leadingBits: UInt64?
+        let fontScaleBits: UInt64
+    }
+
+    internal struct CoreTextLineMetrics {
+        let oneLineHeightPt: CGFloat
+        let lineStepPt: CGFloat
+        let baseline0Pt: CGFloat
+    }
+
     private let lock = NSLock()
     private var traitCollection: UITraitCollection
     private var baseDensity: Double? = nil
@@ -371,6 +417,7 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
     private var generationTraits: [Int32: UITraitCollection] = [:]
     private var fontCache: [FontCacheKey: UIFont] = [:]
     private var paragraphCache: [ParagraphCacheKey: NSParagraphStyle] = [:]
+    private var lineMetricsCache: [LineMetricsKey: CoreTextLineMetrics] = [:]
     private let cache: TextLayoutCache
 
     private var _measureCalls: Int = 0
@@ -561,6 +608,8 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         baseFonts.reserveCapacity(missCount)
         var paragraphs = [NSParagraphStyle]()
         paragraphs.reserveCapacity(missCount)
+        var lineMetricsList = [CoreTextLineMetrics]()
+        lineMetricsList.reserveCapacity(missCount)
         var spanFontOverrides = [[UIFont?]]()
         spanFontOverrides.reserveCapacity(missCount)
 
@@ -579,10 +628,27 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
                 tabularNums: false
             )
             baseFonts.append(baseFont)
-            paragraphs.append(cachedParagraphStyle(
+            let para = cachedParagraphStyle(
                 direction: req.style.direction,
                 rtl: req.rtl,
                 align: .start,
+                leading: req.style.leading,
+                fontScale: req.fontScale
+            )
+            paragraphs.append(para)
+            let fk = FontCacheKey(
+                role: req.style.role,
+                sizeBits: req.style.size?.bitPattern,
+                weight: req.style.weight,
+                italic: false,
+                fontScaleBits: req.fontScale.bitPattern,
+                category: cat,
+                tabularNums: false
+            )
+            lineMetricsList.append(cachedCoreTextLineMetrics(
+                fontKey: fk,
+                baseFont: baseFont,
+                paragraph: para,
                 leading: req.style.leading,
                 fontScale: req.fontScale
             ))
@@ -631,6 +697,7 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
                     request: requests[idx],
                     baseFont: baseFonts[slot],
                     paragraph: paragraphs[slot],
+                    lineMetrics: lineMetricsList[slot],
                     spanFonts: spanFontOverrides[slot]
                 )
             }
@@ -648,6 +715,7 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
                         request: requests[idx],
                         baseFont: baseFonts[slot],
                         paragraph: paragraphs[slot],
+                        lineMetrics: lineMetricsList[slot],
                         spanFonts: spanFontOverrides[slot]
                     )
                 }
@@ -832,11 +900,28 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
                 }
             }
         }
+        let fk = FontCacheKey(
+            role: request.style.role,
+            sizeBits: request.style.size?.bitPattern,
+            weight: request.style.weight,
+            italic: false,
+            fontScaleBits: request.fontScale.bitPattern,
+            category: cat,
+            tabularNums: key.tabularNums
+        )
+        let lineMetrics = cachedCoreTextLineMetrics(
+            fontKey: fk,
+            baseFont: baseFont,
+            paragraph: paragraph,
+            leading: effectiveLeading.map(Double.init),
+            fontScale: 1.0
+        )
         return buildLayoutPrepared(
             key: key,
             request: request,
             baseFont: baseFont,
             paragraph: paragraph,
+            lineMetrics: lineMetrics,
             spanFonts: spanFonts,
             scale: scale,
             displayScale: displayScale,
@@ -849,11 +934,26 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         request: TextRequest,
         baseFont: UIFont,
         paragraph: NSParagraphStyle,
+        lineMetrics: CoreTextLineMetrics,
         spanFonts: [UIFont?],
         scale: CGFloat,
         displayScale: CGFloat,
         effectiveLeading: CGFloat?
     ) -> CachedTextLayout {
+        // Fast path: plain printable single-span LTR ASCII runs use CoreText CTTypesetter/CTLine
+        // directly with TextKit 2-calibrated line height & baseline metrics.
+        if abs(displayScale - 1.0) < 1e-5,
+           let fast = Self.tryBuildCoreTextLayout(
+               key: key,
+               request: request,
+               baseFont: baseFont,
+               scale: scale,
+               lineMetrics: lineMetrics,
+               spanFonts: spanFonts
+           )
+        {
+            return fast
+        }
         let (attributed, spanRanges) = Self.buildAttributedStringPrepared(
             spans: request.spans,
             style: request.style,
@@ -968,6 +1068,188 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
             scale: scale,
             spanRanges: spanRanges,
             isLtrOrEmpty: isLtrOrEmpty
+        )
+    }
+
+    private func cachedCoreTextLineMetrics(
+        fontKey: FontCacheKey,
+        baseFont: UIFont,
+        paragraph: NSParagraphStyle,
+        leading: Double?,
+        fontScale: Double
+    ) -> CoreTextLineMetrics {
+        let key = LineMetricsKey(fontKey: fontKey, leadingBits: leading?.bitPattern, fontScaleBits: fontScale.bitPattern)
+        lock.lock()
+        if let hit = lineMetricsCache[key] {
+            lock.unlock()
+            return hit
+        }
+        lock.unlock()
+
+        // Measure 1-line and 2-line samples with TextKit 2 once per font+leading so CoreText
+        // matches TextKit 2's exact line fragment heights and baseline offsets to the sub-pixel.
+        func probe(_ sample: String) -> (height: CGFloat, baselines: [CGFloat]) {
+            let storage = NSTextContentStorage()
+            let lm = NSTextLayoutManager()
+            let container = NSTextContainer(size: CGSize(width: 0, height: 0))
+            container.lineFragmentPadding = 0
+            lm.textContainer = container
+            storage.addTextLayoutManager(lm)
+            storage.attributedString = NSAttributedString(
+                string: sample,
+                attributes: [.font: baseFont, .paragraphStyle: paragraph]
+            )
+            lm.ensureLayout(for: lm.documentRange)
+            var bases: [CGFloat] = []
+            lm.enumerateTextLayoutFragments(from: nil, options: [.ensuresLayout]) { fragment in
+                let originY = fragment.layoutFragmentFrame.origin.y
+                for line in fragment.textLineFragments {
+                    bases.append(originY + line.typographicBounds.minY + line.glyphOrigin.y)
+                }
+                return true
+            }
+            return (lm.usageBoundsForTextContainer.maxY, bases)
+        }
+
+        let one = probe("Ag")
+        let two = probe("Ag\nAg")
+        let oneLineHeightPt = one.height > 0 ? one.height : baseFont.lineHeight
+        let baseline0Pt = one.baselines.first ?? baseFont.ascender
+        let lineStepPt: CGFloat
+        if two.baselines.count >= 2 {
+            lineStepPt = two.baselines[1] - two.baselines[0]
+        } else {
+            lineStepPt = oneLineHeightPt
+        }
+        let metrics = CoreTextLineMetrics(
+            oneLineHeightPt: oneLineHeightPt,
+            lineStepPt: lineStepPt,
+            baseline0Pt: baseline0Pt
+        )
+        lock.lock()
+        if lineMetricsCache.count > 128 { lineMetricsCache.removeAll(keepingCapacity: true) }
+        lineMetricsCache[key] = metrics
+        lock.unlock()
+        return metrics
+    }
+
+    private static func tryBuildCoreTextLayout(
+        key: TextLayoutKey,
+        request: TextRequest,
+        baseFont: UIFont,
+        scale: CGFloat,
+        lineMetrics: CoreTextLineMetrics,
+        spanFonts: [UIFont?]
+    ) -> CachedTextLayout? {
+        guard request.spans.count == 1,
+              spanFonts.isEmpty,
+              !request.rtl,
+              request.style.direction != .rtl,
+              key.align == .start,
+              request.width != .min
+        else {
+            return nil
+        }
+        let text = request.spans[0].text
+        if text.isEmpty { return nil }
+        for b in text.utf8 {
+            if b < 0x20 || b >= 0x7F {
+                return nil
+            }
+        }
+        let utf16Len = text.utf8.count
+        var attrs: [NSAttributedString.Key: Any] = [
+            .font: baseFont,
+            NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String): true,
+        ]
+        if let tracking = request.style.tracking {
+            attrs[.kern] = CGFloat(tracking)
+        }
+        let attr = NSAttributedString(string: text, attributes: attrs)
+
+        let lineStep = lineMetrics.lineStepPt
+        let baseline0 = lineMetrics.baseline0Pt
+        let maxLinesCount: Int = (request.maxLines ?? 0) > 0 ? Int(request.maxLines!) : 0
+
+        var ctLines: [CTLine] = []
+        var baselinePts: [CGFloat] = []
+        var baselines: [Float] = []
+        var lineEnds: [Int32] = []
+        var maxLineWidthPt: CGFloat = 0
+        var overflow = false
+
+        switch request.width {
+        case .max:
+            let line = CTLineCreateWithAttributedString(attr)
+            let w = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+            ctLines.append(line)
+            baselinePts.append(baseline0)
+            baselines.append(Float(baseline0 * scale))
+            lineEnds.append(Int32(utf16Len))
+            maxLineWidthPt = max(0, w)
+        case let .definite(px):
+            let limitPt = max(0, CGFloat(px) / scale)
+            if limitPt <= 0 { return nil }
+            let typesetter = CTTypesetterCreateWithAttributedString(attr)
+            var start = 0
+            while start < utf16Len {
+                let count = CTTypesetterSuggestLineBreak(typesetter, start, Double(limitPt))
+                if count <= 0 { return nil }
+                let nextStart = start + count
+                if maxLinesCount > 0 && ctLines.count + 1 == maxLinesCount && nextStart < utf16Len {
+                    if request.ellipsis {
+                        // Fall back to TextKit 2 for exact tail-ellipsis truncation.
+                        return nil
+                    }
+                    overflow = true
+                }
+                let line = CTTypesetterCreateLine(typesetter, CFRange(location: start, length: count))
+                let typW = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+                let trailingWS = CGFloat(CTLineGetTrailingWhitespaceWidth(line))
+                let visibleW = max(0, typW - trailingWS)
+                let baseY = baseline0 + CGFloat(ctLines.count) * lineStep
+                ctLines.append(line)
+                baselinePts.append(baseY)
+                baselines.append(Float(baseY * scale))
+                lineEnds.append(Int32(nextStart))
+                if visibleW > maxLineWidthPt {
+                    maxLineWidthPt = visibleW
+                }
+                start = nextStart
+                if overflow { break }
+            }
+        case .min:
+            return nil
+        }
+
+        let rawHeightPt = lineMetrics.oneLineHeightPt + CGFloat(max(0, ctLines.count - 1)) * lineStep
+        let adjustedHeightPt = max(0, rawHeightPt - max(0, baseFont.leading))
+        let measuredWidthPt: CGFloat
+        switch request.width {
+        case let .definite(px):
+            measuredWidthPt = min(maxLineWidthPt, max(0, CGFloat(px) / scale))
+        case .max, .min:
+            measuredWidthPt = maxLineWidthPt
+        }
+
+        let metrics = TextMetrics(
+            width: Int32(ceil(measuredWidthPt * scale)),
+            height: Int32(ceil(adjustedHeightPt * scale)),
+            baselines: baselines,
+            lineEnds: lineEnds,
+            lines: Int32(ctLines.count),
+            overflow: overflow
+        )
+
+        return CachedTextLayout(
+            key: key,
+            metrics: metrics,
+            ctLines: ctLines,
+            baselinePts: baselinePts,
+            baseFont: baseFont,
+            scale: scale,
+            spanRanges: [NSRange(location: 0, length: utf16Len)],
+            isLtrOrEmpty: true
         )
     }
 

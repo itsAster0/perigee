@@ -366,6 +366,15 @@ fn read_color_fast(table: &mlua::Table) -> Option<Color> {
 
 /// Frozen, because several readers share it.
 pub fn write(lua: &Lua, value: &Value) -> mlua::Result<LuaValue> {
+    let mut keys = None;
+    write_with_keys(lua, value, &mut keys)
+}
+
+fn write_with_keys<'a>(
+    lua: &Lua,
+    value: &'a Value,
+    keys: &mut Option<std::collections::HashMap<&'a str, mlua::String>>,
+) -> mlua::Result<LuaValue> {
     Ok(match value {
         Value::Null => LuaValue::Nil,
         Value::Bool(value) => LuaValue::Boolean(*value),
@@ -373,17 +382,36 @@ pub fn write(lua: &Lua, value: &Value) -> mlua::Result<LuaValue> {
         Value::Str(text) => LuaValue::String(lua.create_string(text)?),
         Value::Handle(href) => LuaValue::UserData(lua.create_userdata(SealedHandle(*href))?),
         Value::List(items) => {
+            if items.len() >= 4 && keys.is_none() {
+                *keys = Some(std::collections::HashMap::with_capacity(8));
+            }
             let table = lua.create_table_with_capacity(items.len(), 0)?;
             for (at, item) in items.iter().enumerate() {
-                table.raw_set(at + 1, write(lua, item)?)?;
+                table.raw_set(at + 1, write_with_keys(lua, item, keys)?)?;
             }
             table.set_readonly(true);
             LuaValue::Table(table)
         }
         Value::Record(fields) => {
             let table = lua.create_table_with_capacity(0, fields.len())?;
-            for (name, value) in fields {
-                table.raw_set(name.as_str(), write(lua, value)?)?;
+            if keys.is_some() {
+                for (name, value) in fields {
+                    let key = {
+                        let cache = keys.as_mut().expect("checked above");
+                        if let Some(cached) = cache.get(name.as_str()) {
+                            cached.clone()
+                        } else {
+                            let created = lua.create_string(name.as_str())?;
+                            cache.insert(name.as_str(), created.clone());
+                            created
+                        }
+                    };
+                    table.raw_set(key, write_with_keys(lua, value, keys)?)?;
+                }
+            } else {
+                for (name, value) in fields {
+                    table.raw_set(name.as_str(), write_with_keys(lua, value, keys)?)?;
+                }
             }
             table.set_readonly(true);
             LuaValue::Table(table)

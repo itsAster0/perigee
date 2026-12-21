@@ -1,9 +1,11 @@
 package dev.perigee.view
 
 import dev.perigee.api.Binding
+import dev.perigee.api.CompactMessage
 import dev.perigee.api.EventPayload
 import dev.perigee.api.NodeRecord
 import dev.perigee.api.Op
+import dev.perigee.api.PackedPlaces
 import dev.perigee.api.PropValue
 import dev.perigee.api.PxRect
 import dev.perigee.api.PxSize
@@ -204,6 +206,19 @@ internal class ViewNodeStore(
             .also { it.fill(message.nodes) }
     }.also { it.finish() }
 
+    fun stageCompact(message: CompactMessage): Staged = when (message) {
+        is CompactMessage.Batch -> {
+            if (message.base != revision) {
+                throw ViewRefusal.Gap("builds on ${message.base}, but $revision is here")
+            }
+            Staged(nodes, isSnapshot = false, expectedCapacity = message.ops.size).also { staged ->
+                message.ops.forEach(staged::apply)
+                message.places?.let(staged::applyPackedPlaces)
+            }
+        }
+        is CompactMessage.Snapshot -> stage(message.snapshot)
+    }.also { it.finish() }
+
     internal class Draft(val id: Long, val binding: ViewComponentBinding<*>, val node: ViewNode?) {
         var props: Any = node?.props ?: binding.codec.initial
         var shared: SharedProps = node?.shared ?: SharedProps()
@@ -221,6 +236,8 @@ internal class ViewNodeStore(
     ) {
         val drafts = LinkedHashMap<Long, Draft>((expectedCapacity.coerceAtLeast(8) * 4) / 3 + 1)
         var placeOnly: HashMap<Long, Op.Place>? = null
+            private set
+        var packedPlaces: PackedPlaces? = null
             private set
         private var _removed: HashSet<Long>? = null
         val removed: Set<Long> get() = _removed ?: emptySet()
@@ -406,6 +423,35 @@ internal class ViewNodeStore(
             }
         }
 
+        fun applyPackedPlaces(places: PackedPlaces) {
+            val ids = places.ids
+            val xs = places.xs
+            val ys = places.ys
+            val ws = places.ws
+            val hs = places.hs
+            val hc = places.hasContent
+            val cws = places.contentWs
+            val chs = places.contentHs
+            val hm = places.hasMeasureRev
+            val mrs = places.measureRevs
+            for (i in 0 until places.count) {
+                val id = ids[i]
+                val existingDraft = drafts[id]
+                if (existingDraft != null) {
+                    existingDraft.place = ViewPlace(
+                        rect = PxRect(xs[i], ys[i], ws[i], hs[i]),
+                        content = if (hc[i]) PxSize(cws[i], chs[i]) else null,
+                        measureRev = if (hm[i]) mrs[i] else null,
+                    )
+                } else {
+                    if (isRemoved(id) || base[id] == null) {
+                        throw ViewRefusal.Gap("no node $id")
+                    }
+                }
+            }
+            packedPlaces = places
+        }
+
         fun fill(records: List<NodeRecord>) {
             for (record in records) {
                 val draft = create(record.id, record.kind)
@@ -479,7 +525,8 @@ internal class ViewNodeStore(
 
         // Fast path: pure palette-only surroundings update with zero tree mutations -> zero relayout!
         val placeOnly = staged.placeOnly
-        if (!staged.isSnapshot && staged.drafts.isEmpty() && placeOnly.isNullOrEmpty() && !staged.hasRemoved && !geometryChanged) {
+        val packedPlaces = staged.packedPlaces
+        if (!staged.isSnapshot && staged.drafts.isEmpty() && placeOnly.isNullOrEmpty() && packedPlaces == null && !staged.hasRemoved && !geometryChanged) {
             palette = surroundings.palette
             this.revision = revision
             if (paletteChanged && nodes.isNotEmpty()) {
@@ -605,6 +652,58 @@ internal class ViewNodeStore(
                     node.measureLink = link
                     node.measureEnvRev = envRev
                     node.lastMeasureRev = op.measureRev
+                    node.measureSeq = 0L
+                }
+                touchedParents += node.parent
+                layoutAffected = true
+                if (sizeOrContentChanged) {
+                    updatedNodes += node
+                }
+            }
+        }
+
+        if (packedPlaces != null && packedPlaces.count > 0) {
+            val ids = packedPlaces.ids
+            val xs = packedPlaces.xs
+            val ys = packedPlaces.ys
+            val ws = packedPlaces.ws
+            val hs = packedPlaces.hs
+            val hc = packedPlaces.hasContent
+            val cws = packedPlaces.contentWs
+            val chs = packedPlaces.contentHs
+            val hm = packedPlaces.hasMeasureRev
+            val mrs = packedPlaces.measureRevs
+            for (i in 0 until packedPlaces.count) {
+                val id = ids[i]
+                if (staged.drafts.containsKey(id)) continue
+                val node = nodes[id] ?: continue
+                val prev = node.place
+                val x = xs[i]
+                val y = ys[i]
+                val w = ws[i]
+                val h = hs[i]
+                val prevRect = prev.rect
+                val prevContent = prev.content
+                val contentChanged = if (hc[i]) {
+                    prevContent == null || prevContent.width != cws[i] || prevContent.height != chs[i]
+                } else {
+                    prevContent != null
+                }
+                val prevMr = prev.measureRev
+                val mrChanged = if (hm[i]) prevMr != mrs[i] else prevMr != null
+                val rectChanged = prevRect.x != x || prevRect.y != y || prevRect.width != w || prevRect.height != h
+                if (!rectChanged && !contentChanged && !mrChanged) continue
+                val sizeOrContentChanged = prevRect.width != w || prevRect.height != h || contentChanged || mrChanged
+                val nextContent = if (!contentChanged) prevContent else if (hc[i]) PxSize(cws[i], chs[i]) else null
+                val nextMr = if (!mrChanged) prevMr else if (hm[i]) mrs[i] else null
+                node.place = ViewPlace(PxRect(x, y, w, h), nextContent, nextMr)
+                node.textEnvironment = surroundings.text
+                node.density = nextEnv.density
+                node.rtl = nextEnv.rtl
+                if (node.measureLink !== link || node.lastMeasureRev != nextMr) {
+                    node.measureLink = link
+                    node.measureEnvRev = envRev
+                    node.lastMeasureRev = nextMr
                     node.measureSeq = 0L
                 }
                 touchedParents += node.parent

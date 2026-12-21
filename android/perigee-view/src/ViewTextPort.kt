@@ -17,7 +17,12 @@ import dev.perigee.api.TextSpan
 import dev.perigee.api.TextUnavailableException
 import dev.perigee.api.TextWidth
 import dev.perigee.builtins.generated.TextAlign
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.ceil
 import kotlin.math.max
 
@@ -562,6 +567,7 @@ class ViewTextPort internal constructor(
             val results = arrayOfNulls<TextMetrics>(size)
             val envs = arrayOfNulls<ViewTextEnvironment>(size)
             val normSpans = arrayOfNulls<List<TextSpan>>(size)
+            val missIndices = IntArray(size)
             var misses = 0
             var cachedGen = Int.MIN_VALUE
             var cachedEnv: ViewTextEnvironment? = null
@@ -611,7 +617,7 @@ class ViewTextPort internal constructor(
                                     )
                                 }
                             } else {
-                                misses++
+                                missIndices[misses++] = i
                             }
                         }
                         TextWidth.Max -> {
@@ -628,7 +634,7 @@ class ViewTextPort internal constructor(
                                 hits++
                                 results[i] = cached.metrics
                             } else {
-                                misses++
+                                missIndices[misses++] = i
                             }
                         }
                         TextWidth.Min -> {
@@ -645,7 +651,7 @@ class ViewTextPort internal constructor(
                                 hits++
                                 results[i] = cached
                             } else {
-                                misses++
+                                missIndices[misses++] = i
                             }
                         }
                     }
@@ -658,23 +664,81 @@ class ViewTextPort internal constructor(
                 }
             }
 
-            // Pass 2: shape all misses outside the cache lock.
+            // Pass 2: shape all misses outside the cache lock (parallelized for batches >= 8).
             val shapedList = arrayOfNulls<ViewShapedText>(size)
             measureCounter.addAndGet(misses.toLong())
-            for (i in 0 until size) {
-                if (results[i] != null) continue
-                val request = requests[i]
-                val shaped = shaper.shape(
-                    spans = normSpans[i]!!,
-                    recipe = request.recipe,
-                    ellipsis = request.ellipsis,
-                    maxLines = request.maxLines,
-                    rtl = request.rtl,
-                    width = request.width,
-                    environment = envs[i]!!,
-                )
-                shapedList[i] = shaped
-                results[i] = shaped.metrics
+            if (misses < 8) {
+                for (m in 0 until misses) {
+                    val idx = missIndices[m]
+                    val request = requests[idx]
+                    val shaped = shaper.shape(
+                        spans = normSpans[idx]!!,
+                        recipe = request.recipe,
+                        ellipsis = request.ellipsis,
+                        maxLines = request.maxLines,
+                        rtl = request.rtl,
+                        width = request.width,
+                        environment = envs[idx]!!,
+                    )
+                    shapedList[idx] = shaped
+                    results[idx] = shaped.metrics
+                }
+            } else {
+                val workers = minOf(misses, SHAPE_WORKERS)
+                val chunk = (misses + workers - 1) / workers
+                val latch = CountDownLatch(workers - 1)
+                val failure = AtomicReference<Throwable?>(null)
+                for (w in 1 until workers) {
+                    val start = w * chunk
+                    val end = minOf(misses, start + chunk)
+                    shapePool.execute {
+                        try {
+                            for (m in start until end) {
+                                if (failure.get() != null) break
+                                val idx = missIndices[m]
+                                val request = requests[idx]
+                                val shaped = shaper.shape(
+                                    spans = normSpans[idx]!!,
+                                    recipe = request.recipe,
+                                    ellipsis = request.ellipsis,
+                                    maxLines = request.maxLines,
+                                    rtl = request.rtl,
+                                    width = request.width,
+                                    environment = envs[idx]!!,
+                                )
+                                shapedList[idx] = shaped
+                                results[idx] = shaped.metrics
+                            }
+                        } catch (t: Throwable) {
+                            failure.compareAndSet(null, t)
+                        } finally {
+                            latch.countDown()
+                        }
+                    }
+                }
+                val mainEnd = minOf(misses, chunk)
+                try {
+                    for (m in 0 until mainEnd) {
+                        if (failure.get() != null) break
+                        val idx = missIndices[m]
+                        val request = requests[idx]
+                        val shaped = shaper.shape(
+                            spans = normSpans[idx]!!,
+                            recipe = request.recipe,
+                            ellipsis = request.ellipsis,
+                            maxLines = request.maxLines,
+                            rtl = request.rtl,
+                            width = request.width,
+                            environment = envs[idx]!!,
+                        )
+                        shapedList[idx] = shaped
+                        results[idx] = shaped.metrics
+                    }
+                } catch (t: Throwable) {
+                    failure.compareAndSet(null, t)
+                }
+                latch.await()
+                failure.get()?.let { throw it }
             }
 
             // Pass 3: insert all newly shaped entries under ONE lock acquisition.
@@ -918,6 +982,15 @@ class ViewTextPort internal constructor(
 
     companion object {
         private const val KEPT_ENVIRONMENTS = 16
+        private val SHAPE_WORKERS: Int = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        private val workerSeq = AtomicInteger(0)
+        private val shapePool: ExecutorService by lazy {
+            Executors.newFixedThreadPool(SHAPE_WORKERS - 1) { runnable ->
+                Thread(runnable, "perigee-text-shape-${workerSeq.incrementAndGet()}").apply {
+                    isDaemon = true
+                }
+            }
+        }
 
         /** Creates a headless [ViewTextPort] suitable for JVM unit tests without an Android runtime. */
         internal fun headless(): ViewTextPort = ViewTextPort(HeadlessViewTextShaper)
