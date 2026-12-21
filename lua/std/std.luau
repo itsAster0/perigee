@@ -615,6 +615,113 @@ local function space(id: string): Space
 	return table.freeze(found)
 end
 
+local custom_icons: { [string]: string } = {}
+
+local function normalize_icon_name(raw: string): string
+	local trimmed = string.match(raw, "^%s*(.-)%s*$") or ""
+	local normalized = string.gsub(string.lower(trimmed), "_", "-")
+	return normalized
+end
+
+local function register_icons(icons: { [string]: string }): ()
+	for name, path_data in icons do
+		if type(name) == "string" and type(path_data) == "string" then
+			local key = normalize_icon_name(name)
+			if key ~= "" and path_data ~= "" then
+				custom_icons[key] = path_data
+			end
+		end
+	end
+end
+
+local function resolve_icon_paths(icons_spec: string): string?
+	if icons_spec == "" or next(custom_icons) == nil then
+		return nil
+	end
+	local delim = if string.find(icons_spec, "|", 1, true) ~= nil then "|" else ","
+	local parts: { string } = {}
+	local any_found = false
+	local start = 1
+	local len = #icons_spec
+	while true do
+		local found = string.find(icons_spec, delim, start, true)
+		local seg = if found ~= nil
+			then string.sub(icons_spec, start, found - 1)
+			else string.sub(icons_spec, start, len)
+		local path = custom_icons[normalize_icon_name(seg)]
+		if path ~= nil then
+			any_found = true
+			table.insert(parts, path)
+		else
+			table.insert(parts, "")
+		end
+		if found == nil then
+			break
+		end
+		start = found + 1
+	end
+	if not any_found then
+		return nil
+	end
+	return table.concat(parts, "|")
+end
+
+local function Icon(props: builtins.IconProps): Node
+	if next(custom_icons) == nil or props.path ~= nil then
+		return builtins.Icon(props)
+	end
+	local name = props.name
+	if type(name) == "string" then
+		local found = custom_icons[normalize_icon_name(name)]
+		if found == nil then
+			return builtins.Icon(props)
+		end
+		local copy: any = table.clone(props :: any)
+		copy.path = found
+		return builtins.Icon(copy)
+	elseif type(name) == "function" then
+		local name_fn = name :: () -> string
+		local copy: any = table.clone(props :: any)
+		copy.path = function(): string
+			return custom_icons[normalize_icon_name(name_fn())] or ""
+		end
+		return builtins.Icon(copy)
+	end
+	return builtins.Icon(props)
+end
+
+local function with_icon_paths(props: any): any
+	if next(custom_icons) == nil or props == nil or props.icon_paths ~= nil or props.icons == nil then
+		return props
+	end
+	local icons_prop = props.icons
+	if type(icons_prop) == "string" then
+		local resolved = resolve_icon_paths(icons_prop)
+		if resolved == nil then
+			return props
+		end
+		local copy = table.clone(props)
+		copy.icon_paths = resolved
+		return copy
+	elseif type(icons_prop) == "function" then
+		local icons_fn = icons_prop :: () -> string
+		local copy = table.clone(props)
+		copy.icon_paths = function(): string
+			return resolve_icon_paths(icons_fn()) or ""
+		end
+		return copy
+	end
+	return props
+end
+
+local function Tabs(props: builtins.TabsProps?): Node
+	return builtins.Tabs(with_icon_paths(props))
+end
+
+local function Segmented(props: builtins.SegmentedProps): Node
+	return builtins.Segmented(with_icon_paths(props))
+end
+
 return table.freeze({
 	signal = signals.signal,
 	computed = signals.computed,
@@ -625,6 +732,7 @@ return table.freeze({
 	env = environment.env,
 	insets = environment.env.insets,
 	set_display_scale = theme.set_display_scale :: (factor: number) -> (),
+	register_icons = register_icons,
 	has_module = has_module,
 	has_grant = has_grant,
 	call_sync = call_sync,
@@ -651,7 +759,7 @@ return table.freeze({
 	Fab = builtins.Fab,
 	FabMenu = builtins.FabMenu,
 	FloatingToolbar = builtins.FloatingToolbar,
-	Icon = builtins.Icon,
+	Icon = Icon,
 	IconButton = builtins.IconButton,
 	Image = builtins.Image,
 	List = builtins.List,
@@ -664,14 +772,14 @@ return table.freeze({
 	Radio = builtins.Radio,
 	Screen = builtins.Screen,
 	SearchBar = builtins.SearchBar,
-	Segmented = builtins.Segmented,
+	Segmented = Segmented,
 	Sheet = builtins.Sheet,
 	Slider = builtins.Slider,
 	Snackbar = builtins.Snackbar,
 	SplitButton = builtins.SplitButton,
 	Stack = builtins.Stack,
 	Switch = builtins.Switch,
-	Tabs = builtins.Tabs,
+	Tabs = Tabs,
 	TextInput = builtins.TextInput,
 	Scroll = builtins.Scroll,
 	Theme = theme.Theme :: (ThemeProps) -> Node,

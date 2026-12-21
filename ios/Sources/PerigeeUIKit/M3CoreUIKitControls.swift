@@ -62,9 +62,11 @@ public enum PerigeeIcons {
         case "calendar": ("calendar", "calendar")
         case "calendar-days": ("calendar.day.timeline.left", "calendar")
         case "calendar-clock": ("calendar.badge.clock", "calendar.badge.clock")
-        case "calendar-off": ("calendar.badge.minus", "calendar.badge.minus")
+        case "calendar-minus": ("calendar.badge.minus", "calendar.badge.minus")
+        case "calendar-off": ("calendar.badge.exclamationmark", "calendar.badge.exclamationmark")
         case "clock": ("clock", "clock.fill")
         case "book-open": ("book", "book.fill")
+        case "book-open-text": ("book.pages", "book.pages.fill")
         case "bar-chart", "chart-column": ("chart.bar", "chart.bar.fill")
         case "columns-3": ("rectangle.split.3x1", "rectangle.split.3x1.fill")
         case "graduation-cap": ("graduationcap", "graduationcap.fill")
@@ -104,7 +106,7 @@ public enum PerigeeIcons {
         case "moon": ("moon", "moon.fill")
         case "coffee": ("cup.and.saucer", "cup.and.saucer.fill")
         case "door-open": ("door.left.hand.open", "door.left.hand.open")
-        case "fingerprint": ("touchid", "touchid")
+        case "fingerprint", "fingerprint-pattern": ("touchid", "touchid")
         case "utensils": ("fork.knife", "fork.knife")
         case "calculator": ("plus.forwardslash.minus", "plus.forwardslash.minus")
         case "history": ("clock.arrow.circlepath", "clock.arrow.circlepath")
@@ -123,6 +125,8 @@ public enum PerigeeIcons {
         case "heart": ("heart", "heart.fill")
         case "message-square": ("message", "message.fill")
         case "plug": ("powerplug", "powerplug.fill")
+        case "unplug": ("bolt.slash", "bolt.slash.fill")
+        case "square-activity": ("waveform.path.ecg.rectangle", "waveform.path.ecg.rectangle.fill")
         case "edit", "compose", "pencil": ("pencil", "pencil")
         case "pen-line": ("pencil.line", "pencil.line")
         case "menu": ("line.3.horizontal", "line.3.horizontal")
@@ -133,7 +137,7 @@ public enum PerigeeIcons {
         case "bookmark": ("bookmark", "bookmark.fill")
         case "map-pin": ("mappin.and.ellipse", "mappin.and.ellipse")
         case "briefcase": ("briefcase", "briefcase.fill")
-        case "flask": ("flask", "flask.fill")
+        case "flask", "flask-conical": ("flask", "flask.fill")
         case "flame": ("flame", "flame.fill")
         case "camera": ("camera", "camera.fill")
         case "list": ("list.bullet", "list.bullet")
@@ -146,6 +150,24 @@ public enum PerigeeIcons {
         }
         guard let pair else { return nil }
         return filled ? pair.fill : pair.outline
+    }
+
+    @MainActor
+    public static func uiImage(
+        svgPathData: String,
+        filled: Bool = false,
+        pointSize: CGFloat = 20,
+        viewBoxSize: CGFloat = 24
+    ) -> UIImage? {
+        let trimmed = svgPathData.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return renderSvgIcon(
+            pathData: trimmed,
+            viewBoxSize: viewBoxSize,
+            pointSize: pointSize,
+            filled: filled,
+            fillOnly: false
+        )
     }
 
     @MainActor
@@ -387,7 +409,10 @@ public final class PerigeeIconView: UIView {
         displayScale = node.surroundings?.displayScale ?? 1.0
         alpha = CGFloat(max(0, min(1, shared.opacity)))
         let size = CGFloat(max(8, min(256, props.size))) * displayScale
-        if let img = PerigeeIcons.uiImage(named: props.name, filled: props.filled, pointSize: size * 0.85) {
+        let inlineImage = !props.path.isEmpty
+            ? PerigeeIcons.uiImage(svgPathData: props.path, filled: props.filled, pointSize: size * 0.85)
+            : nil
+        if let img = inlineImage ?? PerigeeIcons.uiImage(named: props.name, filled: props.filled, pointSize: size * 0.85) {
             imageView.image = img
             imageView.isHidden = false
             fallbackLabel.isHidden = true

@@ -299,9 +299,10 @@ internal object ViewVectorIcons {
         }
 
     private val customIcons = ConcurrentHashMap<String, CustomSvgIcon>()
+    private val inlinePathCache = ConcurrentHashMap<String, List<SvgPathCommand>>()
 
     fun registerParsed(key: String, icon: CustomSvgIcon) {
-        customIcons[key] = icon
+        if (key.isNotEmpty()) customIcons[key] = icon
     }
 
     fun unregister(key: String) {
@@ -310,6 +311,7 @@ internal object ViewVectorIcons {
 
     fun clearCustom() {
         customIcons.clear()
+        inlinePathCache.clear()
     }
 
     fun isKnown(raw: String): Boolean {
@@ -317,19 +319,85 @@ internal object ViewVectorIcons {
         return customIcons.containsKey(key) || key in KNOWN_NAMES
     }
 
+    /**
+     * Returns `true` only when [name] has an explicit dedicated filled variant (either a custom
+     * icon registered with `filledSvgPathData` or a built-in glyph designed with a filled state).
+     * Icons without a distinct filled design keep their crisp outline glyph when selected.
+     */
+    fun hasFilledVariant(name: String): Boolean {
+        val key = canonicalName(name)
+        customIcons[key]?.let { return it.filledCommands != null }
+        return key in FILLED_VARIANT_NAMES
+    }
+
+    fun drawSvgPath(
+        canvas: Canvas,
+        svgPathData: String,
+        cx: Float,
+        cy: Float,
+        sizePx: Float,
+        color: Int,
+        filled: Boolean,
+        paint: Paint,
+        path: Path,
+        viewBoxSize: Float = 24f,
+    ) {
+        if (sizePx <= 0f || svgPathData.isBlank()) return
+        if (inlinePathCache.size > 256) inlinePathCache.clear()
+        val cmds = inlinePathCache.getOrPut(svgPathData) { parseSvgPathCommands(svgPathData) }
+        if (cmds.isEmpty()) return
+        val s = sizePx / viewBoxSize.coerceAtLeast(1f)
+        val ox = cx - sizePx * 0.5f
+        val oy = cy - sizePx * 0.5f
+        val strokeW = (1.9f * (sizePx / 24f)).coerceAtLeast(1.4f)
+        paint.color = color
+        paint.strokeWidth = strokeW
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeJoin = Paint.Join.ROUND
+        path.reset()
+        for (cmd in cmds) {
+            when (cmd) {
+                is SvgPathCommand.MoveTo -> path.moveTo(ox + cmd.x * s, oy + cmd.y * s)
+                is SvgPathCommand.LineTo -> path.lineTo(ox + cmd.x * s, oy + cmd.y * s)
+                is SvgPathCommand.QuadTo -> path.quadTo(
+                    ox + cmd.cx * s, oy + cmd.cy * s, ox + cmd.x * s, oy + cmd.y * s,
+                )
+                is SvgPathCommand.CubicTo -> path.cubicTo(
+                    ox + cmd.cx1 * s, oy + cmd.cy1 * s,
+                    ox + cmd.cx2 * s, oy + cmd.cy2 * s,
+                    ox + cmd.x * s, oy + cmd.y * s,
+                )
+                SvgPathCommand.Close -> path.close()
+            }
+        }
+        paint.style = if (filled) Paint.Style.FILL_AND_STROKE else Paint.Style.STROKE
+        canvas.drawPath(path, paint)
+        paint.style = Paint.Style.STROKE
+    }
+
+    private val FILLED_VARIANT_NAMES: Set<String> = setOf(
+        "home", "calendar", "calendar-days", "calendar-clock", "clock", "book-open",
+        "book-open-text", "bar-chart", "chart-column", "columns-3", "graduation-cap", "users",
+        "user", "user-check", "layout-grid", "bell", "settings", "filter", "sparkles",
+        "file-text", "files", "folder", "mail", "phone", "lock", "eye", "sun", "sun-medium",
+        "moon", "coffee", "shield", "star", "heart", "message-square", "bookmark", "briefcase",
+        "flame", "camera", "flag",
+    )
+
     private val KNOWN_NAMES: Set<String> = setOf(
-        "home", "calendar", "calendar-days", "calendar-clock", "calendar-off", "clock",
-        "book-open", "bar-chart", "chart-column", "columns-3", "graduation-cap", "users", "user",
-        "user-check", "layout-grid", "bell", "settings", "search", "filter", "sparkles",
-        "file-text", "files", "folder", "globe", "mail", "phone", "lock", "eye", "eye-off",
-        "check", "x", "plus", "minus", "chevron-left", "chevron-right", "chevron-down",
-        "chevron-up", "arrow-left", "arrow-right", "undo-2", "refresh", "rotate-ccw", "sun",
-        "sun-medium", "moon", "coffee", "door-open", "fingerprint", "utensils", "calculator",
-        "history", "info", "alert-circle", "triangle-alert", "shield", "palette", "sliders",
-        "log-out", "external-link", "download", "upload", "share", "star", "heart",
-        "message-square", "plug", "edit", "pen-line", "menu", "more", "ellipsis", "trash", "copy",
-        "send", "bookmark", "map-pin", "briefcase", "flask", "flame", "camera", "list",
-        "list-todo", "bed", "party-popper", "flag", "cloud-off",
+        "home", "calendar", "calendar-days", "calendar-clock", "calendar-minus", "calendar-off",
+        "clock", "book-open", "book-open-text", "bar-chart", "chart-column", "columns-3",
+        "graduation-cap", "users", "user", "user-check", "layout-grid", "bell", "settings",
+        "search", "filter", "sparkles", "file-text", "files", "folder", "globe", "mail", "phone",
+        "lock", "eye", "eye-off", "check", "x", "plus", "minus", "chevron-left", "chevron-right",
+        "chevron-down", "chevron-up", "arrow-left", "arrow-right", "undo-2", "refresh",
+        "rotate-ccw", "sun", "sun-medium", "moon", "coffee", "door-open", "fingerprint",
+        "fingerprint-pattern", "utensils", "calculator", "history", "info", "alert-circle",
+        "triangle-alert", "shield", "palette", "sliders", "log-out", "external-link", "download",
+        "upload", "share", "star", "heart", "message-square", "plug", "unplug", "square-activity",
+        "edit", "pen-line", "menu", "more", "ellipsis", "trash", "copy", "send", "bookmark",
+        "map-pin", "briefcase", "flask", "flask-conical", "flame", "camera", "list", "list-todo",
+        "bed", "party-popper", "flag", "cloud-off",
     )
 
     fun draw(
@@ -1014,7 +1082,7 @@ internal object ViewVectorIcons {
                 paint.style = Paint.Style.FILL
                 canvas.drawCircle(px(11f), py(12.5f), 1.1f * scale, paint)
             }
-            "fingerprint" -> {
+            "fingerprint", "fingerprint-pattern" -> {
                 // 5 concentric fingerprint ridges matching Lucide's biometric silhouette.
                 paint.style = Paint.Style.STROKE
                 // Ridge 1: outermost top-left to right arch.
@@ -1259,7 +1327,7 @@ internal object ViewVectorIcons {
                 path.lineTo(px(20.5f), py(12.5f))
                 strokePath()
             }
-            "flask" -> {
+            "flask", "flask-conical" -> {
                 path.moveTo(px(9f), py(3.5f))
                 path.lineTo(px(15f), py(3.5f))
                 path.moveTo(px(10f), py(3.5f))
@@ -1426,6 +1494,62 @@ internal object ViewVectorIcons {
                     path.moveTo(px(12f + 7f * cos(a).toFloat()), py(12f + 7f * sin(a).toFloat()))
                     path.lineTo(px(12f + 8.6f * cos(a).toFloat()), py(12f + 8.6f * sin(a).toFloat()))
                 }
+                strokePath()
+            }
+            "book-open-text" -> {
+                path.moveTo(px(12f), py(7f)); path.lineTo(px(12f), py(21f))
+                path.moveTo(px(3f), py(18f))
+                path.quadTo(px(3f), py(17f), px(4f), py(17f))
+                path.lineTo(px(9f), py(17f))
+                path.quadTo(px(12f), py(17f), px(12f), py(20f))
+                path.quadTo(px(12f), py(17f), px(15f), py(17f))
+                path.lineTo(px(20f), py(17f))
+                path.quadTo(px(21f), py(17f), px(21f), py(18f))
+                path.lineTo(px(21f), py(5f))
+                path.quadTo(px(21f), py(4f), px(20f), py(4f))
+                path.lineTo(px(15f), py(4f))
+                path.quadTo(px(12f), py(4f), px(12f), py(7f))
+                path.quadTo(px(12f), py(4f), px(9f), py(4f))
+                path.lineTo(px(4f), py(4f))
+                path.quadTo(px(3f), py(4f), px(3f), py(5f))
+                path.close()
+                fillOrStroke(0.22f)
+                path.reset()
+                path.moveTo(px(6f), py(8.5f)); path.lineTo(px(9f), py(8.5f))
+                path.moveTo(px(6f), py(12f)); path.lineTo(px(9f), py(12f))
+                path.moveTo(px(15f), py(8.5f)); path.lineTo(px(18f), py(8.5f))
+                path.moveTo(px(15f), py(12f)); path.lineTo(px(18f), py(12f))
+                strokePath()
+            }
+            "unplug" -> {
+                path.moveTo(px(19f), py(5f)); path.lineTo(px(16f), py(8f))
+                path.moveTo(px(5f), py(19f)); path.lineTo(px(8f), py(16f))
+                path.moveTo(px(12.5f), py(6.5f)); path.lineTo(px(17.5f), py(11.5f))
+                path.moveTo(px(6.5f), py(12.5f)); path.lineTo(px(11.5f), py(17.5f))
+                path.moveTo(px(10.5f), py(8.5f)); path.lineTo(px(13f), py(11f))
+                path.moveTo(px(13f), py(13.5f)); path.lineTo(px(15.5f), py(16f))
+                path.moveTo(px(7.5f), py(13.5f)); path.lineTo(px(10.5f), py(10.5f))
+                path.moveTo(px(10.5f), py(16.5f)); path.lineTo(px(13.5f), py(13.5f))
+                strokePath()
+            }
+            "square-activity" -> {
+                rect.set(px(3f), py(3f), px(21f), py(21f))
+                canvas.drawRoundRect(rect, 3f * scale, 3f * scale, paint)
+                path.moveTo(px(6.5f), py(12f))
+                path.lineTo(px(9.2f), py(12f))
+                path.lineTo(px(10.8f), py(7.8f))
+                path.lineTo(px(13.2f), py(16.2f))
+                path.lineTo(px(14.8f), py(12f))
+                path.lineTo(px(17.5f), py(12f))
+                strokePath()
+            }
+            "calendar-minus" -> {
+                rect.set(px(3.5f), py(5f), px(20.5f), py(20.5f))
+                canvas.drawRoundRect(rect, 2.5f * scale, 2.5f * scale, paint)
+                path.moveTo(px(8f), py(3f)); path.lineTo(px(8f), py(6.5f))
+                path.moveTo(px(16f), py(3f)); path.lineTo(px(16f), py(6.5f))
+                path.moveTo(px(3.5f), py(10f)); path.lineTo(px(20.5f), py(10f))
+                path.moveTo(px(9f), py(15.2f)); path.lineTo(px(15f), py(15.2f))
                 strokePath()
             }
             else -> {

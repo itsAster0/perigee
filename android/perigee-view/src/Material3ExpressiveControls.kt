@@ -118,11 +118,11 @@ internal fun computeFloatingPillBounds(
     bottomMarginDp: Float = M3_FLOATING_TAB_BAR_DEFAULT_BOTTOM_MARGIN_DP,
 ): FloatingPillBounds {
     val pillH = 62f * density
-    val marginH = 14f * density
+    val marginH = 12f * density
     val marginBottomPx = bottomMarginDp.coerceIn(0f, 64f) * density
     val floatBottom = marginBottomPx + bottomSafeAreaPx
     val maxAvailW = (viewWidthPx - marginH * 2f).coerceAtLeast(0f)
-    val desiredW = (tabCount.coerceAtLeast(1) * 108f * density).coerceIn(200f * density, maxAvailW.coerceAtLeast(200f * density))
+    val desiredW = (tabCount.coerceAtLeast(1) * 94f * density).coerceIn(216f * density, 388f * density)
     val pillW = desiredW.coerceAtMost(maxAvailW)
     val left = (viewWidthPx - pillW) / 2f
     val bottom = (viewHeightPx - floatBottom).coerceAtLeast(pillH)
@@ -211,24 +211,20 @@ internal data class Material3TabActivePillStyle(
 
 internal fun resolveMaterial3TabActivePillStyle(
     tokens: Material3ColorTokens,
-    useAccentOverride: Boolean,
+    @Suppress("UNUSED_PARAMETER") useAccentOverride: Boolean,
     dark: Boolean,
 ): Material3TabActivePillStyle =
-    when {
-        useAccentOverride && !dark -> Material3TabActivePillStyle(
-            fill = argbWithAlpha(tokens.primary, 0.72f),
-            rim = argbWithAlpha(tokens.primary, 0.24f),
-            ink = tokens.onPrimary,
+    if (dark) {
+        Material3TabActivePillStyle(
+            fill = argbWithAlpha(tokens.onSurface, 0.13f),
+            rim = argbWithAlpha(tokens.onSurface, 0.10f),
+            ink = tokens.onSurface,
         )
-        useAccentOverride -> Material3TabActivePillStyle(
-            fill = argbWithAlpha(tokens.primary, 0.84f),
-            rim = argbWithAlpha(tokens.onPrimary, 0.16f),
-            ink = tokens.onPrimary,
-        )
-        else -> Material3TabActivePillStyle(
-            fill = tokens.secondaryContainer,
-            rim = argbWithAlpha(tokens.onSecondaryContainer, 0.10f),
-            ink = tokens.onSecondaryContainer,
+    } else {
+        Material3TabActivePillStyle(
+            fill = argbWithAlpha(tokens.primaryContainer, 0.72f),
+            rim = argbWithAlpha(tokens.primary, 0.16f),
+            ink = tokens.onPrimaryContainer,
         )
     }
 
@@ -249,6 +245,7 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
     private var props: TabsProps = TabsCodec.initial
     private var tabs: List<String> = emptyList()
     private var tabIcons: List<String> = emptyList()
+    private var tabIconPaths: List<String> = emptyList()
     private var tabBadges: List<String> = emptyList()
     private var textEnv: ViewTextEnvironment? = null
     private var onSelectCallback: ((String) -> Unit)? = null
@@ -292,6 +289,7 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
         props = nextProps
         tabs = nextTabs
         tabIcons = parseDelimitedListPreserveEmpty(nextProps.icons)
+        tabIconPaths = parseDelimitedListPreserveEmpty(nextProps.iconPaths)
         tabBadges = parseDelimitedListPreserveEmpty(nextProps.badges)
         textEnv = node.textEnvironment
         onSelectCallback = { tab -> node.emit(TabsCodec.onSelect(tab)) }
@@ -545,24 +543,21 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
         pillRect.set(capsule.left, capsule.top, capsule.right, capsule.bottom)
         val pillR = capsule.height / 2f
 
-        // Soft layered elevation shadow beneath the floating capsule.
+        // Blurred 10dp elevation shadow + translucent elevated tonal container floating capsule.
         val effectiveDark = theme.isEffectiveDark()
-        val shadowAlpha = if (effectiveDark) 0.36f else 0.14f
-        shadowPaint.color = argbWithAlpha(0xFF000000.toInt(), shadowAlpha)
-        shadowRect.set(
-            pillRect.left + 2f * hostDensity,
-            pillRect.top + 4f * hostDensity,
-            pillRect.right - 2f * hostDensity,
-            pillRect.bottom + 5f * hostDensity,
-        )
-        canvas.drawRoundRect(shadowRect, pillR, pillR, shadowPaint)
-
-        // Translucent elevated tonal container floating capsule (~96% alpha) + subtle 1dp hairline rim.
+        val shadowAlpha = if (effectiveDark) 0.42f else 0.18f
         barPaint.color = argbWithAlpha(tokens.surfaceContainerHigh, 0.96f)
+        barPaint.setShadowLayer(
+            10f * hostDensity,
+            0f,
+            3f * hostDensity,
+            argbWithAlpha(0xFF000000.toInt(), shadowAlpha),
+        )
         canvas.drawRoundRect(pillRect, pillR, pillR, barPaint)
+        barPaint.clearShadowLayer()
 
         computeBorderGeometry(pillRect.width(), pillRect.height(), 1f * hostDensity, pillR)?.let { g ->
-            rimPaint.color = tokens.outlineVariant
+            rimPaint.color = argbWithAlpha(tokens.outlineVariant, if (effectiveDark) 0.55f else 0.65f)
             rimPaint.strokeWidth = g.strokeWidth
             shadowRect.set(pillRect.left + g.left, pillRect.top + g.top, pillRect.left + g.right, pillRect.top + g.bottom)
             canvas.drawRoundRect(shadowRect, g.cornerRadius, g.cornerRadius, rimPaint)
@@ -625,9 +620,10 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
             canvas.drawRoundRect(indicatorRect, indicatorR, indicatorR, pressPaint)
         }
 
-        val hasAnyIcon = tabIcons.any { it.isNotEmpty() }
+        val hasAnyIcon = tabIcons.any { it.isNotEmpty() } || tabIconPaths.any { it.isNotEmpty() }
         val fontScale = textEnv?.fontScale ?: 1f
-        val labelSp = if (hasAnyIcon) 11f else 13f
+        val labelSp = if (hasAnyIcon) 10.5f else 13f
+        val labelLineH = spToPx(if (hasAnyIcon) 12f else 16f, hostDensity, fontScale, textEnv?.displayMetrics)
         labelPaint.textSize = spToPx(labelSp, hostDensity, fontScale, textEnv?.displayMetrics)
         val fm = labelPaint.fontMetrics
         val maxTextW = (cellW - 8f * hostDensity).coerceAtLeast(0f)
@@ -639,33 +635,52 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
             val cx = innerLeft + cellW * (visualIndex + 0.5f)
             val ink = if (selected) activePillInk else tokens.onSurfaceVariant
             val iconName = tabIcons.getOrNull(i).orEmpty()
+            val iconPathData = tabIconPaths.getOrNull(i).orEmpty()
             val badgeText = tabBadges.getOrNull(i).orEmpty()
 
-            if (hasAnyIcon && iconName.isNotEmpty()) {
-                val iconSize = 18f * hostDensity
-                val iconCy = pillRect.top + inset + indicatorH * 0.34f
-                ViewVectorIcons.draw(
-                    canvas = canvas,
-                    name = iconName,
-                    cx = cx,
-                    cy = iconCy,
-                    sizePx = iconSize,
-                    color = ink,
-                    filled = selected,
-                    paint = iconPaint,
-                    textPaint = labelPaint,
-                    path = iconPath,
-                    rect = iconRect,
-                )
+            if (hasAnyIcon && (iconName.isNotEmpty() || iconPathData.isNotEmpty())) {
+                val baseIconBox = 21f * hostDensity
+                val iconGap = 2f * hostDensity
+                val stackH = baseIconBox + iconGap + labelLineH
+                val stackTop = contentCenterY - stackH * 0.5f
+                val iconCy = stackTop + baseIconBox * 0.5f
+                val drawIconSize = if (selected) baseIconBox * 1.07f else baseIconBox
+                if (iconPathData.isNotEmpty()) {
+                    ViewVectorIcons.drawSvgPath(
+                        canvas = canvas,
+                        svgPathData = iconPathData,
+                        cx = cx,
+                        cy = iconCy,
+                        sizePx = drawIconSize,
+                        color = ink,
+                        filled = false,
+                        paint = iconPaint,
+                        path = iconPath,
+                    )
+                } else {
+                    ViewVectorIcons.draw(
+                        canvas = canvas,
+                        name = iconName,
+                        cx = cx,
+                        cy = iconCy,
+                        sizePx = drawIconSize,
+                        color = ink,
+                        filled = selected && ViewVectorIcons.hasFilledVariant(iconName),
+                        paint = iconPaint,
+                        textPaint = labelPaint,
+                        path = iconPath,
+                        rect = iconRect,
+                    )
+                }
                 labelPaint.textSize = spToPx(labelSp, hostDensity, fontScale, textEnv?.displayMetrics)
                 labelPaint.color = ink
-                labelPaint.typeface = resolvedLabelTypeface(textEnv, if (selected) 700 else 500)
+                labelPaint.typeface = resolvedLabelTypeface(textEnv, if (selected) 600 else 500)
                 val drawn = TextUtils.ellipsize(tab, labelPaint, maxTextW, TextUtils.TruncateAt.END).toString()
-                val labelCy = pillRect.top + inset + indicatorH * 0.77f
+                val labelCy = stackTop + baseIconBox + iconGap + labelLineH * 0.5f
                 canvas.drawText(drawn, cx, labelCy - (fm.ascent + fm.descent) / 2f, labelPaint)
             } else {
                 labelPaint.color = ink
-                labelPaint.typeface = resolvedLabelTypeface(textEnv, if (selected) 700 else 500)
+                labelPaint.typeface = resolvedLabelTypeface(textEnv, if (selected) 600 else 500)
                 val drawn = TextUtils.ellipsize(tab, labelPaint, maxTextW, TextUtils.TruncateAt.END).toString()
                 canvas.drawText(drawn, cx, contentCenterY - (fm.ascent + fm.descent) / 2f, labelPaint)
             }
@@ -1252,12 +1267,15 @@ class Material3SegmentedView(context: Context) : PerigeeSegmentedView(context) {
             canvas.drawRoundRect(rectF, outerR, outerR, pillPaint)
         }
 
-        // Labels + optional leading icon or active checkmark (respects showCheck & icons).
+        // Labels + optional leading icon or active checkmark (M3E connected ToggleButton tokens:
+        // 18dp outlined icon in both states, 8dp spacing, labelLarge 14sp weight 500 in both states).
         val segIcons = parseDelimitedListPreserveEmpty(props.icons)
+        val segIconPaths = parseDelimitedListPreserveEmpty(props.iconPaths)
         val env = textEnv
-        val style = resolveTextStyle(TextRecipe(TypeRole.Label), env?.styles ?: Material3ViewPlugin.TEXT_STYLES)
-        val fontSizePx = spToPx(style.fontSizeSp, hostDensity, env?.fontScale ?: 1f, env?.displayMetrics)
+        val fontSizePx = spToPx(14f, hostDensity, env?.fontScale ?: 1f, env?.displayMetrics)
+        val segTypeface = resolvedLabelTypeface(env, 500)
         labelPaint.textSize = fontSizePx
+        labelPaint.typeface = segTypeface
         val fm = labelPaint.fontMetrics
         val baseline = top + visualH / 2f - (fm.ascent + fm.descent) / 2f
 
@@ -1269,15 +1287,16 @@ class Material3SegmentedView(context: Context) : PerigeeSegmentedView(context) {
             val cx = left + segW / 2f
             val ink = argbWithAlpha(if (isSelected) tokens.onPrimary else tokens.onSurface, fade)
             val customIcon = segIcons.getOrNull(i).orEmpty()
-            val showCustomIcon = customIcon.isNotEmpty() && segW >= 62f * hostDensity
+            val customIconPath = segIconPaths.getOrNull(i).orEmpty()
+            val showCustomIcon = (customIcon.isNotEmpty() || customIconPath.isNotEmpty()) && segW >= 56f * hostDensity
             val showCheck = !showCustomIcon && props.showCheck && isSelected && segW >= 68f * hostDensity
 
             labelPaint.textSize = fontSizePx
             labelPaint.color = ink
-            labelPaint.typeface = resolvedLabelTypeface(env, if (isSelected) 700 else 500)
+            labelPaint.typeface = segTypeface
 
-            val iconSize = (if (showCustomIcon) 14f else 12f) * hostDensity
-            val iconGap = 5f * hostDensity
+            val iconSize = (if (showCustomIcon) 18f else 12f) * hostDensity
+            val iconGap = (if (showCustomIcon) 8f else 5f) * hostDensity
             val hasLead = showCustomIcon || showCheck
             val maxTextW = (segW - (if (hasLead) iconSize + iconGap + 14f * hostDensity else 12f * hostDensity))
                 .coerceAtLeast(0f)
@@ -1290,22 +1309,36 @@ class Material3SegmentedView(context: Context) : PerigeeSegmentedView(context) {
                 val iconCx = groupLeft + iconSize / 2f
                 val iconCy = top + visualH / 2f
                 if (showCustomIcon) {
-                    ViewVectorIcons.draw(
-                        canvas = canvas,
-                        name = customIcon,
-                        cx = iconCx,
-                        cy = iconCy,
-                        sizePx = iconSize,
-                        color = ink,
-                        filled = isSelected,
-                        paint = checkPaint,
-                        textPaint = labelPaint,
-                        path = checkPath,
-                        rect = rectF,
-                    )
+                    if (customIconPath.isNotEmpty()) {
+                        ViewVectorIcons.drawSvgPath(
+                            canvas = canvas,
+                            svgPathData = customIconPath,
+                            cx = iconCx,
+                            cy = iconCy,
+                            sizePx = iconSize,
+                            color = ink,
+                            filled = false,
+                            paint = checkPaint,
+                            path = checkPath,
+                        )
+                    } else {
+                        ViewVectorIcons.draw(
+                            canvas = canvas,
+                            name = customIcon,
+                            cx = iconCx,
+                            cy = iconCy,
+                            sizePx = iconSize,
+                            color = ink,
+                            filled = false,
+                            paint = checkPaint,
+                            textPaint = labelPaint,
+                            path = checkPath,
+                            rect = rectF,
+                        )
+                    }
                     labelPaint.textSize = fontSizePx
                     labelPaint.color = ink
-                    labelPaint.typeface = resolvedLabelTypeface(env, if (isSelected) 700 else 500)
+                    labelPaint.typeface = segTypeface
                 } else {
                     val s = iconSize * 0.42f
                     checkPath.reset()

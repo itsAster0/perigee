@@ -390,12 +390,13 @@ pub mod icon {
     pub const COLOR: PropId = PropId(3);
     pub const FILLED: PropId = PropId(4);
     pub const LABEL: PropId = PropId(5);
+    pub const PATH: PropId = PropId(6);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x2189963185640fdc,
+            fingerprint: 0x05795779e22a0364,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "name", Kind::Str).required().paint(),
@@ -403,6 +404,7 @@ pub mod icon {
                 PropSpec::new(3, "color", Kind::Color).paint(),
                 PropSpec::new(4, "filled", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(5, "label", Kind::Str).paint(),
+                PropSpec::new(6, "path", Kind::Str).paint().default(PropValue::Str("".into())),
             ],
             events: vec![
             ],
@@ -943,13 +945,14 @@ pub mod segmented {
     pub const LABEL: PropId = PropId(4);
     pub const ICONS: PropId = PropId(5);
     pub const SHOW_CHECK: PropId = PropId(6);
+    pub const ICON_PATHS: PropId = PropId(7);
     pub const ON_CHANGE: EventId = EventId(1);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x34f98fc90c14a1f1,
+            fingerprint: 0x43aba1d72ee06e08,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "options", Kind::Str).required(),
@@ -958,6 +961,7 @@ pub mod segmented {
                 PropSpec::new(4, "label", Kind::Str).paint(),
                 PropSpec::new(5, "icons", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(6, "show_check", Kind::Bool).paint().default(PropValue::Bool(true)),
+                PropSpec::new(7, "icon_paths", Kind::Str).paint().default(PropValue::Str("".into())),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_change".into(), payload: vec![PropSpec::new(1, "value", Kind::Str).required(), PropSpec::new(2, "index", Kind::Int { min: 0, max: i32::MAX }).required()], positional: false },
@@ -1225,13 +1229,14 @@ pub mod tabs {
     pub const BAR_VISIBLE: PropId = PropId(5);
     pub const BAR_BOTTOM_MARGIN: PropId = PropId(6);
     pub const BAR_STYLE: PropId = PropId(7);
+    pub const ICON_PATHS: PropId = PropId(8);
     pub const ON_SELECT: EventId = EventId(1);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x48d8c32a1f7a87a3,
+            fingerprint: 0x14f84b3a0a236cfe,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "selected", Kind::Str).paint().default(PropValue::Str("".into())),
@@ -1241,6 +1246,7 @@ pub mod tabs {
                 PropSpec::new(5, "bar_visible", Kind::Bool).default(PropValue::Bool(true)),
                 PropSpec::new(6, "bar_bottom_margin", Kind::Number { min: 0.0, max: 64.0 }).paint().default(PropValue::Number(10.0)),
                 PropSpec::new(7, "bar_style", Kind::Choice(vec!["floating".into(), "docked".into()])).default(PropValue::Choice(0)),
+                PropSpec::new(8, "icon_paths", Kind::Str).paint().default(PropValue::Str("".into())),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_select".into(), payload: vec![PropSpec::new(1, "tab", Kind::Str).required()], positional: false },

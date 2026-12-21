@@ -207,6 +207,31 @@ public final class UIKitTheme {
         overrides[role] != nil || (parent?.overrides(role) ?? false)
     }
 
+    /// Effective dark/light polarity for this theme scope: derives from the resolved `surface`
+    /// fill luminance whenever an enclosing `ui.Theme` overrides `.surface`, falling back to
+    /// `palette.dark` otherwise.
+    public var isEffectiveDark: Bool {
+        if overrides(.surface) {
+            return Self.relativeLuminance(resolve(.surface, .fill)) < 0.5
+        }
+        return palette.dark
+    }
+
+    public static func relativeLuminance(_ color: UIColor) -> Double {
+        var r: CGFloat = 0
+        var g: CGFloat = 0
+        var b: CGFloat = 0
+        var a: CGFloat = 0
+        if color.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            return 0.2126 * Double(r) + 0.7152 * Double(g) + 0.0722 * Double(b)
+        }
+        var white: CGFloat = 0
+        if color.getWhite(&white, alpha: &a) {
+            return Double(white)
+        }
+        return 1.0
+    }
+
     public func nested(_ scopes: [ScopeMap]) -> UIKitTheme {
         scopes.reduce(self) { outer, scope in
             UIKitTheme(parent: outer, overrides: scope, palette: paletteProvider)

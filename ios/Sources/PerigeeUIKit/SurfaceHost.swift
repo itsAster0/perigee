@@ -33,6 +33,9 @@ public final class SurfaceHost {
     private var terminalFailure = false
     private var listenerToken: ListenerToken?
 
+    public private(set) var effectiveDark: Bool = false
+    public var onEffectiveDarkChanged: ((Bool) -> Void)?
+
     public var presented: UInt64 { renderer?.presented ?? 0 }
 
     public init(
@@ -99,6 +102,7 @@ public final class SurfaceHost {
             usableRoot: usableRoot,
             post: post,
             onProblem: { [weak self] problem in self?.failTerminally(problem) },
+            onEffectiveDarkChanged: { [weak self] dark in self?.updateEffectiveDark(dark) },
             allowance: repairAllowance
         )
         renderer = made
@@ -184,6 +188,7 @@ public final class SurfaceHost {
                 usableRoot: self.usableRoot,
                 post: self.post,
                 onProblem: { [weak self] p in self?.failTerminally(p) },
+                onEffectiveDarkChanged: { [weak self] dark in self?.updateEffectiveDark(dark) },
                 allowance: self.repairAllowance
             )
             self.renderer = restored
@@ -203,6 +208,7 @@ public final class SurfaceHost {
             usableRoot: usableRoot,
             post: post,
             onProblem: { [weak self] p in self?.failTerminally(p) },
+            onEffectiveDarkChanged: { [weak self] dark in self?.updateEffectiveDark(dark) },
             allowance: repairAllowance,
             onTakeoverFailed: rollback
         )
@@ -245,6 +251,20 @@ public final class SurfaceHost {
             engine.removeListener(token)
             listenerToken = nil
         }
+    }
+
+    private func updateEffectiveDark(_ dark: Bool) {
+        effectiveDark = dark
+        rootView.overrideUserInterfaceStyle = dark ? .dark : .light
+        var responder: UIResponder? = rootView.next
+        while let current = responder {
+            if let vc = current as? UIViewController {
+                vc.setNeedsStatusBarAppearanceUpdate()
+                break
+            }
+            responder = current.next
+        }
+        onEffectiveDarkChanged?(dark)
     }
 
     private func prepareDesign(

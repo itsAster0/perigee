@@ -13,6 +13,7 @@
     { "id": 2, "name": "size", "type": { "number": { "min": 8, "max": 256 } }, "default": 24, "effect": "geometry" },
     { "id": 3, "name": "color", "type": "color", "effect": "paint" },
     { "id": 4, "name": "filled", "type": "bool", "default": false, "effect": "paint" },
-    { "id": 5, "name": "label", "type": "string", "effect": "paint", "doc": "Accessible description when the icon conveys meaning." }
+    { "id": 5, "name": "label", "type": "string", "effect": "paint", "doc": "Accessible description when the icon conveys meaning." },
+    { "id": 6, "name": "path", "type": "string", "default": "", "effect": "paint", "doc": "Optional inline SVG path data (24x24 viewBox) for pack-defined vector icons." }
   ]
 }

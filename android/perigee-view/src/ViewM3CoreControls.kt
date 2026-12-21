@@ -110,6 +110,20 @@ open class PerigeeIconView(context: Context) : View(context) {
         val color = props.color?.let(themeScope::resolve) ?: themeScope.resolve(ColorRole.Surface, ColorPart.Ink)
         val requestedPx = (props.size.toFloat() * hostDensity).coerceAtLeast(8f)
         val drawSize = min(requestedPx, min(w, h))
+        if (props.path.isNotBlank()) {
+            ViewVectorIcons.drawSvgPath(
+                canvas = canvas,
+                svgPathData = props.path,
+                cx = w * 0.5f,
+                cy = h * 0.5f,
+                sizePx = drawSize,
+                color = color,
+                filled = props.filled,
+                paint = paint,
+                path = path,
+            )
+            return
+        }
         ViewVectorIcons.draw(
             canvas = canvas,
             name = props.name,

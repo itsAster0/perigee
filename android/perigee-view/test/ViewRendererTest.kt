@@ -1431,14 +1431,18 @@ class ViewRendererTest {
 
         // Standard vector icon names & aliases resolve cleanly.
         for (icon in listOf(
-            "home", "calendar-days", "calendar-clock", "calendar-off", "chart-column", "columns-3",
-            "undo-2", "files", "graduation-cap", "sparkles", "fingerprint", "utensils", "log-out",
-            "plug", "add", "close", "chevron-left", "map-pin", "briefcase", "flask", "flame",
-            "camera", "list", "list-todo", "bed", "party-popper", "pen-line", "flag",
-            "triangle-alert", "cloud-off", "ellipsis", "sun-medium",
+            "home", "calendar-days", "calendar-clock", "calendar-off", "calendar-minus",
+            "chart-column", "columns-3", "undo-2", "files", "graduation-cap", "sparkles",
+            "fingerprint", "fingerprint-pattern", "utensils", "log-out", "plug", "unplug",
+            "add", "close", "chevron-left", "map-pin", "briefcase", "flask", "flask-conical",
+            "flame", "camera", "list", "list-todo", "bed", "party-popper", "pen-line", "flag",
+            "triangle-alert", "cloud-off", "ellipsis", "sun-medium", "book-open-text",
+            "square-activity",
         )) {
             assertTrue(ViewVectorIcons.isKnown(icon), "expected built-in vector icon $icon")
         }
+        assertTrue(ViewVectorIcons.hasFilledVariant("home"), "home has a dedicated filled variant")
+        assertFalse(ViewVectorIcons.hasFilledVariant("utensils"), "utensils keeps outline glyph when selected")
 
         // Custom SVG path icon registration parses standard path commands and registers by name.
         PerigeeVectorIcons.register("brand-badge", "M4 12 L12 4 L20 12 L12 20 Z")
@@ -1448,39 +1452,85 @@ class ViewRendererTest {
         PerigeeVectorIcons.unregister("brand-badge")
         assertFalse(PerigeeVectorIcons.isKnown("brand-badge"))
 
-        // Material 3 Expressive floating tabs overlay child content (zero bottom inset reserve)
-        // and soften dark/monochrome accent overrides in light mode into a translucent active pill.
+        // Material 3 Expressive floating tabs:
+        // - overlay child content (zero bottom inset reserve)
+        // - width = tabs * 94dp clamped to [216dp, 388dp] with 12dp horizontal margin
+        // - light active pill uses primaryContainer@72% + primary@16% rim + onPrimaryContainer ink
+        // - dark active pill uses onSurface@13% + onSurface@10% rim + onSurface ink
         assertEquals(0f, M3_TABS_BAR_METRICS.inset.bottom)
-        val rootLightTheme = ViewTheme(parent = null, overrides = emptyMap(), host = { ViewPalette.Light })
-        val monoLightTheme = rootLightTheme.nested(
-            listOf(
-                mapOf(
-                    ColorRole.Accent to ColorPair(
-                        fill = ColorValue.Literal(0xFF1B1C1C.toInt(), 0xFF1B1C1C.toInt(), 0xFF1B1C1C.toInt(), 0xFF1B1C1C.toInt()),
-                        ink = ColorValue.Literal(0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt(), 0xFFFFFFFF.toInt()),
-                    ),
-                ),
-            ),
-        )
-        val monoLightTokens = Material3ColorTokens.resolve(monoLightTheme)
-        val monoLightPill = resolveMaterial3TabActivePillStyle(
-            tokens = monoLightTokens,
-            useAccentOverride = true,
-            dark = false,
-        )
-        assertEquals(0xFF1B1C1C.toInt() and 0x00FFFFFF, monoLightPill.fill and 0x00FFFFFF)
-        val pillAlpha = (monoLightPill.fill ushr 24) and 0xFF
-        assertTrue(pillAlpha in 175..195, "expected ~0.72 translucent active pill alpha, got $pillAlpha")
-        assertTrue(((monoLightPill.rim ushr 24) and 0xFF) > 0, "expected subtle 1dp rim alpha")
-        assertEquals(0xFFFFFFFF.toInt(), monoLightPill.ink)
+        val pill2 = computeFloatingPillBounds(viewWidthPx = 412f, viewHeightPx = 800f, density = 1f, bottomSafeAreaPx = 24f, tabCount = 2)
+        assertEquals(216f, pill2.right - pill2.left, 0.01f)
+        val pill4 = computeFloatingPillBounds(viewWidthPx = 412f, viewHeightPx = 800f, density = 1f, bottomSafeAreaPx = 24f, tabCount = 4)
+        assertEquals(376f, pill4.right - pill4.left, 0.01f)
+        val pill5 = computeFloatingPillBounds(viewWidthPx = 500f, viewHeightPx = 800f, density = 1f, bottomSafeAreaPx = 24f, tabCount = 5)
+        assertEquals(388f, pill5.right - pill5.left, 0.01f)
+        val pillNarrow = computeFloatingPillBounds(viewWidthPx = 300f, viewHeightPx = 800f, density = 1f, bottomSafeAreaPx = 24f, tabCount = 4)
+        assertEquals(276f, pillNarrow.right - pillNarrow.left, 0.01f)
+        assertEquals(12f, pillNarrow.left, 0.01f)
 
+        val rootLightTheme = ViewTheme(parent = null, overrides = emptyMap(), host = { ViewPalette.Light })
+        val rootDarkTheme = ViewTheme(parent = null, overrides = emptyMap(), host = { ViewPalette.Dark })
         val defaultLightTokens = Material3ColorTokens.resolve(rootLightTheme)
         val defaultLightPill = resolveMaterial3TabActivePillStyle(
             tokens = defaultLightTokens,
             useAccentOverride = false,
             dark = false,
         )
-        assertEquals(defaultLightTokens.secondaryContainer, defaultLightPill.fill)
+        assertEquals(defaultLightTokens.primaryContainer and 0x00FFFFFF, defaultLightPill.fill and 0x00FFFFFF)
+        val lightPillAlpha = (defaultLightPill.fill ushr 24) and 0xFF
+        assertTrue(lightPillAlpha in 175..195, "expected ~0.72 light active pill alpha, got $lightPillAlpha")
+        assertEquals(defaultLightTokens.primary and 0x00FFFFFF, defaultLightPill.rim and 0x00FFFFFF)
+        val lightRimAlpha = (defaultLightPill.rim ushr 24) and 0xFF
+        assertTrue(lightRimAlpha in 35..46, "expected ~0.16 light rim alpha, got $lightRimAlpha")
+        assertEquals(defaultLightTokens.onPrimaryContainer, defaultLightPill.ink)
+
+        val defaultDarkTokens = Material3ColorTokens.resolve(rootDarkTheme)
+        val defaultDarkPill = resolveMaterial3TabActivePillStyle(
+            tokens = defaultDarkTokens,
+            useAccentOverride = false,
+            dark = true,
+        )
+        assertEquals(defaultDarkTokens.onSurface and 0x00FFFFFF, defaultDarkPill.fill and 0x00FFFFFF)
+        val darkPillAlpha = (defaultDarkPill.fill ushr 24) and 0xFF
+        assertTrue(darkPillAlpha in 28..38, "expected ~0.13 dark active pill alpha, got $darkPillAlpha")
+        assertEquals(defaultDarkTokens.onSurface and 0x00FFFFFF, defaultDarkPill.rim and 0x00FFFFFF)
+        val darkRimAlpha = (defaultDarkPill.rim ushr 24) and 0xFF
+        assertTrue(darkRimAlpha in 20..30, "expected ~0.10 dark rim alpha, got $darkRimAlpha")
+        assertEquals(defaultDarkTokens.onSurface, defaultDarkPill.ink)
+
+        // Effective root theme polarity follows surface overrides (light OS + dark surface -> dark;
+        // dark OS + light surface -> light), inspecting single-child root wrappers.
+        val darkOverrideTheme = rootLightTheme.nested(
+            listOf(
+                mapOf(
+                    ColorRole.Surface to ColorPair(
+                        fill = ColorValue.Literal(0xFF0E0F11.toInt(), 0xFF0E0F11.toInt(), 0xFF0E0F11.toInt(), 0xFF0E0F11.toInt()),
+                        ink = ColorValue.Literal(0xFFF5F5F7.toInt(), 0xFFF5F5F7.toInt(), 0xFFF5F5F7.toInt(), 0xFFF5F5F7.toInt()),
+                    ),
+                ),
+            ),
+        )
+        val lightOverrideTheme = rootDarkTheme.nested(
+            listOf(
+                mapOf(
+                    ColorRole.Surface to ColorPair(
+                        fill = ColorValue.Literal(0xFFF8F9FA.toInt(), 0xFFF8F9FA.toInt(), 0xFFF8F9FA.toInt(), 0xFFF8F9FA.toInt()),
+                        ink = ColorValue.Literal(0xFF1B1C1C.toInt(), 0xFF1B1C1C.toInt(), 0xFF1B1C1C.toInt(), 0xFF1B1C1C.toInt()),
+                    ),
+                ),
+            ),
+        )
+        val darkWrappedRoot = leaf(1L, ViewBoxBinding, ViewCodec.initial).apply {
+            theme = rootLightTheme
+            children = listOf(leaf(2L, ViewBoxBinding, ViewCodec.initial).apply { theme = darkOverrideTheme })
+        }
+        assertTrue(resolveEffectiveRootDark(listOf(darkWrappedRoot), fallbackDark = false))
+        val lightWrappedRoot = leaf(3L, ViewBoxBinding, ViewCodec.initial).apply {
+            theme = rootDarkTheme
+            children = listOf(leaf(4L, ViewBoxBinding, ViewCodec.initial).apply { theme = lightOverrideTheme })
+        }
+        assertFalse(resolveEffectiveRootDark(listOf(lightWrappedRoot), fallbackDark = true))
+        assertTrue(resolveEffectiveRootDark(emptyList(), fallbackDark = true))
         // Material3SurfaceView skips tonal overlay completely when elevation <= 0 and scales when > 0.
         assertEquals(0f, material3ElevationTintAlpha(0.0, dark = false))
         assertEquals(0f, material3ElevationTintAlpha(0.0, dark = true))

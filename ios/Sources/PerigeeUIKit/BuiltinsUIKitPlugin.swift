@@ -2521,6 +2521,7 @@ public final class PerigeeSegmentedView: UIView {
     public let segmentedControl = UISegmentedControl()
     private var options: [String] = []
     private var icons: [String] = []
+    private var iconPaths: [String] = []
     private var changeHandler: ((String, Int32) -> Void)?
     private var isSyncing: Bool = false
 
@@ -2555,16 +2556,29 @@ public final class PerigeeSegmentedView: UIView {
     ) {
         let nextOptions = parseUIKitSegmentedOptions(props.options)
         let nextIcons = parseUIKitDelimitedPreserveEmpty(props.icons)
+        let nextIconPaths = props.iconPaths.isEmpty ? [] : props.iconPaths
+            .split(separator: "|", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         isSyncing = true
         defer { isSyncing = false }
 
-        if nextOptions != options || nextIcons != icons {
+        if nextOptions != options || nextIcons != icons || nextIconPaths != iconPaths {
             options = nextOptions
             icons = nextIcons
+            iconPaths = nextIconPaths
             segmentedControl.removeAllSegments()
             for (index, option) in nextOptions.enumerated() {
+                let iconPath = index < nextIconPaths.count ? nextIconPaths[index] : ""
                 let iconName = index < nextIcons.count ? nextIcons[index] : ""
-                if !iconName.isEmpty, let img = PerigeeIcons.uiImage(named: iconName, filled: false, pointSize: 14) {
+                let resolvedImage: UIImage?
+                if !iconPath.isEmpty {
+                    resolvedImage = PerigeeIcons.uiImage(svgPathData: iconPath, filled: false, pointSize: 16)
+                } else if !iconName.isEmpty {
+                    resolvedImage = PerigeeIcons.uiImage(named: iconName, filled: false, pointSize: 16)
+                } else {
+                    resolvedImage = nil
+                }
+                if let img = resolvedImage {
                     let composite = makeSegmentCompositeImage(icon: img, title: option)
                     segmentedControl.insertSegment(with: composite, at: index, animated: false)
                     segmentedControl.setEnabled(true, forSegmentAt: index)

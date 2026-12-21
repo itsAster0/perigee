@@ -765,19 +765,23 @@ public struct IconProps: Equatable, Hashable, Sendable {
     public var filled: Bool
     /// Accessible description when the icon conveys meaning.
     public var label: String?
+    /// Optional inline SVG path data (24x24 viewBox) for pack-defined vector icons.
+    public var path: String
 
     public init(
         name: String = "",
         size: Double = 24.0,
         color: ColorValue? = nil,
         filled: Bool = false,
-        label: String? = nil
+        label: String? = nil,
+        path: String = ""
     ) {
         self.name = name
         self.size = size
         self.color = color
         self.filled = filled
         self.label = label
+        self.path = path
     }
 }
 
@@ -786,7 +790,7 @@ public struct IconCodec: ComponentCodec {
 
     public let name: String = "@perigee/icon"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 2416627814496473052
+    public let fingerprint: UInt64 = 394442623368692580
     public let initial: IconProps = IconProps()
 
     public init() {}
@@ -799,6 +803,7 @@ public struct IconCodec: ComponentCodec {
         case 3: copy.color = try value.colorValue()
         case 4: copy.filled = try value.boolValue()
         case 5: copy.label = try value.stringValue()
+        case 6: copy.path = try value.stringValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -812,6 +817,7 @@ public struct IconCodec: ComponentCodec {
         case 3: copy.color = initial.color
         case 4: copy.filled = initial.filled
         case 5: copy.label = initial.label
+        case 6: copy.path = initial.path
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1841,6 +1847,8 @@ public struct SegmentedProps: Equatable, Hashable, Sendable {
     public var icons: String
     /// Show a leading checkmark on the active segment when width permits.
     public var showCheck: Bool
+    /// Optional pipe-delimited inline SVG path data aligned with icons for pack-defined vector icons.
+    public var iconPaths: String
 
     public init(
         options: String = "",
@@ -1848,7 +1856,8 @@ public struct SegmentedProps: Equatable, Hashable, Sendable {
         disabled: Bool = false,
         label: String? = nil,
         icons: String = "",
-        showCheck: Bool = true
+        showCheck: Bool = true,
+        iconPaths: String = ""
     ) {
         self.options = options
         self.selected = selected
@@ -1856,6 +1865,7 @@ public struct SegmentedProps: Equatable, Hashable, Sendable {
         self.label = label
         self.icons = icons
         self.showCheck = showCheck
+        self.iconPaths = iconPaths
     }
 }
 
@@ -1864,7 +1874,7 @@ public struct SegmentedCodec: ComponentCodec {
 
     public let name: String = "@perigee/segmented"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 3817240252827083249
+    public let fingerprint: UInt64 = 4876168967135194632
     public let initial: SegmentedProps = SegmentedProps()
 
     public init() {}
@@ -1878,6 +1888,7 @@ public struct SegmentedCodec: ComponentCodec {
         case 4: copy.label = try value.stringValue()
         case 5: copy.icons = try value.stringValue()
         case 6: copy.showCheck = try value.boolValue()
+        case 7: copy.iconPaths = try value.stringValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1892,6 +1903,7 @@ public struct SegmentedCodec: ComponentCodec {
         case 4: copy.label = initial.label
         case 5: copy.icons = initial.icons
         case 6: copy.showCheck = initial.showCheck
+        case 7: copy.iconPaths = initial.iconPaths
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2410,6 +2422,8 @@ public struct TabsProps: Equatable, Hashable, Sendable {
     public var barBottomMargin: Double
     /// How the bar sits: a floating capsule over the content, or a docked bar along the bottom edge that reserves its height. A host without a docked bar draws its own.
     public var barStyle: TabsBarStyle
+    /// Optional pipe-delimited inline SVG path data aligned with icons for pack-defined vector icons.
+    public var iconPaths: String
 
     public init(
         selected: String = "",
@@ -2418,7 +2432,8 @@ public struct TabsProps: Equatable, Hashable, Sendable {
         badges: String = "",
         barVisible: Bool = true,
         barBottomMargin: Double = 10.0,
-        barStyle: TabsBarStyle = TabsBarStyle.floating
+        barStyle: TabsBarStyle = TabsBarStyle.floating,
+        iconPaths: String = ""
     ) {
         self.selected = selected
         self.labels = labels
@@ -2427,6 +2442,7 @@ public struct TabsProps: Equatable, Hashable, Sendable {
         self.barVisible = barVisible
         self.barBottomMargin = barBottomMargin
         self.barStyle = barStyle
+        self.iconPaths = iconPaths
     }
 }
 
@@ -2435,7 +2451,7 @@ public struct TabsCodec: ComponentCodec {
 
     public let name: String = "@perigee/tabs"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 5249159951384479651
+    public let fingerprint: UInt64 = 1511040387633081598
     public let initial: TabsProps = TabsProps()
 
     public init() {}
@@ -2450,6 +2466,7 @@ public struct TabsCodec: ComponentCodec {
         case 5: copy.barVisible = try value.boolValue()
         case 6: copy.barBottomMargin = try value.numberValue()
         case 7: copy.barStyle = try value.choiceValue(TabsBarStyle.allCases)
+        case 8: copy.iconPaths = try value.stringValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2465,6 +2482,7 @@ public struct TabsCodec: ComponentCodec {
         case 5: copy.barVisible = initial.barVisible
         case 6: copy.barBottomMargin = initial.barBottomMargin
         case 7: copy.barStyle = initial.barStyle
+        case 8: copy.iconPaths = initial.iconPaths
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy

@@ -25,7 +25,8 @@
     { "id": 4, "name": "badges", "type": "string", "default": "", "effect": "paint", "doc": "Optional pipe/comma-delimited badge texts or dots aligned with labels." },
     { "id": 5, "name": "bar_visible", "type": "bool", "default": true, "effect": "geometry", "doc": "Shows or hides the bottom navigation tab bar without unmounting selected content or resetting scroll offset." },
     { "id": 6, "name": "bar_bottom_margin", "type": { "number": { "min": 0, "max": 64 } }, "default": 10, "effect": "paint", "doc": "Extra bottom margin in logical units between the floating tab bar and the bottom safe-area inset." },
-    { "id": 7, "name": "bar_style", "type": { "choice": ["floating", "docked"] }, "default": "floating", "effect": "geometry", "doc": "How the bar sits: a floating capsule over the content, or a docked bar along the bottom edge that reserves its height. A host without a docked bar draws its own." }
+    { "id": 7, "name": "bar_style", "type": { "choice": ["floating", "docked"] }, "default": "floating", "effect": "geometry", "doc": "How the bar sits: a floating capsule over the content, or a docked bar along the bottom edge that reserves its height. A host without a docked bar draws its own." },
+    { "id": 8, "name": "icon_paths", "type": "string", "default": "", "effect": "paint", "doc": "Optional pipe-delimited inline SVG path data aligned with icons for pack-defined vector icons." }
   ],
   "events": [
     {

@@ -1,6 +1,8 @@
 package dev.perigee.view
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.res.Configuration
 import android.database.ContentObserver
 import android.graphics.Canvas
@@ -11,7 +13,9 @@ import android.provider.Settings
 import android.util.AttributeSet
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.FrameLayout
 import dev.perigee.api.Checked
 import dev.perigee.api.ControlMetrics
@@ -711,6 +715,7 @@ class PerigeeViewSurface @JvmOverloads constructor(
     private var textStyles: ViewTextStyles = ViewTextStyles.Default
     private var fontScaleOverride: Float? = null
     private var paletteOverride: ViewPalette? = null
+    private var lastSystemBarsDark: Boolean? = null
     private var motionObserver: ContentObserver? = null
 
     private val hostStateListener: () -> Unit = { syncFallback() }
@@ -760,6 +765,7 @@ class PerigeeViewSurface @JvmOverloads constructor(
         if (host != null && lease == null) {
             startLease()
         }
+        syncSystemBarsAppearance()
         requestApplyInsets()
     }
 
@@ -814,10 +820,29 @@ class PerigeeViewSurface @JvmOverloads constructor(
 
     private fun startLease() {
         val activeHost = host ?: return
-        lease = activeHost.attach(mountAdapter) { frameSentinel.invalidate() }
+        lease = activeHost.attach(mountAdapter) {
+            syncSystemBarsAppearance()
+            frameSentinel.invalidate()
+        }
         if (width > 0 && height > 0) {
             offerCurrentSurroundings(width, height)
         }
+        syncSystemBarsAppearance()
+    }
+
+    /**
+     * Synchronizes Android status & navigation bar icon contrast (`APPEARANCE_LIGHT_STATUS_BARS` /
+     * `APPEARANCE_LIGHT_NAVIGATION_BARS`) with the root surface's effective polarity (honoring
+     * in-app `ui.Theme` dark/light overrides even when opposite to the OS night mode).
+     */
+    private fun syncSystemBarsAppearance() {
+        val store = host?.renderer?.store ?: return
+        val fallbackDark = store.palette?.dark ?: (paletteOverride ?: ViewPalette.fromContext(context)).dark
+        val dark = resolveEffectiveRootDark(store.roots, fallbackDark)
+        if (lastSystemBarsDark == dark) return
+        val window = findActivity(context)?.window ?: return
+        lastSystemBarsDark = dark
+        applySystemBarsAppearance(window, darkContent = dark)
     }
 
     private fun offerCurrentSurroundings(w: Int, h: Int) {
@@ -943,5 +968,56 @@ class PerigeeViewSurface @JvmOverloads constructor(
                 )
             }
         }
+    }
+}
+
+/**
+ * Resolves the effective dark/light polarity of the mounted root surface tree, inspecting the
+ * root node (and single-child root wrappers up to 3 levels) for an explicit `ColorRole.Surface`
+ * override before falling back to [fallbackDark].
+ */
+internal fun resolveEffectiveRootDark(roots: List<ViewNode>, fallbackDark: Boolean): Boolean {
+    var current = roots.firstOrNull()
+    var depth = 0
+    while (current != null && depth < 4) {
+        if (current.theme.overrides(dev.perigee.api.ColorRole.Surface)) {
+            return current.theme.isEffectiveDark()
+        }
+        current = if (current.children.size == 1) current.children[0] else null
+        depth += 1
+    }
+    return roots.firstOrNull()?.theme?.isEffectiveDark() ?: fallbackDark
+}
+
+internal fun findActivity(context: Context?): Activity? {
+    var cur = context
+    while (cur is ContextWrapper) {
+        if (cur is Activity) return cur
+        cur = cur.baseContext
+    }
+    return cur as? Activity
+}
+
+/**
+ * Updates status & navigation bar icon appearance on [window]: dark surfaces request light icons
+ * (clearing `APPEARANCE_LIGHT_*`), light surfaces request dark icons (setting `APPEARANCE_LIGHT_*`).
+ */
+internal fun applySystemBarsAppearance(window: Window, darkContent: Boolean) {
+    val lightBars = !darkContent
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+            WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        val appearance = if (lightBars) mask else 0
+        window.insetsController?.setSystemBarsAppearance(appearance, mask)
+    } else {
+        @Suppress("DEPRECATION")
+        val decor = window.decorView
+        @Suppress("DEPRECATION")
+        var flags = decor.systemUiVisibility
+        @Suppress("DEPRECATION")
+        val mask = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        flags = if (lightBars) flags or mask else flags and mask.inv()
+        @Suppress("DEPRECATION")
+        decor.systemUiVisibility = flags
     }
 }

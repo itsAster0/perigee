@@ -784,6 +784,9 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
         let parsedIcons = props.icons.isEmpty ? [] : props.icons
             .split(separator: props.icons.contains("|") ? "|" : ",", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let parsedIconPaths = props.iconPaths.isEmpty ? [] : props.iconPaths
+            .split(separator: "|", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         let parsedBadges = props.badges.isEmpty ? [] : props.badges
             .split(separator: props.badges.contains("|") ? "|" : ",", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -797,8 +800,12 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
 
         let items = tabBar.items ?? []
         for (idx, item) in items.enumerated() {
+            let iconPath = idx < parsedIconPaths.count ? parsedIconPaths[idx] : ""
             let iconName = idx < parsedIcons.count ? parsedIcons[idx] : ""
-            if !iconName.isEmpty {
+            if !iconPath.isEmpty, let svgImg = PerigeeIcons.uiImage(svgPathData: iconPath, filled: false, pointSize: 18) {
+                item.image = svgImg
+                item.selectedImage = svgImg
+            } else if !iconName.isEmpty {
                 item.image = PerigeeIcons.uiImage(named: iconName, filled: false, pointSize: 18)
                 item.selectedImage = PerigeeIcons.uiImage(named: iconName, filled: true, pointSize: 18)
             } else {
@@ -978,7 +985,7 @@ internal final class PerigeeSheetViewController: UIViewController {
     func applyAppearance(theme: UIKitTheme) {
         loadViewIfNeeded()
         view.backgroundColor = theme.resolve(.surface, .fill)
-        overrideUserInterfaceStyle = theme.palette.dark ? .dark : .light
+        overrideUserInterfaceStyle = theme.isEffectiveDark ? .dark : .light
         view.setNeedsDisplay()
     }
 

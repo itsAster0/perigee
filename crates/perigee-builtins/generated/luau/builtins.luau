@@ -607,6 +607,8 @@ export type IconProps = {
 	read filled: component.Value<boolean>?,
 	-- Accessible description when the icon conveys meaning.
 	read label: component.Value<string>?,
+	-- Optional inline SVG path data (24x24 viewBox) for pack-defined vector icons.
+	read path: component.Value<string>?,
 	read style: component.Value<IconStyle>?,
 	read a11y: component.Value<A11y>?,
 }
@@ -1500,6 +1502,8 @@ export type SegmentedProps = {
 	read icons: component.Value<string>?,
 	-- Show a leading checkmark on the active segment when width permits.
 	read show_check: component.Value<boolean>?,
+	-- Optional pipe-delimited inline SVG path data aligned with icons for pack-defined vector icons.
+	read icon_paths: component.Value<string>?,
 	read on_change: (({ read value: (string), read index: (number) }) -> ())?,
 	read style: component.Value<SegmentedStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -1916,6 +1920,8 @@ export type TabsProps = {
 	read bar_bottom_margin: component.Value<number>?,
 	-- How the bar sits: a floating capsule over the content, or a docked bar along the bottom edge that reserves its height. A host without a docked bar draws its own.
 	read bar_style: component.Value<"floating" | "docked">?,
+	-- Optional pipe-delimited inline SVG path data aligned with icons for pack-defined vector icons.
+	read icon_paths: component.Value<string>?,
 	read on_select: (({ read tab: (string) }) -> ())?,
 	read style: component.Value<TabsStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -2413,7 +2419,7 @@ return table.freeze({
 	}) :: (FloatingToolbarProps) -> component.Node,
 	Icon = component.define({
 		name = "@perigee/icon",
-		fingerprint = "2189963185640fdc",
+		fingerprint = "05795779e22a0364",
 		children = "none",
 		props = {
 			name = { 1 },
@@ -2421,6 +2427,7 @@ return table.freeze({
 			color = { 3 },
 			filled = { 4 },
 			label = { 5 },
+			path = { 6 },
 		},
 		required = { "name" },
 		style = _style_0,
@@ -2639,7 +2646,7 @@ return table.freeze({
 	}) :: (SearchBarProps) -> component.Node,
 	Segmented = component.define({
 		name = "@perigee/segmented",
-		fingerprint = "34f98fc90c14a1f1",
+		fingerprint = "43aba1d72ee06e08",
 		children = "none",
 		props = {
 			options = { 1 },
@@ -2648,6 +2655,7 @@ return table.freeze({
 			label = { 4 },
 			icons = { 5 },
 			show_check = { 6 },
+			icon_paths = { 7 },
 		},
 		required = { "options" },
 		style = _style_0,
@@ -2749,7 +2757,7 @@ return table.freeze({
 	}) :: (SwitchProps) -> component.Node,
 	Tabs = component.define({
 		name = "@perigee/tabs",
-		fingerprint = "48d8c32a1f7a87a3",
+		fingerprint = "14f84b3a0a236cfe",
 		children = "many",
 		props = {
 			selected = { 1 },
@@ -2759,6 +2767,7 @@ return table.freeze({
 			bar_visible = { 5 },
 			bar_bottom_margin = { 6 },
 			bar_style = { 7 },
+			icon_paths = { 8 },
 		},
 		required = {  },
 		style = _style_2,

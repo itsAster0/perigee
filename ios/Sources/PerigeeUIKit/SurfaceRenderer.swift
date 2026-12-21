@@ -42,8 +42,10 @@ public final class SurfaceRenderer {
     private let post: (@escaping () -> Void) -> Void
     private let usableRoot: ((UIView) -> Bool)?
     private let onProblem: (SurfaceProblem) -> Void
+    private let onEffectiveDarkChanged: ((Bool) -> Void)?
     private let allowance: RepairAllowance
     private var onTakeoverFailed: ((String) -> Void)?
+    private var lastEffectiveDark: Bool?
 
     public private(set) var store: UIKitNodeStore
     public private(set) var presented: UInt64 = 0
@@ -62,6 +64,7 @@ public final class SurfaceRenderer {
             if Thread.isMainThread { block() } else { DispatchQueue.main.async(execute: block) }
         },
         onProblem: @escaping (SurfaceProblem) -> Void,
+        onEffectiveDarkChanged: ((Bool) -> Void)? = nil,
         allowance: RepairAllowance = RepairAllowance(),
         onTakeoverFailed: ((String) -> Void)? = nil
     ) {
@@ -72,8 +75,30 @@ public final class SurfaceRenderer {
         self.usableRoot = usableRoot
         self.post = post
         self.onProblem = onProblem
+        self.onEffectiveDarkChanged = onEffectiveDarkChanged
         self.allowance = allowance
         self.onTakeoverFailed = onTakeoverFailed
+    }
+
+    private func notifyEffectiveRootTheme() {
+        let fallback = store.surroundings?.palette.dark ?? false
+        let dark = Self.resolveEffectiveRootDark(roots: store.roots, fallbackDark: fallback)
+        if lastEffectiveDark == dark { return }
+        lastEffectiveDark = dark
+        onEffectiveDarkChanged?(dark)
+    }
+
+    public static func resolveEffectiveRootDark(roots: [UIKitNode], fallbackDark: Bool) -> Bool {
+        var current = roots.first
+        var depth = 0
+        while let node = current, depth < 4 {
+            if node.theme.overrides(.surface) {
+                return node.theme.isEffectiveDark
+            }
+            current = node.children.count == 1 ? node.children[0] : nil
+            depth += 1
+        }
+        return roots.first?.theme.isEffectiveDark ?? fallbackDark
     }
 
     private final class Connection: SurfaceLink {
@@ -168,6 +193,7 @@ public final class SurfaceRenderer {
             staged = staged.mapValues { $0.replacing(paint: paint) }
             guard let current = store.surroundings else { return }
             store.repaint(current.replacing(paint: paint))
+            owner.notifyEffectiveRootTheme()
         }
 
         func offer(_ surroundings: UIKitSurroundings) {
@@ -262,6 +288,7 @@ public final class SurfaceRenderer {
             }
             publishing = false
             CATransaction.commit()
+            owner.notifyEffectiveRootTheme()
 
             owner.onTakeoverFailed = nil
             good = message.revision

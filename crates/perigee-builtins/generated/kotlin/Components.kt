@@ -398,12 +398,13 @@ public data class IconProps(
     val color: ColorValue? = null,
     val filled: Boolean = false,
     val label: String? = null,
+    val path: String = "",
 )
 
 public object IconCodec : ComponentCodec<IconProps> {
     override val name: String = "@perigee/icon"
     override val version: String = "1.0"
-    override val fingerprint: Long = 2416627814496473052L
+    override val fingerprint: Long = 394442623368692580L
     override val initial: IconProps = IconProps()
 
     override fun set(props: IconProps, id: Int, value: PropValue): IconProps = when (id) {
@@ -412,6 +413,7 @@ public object IconCodec : ComponentCodec<IconProps> {
         3 -> props.copy(color = value.color())
         4 -> props.copy(filled = value.bool())
         5 -> props.copy(label = value.string())
+        6 -> props.copy(path = value.string())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -421,6 +423,7 @@ public object IconCodec : ComponentCodec<IconProps> {
         3 -> props.copy(color = initial.color)
         4 -> props.copy(filled = initial.filled)
         5 -> props.copy(label = initial.label)
+        6 -> props.copy(path = initial.path)
         else -> throw UnknownPropException(name, id)
     }
 }
@@ -942,12 +945,13 @@ public data class SegmentedProps(
     val label: String? = null,
     val icons: String = "",
     val showCheck: Boolean = true,
+    val iconPaths: String = "",
 )
 
 public object SegmentedCodec : ComponentCodec<SegmentedProps> {
     override val name: String = "@perigee/segmented"
     override val version: String = "1.0"
-    override val fingerprint: Long = 3817240252827083249L
+    override val fingerprint: Long = 4876168967135194632L
     override val initial: SegmentedProps = SegmentedProps()
     public const val ON_CHANGE: Int = 1
 
@@ -958,6 +962,7 @@ public object SegmentedCodec : ComponentCodec<SegmentedProps> {
         4 -> props.copy(label = value.string())
         5 -> props.copy(icons = value.string())
         6 -> props.copy(showCheck = value.bool())
+        7 -> props.copy(iconPaths = value.string())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -968,6 +973,7 @@ public object SegmentedCodec : ComponentCodec<SegmentedProps> {
         4 -> props.copy(label = initial.label)
         5 -> props.copy(icons = initial.icons)
         6 -> props.copy(showCheck = initial.showCheck)
+        7 -> props.copy(iconPaths = initial.iconPaths)
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1226,12 +1232,13 @@ public data class TabsProps(
     val barVisible: Boolean = true,
     val barBottomMargin: Double = 10.0,
     val barStyle: TabsBarStyle = TabsBarStyle.Floating,
+    val iconPaths: String = "",
 )
 
 public object TabsCodec : ComponentCodec<TabsProps> {
     override val name: String = "@perigee/tabs"
     override val version: String = "1.0"
-    override val fingerprint: Long = 5249159951384479651L
+    override val fingerprint: Long = 1511040387633081598L
     override val initial: TabsProps = TabsProps()
     public const val ON_SELECT: Int = 1
 
@@ -1243,6 +1250,7 @@ public object TabsCodec : ComponentCodec<TabsProps> {
         5 -> props.copy(barVisible = value.bool())
         6 -> props.copy(barBottomMargin = value.number())
         7 -> props.copy(barStyle = value.choice(TabsBarStyle.entries))
+        8 -> props.copy(iconPaths = value.string())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1254,6 +1262,7 @@ public object TabsCodec : ComponentCodec<TabsProps> {
         5 -> props.copy(barVisible = initial.barVisible)
         6 -> props.copy(barBottomMargin = initial.barBottomMargin)
         7 -> props.copy(barStyle = initial.barStyle)
+        8 -> props.copy(iconPaths = initial.iconPaths)
         else -> throw UnknownPropException(name, id)
     }
 

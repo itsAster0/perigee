@@ -1032,3 +1032,87 @@ fn debug_inspector_luau_api_and_cleanup_on_unmount() {
     screen.press("Check");
     assert!(screen.warnings().is_empty());
 }
+
+#[test]
+fn register_icons_resolves_pack_svg_paths_for_icon_tabs_and_segmented() {
+    use perigee_builtins::components::{icon, segmented, tabs};
+    use perigee_types::PropValue;
+
+    let table = ComponentTable::new(perigee_builtins::components::components()).expect("table");
+    let icon_id = table.find(icon::NAME).expect("icon").0;
+    let tabs_id = table.find(tabs::NAME).expect("tabs").0;
+    let segmented_id = table.find(segmented::NAME).expect("segmented").0;
+
+    let mut screen = Screen::of(
+        r#"
+        ui.register_icons({
+            ["custom-star"] = "M12 2 L15 9 L22 9 L16 14 L18 21 L12 17 L6 21 L8 14 L2 9 L9 9 Z",
+            ["custom-dot"] = "M12 8 A4 4 0 1 0 12 16 A4 4 0 1 0 12 8 Z",
+        })
+        local icon_name, set_icon_name = ui.signal("custom-star")
+        local seg_icons, set_seg_icons = ui.signal("custom-star|home")
+
+        return ui.View {
+            ui.Icon { name = icon_name },
+            ui.Tabs {
+                labels = "One|Two",
+                icons = "custom-star|custom-dot",
+                selected = "One",
+                ui.View {},
+                ui.View {},
+            },
+            ui.Segmented {
+                options = "A|B",
+                icons = seg_icons,
+                selected = "A",
+            },
+            ui.Button {
+                label = "Swap",
+                on_press = function()
+                    set_icon_name("custom-dot")
+                    set_seg_icons("home|custom-dot")
+                end,
+            },
+        }
+    "#,
+    );
+
+    let find_str = |screen: &Screen, kind, prop| -> Option<String> {
+        screen.records().into_iter().find_map(|rec| {
+            if rec.kind != kind {
+                return None;
+            }
+            match rec.props.get(&prop) {
+                Some(PropValue::Str(s)) => Some(s.clone()),
+                _ => None,
+            }
+        })
+    };
+
+    assert_eq!(
+        find_str(&screen, icon_id, icon::PATH).as_deref(),
+        Some("M12 2 L15 9 L22 9 L16 14 L18 21 L12 17 L6 21 L8 14 L2 9 L9 9 Z")
+    );
+    assert_eq!(
+        find_str(&screen, tabs_id, tabs::ICON_PATHS).as_deref(),
+        Some(
+            "M12 2 L15 9 L22 9 L16 14 L18 21 L12 17 L6 21 L8 14 L2 9 L9 9 Z|M12 8 A4 4 0 1 0 12 16 A4 4 0 1 0 12 8 Z"
+        )
+    );
+    assert_eq!(
+        find_str(&screen, segmented_id, segmented::ICON_PATHS).as_deref(),
+        Some("M12 2 L15 9 L22 9 L16 14 L18 21 L12 17 L6 21 L8 14 L2 9 L9 9 Z|")
+    );
+
+    screen.press("Swap");
+
+    assert_eq!(
+        find_str(&screen, icon_id, icon::PATH).as_deref(),
+        Some("M12 8 A4 4 0 1 0 12 16 A4 4 0 1 0 12 8 Z")
+    );
+    assert_eq!(
+        find_str(&screen, segmented_id, segmented::ICON_PATHS).as_deref(),
+        Some("|M12 8 A4 4 0 1 0 12 16 A4 4 0 1 0 12 8 Z")
+    );
+    assert!(screen.warnings().is_empty());
+}
