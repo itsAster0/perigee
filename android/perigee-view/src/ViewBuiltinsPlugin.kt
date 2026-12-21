@@ -1300,6 +1300,13 @@ open class PerigeeScrollView(
     protected fun maxScrollX(): Int = (contentWidthPx + safeAreaExtraHorizontalPx() - width).coerceAtLeast(0)
     protected fun maxScrollY(): Int = (contentHeightPx + safeAreaExtraBottomPx() - height).coerceAtLeast(0)
 
+    override fun canScrollVertically(direction: Int): Boolean {
+        if (scrollAxis != ScrollAxis.Vertical) return false
+        val max = maxScrollY()
+        if (max <= 0) return false
+        return if (direction < 0) scrollY > 0 else scrollY < max
+    }
+
     protected fun clampScrollOffset() {
         val targetX = if (scrollAxis == ScrollAxis.Horizontal) scrollX.coerceIn(0, maxScrollX()) else 0
         val targetY = if (scrollAxis == ScrollAxis.Vertical) scrollY.coerceIn(0, maxScrollY()) else 0

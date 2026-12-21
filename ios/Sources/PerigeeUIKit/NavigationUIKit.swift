@@ -1170,7 +1170,7 @@ public final class PerigeeSheetView: UIView, UISheetPresentationControllerDelega
     public func resolvedDetents() -> [UISheetPresentationController.Detent] {
         switch currentProps.detent {
         case .medium:
-            return [.medium()]
+            return currentProps.expandable ? [.medium(), .large()] : [.medium()]
         case .large:
             return [.large()]
         case .fit:

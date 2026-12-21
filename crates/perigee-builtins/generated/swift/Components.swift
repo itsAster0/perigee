@@ -2831,6 +2831,8 @@ public struct SheetProps: Equatable, Hashable, Sendable {
     public var scrimColor: ColorValue?
     /// Optional override for the sheet surface color.
     public var containerColor: ColorValue?
+    /// When true on a medium-detent sheet, allows upward dragging (including nested scroll handoff) to expand to large detent.
+    public var expandable: Bool
 
     public init(
         `open`: Bool = false,
@@ -2838,7 +2840,8 @@ public struct SheetProps: Equatable, Hashable, Sendable {
         canDismiss: Bool = true,
         showDragHandle: Bool = true,
         scrimColor: ColorValue? = nil,
-        containerColor: ColorValue? = nil
+        containerColor: ColorValue? = nil,
+        expandable: Bool = false
     ) {
         self.`open` = `open`
         self.detent = detent
@@ -2846,6 +2849,7 @@ public struct SheetProps: Equatable, Hashable, Sendable {
         self.showDragHandle = showDragHandle
         self.scrimColor = scrimColor
         self.containerColor = containerColor
+        self.expandable = expandable
     }
 }
 
@@ -2854,7 +2858,7 @@ public struct SheetCodec: ComponentCodec {
 
     public let name: String = "@perigee/sheet"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 8990159619345788231
+    public let fingerprint: UInt64 = 1498921283553472687
     public let initial: SheetProps = SheetProps()
 
     public init() {}
@@ -2868,6 +2872,7 @@ public struct SheetCodec: ComponentCodec {
         case 4: copy.showDragHandle = try value.boolValue()
         case 5: copy.scrimColor = try value.colorValue()
         case 6: copy.containerColor = try value.colorValue()
+        case 7: copy.expandable = try value.boolValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2882,6 +2887,7 @@ public struct SheetCodec: ComponentCodec {
         case 4: copy.showDragHandle = initial.showDragHandle
         case 5: copy.scrimColor = initial.scrimColor
         case 6: copy.containerColor = initial.containerColor
+        case 7: copy.expandable = initial.expandable
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy

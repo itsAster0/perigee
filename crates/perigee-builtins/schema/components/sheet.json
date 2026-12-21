@@ -14,7 +14,8 @@
     { "id": 3, "name": "can_dismiss", "type": "bool", "default": true, "effect": "paint" },
     { "id": 4, "name": "show_drag_handle", "type": "bool", "default": true, "effect": "paint", "doc": "Whether to render the top drag handle capsule." },
     { "id": 5, "name": "scrim_color", "type": "color", "effect": "paint", "doc": "Optional override for the modal backdrop scrim color." },
-    { "id": 6, "name": "container_color", "type": "color", "effect": "paint", "doc": "Optional override for the sheet surface color." }
+    { "id": 6, "name": "container_color", "type": "color", "effect": "paint", "doc": "Optional override for the sheet surface color." },
+    { "id": 7, "name": "expandable", "type": "bool", "default": false, "effect": "paint", "doc": "When true on a medium-detent sheet, allows upward dragging (including nested scroll handoff) to expand to large detent." }
   ],
   "events": [
     { "id": 1, "name": "on_dismiss" },

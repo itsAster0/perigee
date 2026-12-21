@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use common::{SURFACE, Stage, controls, env, n, node};
-use perigee_builtins::components::{screen, stack, tabs, view};
+use perigee_builtins::components::{button, dialog, screen, sheet, stack, tabs, text, view};
 use perigee_layout::LayoutFault;
 use perigee_types::env::{ControlMetrics, Metrics};
 use perigee_types::geometry::Edges;
@@ -686,4 +686,107 @@ fn stack_overlays_all_screens_to_fill_bounds_without_explicit_absolute_position(
     assert_eq!(stage.rect(screen_a), (0, 0, 360, 640));
     assert_eq!(stage.rect(screen_b), (0, 0, 360, 640));
     assert_eq!(stage.rect(screen_c), (0, 0, 360, 640));
+}
+
+#[test]
+fn nested_sheet_inside_small_container_lays_out_at_full_window_size() {
+    let mut stage = Stage::new(nav_env(360, 640, 1.0));
+    let (outer_sheet, small_box, inner_sheet, inner_text, trailing_sibling) = stage.build(|txn| {
+        let root = node(txn, SURFACE, view::NAME, &[(id::GROW, n(1.0))]);
+        let outer = node(txn, root, sheet::NAME, &[(sheet::OPEN, Value::Bool(true))]);
+        let box100 = node(txn, outer, view::NAME, &[(id::HEIGHT, n(100.0))]);
+        let inner = node(
+            txn,
+            box100,
+            sheet::NAME,
+            &[(sheet::OPEN, Value::Bool(true))],
+        );
+        let txt = node(txn, inner, text::NAME, &[(text::TEXT, "second".into())]);
+        // A normal sibling inserted AFTER the portaled modal inside `box100` must still
+        // index cleanly in Taffy without panicking or being pushed off-screen.
+        let sib = node(txn, box100, view::NAME, &[(id::HEIGHT, n(24.0))]);
+        (outer, box100, inner, txt, sib)
+    });
+
+    // Both outer and nested sheets fill the entire 360x640 window; the 100dp wrapper keeps its 100px height.
+    assert_eq!(stage.rect(outer_sheet), (0, 0, 360, 640));
+    assert_eq!(stage.rect(small_box), (0, 0, 360, 100));
+    assert_eq!(stage.rect(inner_sheet), (0, 0, 360, 640));
+    assert_eq!(stage.rect(trailing_sibling), (0, 0, 360, 24));
+    assert!(stage.rect(inner_text).2 > 0 && stage.rect(inner_text).3 > 0);
+
+    // Removing the outer sheet cleanly detaches both outer and nested portaled Taffy nodes.
+    stage.build(|txn| {
+        txn.remove(outer_sheet).unwrap();
+    });
+}
+
+#[test]
+fn dialog_resolves_child_widths_against_card_content_width_and_caps_at_512dp() {
+    let mut stage = Stage::new(nav_env(400, 800, 1.0));
+    let (dlg, row, left_btn, right_btn, body_text) = stage.build(|txn| {
+        let root = node(txn, SURFACE, view::NAME, &[(id::GROW, n(1.0))]);
+        let dlg = node(
+            txn,
+            root,
+            dialog::NAME,
+            &[(dialog::OPEN, Value::Bool(true))],
+        );
+        let row = node(
+            txn,
+            dlg,
+            view::NAME,
+            &[(id::WIDTH, "100%".into()), (id::DIRECTION, "row".into())],
+        );
+        let left = node(
+            txn,
+            row,
+            button::NAME,
+            &[
+                (button::LABEL, "Left".into()),
+                (id::GROW, n(1.0)),
+                (id::BASIS, n(0.0)),
+            ],
+        );
+        let right = node(
+            txn,
+            row,
+            button::NAME,
+            &[
+                (button::LABEL, "Right".into()),
+                (id::GROW, n(1.0)),
+                (id::BASIS, n(0.0)),
+            ],
+        );
+        let body = node(
+            txn,
+            dlg,
+            text::NAME,
+            &[(
+                text::TEXT,
+                "A long dialog message that must wrap cleanly inside cardW - 48dp without overflowing the card edge".into(),
+            )],
+        );
+        (dlg, row, left, right, body)
+    });
+
+    // At 400dp viewport: cardW = min(clamp(400-48, 240, 560), 400-32) = 352dp, contentW = 304dp.
+    assert_eq!(stage.rect(dlg), (0, 0, 400, 800));
+    assert_eq!(stage.rect(row).0, 0);
+    assert_eq!(stage.rect(row).2, 304);
+    assert_eq!(stage.rect(left_btn).0, 0);
+    assert_eq!(stage.rect(left_btn).2, 152);
+    assert_eq!(stage.rect(right_btn).0, 152);
+    assert_eq!(stage.rect(right_btn).2, 152);
+    assert!(stage.rect(body_text).2 <= 304);
+
+    // Resize to a wide tablet viewport (900dp): cardW caps at 560dp so contentW caps at 512dp.
+    stage.env = nav_env(900, 800, 1.0);
+    stage.again().unwrap();
+    assert_eq!(stage.rect(dlg), (0, 0, 900, 800));
+    assert_eq!(stage.rect(row).2, 512);
+    assert_eq!(stage.rect(left_btn).2, 256);
+    assert_eq!(stage.rect(right_btn).0, 256);
+    assert_eq!(stage.rect(right_btn).2, 256);
+    assert!(stage.rect(body_text).2 <= 512);
 }

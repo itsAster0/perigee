@@ -1444,12 +1444,13 @@ public data class SheetProps(
     val showDragHandle: Boolean = true,
     val scrimColor: ColorValue? = null,
     val containerColor: ColorValue? = null,
+    val expandable: Boolean = false,
 )
 
 public object SheetCodec : ComponentCodec<SheetProps> {
     override val name: String = "@perigee/sheet"
     override val version: String = "1.0"
-    override val fingerprint: Long = 8990159619345788231L
+    override val fingerprint: Long = 1498921283553472687L
     override val initial: SheetProps = SheetProps()
     public const val ON_DISMISS: Int = 1
     public const val ON_BACK_BLOCKED: Int = 2
@@ -1461,6 +1462,7 @@ public object SheetCodec : ComponentCodec<SheetProps> {
         4 -> props.copy(showDragHandle = value.bool())
         5 -> props.copy(scrimColor = value.color())
         6 -> props.copy(containerColor = value.color())
+        7 -> props.copy(expandable = value.bool())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1471,6 +1473,7 @@ public object SheetCodec : ComponentCodec<SheetProps> {
         4 -> props.copy(showDragHandle = initial.showDragHandle)
         5 -> props.copy(scrimColor = initial.scrimColor)
         6 -> props.copy(containerColor = initial.containerColor)
+        7 -> props.copy(expandable = initial.expandable)
         else -> throw UnknownPropException(name, id)
     }
 

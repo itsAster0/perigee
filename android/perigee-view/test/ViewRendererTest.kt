@@ -2360,7 +2360,7 @@ class ViewRendererTest {
             "circle-user", "calendar-range", "bell-ring", "calendar-check", "wrench",
             "refresh-ccw", "refresh-cw", "bug", "sun-moon", "vibrate", "zoom-in",
             "sliders-horizontal", "github", "instagram", "radio", "bell-off", "calendar-sync",
-            "hash", "award",
+            "hash", "award", "at-sign", "inbox", "rotate-cw",
         )) {
             assertTrue(ViewVectorIcons.isKnown(icon), "missing built-in icon $icon")
         }
@@ -2398,5 +2398,75 @@ class ViewRendererTest {
             }
             assertTrue(foundOverride, "${cls.simpleName} must override alwaysDrawsSelf to clear WILL_NOT_DRAW")
         }
+
+        // Nested window-modal DFS portal order & topmost-only back dismissal:
+        // outer Sheet (id 2) -> 100dp View (id 3) -> inner Sheet (id 4).
+        val modalSelected = ViewPlatformRegistry(listOf(ViewBuiltinsPlugin())).resolve(
+            listOf(
+                ComponentChoice("@perigee/view", ViewBuiltinsPlugin.VIEW),
+                ComponentChoice("@perigee/text", ViewBuiltinsPlugin.TEXT),
+                ComponentChoice("@perigee/sheet", ViewBuiltinsPlugin.SHEET),
+            ),
+        )
+        val modalStore = ViewNodeStore(modalSelected)
+        val modalTarget = Target(1, 2, 1L)
+        val modalSnap = modalStore.stage(
+            ToRenderer.Snapshot(
+                target = modalTarget,
+                revision = 1L,
+                environment = 1L,
+                nodes = listOf(
+                    NodeRecord(1L, kind = 1, parent = null, props = emptyMap(), binding = Binding.None, rect = PxRect(0, 0, 360, 640), content = null),
+                    NodeRecord(2L, kind = 3, parent = 1L, props = mapOf(1 to PropValue.Bool(true)), binding = Binding(1, 0), rect = PxRect(0, 0, 360, 640), content = null),
+                    NodeRecord(3L, kind = 1, parent = 2L, props = emptyMap(), binding = Binding.None, rect = PxRect(0, 0, 360, 100), content = null),
+                    NodeRecord(4L, kind = 3, parent = 3L, props = mapOf(1 to PropValue.Bool(true)), binding = Binding(1, 0), rect = PxRect(0, 0, 360, 640), content = null),
+                    NodeRecord(5L, kind = 2, parent = 3L, props = mapOf(1 to PropValue.Str("sibling")), binding = Binding.None, rect = PxRect(0, 0, 100, 24), content = null),
+                ),
+            ),
+        )
+        modalStore.commit(modalSnap, 1L, 1L, testSurroundings(width = 360, height = 640), silentLink)
+        val isModal: (ViewNode) -> Boolean = { it.binding.id == ViewBuiltinsPlugin.SHEET || it.binding.id == Material3ViewPlugin.SHEET }
+        val collectedModals = collectWindowModalsDfs(modalStore.roots, isModal)
+        assertEquals(listOf(2L, 4L), collectedModals.map { it.id })
+        val smallBox = modalStore[3L]!!
+        assertEquals(listOf(5L), filterNonModalChildren(smallBox.children, isModal).map { it.id })
+
+        // Sheet content viewport clamping: a 900px screen medium sheet constrains a full-height
+        // Scroll child to the visible sheet surface below the drag handle, and expands cleanly at large.
+        val mediumClamped = computeSheetContentFrame(
+            parentHeight = 900,
+            detent = dev.perigee.builtins.generated.SheetDetent.Medium,
+            handleReservePx = 36,
+            childRect = PxRect(0, 0, 400, 900),
+        )
+        assertEquals(PxRect(0, 441, 400, 459), mediumClamped)
+        val largeClamped = computeSheetContentFrame(
+            parentHeight = 900,
+            detent = dev.perigee.builtins.generated.SheetDetent.Large,
+            handleReservePx = 36,
+            childRect = PxRect(0, 0, 400, 900),
+        )
+        assertEquals(PxRect(0, 144, 400, 756), largeClamped)
+
+        // Back dispatcher LIFO + single active-state bridge dismisses ONLY the topmost sheet
+        // (whether nested or two open siblings), leaving earlier open sheets untouched.
+        val backDisp = LocalViewBackDispatcher()
+        val bridgeStates = mutableListOf<Boolean>()
+        backDisp.onActiveStateChanged = { bridgeStates += it }
+        val dismissed = mutableListOf<Long>()
+        val outerReg = backDisp.register(ViewBackDispatcher.PRIORITY_OVERLAY, object : ViewBackCallback {
+            override fun onBackInvoked() { dismissed += 2L }
+        })
+        val innerReg = backDisp.register(ViewBackDispatcher.PRIORITY_OVERLAY, object : ViewBackCallback {
+            override fun onBackInvoked() { dismissed += 4L }
+        })
+        assertEquals(listOf(true), bridgeStates)
+        assertTrue(backDisp.dispatchBackPress())
+        assertEquals(listOf(4L), dismissed)
+        innerReg.unregister()
+        assertTrue(backDisp.dispatchBackPress())
+        assertEquals(listOf(4L, 2L), dismissed)
+        outerReg.unregister()
+        assertEquals(listOf(true, false), bridgeStates)
     }
 }

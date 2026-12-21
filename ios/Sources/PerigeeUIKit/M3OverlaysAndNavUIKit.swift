@@ -50,8 +50,20 @@ public final class PerigeeDialogView: UIView {
 
         titleLabel.font = UIFont.systemFont(ofSize: 22, weight: .semibold)
         titleLabel.numberOfLines = 2
+        contentContainer.clipsToBounds = true
         cardView.addSubview(titleLabel)
         cardView.addSubview(contentContainer)
+    }
+
+    /// Computes the dialog content width in physical pixels (`cardW - 48pt`, capped at `512pt`),
+    /// matching Rust layout (`dialog_content_width_px`) and Android `PerigeeDialogView`.
+    internal static func contentWidthPx(viewportWidthPx: Int32, scale: CGFloat) -> Int32 {
+        guard viewportWidthPx > 0, scale.isFinite, scale > 0 else { return 0 }
+        let wPt = CGFloat(viewportWidthPx) / scale
+        let maxW = min(max(wPt - 48, 240), 560)
+        let cardW = min(maxW, max(wPt - 32, 0))
+        let contentPt = min(max(cardW - 48, 0), 512)
+        return min(max(Int32((contentPt * scale).rounded()), 0), viewportWidthPx)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -119,7 +131,7 @@ public final class PerigeeDialogView: UIView {
     public override func layoutSubviews() {
         super.layoutSubviews()
         scrimButton.frame = bounds
-        let maxW = min(max(bounds.width - 48, 240), 540)
+        let maxW = min(max(bounds.width - 48, 240), 560)
         let cardW = min(maxW, max(bounds.width - 32, 0))
         let pad: CGFloat = 24
         let titleH: CGFloat = currentProps.title.isEmpty ? 0 : 34

@@ -589,6 +589,9 @@ internal object ViewVectorIcons {
         "calendar-sync" to "M11 10v4h4 M11 14l1.535-1.605a5 5 0 0 1 8 1.5 M16 2v4 M21 18l-1.535 1.605a5 5 0 0 1-8-1.5 M21 22v-4h-4 M21 8.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4.3 M3 10h4 M8 2v4",
         "hash" to "M4 9h16 M4 15h16 M10 3L8 21 M16 3l-2 18",
         "award" to "M15.477 12.89l1.515 8.526a.5.5 0 0 1-.81.47l-3.58-2.687a1 1 0 0 0-1.197 0l-3.586 2.686a.5.5 0 0 1-.81-.469l1.514-8.526 M18 8a6 6 0 1 1-12 0 6 6 0 0 1 12 0Z",
+        "at-sign" to "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
+        "inbox" to "M22 12h-6l-2 3h-4l-2-3H2 M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z",
+        "rotate-cw" to "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8 M21 3v5h-5",
     )
 
     private val BUILTIN_LUCIDE_COMMANDS: Map<String, List<SvgPathCommand>> by lazy {
@@ -612,7 +615,7 @@ internal object ViewVectorIcons {
         "message-square", "plug", "unplug", "square-activity", "radio", "github", "instagram",
         "edit", "pen-line", "menu", "more", "ellipsis", "trash", "copy", "send", "bookmark",
         "map-pin", "briefcase", "flask", "flask-conical", "flame", "camera", "list", "list-todo",
-        "bed", "party-popper", "flag", "cloud-off", "hash", "award",
+        "bed", "party-popper", "flag", "cloud-off", "hash", "award", "at-sign", "inbox", "rotate-cw",
     )
 
     fun draw(

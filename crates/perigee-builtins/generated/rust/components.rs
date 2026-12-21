@@ -1426,6 +1426,7 @@ pub mod sheet {
     pub const SHOW_DRAG_HANDLE: PropId = PropId(4);
     pub const SCRIM_COLOR: PropId = PropId(5);
     pub const CONTAINER_COLOR: PropId = PropId(6);
+    pub const EXPANDABLE: PropId = PropId(7);
     pub const ON_DISMISS: EventId = EventId(1);
     pub const ON_BACK_BLOCKED: EventId = EventId(2);
 
@@ -1433,7 +1434,7 @@ pub mod sheet {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x7cc3768ab92aad47,
+            fingerprint: 0x14cd3cf73c7a30af,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "open", Kind::Bool).paint().default(PropValue::Bool(false)),
@@ -1442,6 +1443,7 @@ pub mod sheet {
                 PropSpec::new(4, "show_drag_handle", Kind::Bool).paint().default(PropValue::Bool(true)),
                 PropSpec::new(5, "scrim_color", Kind::Color).paint(),
                 PropSpec::new(6, "container_color", Kind::Color).paint(),
+                PropSpec::new(7, "expandable", Kind::Bool).paint().default(PropValue::Bool(false)),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_dismiss".into(), payload: vec![], positional: false },

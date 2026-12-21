@@ -163,6 +163,9 @@ public enum PerigeeIcons {
         case "radio": ("dot.radiowaves.left.and.right", "dot.radiowaves.left.and.right")
         case "hash": ("number", "number")
         case "award": ("rosette", "rosette")
+        case "at-sign": ("at", "at")
+        case "inbox": ("tray", "tray.fill")
+        case "rotate-cw": ("arrow.clockwise", "arrow.clockwise")
         default: nil
         }
         guard let pair else { return nil }
@@ -189,6 +192,9 @@ public enum PerigeeIcons {
         "calendar-sync": "M11 10v4h4 M11 14l1.535-1.605a5 5 0 0 1 8 1.5 M16 2v4 M21 18l-1.535 1.605a5 5 0 0 1-8-1.5 M21 22v-4h-4 M21 8.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4.3 M3 10h4 M8 2v4",
         "hash": "M4 9h16 M4 15h16 M10 3L8 21 M16 3l-2 18",
         "award": "M15.477 12.89l1.515 8.526a.5.5 0 0 1-.81.47l-3.58-2.687a1 1 0 0 0-1.197 0l-3.586 2.686a.5.5 0 0 1-.81-.469l1.514-8.526 M18 8a6 6 0 1 1-12 0 6 6 0 0 1 12 0Z",
+        "at-sign": "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
+        "inbox": "M22 12h-6l-2 3h-4l-2-3H2 M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z",
+        "rotate-cw": "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8 M21 3v5h-5",
     ]
 
     @MainActor

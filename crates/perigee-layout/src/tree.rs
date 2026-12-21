@@ -161,6 +161,37 @@ impl Layout {
             .is_some_and(|spec| matches!(spec.measure, Measure::Island(_)))
     }
 
+    /// True for full-window modal overlays (`@perigee/sheet`, `@perigee/dialog`) that always size
+    /// and present against the root surface viewport even when nested inside a smaller parent or
+    /// another modal.
+    fn is_window_modal(&self, kind: ComponentId) -> bool {
+        self.components.get(kind).is_some_and(|spec| {
+            matches!(spec.measure, Measure::Overlay)
+                && matches!(spec.name.as_ref(), "@perigee/sheet" | "@perigee/dialog")
+        })
+    }
+
+    fn is_window_modal_node(&self, id: NodeId) -> bool {
+        self.nodes
+            .get(&id)
+            .is_some_and(|node| self.is_window_modal(node.kind))
+    }
+
+    /// Computes the horizontal content width in physical pixels for `@perigee/dialog`, matching
+    /// `PerigeeDialogView` on Android and iOS (`cardW = min(clamp(w - 48dp, 240dp, 560dp), w - 32dp)`,
+    /// `contentW = clamp(cardW - 48dp, 0, 512dp)`).
+    fn dialog_content_width_px(viewport_w_px: i32, density: f32) -> i32 {
+        if viewport_w_px <= 0 || !density.is_finite() || density <= 0.0 {
+            return 0;
+        }
+        let d = f64::from(density);
+        let w_dp = f64::from(viewport_w_px) / d;
+        let max_w = (w_dp - 48.0).clamp(240.0, 560.0);
+        let card_w = max_w.min((w_dp - 32.0).max(0.0));
+        let content_w_dp = (card_w - 48.0).clamp(0.0, 512.0);
+        snap::nearest(content_w_dp * d).clamp(0, viewport_w_px)
+    }
+
     /// Returns a `Place` for every rectangle that changed, parents first. The changes count as
     /// taken even after a fault, so never pass them again.
     pub fn apply(&mut self, changes: &Changes, env: &Env, text: &dyn TextPort) -> Result<Vec<Op>> {
@@ -289,14 +320,40 @@ impl Layout {
     }
 
     fn attach(&mut self, parent: NodeId, id: NodeId, index: u32) -> Result<()> {
-        let child = self.node(id)?.taffy;
-        let (above, children) = self.parent(parent)?;
+        let (child, is_modal) = {
+            let node = self.node(id)?;
+            (node.taffy, self.is_window_modal(node.kind))
+        };
         let index = index as usize;
-        if index > children.len() {
-            return Err(LayoutFault::UnknownNode(id));
+        if is_modal {
+            let (_, children) = self.parent(parent)?;
+            if index > children.len() {
+                return Err(LayoutFault::UnknownNode(id));
+            }
+            children.insert(index, id);
+            self.taffy
+                .add_child(self.surface, child)
+                .expect("surface accepts portaled modal");
+        } else {
+            let taffy_index = {
+                let children: &[NodeId] = if parent == NodeId::SURFACE {
+                    &self.roots
+                } else {
+                    &self.node(parent)?.children
+                };
+                if index > children.len() {
+                    return Err(LayoutFault::UnknownNode(id));
+                }
+                children[..index]
+                    .iter()
+                    .filter(|&&c| !self.is_window_modal_node(c))
+                    .count()
+            };
+            let (above, children) = self.parent(parent)?;
+            children.insert(index, id);
+            (self.taffy.insert_child_at_index(above, taffy_index, child))
+                .expect("the lists are the same");
         }
-        children.insert(index, id);
-        (self.taffy.insert_child_at_index(above, index, child)).expect("the lists are the same");
         self.node_mut(id)?.parent = parent;
         // Its style depends on the parent.
         self.pending.insert(id);
@@ -304,25 +361,33 @@ impl Layout {
     }
 
     fn detach(&mut self, id: NodeId) -> Result<()> {
-        let (parent, child) = (self.node(id)?.parent, self.node(id)?.taffy);
+        let (parent, child, is_modal) = {
+            let node = self.node(id)?;
+            (node.parent, node.taffy, self.is_window_modal(node.kind))
+        };
         let (above, children) = self.parent(parent)?;
         let at = children.iter().position(|child| *child == id);
         children.remove(at.ok_or(LayoutFault::UnknownNode(id))?);
-        (self.taffy.remove_child(above, child)).expect("the lists are the same");
+        let taffy_parent = if is_modal { self.surface } else { above };
+        (self.taffy.remove_child(taffy_parent, child)).expect("the lists are the same");
         Ok(())
     }
 
     /// Taffy forgets only the node it is given, so every node below has to be named too.
     fn drop_branch(&mut self, id: NodeId) {
         let mut doomed = vec![id];
-        while let Some(id) = doomed.pop() {
-            self.pending.remove(&id);
-            self.islands.remove(&id);
-            self.invalidated_islands.remove(&id);
-            self.waiting.remove(&id);
-            self.capped.remove(&id);
-            self.dirty_texts.remove(&id);
-            if let Some(node) = self.nodes.remove(&id) {
+        while let Some(cur) = doomed.pop() {
+            self.pending.remove(&cur);
+            self.islands.remove(&cur);
+            self.invalidated_islands.remove(&cur);
+            self.waiting.remove(&cur);
+            self.capped.remove(&cur);
+            self.dirty_texts.remove(&cur);
+            if let Some(node) = self.nodes.remove(&cur) {
+                // Descendant window modals were attached directly to `self.surface` in Taffy.
+                if cur != id && self.is_window_modal(node.kind) {
+                    let _ = self.taffy.remove_child(self.surface, node.taffy);
+                }
                 doomed.extend(node.children);
                 (self.taffy.remove(node.taffy)).expect("every node has its own in Taffy");
             }
@@ -422,6 +487,17 @@ impl Layout {
                         .extend(self.islands.iter().copied());
                     self.pending.extend(self.islands.iter().copied());
                 }
+                let dialogs: Vec<NodeId> = self
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| {
+                        self.components
+                            .get(node.kind)
+                            .is_some_and(|spec| spec.name.as_ref() == "@perigee/dialog")
+                    })
+                    .map(|(id, _)| *id)
+                    .collect();
+                self.pending.extend(dialogs);
                 let texts: Vec<NodeId> = self
                     .nodes
                     .iter()
@@ -508,8 +584,20 @@ impl Layout {
         let controls = Controls { id, now };
         let (taffy, flow, node_parent) = (node.taffy, props.flow(), node.parent);
         let (leaf, frame) = match &spec.measure {
-            Measure::Container | Measure::Overlay | Measure::Scroll { .. } => {
-                (None, Edges::default())
+            Measure::Container | Measure::Scroll { .. } => (None, Edges::default()),
+            Measure::Overlay => {
+                let frame = if spec.name.as_ref() == "@perigee/dialog" {
+                    let content_w = Self::dialog_content_width_px(now.area.w, now.density);
+                    Edges {
+                        start: 0,
+                        top: 0,
+                        end: (now.area.w - content_w).max(0),
+                        bottom: 0,
+                    }
+                } else {
+                    Edges::default()
+                };
+                (None, frame)
             }
             Measure::FramedContainer(frame) => (None, controls.container_frame(&props, frame)?),
             Measure::Fixed(metric) => {
@@ -1152,32 +1240,60 @@ impl Layout {
         while let Some((id, parent)) = next.pop() {
             let node = self.node(id)?;
             let layout = self.taffy.layout(node.taffy).expect("the node exists");
-            let parent = &mut above[parent];
-            let x = parent.x.child(layout.location.x, layout.size.width)?;
-            let y = parent.y.child(layout.location.y, layout.size.height)?;
-            (parent.x.last, parent.y.last) = (x.end, y.end);
-            let rect = PxRect {
-                x: x.start_px.saturating_sub(parent.x.start_px),
-                y: y.start_px.saturating_sub(parent.y.start_px),
-                w: x.end.px.saturating_sub(x.start_px).max(0),
-                h: y.end.px.saturating_sub(y.start_px).max(0),
+            let is_modal = self.is_window_modal(node.kind);
+            let (x, y, rect) = if is_modal {
+                // Window modals are portaled directly onto the root surface so nested modals
+                // fill the viewport and never perturb their logical parent's flow or scroll bounds.
+                let surface_x = Axis {
+                    start: above[0].x.start,
+                    start_px: above[0].x.start_px,
+                    end: Edge::default(),
+                    last: Edge::default(),
+                };
+                let surface_y = Axis {
+                    start: above[0].y.start,
+                    start_px: above[0].y.start_px,
+                    end: Edge::default(),
+                    last: Edge::default(),
+                };
+                let x = surface_x.child(layout.location.x, layout.size.width)?;
+                let y = surface_y.child(layout.location.y, layout.size.height)?;
+                let rect = PxRect {
+                    x: x.start_px.saturating_sub(surface_x.start_px),
+                    y: y.start_px.saturating_sub(surface_y.start_px),
+                    w: x.end.px.saturating_sub(x.start_px).max(0),
+                    h: y.end.px.saturating_sub(y.start_px).max(0),
+                };
+                (x, y, rect)
+            } else {
+                let parent = &mut above[parent];
+                let x = parent.x.child(layout.location.x, layout.size.width)?;
+                let y = parent.y.child(layout.location.y, layout.size.height)?;
+                (parent.x.last, parent.y.last) = (x.end, y.end);
+                let rect = PxRect {
+                    x: x.start_px.saturating_sub(parent.x.start_px),
+                    y: y.start_px.saturating_sub(parent.y.start_px),
+                    w: x.end.px.saturating_sub(x.start_px).max(0),
+                    h: y.end.px.saturating_sub(y.start_px).max(0),
+                };
+                let whole = |length: f32| snap::nearest(length.into());
+                if let Some(scroll) = parent.scroll
+                    && let (_, Placed { content, .. }) = &mut places[scroll]
+                    && let Some((width, height)) = content
+                {
+                    *width = (*width).max(
+                        rect.x
+                            .saturating_add(rect.w)
+                            .saturating_add(whole(layout.margin.right)),
+                    );
+                    *height = (*height).max(
+                        rect.y
+                            .saturating_add(rect.h)
+                            .saturating_add(whole(layout.margin.bottom)),
+                    );
+                }
+                (x, y, rect)
             };
-            let whole = |length: f32| snap::nearest(length.into());
-            if let Some(scroll) = parent.scroll
-                && let (_, Placed { content, .. }) = &mut places[scroll]
-                && let Some((width, height)) = content
-            {
-                *width = (*width).max(
-                    rect.x
-                        .saturating_add(rect.w)
-                        .saturating_add(whole(layout.margin.right)),
-                );
-                *height = (*height).max(
-                    rect.y
-                        .saturating_add(rect.h)
-                        .saturating_add(whole(layout.margin.bottom)),
-                );
-            }
             let spec = self.components.get(node.kind);
             let scrolls = spec.is_some_and(|it| matches!(it.measure, Measure::Scroll { .. }));
             let scroll = scrolls.then_some(places.len());

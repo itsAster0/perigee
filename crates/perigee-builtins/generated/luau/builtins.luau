@@ -2653,6 +2653,8 @@ export type SheetProps = {
 	read scrim_color: component.Value<component.Color?>?,
 	-- Optional override for the sheet surface color.
 	read container_color: component.Value<component.Color?>?,
+	-- When true on a medium-detent sheet, allows upward dragging (including nested scroll handoff) to expand to large detent.
+	read expandable: component.Value<boolean?>?,
 	read on_dismiss: (() -> ())?,
 	read on_back_blocked: (() -> ())?,
 	read style: component.Value<SheetStyle>?,
@@ -4231,7 +4233,7 @@ return table.freeze({
 	}) :: (SegmentedProps) -> component.Node,
 	Sheet = component.define({
 		name = "@perigee/sheet",
-		fingerprint = "7cc3768ab92aad47",
+		fingerprint = "14cd3cf73c7a30af",
 		children = "many",
 		props = {
 			open = { 1 },
@@ -4240,6 +4242,7 @@ return table.freeze({
 			show_drag_handle = { 4 },
 			scrim_color = { 5 },
 			container_color = { 6 },
+			expandable = { 7 },
 		},
 		required = {  },
 		style = _style_2,

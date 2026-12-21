@@ -268,14 +268,12 @@ open class PerigeeDialogView(context: Context) : PerigeeCanvasGroup(context) {
         val titleOffset = if (props.title.isNotEmpty()) (44f * hostDensity).roundToInt() else 0
         val ox = cardRect.left.roundToInt() + pad
         val oy = cardRect.top.roundToInt() + pad + titleOffset
+        val contentW = (cardRect.width() - pad * 2f).roundToInt().coerceAtLeast(0)
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             val lp = child.layoutParams as? LayoutParams ?: continue
-            val cl = ox + lp.rect.x
-            val ct = oy + lp.rect.y
-            val cw = lp.rect.width.coerceAtLeast(0)
-            val ch = lp.rect.height.coerceAtLeast(0)
-            child.layout(cl, ct, cl + cw, ct + ch)
+            val bounds = resolveChildBounds(lp.rect, contentW, rtlMirror)
+            child.layout(ox + bounds.left, oy + bounds.top, ox + bounds.right, oy + bounds.bottom)
         }
     }
 
@@ -305,7 +303,10 @@ open class PerigeeDialogView(context: Context) : PerigeeCanvasGroup(context) {
             val maxW = (cardRect.width() - pad * 2f).coerceAtLeast(0f)
             canvas.drawText(ellipsizePaintText(props.title, titlePaint, maxW), cardRect.left + pad, baseline, titlePaint)
         }
+        val save = canvas.save()
+        canvas.clipRect(cardRect)
         super.dispatchDraw(canvas)
+        canvas.restoreToCount(save)
     }
 }
 

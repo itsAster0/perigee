@@ -12,6 +12,8 @@ import android.text.TextPaint
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.window.BackEvent
 import android.window.OnBackAnimationCallback
 import android.window.OnBackInvokedCallback
@@ -74,17 +76,27 @@ class LocalViewBackDispatcher : ViewBackDispatcher {
     private var nextOrder: Long = 0L
     private var inFlight: Entry? = null
 
+    /** Notified whenever [hasActiveCallback] transitions between `false` and `true`. */
+    var onActiveStateChanged: ((Boolean) -> Unit)? = null
+
     val activeCallbackCount: Int get() = entries.size
     val hasActiveCallback: Boolean get() = entries.isNotEmpty()
 
     override fun register(priority: Int, callback: ViewBackCallback): ViewBackRegistration {
+        val wasActive = entries.isNotEmpty()
         val entry = Entry(priority, nextOrder++, callback)
         entries += entry
+        if (!wasActive) {
+            onActiveStateChanged?.invoke(true)
+        }
         return ViewBackRegistration {
             if (inFlight === entry) {
                 inFlight = null
             }
-            entries.remove(entry)
+            val removed = entries.remove(entry)
+            if (removed && entries.isEmpty()) {
+                onActiveStateChanged?.invoke(false)
+            }
         }
     }
 
@@ -140,17 +152,64 @@ private fun findEnclosingSurface(view: View): PerigeeViewSurface? {
 }
 
 /**
- * Bridges a live Android [View] to BOTH Android's native [OnBackInvokedDispatcher] (API 33+, with
- * full [OnBackAnimationCallback] on API 34+) AND the enclosing [PerigeeViewSurface.backDispatcher]
- * (API 28-32 fallback and programmatic host dispatch).
+ * Bridges a single [PerigeeViewSurface.backDispatcher] to Android's platform
+ * `OnBackInvokedDispatcher` (API 33+, with `OnBackAnimationCallback` on API 34+), ensuring
+ * strict deterministic priority + LIFO topmost-only dismissal across multiple open modals/stacks.
+ */
+internal fun registerSurfacePlatformBackBridge(
+    view: View,
+    dispatcher: LocalViewBackDispatcher,
+): ViewBackRegistration? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+    val platformDispatcher = runCatching {
+        view.findOnBackInvokedDispatcher() ?: findHostActivity(view.context)?.onBackInvokedDispatcher
+    }.getOrNull() ?: return null
+    val nativeCallback: OnBackInvokedCallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        object : OnBackAnimationCallback {
+            override fun onBackStarted(backEvent: BackEvent) {
+                dispatcher.beginPredictiveBack()
+            }
+
+            override fun onBackProgressed(backEvent: BackEvent) {
+                dispatcher.progressPredictiveBack(backEvent.progress)
+            }
+
+            override fun onBackInvoked() {
+                dispatcher.commitPredictiveBack()
+            }
+
+            override fun onBackCancelled() {
+                dispatcher.cancelPredictiveBack()
+            }
+        }
+    } else {
+        OnBackInvokedCallback {
+            dispatcher.commitPredictiveBack()
+        }
+    }
+    return runCatching {
+        platformDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_OVERLAY, nativeCallback)
+        ViewBackRegistration {
+            runCatching { platformDispatcher.unregisterOnBackInvokedCallback(nativeCallback) }
+        }
+    }.getOrNull()
+}
+
+/**
+ * Bridges a live Android [View] to the enclosing [PerigeeViewSurface.backDispatcher] (which owns
+ * a single deterministic LIFO bridge to Android's `OnBackInvokedDispatcher` on API 33+/34+ and
+ * handles API 28-32 fallback). Falls back to direct platform registration only when hosted outside
+ * a [PerigeeViewSurface].
  */
 internal class AndroidViewBackDispatcher(private val view: View) : ViewBackDispatcher {
     override fun register(priority: Int, callback: ViewBackCallback): ViewBackRegistration {
-        val localReg = findEnclosingSurface(view)?.backDispatcher?.register(priority, callback)
+        val surface = findEnclosingSurface(view)
+        if (surface != null) {
+            return surface.backDispatcher.register(priority, callback)
+        }
         val platformReg = registerPlatform(priority, callback)
         return ViewBackRegistration {
             platformReg?.unregister()
-            localReg?.unregister()
         }
     }
 
@@ -1074,6 +1133,30 @@ internal class ViewSheetBackHandler(
     }
 }
 
+/**
+ * Computes the clamped visible content frame inside a modal sheet surface below its drag handle so
+ * children (including `ui.Scroll({ style = { grow = 1 } })`) size to the visible sheet viewport
+ * rather than extending below the bottom of the screen.
+ */
+internal fun computeSheetContentFrame(
+    parentHeight: Int,
+    detent: SheetDetent,
+    handleReservePx: Int,
+    childRect: PxRect,
+): PxRect {
+    if (parentHeight <= 0) return childRect
+    val baseTop = when (detent) {
+        SheetDetent.Large -> (parentHeight * 0.12f).roundToInt()
+        SheetDetent.Medium -> (parentHeight * 0.45f).roundToInt()
+        SheetDetent.Fit -> (parentHeight * 0.55f).roundToInt()
+    }.coerceIn(0, parentHeight)
+    val contentTop = (baseTop + handleReservePx.coerceAtLeast(0)).coerceIn(0, parentHeight)
+    val availableH = (parentHeight - contentTop).coerceAtLeast(0)
+    val clampedY = childRect.y.coerceIn(0, availableH)
+    val clampedH = childRect.height.coerceAtMost((availableH - clampedY).coerceAtLeast(0))
+    return PxRect(childRect.x, contentTop + clampedY, childRect.width, clampedH)
+}
+
 /** Retained View for `@perigee/sheet` rendering a modal scrim and detented bottom sheet surface. */
 open class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
     protected var props: SheetProps = SheetCodec.initial
@@ -1082,10 +1165,13 @@ open class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
     private val backHandler = ViewSheetBackHandler(::applyPredictiveProgress)
     private var predictiveProgress: Float = 0f
     private var openProgress: Float = 0f
+    private var expandedToLarge: Boolean = false
     private var dragOffsetPx: Float = 0f
     private var dragStartY: Float = -1f
+    private var interceptDownY: Float = -1f
     private var isDraggingSheet: Boolean = false
     private var openAnimator: android.animation.ValueAnimator? = null
+    private val touchSlop: Float = ViewConfiguration.get(context).scaledTouchSlop.toFloat().coerceAtLeast(8f)
 
     protected val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -1102,15 +1188,30 @@ open class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
         setWillNotDraw(false)
     }
 
+    internal fun effectiveDetent(): SheetDetent =
+        if (props.detent == SheetDetent.Medium && props.expandable && expandedToLarge) {
+            SheetDetent.Large
+        } else {
+            props.detent
+        }
+
     open fun bindSheet(node: ViewNodeScope<SheetProps>) {
         val wasOpen = props.open
-        val detentChanged = props.detent != node.props.detent || wasOpen != node.props.open
+        val prevDetent = effectiveDetent()
+        val detentPropChanged = props.detent != node.props.detent ||
+            wasOpen != node.props.open ||
+            props.showDragHandle != node.props.showDragHandle
         boundNode = node
         props = node.props
+        if (!props.open || !props.expandable || props.detent != SheetDetent.Medium) {
+            expandedToLarge = false
+        }
         if (props.open && !wasOpen) {
             visibility = View.VISIBLE
             dragOffsetPx = 0f
             animateOpenProgress(1f)
+            // Detach first so reopening always moves this sheet to the top of the LIFO back stack.
+            backHandler.detach()
         } else if (!props.open) {
             openAnimator?.cancel()
             openAnimator = null
@@ -1124,7 +1225,7 @@ open class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
         applySharedStyle(node.shared, node.theme, node.density)
         applyViewAccessibility(this, resolveAccessibilityMetadata(node.shared, density = node.density))
         backHandler.sync(node, backDispatcher, attached = isAttachedToWindow)
-        if (detentChanged) {
+        if (detentPropChanged || prevDetent != effectiveDetent()) {
             requestLayout()
         }
     }
@@ -1173,19 +1274,49 @@ open class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
 
     protected open fun contentHandleReserveDp(): Float = 20f
 
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(0)
+        val h = MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(0)
+        setMeasuredDimension(w, h)
+        val handleReservePx = (contentHandleReserveDp() * hostDensity).roundToInt()
+        val detent = effectiveDetent()
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            val lp = child.layoutParams as? LayoutParams ?: continue
+            val constrained = computeSheetContentFrame(h, detent, handleReservePx, lp.rect)
+            val cw = constrained.width.coerceAtLeast(0)
+            val ch = constrained.height.coerceAtLeast(0)
+            if (lp.needsNativeMeasure || child.measuredWidth != cw || child.measuredHeight != ch || child.isLayoutRequested) {
+                child.measure(
+                    MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(ch, MeasureSpec.EXACTLY),
+                )
+            }
+        }
+    }
+
     override fun layoutManagedChildren(parentWidth: Int) {
-        val contentOffsetY = if (height > 0) (baseSheetTopPx() + contentHandleReserveDp() * hostDensity).roundToInt() else 0
+        val handleReservePx = (contentHandleReserveDp() * hostDensity).roundToInt()
+        val detent = effectiveDetent()
         val verticalShift = sheetVerticalOffsetPx()
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             val lp = child.layoutParams as? LayoutParams ?: continue
-            val shifted = PxRect(lp.rect.x, lp.rect.y + contentOffsetY, lp.rect.width, lp.rect.height)
-            val bounds = resolveChildBounds(shifted, parentWidth, rtlMirror)
+            val constrained = computeSheetContentFrame(height, detent, handleReservePx, lp.rect)
+            val bounds = resolveChildBounds(constrained, parentWidth, rtlMirror)
             child.layout(bounds.left, bounds.top, bounds.right, bounds.bottom)
             if (child.translationY != verticalShift) {
                 child.translationY = verticalShift
             }
         }
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        if (!props.open) return
+        val save = canvas.save()
+        canvas.clipRect(0f, sheetTopPx(), width.toFloat(), height.toFloat())
+        super.dispatchDraw(canvas)
+        canvas.restoreToCount(save)
     }
 
     internal fun unbindBack() {
@@ -1220,7 +1351,7 @@ open class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
 
     protected fun baseSheetTopPx(): Float {
         val h = height.toFloat()
-        return when (props.detent) {
+        return when (effectiveDetent()) {
             SheetDetent.Large -> h * 0.12f
             SheetDetent.Medium -> h * 0.45f
             SheetDetent.Fit -> h * 0.55f
@@ -1233,24 +1364,86 @@ open class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
         return (predictiveProgress * (h - baseTop) * 0.18f).coerceIn(0f, (h - baseTop).coerceAtLeast(0f))
     }
 
+    private fun minDragOffsetPx(): Float =
+        if (props.expandable && props.detent == SheetDetent.Medium && !expandedToLarge) {
+            (height * 0.12f - baseSheetTopPx()).coerceAtMost(0f)
+        } else {
+            0f
+        }
+
     protected fun sheetVerticalOffsetPx(): Float {
         val h = height.toFloat()
         val sheetHeight = (h - baseSheetTopPx()).coerceAtLeast(0f)
         val openOffset = sheetHeight * (1f - openProgress)
-        return (openOffset + predictiveShiftPx() + dragOffsetPx).coerceAtLeast(0f)
+        return (openOffset + predictiveShiftPx() + dragOffsetPx).coerceIn(minDragOffsetPx(), sheetHeight)
     }
 
     protected fun sheetTopPx(): Float =
         (baseSheetTopPx() + sheetVerticalOffsetPx()).coerceIn(0f, height.toFloat())
+
+    private fun hasScrollableChildAt(view: View, x: Float, y: Float, direction: Int): Boolean {
+        if (view.visibility != View.VISIBLE) return false
+        if (view !== this && view.canScrollVertically(direction)) return true
+        if (view is ViewGroup) {
+            for (i in view.childCount - 1 downTo 0) {
+                val child = view.getChildAt(i)
+                val cx = x - child.left - child.translationX + view.scrollX
+                val cy = y - child.top - child.translationY + view.scrollY
+                if (cx >= 0f && cx < child.width && cy >= 0f && cy < child.height) {
+                    if (hasScrollableChildAt(child, cx, cy, direction)) return true
+                }
+            }
+        }
+        return false
+    }
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        if (!props.open) return false
+        val top = sheetTopPx()
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                interceptDownY = event.y
+                isDraggingSheet = false
+                if (event.y < top) {
+                    return true
+                }
+                if (event.y <= top + (contentHandleReserveDp() + 12f) * hostDensity) {
+                    dragStartY = event.y
+                    return false
+                }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (interceptDownY >= top) {
+                    val dy = event.y - interceptDownY
+                    // Upward swipe inside an expandable medium sheet expands it to large before scrolling.
+                    if (dy < -touchSlop && props.expandable && props.detent == SheetDetent.Medium && !expandedToLarge) {
+                        dragStartY = event.y
+                        isDraggingSheet = true
+                        return true
+                    }
+                    // Downward swipe when nested scrollables are at top collapses or dismisses the sheet.
+                    if (dy > touchSlop && !hasScrollableChildAt(this, event.x, event.y, -1)) {
+                        dragStartY = event.y
+                        isDraggingSheet = true
+                        return true
+                    }
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                interceptDownY = -1f
+            }
+        }
+        return false
+    }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!props.open) return false
         val top = sheetTopPx()
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if (event.y >= top && event.y <= top + 48f * hostDensity) {
+                if (event.y >= top) {
                     dragStartY = event.y
-                    isDraggingSheet = true
+                    isDraggingSheet = false
                 } else {
                     dragStartY = -1f
                     isDraggingSheet = false
@@ -1258,8 +1451,14 @@ open class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
+                if (!isDraggingSheet && dragStartY >= 0f && kotlin.math.abs(event.y - dragStartY) > touchSlop) {
+                    isDraggingSheet = true
+                    dragStartY = event.y
+                }
                 if (isDraggingSheet && dragStartY >= 0f) {
-                    dragOffsetPx = (event.y - dragStartY).coerceAtLeast(0f)
+                    val minDrag = minDragOffsetPx()
+                    val maxDrag = (height.toFloat() - baseSheetTopPx()).coerceAtLeast(0f)
+                    dragOffsetPx = (event.y - dragStartY).coerceIn(minDrag, maxDrag)
                     applyChildVerticalShift()
                     invalidate()
                 }
@@ -1267,14 +1466,32 @@ open class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
             }
             MotionEvent.ACTION_UP -> {
                 if (isDraggingSheet) {
-                    val threshold = ((height - baseSheetTopPx()) * 0.25f).coerceAtLeast(48f * hostDensity)
-                    val shouldDismiss = dragOffsetPx >= threshold
+                    val expandThreshold = -48f * hostDensity
+                    val sheetHeight = (height - baseSheetTopPx()).coerceAtLeast(1f)
+                    val dismissThreshold = (sheetHeight * 0.25f).coerceAtLeast(48f * hostDensity)
+                    val drag = dragOffsetPx
                     isDraggingSheet = false
                     dragStartY = -1f
                     dragOffsetPx = 0f
+
+                    if (props.expandable && props.detent == SheetDetent.Medium && !expandedToLarge && drag <= expandThreshold) {
+                        expandedToLarge = true
+                        requestLayout()
+                        applyChildVerticalShift()
+                        invalidate()
+                        return true
+                    }
+                    if (expandedToLarge && drag >= 48f * hostDensity && drag < sheetHeight * 0.55f) {
+                        expandedToLarge = false
+                        requestLayout()
+                        applyChildVerticalShift()
+                        invalidate()
+                        return true
+                    }
+
                     applyChildVerticalShift()
                     invalidate()
-                    if (shouldDismiss) {
+                    if (drag >= dismissThreshold) {
                         boundNode?.let { handleViewSheetDismiss(props.canDismiss, it.emitter) }
                     }
                     return true

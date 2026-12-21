@@ -846,8 +846,12 @@ public final class UIKitNodeStore {
         )
     }
 
-    private static func childContainerWidthPx(for node: UIKitNode) -> Int32 {
-        max(node.place.rect.width, node.place.content?.width ?? 0)
+    private static func childContainerWidthPx(for node: UIKitNode, place: NodePlace? = nil, scale: CGFloat) -> Int32 {
+        let p = place ?? node.place
+        if node.view is PerigeeDialogView {
+            return PerigeeDialogView.contentWidthPx(viewportWidthPx: p.rect.width, scale: scale)
+        }
+        return max(p.rect.width, p.content?.width ?? 0)
     }
 
     private static func applyFrame(_ targetFrame: CGRect, to view: UIView) {
@@ -1423,8 +1427,8 @@ public final class UIKitNodeStore {
 
             let sizeOrContentChanged: Bool
             if !isNew {
-                let prevChildWidth = Self.childContainerWidthPx(for: node)
-                let nextChildWidth = max(draft.place.rect.width, draft.place.content?.width ?? 0)
+                let prevChildWidth = Self.childContainerWidthPx(for: node, scale: surroundings.scale)
+                let nextChildWidth = Self.childContainerWidthPx(for: node, place: draft.place, scale: surroundings.scale)
                 if surroundings.environment.rtl && prevChildWidth != nextChildWidth {
                     resizedParents.insert(node.id)
                 }
@@ -1485,8 +1489,8 @@ public final class UIKitNodeStore {
         if !staged.placeOnly.isEmpty {
             for (id, nextPlace) in staged.placeOnly {
                 guard let node = nodes[id] else { continue }
-                let prevChildWidth = Self.childContainerWidthPx(for: node)
-                let nextChildWidth = max(nextPlace.rect.width, nextPlace.content?.width ?? 0)
+                let prevChildWidth = Self.childContainerWidthPx(for: node, scale: effectiveSurroundings.scale)
+                let nextChildWidth = Self.childContainerWidthPx(for: node, place: nextPlace, scale: effectiveSurroundings.scale)
                 if effectiveSurroundings.environment.rtl && prevChildWidth != nextChildWidth {
                     resizedParents.insert(id)
                 }
@@ -1756,7 +1760,7 @@ public final class UIKitNodeStore {
                     parentView: container,
                     parentId: node.id,
                     nodes: node.children,
-                    parentWidthPx: Self.childContainerWidthPx(for: node),
+                    parentWidthPx: Self.childContainerWidthPx(for: node, scale: scale),
                     parentTheme: nodeTheme,
                     surroundings: surroundings,
                     forceAppearance: forceAppearance,

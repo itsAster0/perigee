@@ -491,9 +491,55 @@ internal fun inlineDrawingFor(node: ViewNode): ViewInlineDrawing? {
  * Uses only the public [ViewComponentBinding] hooks, so outside controls get the same recycling and
  * inline drawing as the built-ins.
  */
+internal fun isWindowModalNode(node: ViewNode, views: Map<Long, View>): Boolean {
+    val view = views[node.id] ?: return false
+    return view is PerigeeSheetView || view is PerigeeDialogView
+}
+
+/**
+ * Collects all window-modal nodes (`@perigee/sheet`, `@perigee/dialog`) in pre-order DFS order so
+ * nested modals always appear AFTER their ancestor modal in the surface modal overlay layer.
+ */
+internal fun collectWindowModalsDfs(
+    roots: List<ViewNode>,
+    isModal: (ViewNode) -> Boolean,
+    out: MutableList<ViewNode> = ArrayList(),
+): List<ViewNode> {
+    fun walk(nodes: List<ViewNode>) {
+        for (i in nodes.indices) {
+            val node = nodes[i]
+            if (isModal(node)) {
+                out.add(node)
+            }
+            if (node.children.isNotEmpty()) {
+                walk(node.children)
+            }
+        }
+    }
+    walk(roots)
+    return out
+}
+
+/** Filters out window-modal children that are portaled into the root modal overlay layer. */
+internal fun filterNonModalChildren(
+    children: List<ViewNode>,
+    isModal: (ViewNode) -> Boolean,
+): List<ViewNode> {
+    var hasModal = false
+    for (i in children.indices) {
+        if (isModal(children[i])) {
+            hasModal = true
+            break
+        }
+    }
+    if (!hasModal) return children
+    return children.filterNot(isModal)
+}
+
 internal class AndroidViewMountAdapter(
     private val context: Context,
     private val rootGroup: PerigeeCanvasGroup,
+    private val modalOverlayGroup: PerigeeCanvasGroup,
 ) : ViewMountAdapter {
     private val views = HashMap<Long, View>()
     private val pools = ViewRecyclePools<View>()
@@ -620,18 +666,20 @@ internal class AndroidViewMountAdapter(
         rtl: Boolean,
         revision: Long,
     ) {
+        val isModal: (ViewNode) -> Boolean = { node -> isWindowModalNode(node, views) }
         if (VIEW_SURFACE_ROOT in touchedParents) {
-            for (i in roots.indices) {
-                if (roots[i].binding.drawsInline) ensureView(roots[i])
+            val nonModalRoots = filterNonModalChildren(roots, isModal)
+            for (i in nonModalRoots.indices) {
+                if (nonModalRoots[i].binding.drawsInline) ensureView(nonModalRoots[i])
             }
-            rootGroup.syncChildNodes(roots, views, rtl, revision)
+            rootGroup.syncChildNodes(nonModalRoots, views, rtl, revision)
         }
         for (parentId in touchedParents) {
             if (parentId == VIEW_SURFACE_ROOT) continue
             val parentNode = nodesById[parentId] ?: continue
             val parentView = views[parentId] ?: continue
             val container = parentNode.binding.childContainer(parentView) ?: continue
-            val children = parentNode.children
+            val children = filterNonModalChildren(parentNode.children, isModal)
             if (container.acceptsInlineChildren && inlineAll(children)) {
                 inlineContainers[parentId] = container
                 container.setInlineChildren(children, rtl, revision)
@@ -647,6 +695,12 @@ internal class AndroidViewMountAdapter(
             }
             container.syncChildNodes(children, views, rtl, revision)
         }
+        // Portal all window modals (`@perigee/sheet`, `@perigee/dialog`) to the root overlay group
+        // in pre-order DFS order so nested modals always span the full window on top of outer modals.
+        val modals = collectWindowModalsDfs(roots, isModal)
+        if (modals.isNotEmpty() || modalOverlayGroup.childCount > 0) {
+            modalOverlayGroup.syncChildNodes(modals, views, rtl, revision)
+        }
     }
 
     override fun onPaletteOnlyUpdate(nodes: Collection<ViewNode>) {
@@ -660,6 +714,7 @@ internal class AndroidViewMountAdapter(
             bindingOf(node).updatePalette(view, node.scope)
         }
         rootGroup.invalidate()
+        modalOverlayGroup.invalidate()
     }
 
     override fun onNodeRemoved(node: ViewNode) {
@@ -677,6 +732,7 @@ internal class AndroidViewMountAdapter(
             bindingOf(node).destroyView(view, node.scope)
         }
         rootGroup.removeAllViews()
+        modalOverlayGroup.removeAllViews()
         views.clear()
         inlineContainers.clear()
         pools.clear()
@@ -693,6 +749,7 @@ class PerigeeViewSurface @JvmOverloads constructor(
     defStyleAttr: Int = 0,
 ) : FrameLayout(context, attrs, defStyleAttr) {
     val canvasGroup: PerigeeCanvasGroup = PerigeeCanvasGroup(context)
+    val modalOverlayGroup: PerigeeCanvasGroup = PerigeeCanvasGroup(context)
 
     /**
      * Local priority-ordered back dispatcher bridged automatically by [PerigeeStackView] and
@@ -718,7 +775,7 @@ class PerigeeViewSurface @JvmOverloads constructor(
         }
     }
 
-    private val mountAdapter = AndroidViewMountAdapter(context, canvasGroup)
+    private val mountAdapter = AndroidViewMountAdapter(context, canvasGroup, modalOverlayGroup)
     private var host: PerigeeViewHost? = null
     private var lease: PerigeeViewHost.ViewSurfaceLease? = null
     private var fallbackFactory: ((ViewSurfaceProblem) -> View)? = null
@@ -731,6 +788,7 @@ class PerigeeViewSurface @JvmOverloads constructor(
     private var paletteOverride: ViewPalette? = null
     private var lastSystemBarsDark: Boolean? = null
     private var motionObserver: ContentObserver? = null
+    private var platformBackBridge: ViewBackRegistration? = null
 
     private val hostStateListener: () -> Unit = { syncFallback() }
 
@@ -739,7 +797,12 @@ class PerigeeViewSurface @JvmOverloads constructor(
             canvasGroup,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
         )
+        addView(
+            modalOverlayGroup,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT),
+        )
         addView(frameSentinel, LayoutParams(1, 1))
+        backDispatcher.onActiveStateChanged = { syncPlatformBackBridge() }
     }
 
     /** Dispatches a host back press (API 28-32 fallback or programmatic dispatch). */
@@ -776,6 +839,7 @@ class PerigeeViewSurface @JvmOverloads constructor(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         registerMotionObserver()
+        syncPlatformBackBridge()
         if (host != null && lease == null) {
             startLease()
         }
@@ -784,10 +848,24 @@ class PerigeeViewSurface @JvmOverloads constructor(
     }
 
     override fun onDetachedFromWindow() {
+        platformBackBridge?.unregister()
+        platformBackBridge = null
         unregisterMotionObserver()
         lease?.end()
         lease = null
         super.onDetachedFromWindow()
+    }
+
+    private fun syncPlatformBackBridge() {
+        val wantBridge = isAttachedToWindow && backDispatcher.hasActiveCallback
+        if (!wantBridge) {
+            platformBackBridge?.unregister()
+            platformBackBridge = null
+            return
+        }
+        if (platformBackBridge == null) {
+            platformBackBridge = registerSurfacePlatformBackBridge(this, backDispatcher)
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -909,9 +987,11 @@ class PerigeeViewSurface @JvmOverloads constructor(
         if (currentProblem == null) {
             clearFallback()
             canvasGroup.visibility = View.VISIBLE
+            modalOverlayGroup.visibility = View.VISIBLE
             return
         }
         canvasGroup.visibility = View.GONE
+        modalOverlayGroup.visibility = View.GONE
         clearFallback()
         fallbackFactory?.invoke(currentProblem)?.let { view ->
             fallbackView = view
