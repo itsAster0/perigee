@@ -546,7 +546,8 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
         val pillR = capsule.height / 2f
 
         // Soft layered elevation shadow beneath the floating capsule.
-        val shadowAlpha = if (theme.palette.dark) 0.36f else 0.14f
+        val effectiveDark = theme.isEffectiveDark()
+        val shadowAlpha = if (effectiveDark) 0.36f else 0.14f
         shadowPaint.color = argbWithAlpha(0xFF000000.toInt(), shadowAlpha)
         shadowRect.set(
             pillRect.left + 2f * hostDensity,
@@ -578,7 +579,7 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
 
         // Theme-derived translucent active indicator pill with a subtle 1dp rim.
         val useAccentPill = theme.overrides(dev.perigee.api.ColorRole.Accent)
-        val activeStyle = resolveMaterial3TabActivePillStyle(tokens, useAccentPill, theme.palette.dark)
+        val activeStyle = resolveMaterial3TabActivePillStyle(tokens, useAccentPill, effectiveDark)
         val activePillInk = activeStyle.ink
 
         // Spring-animated full-pill active indicator with subtle horizontal stretch during motion.
@@ -1435,6 +1436,15 @@ class Material3ProgressView(context: Context) : PerigeeProgressView(context) {
         }
     }
 
+    override fun resolveIndicatorColors(): Pair<Int, Int> {
+        val tokens = Material3ColorTokens.resolve(themeScope)
+        val custom = props.color?.let(themeScope::resolve)
+        val active = custom ?: tokens.primary
+        val customTrack = props.trackColor?.let(themeScope::resolve)
+        val track = customTrack ?: if (custom != null) argbWithAlpha(custom, 0.22f) else tokens.secondaryContainer
+        return active to track
+    }
+
     override fun drawLinear(canvas: Canvas, w: Float, h: Float, activeColor: Int, trackColor: Int) {
         val strokeW = resolvedLinearStrokePx(Material3WavyPath.STROKE_WIDTH_DP, h).coerceAtLeast(2f)
         val centerY = h / 2f
@@ -1788,7 +1798,16 @@ class Material3SplitButtonView(context: Context) : PerigeeSplitButtonView(contex
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        val colors = resolveSplitButtonColors(props.variant, themeScope)
+        val tokens = Material3ColorTokens.resolve(themeScope)
+        val colors = when (props.variant) {
+            SplitButtonVariant.Filled -> ViewButtonColors(tokens.primary, tokens.onPrimary, null)
+            SplitButtonVariant.Tonal -> if (themeScope.overrides(ColorRole.Accent)) {
+                ViewButtonColors(tokens.primary, tokens.onPrimary, null)
+            } else {
+                ViewButtonColors(tokens.secondaryContainer, tokens.onSecondaryContainer, null)
+            }
+            SplitButtonVariant.Outlined -> ViewButtonColors(0x00000000, tokens.primary, tokens.outline)
+        }
         val fade = if (props.disabled) 0.38f else 1f
         val spec = Material3SplitButtonSizeSpec.of(props.size)
         val visualH = (spec.heightDp * hostDensity).coerceAtMost(h)

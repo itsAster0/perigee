@@ -356,11 +356,11 @@ open class PerigeeProgressView(context: Context) : View(context) {
         invalidate()
     }
 
-    protected fun resolveIndicatorColors(): Pair<Int, Int> {
+    protected open fun resolveIndicatorColors(): Pair<Int, Int> {
         val custom = props.color?.let(themeScope::resolve)
         val active = custom ?: themeScope.resolve(ColorRole.Accent, ColorPart.Fill)
         val customTrack = props.trackColor?.let(themeScope::resolve)
-        val track = customTrack ?: if (custom != null) argbWithAlpha(custom, 0.22f) else themeScope.palette.tonal
+        val track = customTrack ?: if (custom != null) argbWithAlpha(custom, 0.22f) else themeScope.resolve(ColorRole.Secondary, ColorPart.Fill)
         return active to track
     }
 

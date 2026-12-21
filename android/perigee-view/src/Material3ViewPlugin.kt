@@ -248,7 +248,7 @@ class Material3SurfaceView(context: Context) : PerigeeBoxView(context) {
         super.onDraw(canvas)
         val theme = themeScope ?: return
         if (sharedProps.background == null || width <= 0 || height <= 0) return
-        val tintAlpha = material3ElevationTintAlpha(sharedProps.elevation, theme.palette.dark)
+        val tintAlpha = material3ElevationTintAlpha(sharedProps.elevation, theme.isEffectiveDark())
         if (tintAlpha <= 0f) return
         val w = width.toFloat()
         val h = height.toFloat()
@@ -358,12 +358,16 @@ internal fun material3ButtonMetricKey(variant: ButtonVariant, size: ButtonSize):
  */
 internal fun resolveMaterial3ButtonColors(props: ButtonProps, theme: ViewTheme): ViewButtonColors {
     val tokens = Material3ColorTokens.resolve(theme)
-    val plain = resolveButtonColors(props, theme)
-    // `OutlinedButtonTokens.OutlineColor` is `outlineVariant` in Material 3 Expressive.
-    val base = if (props.variant == ButtonVariant.Outlined && !props.destructive && !theme.overrides(ColorRole.Accent)) {
-        plain.copy(border = tokens.outlineVariant)
-    } else {
-        plain
+    val base = when {
+        props.destructive -> resolveButtonColors(props, theme)
+        props.variant == ButtonVariant.Tonal && !theme.overrides(ColorRole.Accent) ->
+            ViewButtonColors(tokens.secondaryContainer, tokens.onSecondaryContainer, null)
+        props.variant == ButtonVariant.Outlined -> ViewButtonColors(
+            0x00000000,
+            tokens.primary,
+            if (!theme.overrides(ColorRole.Accent)) tokens.outlineVariant else tokens.outline,
+        )
+        else -> resolveButtonColors(props, theme)
     }
     if (props.destructive || !(props.toggle || props.checked)) return base
     return if (props.checked) {
@@ -768,9 +772,7 @@ class Material3SwitchView(context: Context) : View(context) {
         if (w <= 0f || h <= 0f) return
 
         val fade = if (props.disabled) 0.38f else 1f
-        val accent = themeScope.resolve(ColorRole.Accent, ColorPart.Fill)
-        val accentInk = themeScope.resolve(ColorRole.Accent, ColorPart.Ink)
-        val outline = themeScope.palette.outline
+        val colors = resolveMaterial3SwitchColors(props.checked, themeScope)
 
         val trackW = (52f * hostDensity).coerceAtMost(w)
         val trackH = (32f * hostDensity).coerceAtMost(h)
@@ -779,11 +781,11 @@ class Material3SwitchView(context: Context) : View(context) {
         val radius = trackH / 2f
 
         trackRect.set(left, top, left + trackW, top + trackH)
-        trackPaint.color = argbWithAlpha(if (props.checked) accent else themeScope.palette.tonal, fade)
+        trackPaint.color = argbWithAlpha(colors.track, fade)
         canvas.drawRoundRect(trackRect, radius, radius, trackPaint)
 
-        if (!props.checked) {
-            borderPaint.color = argbWithAlpha(outline, fade)
+        if (colors.border != null) {
+            borderPaint.color = argbWithAlpha(colors.border, fade)
             borderPaint.strokeWidth = 2f * hostDensity
             val inset = borderPaint.strokeWidth / 2f
             trackRect.set(left + inset, top + inset, left + trackW - inset, top + trackH - inset)
@@ -803,7 +805,7 @@ class Material3SwitchView(context: Context) : View(context) {
         val thumbCx = left + radius + thumbProgress * (trackW - trackH).coerceAtLeast(0f)
         val thumbCy = top + radius
 
-        thumbPaint.color = argbWithAlpha(if (props.checked) accentInk else outline, fade)
+        thumbPaint.color = argbWithAlpha(colors.thumb, fade)
         canvas.drawCircle(thumbCx, thumbCy, thumbRadius, thumbPaint)
 
         if (props.checked) {
@@ -812,10 +814,40 @@ class Material3SwitchView(context: Context) : View(context) {
             checkPath.moveTo(thumbCx - s * 0.75f, thumbCy + s * 0.05f)
             checkPath.lineTo(thumbCx - s * 0.15f, thumbCy + s * 0.65f)
             checkPath.lineTo(thumbCx + s * 0.8f, thumbCy - s * 0.55f)
-            iconPaint.color = argbWithAlpha(accent, fade)
+            iconPaint.color = argbWithAlpha(colors.icon, fade)
             iconPaint.strokeWidth = (2f * hostDensity).coerceAtLeast(1.5f)
             canvas.drawPath(checkPath, iconPaint)
         }
+    }
+}
+
+internal data class Material3SwitchColors(
+    val track: Int,
+    val border: Int?,
+    val thumb: Int,
+    val icon: Int,
+)
+
+/**
+ * Material 3 Expressive switch colors (`SwitchTokens`): checked track uses `primary`, unchecked
+ * track uses `surfaceContainerHighest` with `outline` border & thumb.
+ */
+internal fun resolveMaterial3SwitchColors(checked: Boolean, theme: ViewTheme): Material3SwitchColors {
+    val tokens = Material3ColorTokens.resolve(theme)
+    return if (checked) {
+        Material3SwitchColors(
+            track = tokens.primary,
+            border = null,
+            thumb = tokens.onPrimary,
+            icon = tokens.primary,
+        )
+    } else {
+        Material3SwitchColors(
+            track = tokens.surfaceContainerHighest,
+            border = tokens.outline,
+            thumb = tokens.outline,
+            icon = tokens.primary,
+        )
     }
 }
 

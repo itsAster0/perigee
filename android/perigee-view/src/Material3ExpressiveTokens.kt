@@ -188,27 +188,41 @@ data class Material3ColorTokens(
         )
 
         /**
-         * Resolves exact M3 Expressive tokens for [theme], deriving the tonal container ladder
-         * smoothly whenever an app applies a custom `ui.Theme` surface or accent override.
+         * Resolves exact M3 Expressive tokens for [theme], deriving effective light/dark polarity
+         * from `surface` luminance when `ColorRole.Surface` is overridden, honoring explicit role
+         * overrides (`Secondary`, `Tertiary`, `SurfaceLowest`..`SurfaceHighest`, `Outline`), and
+         * deriving the remaining tonal container ladder smoothly from `surface` and `primary`.
          */
         fun resolve(theme: ViewTheme): Material3ColorTokens {
-            val dark = theme.palette.dark
+            val dark = theme.isEffectiveDark()
+            val polarityFlipped = dark != theme.palette.dark
             val defaults = if (dark) ExpressiveDark else ExpressiveLight
             val surface = theme.resolve(dev.perigee.api.ColorRole.Surface, dev.perigee.api.ColorPart.Fill)
             val onSurface = theme.resolve(dev.perigee.api.ColorRole.Surface, dev.perigee.api.ColorPart.Ink)
             val primary = theme.resolve(dev.perigee.api.ColorRole.Accent, dev.perigee.api.ColorPart.Fill)
             val onPrimary = theme.resolve(dev.perigee.api.ColorRole.Accent, dev.perigee.api.ColorPart.Ink)
-            if (surface == defaults.surface && primary == defaults.primary && !theme.overrides(dev.perigee.api.ColorRole.Accent)) {
+            val hasRoleOverride = theme.overrides(dev.perigee.api.ColorRole.Accent) ||
+                theme.overrides(dev.perigee.api.ColorRole.Surface) ||
+                theme.overrides(dev.perigee.api.ColorRole.Secondary) ||
+                theme.overrides(dev.perigee.api.ColorRole.Tertiary) ||
+                theme.overrides(dev.perigee.api.ColorRole.SurfaceLowest) ||
+                theme.overrides(dev.perigee.api.ColorRole.SurfaceLow) ||
+                theme.overrides(dev.perigee.api.ColorRole.SurfaceContainer) ||
+                theme.overrides(dev.perigee.api.ColorRole.SurfaceHigh) ||
+                theme.overrides(dev.perigee.api.ColorRole.SurfaceHighest) ||
+                theme.overrides(dev.perigee.api.ColorRole.Outline)
+            if (!hasRoleOverride && !polarityFlipped && surface == defaults.surface && primary == defaults.primary) {
                 return defaults
             }
             val tonal = theme.palette.tonal
             val tonalInk = theme.palette.tonalInk
-            val primaryContainer = if (theme.overrides(dev.perigee.api.ColorRole.Accent)) {
+            val derivePrimaryContainer = theme.overrides(dev.perigee.api.ColorRole.Accent) || polarityFlipped
+            val primaryContainer = if (derivePrimaryContainer) {
                 blendArgb(surface, primary, if (dark) 0.30f else 0.14f)
             } else {
                 tonal
             }
-            val onPrimaryContainer = if (theme.overrides(dev.perigee.api.ColorRole.Accent)) {
+            val onPrimaryContainer = if (derivePrimaryContainer) {
                 if (dark) blendArgb(primary, 0xFFFFFFFF.toInt(), 0.55f) else blendArgb(primary, 0xFF000000.toInt(), 0.25f)
             } else {
                 tonalInk
@@ -218,29 +232,93 @@ data class Material3ColorTokens(
             val baseMix = if (dark) 0.07f else 0.05f
             val highMix = if (dark) 0.11f else 0.08f
             val highestMix = if (dark) 0.15f else 0.11f
+            val surfaceContainerLowest = if (theme.overrides(dev.perigee.api.ColorRole.SurfaceLowest)) {
+                theme.resolve(dev.perigee.api.ColorRole.SurfaceLowest, dev.perigee.api.ColorPart.Fill)
+            } else if (dark) {
+                blendArgb(surface, 0xFF000000.toInt(), 0.22f)
+            } else {
+                0xFFFFFFFF.toInt()
+            }
+            val surfaceContainerLow = if (theme.overrides(dev.perigee.api.ColorRole.SurfaceLow)) {
+                theme.resolve(dev.perigee.api.ColorRole.SurfaceLow, dev.perigee.api.ColorPart.Fill)
+            } else {
+                blendArgb(surface, step, lowMix)
+            }
+            val surfaceContainer = if (theme.overrides(dev.perigee.api.ColorRole.SurfaceContainer)) {
+                theme.resolve(dev.perigee.api.ColorRole.SurfaceContainer, dev.perigee.api.ColorPart.Fill)
+            } else {
+                blendArgb(surface, step, baseMix)
+            }
+            val surfaceContainerHigh = if (theme.overrides(dev.perigee.api.ColorRole.SurfaceHigh)) {
+                theme.resolve(dev.perigee.api.ColorRole.SurfaceHigh, dev.perigee.api.ColorPart.Fill)
+            } else {
+                blendArgb(surface, step, highMix)
+            }
+            val surfaceContainerHighest = if (theme.overrides(dev.perigee.api.ColorRole.SurfaceHighest)) {
+                theme.resolve(dev.perigee.api.ColorRole.SurfaceHighest, dev.perigee.api.ColorPart.Fill)
+            } else {
+                blendArgb(surface, step, highestMix)
+            }
+            val secondary = blendArgb(primary, onSurface, 0.35f)
+            val secondaryContainer = when {
+                theme.overrides(dev.perigee.api.ColorRole.Secondary) ->
+                    theme.resolve(dev.perigee.api.ColorRole.Secondary, dev.perigee.api.ColorPart.Fill)
+                theme.overrides(dev.perigee.api.ColorRole.Surface) || polarityFlipped ->
+                    blendArgb(surface, secondary, if (dark) 0.26f else 0.14f)
+                else -> tonal
+            }
+            val onSecondaryContainer = when {
+                theme.overrides(dev.perigee.api.ColorRole.Secondary) ->
+                    theme.resolve(dev.perigee.api.ColorRole.Secondary, dev.perigee.api.ColorPart.Ink)
+                theme.overrides(dev.perigee.api.ColorRole.Surface) || polarityFlipped ->
+                    onSurface
+                else -> tonalInk
+            }
+            val tertiaryContainer = if (theme.overrides(dev.perigee.api.ColorRole.Tertiary)) {
+                theme.resolve(dev.perigee.api.ColorRole.Tertiary, dev.perigee.api.ColorPart.Fill)
+            } else {
+                defaults.tertiaryContainer
+            }
+            val onTertiaryContainer = if (theme.overrides(dev.perigee.api.ColorRole.Tertiary)) {
+                theme.resolve(dev.perigee.api.ColorRole.Tertiary, dev.perigee.api.ColorPart.Ink)
+            } else {
+                defaults.onTertiaryContainer
+            }
+            val outline = when {
+                theme.overrides(dev.perigee.api.ColorRole.Outline) ->
+                    theme.resolve(dev.perigee.api.ColorRole.Outline, dev.perigee.api.ColorPart.Fill)
+                polarityFlipped ->
+                    blendArgb(surface, onSurface, if (dark) 0.55f else 0.48f)
+                else -> theme.palette.outline
+            }
+            val outlineVariant = when {
+                theme.overrides(dev.perigee.api.ColorRole.Outline) ->
+                    theme.resolve(dev.perigee.api.ColorRole.Outline, dev.perigee.api.ColorPart.Ink)
+                else -> argbWithAlpha(outline, 0.42f)
+            }
             return Material3ColorTokens(
                 surface = surface,
                 onSurface = onSurface,
                 onSurfaceVariant = argbWithAlpha(onSurface, 0.72f),
-                surfaceContainerLowest = if (dark) blendArgb(surface, 0xFF000000.toInt(), 0.22f) else 0xFFFFFFFF.toInt(),
-                surfaceContainerLow = blendArgb(surface, step, lowMix),
-                surfaceContainer = blendArgb(surface, step, baseMix),
-                surfaceContainerHigh = blendArgb(surface, step, highMix),
-                surfaceContainerHighest = blendArgb(surface, step, highestMix),
+                surfaceContainerLowest = surfaceContainerLowest,
+                surfaceContainerLow = surfaceContainerLow,
+                surfaceContainer = surfaceContainer,
+                surfaceContainerHigh = surfaceContainerHigh,
+                surfaceContainerHighest = surfaceContainerHighest,
                 primary = primary,
                 onPrimary = onPrimary,
                 primaryContainer = primaryContainer,
                 onPrimaryContainer = onPrimaryContainer,
-                secondary = blendArgb(primary, onSurface, 0.35f),
+                secondary = secondary,
                 onSecondary = onPrimary,
-                secondaryContainer = tonal,
-                onSecondaryContainer = tonalInk,
+                secondaryContainer = secondaryContainer,
+                onSecondaryContainer = onSecondaryContainer,
                 tertiary = defaults.tertiary,
                 onTertiary = defaults.onTertiary,
-                tertiaryContainer = defaults.tertiaryContainer,
-                onTertiaryContainer = defaults.onTertiaryContainer,
-                outline = theme.palette.outline,
-                outlineVariant = argbWithAlpha(theme.palette.outline, 0.42f),
+                tertiaryContainer = tertiaryContainer,
+                onTertiaryContainer = onTertiaryContainer,
+                outline = outline,
+                outlineVariant = outlineVariant,
                 inverseSurface = onSurface,
                 inverseOnSurface = surface,
             )

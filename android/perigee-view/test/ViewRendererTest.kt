@@ -1772,6 +1772,112 @@ class ViewRendererTest {
         assertEquals(96f, M3_NAV_RAIL_COLLAPSED_METRICS.inset.start)
     }
 
+    @Test
+    fun material3_tokens_and_switch_honor_dark_theme_overrides_under_light_host() {
+        fun literal(argb: Int) = ColorValue.Literal(argb, argb, argb, argb)
+
+        val lightRoot = ViewTheme.root { ViewPalette.Light }
+        val darkBg = 0xFF121414.toInt()
+        val darkInk = 0xFFE3E2E2.toInt()
+        val darkSec = 0xFF2E3D4B.toInt()
+        val darkOverridden = lightRoot.nested(
+            listOf(
+                mapOf(
+                    ColorRole.Surface to ColorPair(fill = literal(darkBg), ink = literal(darkInk)),
+                    ColorRole.Secondary to ColorPair(fill = literal(darkSec), ink = literal(darkInk)),
+                ),
+            ),
+        )
+
+        assertFalse(lightRoot.isEffectiveDark())
+        assertTrue(darkOverridden.isEffectiveDark())
+
+        val tokens = Material3ColorTokens.resolve(darkOverridden)
+        assertEquals(darkBg, tokens.surface)
+        assertEquals(darkInk, tokens.onSurface)
+        assertEquals(darkSec, tokens.secondaryContainer, "Slider/tonal inactive track must honor Secondary override")
+        assertEquals(darkInk, tokens.onSecondaryContainer)
+        assertTrue(
+            argbLuminance(tokens.surfaceContainerHighest) < 0.35,
+            "surfaceContainerHighest must be dark when Surface override is dark, got ${Integer.toHexString(tokens.surfaceContainerHighest)}",
+        )
+        assertTrue(
+            tokens.surfaceContainerHighest != ViewPalette.Light.tonal,
+            "must not leak light host tonal into dark overridden theme",
+        )
+
+        val uncheckedSwitch = resolveMaterial3SwitchColors(checked = false, theme = darkOverridden)
+        assertEquals(tokens.surfaceContainerHighest, uncheckedSwitch.track)
+        assertEquals(tokens.outline, uncheckedSwitch.border)
+        assertEquals(tokens.outline, uncheckedSwitch.thumb)
+        assertTrue(uncheckedSwitch.track != ViewPalette.Light.tonal)
+
+        val checkedSwitch = resolveMaterial3SwitchColors(checked = true, theme = darkOverridden)
+        assertEquals(tokens.primary, checkedSwitch.track)
+        assertEquals(tokens.onPrimary, checkedSwitch.thumb)
+        assertNull(checkedSwitch.border)
+
+        val tonalButton = resolveMaterial3ButtonColors(ButtonProps(variant = ButtonVariant.Tonal), darkOverridden)
+        assertEquals(darkSec, tonalButton.fill)
+        assertEquals(darkInk, tonalButton.ink)
+
+        // Surface-only dark override (without explicit Secondary) derives a dark secondaryContainer
+        // instead of falling back to light-mode ViewPalette.Light.tonal.
+        val surfaceOnlyDark = lightRoot.nested(
+            listOf(mapOf(ColorRole.Surface to ColorPair(fill = literal(darkBg), ink = literal(darkInk)))),
+        )
+        val surfaceOnlyTokens = Material3ColorTokens.resolve(surfaceOnlyDark)
+        assertTrue(surfaceOnlyTokens.secondaryContainer != ViewPalette.Light.tonal)
+        assertTrue(argbLuminance(surfaceOnlyTokens.secondaryContainer) < 0.35)
+        assertTrue(surfaceOnlyTokens.primaryContainer != ViewPalette.Light.tonal)
+        assertTrue(surfaceOnlyTokens.outline != ViewPalette.Light.outline)
+
+        // Explicit SurfaceHigh / SurfaceHighest / Outline / Tertiary overrides are honored even when
+        // surface & accent match Material3Light defaults.
+        val m3LightRoot = ViewTheme.root { ViewPalette.Material3Light }
+        val customHigh = 0xFF334455.toInt()
+        val customHighest = 0xFF445566.toInt()
+        val customOutline = 0xFF667788.toInt()
+        val customOutlineVar = 0xFF778899.toInt()
+        val customTertiary = 0xFF885566.toInt()
+        val customTertiaryInk = 0xFFFFFFFF.toInt()
+        val roleOverrides = m3LightRoot.nested(
+            listOf(
+                mapOf(
+                    ColorRole.SurfaceHigh to ColorPair(fill = literal(customHigh), ink = literal(darkInk)),
+                    ColorRole.SurfaceHighest to ColorPair(fill = literal(customHighest), ink = literal(darkInk)),
+                    ColorRole.Outline to ColorPair(fill = literal(customOutline), ink = literal(customOutlineVar)),
+                    ColorRole.Tertiary to ColorPair(fill = literal(customTertiary), ink = literal(customTertiaryInk)),
+                ),
+            ),
+        )
+        val roleTokens = Material3ColorTokens.resolve(roleOverrides)
+        assertEquals(customHigh, roleTokens.surfaceContainerHigh)
+        assertEquals(customHighest, roleTokens.surfaceContainerHighest)
+        assertEquals(customOutline, roleTokens.outline)
+        assertEquals(customOutlineVar, roleTokens.outlineVariant)
+        assertEquals(customTertiary, roleTokens.tertiaryContainer)
+        assertEquals(customTertiaryInk, roleTokens.onTertiaryContainer)
+
+        // Reverse polarity: Light surface override on a Dark host palette resolves light containers.
+        val darkRoot = ViewTheme.root { ViewPalette.Dark }
+        val lightOnDark = darkRoot.nested(
+            listOf(
+                mapOf(
+                    ColorRole.Surface to ColorPair(
+                        fill = literal(0xFFFFFFFF.toInt()),
+                        ink = literal(0xFF1C1B1F.toInt()),
+                    ),
+                ),
+            ),
+        )
+        assertFalse(lightOnDark.isEffectiveDark())
+        val lightOnDarkTokens = Material3ColorTokens.resolve(lightOnDark)
+        assertTrue(argbLuminance(lightOnDarkTokens.surfaceContainerHighest) > 0.7)
+        assertTrue(argbLuminance(lightOnDarkTokens.secondaryContainer) > 0.7)
+        assertTrue(lightOnDarkTokens.secondaryContainer != ViewPalette.Dark.tonal)
+    }
+
     private val silentLink = object : ViewLink {
         override fun send(node: Long, generation: Int, payload: dev.perigee.api.EventPayload) {}
         override fun reportIsland(node: Long, envRev: Long, measureRev: Long, sequence: Long, widthPx: Int, heightPx: Int) {}

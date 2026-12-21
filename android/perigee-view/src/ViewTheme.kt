@@ -3,7 +3,6 @@ package dev.perigee.view
 import android.app.UiModeManager
 import android.content.Context
 import android.content.res.Configuration
-import android.graphics.Color
 import android.os.Build
 import android.util.TypedValue
 import dev.perigee.api.ColorPart
@@ -152,13 +151,13 @@ data class ViewPalette(
             val base = if (dark) Dark else Light
             val attrSurface = resolveAttrColor(context, android.R.attr.colorBackground)
             val attrInk = resolveAttrColor(context, android.R.attr.textColorPrimary)
-            val surfaceMatchesMode = attrSurface != null && (luminance(attrSurface) < 0.5) == dark
+            val surfaceMatchesMode = attrSurface != null && (argbLuminance(attrSurface) < 0.5) == dark
             val surface = if (surfaceMatchesMode) attrSurface else base.surface
             val surfaceInk = if (surfaceMatchesMode && attrInk != null) attrInk else base.surfaceInk
             val accent = resolveAttrColor(context, android.R.attr.colorAccent) ?: base.accent
             val critical = resolveAttrColor(context, android.R.attr.colorError) ?: base.critical
-            val accentInk = if (luminance(accent) > 0.5) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
-            val criticalInk = if (luminance(critical) > 0.5) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+            val accentInk = if (argbLuminance(accent) > 0.5) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
+            val criticalInk = if (argbLuminance(critical) > 0.5) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
             return base.copy(
                 surface = surface,
                 surfaceInk = surfaceInk,
@@ -217,13 +216,6 @@ data class ViewPalette(
                 else -> null
             }
         }
-
-        private fun luminance(argb: Int): Double {
-            val r = Color.red(argb) / 255.0
-            val g = Color.green(argb) / 255.0
-            val b = Color.blue(argb) / 255.0
-            return 0.2126 * r + 0.7152 * g + 0.0722 * b
-        }
     }
 }
 
@@ -255,6 +247,18 @@ class ViewTheme internal constructor(
 
     /** Whether any enclosing theme scope replaces [role]. */
     fun overrides(role: ColorRole): Boolean = role in overrides || parent?.overrides(role) == true
+
+    /**
+     * Whether this theme scope is effectively dark: derives from the resolved `surface` fill
+     * luminance whenever an enclosing `ui.Theme` overrides [ColorRole.Surface], falling back to
+     * [ViewPalette.dark] otherwise.
+     */
+    fun isEffectiveDark(): Boolean =
+        if (overrides(ColorRole.Surface)) {
+            argbLuminance(resolve(ColorRole.Surface, ColorPart.Fill)) < 0.5
+        } else {
+            palette.dark
+        }
 
     /** Applies nested theme [scopes] outermost-first. */
     fun nested(scopes: List<ColorScope>): ViewTheme =
@@ -334,4 +338,12 @@ internal fun hostContrast(context: Context): Contrast {
 internal fun argbWithAlpha(argb: Int, factor: Float): Int {
     val alpha = (((argb ushr 24) and 0xFF) * factor.coerceIn(0f, 1f)).toInt().coerceIn(0, 255)
     return (alpha shl 24) or (argb and 0x00FFFFFF)
+}
+
+/** Pure-Kotlin relative brightness in 0..1 from ARGB channels (safe in headless JVM tests). */
+internal fun argbLuminance(argb: Int): Double {
+    val r = ((argb ushr 16) and 0xFF) / 255.0
+    val g = ((argb ushr 8) and 0xFF) / 255.0
+    val b = (argb and 0xFF) / 255.0
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
 }
