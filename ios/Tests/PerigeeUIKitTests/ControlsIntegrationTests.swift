@@ -2219,6 +2219,14 @@ final class ControlsIntegrationTests: XCTestCase {
         XCTAssertFalse(tabsView.tabBar.accessibilityElementsHidden)
         XCTAssertGreaterThan(tabsView.tabBar.frame.height, 0)
         XCTAssertEqual(scrollChild.contentOffset.y, 250, accuracy: 0.5)
+
+        // PerigeeDocumentPicker MIME -> UTType mapping.
+        let xlsxMime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        let mapped = PerigeeDocumentPicker.contentTypes(for: [xlsxMime, "text/csv"])
+        XCTAssertEqual(mapped.count, 2)
+        XCTAssertEqual(mapped[0].preferredMIMEType, xlsxMime)
+        let fallback = PerigeeDocumentPicker.contentTypes(for: [])
+        XCTAssertEqual(fallback.count, 1)
     }
 }
 #endif

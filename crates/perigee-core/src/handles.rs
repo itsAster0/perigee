@@ -624,6 +624,20 @@ impl HandleRegistrar for ScopedHandleRegistrar<'_> {
             .verify(self.provider, handle, expected_resource, self.active_grants)
     }
 
+    fn verify_foreign(
+        &self,
+        handle: HandleRef,
+        expected_provider: &str,
+        expected_resource: &str,
+    ) -> Result<OwnerId, ModuleFault> {
+        self.table.verify(
+            expected_provider,
+            handle,
+            expected_resource,
+            self.active_grants,
+        )
+    }
+
     fn close(&mut self, handle: HandleRef) -> Result<(), ModuleFault> {
         let closed = self.table.close(self.provider, handle)?;
         self.table.pending_closed.push(closed);

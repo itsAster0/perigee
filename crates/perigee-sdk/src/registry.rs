@@ -56,6 +56,7 @@ struct Offers {
     requirements: Vec<(String, NativeRequirement)>,
     bundles: Vec<(String, Arc<dyn BundleProvider>)>,
     scripts: Scripts,
+    module_scripts: Vec<(String, String, Arc<str>)>,
 }
 
 impl Registrar<'_> {
@@ -85,6 +86,19 @@ impl Registrar<'_> {
     pub fn script(&mut self, source: &str) {
         let name = self.plugin.to_owned();
         self.offers.scripts.insert(name, source.into());
+    }
+
+    /// Registers a generated Luau client script under a specific module name owned by this plugin.
+    ///
+    /// Use this when one plugin exposes multiple modules (e.g. `@perigee/documents` and
+    /// `@perigee/spreadsheets`). During registry assembly, `module_name` must match a module
+    /// registered by the same plugin.
+    pub fn module_script(&mut self, module_name: &str, source: &str) {
+        self.offers.module_scripts.push((
+            self.plugin.to_owned(),
+            module_name.to_owned(),
+            source.into(),
+        ));
     }
 
     /// Offers a source of bundles. The host still has to choose it.
@@ -348,6 +362,20 @@ impl RegistryBuilder {
         }
         let components = components(offers.components, self.platform)?;
         let (modules, module_owners) = modules(offers.modules, self.platform)?;
+        let mut scripts = offers.scripts;
+        for (plugin, module_name, source) in offers.module_scripts {
+            let owned = module_owners
+                .get(module_name.as_str())
+                .is_some_and(|owner| owner == &plugin);
+            if !owned {
+                return Err(RegistryError::InvalidModule {
+                    plugin,
+                    name: module_name.into(),
+                    reason: "module script does not match a module registered by this plugin",
+                });
+            }
+            scripts.insert(module_name, source);
+        }
         let observers = observers(offers.observers)?;
         let requirements = requirements(
             offers.requirements,
@@ -377,7 +405,7 @@ impl RegistryBuilder {
             requirements,
             catalog,
             selection,
-            scripts: Arc::new(offers.scripts),
+            scripts: Arc::new(scripts),
             bundles: bundles(offers.bundles, self.bundles)?,
         })
     }

@@ -76,9 +76,19 @@ impl ModuleLimits {
 
     /// Returns [`ValueLimits`] for validating results crossing out of this module.
     pub const fn result_value_limits(self) -> ValueLimits {
+        let max_entries = if self.max_result_bytes > Self::DEFAULT_RESULT_BYTES {
+            let scaled = self.max_result_bytes / 16;
+            if scaled > ValueLimits::SCRIPT.max_entries {
+                scaled
+            } else {
+                ValueLimits::SCRIPT.max_entries
+            }
+        } else {
+            ValueLimits::SCRIPT.max_entries
+        };
         ValueLimits::new(
             ValueLimits::SCRIPT.max_depth,
-            ValueLimits::SCRIPT.max_entries,
+            max_entries,
             self.max_result_bytes,
         )
     }

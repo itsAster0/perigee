@@ -176,6 +176,21 @@ pub trait HandleRegistrar {
     /// `expected_resource`, and its required grants are still active.
     fn verify(&self, handle: HandleRef, expected_resource: &str) -> Result<OwnerId, ModuleFault>;
 
+    /// Verifies that `handle` is live, belongs to `expected_provider` and `expected_resource`,
+    /// and its required grants are still active. Enables cross-module read-only handle consumption
+    /// without granting close or mutation rights on another provider's handle.
+    fn verify_foreign(
+        &self,
+        handle: HandleRef,
+        expected_provider: &str,
+        expected_resource: &str,
+    ) -> Result<OwnerId, ModuleFault> {
+        let _ = (handle, expected_provider, expected_resource);
+        Err(ModuleFault::unavailable(
+            "foreign handle verification unavailable",
+        ))
+    }
+
     /// Closes `handle` (owned by this provider), retiring its leases and scheduling
     /// node prop invalidation. Returns `Err(StaleHandle)` if already closed or wrong provider.
     fn close(&mut self, handle: HandleRef) -> Result<(), ModuleFault>;
@@ -248,6 +263,18 @@ impl Call<'_> {
         expected_resource: &str,
     ) -> Result<OwnerId, ModuleFault> {
         self.handles.verify(handle, expected_resource)
+    }
+
+    /// Verifies a handle issued by another provider (e.g. `@perigee/documents` passed into
+    /// `@perigee/spreadsheets`), checking liveness, generation, provider, resource, and grants.
+    pub fn verify_foreign_handle(
+        &self,
+        handle: HandleRef,
+        expected_provider: &str,
+        expected_resource: &str,
+    ) -> Result<OwnerId, ModuleFault> {
+        self.handles
+            .verify_foreign(handle, expected_provider, expected_resource)
     }
 
     pub fn close_handle(&mut self, handle: HandleRef) -> Result<(), ModuleFault> {

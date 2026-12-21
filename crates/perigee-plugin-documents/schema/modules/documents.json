@@ -1,0 +1,62 @@
+{
+  "module": "@perigee/documents",
+  "version": "1.0",
+  "doc": "Grant-gated OS document picker returning opaque read-only document handles.",
+  "grants": ["documents.pick"],
+  "limits": {
+    "default_timeout_ms": 300000
+  },
+  "ops": [
+    {
+      "id": 1,
+      "name": "pick",
+      "mode": "async",
+      "timeout_ms": 300000,
+      "doc": "Opens the OS document picker filtered by optional MIME types and returns an opaque document handle, or nil if the user cancels.",
+      "args": {
+        "mime_types": { "optional": { "list": "string" } }
+      },
+      "result": {
+        "optional": {
+          "type": "handle",
+          "provider": "@perigee/documents",
+          "resource": "document"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "info",
+      "mode": "sync",
+      "doc": "Returns safe display metadata (name, mime_type, size_bytes) for a picked document handle.",
+      "args": {
+        "document": {
+          "type": "handle",
+          "provider": "@perigee/documents",
+          "resource": "document"
+        }
+      },
+      "result": {
+        "record": {
+          "name": "string",
+          "mime_type": "string",
+          "size_bytes": "int"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "close",
+      "mode": "sync",
+      "doc": "Closes a picked document handle and releases its buffered contents immediately.",
+      "args": {
+        "document": {
+          "type": "handle",
+          "provider": "@perigee/documents",
+          "resource": "document"
+        }
+      },
+      "result": "bool"
+    }
+  ]
+}

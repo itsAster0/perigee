@@ -1599,5 +1599,17 @@ class ViewRendererTest {
         assertFalse(tabsBarInteractive(barVisible = false, tabCount = 2))
         assertFalse(tabsBarInteractive(barVisible = true, tabCount = 0))
         assertEquals(1600f, tabsContentClipBottomPx(1600, 112f, tabsBarInteractive(barVisible = false, tabCount = 2)))
+
+        // AndroidDocumentPicker MIME filter normalization for ACTION_OPEN_DOCUMENT.
+        val (emptyPrimary, emptyExtras) = AndroidDocumentPicker.resolveMimeFilter(emptyList())
+        assertEquals("*/*", emptyPrimary)
+        assertEquals(null, emptyExtras)
+        val xlsxMime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        val (singlePrimary, singleExtras) = AndroidDocumentPicker.resolveMimeFilter(listOf(" $xlsxMime "))
+        assertEquals(xlsxMime, singlePrimary)
+        assertEquals(null, singleExtras)
+        val (multiPrimary, multiExtras) = AndroidDocumentPicker.resolveMimeFilter(listOf(xlsxMime, "text/csv"))
+        assertEquals("*/*", multiPrimary)
+        assertEquals(listOf(xlsxMime, "text/csv"), multiExtras?.toList())
     }
 }

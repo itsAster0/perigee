@@ -1,0 +1,37 @@
+{
+  "module": "@perigee/spreadsheets",
+  "version": "1.0",
+  "doc": "Bounded spreadsheet reader extracting rows of text from picked XLSX/CSV/TSV documents without executing formulas or macros.",
+  "grants": ["spreadsheets.read"],
+  "limits": {
+    "max_result_bytes": 1048576,
+    "default_timeout_ms": 60000
+  },
+  "ops": [
+    {
+      "id": 1,
+      "name": "rows",
+      "mode": "async",
+      "doc": "Reads sheets and rows of cell text from an opaque document handle under strict sheet, row, cell, and expansion limits.",
+      "args": {
+        "document": {
+          "type": "handle",
+          "provider": "@perigee/documents",
+          "resource": "document"
+        },
+        "max_sheets": { "optional": "int" },
+        "max_rows": { "optional": "int" },
+        "max_cells": { "optional": "int" }
+      },
+      "result": {
+        "list": {
+          "record": {
+            "name": "string",
+            "rows": { "list": { "list": "string" } },
+            "truncated": "bool"
+          }
+        }
+      }
+    }
+  ]
+}
