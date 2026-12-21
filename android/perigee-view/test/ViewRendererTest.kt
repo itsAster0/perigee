@@ -2097,4 +2097,166 @@ class ViewRendererTest {
             .toList()
         assertTrue(offenders.isEmpty(), "Android View.setLayoutParams(null) throws NPE: $offenders")
     }
+
+    @Test
+    fun phase1_ui_fixes_display_scale_per_corner_clip_inline_needs_view_radio_and_file_provider() {
+        // 1c. RoleOverride.Radio resolves to Android RadioButton accessibility metadata.
+        val radioMeta = resolveAccessibilityMetadata(
+            SharedProps(role = RoleOverride.Radio, checked = Checked.On),
+        )
+        assertEquals("android.widget.RadioButton", radioMeta.className)
+        assertTrue(radioMeta.isFocusable)
+
+        // 2. Per-corner radius disables uniform ViewOutlineProvider clipping so canvas.clipPath runs.
+        assertTrue(canUseHardwareOutlineClip(SharedProps(clip = true, radius = 12.0)))
+        assertTrue(canUseHardwareOutlineClip(SharedProps(clip = true, shape = dev.perigee.api.ShapeKind.Pill)))
+        assertFalse(canUseHardwareOutlineClip(SharedProps(clip = true, radiusTopStart = 22.0, radiusBottomEnd = 6.0)))
+        assertFalse(canUseHardwareOutlineClip(SharedProps(clip = true, shape = dev.perigee.api.ShapeKind.Cookie9)))
+
+        // 2. needsOwnView catches shape, radius, and per-corner radii on inline-capable nodes.
+        assertTrue(needsOwnView(SharedProps(shape = dev.perigee.api.ShapeKind.Pill)))
+        assertTrue(needsOwnView(SharedProps(radius = 8.0)))
+        assertTrue(needsOwnView(SharedProps(radiusTopStart = 12.0)))
+        assertFalse(needsOwnView(SharedProps()))
+
+        // 2. displayScale is preserved on placeOnly, packedPlaces, and shiftOps incremental commits.
+        val registry = ViewPlatformRegistry(listOf(ViewBuiltinsPlugin()))
+        val selected = registry.select(
+            listOf(
+                ComponentChoice("@perigee/text", ViewBuiltinsPlugin.TEXT),
+                ComponentChoice("@perigee/view", ViewBuiltinsPlugin.VIEW),
+            ),
+        )
+        val store = ViewNodeStore(selected)
+        val target = Target(1, 1, 1L)
+        val surroundings = testSurroundings(width = 1080, height = 1920, density = 2.0f)
+        val snap = store.stage(
+            ToRenderer.Snapshot(
+                target = target,
+                revision = 1L,
+                environment = 1L,
+                nodes = listOf(
+                    NodeRecord(
+                        id = 1L,
+                        kind = 2, // @perigee/view
+                        parent = null,
+                        props = mapOf(0xA002 to PropValue.Number(1.25)),
+                        binding = Binding.None,
+                        rect = PxRect(0, 0, 1080, 1920),
+                        content = null,
+                    ),
+                    NodeRecord(
+                        id = 2L,
+                        kind = 1, // @perigee/text
+                        parent = 1L,
+                        props = mapOf(1 to PropValue.Str("Scaled")),
+                        binding = Binding.None,
+                        rect = PxRect(0, 0, 200, 40),
+                        content = null,
+                    ),
+                ),
+            ),
+        )
+        store.commit(snap, 1L, 1L, surroundings, silentLink)
+        val childNode = { store.roots.single().children.single() }
+        assertEquals(2.5f, childNode().density, 0.001f)
+        assertEquals(2.5f, childNode().textEnvironment!!.density, 0.001f)
+
+        // Incremental Op.Place (placeOnly) must keep effectiveDensity = 2.5f.
+        val placed = store.stage(
+            ToRenderer.Batch(
+                target = target,
+                base = 1L,
+                revision = 2L,
+                environment = 1L,
+                ops = listOf(Op.Place(2L, PxRect(0, 20, 200, 40), null, null)),
+            ),
+        )
+        store.commit(placed, 2L, 1L, surroundings, silentLink)
+        assertEquals(2.5f, childNode().density, 0.001f)
+        assertEquals(2.5f, childNode().textEnvironment!!.density, 0.001f)
+
+        // Incremental Op.ShiftChildren must keep effectiveDensity = 2.5f.
+        val shifted = store.stage(
+            ToRenderer.Batch(
+                target = target,
+                base = 2L,
+                revision = 3L,
+                environment = 1L,
+                ops = listOf(Op.ShiftChildren(1L, 0, 1, 0, 16)),
+            ),
+        )
+        store.commit(shifted, 3L, 1L, surroundings, silentLink)
+        assertEquals(2.5f, childNode().density, 0.001f)
+        assertEquals(2.5f, childNode().textEnvironment!!.density, 0.001f)
+
+        // SVG elliptical arcs (W3C F.6.5/F.6.6) render full circles (~20x20 bounds), not flat chords.
+        val ringCmds = parseSvgPathCommands("M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12Z")
+        val ringBounds = svgCommandsBounds(ringCmds)
+        assertEquals(2f, ringBounds[0], 0.25f)
+        assertEquals(2f, ringBounds[1], 0.25f)
+        assertEquals(22f, ringBounds[2], 0.25f)
+        assertEquals(22f, ringBounds[3], 0.25f)
+        assertEquals(20f, ringBounds[2] - ringBounds[0], 0.25f)
+        assertEquals(20f, ringBounds[3] - ringBounds[1], 0.25f)
+        // Compact unspaced arc flags (e.g. Lucide `a2 2 0 012 2`) parse cleanly too.
+        val compactArc = parseSvgPathCommands("M10 10a2 2 0 012 2")
+        assertTrue(compactArc.any { it is SvgPathCommand.CubicTo })
+
+        // Theme override `accent_container` controls Material3 primaryContainer/onPrimaryContainer
+        // even when `accent` is also overridden.
+        val lit = { argb: Int -> ColorValue.Literal(argb, argb, argb, argb) }
+        val rootLight = ViewTheme(parent = null, overrides = emptyMap(), host = { ViewPalette.Light })
+        val customAccentContainer = rootLight.nested(
+            listOf(
+                mapOf(
+                    ColorRole.Accent to ColorPair(fill = lit(0xFF000000.toInt()), ink = lit(0xFFFFFFFF.toInt())),
+                    ColorRole.AccentContainer to ColorPair(fill = lit(0xFF3B3B42.toInt()), ink = lit(0xFFFFFFFF.toInt())),
+                ),
+            ),
+        )
+        val customTokens = Material3ColorTokens.resolve(customAccentContainer)
+        assertEquals(0xFF3B3B42.toInt(), customTokens.primaryContainer)
+        assertEquals(0xFFFFFFFF.toInt(), customTokens.onPrimaryContainer)
+        val customTabPill = resolveMaterial3TabActivePillStyle(customTokens, useAccentOverride = true, dark = false)
+        assertEquals(0xFF3B3B42.toInt() and 0x00FFFFFF, customTabPill.fill and 0x00FFFFFF)
+        assertEquals(0xFFFFFFFF.toInt(), customTabPill.ink)
+
+        // 1a. PerigeeFileProvider enforces read-only mode, root containment, and display names.
+        PerigeeFileProvider.clearForTests()
+        val tempRoot = java.nio.file.Files.createTempDirectory("perigee-fp-test").toFile()
+        val outsideFile = java.io.File.createTempFile("outside", ".txt")
+        try {
+            val stored = java.io.File(tempRoot, "f_0001a2.pdf").apply { writeText("%PDF-1.7") }
+            val authority = "dev.perigee.test.files"
+            PerigeeFileProvider.configure(authority, tempRoot)
+            assertTrue(PerigeeFileProvider.isConfigured(authority))
+            assertTrue(PerigeeFileProvider.isReadOnlyOpenMode("r"))
+            assertFalse(PerigeeFileProvider.isReadOnlyOpenMode("rw"))
+            assertFalse(PerigeeFileProvider.isReadOnlyOpenMode("w"))
+
+            val (token, safeName) = PerigeeFileProvider.registerGrantPath(
+                authority = authority,
+                file = stored,
+                displayName = "../../Report 2026.pdf",
+                mimeType = "application/pdf",
+            )
+            assertEquals("Report 2026.pdf", safeName)
+            val resolved = PerigeeFileProvider.resolveSegments(authority, listOf("grant", token, safeName))
+            assertNotNull(resolved)
+            assertEquals(stored.canonicalFile, resolved.file)
+            assertEquals("Report 2026.pdf", resolved.displayName)
+            assertEquals("application/pdf", resolved.mimeType)
+            assertNull(PerigeeFileProvider.resolveSegments("other.authority", listOf("grant", token, safeName)))
+            assertNull(PerigeeFileProvider.resolveSegments(authority, listOf("files", "..", outsideFile.name)))
+
+            assertFailsWith<SecurityException> {
+                PerigeeFileProvider.registerGrantPath(authority, outsideFile, "leak.txt", "text/plain")
+            }
+        } finally {
+            PerigeeFileProvider.clearForTests()
+            outsideFile.delete()
+            tempRoot.deleteRecursively()
+        }
+    }
 }

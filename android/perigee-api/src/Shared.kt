@@ -1,6 +1,6 @@
 package dev.perigee.api
 
-public enum class RoleOverride { Auto, None, Button, Heading, Image, Link, Tab, Tablist }
+public enum class RoleOverride { Auto, None, Button, Heading, Image, Link, Tab, Tablist, Radio }
 
 public enum class Checked { None, Off, On, Mixed }
 

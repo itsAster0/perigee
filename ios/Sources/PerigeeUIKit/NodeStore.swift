@@ -292,6 +292,10 @@ public enum SharedViewStyle {
     }
 
     private static var anyCustomShapeSeen: Bool = false
+    private static let customBorderLayerName = "perigee.organic.border"
+    private static let perCornerFillLayerName = "perigee.percorner.fill"
+    private static let sharedBgAppliedKey = "perigee.sharedBgApplied"
+
     public static func applyDecoration(
         to view: UIView,
         shared: SharedProps,
@@ -299,27 +303,53 @@ public enum SharedViewStyle {
         scale: CGFloat,
         displayScale: CGFloat = 1.0
     ) {
-        if let bg = shared.background {
-            let resolved = theme.resolve(bg)
-            if view.backgroundColor != resolved {
-                view.backgroundColor = resolved
-            }
-        } else if view is PerigeeContainerView, view.backgroundColor != .clear {
-            view.backgroundColor = .clear
-        }
-        let customBorderLayerName = "perigee.organic.border"
         let rtl = view.effectiveUserInterfaceLayoutDirection == .rightToLeft
         let hasPerCorner = shared.shape == .rect && Self.hasPerCornerRadius(shared)
         let isDashed = shared.borderStyle == .dashed && shared.borderWidth > 0
+        let hasElevation = shared.elevation > 0
         let ds = Double(displayScale)
         let scaledBorderWidth = CGFloat(shared.borderWidth * ds)
         let scaledDash = max(0.5, shared.borderDash * ds)
         let scaledGap = max(0.5, shared.borderGap * ds)
+        // Elevated per-corner views render their rounded fill via a background CAShapeLayer instead
+        // of `view.layer.mask` so Core Animation does not clip the layer's drop shadow.
+        let usePerCornerFillLayer = hasPerCorner && hasElevation && !shared.clip
+        var computedPerCornerPath: CGPath? = nil
+
+        if usePerCornerFillLayer {
+            if view.backgroundColor != .clear {
+                view.backgroundColor = .clear
+            }
+            if shared.background != nil {
+                view.layer.setValue(true, forKey: Self.sharedBgAppliedKey)
+            } else {
+                view.layer.setValue(nil, forKey: Self.sharedBgAppliedKey)
+            }
+        } else if let bg = shared.background {
+            let resolved = theme.resolve(bg)
+            if view.backgroundColor != resolved {
+                view.backgroundColor = resolved
+            }
+            view.layer.setValue(true, forKey: Self.sharedBgAppliedKey)
+        } else {
+            let hadSharedBg = (view.layer.value(forKey: Self.sharedBgAppliedKey) as? Bool) == true
+            if hadSharedBg || view is PerigeeContainerView {
+                if view.backgroundColor != .clear {
+                    view.backgroundColor = .clear
+                }
+                if hadSharedBg {
+                    view.layer.setValue(nil, forKey: Self.sharedBgAppliedKey)
+                }
+            }
+        }
 
         if shared.shape != .rect, shared.shape != .pill,
            let organic = Self.organicShapePath(for: shared.shape, in: view.bounds)
         {
             Self.anyCustomShapeSeen = true
+            if let fillLayer = view.layer.sublayers?.first(where: { $0.name == Self.perCornerFillLayerName }) {
+                fillLayer.removeFromSuperlayer()
+            }
             let mask = (view.layer.mask as? CAShapeLayer) ?? CAShapeLayer()
             mask.frame = view.bounds
             mask.path = organic
@@ -329,10 +359,10 @@ public enum SharedViewStyle {
             view.layer.borderColor = nil
             if shared.borderWidth > 0 {
                 let borderColor = shared.borderColor ?? .role(.surface, .ink)
-                let borderLayer = (view.layer.sublayers?.first { $0.name == customBorderLayerName } as? CAShapeLayer)
+                let borderLayer = (view.layer.sublayers?.first { $0.name == Self.customBorderLayerName } as? CAShapeLayer)
                     ?? {
                         let layer = CAShapeLayer()
-                        layer.name = customBorderLayerName
+                        layer.name = Self.customBorderLayerName
                         layer.fillColor = UIColor.clear.cgColor
                         view.layer.addSublayer(layer)
                         return layer
@@ -343,7 +373,7 @@ public enum SharedViewStyle {
                 borderLayer.lineWidth = scaledBorderWidth * 2.0
                 borderLayer.lineDashPattern = isDashed ? [NSNumber(value: scaledDash), NSNumber(value: scaledGap)] : nil
             } else if let sublayers = view.layer.sublayers {
-                for layer in sublayers where layer.name == customBorderLayerName {
+                for layer in sublayers where layer.name == Self.customBorderLayerName {
                     layer.removeFromSuperlayer()
                 }
             }
@@ -355,27 +385,52 @@ public enum SharedViewStyle {
                 rtl: rtl,
                 displayScale: displayScale
             )
-            if hasPerCorner {
-                let mask = (view.layer.mask as? CAShapeLayer) ?? CAShapeLayer()
-                mask.frame = view.bounds
-                mask.path = maskPath
-                view.layer.mask = mask
-                view.layer.cornerRadius = 0
-            } else {
+            computedPerCornerPath = hasPerCorner ? maskPath : nil
+            if usePerCornerFillLayer {
                 if view.layer.mask is CAShapeLayer {
                     view.layer.mask = nil
                 }
-                let requestedRadius = shared.shape == .pill ? Double.infinity : shared.radius * ds
-                view.layer.cornerRadius = Self.clampedCornerRadius(requestedRadius, boundsSize: view.bounds.size)
+                view.layer.cornerRadius = 0
+                if let bg = shared.background {
+                    let fillLayer = (view.layer.sublayers?.first { $0.name == Self.perCornerFillLayerName } as? CAShapeLayer)
+                        ?? {
+                            let layer = CAShapeLayer()
+                            layer.name = Self.perCornerFillLayerName
+                            view.layer.insertSublayer(layer, at: 0)
+                            return layer
+                        }()
+                    fillLayer.frame = view.bounds
+                    fillLayer.path = maskPath
+                    fillLayer.fillColor = theme.resolve(bg).cgColor
+                } else if let fillLayer = view.layer.sublayers?.first(where: { $0.name == Self.perCornerFillLayerName }) {
+                    fillLayer.removeFromSuperlayer()
+                }
+            } else {
+                if let fillLayer = view.layer.sublayers?.first(where: { $0.name == Self.perCornerFillLayerName }) {
+                    fillLayer.removeFromSuperlayer()
+                }
+                if hasPerCorner {
+                    let mask = (view.layer.mask as? CAShapeLayer) ?? CAShapeLayer()
+                    mask.frame = view.bounds
+                    mask.path = maskPath
+                    view.layer.mask = mask
+                    view.layer.cornerRadius = 0
+                } else {
+                    if view.layer.mask is CAShapeLayer {
+                        view.layer.mask = nil
+                    }
+                    let requestedRadius = shared.shape == .pill ? Double.infinity : shared.radius * ds
+                    view.layer.cornerRadius = Self.clampedCornerRadius(requestedRadius, boundsSize: view.bounds.size)
+                }
             }
             view.layer.borderWidth = 0
             view.layer.borderColor = nil
             if shared.borderWidth > 0 {
                 let borderColor = shared.borderColor ?? .role(.surface, .ink)
-                let borderLayer = (view.layer.sublayers?.first { $0.name == customBorderLayerName } as? CAShapeLayer)
+                let borderLayer = (view.layer.sublayers?.first { $0.name == Self.customBorderLayerName } as? CAShapeLayer)
                     ?? {
                         let layer = CAShapeLayer()
-                        layer.name = customBorderLayerName
+                        layer.name = Self.customBorderLayerName
                         layer.fillColor = UIColor.clear.cgColor
                         view.layer.addSublayer(layer)
                         return layer
@@ -398,7 +453,7 @@ public enum SharedViewStyle {
                 borderLayer.lineWidth = bw
                 borderLayer.lineDashPattern = isDashed ? [NSNumber(value: scaledDash), NSNumber(value: scaledGap)] : nil
             } else if let sublayers = view.layer.sublayers {
-                for layer in sublayers where layer.name == customBorderLayerName {
+                for layer in sublayers where layer.name == Self.customBorderLayerName {
                     layer.removeFromSuperlayer()
                 }
             }
@@ -408,7 +463,7 @@ public enum SharedViewStyle {
                     view.layer.mask = nil
                 }
                 if let sublayers = view.layer.sublayers {
-                    for layer in sublayers where layer.name == customBorderLayerName {
+                    for layer in sublayers where layer.name == Self.customBorderLayerName || layer.name == Self.perCornerFillLayerName {
                         layer.removeFromSuperlayer()
                     }
                 }
@@ -416,7 +471,10 @@ public enum SharedViewStyle {
             if view.layer.borderWidth != scaledBorderWidth {
                 view.layer.borderWidth = scaledBorderWidth
             }
-            if let borderColor = shared.borderColor {
+            if shared.borderWidth > 0 {
+                let borderColor = shared.borderColor ?? .role(.surface, .ink)
+                view.layer.borderColor = theme.resolve(borderColor).cgColor
+            } else if let borderColor = shared.borderColor {
                 view.layer.borderColor = theme.resolve(borderColor).cgColor
             } else if view.layer.borderColor != nil {
                 view.layer.borderColor = nil
@@ -431,21 +489,28 @@ public enum SharedViewStyle {
         if view.alpha != targetAlpha {
             view.alpha = targetAlpha
         }
-        let hasElevation = shared.elevation > 0
-        let hasShapeClip = shared.shape != .rect
-        let wantClips = shared.clip || hasShapeClip || (shared.radius > 0 && !hasElevation) || (view is UIScrollView) || (view is UIImageView)
+        let isOrganicShape = shared.shape != .rect && shared.shape != .pill
+        let wantClips = shared.clip
+            || isOrganicShape
+            || ((shared.radius > 0 || shared.shape == .pill) && !hasElevation)
+            || (view is UIScrollView)
+            || (view is UIImageView)
         if view.clipsToBounds != wantClips {
             view.clipsToBounds = wantClips
         }
         if hasElevation {
             let elev = CGFloat(min(24.0, shared.elevation))
             view.layer.shadowColor = UIColor.black.cgColor
-            view.layer.shadowOpacity = theme.palette.dark ? 0.36 : 0.14
+            view.layer.shadowOpacity = theme.isEffectiveDark ? 0.36 : 0.14
             view.layer.shadowRadius = max(2, elev * 1.4)
             view.layer.shadowOffset = CGSize(width: 0, height: max(1, elev * 0.5))
             if view.bounds.width > 0 && view.bounds.height > 0 && !view.clipsToBounds {
-                let cr = view.layer.cornerRadius
-                view.layer.shadowPath = UIBezierPath(roundedRect: view.bounds, cornerRadius: cr).cgPath
+                if let perCornerPath = computedPerCornerPath {
+                    view.layer.shadowPath = perCornerPath
+                } else {
+                    let cr = view.layer.cornerRadius
+                    view.layer.shadowPath = UIBezierPath(roundedRect: view.bounds, cornerRadius: cr).cgPath
+                }
             } else if view.layer.shadowPath != nil {
                 view.layer.shadowPath = nil
             }
@@ -470,16 +535,30 @@ public enum SharedViewStyle {
         theme: UIKitTheme
     ) {
         if let bg = shared.background {
-            view.backgroundColor = theme.resolve(bg)
-        }
-        if let borderColor = shared.borderColor {
-            let cgColor = theme.resolve(borderColor).cgColor
-            view.layer.borderColor = cgColor
+            let resolved = theme.resolve(bg)
             if Self.anyCustomShapeSeen,
-               let organicBorder = view.layer.sublayers?.first(where: { $0.name == "perigee.organic.border" }) as? CAShapeLayer
+               let fillLayer = view.layer.sublayers?.first(where: { $0.name == Self.perCornerFillLayerName }) as? CAShapeLayer
             {
-                organicBorder.strokeColor = cgColor
+                fillLayer.fillColor = resolved.cgColor
+            } else {
+                view.backgroundColor = resolved
             }
+        }
+        if shared.borderWidth > 0 {
+            let resolvedBorder = theme.resolve(shared.borderColor ?? .role(.surface, .ink)).cgColor
+            if view.layer.borderWidth > 0 {
+                view.layer.borderColor = resolvedBorder
+            }
+            if Self.anyCustomShapeSeen,
+               let organicBorder = view.layer.sublayers?.first(where: { $0.name == Self.customBorderLayerName }) as? CAShapeLayer
+            {
+                organicBorder.strokeColor = resolvedBorder
+            }
+        } else if let borderColor = shared.borderColor {
+            view.layer.borderColor = theme.resolve(borderColor).cgColor
+        }
+        if shared.elevation > 0 {
+            view.layer.shadowOpacity = theme.isEffectiveDark ? 0.36 : 0.14
         }
         if !(view is PerigeeContainerView) {
             view.setNeedsDisplay()
@@ -519,6 +598,8 @@ public enum SharedViewStyle {
             traits.insert(.button)
         case .tablist:
             traits.insert(.tabBar)
+        case .radio:
+            traits.insert(.button)
         }
 
         if shared.selected {
@@ -528,6 +609,8 @@ public enum SharedViewStyle {
         let effectiveLabel = shared.label ?? defaultLabel
         if let effectiveLabel, !effectiveLabel.isEmpty {
             view.accessibilityLabel = effectiveLabel
+        } else {
+            view.accessibilityLabel = nil
         }
 
         var valueParts: [String] = []
@@ -540,20 +623,20 @@ public enum SharedViewStyle {
         case .on: valueParts.append("checked")
         case .mixed: valueParts.append("mixed")
         }
-        if !valueParts.isEmpty {
-            view.accessibilityValue = valueParts.joined(separator: ", ")
-        }
+        view.accessibilityValue = valueParts.isEmpty ? nil : valueParts.joined(separator: ", ")
 
-        if shared.group {
-            view.shouldGroupAccessibilityChildren = true
-        }
+        view.shouldGroupAccessibilityChildren = shared.group
 
-        if shared.role != .none && (effectiveLabel != nil || !traits.isEmpty) {
+        if shared.role == .none {
+            view.isAccessibilityElement = false
+        } else if effectiveLabel != nil || !traits.isEmpty {
             if (!isContainer && !(view is PerigeeContainerView)) || shared.label != nil || shared.role != .auto {
                 view.isAccessibilityElement = true
-            } else if isContainer {
+            } else {
                 view.isAccessibilityElement = false
             }
+        } else if isContainer || (view is PerigeeContainerView) {
+            view.isAccessibilityElement = false
         }
         view.accessibilityTraits = traits
 
@@ -1250,7 +1333,7 @@ public final class UIKitNodeStore {
                 guard let node = nodes[id] else { continue }
                 let prevChildWidth = Self.childContainerWidthPx(for: node)
                 let nextChildWidth = max(nextPlace.rect.width, nextPlace.content?.width ?? 0)
-                if surroundings.environment.rtl && prevChildWidth != nextChildWidth {
+                if effectiveSurroundings.environment.rtl && prevChildWidth != nextChildWidth {
                     resizedParents.insert(id)
                 }
                 let sizeDiff = prevChildWidth != nextChildWidth
@@ -1259,7 +1342,7 @@ public final class UIKitNodeStore {
                     || node.place.content != nextPlace.content
                 let sizeOrContentChanged = sizeDiff || node.place.measureRev != nextPlace.measureRev
                 node.place = nextPlace
-                node.surroundings = surroundings
+                node.surroundings = effectiveSurroundings
                 if node.measureLink !== link || node.lastMeasureRev != nextPlace.measureRev {
                     node.measureLink = link
                     node.measureEnvRev = envRev
@@ -1315,8 +1398,8 @@ public final class UIKitNodeStore {
 
         // Apply `Op.shiftChildren` in place without allocating Drafts or traversing shifted subtrees!
         if !staged.shiftOps.isEmpty {
-            let scale = surroundings.scale
-            let rtl = surroundings.environment.rtl
+            let scale = effectiveSurroundings.scale
+            let rtl = effectiveSurroundings.environment.rtl
             let directFrameShift = !rtl && !forceFullRefresh && !paletteChanged && !rootSizeChanged
             for op in staged.shiftOps {
                 let kids: [UIKitNode] = (op.parent == perigeeSurfaceRootId)
@@ -1334,7 +1417,7 @@ public final class UIKitNodeStore {
                         content: prev.content,
                         measureRev: prev.measureRev
                     )
-                    child.surroundings = surroundings
+                    child.surroundings = effectiveSurroundings
                     if directFrameShift, let view = child.view {
                         if view.transform == .identity {
                             var f = view.frame

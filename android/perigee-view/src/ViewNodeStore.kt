@@ -700,8 +700,8 @@ internal class ViewNodeStore(
                     op.content != prev.content ||
                     op.measureRev != prev.measureRev
                 node.place = ViewPlace(op.rect, op.content, op.measureRev)
-                node.textEnvironment = surroundings.text
-                node.density = nextEnv.density
+                node.textEnvironment = effectiveText
+                node.density = effectiveDensity
                 node.rtl = nextEnv.rtl
                 if (node.measureLink !== link || node.lastMeasureRev != op.measureRev) {
                     node.measureLink = link
@@ -752,8 +752,8 @@ internal class ViewNodeStore(
                 val nextContent = if (!contentChanged) prevContent else if (hc[i]) PxSize(cws[i], chs[i]) else null
                 val nextMr = if (!mrChanged) prevMr else if (hm[i]) mrs[i] else null
                 node.place = ViewPlace(PxRect(x, y, w, h), nextContent, nextMr)
-                node.textEnvironment = surroundings.text
-                node.density = nextEnv.density
+                node.textEnvironment = effectiveText
+                node.density = effectiveDensity
                 node.rtl = nextEnv.rtl
                 if (node.measureLink !== link || node.lastMeasureRev != nextMr) {
                     node.measureLink = link
@@ -796,8 +796,8 @@ internal class ViewNodeStore(
                     val prev = child.place
                     val r = prev.rect
                     child.place = ViewPlace(PxRect(r.x + dx, r.y + dy, r.width, r.height), prev.content, prev.measureRev)
-                    child.textEnvironment = surroundings.text
-                    child.density = nextEnv.density
+                    child.textEnvironment = effectiveText
+                    child.density = effectiveDensity
                     child.rtl = nextEnv.rtl
                 }
                 if (!geometryChanged && !staged.isSnapshot && !nextEnv.rtl && op.parent !in touchedParents) {

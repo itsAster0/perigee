@@ -75,6 +75,9 @@ public enum class ColorRole {
     SurfaceHigh,
     SurfaceHighest,
     Outline,
+    AccentContainer,
+    SecondaryContainer,
+    TertiaryContainer,
 }
 
 /** A background, or what is readable on it. */

@@ -1163,6 +1163,9 @@ fn swift_color(color: &Color) -> String {
                 ColorRole::SurfaceHigh => "surface_high",
                 ColorRole::SurfaceHighest => "surface_highest",
                 ColorRole::Outline => "outline",
+                ColorRole::AccentContainer => "accent_container",
+                ColorRole::SecondaryContainer => "secondary_container",
+                ColorRole::TertiaryContainer => "tertiary_container",
             };
             let part = match part {
                 ColorPart::Fill => "fill",

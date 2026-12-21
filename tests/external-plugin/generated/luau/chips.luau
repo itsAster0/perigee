@@ -6,7 +6,7 @@ local component = require("@perigee/component")
 export type A11y = {
 	read label: string?,
 	read value: string?,
-	read role: ("auto" | "none" | "button" | "heading" | "image" | "link" | "tab" | "tablist")?,
+	read role: ("auto" | "none" | "button" | "heading" | "image" | "link" | "tab" | "tablist" | "radio")?,
 	read selected: boolean?,
 	read checked: ("none" | "off" | "on" | "mixed")?,
 	read hidden: boolean?,

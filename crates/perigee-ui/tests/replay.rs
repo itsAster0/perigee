@@ -176,6 +176,9 @@ fn scope(role: ColorRole, light: &str) -> Value {
         ColorRole::SurfaceHigh => "surface_high",
         ColorRole::SurfaceHighest => "surface_highest",
         ColorRole::Outline => "outline",
+        ColorRole::AccentContainer => "accent_container",
+        ColorRole::SecondaryContainer => "secondary_container",
+        ColorRole::TertiaryContainer => "tertiary_container",
     };
     let color = || {
         Value::record([

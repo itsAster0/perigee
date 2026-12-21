@@ -239,7 +239,7 @@ fields! {
     A11y {
         A11Y_LABEL = 0x9001 "label" text;
         A11Y_VALUE = 0x9002 "value" text;
-        A11Y_ROLE = 0x9003 "role" paint(choice(&["auto", "none", "button", "heading", "image", "link", "tab", "tablist"]));
+        A11Y_ROLE = 0x9003 "role" paint(choice(&["auto", "none", "button", "heading", "image", "link", "tab", "tablist", "radio"]));
         A11Y_SELECTED = 0x9004 "selected" paint(flag);
         A11Y_CHECKED = 0x9005 "checked" paint(choice(&["none", "off", "on", "mixed"]));
         A11Y_HIDDEN = 0x9006 "hidden" paint(flag);

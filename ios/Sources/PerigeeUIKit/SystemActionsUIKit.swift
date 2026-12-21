@@ -3,33 +3,130 @@ import Foundation
 import SafariServices
 import UIKit
 
+/// File descriptor passed to `PerigeeSystemActions.share(files:...)` carrying an optional
+/// user-visible display name (used so OS share/preview sheets show e.g. `Report.pdf` instead of
+/// an opaque disk blob name like `f_0001a2.pdf`).
+public struct PerigeeSharedFile: Equatable, Sendable {
+    public let url: URL
+    public let displayName: String?
+
+    public init(url: URL, displayName: String? = nil) {
+        self.url = url
+        self.displayName = displayName
+    }
+}
+
 /// Lightweight host helper implementing iOS OS system actions (`@perigee/system`) and Files export
 /// (`@perigee/files` `export`) with zero third-party dependencies:
 /// - `openFile`: presents `UIDocumentInteractionController` preview (falling back to Open In menu,
-///   returning `false` when no handler can present the file).
-/// - `share`: presents `UIActivityViewController` supporting multiple files + optional text/subject.
+///   returning `false` when no handler can present the file), materializing a hard-linked named
+///   alias when `displayName` differs from the blob filename on disk.
+/// - `share`: presents `UIActivityViewController` supporting multiple files + optional text/subject
+///   with named aliases and automatic temporary alias cleanup.
 /// - `openURL`: presents `SFSafariViewController` when `inApp == true` (for `http`/`https`), or
 ///   opens via `UIApplication.shared.open` otherwise.
 /// - `exportFile`: presents `UIDocumentPickerViewController(forExporting:asCopy:)`.
-public final class PerigeeSystemActions: NSObject, UIDocumentInteractionControllerDelegate {
+public final class PerigeeSystemActions: NSObject, UIDocumentInteractionControllerDelegate, UIDocumentPickerDelegate {
     private weak var presenter: UIViewController?
     private var activeDocController: UIDocumentInteractionController?
+    private var activeDocAliasDir: URL?
+    private var activeExportAliasDir: URL?
 
     public init(presenter: UIViewController) {
         self.presenter = presenter
     }
 
+    /// Sanitizes a user-visible filename for safe alias creation inside the app's temporary
+    /// directory (stripping path separators and control characters).
+    public static func sanitizeDisplayName(_ raw: String) -> String {
+        let last = raw.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? ""
+        let trimmed = last.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scalars = trimmed.unicodeScalars.filter { scalar in
+            !CharacterSet.controlCharacters.contains(scalar) && scalar != "/" && scalar != "\\" && scalar.value != 0
+        }
+        let cleaned = String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
+            return ""
+        }
+        return String(cleaned.prefix(180))
+    }
+
+    /// Materializes a zero-copy hard link (falling back to copy) at
+    /// `<tmp>/perigee-shared/<uuid>/<sanitizedName>` whenever `displayName` is non-empty and
+    /// differs from `url.lastPathSegment`. Returns `(resolvedURL, aliasDirToCleanUp)`.
+    public static func materializeNamedAlias(for url: URL, displayName: String?) -> (url: URL, cleanupDir: URL?) {
+        guard let displayName else { return (url, nil) }
+        let safeName = sanitizeDisplayName(displayName)
+        guard !safeName.isEmpty, safeName != url.lastPathComponent else {
+            return (url, nil)
+        }
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("perigee-shared", isDirectory: true)
+        sweepStaleAliases(in: root, maxAgeSeconds: 3600)
+        let dir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let alias = dir.appendingPathComponent(safeName, isDirectory: false)
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            do {
+                try fm.linkItem(at: url, to: alias)
+            } catch {
+                try fm.copyItem(at: url, to: alias)
+            }
+            return (alias, dir)
+        } catch {
+            try? fm.removeItem(at: dir)
+            return (url, nil)
+        }
+    }
+
+    private static func sweepStaleAliases(in root: URL, maxAgeSeconds: TimeInterval) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+        let cutoff = Date().addingTimeInterval(-maxAgeSeconds)
+        for entry in entries {
+            if let values = try? entry.resourceValues(forKeys: [.contentModificationDateKey]),
+               let modified = values.contentModificationDate,
+               modified < cutoff
+            {
+                try? fm.removeItem(at: entry)
+            }
+        }
+    }
+
+    private static func removeCleanupDirs(_ dirs: [URL]) {
+        let fm = FileManager.default
+        for dir in dirs {
+            try? fm.removeItem(at: dir)
+        }
+    }
+
     /// Presents a native document preview or Open-In menu for `url`. Calls `completion(false)` if
     /// the file does not exist or cannot be presented.
     @MainActor
-    public func openFile(url: URL, completion: @escaping (Bool) -> Void) {
+    public func openFile(url: URL, displayName: String? = nil, completion: @escaping (Bool) -> Void) {
         guard let presenter, FileManager.default.fileExists(atPath: url.path) else {
             completion(false)
             return
         }
-        let controller = UIDocumentInteractionController(url: url)
+        if let prevDir = activeDocAliasDir {
+            Self.removeCleanupDirs([prevDir])
+            activeDocAliasDir = nil
+        }
+        let materialized = Self.materializeNamedAlias(for: url, displayName: displayName)
+        let controller = UIDocumentInteractionController(url: materialized.url)
+        if let displayName {
+            let safe = Self.sanitizeDisplayName(displayName)
+            if !safe.isEmpty {
+                controller.name = safe
+            }
+        }
         controller.delegate = self
         activeDocController = controller
+        activeDocAliasDir = materialized.cleanupDir
         if controller.presentPreview(animated: true) {
             completion(true)
             return
@@ -38,6 +135,10 @@ public final class PerigeeSystemActions: NSObject, UIDocumentInteractionControll
         let presented = controller.presentOpenInMenu(from: anchor, in: presenter.view, animated: true)
         if !presented {
             activeDocController = nil
+            if let dir = activeDocAliasDir {
+                Self.removeCleanupDirs([dir])
+                activeDocAliasDir = nil
+            }
         }
         completion(presented)
     }
@@ -50,26 +151,56 @@ public final class PerigeeSystemActions: NSObject, UIDocumentInteractionControll
         title: String?,
         completion: @escaping (Bool) -> Void
     ) {
+        share(
+            files: fileURLs.map { PerigeeSharedFile(url: $0, displayName: nil) },
+            text: text,
+            title: title,
+            completion: completion
+        )
+    }
+
+    /// Presents the iOS share sheet (`UIActivityViewController`) for named files, optional text,
+    /// and optional subject title, cleaning up temporary hard-linked aliases once dismissed.
+    @MainActor
+    public func share(
+        files: [PerigeeSharedFile],
+        text: String?,
+        title: String?,
+        completion: @escaping (Bool) -> Void
+    ) {
         guard let presenter else {
             completion(false)
             return
         }
         var items: [Any] = []
+        var cleanupDirs: [URL] = []
         if let text, !text.isEmpty {
             items.append(text)
         }
-        for url in fileURLs {
-            if !FileManager.default.fileExists(atPath: url.path) {
+        for entry in files {
+            if !FileManager.default.fileExists(atPath: entry.url.path) {
+                Self.removeCleanupDirs(cleanupDirs)
                 completion(false)
                 return
             }
-            items.append(url)
+            let materialized = Self.materializeNamedAlias(for: entry.url, displayName: entry.displayName)
+            items.append(materialized.url)
+            if let dir = materialized.cleanupDir {
+                cleanupDirs.append(dir)
+            }
         }
         guard !items.isEmpty else {
+            Self.removeCleanupDirs(cleanupDirs)
             completion(false)
             return
         }
         let sheet = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        if !cleanupDirs.isEmpty {
+            let dirsToClean = cleanupDirs
+            sheet.completionWithItemsHandler = { _, _, _, _ in
+                Self.removeCleanupDirs(dirsToClean)
+            }
+        }
         if let title, !title.isEmpty {
             sheet.setValue(title, forKey: "subject")
         }
@@ -105,14 +236,21 @@ public final class PerigeeSystemActions: NSObject, UIDocumentInteractionControll
         }
     }
 
-    /// Presents the iOS Files export sheet for `url`.
+    /// Presents the iOS Files export sheet for `url` (using a named alias when `displayName` is set).
     @MainActor
-    public func exportFile(url: URL, completion: @escaping (Bool) -> Void) {
+    public func exportFile(url: URL, displayName: String? = nil, completion: @escaping (Bool) -> Void) {
         guard let presenter, FileManager.default.fileExists(atPath: url.path) else {
             completion(false)
             return
         }
-        let picker = UIDocumentPickerViewController(forExporting: [url], asCopy: true)
+        if let prevDir = activeExportAliasDir {
+            Self.removeCleanupDirs([prevDir])
+            activeExportAliasDir = nil
+        }
+        let materialized = Self.materializeNamedAlias(for: url, displayName: displayName)
+        activeExportAliasDir = materialized.cleanupDir
+        let picker = UIDocumentPickerViewController(forExporting: [materialized.url], asCopy: true)
+        picker.delegate = self
         presenter.present(picker, animated: true) {
             completion(true)
         }
@@ -129,6 +267,36 @@ public final class PerigeeSystemActions: NSObject, UIDocumentInteractionControll
     public func documentInteractionControllerDidEndPreview(_ controller: UIDocumentInteractionController) {
         if activeDocController === controller {
             activeDocController = nil
+            if let dir = activeDocAliasDir {
+                Self.removeCleanupDirs([dir])
+                activeDocAliasDir = nil
+            }
+        }
+    }
+
+    public func documentInteractionControllerDidDismissOpenInMenu(_ controller: UIDocumentInteractionController) {
+        if activeDocController === controller {
+            activeDocController = nil
+            if let dir = activeDocAliasDir {
+                Self.removeCleanupDirs([dir])
+                activeDocAliasDir = nil
+            }
+        }
+    }
+
+    // MARK: - UIDocumentPickerDelegate
+
+    public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        if let dir = activeExportAliasDir {
+            Self.removeCleanupDirs([dir])
+            activeExportAliasDir = nil
+        }
+    }
+
+    public func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        if let dir = activeExportAliasDir {
+            Self.removeCleanupDirs([dir])
+            activeExportAliasDir = nil
         }
     }
 }

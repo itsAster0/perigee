@@ -68,6 +68,12 @@ data class ViewPalette(
             surfaceInk
         }
         ColorRole.Outline -> if (part == ColorPart.Fill) outline else argbWithAlpha(outline, 0.42f)
+        ColorRole.AccentContainer -> if (part == ColorPart.Fill) tonal else tonalInk
+        ColorRole.SecondaryContainer -> if (part == ColorPart.Fill) tonal else tonalInk
+        ColorRole.TertiaryContainer -> {
+            val defaults = if (dark) Material3ColorTokens.ExpressiveDark else Material3ColorTokens.ExpressiveLight
+            if (part == ColorPart.Fill) defaults.tertiaryContainer else defaults.onTertiaryContainer
+        }
     }
 
     companion object {

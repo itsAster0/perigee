@@ -428,6 +428,9 @@ wire_enums! {
         9 => SurfaceHigh,
         10 => SurfaceHighest,
         11 => Outline,
+        12 => AccentContainer,
+        13 => SecondaryContainer,
+        14 => TertiaryContainer,
     }
     ColorPart, "color part" { 1 => Fill, 2 => Ink, }
     Color, "color" { 1 => Role(role, part), 2 => Literal(palette), }

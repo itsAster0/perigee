@@ -405,6 +405,9 @@ export type Overrides = {
 	read surface_high: Pair?,
 	read surface_highest: Pair?,
 	read outline: Pair?,
+	read accent_container: Pair?,
+	read secondary_container: Pair?,
+	read tertiary_container: Pair?,
 }
 
 export type ThemeProps = {
@@ -800,6 +803,9 @@ return table.freeze({
 	surface_high = pair("surface_high"),
 	surface_highest = pair("surface_highest"),
 	outline = pair("outline"),
+	accent_container = pair("accent_container"),
+	secondary_container = pair("secondary_container"),
+	tertiary_container = pair("tertiary_container"),
 	xs = space("xs"),
 	sm = space("sm"),
 	md = space("md"),

@@ -162,6 +162,7 @@ public final class PerigeeStackView: UIView, UIGestureRecognizerDelegate, Perige
     private var gestureActiveView: UIView?
     private var gestureUnderlayView: UIView?
     private weak var lastAnimatedActiveView: UIView?
+    private var lastAnimatedActiveIndex: Int = -1
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -290,10 +291,14 @@ public final class PerigeeStackView: UIView, UIGestureRecognizerDelegate, Perige
         }
         if let activeView, activeView !== lastAnimatedActiveView {
             let hadPrevious = lastAnimatedActiveView != nil
+            let activeIndex = active.flatMap { a in childNodes.firstIndex(where: { $0 === a }) } ?? -1
+            let forward = lastAnimatedActiveIndex < 0 || activeIndex >= lastAnimatedActiveIndex
             lastAnimatedActiveView = activeView
+            lastAnimatedActiveIndex = activeIndex
             if hadPrevious && gestureToken == nil && window != nil && !UIAccessibility.isReduceMotionEnabled {
+                let shiftX: CGFloat = (forward ? 14 : -14) * (isRTL ? -1 : 1)
                 activeView.alpha = 0.25
-                activeView.transform = CGAffineTransform(translationX: 14, y: 0)
+                activeView.transform = CGAffineTransform(translationX: shiftX, y: 0)
                 UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
                     activeView.alpha = 1
                     activeView.transform = .identity
@@ -512,6 +517,8 @@ public final class PerigeeScreenView: UIView {
     public private(set) var backButtonItem: UIBarButtonItem?
 
     private let navItem = UINavigationItem()
+    private weak var titleViewTitleLabel: UILabel?
+    private weak var titleViewSubtitleLabel: UILabel?
     private var currentProps = ScreenProps()
     private var emitter: UIKitEmitter?
     private var stackBackHandler: (() -> Bool)?
@@ -563,8 +570,12 @@ public final class PerigeeScreenView: UIView {
             sLabel.textColor = theme.resolve(.surface, .ink).withAlphaComponent(0.7)
             stack.addArrangedSubview(tLabel)
             stack.addArrangedSubview(sLabel)
+            titleViewTitleLabel = tLabel
+            titleViewSubtitleLabel = sLabel
             navItem.titleView = stack
         } else {
+            titleViewTitleLabel = nil
+            titleViewSubtitleLabel = nil
             navItem.titleView = nil
         }
         navigationBar.prefersLargeTitles = props.largeTitle
@@ -610,8 +621,11 @@ public final class PerigeeScreenView: UIView {
             )
             navigationBar.tintColor = theme.resolve(.accent, .fill)
         }
-        navigationBar.titleTextAttributes = [.foregroundColor: theme.resolve(.surface, .ink)]
-        navigationBar.largeTitleTextAttributes = [.foregroundColor: theme.resolve(.surface, .ink)]
+        let ink = theme.resolve(.surface, .ink)
+        navigationBar.titleTextAttributes = [.foregroundColor: ink]
+        navigationBar.largeTitleTextAttributes = [.foregroundColor: ink]
+        titleViewTitleLabel?.textColor = ink
+        titleViewSubtitleLabel?.textColor = ink.withAlphaComponent(0.7)
     }
 
     internal func configureStackNavigation(

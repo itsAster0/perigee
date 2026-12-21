@@ -874,9 +874,27 @@ fn render_android_manifest(names: &AppNames, renderer: Renderer) -> String {
         Renderer::View => "@android:style/Theme.DeviceDefault.Light.NoActionBar",
         Renderer::Compose => "@android:style/Theme.Material.Light.NoActionBar",
     };
+    let file_provider = match renderer {
+        Renderer::View => format!(
+            r#"
+        <provider
+            android:name="dev.perigee.view.PerigeeFileProvider"
+            android:authorities="{pkg}.perigee.files"
+            android:exported="false"
+            android:grantUriPermissions="true" />"#,
+            pkg = names.package_id
+        ),
+        Renderer::Compose => String::new(),
+    };
     format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="*/*" />
+        </intent>
+    </queries>
     <application
         android:label="{display_name}"
         android:theme="{theme}">
@@ -888,13 +906,14 @@ fn render_android_manifest(names: &AppNames, renderer: Renderer) -> String {
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity>{file_provider}
     </application>
 </manifest>
 "#,
         display_name = names.display_name,
         theme = theme,
         pkg = names.package_id,
+        file_provider = file_provider,
     )
 }
 

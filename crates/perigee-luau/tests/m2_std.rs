@@ -1116,3 +1116,37 @@ fn register_icons_resolves_pack_svg_paths_for_icon_tabs_and_segmented() {
     );
     assert!(screen.warnings().is_empty());
 }
+
+#[test]
+fn a11y_role_accepts_radio_in_strict_luau_and_runtime() {
+    use perigee_types::{PropValue, shared};
+
+    let screen = Screen::of(
+        r##"
+        return ui.Theme {
+            override = {
+                accent_container = {
+                    fill = { kind = "color", light = "#3B3B42", dark = "#D5D3DC" },
+                    ink = { kind = "color", light = "#FFFFFF", dark = "#000000" },
+                },
+            },
+            render = function()
+                return ui.View {
+                    a11y = { role = "radio", checked = "on", label = "Option A" },
+                    style = { background = ui.accent_container.fill },
+                    ui.Text { text = "Option A", color = ui.accent_container.ink },
+                }
+            end,
+        }
+    "##,
+    );
+    let root = &screen.records()[0];
+    assert_eq!(
+        root.props.get(&shared::id::A11Y_ROLE),
+        Some(&PropValue::Choice(8))
+    );
+    assert_eq!(
+        root.props.get(&shared::id::A11Y_CHECKED),
+        Some(&PropValue::Choice(2))
+    );
+}

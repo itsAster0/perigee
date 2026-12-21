@@ -93,6 +93,22 @@ internal fun parseSvgPathCommands(data: String): List<SvgPathCommand> {
         while (i < n && (data[i].isWhitespace() || data[i] == ',')) i++
     }
 
+    fun nextFlag(): Boolean? {
+        skipSep()
+        if (i >= n) return null
+        return when (data[i]) {
+            '0' -> {
+                i++
+                false
+            }
+            '1' -> {
+                i++
+                true
+            }
+            else -> null
+        }
+    }
+
     fun nextFloat(): Float? {
         skipSep()
         if (i >= n) return null
@@ -247,19 +263,30 @@ internal fun parseSvgPathCommands(data: String): List<SvgPathCommand> {
             'A', 'a' -> {
                 val rx = nextFloat() ?: break
                 val ry = nextFloat() ?: break
-                nextFloat() ?: break // rotation
-                nextFloat() ?: break // large-arc
-                nextFloat() ?: break // sweep
+                val rotationDeg = nextFloat() ?: break
+                val largeArc = nextFlag() ?: break
+                val sweep = nextFlag() ?: break
                 val x = nextFloat() ?: break
                 val y = nextFloat() ?: break
                 val rel = cmd == 'a'
                 val tx = if (rel) cx + x else x
                 val ty = if (rel) cy + y else y
-                val midX = (cx + tx) * 0.5f + (if (rx > 0f) 0f else 0f)
-                val midY = (cy + ty) * 0.5f + (if (ry > 0f) 0f else 0f)
-                out += SvgPathCommand.QuadTo(midX, midY, tx, ty)
+                appendSvgArcCubics(
+                    out = out,
+                    x1 = cx.toDouble(),
+                    y1 = cy.toDouble(),
+                    rxIn = rx.toDouble(),
+                    ryIn = ry.toDouble(),
+                    xAxisRotationDeg = rotationDeg.toDouble(),
+                    largeArcFlag = largeArc,
+                    sweepFlag = sweep,
+                    x2 = tx.toDouble(),
+                    y2 = ty.toDouble(),
+                )
                 cx = tx
                 cy = ty
+                lastCtrlX = cx
+                lastCtrlY = cy
                 lastCmd = cmd
             }
             'Z', 'z' -> {
@@ -272,6 +299,164 @@ internal fun parseSvgPathCommands(data: String): List<SvgPathCommand> {
         }
     }
     return out
+}
+
+/**
+ * Converts an SVG elliptical arc (W3C SVG 1.1 Appendix F.6.5 & F.6.6 endpoint-to-center
+ * parameterization) into `<= 90°` cubic Bézier segments (`alpha = 4/3 * tan(dTheta / 4)`).
+ */
+private fun appendSvgArcCubics(
+    out: MutableList<SvgPathCommand>,
+    x1: Double,
+    y1: Double,
+    rxIn: Double,
+    ryIn: Double,
+    xAxisRotationDeg: Double,
+    largeArcFlag: Boolean,
+    sweepFlag: Boolean,
+    x2: Double,
+    y2: Double,
+) {
+    if (kotlin.math.abs(x1 - x2) < 1e-9 && kotlin.math.abs(y1 - y2) < 1e-9) return
+    var rx = kotlin.math.abs(rxIn)
+    var ry = kotlin.math.abs(ryIn)
+    if (rx < 1e-9 || ry < 1e-9) {
+        out += SvgPathCommand.LineTo(x2.toFloat(), y2.toFloat())
+        return
+    }
+    val phi = Math.toRadians(xAxisRotationDeg % 360.0)
+    val cosPhi = kotlin.math.cos(phi)
+    val sinPhi = kotlin.math.sin(phi)
+
+    val dx2 = (x1 - x2) * 0.5
+    val dy2 = (y1 - y2) * 0.5
+    val x1p = cosPhi * dx2 + sinPhi * dy2
+    val y1p = -sinPhi * dx2 + cosPhi * dy2
+
+    // F.6.6.3: scale radii up when lambda > 1 so the ellipse reaches both endpoints.
+    val lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry)
+    if (lambda > 1.0) {
+        val scale = kotlin.math.sqrt(lambda)
+        rx *= scale
+        ry *= scale
+    }
+
+    val rx2 = rx * rx
+    val ry2 = ry * ry
+    val x1p2 = x1p * x1p
+    val y1p2 = y1p * y1p
+    val denom = rx2 * y1p2 + ry2 * x1p2
+    val numer = (rx2 * ry2 - denom).coerceAtLeast(0.0)
+    val coeff = (if (largeArcFlag == sweepFlag) -1.0 else 1.0) *
+        if (denom > 1e-18) kotlin.math.sqrt(numer / denom) else 0.0
+    val cxp = coeff * (rx * y1p / ry)
+    val cyp = coeff * (-ry * x1p / rx)
+
+    val cx = cosPhi * cxp - sinPhi * cyp + (x1 + x2) * 0.5
+    val cy = sinPhi * cxp + cosPhi * cyp + (y1 + y2) * 0.5
+
+    fun vectorAngle(ux: Double, uy: Double, vx: Double, vy: Double): Double {
+        val dot = ux * vx + uy * vy
+        val len = kotlin.math.sqrt((ux * ux + uy * uy) * (vx * vx + vy * vy))
+        val cosA = if (len > 1e-18) (dot / len).coerceIn(-1.0, 1.0) else 1.0
+        val angle = kotlin.math.acos(cosA)
+        return if (ux * vy - uy * vx < 0.0) -angle else angle
+    }
+
+    val ux = (x1p - cxp) / rx
+    val uy = (y1p - cyp) / ry
+    val vx = (-x1p - cxp) / rx
+    val vy = (-y1p - cyp) / ry
+
+    val theta1 = vectorAngle(1.0, 0.0, ux, uy)
+    var dTheta = vectorAngle(ux, uy, vx, vy)
+    if (!sweepFlag && dTheta > 0.0) {
+        dTheta -= 2.0 * kotlin.math.PI
+    } else if (sweepFlag && dTheta < 0.0) {
+        dTheta += 2.0 * kotlin.math.PI
+    }
+
+    val segments = kotlin.math.max(1, kotlin.math.ceil(kotlin.math.abs(dTheta) / (kotlin.math.PI * 0.5)).toInt())
+    val segDelta = dTheta / segments.toDouble()
+    val alpha = (4.0 / 3.0) * kotlin.math.tan(segDelta * 0.25)
+
+    fun mapPoint(ex: Double, ey: Double): Pair<Float, Float> {
+        val px = cx + cosPhi * (rx * ex) - sinPhi * (ry * ey)
+        val py = cy + sinPhi * (rx * ex) + cosPhi * (ry * ey)
+        return px.toFloat() to py.toFloat()
+    }
+
+    var angle = theta1
+    for (seg in 0 until segments) {
+        val nextAngle = angle + segDelta
+        val cos1 = kotlin.math.cos(angle)
+        val sin1 = kotlin.math.sin(angle)
+        val cos2 = kotlin.math.cos(nextAngle)
+        val sin2 = kotlin.math.sin(nextAngle)
+
+        val (c1x, c1y) = mapPoint(cos1 - alpha * sin1, sin1 + alpha * cos1)
+        val (c2x, c2y) = mapPoint(cos2 + alpha * sin2, sin2 - alpha * cos2)
+        val (ex, ey) = if (seg == segments - 1) {
+            x2.toFloat() to y2.toFloat()
+        } else {
+            mapPoint(cos2, sin2)
+        }
+        out += SvgPathCommand.CubicTo(c1x, c1y, c2x, c2y, ex, ey)
+        angle = nextAngle
+    }
+}
+
+/** Computes tight `[minX, minY, maxX, maxY]` bounds of parsed [SvgPathCommand]s (sampling curves). */
+internal fun svgCommandsBounds(cmds: List<SvgPathCommand>): FloatArray {
+    var minX = Float.POSITIVE_INFINITY
+    var minY = Float.POSITIVE_INFINITY
+    var maxX = Float.NEGATIVE_INFINITY
+    var maxY = Float.NEGATIVE_INFINITY
+    var cx = 0f
+    var cy = 0f
+    var startX = 0f
+    var startY = 0f
+    fun include(x: Float, y: Float) {
+        if (x < minX) minX = x
+        if (y < minY) minY = y
+        if (x > maxX) maxX = x
+        if (y > maxY) maxY = y
+    }
+    for (cmd in cmds) {
+        when (cmd) {
+            is SvgPathCommand.MoveTo -> {
+                cx = cmd.x; cy = cmd.y; startX = cx; startY = cy
+                include(cx, cy)
+            }
+            is SvgPathCommand.LineTo -> {
+                cx = cmd.x; cy = cmd.y
+                include(cx, cy)
+            }
+            is SvgPathCommand.QuadTo -> {
+                for (step in 1..16) {
+                    val t = step / 16f
+                    val u = 1f - t
+                    include(u * u * cx + 2f * u * t * cmd.cx + t * t * cmd.x, u * u * cy + 2f * u * t * cmd.cy + t * t * cmd.y)
+                }
+                cx = cmd.x; cy = cmd.y
+            }
+            is SvgPathCommand.CubicTo -> {
+                for (step in 1..16) {
+                    val t = step / 16f
+                    val u = 1f - t
+                    val bx = u * u * u * cx + 3f * u * u * t * cmd.cx1 + 3f * u * t * t * cmd.cx2 + t * t * t * cmd.x
+                    val by = u * u * u * cy + 3f * u * u * t * cmd.cy1 + 3f * u * t * t * cmd.cy2 + t * t * t * cmd.y
+                    include(bx, by)
+                }
+                cx = cmd.x; cy = cmd.y
+            }
+            SvgPathCommand.Close -> {
+                cx = startX; cy = startY
+            }
+        }
+    }
+    if (!minX.isFinite()) return floatArrayOf(0f, 0f, 0f, 0f)
+    return floatArrayOf(minX, minY, maxX, maxY)
 }
 
 /**

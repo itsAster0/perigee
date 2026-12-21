@@ -419,6 +419,8 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
     private val backDispatcher = AndroidViewBackDispatcher(this)
     private var predictiveProgress: Float = 0f
     private var transitionAnimator: android.animation.ValueAnimator? = null
+    private var animatingView: View? = null
+    private var pendingTransitionForward: Boolean? = null
 
     fun bindStack(node: ViewNodeScope<StackProps>, controller: ViewStackBackController) {
         boundNode = node
@@ -434,16 +436,38 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
         applyViewAccessibility(this, resolveAccessibilityMetadata(node.shared, density = node.density))
         syncActiveVisibility()
         if (prevIndex >= 0 && activeChildIndex >= 0 && prevIndex != activeChildIndex) {
-            animateActiveTransition(forward = activeChildIndex > prevIndex)
+            pendingTransitionForward = activeChildIndex > prevIndex
+            // Newly pushed children are added in `onLayoutUpdated` -> `syncChildNodes` right after
+            // `bindStack`, so run immediately if already attached or defer until `layoutManagedChildren`.
+            if (activeChildIndex in 0 until childCount) {
+                consumePendingTransition()
+            }
         }
         handler.sync(node, backDispatcher, attached = isAttachedToWindow)
     }
 
-    private fun animateActiveTransition(forward: Boolean) {
+    private fun cancelActiveTransition() {
         transitionAnimator?.cancel()
         transitionAnimator = null
+        animatingView?.let { target ->
+            if (target.alpha != 1f) target.alpha = 1f
+            if (target.translationX != 0f) target.translationX = 0f
+        }
+        animatingView = null
+    }
+
+    private fun consumePendingTransition() {
+        val forward = pendingTransitionForward ?: return
+        if (activeChildIndex !in 0 until childCount) return
+        pendingTransitionForward = null
+        animateActiveTransition(forward)
+    }
+
+    private fun animateActiveTransition(forward: Boolean) {
+        cancelActiveTransition()
         if (!isAttachedToWindow || !canRunViewAnimators() || activeChildIndex !in 0 until childCount) return
         val target = getChildAt(activeChildIndex)
+        animatingView = target
         val shiftPx = (if (forward) 16f else -16f) * hostDensity * (if (rtlMirror) -1f else 1f)
         val spring = Material3MotionScheme.ExpressiveFastSpatial
         transitionAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
@@ -454,13 +478,30 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
                 target.alpha = 0.2f + 0.8f * t
                 target.translationX = shiftPx * (1f - t)
             }
+            addListener(
+                object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        target.alpha = 1f
+                        target.translationX = 0f
+                        if (animatingView === target) animatingView = null
+                        if (transitionAnimator === animation) transitionAnimator = null
+                    }
+
+                    override fun onAnimationCancel(animation: android.animation.Animator) {
+                        target.alpha = 1f
+                        target.translationX = 0f
+                        if (animatingView === target) animatingView = null
+                        if (transitionAnimator === animation) transitionAnimator = null
+                    }
+                },
+            )
             start()
         }
     }
 
     internal fun unbindBack() {
-        transitionAnimator?.cancel()
-        transitionAnimator = null
+        pendingTransitionForward = null
+        cancelActiveTransition()
         backHandler?.detach(boundNode?.emitter)
         backHandler = null
         boundNode = null
@@ -476,8 +517,8 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
     }
 
     override fun onDetachedFromWindow() {
-        transitionAnimator?.cancel()
-        transitionAnimator = null
+        pendingTransitionForward = null
+        cancelActiveTransition()
         backHandler?.detach(boundNode?.emitter)
         super.onDetachedFromWindow()
     }
@@ -490,6 +531,7 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
     override fun layoutManagedChildren(parentWidth: Int) {
         syncActiveVisibility()
         super.layoutManagedChildren(parentWidth)
+        consumePendingTransition()
     }
 
     private fun applyPredictiveProgress(progress: Float) {
@@ -506,7 +548,10 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
             for (i in 0 until childCount) {
                 val child = getChildAt(i)
                 child.visibility = View.VISIBLE
-                if (predictiveProgress == 0f && child.translationX != 0f) child.translationX = 0f
+                if (child !== animatingView) {
+                    if (child.alpha != 1f) child.alpha = 1f
+                    if (predictiveProgress == 0f && child.translationX != 0f) child.translationX = 0f
+                }
             }
             return
         }
@@ -514,7 +559,13 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             child.visibility = if (i == activeIdx) View.VISIBLE else View.GONE
-            if (i != activeIdx && child.translationX != 0f) child.translationX = 0f
+            if (i != activeIdx) {
+                if (child.alpha != 1f) child.alpha = 1f
+                if (child.translationX != 0f) child.translationX = 0f
+            } else if (child !== animatingView && predictiveProgress == 0f) {
+                if (child.alpha != 1f) child.alpha = 1f
+                if (child.translationX != 0f) child.translationX = 0f
+            }
         }
     }
 }
@@ -933,13 +984,17 @@ open class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
     protected open fun contentHandleReserveDp(): Float = 20f
 
     override fun layoutManagedChildren(parentWidth: Int) {
-        val contentOffsetY = if (height > 0) (sheetTopPx() + contentHandleReserveDp() * hostDensity).roundToInt() else 0
+        val contentOffsetY = if (height > 0) (baseSheetTopPx() + contentHandleReserveDp() * hostDensity).roundToInt() else 0
+        val predictiveShift = predictiveShiftPx()
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             val lp = child.layoutParams as? LayoutParams ?: continue
             val shifted = PxRect(lp.rect.x, lp.rect.y + contentOffsetY, lp.rect.width, lp.rect.height)
             val bounds = resolveChildBounds(shifted, parentWidth, rtlMirror)
             child.layout(bounds.left, bounds.top, bounds.right, bounds.bottom)
+            if (child.translationY != predictiveShift) {
+                child.translationY = predictiveShift
+            }
         }
     }
 
@@ -964,20 +1019,34 @@ open class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
     private fun applyPredictiveProgress(progress: Float) {
         if (predictiveProgress != progress) {
             predictiveProgress = progress
+            val shift = predictiveShiftPx()
+            for (i in 0 until childCount) {
+                val child = getChildAt(i)
+                if (child.translationY != shift) {
+                    child.translationY = shift
+                }
+            }
             invalidate()
         }
     }
 
-    protected fun sheetTopPx(): Float {
+    protected fun baseSheetTopPx(): Float {
         val h = height.toFloat()
-        val baseTop = when (props.detent) {
+        return when (props.detent) {
             SheetDetent.Large -> h * 0.12f
             SheetDetent.Medium -> h * 0.45f
             SheetDetent.Fit -> h * 0.55f
         }
-        val shift = predictiveProgress * (h - baseTop) * 0.18f
-        return (baseTop + shift).coerceIn(0f, h)
     }
+
+    protected fun predictiveShiftPx(): Float {
+        val h = height.toFloat()
+        val baseTop = baseSheetTopPx()
+        return (predictiveProgress * (h - baseTop) * 0.18f).coerceIn(0f, (h - baseTop).coerceAtLeast(0f))
+    }
+
+    protected fun sheetTopPx(): Float =
+        (baseSheetTopPx() + predictiveShiftPx()).coerceIn(0f, height.toFloat())
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!props.open) return false

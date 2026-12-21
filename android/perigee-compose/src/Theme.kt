@@ -69,6 +69,13 @@ data class HostPalette(
             surfaceInk
         }
         ColorRole.Outline -> if (part == ColorPart.Fill) outline else outline.copy(alpha = 0.42f)
+        ColorRole.AccentContainer -> if (part == ColorPart.Fill) tonal else tonalInk
+        ColorRole.SecondaryContainer -> if (part == ColorPart.Fill) tonal else tonalInk
+        ColorRole.TertiaryContainer -> if (part == ColorPart.Fill) {
+            if (dark) Color(0xFF633B48) else Color(0xFFFFD8E4)
+        } else {
+            if (dark) Color(0xFFFFD8E4) else Color(0xFF633B48)
+        }
     }
 }
 

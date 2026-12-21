@@ -202,9 +202,12 @@ data class Material3ColorTokens(
             val primary = theme.resolve(dev.perigee.api.ColorRole.Accent, dev.perigee.api.ColorPart.Fill)
             val onPrimary = theme.resolve(dev.perigee.api.ColorRole.Accent, dev.perigee.api.ColorPart.Ink)
             val hasRoleOverride = theme.overrides(dev.perigee.api.ColorRole.Accent) ||
+                theme.overrides(dev.perigee.api.ColorRole.AccentContainer) ||
                 theme.overrides(dev.perigee.api.ColorRole.Surface) ||
                 theme.overrides(dev.perigee.api.ColorRole.Secondary) ||
+                theme.overrides(dev.perigee.api.ColorRole.SecondaryContainer) ||
                 theme.overrides(dev.perigee.api.ColorRole.Tertiary) ||
+                theme.overrides(dev.perigee.api.ColorRole.TertiaryContainer) ||
                 theme.overrides(dev.perigee.api.ColorRole.SurfaceLowest) ||
                 theme.overrides(dev.perigee.api.ColorRole.SurfaceLow) ||
                 theme.overrides(dev.perigee.api.ColorRole.SurfaceContainer) ||
@@ -217,15 +220,19 @@ data class Material3ColorTokens(
             val tonal = theme.palette.tonal
             val tonalInk = theme.palette.tonalInk
             val derivePrimaryContainer = theme.overrides(dev.perigee.api.ColorRole.Accent) || polarityFlipped
-            val primaryContainer = if (derivePrimaryContainer) {
-                blendArgb(surface, primary, if (dark) 0.30f else 0.14f)
-            } else {
-                tonal
+            val primaryContainer = when {
+                theme.overrides(dev.perigee.api.ColorRole.AccentContainer) ->
+                    theme.resolve(dev.perigee.api.ColorRole.AccentContainer, dev.perigee.api.ColorPart.Fill)
+                derivePrimaryContainer ->
+                    blendArgb(surface, primary, if (dark) 0.30f else 0.14f)
+                else -> tonal
             }
-            val onPrimaryContainer = if (derivePrimaryContainer) {
-                if (dark) blendArgb(primary, 0xFFFFFFFF.toInt(), 0.55f) else blendArgb(primary, 0xFF000000.toInt(), 0.25f)
-            } else {
-                tonalInk
+            val onPrimaryContainer = when {
+                theme.overrides(dev.perigee.api.ColorRole.AccentContainer) ->
+                    theme.resolve(dev.perigee.api.ColorRole.AccentContainer, dev.perigee.api.ColorPart.Ink)
+                derivePrimaryContainer ->
+                    if (dark) blendArgb(primary, 0xFFFFFFFF.toInt(), 0.55f) else blendArgb(primary, 0xFF000000.toInt(), 0.25f)
+                else -> tonalInk
             }
             val step = if (dark) 0xFFFFFFFF.toInt() else primary
             val lowMix = if (dark) 0.04f else 0.03f
@@ -261,6 +268,8 @@ data class Material3ColorTokens(
             }
             val secondary = blendArgb(primary, onSurface, 0.35f)
             val secondaryContainer = when {
+                theme.overrides(dev.perigee.api.ColorRole.SecondaryContainer) ->
+                    theme.resolve(dev.perigee.api.ColorRole.SecondaryContainer, dev.perigee.api.ColorPart.Fill)
                 theme.overrides(dev.perigee.api.ColorRole.Secondary) ->
                     theme.resolve(dev.perigee.api.ColorRole.Secondary, dev.perigee.api.ColorPart.Fill)
                 theme.overrides(dev.perigee.api.ColorRole.Surface) || polarityFlipped ->
@@ -268,21 +277,27 @@ data class Material3ColorTokens(
                 else -> tonal
             }
             val onSecondaryContainer = when {
+                theme.overrides(dev.perigee.api.ColorRole.SecondaryContainer) ->
+                    theme.resolve(dev.perigee.api.ColorRole.SecondaryContainer, dev.perigee.api.ColorPart.Ink)
                 theme.overrides(dev.perigee.api.ColorRole.Secondary) ->
                     theme.resolve(dev.perigee.api.ColorRole.Secondary, dev.perigee.api.ColorPart.Ink)
                 theme.overrides(dev.perigee.api.ColorRole.Surface) || polarityFlipped ->
                     onSurface
                 else -> tonalInk
             }
-            val tertiaryContainer = if (theme.overrides(dev.perigee.api.ColorRole.Tertiary)) {
-                theme.resolve(dev.perigee.api.ColorRole.Tertiary, dev.perigee.api.ColorPart.Fill)
-            } else {
-                defaults.tertiaryContainer
+            val tertiaryContainer = when {
+                theme.overrides(dev.perigee.api.ColorRole.TertiaryContainer) ->
+                    theme.resolve(dev.perigee.api.ColorRole.TertiaryContainer, dev.perigee.api.ColorPart.Fill)
+                theme.overrides(dev.perigee.api.ColorRole.Tertiary) ->
+                    theme.resolve(dev.perigee.api.ColorRole.Tertiary, dev.perigee.api.ColorPart.Fill)
+                else -> defaults.tertiaryContainer
             }
-            val onTertiaryContainer = if (theme.overrides(dev.perigee.api.ColorRole.Tertiary)) {
-                theme.resolve(dev.perigee.api.ColorRole.Tertiary, dev.perigee.api.ColorPart.Ink)
-            } else {
-                defaults.onTertiaryContainer
+            val onTertiaryContainer = when {
+                theme.overrides(dev.perigee.api.ColorRole.TertiaryContainer) ->
+                    theme.resolve(dev.perigee.api.ColorRole.TertiaryContainer, dev.perigee.api.ColorPart.Ink)
+                theme.overrides(dev.perigee.api.ColorRole.Tertiary) ->
+                    theme.resolve(dev.perigee.api.ColorRole.Tertiary, dev.perigee.api.ColorPart.Ink)
+                else -> defaults.onTertiaryContainer
             }
             val outline = when {
                 theme.overrides(dev.perigee.api.ColorRole.Outline) ->

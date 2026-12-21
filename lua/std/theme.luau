@@ -28,6 +28,9 @@ local ROLES: { [string]: true } = {
 	surface_high = true,
 	surface_highest = true,
 	outline = true,
+	accent_container = true,
+	secondary_container = true,
+	tertiary_container = true,
 }
 local PARTS: { [string]: true } = { fill = true, ink = true }
 local PAIR_KEYS: { [string]: true } = { fill = true, ink = true }

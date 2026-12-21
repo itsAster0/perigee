@@ -60,6 +60,9 @@ public enum ColorRole: UInt8, CaseIterable, Equatable, Hashable, Comparable, Sen
     case surfaceHigh = 9
     case surfaceHighest = 10
     case outline = 11
+    case accentContainer = 12
+    case secondaryContainer = 13
+    case tertiaryContainer = 14
 
     public static func < (lhs: ColorRole, rhs: ColorRole) -> Bool {
         lhs.rawValue < rhs.rawValue

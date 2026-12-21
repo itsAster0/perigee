@@ -131,6 +131,7 @@ fun resolveAccessibilityMetadata(
         RoleOverride.Image -> "android.widget.ImageView"
         RoleOverride.Tab -> "android.app.ActionBar\$Tab"
         RoleOverride.Tablist -> "android.widget.TabWidget"
+        RoleOverride.Radio -> "android.widget.RadioButton"
         RoleOverride.Heading -> defaultRoleClassName
         RoleOverride.None -> null
         RoleOverride.Auto -> defaultRoleClassName
@@ -161,7 +162,7 @@ fun resolveAccessibilityMetadata(
         isChecked = resolvedChecked,
         isEnabled = enabled,
         isClickable = interactive && enabled,
-        isFocusable = interactive || shared.group || shared.label != null || shared.role == RoleOverride.Heading || shared.role == RoleOverride.Tab,
+        isFocusable = interactive || shared.group || shared.label != null || shared.role == RoleOverride.Heading || shared.role == RoleOverride.Tab || shared.role == RoleOverride.Radio,
         isHidden = false,
         isGroup = shared.group,
         liveRegion = live,
@@ -426,6 +427,9 @@ internal class BoxDecorationPainter {
         return true
     }
 }
+
+internal fun canUseHardwareOutlineClip(shared: SharedProps): Boolean =
+    shared.clip && ((shared.shape == ShapeKind.Rect && !hasPerCornerRadius(shared)) || shared.shape == ShapeKind.Pill)
 
 internal fun shouldMeasureChild(
     needsNativeMeasure: Boolean,
@@ -1063,11 +1067,16 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
             setWillNotDraw(!needsOwnDraw)
         }
 
-        // Use hardware-accelerated ViewOutlineProvider for standard rectangular/rounded/pill clip
-        // instead of per-frame Skia `canvas.clipPath` stencil clipping.
-        val wantOutlineClip = shared.clip && (shared.shape == ShapeKind.Rect || shared.shape == ShapeKind.Pill)
+        // Use hardware-accelerated ViewOutlineProvider for uniform rectangular/rounded/pill clip;
+        // per-corner radii and organic shapes fall back to per-corner/organic `canvas.clipPath` in
+        // `dispatchDraw` because `Outline.setRoundRect` only supports a single uniform radius.
+        val wantOutlineClip = canUseHardwareOutlineClip(shared)
         val outlineShapeChanged = prevShared.radius != shared.radius ||
             prevShared.shape != shared.shape ||
+            prevShared.radiusTopStart != shared.radiusTopStart ||
+            prevShared.radiusTopEnd != shared.radiusTopEnd ||
+            prevShared.radiusBottomStart != shared.radiusBottomStart ||
+            prevShared.radiusBottomEnd != shared.radiusBottomEnd ||
             prevDensity != density
         if (wantOutlineClip != outlineClipActive) {
             outlineClipActive = wantOutlineClip
@@ -1085,7 +1094,14 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
         val visualChanged = prevShared.background != shared.background ||
             prevShared.borderWidth != shared.borderWidth ||
             prevShared.borderColor != shared.borderColor ||
+            prevShared.borderStyle != shared.borderStyle ||
+            prevShared.borderDash != shared.borderDash ||
+            prevShared.borderGap != shared.borderGap ||
             prevShared.radius != shared.radius ||
+            prevShared.radiusTopStart != shared.radiusTopStart ||
+            prevShared.radiusTopEnd != shared.radiusTopEnd ||
+            prevShared.radiusBottomStart != shared.radiusBottomStart ||
+            prevShared.radiusBottomEnd != shared.radiusBottomEnd ||
             prevShared.shape != shared.shape ||
             prevShared.clip != shared.clip ||
             prevTheme !== theme ||
@@ -1120,6 +1136,7 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
                 sharedProps,
                 theme,
                 hostDensity,
+                rtlMirror,
             )
         }
         drawInlineChildren(canvas)
@@ -1136,6 +1153,7 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
                     height.toFloat(),
                     sharedProps,
                     hostDensity,
+                    rtlMirror,
                 )
             }
         } else {
@@ -1179,6 +1197,7 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
                 sharedProps,
                 theme,
                 hostDensity,
+                rtlMirror,
             )
         }
     }

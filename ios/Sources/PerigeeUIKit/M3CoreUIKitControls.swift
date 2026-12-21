@@ -243,6 +243,21 @@ public enum PerigeeIcons {
             }
         }
 
+        func nextFlag() -> Bool? {
+            skipSep()
+            guard i < n else { return nil }
+            let ch = chars[i]
+            if ch == "0" {
+                i += 1
+                return false
+            }
+            if ch == "1" {
+                i += 1
+                return true
+            }
+            return nil
+        }
+
         func nextFloat() -> CGFloat? {
             skipSep()
             guard i < n else { return nil }
@@ -351,13 +366,27 @@ public enum PerigeeIcons {
                 )
                 lastCtrlX = ax1; lastCtrlY = ay1; lastCmd = cmd
             case "A", "a":
-                guard nextFloat() != nil, nextFloat() != nil, nextFloat() != nil,
-                      nextFloat() != nil, nextFloat() != nil,
+                guard let rx = nextFloat(), let ry = nextFloat(), let rot = nextFloat(),
+                      let largeArc = nextFlag(), let sweep = nextFlag(),
                       let x = nextFloat(), let y = nextFloat() else { return path }
                 let rel = cmd == "a"
-                cx = rel ? cx + x : x; cy = rel ? cy + y : y
-                path.addLine(to: CGPoint(x: cx * scale, y: cy * scale))
-                lastCmd = cmd
+                let tx = rel ? cx + x : x
+                let ty = rel ? cy + y : y
+                Self.appendSvgArcCubics(
+                    to: path,
+                    scale: scale,
+                    x1: Double(cx),
+                    y1: Double(cy),
+                    rxIn: Double(rx),
+                    ryIn: Double(ry),
+                    xAxisRotationDeg: Double(rot),
+                    largeArcFlag: largeArc,
+                    sweepFlag: sweep,
+                    x2: Double(tx),
+                    y2: Double(ty)
+                )
+                cx = tx; cy = ty
+                lastCtrlX = cx; lastCtrlY = cy; lastCmd = cmd
             case "Z", "z":
                 path.closeSubpath()
                 cx = startX; cy = startY
@@ -367,6 +396,110 @@ public enum PerigeeIcons {
             }
         }
         return path
+    }
+
+    /// Returns the bounding box of an SVG `d` path string in its own coordinate space (`scale = 1`).
+    public static func svgPathBoundingBox(_ data: String) -> CGRect {
+        parseSvgCGPath(data, scale: 1.0).boundingBoxOfPath
+    }
+
+    /// Converts an SVG elliptical arc (W3C SVG 1.1 Appendix F.6.5 & F.6.6 endpoint-to-center
+    /// parameterization) into `<= 90°` cubic Bézier segments (`alpha = 4/3 * tan(dTheta / 4)`).
+    private static func appendSvgArcCubics(
+        to path: CGMutablePath,
+        scale: CGFloat,
+        x1: Double,
+        y1: Double,
+        rxIn: Double,
+        ryIn: Double,
+        xAxisRotationDeg: Double,
+        largeArcFlag: Bool,
+        sweepFlag: Bool,
+        x2: Double,
+        y2: Double
+    ) {
+        if abs(x1 - x2) < 1e-9 && abs(y1 - y2) < 1e-9 { return }
+        var rx = abs(rxIn)
+        var ry = abs(ryIn)
+        if rx < 1e-9 || ry < 1e-9 {
+            path.addLine(to: CGPoint(x: CGFloat(x2) * scale, y: CGFloat(y2) * scale))
+            return
+        }
+        let phi = xAxisRotationDeg.truncatingRemainder(dividingBy: 360.0) * .pi / 180.0
+        let cosPhi = cos(phi)
+        let sinPhi = sin(phi)
+
+        let dx2 = (x1 - x2) * 0.5
+        let dy2 = (y1 - y2) * 0.5
+        let x1p = cosPhi * dx2 + sinPhi * dy2
+        let y1p = -sinPhi * dx2 + cosPhi * dy2
+
+        let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry)
+        if lambda > 1.0 {
+            let s = sqrt(lambda)
+            rx *= s
+            ry *= s
+        }
+
+        let rx2 = rx * rx
+        let ry2 = ry * ry
+        let x1p2 = x1p * x1p
+        let y1p2 = y1p * y1p
+        let denom = rx2 * y1p2 + ry2 * x1p2
+        let numer = max(0.0, rx2 * ry2 - denom)
+        let coeff = (largeArcFlag == sweepFlag ? -1.0 : 1.0) * (denom > 1e-18 ? sqrt(numer / denom) : 0.0)
+        let cxp = coeff * (rx * y1p / ry)
+        let cyp = coeff * (-ry * x1p / rx)
+
+        let cx = cosPhi * cxp - sinPhi * cyp + (x1 + x2) * 0.5
+        let cy = sinPhi * cxp + cosPhi * cyp + (y1 + y2) * 0.5
+
+        func vectorAngle(_ ux: Double, _ uy: Double, _ vx: Double, _ vy: Double) -> Double {
+            let dot = ux * vx + uy * vy
+            let len = sqrt((ux * ux + uy * uy) * (vx * vx + vy * vy))
+            let cosA = len > 1e-18 ? max(-1.0, min(1.0, dot / len)) : 1.0
+            let angle = acos(cosA)
+            return (ux * vy - uy * vx < 0.0) ? -angle : angle
+        }
+
+        let ux = (x1p - cxp) / rx
+        let uy = (y1p - cyp) / ry
+        let vx = (-x1p - cxp) / rx
+        let vy = (-y1p - cyp) / ry
+
+        let theta1 = vectorAngle(1.0, 0.0, ux, uy)
+        var dTheta = vectorAngle(ux, uy, vx, vy)
+        if !sweepFlag && dTheta > 0.0 {
+            dTheta -= 2.0 * .pi
+        } else if sweepFlag && dTheta < 0.0 {
+            dTheta += 2.0 * .pi
+        }
+
+        let segments = max(1, Int(ceil(abs(dTheta) / (.pi * 0.5))))
+        let segDelta = dTheta / Double(segments)
+        let alpha = (4.0 / 3.0) * tan(segDelta * 0.25)
+
+        func mapPoint(_ ex: Double, _ ey: Double) -> CGPoint {
+            let px = cx + cosPhi * (rx * ex) - sinPhi * (ry * ey)
+            let py = cy + sinPhi * (rx * ex) + cosPhi * (ry * ey)
+            return CGPoint(x: CGFloat(px) * scale, y: CGFloat(py) * scale)
+        }
+
+        var angle = theta1
+        for seg in 0..<segments {
+            let nextAngle = angle + segDelta
+            let cos1 = cos(angle)
+            let sin1 = sin(angle)
+            let cos2 = cos(nextAngle)
+            let sin2 = sin(nextAngle)
+            let c1 = mapPoint(cos1 - alpha * sin1, sin1 + alpha * cos1)
+            let c2 = mapPoint(cos2 + alpha * sin2, sin2 - alpha * cos2)
+            let end = (seg == segments - 1)
+                ? CGPoint(x: CGFloat(x2) * scale, y: CGFloat(y2) * scale)
+                : mapPoint(cos2, sin2)
+            path.addCurve(to: end, control1: c1, control2: c2)
+            angle = nextAngle
+        }
     }
 }
 

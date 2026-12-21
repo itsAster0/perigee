@@ -459,7 +459,10 @@ internal fun needsOwnView(s: SharedProps): Boolean =
         s.borderWidth != 0.0 ||
         s.clip ||
         s.opacity < 1.0 ||
-        s.elevation > 0.0
+        s.elevation > 0.0 ||
+        s.shape != dev.perigee.api.ShapeKind.Rect ||
+        s.radius != 0.0 ||
+        hasPerCornerRadius(s)
 
 /**
  * The drawing a container may use for [node] instead of a View, or null when the node needs a

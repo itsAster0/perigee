@@ -521,6 +521,9 @@ final class ProtocolVectorTests: XCTestCase {
         case .surfaceHigh: return "surface_high"
         case .surfaceHighest: return "surface_highest"
         case .outline: return "outline"
+        case .accentContainer: return "accent_container"
+        case .secondaryContainer: return "secondary_container"
+        case .tertiaryContainer: return "tertiary_container"
         }
     }
 

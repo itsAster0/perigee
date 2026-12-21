@@ -10,6 +10,7 @@ public enum RoleOverride: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case link = 5
     case tab = 6
     case tablist = 7
+    case radio = 8
 }
 
 /// Accessibility checked state carried on shared props.

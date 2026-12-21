@@ -2308,6 +2308,106 @@ final class ControlsIntegrationTests: XCTestCase {
         XCTAssertEqual(dsPort.measureCalls, measureCountAfterEngine, "draw must reuse cached 110% layout")
         let drawnFont = try XCTUnwrap(textView.cachedLayout?.baseFont)
         XCTAssertEqual(drawnFont.pointSize, 22.0, accuracy: 0.1, "16 * 1.1 * 1.25 OS fontScale = 22.0pt")
+
+        // Incremental Op.place and Op.shiftChildren must preserve displayScale = 1.1 on node.surroundings.
+        dsReplay.deliver(.batch(Batch(
+            target: dsTarget,
+            base: 1,
+            revision: 2,
+            environment: 1,
+            ops: [.place(id: 2, rect: PxRect(left: 0, top: 12, width: 330, height: measured.height), content: nil, measureRev: nil)]
+        )))
+        XCTAssertEqual(try XCTUnwrap(dsReplay.renderer.store.roots.first?.children.first?.surroundings?.displayScale), 1.1, accuracy: 0.001)
+
+        dsReplay.deliver(.batch(Batch(
+            target: dsTarget,
+            base: 2,
+            revision: 3,
+            environment: 1,
+            ops: [.shiftChildren(parent: 1, start: 0, count: 1, dx: 0, dy: 9)]
+        )))
+        XCTAssertEqual(try XCTUnwrap(dsReplay.renderer.store.roots.first?.children.first?.surroundings?.displayScale), 1.1, accuracy: 0.001)
+
+        // Elevated .pill and per-corner views preserve drop shadows; cleared a11y props reset cleanly;
+        // applyAppearanceOnly re-tints default borders and shadowOpacity.
+        let lightTheme = UIKitTheme(palette: .from(traitCollection: UITraitCollection(userInterfaceStyle: .light)))
+        let darkTheme = UIKitTheme(palette: .from(traitCollection: UITraitCollection(userInterfaceStyle: .dark)))
+        let elevatedPill = PerigeeContainerView(frame: CGRect(x: 0, y: 0, width: 120, height: 40))
+        let pillShared = SharedProps(
+            background: .role(.surface, .fill),
+            borderWidth: 1,
+            elevation: 6,
+            shape: .pill
+        )
+        SharedViewStyle.applyDecoration(to: elevatedPill, shared: pillShared, theme: lightTheme, scale: 2.0)
+        XCTAssertFalse(elevatedPill.clipsToBounds, "elevated .pill must not clip its drop shadow")
+        XCTAssertNotNil(elevatedPill.layer.shadowPath)
+        XCTAssertEqual(elevatedPill.layer.shadowOpacity, 0.14, accuracy: 0.01)
+        SharedViewStyle.applyAppearanceOnly(to: elevatedPill, shared: pillShared, theme: darkTheme)
+        XCTAssertEqual(elevatedPill.layer.shadowOpacity, 0.36, accuracy: 0.01)
+
+        let elevatedPerCorner = PerigeeContainerView(frame: CGRect(x: 0, y: 0, width: 160, height: 60))
+        let perCornerShared = SharedProps(
+            background: .role(.surface, .fill),
+            elevation: 4,
+            radiusTopStart: 20,
+            radiusTopEnd: 20,
+            radiusBottomStart: 6,
+            radiusBottomEnd: 6
+        )
+        SharedViewStyle.applyDecoration(to: elevatedPerCorner, shared: perCornerShared, theme: lightTheme, scale: 2.0)
+        XCTAssertNil(elevatedPerCorner.layer.mask, "elevated per-corner view uses fill sublayer instead of layer.mask")
+        XCTAssertNotNil(elevatedPerCorner.layer.shadowPath)
+
+        // Resetting shared.background to nil clears backgroundColor even on non-container views.
+        let labelView = UILabel(frame: CGRect(x: 0, y: 0, width: 80, height: 24))
+        SharedViewStyle.applyDecoration(to: labelView, shared: SharedProps(background: .role(.accent, .fill)), theme: lightTheme, scale: 2.0)
+        XCTAssertNotNil(labelView.backgroundColor)
+        SharedViewStyle.applyDecoration(to: labelView, shared: SharedProps(background: nil), theme: lightTheme, scale: 2.0)
+        XCTAssertEqual(labelView.backgroundColor, .clear)
+
+        // Accessibility properties reset cleanly when cleared (and .radio sets button trait).
+        let a11yNode = try XCTUnwrap(dsReplay.renderer.store.roots.first)
+        let a11yView = PerigeeContainerView(frame: CGRect(x: 0, y: 0, width: 100, height: 40))
+        SharedViewStyle.applyAccessibility(
+            to: a11yView,
+            shared: SharedProps(label: "Choice A", value: "active", role: .radio, checked: .on, group: true),
+            node: a11yNode,
+            isContainer: true
+        )
+        XCTAssertEqual(a11yView.accessibilityLabel, "Choice A")
+        XCTAssertEqual(a11yView.accessibilityValue, "active, checked")
+        XCTAssertTrue(a11yView.shouldGroupAccessibilityChildren)
+        XCTAssertTrue(a11yView.isAccessibilityElement)
+        XCTAssertTrue(a11yView.accessibilityTraits.contains(.button))
+
+        SharedViewStyle.applyAccessibility(
+            to: a11yView,
+            shared: SharedProps(label: nil, value: nil, role: .none, checked: .none, group: false),
+            node: a11yNode,
+            isContainer: true
+        )
+        XCTAssertNil(a11yView.accessibilityLabel)
+        XCTAssertNil(a11yView.accessibilityValue)
+        XCTAssertFalse(a11yView.shouldGroupAccessibilityChildren)
+        XCTAssertFalse(a11yView.isAccessibilityElement)
+
+        // PerigeeSystemActions materializes a hard-linked named alias preserving displayName.
+        let tmpBlob = FileManager.default.temporaryDirectory.appendingPathComponent("f_\(UUID().uuidString).pdf")
+        try Data("%PDF-1.7".utf8).write(to: tmpBlob)
+        defer { try? FileManager.default.removeItem(at: tmpBlob) }
+        let alias = PerigeeSystemActions.materializeNamedAlias(for: tmpBlob, displayName: "../Semester Report.pdf")
+        defer { if let dir = alias.cleanupDir { try? FileManager.default.removeItem(at: dir) } }
+        XCTAssertEqual(alias.url.lastPathComponent, "Semester Report.pdf")
+        XCTAssertNotNil(alias.cleanupDir)
+        XCTAssertEqual(try Data(contentsOf: alias.url), Data("%PDF-1.7".utf8))
+
+        // SVG elliptical arcs (W3C F.6.5/F.6.6) produce true ~20x20 circle bounds (not a flat chord).
+        let ringBounds = PerigeeIcons.svgPathBoundingBox("M22 12A10 10 0 1 1 2 12A10 10 0 1 1 22 12Z")
+        XCTAssertEqual(ringBounds.minX, 2.0, accuracy: 0.25)
+        XCTAssertEqual(ringBounds.minY, 2.0, accuracy: 0.25)
+        XCTAssertEqual(ringBounds.width, 20.0, accuracy: 0.25)
+        XCTAssertEqual(ringBounds.height, 20.0, accuracy: 0.25)
     }
 }
 #endif

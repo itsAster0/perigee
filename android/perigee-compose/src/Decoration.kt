@@ -183,6 +183,7 @@ private fun Modifier.accessible(props: SharedProps): Modifier {
             RoleOverride.Heading -> heading()
             RoleOverride.Tab -> role = Role.Tab
             RoleOverride.Tablist -> {}
+            RoleOverride.Radio -> role = Role.RadioButton
             RoleOverride.Auto, RoleOverride.None -> {}
         }
         if (props.selected) selected = true

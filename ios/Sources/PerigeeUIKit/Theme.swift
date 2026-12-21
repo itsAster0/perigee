@@ -81,6 +81,16 @@ public struct UIKitPalette: Equatable {
             return dark ? UIColor(white: 0.22, alpha: 1) : UIColor(white: 0.89, alpha: 1)
         case .outline:
             return part == .fill ? outline : outline.withAlphaComponent(0.42)
+        case .accentContainer, .secondaryContainer:
+            return part == .fill ? tonal : tonalInk
+        case .tertiaryContainer:
+            let fill = dark
+                ? UIColor(red: 0x63 / 255.0, green: 0x3B / 255.0, blue: 0x48 / 255.0, alpha: 1)
+                : UIColor(red: 0xFF / 255.0, green: 0xD8 / 255.0, blue: 0xE4 / 255.0, alpha: 1)
+            let ink = dark
+                ? UIColor(red: 0xFF / 255.0, green: 0xD8 / 255.0, blue: 0xE4 / 255.0, alpha: 1)
+                : UIColor(red: 0x63 / 255.0, green: 0x3B / 255.0, blue: 0x48 / 255.0, alpha: 1)
+            return part == .fill ? fill : ink
         }
     }
 

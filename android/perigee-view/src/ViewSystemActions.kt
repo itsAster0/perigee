@@ -14,12 +14,20 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** File descriptor passed to [AndroidSystemActions.shareFiles] carrying an optional user-visible display name. */
+data class ShareFile(
+    val file: File,
+    val mimeType: String,
+    val displayName: String? = null,
+)
+
 /**
  * Lightweight host helper implementing Android OS system actions (`@perigee/system`) and
  * MediaStore export (`@perigee/files` `export`) with zero third-party dependencies:
- * - `openFile`: launches `Intent.ACTION_VIEW` with a `content://` FileProvider URI and read grant,
- *   returning `false` when no installed app can handle the file.
- * - `share`: launches the OS share chooser for text, a single file, or multiple files.
+ * - `openFile`: launches `Intent.ACTION_VIEW` with a `content://` URI from [PerigeeFileProvider]
+ *   (or a custom [uriProvider]) and read grant, returning `false` when no installed app can handle
+ *   the file.
+ * - `share` / `shareFiles`: launches the OS share chooser for text, a single file, or multiple files.
  * - `openUrl`: launches the browser, or Chrome Custom Tabs (`android.support.customtabs.extra.SESSION`)
  *   with automatic browser fallback when `inApp == true`.
  * - `exportToDownloads`: streams a stored file into `MediaStore.Downloads` (API 29+).
@@ -27,15 +35,22 @@ import java.util.concurrent.atomic.AtomicBoolean
 class AndroidSystemActions(
     private val activity: Activity,
     private val fileProviderAuthority: String,
-    private val uriProvider: (File) -> Uri = { file -> resolveFileProviderUri(activity, fileProviderAuthority, file) },
+    private val uriProvider: ((File) -> Uri)? = null,
+    fileStoreRoot: File? = null,
 ) {
+    init {
+        if (fileStoreRoot != null) {
+            PerigeeFileProvider.configure(fileProviderAuthority, fileStoreRoot)
+        }
+    }
+
     /**
      * Opens [file] in an external viewer via `Intent.ACTION_VIEW`. Returns `false` when no app on
      * the device can handle [mimeType]. Safe to call from a Rust worker thread.
      */
-    fun openFile(file: File, mimeType: String): Boolean {
+    fun openFile(file: File, mimeType: String, displayName: String? = null): Boolean {
         if (!file.exists()) return false
-        val uri = runCatching { uriProvider(file) }.getOrNull() ?: return false
+        val uri = runCatching { resolveUri(file, displayName, mimeType) }.getOrNull() ?: return false
         val intent = buildOpenFileIntent(uri, mimeType)
         return runOnUiAndWait {
             val pm = activity.packageManager
@@ -58,12 +73,28 @@ class AndroidSystemActions(
         files: List<Pair<File, String>> = emptyList(),
         text: String? = null,
         title: String? = null,
+    ): Boolean = shareFiles(
+        files = files.map { (file, mime) -> ShareFile(file, mime, null) },
+        text = text,
+        title = title,
+    )
+
+    /**
+     * Opens the Android share sheet for [files] (each carrying an optional user-visible
+     * [ShareFile.displayName]), optional [text], and optional chooser [title].
+     */
+    fun shareFiles(
+        files: List<ShareFile> = emptyList(),
+        text: String? = null,
+        title: String? = null,
     ): Boolean {
         val resolvedUris = ArrayList<Pair<Uri, String>>(files.size)
-        for ((file, mime) in files) {
-            if (!file.exists()) return false
-            val uri = runCatching { uriProvider(file) }.getOrNull() ?: return false
-            resolvedUris += uri to mime
+        for (entry in files) {
+            if (!entry.file.exists()) return false
+            val uri = runCatching {
+                resolveUri(entry.file, entry.displayName, entry.mimeType)
+            }.getOrNull() ?: return false
+            resolvedUris += uri to entry.mimeType
         }
         val shareIntent = buildShareIntent(resolvedUris, text, title) ?: return false
         val chooser = Intent.createChooser(shareIntent, title)
@@ -72,6 +103,19 @@ class AndroidSystemActions(
                 activity.startActivity(chooser)
                 true
             }.getOrDefault(false)
+        }
+    }
+
+    private fun resolveUri(file: File, displayName: String?, mimeType: String?): Uri {
+        val custom = uriProvider
+        if (custom != null) return custom(file)
+        if (PerigeeFileProvider.isConfigured(fileProviderAuthority)) {
+            return PerigeeFileProvider.getUriForFile(fileProviderAuthority, file, displayName, mimeType)
+        }
+        return runCatching {
+            resolveAndroidxFileProviderUri(activity, fileProviderAuthority, file)
+        }.getOrElse {
+            PerigeeFileProvider.getUriForFile(fileProviderAuthority, file, displayName, mimeType)
         }
     }
 
@@ -218,8 +262,8 @@ class AndroidSystemActions(
             }
         }
 
-        private fun resolveFileProviderUri(activity: Activity, authority: String, file: File): Uri {
-            // Invoke androidx.core.content.FileProvider reflectively so perigee-view stays zero-dependency.
+        private fun resolveAndroidxFileProviderUri(activity: Activity, authority: String, file: File): Uri {
+            // Optional reflective fallback for host apps that explicitly configure AndroidX FileProvider.
             val providerClass = Class.forName("androidx.core.content.FileProvider")
             val method = providerClass.getMethod(
                 "getUriForFile",
