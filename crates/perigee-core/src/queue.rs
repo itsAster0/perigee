@@ -489,6 +489,7 @@ fn inner_weight(value: &Value) -> usize {
     match value {
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::Handle(_) => 0,
         Value::Str(text) => text.capacity(),
+        Value::Bytes(bytes) => bytes.capacity(),
         Value::List(items) => {
             let slots = items.capacity().saturating_mul(size_of::<Value>());
             items

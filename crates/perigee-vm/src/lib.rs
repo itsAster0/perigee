@@ -14,7 +14,7 @@ use perigee_types::pack::Program;
 use perigee_types::schema::{ComponentTable, Platform};
 use perigee_types::{
     Clock, ComponentId, Env, EventId, EventSet, Fault, NodeId, OpId, OwnerId, PropId, PropValue,
-    StreamId, StreamMode, TaskId, Value,
+    StreamId, StreamMode, TaskId, Value, ValueLimits,
 };
 
 /// Crosses to the engine thread, where it creates VMs that never leave it.
@@ -186,6 +186,12 @@ pub trait Host {
             FaultCode::Unavailable,
             "modules unavailable",
         ))
+    }
+
+    /// Returns the argument value limits for `module` so the VM adapter enforces the module's
+    /// configured `max_arg_bytes` ceiling instead of clamping to the default `ValueLimits::SCRIPT`.
+    fn module_arg_limits(&self, _module: &str) -> ValueLimits {
+        ValueLimits::SCRIPT
     }
 
     /// Cancels a pending async module call.

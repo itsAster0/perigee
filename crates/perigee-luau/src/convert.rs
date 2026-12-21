@@ -108,6 +108,13 @@ fn read_at(
             let text = std::str::from_utf8(&bytes).map_err(|_| "its text isn't UTF-8")?;
             Value::Str(text.to_owned())
         }
+        LuaValue::Buffer(buf) => {
+            let bytes = buf.to_vec();
+            budget
+                .charge_bytes(bytes.len())
+                .map_err(|_| "it is too large")?;
+            Value::Bytes(bytes)
+        }
         LuaValue::Table(table) => {
             budget
                 .check_depth(depth)
@@ -380,6 +387,7 @@ fn write_with_keys<'a>(
         Value::Bool(value) => LuaValue::Boolean(*value),
         Value::Number(value) => LuaValue::Number(*value),
         Value::Str(text) => LuaValue::String(lua.create_string(text)?),
+        Value::Bytes(bytes) => LuaValue::Buffer(lua.create_buffer(bytes)?),
         Value::Handle(href) => LuaValue::UserData(lua.create_userdata(SealedHandle(*href))?),
         Value::List(items) => {
             if items.len() >= 4 && keys.is_none() {
@@ -703,5 +711,16 @@ mod tests {
             read_with_handles(&pair, exact, true),
             Ok(Value::List(vec![Value::Handle(href), Value::Handle(href)]))
         );
+    }
+
+    #[test]
+    fn buffer_roundtrips_as_value_bytes_and_charges_budget() {
+        let lua = Lua::new();
+        let raw = vec![0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff];
+        let lua_val = write(&lua, &Value::Bytes(raw.clone())).expect("write bytes");
+        assert_eq!(read_plain(&lua_val), Ok(Value::Bytes(raw.clone())));
+
+        let tight = ValueLimits::new(4, 4, 4);
+        assert_eq!(read_with(&lua_val, tight), Err("it is too large"));
     }
 }

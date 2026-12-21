@@ -1,9 +1,18 @@
 //! Extensible first-party utility plugin (`@perigee/util`) for sandboxed Luau packs.
 //!
-//! Provides pluggable [`WallClock`] and [`EntropySource`] traits alongside configurable byte/depth
-//! bounds for wall-clock & calendar math, ISO-8601 and HTTP date parsing, bounded JSON
-//! encode/decode, RFC 3986 URL & form encoding, Base64/Base64URL, hex, SHA-256, HMAC-SHA256,
-//! BLAKE3, UUID v4, and CSPRNG hex bytes.
+//! Provides pluggable [`WallClock`] and [`EntropySource`] traits alongside configurable byte,
+//! depth, and item bounds for:
+//! - Wall-clock & calendar math, ISO-8601 and HTTP date parsing
+//! - Bounded sync & off-thread worker JSON encode/decode and dot/wildcard path projection
+//! - Fast index-based search/ranking (`filter_rank`) and multi-key natural/case-folded sorting
+//!   (`sort_indices`)
+//! - Minimal-move keyed list diffing (`diff_keys`) and Myers line-level text diffing (`diff_text`)
+//! - Bounded RFC 4180 CSV/TSV parse & encode, URL query-string helpers, and linear-time HTML
+//!   entity escape/unescape
+//! - UTF-8 and binary (`Value::Bytes` / Luau `buffer`) Base64/Base64URL, hex, SHA-256,
+//!   HMAC-SHA256, and BLAKE3 helpers
+//! - Natural string comparison, Unicode case folding, and text normalization
+//! - UUID v4 and CSPRNG hex bytes
 
 #![forbid(unsafe_code)]
 
@@ -13,10 +22,15 @@ pub mod modules;
 
 mod clock;
 mod crypto;
+mod diff;
 mod encoding;
 mod entropy;
+mod formats;
 mod json;
+mod search;
+mod text;
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -25,7 +39,7 @@ use perigee_sdk::{
 };
 use perigee_types::{ModuleFault, ModuleSpec, VersionRange};
 
-use crate::modules::{UtilAdapter, UtilModule, util};
+use crate::modules::{Pending, UtilAdapter, UtilModule, util};
 
 pub use perigee_types::{
     HOST_TIMEZONE_ID_KEY, HOST_UTC_OFFSET_MINUTES_KEY, clear_host_utc_offset_minutes,
@@ -37,6 +51,9 @@ pub use crate::clock::{
     WallClock, format_iso8601, parse_http_date, parse_iso8601, timestamp_parts,
 };
 pub use crate::crypto::{blake3_hex, hmac_sha256, hmac_sha256_hex, sha256, sha256_hex};
+pub use crate::diff::{
+    KeyDiffKind, KeyDiffOp, KeyDiffResult, TextDiffKind, TextDiffLine, diff_keys, diff_text,
+};
 pub use crate::encoding::{
     base64_decode, base64_encode, form_decode, form_encode, hex_decode, hex_encode, url_decode,
     url_encode,
@@ -44,7 +61,17 @@ pub use crate::encoding::{
 pub use crate::entropy::{
     DeterministicEntropySource, EntropySource, OsEntropySource, format_uuid_v4,
 };
-pub use crate::json::{json_decode_bounded, json_encode_bounded};
+pub use crate::formats::{
+    csv_encode, csv_parse, html_escape, html_unescape, query_build, query_parse,
+};
+pub use crate::json::{
+    json_decode_bounded, json_decode_cancellable, json_encode_bounded, json_encode_cancellable,
+    json_pick_bounded,
+};
+pub use crate::search::{FilterMode, RankMatch, SortKeyColumn, filter_rank, sort_indices};
+pub use crate::text::{case_fold, natural_compare, normalize_text};
+
+const DESCRIPTOR_OVERHEAD_BYTES: usize = 64 * 1024;
 
 /// Configurable resource limits enforced by [`UtilPlugin`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,15 +80,19 @@ pub struct UtilLimits {
     pub max_json_depth: usize,
     pub max_input_bytes: usize,
     pub max_random_bytes: usize,
+    pub max_items: usize,
+    pub max_csv_cells: usize,
 }
 
 impl Default for UtilLimits {
     fn default() -> Self {
         Self {
-            max_json_bytes: 256 * 1024,
+            max_json_bytes: 512 * 1024,
             max_json_depth: 16,
             max_input_bytes: 256 * 1024,
             max_random_bytes: 4096,
+            max_items: 16_384,
+            max_csv_cells: 65_536,
         }
     }
 }
@@ -71,6 +102,9 @@ pub struct UtilPluginBuilder {
     clock: Arc<dyn WallClock>,
     entropy: Arc<dyn EntropySource>,
     limits: UtilLimits,
+    max_arg_bytes_override: Option<usize>,
+    max_result_bytes_override: Option<usize>,
+    default_timeout_ms_override: Option<u64>,
 }
 
 impl Default for UtilPluginBuilder {
@@ -85,6 +119,9 @@ impl UtilPluginBuilder {
             clock: Arc::new(SystemWallClock::new()),
             entropy: Arc::new(OsEntropySource),
             limits: UtilLimits::default(),
+            max_arg_bytes_override: None,
+            max_result_bytes_override: None,
+            default_timeout_ms_override: None,
         }
     }
 
@@ -152,12 +189,52 @@ impl UtilPluginBuilder {
         self
     }
 
+    pub fn max_items(mut self, items: usize) -> Self {
+        self.limits.max_items = items;
+        self
+    }
+
+    pub fn max_csv_cells(mut self, cells: usize) -> Self {
+        self.limits.max_csv_cells = cells;
+        self
+    }
+
+    /// Explicitly overrides the `@perigee/util` module descriptor's `max_arg_bytes` ceiling.
+    pub fn max_arg_bytes(mut self, bytes: usize) -> Self {
+        self.max_arg_bytes_override = Some(bytes.max(1));
+        self
+    }
+
+    /// Explicitly overrides the `@perigee/util` module descriptor's `max_result_bytes` ceiling.
+    pub fn max_result_bytes(mut self, bytes: usize) -> Self {
+        self.max_result_bytes_override = Some(bytes.max(1));
+        self
+    }
+
+    /// Explicitly overrides the default worker timeout in milliseconds for async util ops.
+    pub fn default_timeout_ms(mut self, timeout_ms: u64) -> Self {
+        self.default_timeout_ms_override = Some(timeout_ms.max(1));
+        self
+    }
+
     pub fn build(self) -> UtilPlugin {
+        let base_spec = util::spec();
+        let peak_payload = self.limits.max_json_bytes.max(self.limits.max_input_bytes);
+        let derived_bytes = peak_payload
+            .saturating_add(DESCRIPTOR_OVERHEAD_BYTES)
+            .max(base_spec.limits.max_arg_bytes);
         UtilPlugin {
             shared: Arc::new(UtilShared {
                 clock: self.clock,
                 entropy: self.entropy,
                 limits: self.limits,
+                max_arg_bytes: self.max_arg_bytes_override.unwrap_or(derived_bytes),
+                max_result_bytes: self
+                    .max_result_bytes_override
+                    .unwrap_or(derived_bytes.max(base_spec.limits.max_result_bytes)),
+                default_timeout_ms: self
+                    .default_timeout_ms_override
+                    .unwrap_or(base_spec.limits.default_timeout_ms),
             }),
         }
     }
@@ -167,6 +244,9 @@ struct UtilShared {
     clock: Arc<dyn WallClock>,
     entropy: Arc<dyn EntropySource>,
     limits: UtilLimits,
+    max_arg_bytes: usize,
+    max_result_bytes: usize,
+    default_timeout_ms: u64,
 }
 
 /// First-party pluggable utility plugin registering the `@perigee/util` Luau module.
@@ -197,8 +277,12 @@ impl Plugin for UtilPlugin {
     }
 
     fn register(&self, registrar: &mut Registrar) -> Result<(), PluginError> {
+        let mut spec = util::spec();
+        spec.limits.max_arg_bytes = self.shared.max_arg_bytes;
+        spec.limits.max_result_bytes = self.shared.max_result_bytes;
+        spec.limits.default_timeout_ms = self.shared.default_timeout_ms;
         registrar.module(Arc::new(UtilFactory {
-            spec: util::spec(),
+            spec,
             shared: Arc::clone(&self.shared),
         }));
         registrar.script(util::SCRIPT);
@@ -244,6 +328,21 @@ impl UtilInstance {
             ));
         }
         Ok(off)
+    }
+
+    fn parse_delimiter(delim: Option<String>) -> Result<u8, ModuleFault> {
+        match delim {
+            None => Ok(b','),
+            Some(s) => {
+                let bytes = s.as_bytes();
+                if bytes.len() != 1 || !bytes[0].is_ascii() {
+                    return Err(ModuleFault::invalid_argument(
+                        "delimiter must be a single ASCII character",
+                    ));
+                }
+                Ok(bytes[0])
+            }
+        }
     }
 }
 
@@ -350,6 +449,53 @@ impl UtilModule for UtilInstance {
         json_encode_bounded(
             &args.value,
             args.pretty.unwrap_or(false),
+            self.shared.limits.max_json_bytes,
+            self.shared.limits.max_json_depth,
+        )
+    }
+
+    fn json_decode_async(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::JsonDecodeAsyncArgs,
+    ) -> Result<Pending<util::JsonDecodeAsyncResult>, ModuleFault> {
+        let max_bytes = self.shared.limits.max_json_bytes;
+        let max_depth = self.shared.limits.max_json_depth;
+        if args.text.len() > max_bytes {
+            return Err(ModuleFault::limit("JSON input exceeds max_json_bytes"));
+        }
+        Ok(Pending::worker(move |cancel| {
+            json_decode_cancellable(
+                &args.text,
+                args.paths.as_deref(),
+                max_bytes,
+                max_depth,
+                Some(&cancel),
+            )
+        }))
+    }
+
+    fn json_encode_async(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::JsonEncodeAsyncArgs,
+    ) -> Result<Pending<util::JsonEncodeAsyncResult>, ModuleFault> {
+        let max_bytes = self.shared.limits.max_json_bytes;
+        let max_depth = self.shared.limits.max_json_depth;
+        let pretty = args.pretty.unwrap_or(false);
+        Ok(Pending::worker(move |cancel| {
+            json_encode_cancellable(&args.value, pretty, max_bytes, max_depth, Some(&cancel))
+        }))
+    }
+
+    fn json_pick(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::JsonPickArgs,
+    ) -> Result<util::JsonPickResult, ModuleFault> {
+        json_pick_bounded(
+            &args.text,
+            &args.paths,
             self.shared.limits.max_json_bytes,
             self.shared.limits.max_json_depth,
         )
@@ -507,5 +653,322 @@ impl UtilModule for UtilInstance {
             .fill_bytes(&mut buf)
             .map_err(|_| ModuleFault::unavailable("entropy source failed"))?;
         Ok(hex_encode(&buf))
+    }
+
+    fn filter_rank(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::FilterRankArgs,
+    ) -> Result<util::FilterRankResult, ModuleFault> {
+        if args.items.len() > self.shared.limits.max_items {
+            return Err(ModuleFault::limit("filter_rank exceeds max_items"));
+        }
+        let total_bytes = args
+            .items
+            .iter()
+            .fold(args.query.len(), |acc, s| acc.saturating_add(s.len()));
+        self.check_input_len(total_bytes)?;
+
+        let mode = match args.mode {
+            None | Some(util::FilterRankArgsMode::Fuzzy) => FilterMode::Fuzzy,
+            Some(util::FilterRankArgsMode::Substring) => FilterMode::Substring,
+            Some(util::FilterRankArgsMode::Prefix) => FilterMode::Prefix,
+        };
+        let limit = match args.limit {
+            None => None,
+            Some(n) if n < 0 => {
+                return Err(ModuleFault::invalid_argument("limit must be non-negative"));
+            }
+            Some(n) => Some(usize::try_from(n).unwrap_or(usize::MAX)),
+        };
+
+        let matches = filter_rank(
+            &args.items,
+            &args.query,
+            mode,
+            args.case_sensitive.unwrap_or(false),
+            limit,
+        );
+        Ok(matches
+            .into_iter()
+            .map(|m| util::FilterRankResultItem {
+                index: m.index as i64,
+                score: m.score,
+            })
+            .collect())
+    }
+
+    fn sort_indices(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::SortIndicesArgs,
+    ) -> Result<util::SortIndicesResult, ModuleFault> {
+        if args.keys.len() > 32 {
+            return Err(ModuleFault::limit(
+                "sort_indices supports at most 32 key columns",
+            ));
+        }
+        let cols: Vec<SortKeyColumn> = args
+            .keys
+            .into_iter()
+            .map(|k| SortKeyColumn {
+                values: k.values,
+                descending: k.descending.unwrap_or(false),
+                natural: k.natural.unwrap_or(false),
+                case_sensitive: k.case_sensitive.unwrap_or(false),
+                nulls_last: k.nulls_last.unwrap_or(true),
+            })
+            .collect();
+        let indices = sort_indices(&cols, self.shared.limits.max_items)?;
+        Ok(indices.into_iter().map(|i| i as i64).collect())
+    }
+
+    fn diff_keys(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::DiffKeysArgs,
+    ) -> Result<util::DiffKeysResult, ModuleFault> {
+        let total_bytes: usize = args
+            .old_keys
+            .iter()
+            .chain(args.new_keys.iter())
+            .map(String::len)
+            .sum();
+        self.check_input_len(total_bytes)?;
+        let res = diff_keys(&args.old_keys, &args.new_keys, self.shared.limits.max_items)?;
+        Ok(util::DiffKeysResult {
+            deleted: res.deleted as i64,
+            inserted: res.inserted as i64,
+            kept: res.kept as i64,
+            moved: res.moved as i64,
+            ops: res
+                .ops
+                .into_iter()
+                .map(|op| util::DiffKeysResultOps {
+                    key: op.key,
+                    kind: match op.kind {
+                        KeyDiffKind::Keep => util::DiffKeysResultOpsKind::Keep,
+                        KeyDiffKind::Insert => util::DiffKeysResultOpsKind::Insert,
+                        KeyDiffKind::Delete => util::DiffKeysResultOpsKind::Delete,
+                        KeyDiffKind::Move => util::DiffKeysResultOpsKind::Move,
+                    },
+                    new_index: op.new_index.map(|i| i as i64),
+                    old_index: op.old_index.map(|i| i as i64),
+                })
+                .collect(),
+        })
+    }
+
+    fn diff_text(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::DiffTextArgs,
+    ) -> Result<util::DiffTextResult, ModuleFault> {
+        self.check_input_len(args.old_text.len().saturating_add(args.new_text.len()))?;
+        let lines = diff_text(
+            &args.old_text,
+            &args.new_text,
+            args.ignore_whitespace.unwrap_or(false),
+            self.shared.limits.max_items,
+        )?;
+        Ok(lines
+            .into_iter()
+            .map(|l| util::DiffTextResultItem {
+                kind: match l.kind {
+                    TextDiffKind::Equal => util::DiffTextResultItemKind::Equal,
+                    TextDiffKind::Insert => util::DiffTextResultItemKind::Insert,
+                    TextDiffKind::Delete => util::DiffTextResultItemKind::Delete,
+                },
+                new_line: l.new_line.map(|n| n as i64),
+                old_line: l.old_line.map(|n| n as i64),
+                text: l.text,
+            })
+            .collect())
+    }
+
+    fn csv_parse(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::CsvParseArgs,
+    ) -> Result<util::CsvParseResult, ModuleFault> {
+        self.check_input_len(args.text.len())?;
+        let delim = Self::parse_delimiter(args.delimiter)?;
+        csv_parse(
+            &args.text,
+            delim,
+            args.trim_empty_trailing.unwrap_or(true),
+            self.shared.limits.max_items,
+            self.shared.limits.max_csv_cells,
+        )
+    }
+
+    fn csv_encode(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::CsvEncodeArgs,
+    ) -> Result<util::CsvEncodeResult, ModuleFault> {
+        if args.rows.len() > self.shared.limits.max_items {
+            return Err(ModuleFault::limit("csv_encode exceeds max_items"));
+        }
+        let total_cells: usize = args.rows.iter().map(Vec::len).sum();
+        if total_cells > self.shared.limits.max_csv_cells {
+            return Err(ModuleFault::limit("csv_encode exceeds max_csv_cells"));
+        }
+        let delim = Self::parse_delimiter(args.delimiter)?;
+        csv_encode(
+            &args.rows,
+            delim,
+            args.crlf.unwrap_or(false),
+            self.shared.limits.max_input_bytes,
+        )
+    }
+
+    fn query_parse(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::QueryParseArgs,
+    ) -> Result<util::QueryParseResult, ModuleFault> {
+        self.check_input_len(args.text.len())?;
+        let pairs = query_parse(&args.text).map_err(ModuleFault::invalid_argument)?;
+        Ok(pairs
+            .into_iter()
+            .map(|(name, value)| util::QueryParseResultItem { name, value })
+            .collect())
+    }
+
+    fn query_build(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::QueryBuildArgs,
+    ) -> Result<util::QueryBuildResult, ModuleFault> {
+        let base_len = args.base_url.as_ref().map_or(0, String::len);
+        let total: usize = args.pairs.iter().fold(base_len, |acc, p| {
+            acc.saturating_add(p.name.len())
+                .saturating_add(p.value.len())
+        });
+        self.check_input_len(total)?;
+        let pairs: Vec<(String, String)> =
+            args.pairs.into_iter().map(|p| (p.name, p.value)).collect();
+        Ok(query_build(&pairs, args.base_url.as_deref()))
+    }
+
+    fn html_escape(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::HtmlEscapeArgs,
+    ) -> Result<util::HtmlEscapeResult, ModuleFault> {
+        self.check_input_len(args.text.len())?;
+        Ok(html_escape(&args.text))
+    }
+
+    fn html_unescape(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::HtmlUnescapeArgs,
+    ) -> Result<util::HtmlUnescapeResult, ModuleFault> {
+        self.check_input_len(args.text.len())?;
+        Ok(html_unescape(&args.text))
+    }
+
+    fn base64_encode_bytes(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::Base64EncodeBytesArgs,
+    ) -> Result<util::Base64EncodeBytesResult, ModuleFault> {
+        self.check_input_len(args.data.len())?;
+        Ok(base64_encode(&args.data, args.url_safe.unwrap_or(false)))
+    }
+
+    fn base64_decode_bytes(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::Base64DecodeBytesArgs,
+    ) -> Result<util::Base64DecodeBytesResult, ModuleFault> {
+        self.check_input_len(args.text.len())?;
+        base64_decode(&args.text, args.url_safe.unwrap_or(false))
+            .map_err(ModuleFault::invalid_argument)
+    }
+
+    fn hex_encode_bytes(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::HexEncodeBytesArgs,
+    ) -> Result<util::HexEncodeBytesResult, ModuleFault> {
+        self.check_input_len(args.data.len())?;
+        Ok(hex_encode(&args.data))
+    }
+
+    fn hex_decode_bytes(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::HexDecodeBytesArgs,
+    ) -> Result<util::HexDecodeBytesResult, ModuleFault> {
+        self.check_input_len(args.text.len())?;
+        hex_decode(&args.text).map_err(ModuleFault::invalid_argument)
+    }
+
+    fn sha256_hex_bytes(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::Sha256HexBytesArgs,
+    ) -> Result<util::Sha256HexBytesResult, ModuleFault> {
+        self.check_input_len(args.data.len())?;
+        Ok(sha256_hex(&args.data))
+    }
+
+    fn hmac_sha256_hex_bytes(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::HmacSha256HexBytesArgs,
+    ) -> Result<util::HmacSha256HexBytesResult, ModuleFault> {
+        self.check_input_len(args.key.len().saturating_add(args.data.len()))?;
+        Ok(hmac_sha256_hex(&args.key, &args.data))
+    }
+
+    fn blake3_hex_bytes(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::Blake3HexBytesArgs,
+    ) -> Result<util::Blake3HexBytesResult, ModuleFault> {
+        self.check_input_len(args.data.len())?;
+        Ok(blake3_hex(&args.data))
+    }
+
+    fn natural_compare(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::NaturalCompareArgs,
+    ) -> Result<util::NaturalCompareResult, ModuleFault> {
+        self.check_input_len(args.a.len().saturating_add(args.b.len()))?;
+        let ord = natural_compare(&args.a, &args.b, args.case_sensitive.unwrap_or(false));
+        Ok(match ord {
+            Ordering::Less => -1,
+            Ordering::Equal => 0,
+            Ordering::Greater => 1,
+        })
+    }
+
+    fn case_fold(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::CaseFoldArgs,
+    ) -> Result<util::CaseFoldResult, ModuleFault> {
+        self.check_input_len(args.text.len())?;
+        Ok(case_fold(&args.text))
+    }
+
+    fn normalize_text(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: util::NormalizeTextArgs,
+    ) -> Result<util::NormalizeTextResult, ModuleFault> {
+        self.check_input_len(args.text.len())?;
+        Ok(normalize_text(
+            &args.text,
+            args.trim.unwrap_or(true),
+            args.collapse_whitespace.unwrap_or(true),
+            args.case_fold.unwrap_or(false),
+            args.strip_diacritics.unwrap_or(false),
+        ))
     }
 }

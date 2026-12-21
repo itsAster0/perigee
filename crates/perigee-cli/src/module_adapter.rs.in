@@ -64,6 +64,18 @@ macro_rules! scalar {
 scalar!(String, Str);
 scalar!(bool, Bool);
 
+impl ModuleValue for Vec<u8> {
+    fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+        match value {
+            Value::Bytes(bytes) => Ok(bytes),
+            _ => Err(invalid()),
+        }
+    }
+    fn into_module_value(self) -> Result<Value, ModuleFault> {
+        Ok(Value::Bytes(self))
+    }
+}
+
 impl ModuleValue for () {
     fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
         match value {

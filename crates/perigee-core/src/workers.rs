@@ -350,6 +350,10 @@ fn without_spare(value: Value) -> Value {
             text.shrink_to_fit();
             Value::Str(text)
         }
+        Value::Bytes(mut bytes) => {
+            bytes.shrink_to_fit();
+            Value::Bytes(bytes)
+        }
         Value::List(items) => {
             let mut items: Vec<Value> = items.into_iter().map(without_spare).collect();
             items.shrink_to_fit();

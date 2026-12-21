@@ -75,6 +75,18 @@ macro_rules! scalar {
 scalar!(String, Str);
 scalar!(bool, Bool);
 
+impl ModuleValue for Vec<u8> {
+    fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+        match value {
+            Value::Bytes(bytes) => Ok(bytes),
+            _ => Err(invalid()),
+        }
+    }
+    fn into_module_value(self) -> Result<Value, ModuleFault> {
+        Ok(Value::Bytes(self))
+    }
+}
+
 impl ModuleValue for () {
     fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
         match value {
@@ -305,7 +317,7 @@ pub fn spec_util() -> ModuleSpec {
     util::spec()
 }
 
-/// Extensible core utilities for sandboxed Luau packs: wall clock and calendar math, bounded JSON, web/binary encodings, cryptographic digests, and CSPRNG IDs.
+/// Extensible core utilities for sandboxed Luau packs: wall clock and calendar math, bounded sync/async JSON with projection, search/rank/sort, key/text diffing, CSV/TSV/query/HTML helpers, UTF-8 and binary encodings/digests, natural/Unicode text helpers, and CSPRNG IDs.
 pub mod util {
     use super::*;
 
@@ -332,6 +344,29 @@ pub mod util {
     pub const OP_BLAKE3_HEX: OpId = OpId(19);
     pub const OP_UUID_V4: OpId = OpId(20);
     pub const OP_RANDOM_HEX: OpId = OpId(21);
+    pub const OP_JSON_DECODE_ASYNC: OpId = OpId(22);
+    pub const OP_JSON_ENCODE_ASYNC: OpId = OpId(23);
+    pub const OP_JSON_PICK: OpId = OpId(24);
+    pub const OP_FILTER_RANK: OpId = OpId(25);
+    pub const OP_SORT_INDICES: OpId = OpId(26);
+    pub const OP_DIFF_KEYS: OpId = OpId(27);
+    pub const OP_DIFF_TEXT: OpId = OpId(28);
+    pub const OP_CSV_PARSE: OpId = OpId(29);
+    pub const OP_CSV_ENCODE: OpId = OpId(30);
+    pub const OP_QUERY_PARSE: OpId = OpId(31);
+    pub const OP_QUERY_BUILD: OpId = OpId(32);
+    pub const OP_HTML_ESCAPE: OpId = OpId(33);
+    pub const OP_HTML_UNESCAPE: OpId = OpId(34);
+    pub const OP_BASE64_ENCODE_BYTES: OpId = OpId(35);
+    pub const OP_BASE64_DECODE_BYTES: OpId = OpId(36);
+    pub const OP_HEX_ENCODE_BYTES: OpId = OpId(37);
+    pub const OP_HEX_DECODE_BYTES: OpId = OpId(38);
+    pub const OP_SHA256_HEX_BYTES: OpId = OpId(39);
+    pub const OP_HMAC_SHA256_HEX_BYTES: OpId = OpId(40);
+    pub const OP_BLAKE3_HEX_BYTES: OpId = OpId(41);
+    pub const OP_NATURAL_COMPARE: OpId = OpId(42);
+    pub const OP_CASE_FOLD: OpId = OpId(43);
+    pub const OP_NORMALIZE_TEXT: OpId = OpId(44);
     pub type NowUnixMsArgs = ();
     pub type NowUnixMsResult = i64;
     pub type NowLocalPartsArgs = ();
@@ -844,12 +879,799 @@ pub mod util {
         }
     }
     pub type RandomHexResult = String;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct JsonDecodeAsyncArgs {
+        pub paths: Option<Vec<String>>,
+        pub text: String,
+    }
+    impl ModuleValue for JsonDecodeAsyncArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                paths: ModuleValue::from_module_value(fields.remove("paths").unwrap_or(Value::Null))?,
+                text: ModuleValue::from_module_value(fields.remove("text").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.paths { fields.insert("paths".to_owned(), value.into_module_value()?); }
+            fields.insert("text".to_owned(), self.text.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type JsonDecodeAsyncResult = Value;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct JsonEncodeAsyncArgs {
+        pub pretty: Option<bool>,
+        pub value: Value,
+    }
+    impl ModuleValue for JsonEncodeAsyncArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                pretty: ModuleValue::from_module_value(fields.remove("pretty").unwrap_or(Value::Null))?,
+                value: ModuleValue::from_module_value(fields.remove("value").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.pretty { fields.insert("pretty".to_owned(), value.into_module_value()?); }
+            fields.insert("value".to_owned(), self.value.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type JsonEncodeAsyncResult = String;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct JsonPickArgs {
+        pub paths: Vec<String>,
+        pub text: String,
+    }
+    impl ModuleValue for JsonPickArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                paths: ModuleValue::from_module_value(fields.remove("paths").ok_or_else(invalid)?)?,
+                text: ModuleValue::from_module_value(fields.remove("text").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("paths".to_owned(), self.paths.into_module_value()?);
+            fields.insert("text".to_owned(), self.text.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type JsonPickResult = Value;
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum FilterRankArgsMode {
+        Fuzzy,
+        Substring,
+        Prefix,
+    }
+    impl ModuleValue for FilterRankArgsMode {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            match String::from_module_value(value)?.as_str() {
+                "fuzzy" => Ok(Self::Fuzzy),
+                "substring" => Ok(Self::Substring),
+                "prefix" => Ok(Self::Prefix),
+                _ => Err(invalid()),
+            }
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            Ok(Value::Str(match self {
+                Self::Fuzzy => "fuzzy",
+                Self::Substring => "substring",
+                Self::Prefix => "prefix",
+            }.to_owned()))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct FilterRankArgs {
+        pub case_sensitive: Option<bool>,
+        pub items: Vec<String>,
+        pub limit: Option<i64>,
+        pub mode: Option<FilterRankArgsMode>,
+        pub query: String,
+    }
+    impl ModuleValue for FilterRankArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                case_sensitive: ModuleValue::from_module_value(fields.remove("case_sensitive").unwrap_or(Value::Null))?,
+                items: ModuleValue::from_module_value(fields.remove("items").ok_or_else(invalid)?)?,
+                limit: ModuleValue::from_module_value(fields.remove("limit").unwrap_or(Value::Null))?,
+                mode: ModuleValue::from_module_value(fields.remove("mode").unwrap_or(Value::Null))?,
+                query: ModuleValue::from_module_value(fields.remove("query").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.case_sensitive { fields.insert("case_sensitive".to_owned(), value.into_module_value()?); }
+            fields.insert("items".to_owned(), self.items.into_module_value()?);
+            if let Some(value) = self.limit { fields.insert("limit".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.mode { fields.insert("mode".to_owned(), value.into_module_value()?); }
+            fields.insert("query".to_owned(), self.query.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct FilterRankResultItem {
+        pub index: i64,
+        pub score: i64,
+    }
+    impl ModuleValue for FilterRankResultItem {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                index: ModuleValue::from_module_value(fields.remove("index").ok_or_else(invalid)?)?,
+                score: ModuleValue::from_module_value(fields.remove("score").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("index".to_owned(), self.index.into_module_value()?);
+            fields.insert("score".to_owned(), self.score.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type FilterRankResult = Vec<FilterRankResultItem>;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct SortIndicesArgsKeys {
+        pub case_sensitive: Option<bool>,
+        pub descending: Option<bool>,
+        pub natural: Option<bool>,
+        pub nulls_last: Option<bool>,
+        pub values: Vec<Value>,
+    }
+    impl ModuleValue for SortIndicesArgsKeys {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                case_sensitive: ModuleValue::from_module_value(fields.remove("case_sensitive").unwrap_or(Value::Null))?,
+                descending: ModuleValue::from_module_value(fields.remove("descending").unwrap_or(Value::Null))?,
+                natural: ModuleValue::from_module_value(fields.remove("natural").unwrap_or(Value::Null))?,
+                nulls_last: ModuleValue::from_module_value(fields.remove("nulls_last").unwrap_or(Value::Null))?,
+                values: ModuleValue::from_module_value(fields.remove("values").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.case_sensitive { fields.insert("case_sensitive".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.descending { fields.insert("descending".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.natural { fields.insert("natural".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.nulls_last { fields.insert("nulls_last".to_owned(), value.into_module_value()?); }
+            fields.insert("values".to_owned(), self.values.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct SortIndicesArgs {
+        pub keys: Vec<SortIndicesArgsKeys>,
+    }
+    impl ModuleValue for SortIndicesArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                keys: ModuleValue::from_module_value(fields.remove("keys").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("keys".to_owned(), self.keys.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type SortIndicesResult = Vec<i64>;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct DiffKeysArgs {
+        pub new_keys: Vec<String>,
+        pub old_keys: Vec<String>,
+    }
+    impl ModuleValue for DiffKeysArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                new_keys: ModuleValue::from_module_value(fields.remove("new_keys").ok_or_else(invalid)?)?,
+                old_keys: ModuleValue::from_module_value(fields.remove("old_keys").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("new_keys".to_owned(), self.new_keys.into_module_value()?);
+            fields.insert("old_keys".to_owned(), self.old_keys.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum DiffKeysResultOpsKind {
+        Keep,
+        Insert,
+        Delete,
+        Move,
+    }
+    impl ModuleValue for DiffKeysResultOpsKind {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            match String::from_module_value(value)?.as_str() {
+                "keep" => Ok(Self::Keep),
+                "insert" => Ok(Self::Insert),
+                "delete" => Ok(Self::Delete),
+                "move" => Ok(Self::Move),
+                _ => Err(invalid()),
+            }
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            Ok(Value::Str(match self {
+                Self::Keep => "keep",
+                Self::Insert => "insert",
+                Self::Delete => "delete",
+                Self::Move => "move",
+            }.to_owned()))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct DiffKeysResultOps {
+        pub key: String,
+        pub kind: DiffKeysResultOpsKind,
+        pub new_index: Option<i64>,
+        pub old_index: Option<i64>,
+    }
+    impl ModuleValue for DiffKeysResultOps {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                key: ModuleValue::from_module_value(fields.remove("key").ok_or_else(invalid)?)?,
+                kind: ModuleValue::from_module_value(fields.remove("kind").ok_or_else(invalid)?)?,
+                new_index: ModuleValue::from_module_value(fields.remove("new_index").unwrap_or(Value::Null))?,
+                old_index: ModuleValue::from_module_value(fields.remove("old_index").unwrap_or(Value::Null))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("key".to_owned(), self.key.into_module_value()?);
+            fields.insert("kind".to_owned(), self.kind.into_module_value()?);
+            if let Some(value) = self.new_index { fields.insert("new_index".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.old_index { fields.insert("old_index".to_owned(), value.into_module_value()?); }
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct DiffKeysResult {
+        pub deleted: i64,
+        pub inserted: i64,
+        pub kept: i64,
+        pub moved: i64,
+        pub ops: Vec<DiffKeysResultOps>,
+    }
+    impl ModuleValue for DiffKeysResult {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                deleted: ModuleValue::from_module_value(fields.remove("deleted").ok_or_else(invalid)?)?,
+                inserted: ModuleValue::from_module_value(fields.remove("inserted").ok_or_else(invalid)?)?,
+                kept: ModuleValue::from_module_value(fields.remove("kept").ok_or_else(invalid)?)?,
+                moved: ModuleValue::from_module_value(fields.remove("moved").ok_or_else(invalid)?)?,
+                ops: ModuleValue::from_module_value(fields.remove("ops").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("deleted".to_owned(), self.deleted.into_module_value()?);
+            fields.insert("inserted".to_owned(), self.inserted.into_module_value()?);
+            fields.insert("kept".to_owned(), self.kept.into_module_value()?);
+            fields.insert("moved".to_owned(), self.moved.into_module_value()?);
+            fields.insert("ops".to_owned(), self.ops.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct DiffTextArgs {
+        pub ignore_whitespace: Option<bool>,
+        pub new_text: String,
+        pub old_text: String,
+    }
+    impl ModuleValue for DiffTextArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                ignore_whitespace: ModuleValue::from_module_value(fields.remove("ignore_whitespace").unwrap_or(Value::Null))?,
+                new_text: ModuleValue::from_module_value(fields.remove("new_text").ok_or_else(invalid)?)?,
+                old_text: ModuleValue::from_module_value(fields.remove("old_text").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.ignore_whitespace { fields.insert("ignore_whitespace".to_owned(), value.into_module_value()?); }
+            fields.insert("new_text".to_owned(), self.new_text.into_module_value()?);
+            fields.insert("old_text".to_owned(), self.old_text.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum DiffTextResultItemKind {
+        Equal,
+        Insert,
+        Delete,
+    }
+    impl ModuleValue for DiffTextResultItemKind {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            match String::from_module_value(value)?.as_str() {
+                "equal" => Ok(Self::Equal),
+                "insert" => Ok(Self::Insert),
+                "delete" => Ok(Self::Delete),
+                _ => Err(invalid()),
+            }
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            Ok(Value::Str(match self {
+                Self::Equal => "equal",
+                Self::Insert => "insert",
+                Self::Delete => "delete",
+            }.to_owned()))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct DiffTextResultItem {
+        pub kind: DiffTextResultItemKind,
+        pub new_line: Option<i64>,
+        pub old_line: Option<i64>,
+        pub text: String,
+    }
+    impl ModuleValue for DiffTextResultItem {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                kind: ModuleValue::from_module_value(fields.remove("kind").ok_or_else(invalid)?)?,
+                new_line: ModuleValue::from_module_value(fields.remove("new_line").unwrap_or(Value::Null))?,
+                old_line: ModuleValue::from_module_value(fields.remove("old_line").unwrap_or(Value::Null))?,
+                text: ModuleValue::from_module_value(fields.remove("text").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("kind".to_owned(), self.kind.into_module_value()?);
+            if let Some(value) = self.new_line { fields.insert("new_line".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.old_line { fields.insert("old_line".to_owned(), value.into_module_value()?); }
+            fields.insert("text".to_owned(), self.text.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type DiffTextResult = Vec<DiffTextResultItem>;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct CsvParseArgs {
+        pub delimiter: Option<String>,
+        pub text: String,
+        pub trim_empty_trailing: Option<bool>,
+    }
+    impl ModuleValue for CsvParseArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                delimiter: ModuleValue::from_module_value(fields.remove("delimiter").unwrap_or(Value::Null))?,
+                text: ModuleValue::from_module_value(fields.remove("text").ok_or_else(invalid)?)?,
+                trim_empty_trailing: ModuleValue::from_module_value(fields.remove("trim_empty_trailing").unwrap_or(Value::Null))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.delimiter { fields.insert("delimiter".to_owned(), value.into_module_value()?); }
+            fields.insert("text".to_owned(), self.text.into_module_value()?);
+            if let Some(value) = self.trim_empty_trailing { fields.insert("trim_empty_trailing".to_owned(), value.into_module_value()?); }
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type CsvParseResult = Vec<Vec<String>>;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct CsvEncodeArgs {
+        pub crlf: Option<bool>,
+        pub delimiter: Option<String>,
+        pub rows: Vec<Vec<String>>,
+    }
+    impl ModuleValue for CsvEncodeArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                crlf: ModuleValue::from_module_value(fields.remove("crlf").unwrap_or(Value::Null))?,
+                delimiter: ModuleValue::from_module_value(fields.remove("delimiter").unwrap_or(Value::Null))?,
+                rows: ModuleValue::from_module_value(fields.remove("rows").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.crlf { fields.insert("crlf".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.delimiter { fields.insert("delimiter".to_owned(), value.into_module_value()?); }
+            fields.insert("rows".to_owned(), self.rows.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type CsvEncodeResult = String;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct QueryParseArgs {
+        pub text: String,
+    }
+    impl ModuleValue for QueryParseArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                text: ModuleValue::from_module_value(fields.remove("text").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("text".to_owned(), self.text.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct QueryParseResultItem {
+        pub name: String,
+        pub value: String,
+    }
+    impl ModuleValue for QueryParseResultItem {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                name: ModuleValue::from_module_value(fields.remove("name").ok_or_else(invalid)?)?,
+                value: ModuleValue::from_module_value(fields.remove("value").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("name".to_owned(), self.name.into_module_value()?);
+            fields.insert("value".to_owned(), self.value.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type QueryParseResult = Vec<QueryParseResultItem>;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct QueryBuildArgsPairs {
+        pub name: String,
+        pub value: String,
+    }
+    impl ModuleValue for QueryBuildArgsPairs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                name: ModuleValue::from_module_value(fields.remove("name").ok_or_else(invalid)?)?,
+                value: ModuleValue::from_module_value(fields.remove("value").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("name".to_owned(), self.name.into_module_value()?);
+            fields.insert("value".to_owned(), self.value.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct QueryBuildArgs {
+        pub base_url: Option<String>,
+        pub pairs: Vec<QueryBuildArgsPairs>,
+    }
+    impl ModuleValue for QueryBuildArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                base_url: ModuleValue::from_module_value(fields.remove("base_url").unwrap_or(Value::Null))?,
+                pairs: ModuleValue::from_module_value(fields.remove("pairs").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.base_url { fields.insert("base_url".to_owned(), value.into_module_value()?); }
+            fields.insert("pairs".to_owned(), self.pairs.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type QueryBuildResult = String;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct HtmlEscapeArgs {
+        pub text: String,
+    }
+    impl ModuleValue for HtmlEscapeArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                text: ModuleValue::from_module_value(fields.remove("text").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("text".to_owned(), self.text.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type HtmlEscapeResult = String;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct HtmlUnescapeArgs {
+        pub text: String,
+    }
+    impl ModuleValue for HtmlUnescapeArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                text: ModuleValue::from_module_value(fields.remove("text").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("text".to_owned(), self.text.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type HtmlUnescapeResult = String;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Base64EncodeBytesArgs {
+        pub data: Vec<u8>,
+        pub url_safe: Option<bool>,
+    }
+    impl ModuleValue for Base64EncodeBytesArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                data: ModuleValue::from_module_value(fields.remove("data").ok_or_else(invalid)?)?,
+                url_safe: ModuleValue::from_module_value(fields.remove("url_safe").unwrap_or(Value::Null))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("data".to_owned(), self.data.into_module_value()?);
+            if let Some(value) = self.url_safe { fields.insert("url_safe".to_owned(), value.into_module_value()?); }
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type Base64EncodeBytesResult = String;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Base64DecodeBytesArgs {
+        pub text: String,
+        pub url_safe: Option<bool>,
+    }
+    impl ModuleValue for Base64DecodeBytesArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                text: ModuleValue::from_module_value(fields.remove("text").ok_or_else(invalid)?)?,
+                url_safe: ModuleValue::from_module_value(fields.remove("url_safe").unwrap_or(Value::Null))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("text".to_owned(), self.text.into_module_value()?);
+            if let Some(value) = self.url_safe { fields.insert("url_safe".to_owned(), value.into_module_value()?); }
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type Base64DecodeBytesResult = Vec<u8>;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct HexEncodeBytesArgs {
+        pub data: Vec<u8>,
+    }
+    impl ModuleValue for HexEncodeBytesArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                data: ModuleValue::from_module_value(fields.remove("data").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("data".to_owned(), self.data.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type HexEncodeBytesResult = String;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct HexDecodeBytesArgs {
+        pub text: String,
+    }
+    impl ModuleValue for HexDecodeBytesArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                text: ModuleValue::from_module_value(fields.remove("text").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("text".to_owned(), self.text.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type HexDecodeBytesResult = Vec<u8>;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Sha256HexBytesArgs {
+        pub data: Vec<u8>,
+    }
+    impl ModuleValue for Sha256HexBytesArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                data: ModuleValue::from_module_value(fields.remove("data").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("data".to_owned(), self.data.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type Sha256HexBytesResult = String;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct HmacSha256HexBytesArgs {
+        pub data: Vec<u8>,
+        pub key: Vec<u8>,
+    }
+    impl ModuleValue for HmacSha256HexBytesArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                data: ModuleValue::from_module_value(fields.remove("data").ok_or_else(invalid)?)?,
+                key: ModuleValue::from_module_value(fields.remove("key").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("data".to_owned(), self.data.into_module_value()?);
+            fields.insert("key".to_owned(), self.key.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type HmacSha256HexBytesResult = String;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct Blake3HexBytesArgs {
+        pub data: Vec<u8>,
+    }
+    impl ModuleValue for Blake3HexBytesArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                data: ModuleValue::from_module_value(fields.remove("data").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("data".to_owned(), self.data.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type Blake3HexBytesResult = String;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct NaturalCompareArgs {
+        pub a: String,
+        pub b: String,
+        pub case_sensitive: Option<bool>,
+    }
+    impl ModuleValue for NaturalCompareArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                a: ModuleValue::from_module_value(fields.remove("a").ok_or_else(invalid)?)?,
+                b: ModuleValue::from_module_value(fields.remove("b").ok_or_else(invalid)?)?,
+                case_sensitive: ModuleValue::from_module_value(fields.remove("case_sensitive").unwrap_or(Value::Null))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("a".to_owned(), self.a.into_module_value()?);
+            fields.insert("b".to_owned(), self.b.into_module_value()?);
+            if let Some(value) = self.case_sensitive { fields.insert("case_sensitive".to_owned(), value.into_module_value()?); }
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type NaturalCompareResult = i64;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct CaseFoldArgs {
+        pub text: String,
+    }
+    impl ModuleValue for CaseFoldArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                text: ModuleValue::from_module_value(fields.remove("text").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("text".to_owned(), self.text.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type CaseFoldResult = String;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct NormalizeTextArgs {
+        pub case_fold: Option<bool>,
+        pub collapse_whitespace: Option<bool>,
+        pub strip_diacritics: Option<bool>,
+        pub text: String,
+        pub trim: Option<bool>,
+    }
+    impl ModuleValue for NormalizeTextArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                case_fold: ModuleValue::from_module_value(fields.remove("case_fold").unwrap_or(Value::Null))?,
+                collapse_whitespace: ModuleValue::from_module_value(fields.remove("collapse_whitespace").unwrap_or(Value::Null))?,
+                strip_diacritics: ModuleValue::from_module_value(fields.remove("strip_diacritics").unwrap_or(Value::Null))?,
+                text: ModuleValue::from_module_value(fields.remove("text").ok_or_else(invalid)?)?,
+                trim: ModuleValue::from_module_value(fields.remove("trim").unwrap_or(Value::Null))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.case_fold { fields.insert("case_fold".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.collapse_whitespace { fields.insert("collapse_whitespace".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.strip_diacritics { fields.insert("strip_diacritics".to_owned(), value.into_module_value()?); }
+            fields.insert("text".to_owned(), self.text.into_module_value()?);
+            if let Some(value) = self.trim { fields.insert("trim".to_owned(), value.into_module_value()?); }
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type NormalizeTextResult = String;
 
     pub fn spec() -> ModuleSpec {
         ModuleSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            doc: "Extensible core utilities for sandboxed Luau packs: wall clock and calendar math, bounded JSON, web/binary encodings, cryptographic digests, and CSPRNG IDs.".into(),
+            doc: "Extensible core utilities for sandboxed Luau packs: wall clock and calendar math, bounded sync/async JSON with projection, search/rank/sort, key/text diffing, CSV/TSV/query/HTML helpers, UTF-8 and binary encodings/digests, natural/Unicode text helpers, and CSPRNG IDs.".into(),
             platforms: vec![],
             grants: vec!["util.core".into()],
             ops: vec![
@@ -874,19 +1696,42 @@ pub mod util {
                 ModuleOpSpec::new(19, "blake3_hex", OpMode::Sync).doc("Computes the lowercase BLAKE3 hex digest of a string."),
                 ModuleOpSpec::new(20, "uuid_v4", OpMode::Sync).doc("Generates a random RFC 4122 version-4 UUID from the configured entropy source."),
                 ModuleOpSpec::new(21, "random_hex", OpMode::Sync).doc("Generates byte_len cryptographically random bytes encoded as lowercase hex."),
+                ModuleOpSpec::new(22, "json_decode_async", OpMode::Async).doc("Decodes a bounded JSON string off the engine thread on a worker pool, with cooperative cancellation and optional dot/wildcard path projection."),
+                ModuleOpSpec::new(23, "json_encode_async", OpMode::Async).doc("Encodes a Luau value into a JSON string off the engine thread on a worker pool, with cooperative cancellation and configured byte/depth limits."),
+                ModuleOpSpec::new(24, "json_pick", OpMode::Sync).doc("Decodes JSON and projects only the specified dot/wildcard paths (e.g. 'meta.total', 'items.*.id'), omitting unrequested subtrees."),
+                ModuleOpSpec::new(25, "filter_rank", OpMode::Sync).doc("Filters and ranks candidate strings against query using Unicode case folding, returning 1-based indices and scores sorted by descending relevance."),
+                ModuleOpSpec::new(26, "sort_indices", OpMode::Sync).doc("Computes a stable 1-based index permutation across one or more key columns with optional natural ordering, Unicode case folding, descending order, and null placement."),
+                ModuleOpSpec::new(27, "diff_keys", OpMode::Sync).doc("Computes a minimal-move O(N log N) LIS diff between old_keys and new_keys using 1-based indices."),
+                ModuleOpSpec::new(28, "diff_text", OpMode::Sync).doc("Computes a line-level diff between old_text and new_text using 1-based line numbers."),
+                ModuleOpSpec::new(29, "csv_parse", OpMode::Sync).doc("Parses bounded RFC 4180 CSV or TSV text into rows of field strings."),
+                ModuleOpSpec::new(30, "csv_encode", OpMode::Sync).doc("Encodes rows of field strings as RFC 4180 CSV or TSV."),
+                ModuleOpSpec::new(31, "query_parse", OpMode::Sync).doc("Parses a query string (raw, leading '?', or full URL with optional '#fragment') into ordered name/value pairs."),
+                ModuleOpSpec::new(32, "query_build", OpMode::Sync).doc("Builds an RFC 3986 percent-encoded query string, optionally appending it to base_url while preserving any '#fragment'."),
+                ModuleOpSpec::new(33, "html_escape", OpMode::Sync).doc("Escapes HTML special characters (&, <, >, \", ') in a single linear pass."),
+                ModuleOpSpec::new(34, "html_unescape", OpMode::Sync).doc("Decodes HTML named, decimal, and hex character references in a single linear pass without regex."),
+                ModuleOpSpec::new(35, "base64_encode_bytes", OpMode::Sync).doc("Encodes a raw binary buffer as Base64 (standard padded by default, or URL-safe unpadded when url_safe is true)."),
+                ModuleOpSpec::new(36, "base64_decode_bytes", OpMode::Sync).doc("Decodes a Base64 string (standard or URL-safe) into a raw binary buffer."),
+                ModuleOpSpec::new(37, "hex_encode_bytes", OpMode::Sync).doc("Encodes a raw binary buffer as lowercase hexadecimal."),
+                ModuleOpSpec::new(38, "hex_decode_bytes", OpMode::Sync).doc("Decodes hexadecimal into a raw binary buffer."),
+                ModuleOpSpec::new(39, "sha256_hex_bytes", OpMode::Sync).doc("Computes the lowercase SHA-256 hex digest of a raw binary buffer."),
+                ModuleOpSpec::new(40, "hmac_sha256_hex_bytes", OpMode::Sync).doc("Computes the lowercase HMAC-SHA256 hex digest of binary data under a binary key."),
+                ModuleOpSpec::new(41, "blake3_hex_bytes", OpMode::Sync).doc("Computes the lowercase BLAKE3 hex digest of a raw binary buffer."),
+                ModuleOpSpec::new(42, "natural_compare", OpMode::Sync).doc("Compares two strings using natural numeric ordering ('Item 2' < 'Item 10') and optional Unicode case folding, returning -1, 0, or 1."),
+                ModuleOpSpec::new(43, "case_fold", OpMode::Sync).doc("Applies Unicode-aware case folding to a UTF-8 string."),
+                ModuleOpSpec::new(44, "normalize_text", OpMode::Sync).doc("Normalizes text with optional trimming, Unicode whitespace collapsing, Unicode case folding, and Latin diacritic folding."),
             ],
             limits: ModuleLimits {
-                max_arg_bytes: 262144,
-                max_result_bytes: 262144,
+                max_arg_bytes: 1048576,
+                max_result_bytes: 1048576,
                 max_queue_items: 64,
                 max_queue_bytes: 262144,
-                default_timeout_ms: 30000,
+                default_timeout_ms: 15000,
             },
         }
     }
 }
 
-/// Extensible core utilities for sandboxed Luau packs: wall clock and calendar math, bounded JSON, web/binary encodings, cryptographic digests, and CSPRNG IDs.
+/// Extensible core utilities for sandboxed Luau packs: wall clock and calendar math, bounded sync/async JSON with projection, search/rank/sort, key/text diffing, CSV/TSV/query/HTML helpers, UTF-8 and binary encodings/digests, natural/Unicode text helpers, and CSPRNG IDs.
 pub trait UtilModule {
     /// Returns the current Unix timestamp in milliseconds from the configured wall clock.
     fn now_unix_ms(&mut self, cx: &mut Call<'_>, args: util::NowUnixMsArgs) -> Result<util::NowUnixMsResult, ModuleFault>;
@@ -930,6 +1775,52 @@ pub trait UtilModule {
     fn uuid_v4(&mut self, cx: &mut Call<'_>, args: util::UuidV4Args) -> Result<util::UuidV4Result, ModuleFault>;
     /// Generates byte_len cryptographically random bytes encoded as lowercase hex.
     fn random_hex(&mut self, cx: &mut Call<'_>, args: util::RandomHexArgs) -> Result<util::RandomHexResult, ModuleFault>;
+    /// Decodes a bounded JSON string off the engine thread on a worker pool, with cooperative cancellation and optional dot/wildcard path projection.
+    fn json_decode_async(&mut self, cx: &mut Call<'_>, args: util::JsonDecodeAsyncArgs) -> Result<Pending<util::JsonDecodeAsyncResult>, ModuleFault>;
+    /// Encodes a Luau value into a JSON string off the engine thread on a worker pool, with cooperative cancellation and configured byte/depth limits.
+    fn json_encode_async(&mut self, cx: &mut Call<'_>, args: util::JsonEncodeAsyncArgs) -> Result<Pending<util::JsonEncodeAsyncResult>, ModuleFault>;
+    /// Decodes JSON and projects only the specified dot/wildcard paths (e.g. 'meta.total', 'items.*.id'), omitting unrequested subtrees.
+    fn json_pick(&mut self, cx: &mut Call<'_>, args: util::JsonPickArgs) -> Result<util::JsonPickResult, ModuleFault>;
+    /// Filters and ranks candidate strings against query using Unicode case folding, returning 1-based indices and scores sorted by descending relevance.
+    fn filter_rank(&mut self, cx: &mut Call<'_>, args: util::FilterRankArgs) -> Result<util::FilterRankResult, ModuleFault>;
+    /// Computes a stable 1-based index permutation across one or more key columns with optional natural ordering, Unicode case folding, descending order, and null placement.
+    fn sort_indices(&mut self, cx: &mut Call<'_>, args: util::SortIndicesArgs) -> Result<util::SortIndicesResult, ModuleFault>;
+    /// Computes a minimal-move O(N log N) LIS diff between old_keys and new_keys using 1-based indices.
+    fn diff_keys(&mut self, cx: &mut Call<'_>, args: util::DiffKeysArgs) -> Result<util::DiffKeysResult, ModuleFault>;
+    /// Computes a line-level diff between old_text and new_text using 1-based line numbers.
+    fn diff_text(&mut self, cx: &mut Call<'_>, args: util::DiffTextArgs) -> Result<util::DiffTextResult, ModuleFault>;
+    /// Parses bounded RFC 4180 CSV or TSV text into rows of field strings.
+    fn csv_parse(&mut self, cx: &mut Call<'_>, args: util::CsvParseArgs) -> Result<util::CsvParseResult, ModuleFault>;
+    /// Encodes rows of field strings as RFC 4180 CSV or TSV.
+    fn csv_encode(&mut self, cx: &mut Call<'_>, args: util::CsvEncodeArgs) -> Result<util::CsvEncodeResult, ModuleFault>;
+    /// Parses a query string (raw, leading '?', or full URL with optional '#fragment') into ordered name/value pairs.
+    fn query_parse(&mut self, cx: &mut Call<'_>, args: util::QueryParseArgs) -> Result<util::QueryParseResult, ModuleFault>;
+    /// Builds an RFC 3986 percent-encoded query string, optionally appending it to base_url while preserving any '#fragment'.
+    fn query_build(&mut self, cx: &mut Call<'_>, args: util::QueryBuildArgs) -> Result<util::QueryBuildResult, ModuleFault>;
+    /// Escapes HTML special characters (&, <, >, ", ') in a single linear pass.
+    fn html_escape(&mut self, cx: &mut Call<'_>, args: util::HtmlEscapeArgs) -> Result<util::HtmlEscapeResult, ModuleFault>;
+    /// Decodes HTML named, decimal, and hex character references in a single linear pass without regex.
+    fn html_unescape(&mut self, cx: &mut Call<'_>, args: util::HtmlUnescapeArgs) -> Result<util::HtmlUnescapeResult, ModuleFault>;
+    /// Encodes a raw binary buffer as Base64 (standard padded by default, or URL-safe unpadded when url_safe is true).
+    fn base64_encode_bytes(&mut self, cx: &mut Call<'_>, args: util::Base64EncodeBytesArgs) -> Result<util::Base64EncodeBytesResult, ModuleFault>;
+    /// Decodes a Base64 string (standard or URL-safe) into a raw binary buffer.
+    fn base64_decode_bytes(&mut self, cx: &mut Call<'_>, args: util::Base64DecodeBytesArgs) -> Result<util::Base64DecodeBytesResult, ModuleFault>;
+    /// Encodes a raw binary buffer as lowercase hexadecimal.
+    fn hex_encode_bytes(&mut self, cx: &mut Call<'_>, args: util::HexEncodeBytesArgs) -> Result<util::HexEncodeBytesResult, ModuleFault>;
+    /// Decodes hexadecimal into a raw binary buffer.
+    fn hex_decode_bytes(&mut self, cx: &mut Call<'_>, args: util::HexDecodeBytesArgs) -> Result<util::HexDecodeBytesResult, ModuleFault>;
+    /// Computes the lowercase SHA-256 hex digest of a raw binary buffer.
+    fn sha256_hex_bytes(&mut self, cx: &mut Call<'_>, args: util::Sha256HexBytesArgs) -> Result<util::Sha256HexBytesResult, ModuleFault>;
+    /// Computes the lowercase HMAC-SHA256 hex digest of binary data under a binary key.
+    fn hmac_sha256_hex_bytes(&mut self, cx: &mut Call<'_>, args: util::HmacSha256HexBytesArgs) -> Result<util::HmacSha256HexBytesResult, ModuleFault>;
+    /// Computes the lowercase BLAKE3 hex digest of a raw binary buffer.
+    fn blake3_hex_bytes(&mut self, cx: &mut Call<'_>, args: util::Blake3HexBytesArgs) -> Result<util::Blake3HexBytesResult, ModuleFault>;
+    /// Compares two strings using natural numeric ordering ('Item 2' < 'Item 10') and optional Unicode case folding, returning -1, 0, or 1.
+    fn natural_compare(&mut self, cx: &mut Call<'_>, args: util::NaturalCompareArgs) -> Result<util::NaturalCompareResult, ModuleFault>;
+    /// Applies Unicode-aware case folding to a UTF-8 string.
+    fn case_fold(&mut self, cx: &mut Call<'_>, args: util::CaseFoldArgs) -> Result<util::CaseFoldResult, ModuleFault>;
+    /// Normalizes text with optional trimming, Unicode whitespace collapsing, Unicode case folding, and Latin diacritic folding.
+    fn normalize_text(&mut self, cx: &mut Call<'_>, args: util::NormalizeTextArgs) -> Result<util::NormalizeTextResult, ModuleFault>;
 
     fn on_session_change(&mut self, _session: SessionGen) {}
 }
@@ -960,6 +1851,29 @@ impl<T: UtilModule> Module for UtilAdapter<T> {
             util::OP_BLAKE3_HEX => (OpMode::Sync, Reply::Ready(self.0.blake3_hex(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
             util::OP_UUID_V4 => (OpMode::Sync, Reply::Ready(self.0.uuid_v4(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
             util::OP_RANDOM_HEX => (OpMode::Sync, Reply::Ready(self.0.random_hex(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            util::OP_JSON_DECODE_ASYNC => (OpMode::Async, Reply::Pending(self.0.json_decode_async(cx, ModuleValue::from_module_value(args)?)?.0)),
+            util::OP_JSON_ENCODE_ASYNC => (OpMode::Async, Reply::Pending(self.0.json_encode_async(cx, ModuleValue::from_module_value(args)?)?.0)),
+            util::OP_JSON_PICK => (OpMode::Sync, Reply::Ready(self.0.json_pick(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            util::OP_FILTER_RANK => (OpMode::Sync, Reply::Ready(self.0.filter_rank(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            util::OP_SORT_INDICES => (OpMode::Sync, Reply::Ready(self.0.sort_indices(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            util::OP_DIFF_KEYS => (OpMode::Sync, Reply::Ready(self.0.diff_keys(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            util::OP_DIFF_TEXT => (OpMode::Sync, Reply::Ready(self.0.diff_text(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            util::OP_CSV_PARSE => (OpMode::Sync, Reply::Ready(self.0.csv_parse(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            util::OP_CSV_ENCODE => (OpMode::Sync, Reply::Ready(self.0.csv_encode(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            util::OP_QUERY_PARSE => (OpMode::Sync, Reply::Ready(self.0.query_parse(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            util::OP_QUERY_BUILD => (OpMode::Sync, Reply::Ready(self.0.query_build(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            util::OP_HTML_ESCAPE => (OpMode::Sync, Reply::Ready(self.0.html_escape(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            util::OP_HTML_UNESCAPE => (OpMode::Sync, Reply::Ready(self.0.html_unescape(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            util::OP_BASE64_ENCODE_BYTES => (OpMode::Sync, Reply::Ready(self.0.base64_encode_bytes(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            util::OP_BASE64_DECODE_BYTES => (OpMode::Sync, Reply::Ready(self.0.base64_decode_bytes(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            util::OP_HEX_ENCODE_BYTES => (OpMode::Sync, Reply::Ready(self.0.hex_encode_bytes(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            util::OP_HEX_DECODE_BYTES => (OpMode::Sync, Reply::Ready(self.0.hex_decode_bytes(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            util::OP_SHA256_HEX_BYTES => (OpMode::Sync, Reply::Ready(self.0.sha256_hex_bytes(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            util::OP_HMAC_SHA256_HEX_BYTES => (OpMode::Sync, Reply::Ready(self.0.hmac_sha256_hex_bytes(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            util::OP_BLAKE3_HEX_BYTES => (OpMode::Sync, Reply::Ready(self.0.blake3_hex_bytes(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            util::OP_NATURAL_COMPARE => (OpMode::Sync, Reply::Ready(self.0.natural_compare(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            util::OP_CASE_FOLD => (OpMode::Sync, Reply::Ready(self.0.case_fold(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            util::OP_NORMALIZE_TEXT => (OpMode::Sync, Reply::Ready(self.0.normalize_text(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
             _ => return Err(ModuleFault::invalid_argument("unknown op")),
         };
         if !reply.matches_mode(expected) {

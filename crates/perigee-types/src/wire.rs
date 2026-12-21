@@ -631,6 +631,12 @@ impl Wire for Value {
                 // Handles never cross host-data wire boundaries; tag 6 is rejected on decode.
                 tag(6, out);
             }
+            Self::Bytes(bytes) => {
+                tag(7, out);
+                let len = u32::try_from(bytes.len()).expect("value bytes exceed u32::MAX");
+                len.write(out);
+                out.0.extend_from_slice(bytes);
+            }
         }
     }
     fn read(input: &mut Reader<'_>) -> Result<Self> {
@@ -680,6 +686,15 @@ fn read_value_string(input: &mut Reader<'_>, budget: &mut ValueBudget) -> Result
     Ok(text.to_owned())
 }
 
+fn read_value_bytes(input: &mut Reader<'_>, budget: &mut ValueBudget) -> Result<Vec<u8>> {
+    let limit = MAX_MESSAGE.min(budget.remaining_bytes());
+    let length = input.count(1, limit)?;
+    budget
+        .charge_bytes(length)
+        .map_err(|_| WireError::TooLarge)?;
+    Ok(input.take(length)?.to_vec())
+}
+
 fn read_value(input: &mut Reader<'_>, depth: usize, budget: &mut ValueBudget) -> Result<Value> {
     budget.charge_entry().map_err(|_| WireError::TooLarge)?;
     Ok(match u8::read(input)? {
@@ -710,6 +725,7 @@ fn read_value(input: &mut Reader<'_>, depth: usize, budget: &mut ValueBudget) ->
             Value::Record(map)
         }
         6 => return Err(WireError::HandleNotAllowed),
+        7 => Value::Bytes(read_value_bytes(input, budget)?),
         tag => return Err(WireError::UnknownTag { what: "data", tag }),
     })
 }

@@ -204,6 +204,7 @@ fn check_value(
         Value::Null | Value::Bool(_) => Ok(()),
         Value::Number(number) => ValueBudget::check_number(*number).map(|_| ()),
         Value::Str(text) => budget.charge_bytes(text.len()),
+        Value::Bytes(bytes) => budget.charge_bytes(bytes.len()),
         Value::Handle(_) => {
             if allow_handles {
                 Ok(())
@@ -236,6 +237,7 @@ pub enum Value {
     Bool(bool),
     Number(f64),
     Str(String),
+    Bytes(Vec<u8>),
     List(Vec<Value>),
     Record(BTreeMap<String, Value>),
     Handle(HandleRef),
@@ -253,6 +255,7 @@ impl Value {
             Self::Bool(_) => "boolean",
             Self::Number(_) => "number",
             Self::Str(_) => "string",
+            Self::Bytes(_) => "bytes",
             Self::List(_) => "list",
             Self::Record(_) => "table",
             Self::Handle(_) => "handle",
@@ -265,7 +268,7 @@ impl Value {
             Self::Handle(_) => true,
             Self::List(items) => items.iter().any(Self::contains_handle),
             Self::Record(fields) => fields.values().any(Self::contains_handle),
-            Self::Null | Self::Bool(_) | Self::Number(_) | Self::Str(_) => false,
+            Self::Null | Self::Bool(_) | Self::Number(_) | Self::Str(_) | Self::Bytes(_) => false,
         }
     }
 }
@@ -273,6 +276,18 @@ impl Value {
 impl From<&str> for Value {
     fn from(text: &str) -> Self {
         Self::Str(text.to_owned())
+    }
+}
+
+impl From<Vec<u8>> for Value {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::Bytes(bytes)
+    }
+}
+
+impl From<&[u8]> for Value {
+    fn from(bytes: &[u8]) -> Self {
+        Self::Bytes(bytes.to_vec())
     }
 }
 

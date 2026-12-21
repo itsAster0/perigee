@@ -372,7 +372,8 @@ fn dispatch_host(
                 )
                     .into_lua_multi(lua);
             }
-            let call_args = match convert::read_allowing_handles(&call_args) {
+            let arg_limits = host.borrow().module_arg_limits(&module);
+            let call_args = match convert::read_with_handles(&call_args, arg_limits, true) {
                 Ok(value) => value,
                 Err(why) => {
                     return (

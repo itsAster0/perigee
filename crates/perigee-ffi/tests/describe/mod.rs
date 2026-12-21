@@ -300,6 +300,7 @@ pub fn host_data(value: &Value) -> Json {
         Value::Bool(it) => json!(it),
         Value::Number(it) => json!(it),
         Value::Str(it) => json!(it),
+        Value::Bytes(it) => json!(it),
         Value::List(items) => items.iter().map(host_data).collect(),
         Value::Record(fields) => {
             let entry = |(name, value): (&String, &Value)| (name.clone(), host_data(value));

@@ -237,6 +237,22 @@ impl ModuleHost {
         self.registry.module(module).is_some()
     }
 
+    /// Returns the argument value limits declared by `module`, never narrower than
+    /// `ValueLimits::SCRIPT` so tighter per-module ceilings are enforced by `ContextModules::call`
+    /// with `FaultCode::Limit`.
+    pub fn module_arg_limits(&self, module: &str) -> perigee_types::ValueLimits {
+        let base = perigee_types::ValueLimits::SCRIPT;
+        let Some(factory) = self.registry.module(module) else {
+            return base;
+        };
+        let declared = factory.spec().limits.arg_value_limits();
+        perigee_types::ValueLimits::new(
+            base.max_depth.max(declared.max_depth),
+            base.max_entries.max(declared.max_entries),
+            base.max_bytes.max(declared.max_bytes),
+        )
+    }
+
     /// Checks whether this execution context holds `grant`.
     pub fn has_grant(&self, grant: &str) -> bool {
         self.scope.has_grant(grant)

@@ -1,11 +1,12 @@
 {
   "module": "@perigee/util",
   "version": "1.0",
-  "doc": "Extensible core utilities for sandboxed Luau packs: wall clock and calendar math, bounded JSON, web/binary encodings, cryptographic digests, and CSPRNG IDs.",
+  "doc": "Extensible core utilities for sandboxed Luau packs: wall clock and calendar math, bounded sync/async JSON with projection, search/rank/sort, key/text diffing, CSV/TSV/query/HTML helpers, UTF-8 and binary encodings/digests, natural/Unicode text helpers, and CSPRNG IDs.",
   "grants": ["util.core"],
   "limits": {
-    "max_arg_bytes": 262144,
-    "max_result_bytes": 262144
+    "max_arg_bytes": 1048576,
+    "max_result_bytes": 1048576,
+    "default_timeout_ms": 15000
   },
   "ops": [
     {
@@ -253,6 +254,319 @@
       "doc": "Generates byte_len cryptographically random bytes encoded as lowercase hex.",
       "args": {
         "byte_len": "int"
+      },
+      "result": "string"
+    },
+    {
+      "id": 22,
+      "name": "json_decode_async",
+      "mode": "async",
+      "doc": "Decodes a bounded JSON string off the engine thread on a worker pool, with cooperative cancellation and optional dot/wildcard path projection.",
+      "args": {
+        "text": "string",
+        "paths": { "optional": { "list": "string" } }
+      },
+      "result": "any"
+    },
+    {
+      "id": 23,
+      "name": "json_encode_async",
+      "mode": "async",
+      "doc": "Encodes a Luau value into a JSON string off the engine thread on a worker pool, with cooperative cancellation and configured byte/depth limits.",
+      "args": {
+        "value": "any",
+        "pretty": { "optional": "bool" }
+      },
+      "result": "string"
+    },
+    {
+      "id": 24,
+      "name": "json_pick",
+      "mode": "sync",
+      "doc": "Decodes JSON and projects only the specified dot/wildcard paths (e.g. 'meta.total', 'items.*.id'), omitting unrequested subtrees.",
+      "args": {
+        "text": "string",
+        "paths": { "list": "string" }
+      },
+      "result": "any"
+    },
+    {
+      "id": 25,
+      "name": "filter_rank",
+      "mode": "sync",
+      "doc": "Filters and ranks candidate strings against query using Unicode case folding, returning 1-based indices and scores sorted by descending relevance.",
+      "args": {
+        "items": { "list": "string" },
+        "query": "string",
+        "mode": { "optional": { "choice": ["fuzzy", "substring", "prefix"] } },
+        "case_sensitive": { "optional": "bool" },
+        "limit": { "optional": "int" }
+      },
+      "result": {
+        "list": {
+          "record": {
+            "index": "int",
+            "score": "int"
+          }
+        }
+      }
+    },
+    {
+      "id": 26,
+      "name": "sort_indices",
+      "mode": "sync",
+      "doc": "Computes a stable 1-based index permutation across one or more key columns with optional natural ordering, Unicode case folding, descending order, and null placement.",
+      "args": {
+        "keys": {
+          "list": {
+            "record": {
+              "values": { "list": "any" },
+              "descending": { "optional": "bool" },
+              "natural": { "optional": "bool" },
+              "case_sensitive": { "optional": "bool" },
+              "nulls_last": { "optional": "bool" }
+            }
+          }
+        }
+      },
+      "result": { "list": "int" }
+    },
+    {
+      "id": 27,
+      "name": "diff_keys",
+      "mode": "sync",
+      "doc": "Computes a minimal-move O(N log N) LIS diff between old_keys and new_keys using 1-based indices.",
+      "args": {
+        "old_keys": { "list": "string" },
+        "new_keys": { "list": "string" }
+      },
+      "result": {
+        "record": {
+          "ops": {
+            "list": {
+              "record": {
+                "kind": { "choice": ["keep", "insert", "delete", "move"] },
+                "key": "string",
+                "old_index": { "optional": "int" },
+                "new_index": { "optional": "int" }
+              }
+            }
+          },
+          "kept": "int",
+          "inserted": "int",
+          "deleted": "int",
+          "moved": "int"
+        }
+      }
+    },
+    {
+      "id": 28,
+      "name": "diff_text",
+      "mode": "sync",
+      "doc": "Computes a line-level diff between old_text and new_text using 1-based line numbers.",
+      "args": {
+        "old_text": "string",
+        "new_text": "string",
+        "ignore_whitespace": { "optional": "bool" }
+      },
+      "result": {
+        "list": {
+          "record": {
+            "kind": { "choice": ["equal", "insert", "delete"] },
+            "text": "string",
+            "old_line": { "optional": "int" },
+            "new_line": { "optional": "int" }
+          }
+        }
+      }
+    },
+    {
+      "id": 29,
+      "name": "csv_parse",
+      "mode": "sync",
+      "doc": "Parses bounded RFC 4180 CSV or TSV text into rows of field strings.",
+      "args": {
+        "text": "string",
+        "delimiter": { "optional": "string" },
+        "trim_empty_trailing": { "optional": "bool" }
+      },
+      "result": {
+        "list": { "list": "string" }
+      }
+    },
+    {
+      "id": 30,
+      "name": "csv_encode",
+      "mode": "sync",
+      "doc": "Encodes rows of field strings as RFC 4180 CSV or TSV.",
+      "args": {
+        "rows": { "list": { "list": "string" } },
+        "delimiter": { "optional": "string" },
+        "crlf": { "optional": "bool" }
+      },
+      "result": "string"
+    },
+    {
+      "id": 31,
+      "name": "query_parse",
+      "mode": "sync",
+      "doc": "Parses a query string (raw, leading '?', or full URL with optional '#fragment') into ordered name/value pairs.",
+      "args": {
+        "text": "string"
+      },
+      "result": {
+        "list": {
+          "record": {
+            "name": "string",
+            "value": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": 32,
+      "name": "query_build",
+      "mode": "sync",
+      "doc": "Builds an RFC 3986 percent-encoded query string, optionally appending it to base_url while preserving any '#fragment'.",
+      "args": {
+        "pairs": {
+          "list": {
+            "record": {
+              "name": "string",
+              "value": "string"
+            }
+          }
+        },
+        "base_url": { "optional": "string" }
+      },
+      "result": "string"
+    },
+    {
+      "id": 33,
+      "name": "html_escape",
+      "mode": "sync",
+      "doc": "Escapes HTML special characters (&, <, >, \", ') in a single linear pass.",
+      "args": {
+        "text": "string"
+      },
+      "result": "string"
+    },
+    {
+      "id": 34,
+      "name": "html_unescape",
+      "mode": "sync",
+      "doc": "Decodes HTML named, decimal, and hex character references in a single linear pass without regex.",
+      "args": {
+        "text": "string"
+      },
+      "result": "string"
+    },
+    {
+      "id": 35,
+      "name": "base64_encode_bytes",
+      "mode": "sync",
+      "doc": "Encodes a raw binary buffer as Base64 (standard padded by default, or URL-safe unpadded when url_safe is true).",
+      "args": {
+        "data": "bytes",
+        "url_safe": { "optional": "bool" }
+      },
+      "result": "string"
+    },
+    {
+      "id": 36,
+      "name": "base64_decode_bytes",
+      "mode": "sync",
+      "doc": "Decodes a Base64 string (standard or URL-safe) into a raw binary buffer.",
+      "args": {
+        "text": "string",
+        "url_safe": { "optional": "bool" }
+      },
+      "result": "bytes"
+    },
+    {
+      "id": 37,
+      "name": "hex_encode_bytes",
+      "mode": "sync",
+      "doc": "Encodes a raw binary buffer as lowercase hexadecimal.",
+      "args": {
+        "data": "bytes"
+      },
+      "result": "string"
+    },
+    {
+      "id": 38,
+      "name": "hex_decode_bytes",
+      "mode": "sync",
+      "doc": "Decodes hexadecimal into a raw binary buffer.",
+      "args": {
+        "text": "string"
+      },
+      "result": "bytes"
+    },
+    {
+      "id": 39,
+      "name": "sha256_hex_bytes",
+      "mode": "sync",
+      "doc": "Computes the lowercase SHA-256 hex digest of a raw binary buffer.",
+      "args": {
+        "data": "bytes"
+      },
+      "result": "string"
+    },
+    {
+      "id": 40,
+      "name": "hmac_sha256_hex_bytes",
+      "mode": "sync",
+      "doc": "Computes the lowercase HMAC-SHA256 hex digest of binary data under a binary key.",
+      "args": {
+        "key": "bytes",
+        "data": "bytes"
+      },
+      "result": "string"
+    },
+    {
+      "id": 41,
+      "name": "blake3_hex_bytes",
+      "mode": "sync",
+      "doc": "Computes the lowercase BLAKE3 hex digest of a raw binary buffer.",
+      "args": {
+        "data": "bytes"
+      },
+      "result": "string"
+    },
+    {
+      "id": 42,
+      "name": "natural_compare",
+      "mode": "sync",
+      "doc": "Compares two strings using natural numeric ordering ('Item 2' < 'Item 10') and optional Unicode case folding, returning -1, 0, or 1.",
+      "args": {
+        "a": "string",
+        "b": "string",
+        "case_sensitive": { "optional": "bool" }
+      },
+      "result": "int"
+    },
+    {
+      "id": 43,
+      "name": "case_fold",
+      "mode": "sync",
+      "doc": "Applies Unicode-aware case folding to a UTF-8 string.",
+      "args": {
+        "text": "string"
+      },
+      "result": "string"
+    },
+    {
+      "id": 44,
+      "name": "normalize_text",
+      "mode": "sync",
+      "doc": "Normalizes text with optional trimming, Unicode whitespace collapsing, Unicode case folding, and Latin diacritic folding.",
+      "args": {
+        "text": "string",
+        "trim": { "optional": "bool" },
+        "collapse_whitespace": { "optional": "bool" },
+        "case_fold": { "optional": "bool" },
+        "strip_diacritics": { "optional": "bool" }
       },
       "result": "string"
     }

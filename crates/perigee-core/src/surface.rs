@@ -1933,6 +1933,10 @@ impl Host for Turn<'_, '_> {
         self.modules.has_grant(grant)
     }
 
+    fn module_arg_limits(&self, module: &str) -> perigee_types::ValueLimits {
+        self.modules.module_arg_limits(module)
+    }
+
     fn call_module(
         &mut self,
         owner: OwnerId,

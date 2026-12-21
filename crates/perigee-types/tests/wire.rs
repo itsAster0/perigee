@@ -484,6 +484,7 @@ fn host_messages_roundtrip() {
         assert!(TextMetrics::decode(&bytes[..end]).is_err());
     }
     let value = Value::record([
+        ("bytes", Value::Bytes(vec![0x00, 0xff, 0xfe, 0x80])),
         ("count", Value::Number(3.0)),
         ("done", Value::Bool(true)),
         (
@@ -497,6 +498,11 @@ fn host_messages_roundtrip() {
     for end in 0..bytes.len() {
         assert!(Value::decode(&bytes[..end]).is_err());
     }
+    let tiny = ValueLimits::new(4, 4, 2);
+    assert_eq!(
+        Value::decode_with(&Value::Bytes(vec![1, 2, 3]).encode(), MAX_MESSAGE, tiny),
+        Err(WireError::TooLarge)
+    );
 }
 
 #[test]

@@ -129,7 +129,169 @@ export type RandomHexArgs = {
 
 export type RandomHexResult = string
 
--- Extensible core utilities for sandboxed Luau packs: wall clock and calendar math, bounded JSON, web/binary encodings, cryptographic digests, and CSPRNG IDs.
+export type JsonDecodeAsyncArgs = {
+	read paths: { string }?,
+	read text: string,
+}
+
+export type JsonDecodeAsyncResult = any
+
+export type JsonEncodeAsyncArgs = {
+	read pretty: boolean?,
+	read value: any,
+}
+
+export type JsonEncodeAsyncResult = string
+
+export type JsonPickArgs = {
+	read paths: { string },
+	read text: string,
+}
+
+export type JsonPickResult = any
+
+export type FilterRankArgs = {
+	read case_sensitive: boolean?,
+	read items: { string },
+	read limit: number?,
+	read mode: ("fuzzy" | "substring" | "prefix")?,
+	read query: string,
+}
+
+export type FilterRankResult = { { read index: number, read score: number } }
+
+export type SortIndicesArgs = {
+	read keys: { { read case_sensitive: boolean?, read descending: boolean?, read natural: boolean?, read nulls_last: boolean?, read values: { any } } },
+}
+
+export type SortIndicesResult = { number }
+
+export type DiffKeysArgs = {
+	read new_keys: { string },
+	read old_keys: { string },
+}
+
+export type DiffKeysResult = { read deleted: number, read inserted: number, read kept: number, read moved: number, read ops: { { read key: string, read kind: "keep" | "insert" | "delete" | "move", read new_index: number?, read old_index: number? } } }
+
+export type DiffTextArgs = {
+	read ignore_whitespace: boolean?,
+	read new_text: string,
+	read old_text: string,
+}
+
+export type DiffTextResult = { { read kind: "equal" | "insert" | "delete", read new_line: number?, read old_line: number?, read text: string } }
+
+export type CsvParseArgs = {
+	read delimiter: string?,
+	read text: string,
+	read trim_empty_trailing: boolean?,
+}
+
+export type CsvParseResult = { { string } }
+
+export type CsvEncodeArgs = {
+	read crlf: boolean?,
+	read delimiter: string?,
+	read rows: { { string } },
+}
+
+export type CsvEncodeResult = string
+
+export type QueryParseArgs = {
+	read text: string,
+}
+
+export type QueryParseResult = { { read name: string, read value: string } }
+
+export type QueryBuildArgs = {
+	read base_url: string?,
+	read pairs: { { read name: string, read value: string } },
+}
+
+export type QueryBuildResult = string
+
+export type HtmlEscapeArgs = {
+	read text: string,
+}
+
+export type HtmlEscapeResult = string
+
+export type HtmlUnescapeArgs = {
+	read text: string,
+}
+
+export type HtmlUnescapeResult = string
+
+export type Base64EncodeBytesArgs = {
+	read data: buffer,
+	read url_safe: boolean?,
+}
+
+export type Base64EncodeBytesResult = string
+
+export type Base64DecodeBytesArgs = {
+	read text: string,
+	read url_safe: boolean?,
+}
+
+export type Base64DecodeBytesResult = buffer
+
+export type HexEncodeBytesArgs = {
+	read data: buffer,
+}
+
+export type HexEncodeBytesResult = string
+
+export type HexDecodeBytesArgs = {
+	read text: string,
+}
+
+export type HexDecodeBytesResult = buffer
+
+export type Sha256HexBytesArgs = {
+	read data: buffer,
+}
+
+export type Sha256HexBytesResult = string
+
+export type HmacSha256HexBytesArgs = {
+	read data: buffer,
+	read key: buffer,
+}
+
+export type HmacSha256HexBytesResult = string
+
+export type Blake3HexBytesArgs = {
+	read data: buffer,
+}
+
+export type Blake3HexBytesResult = string
+
+export type NaturalCompareArgs = {
+	read a: string,
+	read b: string,
+	read case_sensitive: boolean?,
+}
+
+export type NaturalCompareResult = number
+
+export type CaseFoldArgs = {
+	read text: string,
+}
+
+export type CaseFoldResult = string
+
+export type NormalizeTextArgs = {
+	read case_fold: boolean?,
+	read collapse_whitespace: boolean?,
+	read strip_diacritics: boolean?,
+	read text: string,
+	read trim: boolean?,
+}
+
+export type NormalizeTextResult = string
+
+-- Extensible core utilities for sandboxed Luau packs: wall clock and calendar math, bounded sync/async JSON with projection, search/rank/sort, key/text diffing, CSV/TSV/query/HTML helpers, UTF-8 and binary encodings/digests, natural/Unicode text helpers, and CSPRNG IDs.
 export type Util = {
 	-- Returns the current Unix timestamp in milliseconds from the configured wall clock.
 	read now_unix_ms: () -> NowUnixMsResult,
@@ -173,6 +335,52 @@ export type Util = {
 	read uuid_v4: () -> UuidV4Result,
 	-- Generates byte_len cryptographically random bytes encoded as lowercase hex.
 	read random_hex: (args: RandomHexArgs) -> RandomHexResult,
+	-- Decodes a bounded JSON string off the engine thread on a worker pool, with cooperative cancellation and optional dot/wildcard path projection.
+	read json_decode_async: (args: JsonDecodeAsyncArgs) -> Pending<JsonDecodeAsyncResult>,
+	-- Encodes a Luau value into a JSON string off the engine thread on a worker pool, with cooperative cancellation and configured byte/depth limits.
+	read json_encode_async: (args: JsonEncodeAsyncArgs) -> Pending<JsonEncodeAsyncResult>,
+	-- Decodes JSON and projects only the specified dot/wildcard paths (e.g. 'meta.total', 'items.*.id'), omitting unrequested subtrees.
+	read json_pick: (args: JsonPickArgs) -> JsonPickResult,
+	-- Filters and ranks candidate strings against query using Unicode case folding, returning 1-based indices and scores sorted by descending relevance.
+	read filter_rank: (args: FilterRankArgs) -> FilterRankResult,
+	-- Computes a stable 1-based index permutation across one or more key columns with optional natural ordering, Unicode case folding, descending order, and null placement.
+	read sort_indices: (args: SortIndicesArgs) -> SortIndicesResult,
+	-- Computes a minimal-move O(N log N) LIS diff between old_keys and new_keys using 1-based indices.
+	read diff_keys: (args: DiffKeysArgs) -> DiffKeysResult,
+	-- Computes a line-level diff between old_text and new_text using 1-based line numbers.
+	read diff_text: (args: DiffTextArgs) -> DiffTextResult,
+	-- Parses bounded RFC 4180 CSV or TSV text into rows of field strings.
+	read csv_parse: (args: CsvParseArgs) -> CsvParseResult,
+	-- Encodes rows of field strings as RFC 4180 CSV or TSV.
+	read csv_encode: (args: CsvEncodeArgs) -> CsvEncodeResult,
+	-- Parses a query string (raw, leading '?', or full URL with optional '#fragment') into ordered name/value pairs.
+	read query_parse: (args: QueryParseArgs) -> QueryParseResult,
+	-- Builds an RFC 3986 percent-encoded query string, optionally appending it to base_url while preserving any '#fragment'.
+	read query_build: (args: QueryBuildArgs) -> QueryBuildResult,
+	-- Escapes HTML special characters (&, <, >, ", ') in a single linear pass.
+	read html_escape: (args: HtmlEscapeArgs) -> HtmlEscapeResult,
+	-- Decodes HTML named, decimal, and hex character references in a single linear pass without regex.
+	read html_unescape: (args: HtmlUnescapeArgs) -> HtmlUnescapeResult,
+	-- Encodes a raw binary buffer as Base64 (standard padded by default, or URL-safe unpadded when url_safe is true).
+	read base64_encode_bytes: (args: Base64EncodeBytesArgs) -> Base64EncodeBytesResult,
+	-- Decodes a Base64 string (standard or URL-safe) into a raw binary buffer.
+	read base64_decode_bytes: (args: Base64DecodeBytesArgs) -> Base64DecodeBytesResult,
+	-- Encodes a raw binary buffer as lowercase hexadecimal.
+	read hex_encode_bytes: (args: HexEncodeBytesArgs) -> HexEncodeBytesResult,
+	-- Decodes hexadecimal into a raw binary buffer.
+	read hex_decode_bytes: (args: HexDecodeBytesArgs) -> HexDecodeBytesResult,
+	-- Computes the lowercase SHA-256 hex digest of a raw binary buffer.
+	read sha256_hex_bytes: (args: Sha256HexBytesArgs) -> Sha256HexBytesResult,
+	-- Computes the lowercase HMAC-SHA256 hex digest of binary data under a binary key.
+	read hmac_sha256_hex_bytes: (args: HmacSha256HexBytesArgs) -> HmacSha256HexBytesResult,
+	-- Computes the lowercase BLAKE3 hex digest of a raw binary buffer.
+	read blake3_hex_bytes: (args: Blake3HexBytesArgs) -> Blake3HexBytesResult,
+	-- Compares two strings using natural numeric ordering ('Item 2' < 'Item 10') and optional Unicode case folding, returning -1, 0, or 1.
+	read natural_compare: (args: NaturalCompareArgs) -> NaturalCompareResult,
+	-- Applies Unicode-aware case folding to a UTF-8 string.
+	read case_fold: (args: CaseFoldArgs) -> CaseFoldResult,
+	-- Normalizes text with optional trimming, Unicode whitespace collapsing, Unicode case folding, and Latin diacritic folding.
+	read normalize_text: (args: NormalizeTextArgs) -> NormalizeTextResult,
 }
 
 local client: Util = {
@@ -238,6 +446,75 @@ local client: Util = {
 	end,
 	random_hex = function(args: RandomHexArgs): RandomHexResult
 		return std.call_sync("@perigee/util", 21, args)
+	end,
+	json_decode_async = function(args: JsonDecodeAsyncArgs): Pending<JsonDecodeAsyncResult>
+		return std.call_async("@perigee/util", 22, args) :: any
+	end,
+	json_encode_async = function(args: JsonEncodeAsyncArgs): Pending<JsonEncodeAsyncResult>
+		return std.call_async("@perigee/util", 23, args) :: any
+	end,
+	json_pick = function(args: JsonPickArgs): JsonPickResult
+		return std.call_sync("@perigee/util", 24, args)
+	end,
+	filter_rank = function(args: FilterRankArgs): FilterRankResult
+		return std.call_sync("@perigee/util", 25, args)
+	end,
+	sort_indices = function(args: SortIndicesArgs): SortIndicesResult
+		return std.call_sync("@perigee/util", 26, args)
+	end,
+	diff_keys = function(args: DiffKeysArgs): DiffKeysResult
+		return std.call_sync("@perigee/util", 27, args)
+	end,
+	diff_text = function(args: DiffTextArgs): DiffTextResult
+		return std.call_sync("@perigee/util", 28, args)
+	end,
+	csv_parse = function(args: CsvParseArgs): CsvParseResult
+		return std.call_sync("@perigee/util", 29, args)
+	end,
+	csv_encode = function(args: CsvEncodeArgs): CsvEncodeResult
+		return std.call_sync("@perigee/util", 30, args)
+	end,
+	query_parse = function(args: QueryParseArgs): QueryParseResult
+		return std.call_sync("@perigee/util", 31, args)
+	end,
+	query_build = function(args: QueryBuildArgs): QueryBuildResult
+		return std.call_sync("@perigee/util", 32, args)
+	end,
+	html_escape = function(args: HtmlEscapeArgs): HtmlEscapeResult
+		return std.call_sync("@perigee/util", 33, args)
+	end,
+	html_unescape = function(args: HtmlUnescapeArgs): HtmlUnescapeResult
+		return std.call_sync("@perigee/util", 34, args)
+	end,
+	base64_encode_bytes = function(args: Base64EncodeBytesArgs): Base64EncodeBytesResult
+		return std.call_sync("@perigee/util", 35, args)
+	end,
+	base64_decode_bytes = function(args: Base64DecodeBytesArgs): Base64DecodeBytesResult
+		return std.call_sync("@perigee/util", 36, args)
+	end,
+	hex_encode_bytes = function(args: HexEncodeBytesArgs): HexEncodeBytesResult
+		return std.call_sync("@perigee/util", 37, args)
+	end,
+	hex_decode_bytes = function(args: HexDecodeBytesArgs): HexDecodeBytesResult
+		return std.call_sync("@perigee/util", 38, args)
+	end,
+	sha256_hex_bytes = function(args: Sha256HexBytesArgs): Sha256HexBytesResult
+		return std.call_sync("@perigee/util", 39, args)
+	end,
+	hmac_sha256_hex_bytes = function(args: HmacSha256HexBytesArgs): HmacSha256HexBytesResult
+		return std.call_sync("@perigee/util", 40, args)
+	end,
+	blake3_hex_bytes = function(args: Blake3HexBytesArgs): Blake3HexBytesResult
+		return std.call_sync("@perigee/util", 41, args)
+	end,
+	natural_compare = function(args: NaturalCompareArgs): NaturalCompareResult
+		return std.call_sync("@perigee/util", 42, args)
+	end,
+	case_fold = function(args: CaseFoldArgs): CaseFoldResult
+		return std.call_sync("@perigee/util", 43, args)
+	end,
+	normalize_text = function(args: NormalizeTextArgs): NormalizeTextResult
+		return std.call_sync("@perigee/util", 44, args)
 	end,
 }
 

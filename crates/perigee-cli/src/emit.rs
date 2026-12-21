@@ -1558,6 +1558,7 @@ fn rust_schema(out: &mut String, name: &str, kind: &ModuleType) -> String {
         ModuleType::Int => "i64".into(),
         ModuleType::Number => "f64".into(),
         ModuleType::String => "String".into(),
+        ModuleType::Bytes => "Vec<u8>".into(),
         ModuleType::Any => "Value".into(),
         ModuleType::Handle { .. } => "HandleRef".into(),
         ModuleType::Optional(inner) => format!("Option<{}>", rust_schema(out, name, inner)),
@@ -1620,6 +1621,7 @@ fn contains_handle_non_record(kind: &ModuleType) -> bool {
         | ModuleType::Int
         | ModuleType::Number
         | ModuleType::String
+        | ModuleType::Bytes
         | ModuleType::Any
         | ModuleType::Choice(_)
         | ModuleType::Record(_) => false,
@@ -2091,6 +2093,7 @@ fn collect_module_handles(kind: &ModuleType, out: &mut BTreeSet<(String, String)
         | ModuleType::Int
         | ModuleType::Number
         | ModuleType::String
+        | ModuleType::Bytes
         | ModuleType::Any
         | ModuleType::Choice(_) => {}
     }
@@ -2284,6 +2287,7 @@ fn luau_module_type(kind: &ModuleType, aliases: &BTreeMap<(String, String), Stri
         ModuleType::Bool => "boolean".to_owned(),
         ModuleType::Int | ModuleType::Number => "number".to_owned(),
         ModuleType::String => "string".to_owned(),
+        ModuleType::Bytes => "buffer".to_owned(),
         ModuleType::Any => "any".to_owned(),
         ModuleType::Handle { provider, resource } => aliases
             .get(&(provider.clone(), resource.clone()))
