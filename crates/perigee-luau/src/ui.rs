@@ -233,13 +233,14 @@ fn set_host_prop(
 ) -> (Option<&'static str>, Option<String>) {
     let node_id = NodeId(id);
     let prop_id = PropId(prop);
-    let kind = host.borrow().component_of(node_id);
+    let mut host_ref = host.borrow_mut();
+    let kind = host_ref.component_of(node_id);
     if let Some(kind) = kind
         && let Some(spec) = components.get(kind)
         && let Some(prop_spec) = spec.prop(prop_id)
         && let Some(typed) = convert::read_prop_fast(&value, &prop_spec.kind)
     {
-        return answer_pair(host.borrow_mut().set_prop(node_id, prop_id, typed));
+        return answer_pair(host_ref.set_prop(node_id, prop_id, typed));
     }
     let decoded = convert::read_allowing_handles(&value).map_err(|why| {
         let component = match &component {
@@ -253,7 +254,7 @@ fn set_host_prop(
         let message = format!("{component} · {field} · {why}");
         HostError::new(FaultCode::InvalidProp, message)
     });
-    let result = decoded.and_then(|value| host.borrow_mut().set(node_id, prop_id, &value));
+    let result = decoded.and_then(|value| host_ref.set(node_id, prop_id, &value));
     answer_pair(result)
 }
 
@@ -457,7 +458,8 @@ fn create_node_batched(
     child_count: usize,
 ) -> mlua::Result<BatchedCreateResult> {
     let comp_id = ComponentId(kind);
-    let id = match host.borrow_mut().create(OwnerId(owner), comp_id) {
+    let mut host_ref = host.borrow_mut();
+    let id = match host_ref.create(OwnerId(owner), comp_id) {
         Ok(id) => id,
         Err(error) => {
             return Ok((
@@ -468,7 +470,7 @@ fn create_node_batched(
             ));
         }
     };
-    let spec = if host.borrow().component_of(id).is_some() {
+    let spec = if host_ref.component_of(id).is_some() {
         components.get(comp_id)
     } else {
         None
@@ -481,7 +483,7 @@ fn create_node_batched(
             && let Some(prop_spec) = spec.prop(prop_id)
             && let Some(typed) = convert::read_prop_fast(&value, &prop_spec.kind)
         {
-            host.borrow_mut().set_prop(id, prop_id, typed)
+            host_ref.set_prop(id, prop_id, typed)
         } else {
             let field: LuaValue = prop_fields.raw_get(i)?;
             let decoded = convert::read_allowing_handles(&value).map_err(|why| {
@@ -496,7 +498,7 @@ fn create_node_batched(
                 let message = format!("{component} · {field} · {why}");
                 HostError::new(FaultCode::InvalidProp, message)
             });
-            decoded.and_then(|val| host.borrow_mut().set(id, prop_id, &val))
+            decoded.and_then(|val| host_ref.set(id, prop_id, &val))
         };
         if let Err(error) = result {
             return Ok((
@@ -508,7 +510,7 @@ fn create_node_batched(
         }
     }
     if bound > 0
-        && let Err(error) = host.borrow_mut().bind(id, EventSet(bound))
+        && let Err(error) = host_ref.bind(id, EventSet(bound))
     {
         return Ok((
             Some(id.0),
@@ -519,7 +521,7 @@ fn create_node_batched(
     }
     for i in 1..=child_count {
         let child_id: u64 = child_ids.raw_get(i)?;
-        if let Err(error) = host.borrow_mut().place(id, NodeId(child_id), None) {
+        if let Err(error) = host_ref.place(id, NodeId(child_id), None) {
             return Ok((
                 Some(id.0),
                 Some(error.code.name()),

@@ -115,9 +115,13 @@ local function For(props: {
 		if type(items) ~= "table" then
 			owner.raise("invalid_prop", `For · each · expected a list, received {type(items)}`, each)
 		end
-		local count = 0
-		for _ in items do
-			count += 1
+		-- O(1) dense-array length check; falls back to full iteration only if extra/non-dense keys exist.
+		local count = #items
+		if next(items, if count > 0 then count else nil) ~= nil then
+			count = 0
+			for _ in items do
+				count += 1
+			end
 		end
 		if count == 0 then
 			return {}

@@ -238,14 +238,31 @@ local function compile_component(descriptor: Descriptor): (any) -> Node
 		end
 		return kind :: number
 	end
-	-- For suggestions.
+	-- Pre-flattened single-integer prop ID tables so release builds avoid `ids[1]` indirection.
+	local prop_id_map: { [string]: number } = {}
 	local accepted: { [string]: any } = { style = true, a11y = true }
-	for prop in props do
+	for prop, ids in props do
 		accepted[prop] = true
+		prop_id_map[prop] = ids[1]
 	end
 	for event in events do
 		accepted[event] = true
 	end
+	local group_flat: { [string]: { [string]: number } } = {}
+	local style_flat: { [string]: number } = {}
+	for field, ids in descriptor.style do
+		if #ids == 1 then
+			style_flat[field] = ids[1]
+		end
+	end
+	local a11y_flat: { [string]: number } = {}
+	for field, ids in descriptor.a11y do
+		if #ids == 1 then
+			a11y_flat[field] = ids[1]
+		end
+	end
+	group_flat.style = style_flat
+	group_flat.a11y = a11y_flat
 	local groups: { [string]: Fields } = { style = descriptor.style, a11y = descriptor.a11y }
 	local group_wheres: { [string]: string } = {
 		style = `{name} · style`,
@@ -369,81 +386,111 @@ local function compile_component(descriptor: Descriptor): (any) -> Node
 	return function(given: any): Node
 		local scope = owner.current(name)
 		local resolved_kind = resolve_kind()
-		local count = check(given)
-		local items: { nodes.Slot }
-		if count > 0 then
-			items = table.create(count) :: any
-			for at = 1, count do
-				items[at] = nodes.take_child(given[at], name, at)
-			end
-		else
-			items = nodes.empty_items
-		end
 		if not is_debug then
-			-- Release batched fast path: collect all static props, static style/a11y fields,
-			-- events, and direct non-themed child nodes into reusable scratch arrays and execute
-			-- create + set* + bind + place* in a single Luau->Rust crossing.
+			-- Release single-pass fast path: validate keys/children AND collect all static props,
+			-- static style/a11y fields, dynamic bindings, and events in ONE iteration over `given`,
+			-- then execute create + set* + bind + place* in a single Luau->Rust crossing.
+			check_table(name, given)
+			local count, last = 0, 0
 			local prop_count = 0
 			local dyn_count = 0
 			local event_count = 0
 			local bound = 0
 			for key, value in given do
-				if type(key) == "string" then
-					local ids = props[key]
-					if ids then
+				if type(key) == "number" then
+					if key < 1 or key ~= key or key == math.huge or math.floor(key) ~= key then
+						owner.raise("invalid_child", `{name} · a child is missing. Use Show for optional ones`)
+					end
+					count += 1
+					if key > last then
+						last = key
+					end
+				elseif type(key) == "string" then
+					local prop_num = prop_id_map[key]
+					if prop_num then
 						if type(value) == "function" then
 							dyn_count += 1
 							batch_dyn_keys[dyn_count] = key
 							batch_dyn_vals[dyn_count] = value
 						else
 							prop_count += 1
-							batch_prop_ids[prop_count] = ids[1]
+							batch_prop_ids[prop_count] = prop_num
 							batch_prop_vals[prop_count] = value
 							batch_prop_fields[prop_count] = key
 						end
 					else
-						local fields = groups[key]
-						if fields then
-							if type(value) == "function" then
-								dyn_count += 1
-								batch_dyn_keys[dyn_count] = key
-								batch_dyn_vals[dyn_count] = value
-							else
-								expand_into_scratch(group_wheres[key], value, nil, fields)
-								for field, found in scratch_expanded do
-									prop_count += 1
-									batch_prop_ids[prop_count] = fields[field][1]
-									batch_prop_vals[prop_count] = found
-									batch_prop_fields[prop_count] = field
-								end
+						local event_num = events[key]
+						if event_num then
+							if type(value) ~= "function" then
+								local message = `{name} · {key} · expected function, received {type(value)}`
+								owner.raise("invalid_prop", message)
 							end
+							event_count += 1
+							batch_event_nums[event_count] = event_num
+							batch_event_fns[event_count] = value
+							bound += bit32.lshift(1, event_num - 1)
 						else
-							local event_num = events[key]
-							if event_num then
-								event_count += 1
-								batch_event_nums[event_count] = event_num
-								batch_event_fns[event_count] = value
-								bound += bit32.lshift(1, event_num - 1)
+							local fields = groups[key]
+							if fields then
+								if type(value) == "function" then
+									dyn_count += 1
+									batch_dyn_keys[dyn_count] = key
+									batch_dyn_vals[dyn_count] = value
+								else
+									expand_into_scratch(group_wheres[key], value, nil, fields)
+									local flat = group_flat[key]
+									for field, found in scratch_expanded do
+										prop_count += 1
+										batch_prop_ids[prop_count] = flat[field]
+										batch_prop_vals[prop_count] = found
+										batch_prop_fields[prop_count] = field
+									end
+								end
+							else
+								unknown(name, key, accepted)
 							end
 						end
 					end
+				else
+					unknown(name, key, accepted)
 				end
 			end
-
-			local batch_place_count = 0
-			if count > 0 and dyn_count == 0 then
-				local all_direct = true
-				for at = 1, count do
-					local child_slot = items[at]
-					if not child_slot.id or child_slot.themed then
-						all_direct = false
-						break
+			if has_required then
+				for _, rkey in required do
+					if given[rkey] == nil then
+						owner.raise("invalid_prop", `{name} · {rkey} · required`)
 					end
-					batch_child_ids[at] = child_slot.id
+				end
+			end
+			if count ~= last then
+				owner.raise("invalid_child", `{name} · a child is missing. Use Show for optional ones`)
+			elseif count > 0 and children == "none" then
+				owner.raise("invalid_child", `{name} takes no children`)
+			elseif count > 1 and children == "one" then
+				owner.raise("invalid_child", `{name} takes one child`)
+			end
+
+			local items: { nodes.Slot }
+			local batch_place_count = 0
+			if count > 0 then
+				items = table.create(count) :: any
+				local all_direct = (dyn_count == 0)
+				for at = 1, count do
+					local child_slot = nodes.take_child(given[at], name, at)
+					items[at] = child_slot
+					if all_direct then
+						if not child_slot.id or child_slot.themed then
+							all_direct = false
+						else
+							batch_child_ids[at] = child_slot.id
+						end
+					end
 				end
 				if all_direct then
 					batch_place_count = count
 				end
+			else
+				items = nodes.empty_items
 			end
 
 			-- Fast path: fold a single dynamic scalar prop's initial value directly into
@@ -452,10 +499,9 @@ local function compile_component(descriptor: Descriptor): (any) -> Node
 			local folded_getter: any = nil
 			if dyn_count == 1 then
 				local dkey = batch_dyn_keys[1]
-				local ids = props[dkey]
-				if ids then
+				local prop_num = prop_id_map[dkey]
+				if prop_num then
 					local dval = batch_dyn_vals[1]
-					local prop_num = ids[1]
 					-- Snapshot static arrays only if re-entrancy could clobber scratch; scalar
 					-- getters are pure reads, never constructing nodes, so scratch stays intact.
 					local reader, initial =
@@ -559,6 +605,16 @@ local function compile_component(descriptor: Descriptor): (any) -> Node
 			return node
 		end
 
+		local count = check(given)
+		local items: { nodes.Slot }
+		if count > 0 then
+			items = table.create(count) :: any
+			for at = 1, count do
+				items[at] = nodes.take_child(given[at], name, at)
+			end
+		else
+			items = nodes.empty_items
+		end
 		local id, code, message = host.create(owner.host_owner(scope), resolved_kind)
 		if not id then
 			return owner.raise(code or "internal", message or "refused")

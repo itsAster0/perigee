@@ -142,6 +142,17 @@ internal sealed class ViewRefusal(message: String) : Exception(message) {
 internal interface ViewMountAdapter {
     fun onNodeCreated(node: ViewNode)
     fun onNodeUpdated(node: ViewNode)
+    fun onNodeEmitterUpdated(node: ViewNode) = onNodeUpdated(node)
+    fun onChildrenShifted(
+        parentId: Long,
+        parentNode: ViewNode?,
+        start: Int,
+        count: Int,
+        dx: Int,
+        dy: Int,
+        rtl: Boolean,
+        revision: Long,
+    ): Boolean = false
     fun onLayoutUpdated(
         touchedParents: Set<Long>,
         roots: List<ViewNode>,
@@ -617,6 +628,7 @@ internal class ViewNodeStore(
 
         val touchedParents = HashSet<Long>()
         val updatedNodes = ArrayList<ViewNode>()
+        var emitterOnlyNodes: ArrayList<ViewNode>? = null
         var layoutAffected = staged.isSnapshot || staged.hasRemoved || geometryChanged
         var needsThemePropagation = staged.isSnapshot || geometryChanged || hasThemeScopes
 
@@ -669,8 +681,10 @@ internal class ViewNodeStore(
                 touchedParents += node.id
                 layoutAffected = true
             }
-            if (isNew || propsChanged || sharedChanged || childrenChanged || sizeOrContentChanged || emitterChanged) {
+            if (isNew || propsChanged || sharedChanged || childrenChanged || sizeOrContentChanged) {
                 updatedNodes += node
+            } else if (emitterChanged) {
+                (emitterOnlyNodes ?: ArrayList<ViewNode>().also { emitterOnlyNodes = it }).add(node)
             }
         }
 
@@ -761,6 +775,7 @@ internal class ViewNodeStore(
             }
         }
 
+        var pureShiftOps: ArrayList<Op.ShiftChildren>? = null
         if (shiftOps != null && shiftOps.isNotEmpty()) {
             for (s in 0 until shiftOps.size) {
                 val op = shiftOps[s]
@@ -782,8 +797,12 @@ internal class ViewNodeStore(
                     child.density = nextEnv.density
                     child.rtl = nextEnv.rtl
                 }
-                touchedParents += op.parent
-                layoutAffected = true
+                if (!geometryChanged && !staged.isSnapshot && !nextEnv.rtl && op.parent !in touchedParents) {
+                    (pureShiftOps ?: ArrayList<Op.ShiftChildren>().also { pureShiftOps = it }).add(op)
+                } else {
+                    touchedParents += op.parent
+                    layoutAffected = true
+                }
             }
         }
 
@@ -841,10 +860,30 @@ internal class ViewNodeStore(
                 mountAdapter?.onNodeUpdated(node)
                 invalidateCount += 1L
             }
+            emitterOnlyNodes?.forEach { node ->
+                mountAdapter?.onNodeEmitterUpdated(node)
+            }
         }
         if (paletteChanged && nodes.isNotEmpty()) {
             mountAdapter?.onPaletteOnlyUpdate(nodes.values)
             invalidateCount += nodes.size.toLong()
+        }
+        pureShiftOps?.forEach { op ->
+            val parentNode = if (op.parent == VIEW_SURFACE_ROOT) null else nodes[op.parent]
+            val shifted = mountAdapter?.onChildrenShifted(
+                parentId = op.parent,
+                parentNode = parentNode,
+                start = op.start,
+                count = op.count,
+                dx = op.dx,
+                dy = op.dy,
+                rtl = nextEnv.rtl,
+                revision = revision,
+            ) == true
+            if (!shifted) {
+                touchedParents += op.parent
+                layoutAffected = true
+            }
         }
         if (layoutAffected) {
             if (geometryChanged || staged.isSnapshot) {

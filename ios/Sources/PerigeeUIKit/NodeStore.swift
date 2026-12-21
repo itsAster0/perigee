@@ -651,6 +651,7 @@ public final class UIKitNodeStore {
         var handlers: Binding
         var place: NodePlace
         var parent: UInt64?
+        var propsChanged: Bool = false
 
         init(id: UInt64, binding: AnyUIKitComponentBinding, node: UIKitNode?) {
             self.id = id
@@ -796,6 +797,7 @@ public final class UIKitNodeStore {
             do {
                 if propId < SharedProps.first {
                     d.props = try d.binding.setProp(d.props, id: propId, value: value)
+                    d.propsChanged = true
                 } else {
                     d.shared = try d.shared.setting(propId, to: value)
                 }
@@ -809,6 +811,7 @@ public final class UIKitNodeStore {
                 do {
                     if propId < SharedProps.first {
                         d.props = try d.binding.setProp(d.props, id: propId, value: value)
+                        d.propsChanged = true
                     } else {
                         d.shared = try d.shared.setting(propId, to: value)
                     }
@@ -881,6 +884,7 @@ public final class UIKitNodeStore {
                 do {
                     if propId < SharedProps.first {
                         d.props = try d.binding.resetProp(d.props, id: propId)
+                        d.propsChanged = true
                     } else {
                         d.shared = try d.shared.resetting(propId)
                     }
@@ -1201,13 +1205,20 @@ public final class UIKitNodeStore {
                 }
                 node.handlers = draft.handlers
             }
-            if isNew || sharedChanged || sizeOrContentChanged || emitterChanged || childrenChanged {
+            if isNew || draft.propsChanged || sharedChanged || sizeOrContentChanged || childrenChanged {
                 fullUpdateSet.insert(node.id)
+            } else if emitterChanged {
+                if let container = node.view as? PerigeeContainerView,
+                   container.tryUpdateEmitterOnly(emitter)
+                {
+                    if placeChanged {
+                        frameOnlySet.insert(node.id)
+                    }
+                } else {
+                    fullUpdateSet.insert(node.id)
+                }
             } else if placeChanged {
                 frameOnlySet.insert(node.id)
-            } else {
-                // Props may have changed via Op.Set / Op.Reset (props is type-erased `Any`).
-                fullUpdateSet.insert(node.id)
             }
         }
 

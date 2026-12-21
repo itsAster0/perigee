@@ -66,6 +66,15 @@ public final class PerigeeContainerView: UIView {
         didSet { syncTapRecognizer() }
     }
 
+    /// Fast path for `Op.bind`-only updates (e.g. keyed `For` rebind on bulk item edits).
+    internal func tryUpdateEmitterOnly(_ emitter: UIKitEmitter) -> Bool {
+        guard pressEmitter != nil, isUserInteractionEnabled, emitter.handles(ViewEvents.onPress) else {
+            return false
+        }
+        pressEmitter = emitter
+        return true
+    }
+
     private func syncTapRecognizer() {
         let active = pressEmitter != nil || onTap != nil
         if active && tapRecognizer == nil {
@@ -1078,17 +1087,19 @@ public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate, Perige
     }
 
     internal func didSyncChildren(for node: UIKitNode) {
-        syncVisibleTextViews(force: true)
+        if hasDeferredTextViews {
+            syncVisibleTextViews(force: true, evictOffscreen: false)
+        }
     }
 
     public override func layoutSubviews() {
         super.layoutSubviews()
         if bounds != lastSyncedBounds {
-            syncVisibleTextViews(force: false)
+            syncVisibleTextViews(force: false, evictOffscreen: true)
         }
     }
 
-    private func syncVisibleTextViews(force: Bool) {
+    private func syncVisibleTextViews(force: Bool, evictOffscreen: Bool) {
         let sb = bounds
         guard sb.width > 0 && sb.height > 0 else { return }
         if !force && !hasDeferredTextViews && abs(sb.origin.y - lastSyncedBounds.origin.y) < sb.height * 0.5
@@ -1107,6 +1118,7 @@ public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate, Perige
             offsetY: 0,
             prefetch: prefetch,
             evict: evict,
+            evictOffscreen: evictOffscreen,
             anyStillDeferred: &anyStillDeferred
         )
         hasDeferredTextViews = anyStillDeferred
@@ -1118,6 +1130,7 @@ public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate, Perige
         offsetY: CGFloat,
         prefetch: CGRect,
         evict: CGRect,
+        evictOffscreen: Bool,
         anyStillDeferred: inout Bool
     ) {
         for v in views {
@@ -1127,7 +1140,7 @@ public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate, Perige
                 if rect.intersects(prefetch) {
                     tv.flushDeferredDisplayIfNeeded()
                 } else {
-                    if !rect.intersects(evict) {
+                    if evictOffscreen && !rect.intersects(evict) {
                         tv.releaseOffscreenBackingStoreIfNeeded()
                     }
                     if tv.needsDeferredDisplay {
@@ -1142,10 +1155,11 @@ public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate, Perige
                         offsetY: rect.origin.y,
                         prefetch: prefetch,
                         evict: evict,
+                        evictOffscreen: evictOffscreen,
                         anyStillDeferred: &anyStillDeferred
                     )
                 }
-            } else if !rect.intersects(evict) {
+            } else if evictOffscreen && !rect.intersects(evict) {
                 // Evict distant backing stores when scrolling far past cards to keep peak footprint flat.
                 if let container = v as? PerigeeContainerView, !container.subviews.isEmpty {
                     for child in container.subviews {
@@ -1156,7 +1170,7 @@ public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate, Perige
                     }
                 }
             } else {
-                // Between prefetch and evict: preserve deferred flag if any child is still deferred.
+                // Outside prefetch (or evict skipped): preserve deferred flag if any child is still deferred.
                 anyStillDeferred = true
             }
         }

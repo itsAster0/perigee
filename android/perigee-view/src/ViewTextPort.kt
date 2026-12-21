@@ -206,6 +206,8 @@ internal interface ViewTextShaper {
 
 /** Production Android shaper using [BoringLayout.isBoring] fast path and [StaticLayout.Builder]. */
 internal object AndroidViewTextShaper : ViewTextShaper {
+    private val scratchBoringMetrics = ThreadLocal.withInitial { BoringLayout.Metrics() }
+
     override fun shape(
         spans: List<TextSpan>,
         recipe: TextRecipe,
@@ -217,7 +219,11 @@ internal object AndroidViewTextShaper : ViewTextShaper {
         align: TextAlign,
     ): ViewShapedText {
         val resolved = resolveTextStyle(recipe, environment.styles, environment.metrics.controls)
-        val paint = buildTextPaint(resolved, environment.density, environment.fontScale, environment.displayMetrics)
+        val paint = if (width is TextWidth.Min) {
+            buildScratchTextPaint(resolved, environment.density, environment.fontScale, environment.displayMetrics)
+        } else {
+            buildTextPaint(resolved, environment.density, environment.fontScale, environment.displayMetrics)
+        }
         val leadingPx = resolved.lineHeightSp?.let {
             spToPx(it, environment.density, environment.fontScale, environment.displayMetrics)
         }
@@ -232,9 +238,15 @@ internal object AndroidViewTextShaper : ViewTextShaper {
         val alignment = layoutAlignment(align, rtl)
         val maxLineCount = maxLines?.coerceAtLeast(1) ?: Int.MAX_VALUE
 
-        // Fast path: plain single-line LTR text without explicit line-height override uses BoringLayout.
-        // Forced RTL or RTL-resolving paragraphs must use StaticLayout because BoringLayout hardcodes LTR.
+        val maxDefinitePx = (width as? TextWidth.Definite)?.px ?: Int.MAX_VALUE
+        // Skip BoringLayout.isBoring when a definite width guarantees multi-line wrapping (avoids
+        // double Minikin shaping passes on multi-line paragraphs), and reuse a scratch Metrics box.
+        val likelySingleLine = width !is TextWidth.Definite ||
+            maxLineCount == 1 ||
+            text.length * (paint.textSize * 0.42f) <= maxDefinitePx * 1.15f
         val boringMetrics = if (
+            likelySingleLine &&
+            width !is TextWidth.Min &&
             canAttemptBoringLayout(
                 isPlainString = text is String,
                 leadingPx = leadingPx,
@@ -245,17 +257,24 @@ internal object AndroidViewTextShaper : ViewTextShaper {
                 heuristicIsRtl = direction.isRtl(text, 0, text.length),
             )
         ) {
-            BoringLayout.isBoring(text, paint)
+            BoringLayout.isBoring(text, paint, scratchBoringMetrics.get())
         } else {
             null
         }
-        val maxDefinitePx = (width as? TextWidth.Definite)?.px ?: Int.MAX_VALUE
         val canUseBoring = boringMetrics != null &&
             (width is TextWidth.Max || (width is TextWidth.Definite && boringMetrics.width <= width.px)) &&
             (maxLineCount == 1 || boringMetrics.width <= maxDefinitePx)
 
         if (canUseBoring) {
-            val metrics = requireNotNull(boringMetrics)
+            val scratch = requireNotNull(boringMetrics)
+            val metrics = BoringLayout.Metrics().also {
+                it.top = scratch.top
+                it.ascent = scratch.ascent
+                it.descent = scratch.descent
+                it.bottom = scratch.bottom
+                it.leading = scratch.leading
+                it.width = scratch.width
+            }
             val outerWidth = when (width) {
                 is TextWidth.Definite -> width.px.coerceAtLeast(0)
                 TextWidth.Max -> metrics.width.coerceAtLeast(0)
@@ -982,7 +1001,7 @@ class ViewTextPort internal constructor(
 
     companion object {
         private const val KEPT_ENVIRONMENTS = 16
-        private val SHAPE_WORKERS: Int = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+        private val SHAPE_WORKERS: Int = Runtime.getRuntime().availableProcessors().coerceIn(2, 6)
         private val workerSeq = AtomicInteger(0)
         private val shapePool: ExecutorService by lazy {
             Executors.newFixedThreadPool(SHAPE_WORKERS - 1) { runnable ->

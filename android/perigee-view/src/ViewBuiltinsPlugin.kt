@@ -198,6 +198,13 @@ open class PerigeeBoxView(context: Context) : PerigeeCanvasGroup(context), View.
         boundEmitter?.emit(ViewCodec.onPress())
     }
 
+    /** Fast path for `Op.Bind`-only updates (e.g. keyed `For` rebind on bulk item edits). */
+    internal fun tryUpdateEmitterOnly(emitter: ViewEmitter): Boolean {
+        if (!clickBound || !isEnabled || !emitter.handles(ViewCodec.ON_PRESS)) return false
+        boundEmitter = emitter
+        return true
+    }
+
     fun bindBox(node: ViewNodeScope<ViewProps>) {
         val props = node.props
         val shared = node.shared
@@ -270,6 +277,8 @@ class PerigeeTextView(context: Context) : View(context) {
     private var cachedLayout: Layout? = null
     private var cachedLayoutWidth: Int = -1
     private var cachedSpansColored: Boolean = false
+    internal var needsDeferredInvalidate: Boolean = false
+        private set
 
     var relayoutCount: Long = 0L
         private set
@@ -283,7 +292,55 @@ class PerigeeTextView(context: Context) : View(context) {
     }
 
     override fun invalidate() {
+        needsDeferredInvalidate = false
         invalidateCount += 1L
+        super.invalidate()
+    }
+
+    private fun enclosingScrollView(): PerigeeScrollView? {
+        var cur = parent
+        while (cur is View) {
+            if (cur is PerigeeScrollView) return cur
+            cur = cur.parent
+        }
+        return null
+    }
+
+    private fun isWithinScrollPrefetchViewport(sv: PerigeeScrollView): Boolean {
+        val vw = sv.width
+        val vh = sv.height
+        if (vw <= 0 || vh <= 0) return true
+        var x = left
+        var y = top
+        var cur = parent
+        while (cur is View && cur !== sv) {
+            x += cur.left - cur.scrollX
+            y += cur.top - cur.scrollY
+            cur = cur.parent
+        }
+        val minX = sv.scrollX - vw / 2
+        val maxX = sv.scrollX + vw + vw / 2
+        val minY = sv.scrollY - (vh * 3) / 4
+        val maxY = sv.scrollY + vh + (vh * 3) / 4
+        return (x + width) > minX && x < maxX && (y + height) > minY && y < maxY
+    }
+
+    private fun invalidateOrDefer() {
+        if (isAttachedToWindow) {
+            val sv = enclosingScrollView()
+            if (sv != null && !isWithinScrollPrefetchViewport(sv)) {
+                needsDeferredInvalidate = true
+                invalidateCount += 1L
+                sv.noteDeferredTextView()
+                return
+            }
+        }
+        invalidate()
+    }
+
+    internal fun flushDeferredInvalidateIfNeeded() {
+        if (!needsDeferredInvalidate) return
+        needsDeferredInvalidate = false
         super.invalidate()
     }
 
@@ -338,7 +395,7 @@ class PerigeeTextView(context: Context) : View(context) {
             applyViewAccessibility(this, a11y)
         }
         if (visualChanged) {
-            invalidate()
+            invalidateOrDefer()
         }
     }
 
@@ -681,6 +738,63 @@ open class PerigeeScrollView(
     private var themeScope: ViewTheme? = null
     private var hostDensity: Float = 1f
     private var lastA11y: ViewAccessibilityMetadata? = null
+    private var hasDeferredTextViews: Boolean = false
+
+    internal fun noteDeferredTextView() {
+        hasDeferredTextViews = true
+    }
+
+    internal fun flushDeferredTextViewsIfNeeded() {
+        if (!hasDeferredTextViews) return
+        val vw = width
+        val vh = height
+        if (vw <= 0 || vh <= 0) return
+        val minX = scrollX - vw / 2
+        val maxX = scrollX + vw + vw / 2
+        val minY = scrollY - (vh * 3) / 4
+        val maxY = scrollY + vh + (vh * 3) / 4
+        val stillDeferred = flushDeferredSubtree(contentGroup, 0, 0, minX, minY, maxX, maxY)
+        hasDeferredTextViews = stillDeferred
+    }
+
+    private fun flushDeferredSubtree(
+        group: ViewGroup,
+        offsetX: Int,
+        offsetY: Int,
+        minX: Int,
+        minY: Int,
+        maxX: Int,
+        maxY: Int,
+    ): Boolean {
+        var anyStillDeferred = false
+        val count = group.childCount
+        for (i in 0 until count) {
+            val child = group.getChildAt(i)
+            val l = offsetX + child.left
+            val t = offsetY + child.top
+            val r = l + child.width
+            val b = t + child.height
+            val intersects = r > minX && l < maxX && b > minY && t < maxY
+            when (child) {
+                is PerigeeTextView -> {
+                    if (child.needsDeferredInvalidate) {
+                        if (intersects) child.flushDeferredInvalidateIfNeeded()
+                        else anyStillDeferred = true
+                    }
+                }
+                is ViewGroup -> {
+                    if (intersects) {
+                        if (flushDeferredSubtree(child, l, t, minX, minY, maxX, maxY)) {
+                            anyStillDeferred = true
+                        }
+                    } else {
+                        anyStillDeferred = true
+                    }
+                }
+            }
+        }
+        return anyStillDeferred
+    }
 
     // Scroll offset reporting + sticky child indices.
     private var stickyIndices: Set<Int> = emptySet()
@@ -861,6 +975,7 @@ open class PerigeeScrollView(
         contentGroup.layout(0, 0, cw, ch)
         clampScrollOffset()
         applyStickyOffsets()
+        flushDeferredTextViewsIfNeeded()
     }
 
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
@@ -1039,7 +1154,9 @@ open class PerigeeScrollView(
         }
     }
 
-    protected open fun onScrollPositionChanged(moving: Boolean) {}
+    protected open fun onScrollPositionChanged(moving: Boolean) {
+        flushDeferredTextViewsIfNeeded()
+    }
 
     private fun recycleVelocityTracker() {
         velocityTracker?.recycle()

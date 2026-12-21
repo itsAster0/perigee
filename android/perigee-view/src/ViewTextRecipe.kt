@@ -295,13 +295,14 @@ private data class TextPaintTemplateKey(
 
 private val textPaintTemplateCache = ConcurrentHashMap<TextPaintTemplateKey, TextPaint>(32)
 
-/** Builds a [TextPaint] configured with every metric-affecting property from [resolved], reusing cached typefaces and templates. */
-internal fun buildTextPaint(
+private val scratchTextPaintThreadLocal = ThreadLocal.withInitial { TextPaint(Paint.ANTI_ALIAS_FLAG) }
+
+/** Returns a cached immutable [TextPaint] template for metric queries or fast copying. */
+internal fun cachedTextPaintTemplate(
     resolved: ResolvedTextStyle,
     density: Float,
     fontScale: Float,
     displayMetrics: DisplayMetrics? = null,
-    color: Int = 0xFF000000.toInt(),
 ): TextPaint {
     val textSizePx = spToPx(resolved.fontSizeSp, density, fontScale, displayMetrics).coerceAtLeast(1f)
     val letterSpacingEm = if (resolved.letterSpacingSp != 0f) {
@@ -319,7 +320,7 @@ internal fun buildTextPaint(
         features = features,
         letterSpacingBits = letterSpacingEm.toBits(),
     )
-    val template = textPaintTemplateCache[key] ?: TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+    return textPaintTemplateCache[key] ?: TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         this.density = density
         this.textSize = textSizePx
         this.color = 0xFF000000.toInt()
@@ -331,6 +332,28 @@ internal fun buildTextPaint(
             textPaintTemplateCache.putIfAbsent(key, created)
         }
     }
+}
+
+/** Reuses a thread-local [TextPaint] for transient measurements whose [android.text.Layout] is not retained. */
+internal fun buildScratchTextPaint(
+    resolved: ResolvedTextStyle,
+    density: Float,
+    fontScale: Float,
+    displayMetrics: DisplayMetrics? = null,
+): TextPaint {
+    val template = cachedTextPaintTemplate(resolved, density, fontScale, displayMetrics)
+    return scratchTextPaintThreadLocal.get()!!.apply { set(template) }
+}
+
+/** Builds a [TextPaint] configured with every metric-affecting property from [resolved], reusing cached typefaces and templates. */
+internal fun buildTextPaint(
+    resolved: ResolvedTextStyle,
+    density: Float,
+    fontScale: Float,
+    displayMetrics: DisplayMetrics? = null,
+    color: Int = 0xFF000000.toInt(),
+): TextPaint {
+    val template = cachedTextPaintTemplate(resolved, density, fontScale, displayMetrics)
     return TextPaint(template).apply {
         this.color = color
     }

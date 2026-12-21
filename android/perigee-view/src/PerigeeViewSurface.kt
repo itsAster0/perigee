@@ -437,6 +437,43 @@ internal class AndroidViewMountAdapter(
         binding.updateView(view, node.scope)
     }
 
+    override fun onNodeEmitterUpdated(node: ViewNode) {
+        val view = views[node.id] ?: return
+        if (view is PerigeeBoxView && view.tryUpdateEmitterOnly(node.emitter)) return
+        onNodeUpdated(node)
+    }
+
+    override fun onChildrenShifted(
+        parentId: Long,
+        parentNode: ViewNode?,
+        start: Int,
+        count: Int,
+        dx: Int,
+        dy: Int,
+        rtl: Boolean,
+        revision: Long,
+    ): Boolean {
+        val container = if (parentId == VIEW_SURFACE_ROOT) {
+            rootGroup
+        } else {
+            val pNode = parentNode ?: return false
+            val pView = views[parentId] ?: return false
+            pNode.binding.childContainer(pView) ?: return false
+        }
+        val ok = container.shiftChildRangeInPlace(start, count, dx, dy, rtl, revision)
+        if (ok) {
+            var p = container.parent
+            while (p is View) {
+                if (p is PerigeeScrollView) {
+                    p.flushDeferredTextViewsIfNeeded()
+                    break
+                }
+                p = p.parent
+            }
+        }
+        return ok
+    }
+
     override fun onLayoutUpdated(
         touchedParents: Set<Long>,
         roots: List<ViewNode>,

@@ -567,15 +567,50 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
             val top = rect.y
             val right = left + cw
             val bottom = top + ch
-            if (child.isLayoutRequested ||
-                child.left != left ||
-                child.top != top ||
-                child.right != right ||
-                child.bottom != bottom
-            ) {
-                child.layout(left, top, right, bottom)
+            if (child.isLayoutRequested || child.width != cw || child.height != ch) {
+                if (child.isLayoutRequested ||
+                    child.left != left ||
+                    child.top != top ||
+                    child.right != right ||
+                    child.bottom != bottom
+                ) {
+                    child.layout(left, top, right, bottom)
+                }
+            } else {
+                val dx = left - child.left
+                val dy = top - child.top
+                if (dx != 0) child.offsetLeftAndRight(dx)
+                if (dy != 0) child.offsetTopAndBottom(dy)
             }
         }
+    }
+
+    /**
+     * Translates a contiguous range of unchanged-size children directly via `offsetLeftAndRight` /
+     * `offsetTopAndBottom` without triggering `requestLayout()` or `ViewGroup.onLayout()`.
+     * Returns `true` when applied in place, or `false` if a full layout sync is needed.
+     */
+    internal fun shiftChildRangeInPlace(
+        start: Int,
+        count: Int,
+        dx: Int,
+        dy: Int,
+        rtl: Boolean,
+        revision: Long,
+    ): Boolean {
+        if (rtl || rtlMirror || childrenLayoutDirty || isLayoutRequested) return false
+        val end = start + count
+        if (start < 0 || count < 0 || end > childCount) return false
+        layoutRevision = revision
+        for (i in start until end) {
+            val child = getChildAt(i)
+            val lp = child.layoutParams as? LayoutParams ?: return false
+            val r = lp.rect
+            lp.rect = PxRect(r.x + dx, r.y + dy, r.width, r.height)
+            if (dx != 0) child.offsetLeftAndRight(dx)
+            if (dy != 0) child.offsetTopAndBottom(dy)
+        }
+        return true
     }
 
     /** Zero-allocation child sync directly from [ViewNode] children and view map. */
