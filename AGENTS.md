@@ -2,7 +2,12 @@
 
 Perigee is a standalone application framework built with Rust and Luau. Screens and
 features live in Lua packs. A Rust engine thread runs the VM, the UI tree and Taffy layout. Native
-renderers draw the result: Compose on Android now, UIKit on iOS later, maybe web.
+renderers draw the result using Android Views (`perigee-view`) and iOS UIKit (`PerigeeUIKit`).
+
+**The Jetpack Compose renderer is deprecated.** Use `android/perigee-view` for all Android UI
+work. Leave `android/perigee-compose` and Compose-specific samples and tests unchanged unless
+the user explicitly requests Compose work. Skip Compose parity work even when older plans or
+specs mention it. Keep running the required checks and report any Compose failures separately.
 
 Status: **M0, M1 (`docs/milestones/m1-cards.md`), M1.5 (`docs/milestones/m1-extensions.md`), M2 (`docs/milestones/m2-interaction.md`), M3 (`docs/milestones/m3-applications.md`), and M4 (`docs/milestones/m4-renderers.md`) have implementations.** Results of the experiments are in `docs/spikes/`.
 
