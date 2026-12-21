@@ -10,6 +10,16 @@ public enum class ShapeKind { Rect, Pill, Cookie9, Cookie7, Sunny, Clover4, Soft
 
 public enum class BorderStyle { Solid, Dashed }
 
+public enum class TransitionPreset {
+    None,
+    FastSpatial,
+    DefaultSpatial,
+    SlowSpatial,
+    FastEffects,
+    DefaultEffects,
+    SlowEffects,
+}
+
 /** What every component accepts besides its own properties. Layout's part stays in the engine. */
 public data class SharedProps(
     val background: ColorValue? = null,
@@ -27,6 +37,18 @@ public data class SharedProps(
     val borderStyle: BorderStyle = BorderStyle.Solid,
     val borderDash: Double = 6.0,
     val borderGap: Double = 4.0,
+    val translateX: Double = 0.0,
+    val translateY: Double = 0.0,
+    val scaleX: Double = 1.0,
+    val scaleY: Double = 1.0,
+    val rotation: Double = 0.0,
+    val ripple: Boolean = false,
+    val rippleColor: ColorValue? = null,
+    val transition: TransitionPreset = TransitionPreset.None,
+    val backdropBlur: Double = 0.0,
+    val pressedScale: Double? = null,
+    val pressedRadius: Double? = null,
+    val pressedOpacity: Double? = null,
     val label: String? = null,
     val value: String? = null,
     val role: RoleOverride = RoleOverride.Auto,
@@ -54,6 +76,18 @@ public data class SharedProps(
         0x820D -> copy(borderStyle = value.choice(BorderStyle.entries))
         0x820E -> copy(borderDash = value.number())
         0x820F -> copy(borderGap = value.number())
+        0x8210 -> copy(translateX = value.number())
+        0x8211 -> copy(translateY = value.number())
+        0x8212 -> copy(scaleX = value.number())
+        0x8213 -> copy(scaleY = value.number())
+        0x8214 -> copy(rotation = value.number())
+        0x8215 -> copy(ripple = value.bool())
+        0x8216 -> copy(rippleColor = value.color())
+        0x8217 -> copy(transition = value.choice(TransitionPreset.entries))
+        0x8218 -> copy(backdropBlur = value.number())
+        0x8219 -> copy(pressedScale = value.number())
+        0x821A -> copy(pressedRadius = value.number())
+        0x821B -> copy(pressedOpacity = value.number())
         0x9001 -> copy(label = value.string())
         0x9002 -> copy(value = value.string())
         0x9003 -> copy(role = value.choice(RoleOverride.entries))
@@ -84,6 +118,18 @@ public data class SharedProps(
         var bs = borderStyle
         var bd = borderDash
         var bgap = borderGap
+        var tx = translateX
+        var ty = translateY
+        var sx = scaleX
+        var sy = scaleY
+        var rot = rotation
+        var rip = ripple
+        var ripCol = rippleColor
+        var tr = transition
+        var blur = backdropBlur
+        var pScale = pressedScale
+        var pRad = pressedRadius
+        var pOp = pressedOpacity
         var lbl = label
         var vl = value
         var rl = role
@@ -113,6 +159,18 @@ public data class SharedProps(
                 0x820D -> { bs = v.choice(BorderStyle.entries); changed = true }
                 0x820E -> { bd = v.number(); changed = true }
                 0x820F -> { bgap = v.number(); changed = true }
+                0x8210 -> { tx = v.number(); changed = true }
+                0x8211 -> { ty = v.number(); changed = true }
+                0x8212 -> { sx = v.number(); changed = true }
+                0x8213 -> { sy = v.number(); changed = true }
+                0x8214 -> { rot = v.number(); changed = true }
+                0x8215 -> { rip = v.bool(); changed = true }
+                0x8216 -> { ripCol = v.color(); changed = true }
+                0x8217 -> { tr = v.choice(TransitionPreset.entries); changed = true }
+                0x8218 -> { blur = v.number(); changed = true }
+                0x8219 -> { pScale = v.number(); changed = true }
+                0x821A -> { pRad = v.number(); changed = true }
+                0x821B -> { pOp = v.number(); changed = true }
                 0x9001 -> { lbl = v.string(); changed = true }
                 0x9002 -> { vl = v.string(); changed = true }
                 0x9003 -> { rl = v.choice(RoleOverride.entries); changed = true }
@@ -142,6 +200,18 @@ public data class SharedProps(
             borderStyle = bs,
             borderDash = bd,
             borderGap = bgap,
+            translateX = tx,
+            translateY = ty,
+            scaleX = sx,
+            scaleY = sy,
+            rotation = rot,
+            ripple = rip,
+            rippleColor = ripCol,
+            transition = tr,
+            backdropBlur = blur,
+            pressedScale = pScale,
+            pressedRadius = pRad,
+            pressedOpacity = pOp,
             label = lbl,
             value = vl,
             role = rl,
@@ -171,6 +241,18 @@ public data class SharedProps(
         0x820D -> copy(borderStyle = BorderStyle.Solid)
         0x820E -> copy(borderDash = 6.0)
         0x820F -> copy(borderGap = 4.0)
+        0x8210 -> copy(translateX = 0.0)
+        0x8211 -> copy(translateY = 0.0)
+        0x8212 -> copy(scaleX = 1.0)
+        0x8213 -> copy(scaleY = 1.0)
+        0x8214 -> copy(rotation = 0.0)
+        0x8215 -> copy(ripple = false)
+        0x8216 -> copy(rippleColor = null)
+        0x8217 -> copy(transition = TransitionPreset.None)
+        0x8218 -> copy(backdropBlur = 0.0)
+        0x8219 -> copy(pressedScale = null)
+        0x821A -> copy(pressedRadius = null)
+        0x821B -> copy(pressedOpacity = null)
         0x9001 -> copy(label = null)
         0x9002 -> copy(value = null)
         0x9003 -> copy(role = RoleOverride.Auto)

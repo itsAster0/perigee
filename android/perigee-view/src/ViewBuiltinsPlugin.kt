@@ -90,6 +90,8 @@ class ViewBuiltinsPlugin : PerigeeViewPlugin {
         registrar.component(ViewFabMenuBinding())
         registrar.component(ViewPdfBinding)
         registrar.component(ViewWebBinding)
+        registrar.component(ViewCanvasBinding)
+        registrar.component(ViewOverlayBinding)
     }
 
     companion object {
@@ -130,6 +132,8 @@ class ViewBuiltinsPlugin : PerigeeViewPlugin {
         const val FAB_MENU: String = "@perigee/view-fab-menu"
         const val PDF: String = "@perigee/view-pdf"
         const val WEB: String = "@perigee/view-web"
+        const val CANVAS: String = "@perigee/view-canvas"
+        const val OVERLAY: String = "@perigee/view-overlay"
     }
 }
 
@@ -193,33 +197,169 @@ internal fun View.bindClickAction(clickable: Boolean, action: (() -> Unit)?) {
     )
 }
 
-/** Retained View for `@perigee/view`: box decoration, clip, tap press and TalkBack accessibility. */
-open class PerigeeBoxView(context: Context) : PerigeeCanvasGroup(context), View.OnClickListener {
+/** Retained View for `@perigee/view`: box decoration, clip, transforms, pointer/focus/layout events, native pressed springs, and TalkBack accessibility. */
+open class PerigeeBoxView(context: Context) : PerigeeCanvasGroup(context), View.OnClickListener, View.OnLongClickListener {
     override val acceptsInlineChildren: Boolean get() = true
 
     private var boundEmitter: ViewEmitter? = null
     private var clickBound: Boolean = false
+    private var longClickBound: Boolean = false
+    private var focusBound: Boolean = false
+    private var touchListenerBound: Boolean = false
+    private var handlesPressIn: Boolean = false
+    private var handlesPressOut: Boolean = false
+    private var handlesPointer: Boolean = false
+    private var handlesLayout: Boolean = false
+    private var lastReportedLayout: IntArray? = null
+    private var isTouchPressed: Boolean = false
+    private var pressAnimator: android.animation.ValueAnimator? = null
     private var lastA11y: ViewAccessibilityMetadata? = null
 
     override fun onClick(v: View) {
         boundEmitter?.emit(ViewCodec.onPress())
     }
 
+    override fun onLongClick(v: View): Boolean {
+        val emitter = boundEmitter ?: return false
+        if (!emitter.handles(ViewCodec.ON_LONG_PRESS)) return false
+        emitter.emit(ViewCodec.onLongPress())
+        return true
+    }
+
     /** Fast path for `Op.Bind`-only updates (e.g. keyed `For` rebind on bulk item edits). */
     internal fun tryUpdateEmitterOnly(emitter: ViewEmitter): Boolean {
         if (!clickBound || !isEnabled || !emitter.handles(ViewCodec.ON_PRESS)) return false
+        if (emitter.handles(ViewCodec.ON_LONG_PRESS) != longClickBound) return false
+        if (emitter.handles(ViewCodec.ON_PRESS_IN) != handlesPressIn) return false
+        if (emitter.handles(ViewCodec.ON_PRESS_OUT) != handlesPressOut) return false
+        if (emitter.handles(ViewCodec.ON_POINTER) != handlesPointer) return false
+        if (emitter.handles(ViewCodec.ON_LAYOUT) != handlesLayout) return false
         boundEmitter = emitter
         return true
     }
 
+    private fun animatePressedState(pressed: Boolean) {
+        if (isTouchPressed == pressed) return
+        isTouchPressed = pressed
+        val targetScale = if (pressed) (sharedProps.pressedScale?.toFloat() ?: 1f) else 1f
+        val targetOpacity = if (pressed) (sharedProps.pressedOpacity?.toFloat() ?: 1f) else 1f
+        val baseRadiusPx = (sharedProps.radius.toFloat() * hostDensity).coerceAtLeast(0f)
+        val targetRadiusPx = if (pressed) {
+            sharedProps.pressedRadius?.let { (it.toFloat() * hostDensity).coerceAtLeast(0f) }
+        } else {
+            null
+        }
+        val hasAnimProps = sharedProps.pressedScale != null || sharedProps.pressedRadius != null || sharedProps.pressedOpacity != null
+        if (!hasAnimProps) return
+        pressAnimator?.cancel()
+        val startScale = pressedScaleMultiplier
+        val startOpacity = pressedOpacityMultiplier
+        val startRadius = pressedRadiusOverridePx ?: baseRadiusPx
+        val endRadius = targetRadiusPx ?: baseRadiusPx
+        val animRadius = sharedProps.pressedRadius != null
+        val spring = motionSpecForTransition(sharedProps.transition) ?: Material3MotionScheme.ExpressiveFastSpatial
+        if (isAttachedToWindow && canRunViewAnimators()) {
+            pressAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = spring.settledDurationMs().coerceIn(90L, 260L)
+                interpolator = spring.toInterpolator()
+                addUpdateListener { anim ->
+                    val t = anim.animatedValue as Float
+                    pressedScaleMultiplier = startScale + (targetScale - startScale) * t
+                    pressedOpacityMultiplier = startOpacity + (targetOpacity - startOpacity) * t
+                    scaleX = sharedProps.scaleX.toFloat() * pressedScaleMultiplier
+                    scaleY = sharedProps.scaleY.toFloat() * pressedScaleMultiplier
+                    alpha = (sharedProps.opacity.toFloat().coerceIn(0f, 1f) * pressedOpacityMultiplier).coerceIn(0f, 1f)
+                    if (animRadius) {
+                        pressedRadiusOverridePx = if (!pressed && t >= 0.99f) null else startRadius + (endRadius - startRadius) * t
+                        invalidate()
+                    }
+                }
+                start()
+            }
+        } else {
+            pressedScaleMultiplier = targetScale
+            pressedOpacityMultiplier = targetOpacity
+            pressedRadiusOverridePx = targetRadiusPx
+            scaleX = sharedProps.scaleX.toFloat() * pressedScaleMultiplier
+            scaleY = sharedProps.scaleY.toFloat() * pressedScaleMultiplier
+            alpha = (sharedProps.opacity.toFloat().coerceIn(0f, 1f) * pressedOpacityMultiplier).coerceIn(0f, 1f)
+            if (animRadius) invalidate()
+        }
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!isEnabled) return super.onTouchEvent(event)
+        val hasPressVisuals = sharedProps.pressedScale != null || sharedProps.pressedRadius != null || sharedProps.pressedOpacity != null
+        if (handlesPointer || handlesPressIn || handlesPressOut || hasPressVisuals) {
+            val d = hostDensity.coerceAtLeast(0.5f).toDouble()
+            val lx = event.x.toDouble() / d
+            val ly = event.y.toDouble() / d
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (hasPressVisuals) animatePressedState(true)
+                    if (handlesPressIn) boundEmitter?.emit(ViewCodec.onPressIn())
+                    if (handlesPointer) boundEmitter?.emit(ViewCodec.onPointer(dev.perigee.builtins.generated.ViewOnPointerPhase.Down, lx, ly))
+                    if (!clickBound && !longClickBound) return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (handlesPointer) boundEmitter?.emit(ViewCodec.onPointer(dev.perigee.builtins.generated.ViewOnPointerPhase.Move, lx, ly))
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (hasPressVisuals) animatePressedState(false)
+                    if (handlesPressOut) boundEmitter?.emit(ViewCodec.onPressOut())
+                    if (handlesPointer) boundEmitter?.emit(ViewCodec.onPointer(dev.perigee.builtins.generated.ViewOnPointerPhase.Up, lx, ly))
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    if (hasPressVisuals) animatePressedState(false)
+                    if (handlesPressOut) boundEmitter?.emit(ViewCodec.onPressOut())
+                    if (handlesPointer) boundEmitter?.emit(ViewCodec.onPointer(dev.perigee.builtins.generated.ViewOnPointerPhase.Cancel, lx, ly))
+                }
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        super.onLayout(changed, l, t, r, b)
+        if (handlesLayout) {
+            val w = (r - l).coerceAtLeast(0)
+            val h = (b - t).coerceAtLeast(0)
+            val prev = lastReportedLayout
+            if (prev == null || prev[0] != l || prev[1] != t || prev[2] != w || prev[3] != h) {
+                lastReportedLayout = intArrayOf(l, t, w, h)
+                val d = hostDensity.coerceAtLeast(0.5f).toDouble()
+                boundEmitter?.emit(ViewCodec.onLayout(l / d, t / d, w / d, h / d))
+            }
+        }
+    }
+
     override fun resetForRecycle() {
         super.resetForRecycle()
+        pressAnimator?.cancel()
+        pressAnimator = null
+        isTouchPressed = false
         boundEmitter = null
+        handlesPressIn = false
+        handlesPressOut = false
+        handlesPointer = false
+        handlesLayout = false
+        lastReportedLayout = null
         if (clickBound) {
             clickBound = false
             setOnClickListener(null)
             isClickable = false
         }
+        if (longClickBound) {
+            longClickBound = false
+            setOnLongClickListener(null)
+            isLongClickable = false
+        }
+        if (focusBound) {
+            focusBound = false
+            onFocusChangeListener = null
+            isFocusable = false
+        }
+        touchListenerBound = false
         if (!isEnabled) isEnabled = true
         lastA11y = null
         contentDescription = null
@@ -228,30 +368,64 @@ open class PerigeeBoxView(context: Context) : PerigeeCanvasGroup(context), View.
     fun bindBox(node: ViewNodeScope<ViewProps>) {
         val props = node.props
         val shared = node.shared
-        val clickable = node.emitter.handles(ViewCodec.ON_PRESS)
+        val emitter = node.emitter
+        val clickable = emitter.handles(ViewCodec.ON_PRESS)
+        val longClickable = emitter.handles(ViewCodec.ON_LONG_PRESS)
+        val focusHandled = emitter.handles(ViewCodec.ON_FOCUS)
+        handlesPressIn = emitter.handles(ViewCodec.ON_PRESS_IN)
+        handlesPressOut = emitter.handles(ViewCodec.ON_PRESS_OUT)
+        handlesPointer = emitter.handles(ViewCodec.ON_POINTER)
+        handlesLayout = emitter.handles(ViewCodec.ON_LAYOUT)
         val enabled = !props.disabled
         if (isEnabled != enabled) isEnabled = enabled
         applySharedStyle(shared, node.theme, node.density)
+        val wantAnyEmitter = (clickable || longClickable || focusHandled || handlesPressIn || handlesPressOut || handlesPointer || handlesLayout) && enabled
+        boundEmitter = if (wantAnyEmitter) emitter else null
+
         val wantClick = clickable && enabled
         if (wantClick) {
-            boundEmitter = node.emitter
             if (!clickBound) {
                 clickBound = true
                 setOnClickListener(this)
                 isClickable = true
             }
-        } else {
-            boundEmitter = null
-            if (clickBound) {
-                clickBound = false
-                setOnClickListener(null)
-                isClickable = false
-            }
+        } else if (clickBound) {
+            clickBound = false
+            setOnClickListener(null)
+            isClickable = false
         }
+
+        val wantLongClick = longClickable && enabled
+        if (wantLongClick) {
+            if (!longClickBound) {
+                longClickBound = true
+                setOnLongClickListener(this)
+                isLongClickable = true
+            }
+        } else if (longClickBound) {
+            longClickBound = false
+            setOnLongClickListener(null)
+            isLongClickable = false
+        }
+
+        val wantFocusable = (props.focusable || focusHandled) && enabled
+        if (isFocusable != wantFocusable) isFocusable = wantFocusable
+        if (focusHandled && enabled) {
+            if (!focusBound) {
+                focusBound = true
+                setOnFocusChangeListener { _, hasFocus ->
+                    boundEmitter?.emit(ViewCodec.onFocus(hasFocus))
+                }
+            }
+        } else if (focusBound) {
+            focusBound = false
+            onFocusChangeListener = null
+        }
+
         val a11y = resolveAccessibilityMetadata(
             shared = shared,
             defaultRoleClassName = if (clickable) "android.widget.Button" else null,
-            interactive = clickable,
+            interactive = clickable || longClickable,
             enabled = enabled,
             density = node.density,
         )

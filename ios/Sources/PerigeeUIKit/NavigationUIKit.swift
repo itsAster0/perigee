@@ -290,18 +290,79 @@ public final class PerigeeStackView: UIView, UIGestureRecognizerDelegate, Perige
             contentContainer.bringSubviewToFront(activeView)
         }
         if let activeView, activeView !== lastAnimatedActiveView {
-            let hadPrevious = lastAnimatedActiveView != nil
+            let previousView = lastAnimatedActiveView
+            let hadPrevious = previousView != nil
             let activeIndex = active.flatMap { a in childNodes.firstIndex(where: { $0 === a }) } ?? -1
             let forward = lastAnimatedActiveIndex < 0 || activeIndex >= lastAnimatedActiveIndex
             lastAnimatedActiveView = activeView
             lastAnimatedActiveIndex = activeIndex
             if hadPrevious && gestureToken == nil && window != nil && !UIAccessibility.isReduceMotionEnabled {
-                let shiftX: CGFloat = (forward ? 14 : -14) * (isRTL ? -1 : 1)
-                activeView.alpha = 0.25
-                activeView.transform = CGAffineTransform(translationX: shiftX, y: 0)
-                UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                let dir: CGFloat = isRTL ? -1 : 1
+                let fullW = max(bounds.width, 320)
+                let backShift = fullW * 0.25
+                let existingOutgoing: UIView? = (previousView?.superview === contentContainer && previousView !== activeView) ? previousView : nil
+                var ephemeralSnapshot: UIView? = nil
+                let outgoing: UIView?
+                if let existingOutgoing {
+                    outgoing = existingOutgoing
+                } else if !forward, let previousView, previousView.bounds.width > 0, previousView.bounds.height > 0,
+                          let snap = previousView.snapshotView(afterScreenUpdates: false)
+                {
+                    snap.frame = previousView.frame
+                    snap.isUserInteractionEnabled = false
+                    contentContainer.addSubview(snap)
+                    ephemeralSnapshot = snap
+                    outgoing = snap
+                } else {
+                    outgoing = nil
+                }
+                if let outgoing {
+                    outgoing.isHidden = false
+                    if forward {
+                        contentContainer.bringSubviewToFront(activeView)
+                    } else {
+                        contentContainer.bringSubviewToFront(outgoing)
+                    }
+                }
+                if forward {
+                    activeView.alpha = 0.35
+                    activeView.transform = CGAffineTransform(translationX: fullW * dir, y: 0)
+                    outgoing?.alpha = 1
+                    outgoing?.transform = .identity
+                } else {
+                    activeView.alpha = 0.85
+                    activeView.transform = CGAffineTransform(translationX: -backShift * dir, y: 0).scaledBy(x: 0.95, y: 0.95)
+                    outgoing?.alpha = 1
+                    outgoing?.transform = .identity
+                }
+                UIView.animate(
+                    withDuration: 0.34,
+                    delay: 0,
+                    usingSpringWithDamping: 0.86,
+                    initialSpringVelocity: 0,
+                    options: [.allowUserInteraction, .beginFromCurrentState]
+                ) {
                     activeView.alpha = 1
                     activeView.transform = .identity
+                    if let outgoing {
+                        if forward {
+                            outgoing.transform = CGAffineTransform(translationX: -backShift * dir, y: 0).scaledBy(x: 0.95, y: 0.95)
+                            outgoing.alpha = 0.85
+                        } else {
+                            outgoing.transform = CGAffineTransform(translationX: fullW * dir, y: 0)
+                            outgoing.alpha = 0.35
+                        }
+                    }
+                } completion: { _ in
+                    if let snap = ephemeralSnapshot {
+                        snap.removeFromSuperview()
+                    } else if let outgoing {
+                        outgoing.alpha = 1
+                        outgoing.transform = .identity
+                        if outgoing !== self.activeChildView {
+                            outgoing.isHidden = true
+                        }
+                    }
                 }
             }
         }

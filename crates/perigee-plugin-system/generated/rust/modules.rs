@@ -326,6 +326,8 @@ pub mod system {
     pub const OP_OPEN_FILE: OpId = OpId(1);
     pub const OP_SHARE: OpId = OpId(2);
     pub const OP_OPEN_URL: OpId = OpId(3);
+    pub const OP_HAPTIC: OpId = OpId(4);
+    pub const OP_CONFIRM_DEVICE_OWNER: OpId = OpId(5);
     #[derive(Clone, Debug, PartialEq)]
     pub struct OpenFileArgs {
         pub id: String,
@@ -399,6 +401,84 @@ pub mod system {
         }
     }
     pub type OpenUrlResult = bool;
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum HapticArgsKind {
+        Tick,
+        ToggleOn,
+        ToggleOff,
+        Confirm,
+        Reject,
+        Threshold,
+        LongPress,
+        Open,
+    }
+    impl ModuleValue for HapticArgsKind {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            match String::from_module_value(value)?.as_str() {
+                "tick" => Ok(Self::Tick),
+                "toggle_on" => Ok(Self::ToggleOn),
+                "toggle_off" => Ok(Self::ToggleOff),
+                "confirm" => Ok(Self::Confirm),
+                "reject" => Ok(Self::Reject),
+                "threshold" => Ok(Self::Threshold),
+                "long_press" => Ok(Self::LongPress),
+                "open" => Ok(Self::Open),
+                _ => Err(invalid()),
+            }
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            Ok(Value::Str(match self {
+                Self::Tick => "tick",
+                Self::ToggleOn => "toggle_on",
+                Self::ToggleOff => "toggle_off",
+                Self::Confirm => "confirm",
+                Self::Reject => "reject",
+                Self::Threshold => "threshold",
+                Self::LongPress => "long_press",
+                Self::Open => "open",
+            }.to_owned()))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct HapticArgs {
+        pub kind: HapticArgsKind,
+    }
+    impl ModuleValue for HapticArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                kind: ModuleValue::from_module_value(fields.remove("kind").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("kind".to_owned(), self.kind.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type HapticResult = bool;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ConfirmDeviceOwnerArgs {
+        pub reason: String,
+    }
+    impl ModuleValue for ConfirmDeviceOwnerArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                reason: ModuleValue::from_module_value(fields.remove("reason").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("reason".to_owned(), self.reason.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type ConfirmDeviceOwnerResult = bool;
 
     pub fn spec() -> ModuleSpec {
         ModuleSpec {
@@ -406,11 +486,13 @@ pub mod system {
             version: Version::new(1, 0),
             doc: "Pluggable OS system actions for sandboxed Luau packs: opening stored files via native viewers, OS share sheets (text and/or multiple stored files), and opening safe URLs in the browser or in-app browser.".into(),
             platforms: vec![],
-            grants: vec!["system.open".into()],
+            grants: vec![],
             ops: vec![
                 ModuleOpSpec::new(1, "open_file", OpMode::Async).doc("Opens a saved app-owned file (by opaque ID) in an external viewer or native preview (Android ACTION_VIEW via FileProvider / iOS UIDocumentInteractionController). Returns false when no app can handle the file.").grant("system.open").grant("files.read"),
                 ModuleOpSpec::new(2, "share", OpMode::Async).doc("Opens the OS share sheet with optional text, title, and/or one or more saved file IDs (requires files.read grant when files is non-empty). Returns true if the share sheet was presented.").grant("system.share"),
                 ModuleOpSpec::new(3, "open_url", OpMode::Async).doc("Opens an allowed URL (http/https by default) in the system browser, or in an in-app browser (Custom Tabs / SFSafariViewController) when in_app is true.").grant("system.open"),
+                ModuleOpSpec::new(4, "haptic", OpMode::Sync).doc("Triggers a semantic platform haptic feedback cue (tick, toggle_on, toggle_off, confirm, reject, threshold, long_press, open). Returns true if dispatched."),
+                ModuleOpSpec::new(5, "confirm_device_owner", OpMode::Async).doc("Prompts the user to verify device ownership via biometric or device credential authentication (Android BiometricPrompt / iOS LocalAuthentication). Returns true if authenticated.").grant("system.auth"),
             ],
             limits: ModuleLimits {
                 max_arg_bytes: 65536,
@@ -431,6 +513,10 @@ pub trait SystemModule {
     fn share(&mut self, cx: &mut Call<'_>, args: system::ShareArgs) -> Result<Pending<system::ShareResult>, ModuleFault>;
     /// Opens an allowed URL (http/https by default) in the system browser, or in an in-app browser (Custom Tabs / SFSafariViewController) when in_app is true.
     fn open_url(&mut self, cx: &mut Call<'_>, args: system::OpenUrlArgs) -> Result<Pending<system::OpenUrlResult>, ModuleFault>;
+    /// Triggers a semantic platform haptic feedback cue (tick, toggle_on, toggle_off, confirm, reject, threshold, long_press, open). Returns true if dispatched.
+    fn haptic(&mut self, cx: &mut Call<'_>, args: system::HapticArgs) -> Result<system::HapticResult, ModuleFault>;
+    /// Prompts the user to verify device ownership via biometric or device credential authentication (Android BiometricPrompt / iOS LocalAuthentication). Returns true if authenticated.
+    fn confirm_device_owner(&mut self, cx: &mut Call<'_>, args: system::ConfirmDeviceOwnerArgs) -> Result<Pending<system::ConfirmDeviceOwnerResult>, ModuleFault>;
 
     fn on_session_change(&mut self, _session: SessionGen) {}
 }
@@ -443,6 +529,8 @@ impl<T: SystemModule> Module for SystemAdapter<T> {
             system::OP_OPEN_FILE => (OpMode::Async, Reply::Pending(self.0.open_file(cx, ModuleValue::from_module_value(args)?)?.0)),
             system::OP_SHARE => (OpMode::Async, Reply::Pending(self.0.share(cx, ModuleValue::from_module_value(args)?)?.0)),
             system::OP_OPEN_URL => (OpMode::Async, Reply::Pending(self.0.open_url(cx, ModuleValue::from_module_value(args)?)?.0)),
+            system::OP_HAPTIC => (OpMode::Sync, Reply::Ready(self.0.haptic(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
+            system::OP_CONFIRM_DEVICE_OWNER => (OpMode::Async, Reply::Pending(self.0.confirm_device_owner(cx, ModuleValue::from_module_value(args)?)?.0)),
             _ => return Err(ModuleFault::invalid_argument("unknown op")),
         };
         if !reply.matches_mode(expected) {

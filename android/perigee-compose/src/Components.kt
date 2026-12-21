@@ -120,6 +120,8 @@ class BuiltinsPlatformPlugin : PerigeePlugin {
         registrar.component(FabMenuBinding)
         registrar.component(PdfBinding)
         registrar.component(WebBinding)
+        registrar.component(CanvasBinding)
+        registrar.component(OverlayBinding)
     }
 
     companion object {

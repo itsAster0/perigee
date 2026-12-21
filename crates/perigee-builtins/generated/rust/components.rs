@@ -12,7 +12,7 @@ pub const SCRIPT: &str = include_str!("../luau/builtins.luau");
 
 /// Every component of this plugin.
 pub fn components() -> Vec<ComponentSpec> {
-    vec![app_bar::spec(), button::spec(), button_group::spec(), checkbox::spec(), chip::spec(), dialog::spec(), fab::spec(), fab_menu::spec(), floating_toolbar::spec(), icon::spec(), icon_button::spec(), image::spec(), list::spec(), loading_indicator::spec(), menu::spec(), nav_rail::spec(), pager::spec(), pdf::spec(), picker::spec(), progress::spec(), radio::spec(), screen::spec(), scroll::spec(), search_bar::spec(), segmented::spec(), sheet::spec(), slider::spec(), snackbar::spec(), split_button::spec(), stack::spec(), switch::spec(), tabs::spec(), text::spec(), text_input::spec(), view::spec(), web::spec()]
+    vec![app_bar::spec(), button::spec(), button_group::spec(), canvas::spec(), checkbox::spec(), chip::spec(), dialog::spec(), fab::spec(), fab_menu::spec(), floating_toolbar::spec(), icon::spec(), icon_button::spec(), image::spec(), list::spec(), loading_indicator::spec(), menu::spec(), nav_rail::spec(), overlay::spec(), pager::spec(), pdf::spec(), picker::spec(), progress::spec(), radio::spec(), screen::spec(), scroll::spec(), search_bar::spec(), segmented::spec(), sheet::spec(), slider::spec(), snackbar::spec(), split_button::spec(), stack::spec(), switch::spec(), tabs::spec(), text::spec(), text_input::spec(), view::spec(), web::spec()]
 }
 
 /// A top app bar: small, or a medium or large flexible bar with the title below its actions.
@@ -142,6 +142,61 @@ pub mod button_group {
             a11y: A11ySpec { role: A11yRole::None, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "toolbar".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
+/// A vector drawing primitive rendering SVG paths with fill, linear gradients, dashed/trimmed strokes, and progress animation.
+pub mod canvas {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/canvas";
+    pub const PATH: PropId = PropId(1);
+    pub const VIEW_BOX_W: PropId = PropId(2);
+    pub const VIEW_BOX_H: PropId = PropId(3);
+    pub const FILL: PropId = PropId(4);
+    pub const STROKE: PropId = PropId(5);
+    pub const STROKE_WIDTH: PropId = PropId(6);
+    pub const STROKE_CAP: PropId = PropId(7);
+    pub const DASH: PropId = PropId(8);
+    pub const GAP: PropId = PropId(9);
+    pub const GRADIENT_START: PropId = PropId(10);
+    pub const GRADIENT_END: PropId = PropId(11);
+    pub const GRADIENT_ANGLE: PropId = PropId(12);
+    pub const PROGRESS: PropId = PropId(13);
+    pub const LABEL: PropId = PropId(14);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x50498ae066561ab6,
+            groups: vec![Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "path", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(2, "view_box_w", Kind::Number { min: 1.0, max: 10000.0 }).paint().default(PropValue::Number(24.0)),
+                PropSpec::new(3, "view_box_h", Kind::Number { min: 1.0, max: 10000.0 }).paint().default(PropValue::Number(24.0)),
+                PropSpec::new(4, "fill", Kind::Color).paint(),
+                PropSpec::new(5, "stroke", Kind::Color).paint(),
+                PropSpec::new(6, "stroke_width", Kind::Number { min: 0.0, max: 200.0 }).paint().default(PropValue::Number(0.0)),
+                PropSpec::new(7, "stroke_cap", Kind::Choice(vec!["round".into(), "butt".into(), "square".into()])).paint().default(PropValue::Choice(0)),
+                PropSpec::new(8, "dash", Kind::Number { min: 0.0, max: 1000.0 }).paint().default(PropValue::Number(0.0)),
+                PropSpec::new(9, "gap", Kind::Number { min: 0.0, max: 1000.0 }).paint().default(PropValue::Number(0.0)),
+                PropSpec::new(10, "gradient_start", Kind::Color).paint(),
+                PropSpec::new(11, "gradient_end", Kind::Color).paint(),
+                PropSpec::new(12, "gradient_angle", Kind::Number { min: -360.0, max: 360.0 }).paint().default(PropValue::Number(0.0)),
+                PropSpec::new(13, "progress", Kind::Number { min: 0.0, max: 1.0 }).paint().default(PropValue::Number(1.0)),
+                PropSpec::new(14, "label", Kind::Str).paint().default(PropValue::Str("".into())),
+            ],
+            events: vec![
+            ],
+            children: ChildRule::None,
+            measure: Measure::Container,
+            a11y: A11ySpec { role: A11yRole::Image, name_from: Some(PropId(14)) },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["canvas".into()],
             variants: None,
             grants: vec![],
         }
@@ -649,6 +704,47 @@ pub mod nav_rail {
             a11y: A11ySpec { role: A11yRole::None, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["nav_rail".into(), "navigation".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
+/// An anchored or scrim-backed overlay/portal surface for popovers, tooltips, and custom modals.
+pub mod overlay {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/overlay";
+    pub const OPEN: PropId = PropId(1);
+    pub const DISMISSIBLE: PropId = PropId(2);
+    pub const SCRIM: PropId = PropId(3);
+    pub const ANCHOR_X: PropId = PropId(4);
+    pub const ANCHOR_Y: PropId = PropId(5);
+    pub const PLACEMENT: PropId = PropId(6);
+    pub const ON_DISMISS: EventId = EventId(1);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x16c30fa66a0afc40,
+            groups: vec![Group::Container, Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "open", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(2, "dismissible", Kind::Bool).paint().default(PropValue::Bool(true)),
+                PropSpec::new(3, "scrim", Kind::Color).paint(),
+                PropSpec::new(4, "anchor_x", Kind::Number { min: -100000.0, max: 100000.0 }).paint().default(PropValue::Number(0.0)),
+                PropSpec::new(5, "anchor_y", Kind::Number { min: -100000.0, max: 100000.0 }).paint().default(PropValue::Number(0.0)),
+                PropSpec::new(6, "placement", Kind::Choice(vec!["center".into(), "top".into(), "bottom".into(), "anchor".into()])).paint().default(PropValue::Choice(0)),
+            ],
+            events: vec![
+                EventSpec { id: EventId(1), name: "on_dismiss".into(), payload: vec![], positional: false },
+            ],
+            children: ChildRule::Many,
+            measure: Measure::Overlay,
+            a11y: A11ySpec { role: A11yRole::None, name_from: None },
+            platforms: vec![Platform::Android, Platform::Ios],
+            behaviors: vec!["overlay".into()],
             variants: None,
             grants: vec![],
         }
@@ -1411,19 +1507,33 @@ pub mod view {
 
     pub const NAME: &str = "@perigee/view";
     pub const DISABLED: PropId = PropId(1);
+    pub const FOCUSABLE: PropId = PropId(2);
     pub const ON_PRESS: EventId = EventId(1);
+    pub const ON_PRESS_IN: EventId = EventId(2);
+    pub const ON_PRESS_OUT: EventId = EventId(3);
+    pub const ON_LONG_PRESS: EventId = EventId(4);
+    pub const ON_FOCUS: EventId = EventId(5);
+    pub const ON_POINTER: EventId = EventId(6);
+    pub const ON_LAYOUT: EventId = EventId(7);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x5b66fcc25081d957,
+            fingerprint: 0x07547babcfc2a78d,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(2, "focusable", Kind::Bool).paint().default(PropValue::Bool(false)),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_press".into(), payload: vec![], positional: false },
+                EventSpec { id: EventId(2), name: "on_press_in".into(), payload: vec![], positional: false },
+                EventSpec { id: EventId(3), name: "on_press_out".into(), payload: vec![], positional: false },
+                EventSpec { id: EventId(4), name: "on_long_press".into(), payload: vec![], positional: false },
+                EventSpec { id: EventId(5), name: "on_focus".into(), payload: vec![PropSpec::new(1, "focused", Kind::Bool).required()], positional: false },
+                EventSpec { id: EventId(6), name: "on_pointer".into(), payload: vec![PropSpec::new(1, "phase", Kind::Choice(vec!["down".into(), "move".into(), "up".into(), "cancel".into()])).required(), PropSpec::new(2, "x", Kind::Number { min: -1000000.0, max: 1000000.0 }).required(), PropSpec::new(3, "y", Kind::Number { min: -1000000.0, max: 1000000.0 }).required()], positional: false },
+                EventSpec { id: EventId(7), name: "on_layout".into(), payload: vec![PropSpec::new(1, "x", Kind::Number { min: -1000000.0, max: 1000000.0 }).required(), PropSpec::new(2, "y", Kind::Number { min: -1000000.0, max: 1000000.0 }).required(), PropSpec::new(3, "width", Kind::Number { min: 0.0, max: 1000000.0 }).required(), PropSpec::new(4, "height", Kind::Number { min: 0.0, max: 1000000.0 }).required()], positional: false },
             ],
             children: ChildRule::Many,
             measure: Measure::Container,

@@ -1,6 +1,8 @@
 package dev.perigee.view
 
+import android.animation.ValueAnimator
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.DashPathEffect
 import android.graphics.Outline
@@ -8,6 +10,10 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.RenderEffect
+import android.graphics.Shader
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.view.View
 import android.view.ViewGroup
@@ -26,6 +32,7 @@ import dev.perigee.api.PxRect
 import dev.perigee.api.RoleOverride
 import dev.perigee.api.ShapeKind
 import dev.perigee.api.SharedProps
+import dev.perigee.api.TransitionPreset
 import kotlin.math.ceil
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -245,6 +252,16 @@ internal fun applyViewAccessibility(view: View, metadata: ViewAccessibilityMetad
     }
 }
 
+internal fun motionSpecForTransition(preset: TransitionPreset): Material3SpringSpec? = when (preset) {
+    TransitionPreset.None -> null
+    TransitionPreset.FastSpatial -> Material3MotionScheme.ExpressiveFastSpatial
+    TransitionPreset.DefaultSpatial -> Material3MotionScheme.ExpressiveDefaultSpatial
+    TransitionPreset.SlowSpatial -> Material3MotionScheme.ExpressiveSlowSpatial
+    TransitionPreset.FastEffects -> Material3MotionScheme.ExpressiveFastEffects
+    TransitionPreset.DefaultEffects -> Material3MotionScheme.ExpressiveDefaultEffects
+    TransitionPreset.SlowEffects -> Material3MotionScheme.ExpressiveSlowEffects
+}
+
 internal fun hasPerCornerRadius(shared: SharedProps): Boolean =
     shared.radiusTopStart != null ||
         shared.radiusTopEnd != null ||
@@ -288,8 +305,15 @@ internal class BoxDecorationPainter {
         val shared: BoxDecorationPainter by lazy(LazyThreadSafetyMode.NONE) { BoxDecorationPainter() }
     }
 
-    internal fun resolvedRadiusPx(width: Float, height: Float, shared: SharedProps, density: Float): Float {
+    internal fun resolvedRadiusPx(
+        width: Float,
+        height: Float,
+        shared: SharedProps,
+        density: Float,
+        radiusOverridePx: Float? = null,
+    ): Float {
         val half = min(width, height) / 2f
+        if (radiusOverridePx != null) return radiusOverridePx.coerceIn(0f, half)
         if (shared.shape == ShapeKind.Pill) return half
         return (shared.radius.toFloat() * density).coerceAtMost(half).coerceAtLeast(0f)
     }
@@ -317,6 +341,7 @@ internal class BoxDecorationPainter {
         theme: ViewTheme,
         density: Float,
         rtl: Boolean = false,
+        radiusOverridePx: Float? = null,
     ) {
         val bg = shared.background ?: return
         if (width <= 0f || height <= 0f) return
@@ -326,14 +351,14 @@ internal class BoxDecorationPainter {
             return
         }
         rectF.set(0f, 0f, width, height)
-        if (shared.shape == ShapeKind.Rect && hasPerCornerRadius(shared)) {
+        if (radiusOverridePx == null && shared.shape == ShapeKind.Rect && hasPerCornerRadius(shared)) {
             val radii = resolveCornerRadiiPx(width, height, shared, density, rtl)
             clipPath.reset()
             clipPath.addRoundRect(rectF, radii, Path.Direction.CW)
             canvas.drawPath(clipPath, fillPaint)
             return
         }
-        val radiusPx = resolvedRadiusPx(width, height, shared, density)
+        val radiusPx = resolvedRadiusPx(width, height, shared, density, radiusOverridePx)
         if (radiusPx > 0f) {
             canvas.drawRoundRect(rectF, radiusPx, radiusPx, fillPaint)
         } else {
@@ -349,6 +374,7 @@ internal class BoxDecorationPainter {
         theme: ViewTheme,
         density: Float,
         rtl: Boolean = false,
+        radiusOverridePx: Float? = null,
     ) {
         if (shared.borderWidth <= 0.0 || width <= 0f || height <= 0f) return
         val borderPx = (shared.borderWidth.toFloat() * density).roundToInt().toFloat()
@@ -369,7 +395,7 @@ internal class BoxDecorationPainter {
             canvas.drawPath(clipPath, strokePaint)
             return
         }
-        if (shared.shape == ShapeKind.Rect && hasPerCornerRadius(shared)) {
+        if (radiusOverridePx == null && shared.shape == ShapeKind.Rect && hasPerCornerRadius(shared)) {
             val geometry = computeBorderGeometry(width, height, borderPx, 0f) ?: return
             strokePaint.strokeWidth = geometry.strokeWidth
             rectF.set(geometry.left, geometry.top, geometry.right, geometry.bottom)
@@ -382,7 +408,7 @@ internal class BoxDecorationPainter {
             canvas.drawPath(clipPath, strokePaint)
             return
         }
-        val radiusPx = resolvedRadiusPx(width, height, shared, density)
+        val radiusPx = resolvedRadiusPx(width, height, shared, density, radiusOverridePx)
         val geometry = computeBorderGeometry(width, height, borderPx, radiusPx) ?: return
         strokePaint.strokeWidth = geometry.strokeWidth
         rectF.set(geometry.left, geometry.top, geometry.right, geometry.bottom)
@@ -400,6 +426,7 @@ internal class BoxDecorationPainter {
         shared: SharedProps,
         density: Float,
         rtl: Boolean = false,
+        radiusOverridePx: Float? = null,
     ): Boolean {
         val needsOrganicClip = shared.shape != ShapeKind.Rect && shared.shape != ShapeKind.Pill
         if ((!shared.clip && !needsOrganicClip) || width <= 0f || height <= 0f) return false
@@ -407,7 +434,7 @@ internal class BoxDecorationPainter {
             canvas.clipPath(clipPath)
             return true
         }
-        if (shared.shape == ShapeKind.Rect && hasPerCornerRadius(shared)) {
+        if (radiusOverridePx == null && shared.shape == ShapeKind.Rect && hasPerCornerRadius(shared)) {
             val radii = resolveCornerRadiiPx(width, height, shared, density, rtl)
             clipPath.reset()
             rectF.set(0f, 0f, width, height)
@@ -415,7 +442,7 @@ internal class BoxDecorationPainter {
             canvas.clipPath(clipPath)
             return true
         }
-        val radiusPx = resolvedRadiusPx(width, height, shared, density)
+        val radiusPx = resolvedRadiusPx(width, height, shared, density, radiusOverridePx)
         if (radiusPx <= 0f) {
             canvas.clipRect(0f, 0f, width, height)
         } else {
@@ -480,6 +507,12 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
     internal var sharedProps: SharedProps = SharedProps()
     internal var themeScope: ViewTheme? = null
     internal var hostDensity: Float = 1f
+    internal var pressedRadiusOverridePx: Float? = null
+    internal var pressedScaleMultiplier: Float = 1f
+    internal var pressedOpacityMultiplier: Float = 1f
+    private var transformAnimator: ValueAnimator? = null
+    private var activeRippleDrawable: RippleDrawable? = null
+    private var activeRippleKey: Long = 0L
     private var outlineClipActive: Boolean = false
     private var childrenLayoutDirty: Boolean = true
     private var lastLayoutWidth: Int = -1
@@ -620,6 +653,8 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
     }
 
     internal open fun resetForRecycle() {
+        transformAnimator?.cancel()
+        transformAnimator = null
         if (childCount > 0) removeAllViews()
         inlineChildren = null
         inlineAccessibility = null
@@ -627,6 +662,19 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
         sharedProps = SharedProps()
         themeScope = null
         hostDensity = 1f
+        pressedRadiusOverridePx = null
+        pressedScaleMultiplier = 1f
+        pressedOpacityMultiplier = 1f
+        if (activeRippleDrawable != null) {
+            activeRippleDrawable = null
+            activeRippleKey = 0L
+            if (Build.VERSION.SDK_INT >= 23) {
+                foreground = null
+            }
+        }
+        if (Build.VERSION.SDK_INT >= 31) {
+            setRenderEffect(null)
+        }
         rtlMirror = false
         layoutRevision = 0L
         childrenLayoutDirty = true
@@ -638,6 +686,11 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
         }
         if (alpha != 1f) alpha = 1f
         if (elevation != 0f) elevation = 0f
+        if (translationX != 0f) translationX = 0f
+        if (translationY != 0f) translationY = 0f
+        if (scaleX != 1f) scaleX = 1f
+        if (scaleY != 1f) scaleY = 1f
+        if (rotation != 0f) rotation = 0f
         if (!willNotDraw()) setWillNotDraw(true)
         resetRecycledLayoutParams(layoutParams)
     }
@@ -658,6 +711,7 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
                     h.toFloat(),
                     group.sharedProps,
                     group.hostDensity,
+                    group.pressedRadiusOverridePx,
                 )
                 outline.setRoundRect(0, 0, w, h, r)
             }
@@ -1057,10 +1111,66 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
         themeScope = theme
         hostDensity = density
 
-        val targetAlpha = shared.opacity.toFloat().coerceIn(0f, 1f)
-        if (alpha != targetAlpha) alpha = targetAlpha
+        val targetAlpha = (shared.opacity.toFloat().coerceIn(0f, 1f) * pressedOpacityMultiplier).coerceIn(0f, 1f)
         val targetElevation = (shared.elevation.toFloat() * density).coerceAtLeast(0f)
+        val targetTx = shared.translateX.toFloat() * density
+        val targetTy = shared.translateY.toFloat() * density
+        val targetSx = shared.scaleX.toFloat() * pressedScaleMultiplier
+        val targetSy = shared.scaleY.toFloat() * pressedScaleMultiplier
+        val targetRot = shared.rotation.toFloat()
+
+        val animatableChanged = alpha != targetAlpha ||
+            translationX != targetTx ||
+            translationY != targetTy ||
+            scaleX != targetSx ||
+            scaleY != targetSy ||
+            rotation != targetRot
+        val spring = motionSpecForTransition(shared.transition)
+        if (animatableChanged && spring != null && prevTheme != null && isAttachedToWindow && canRunViewAnimators()) {
+            transformAnimator?.cancel()
+            val startAlpha = alpha
+            val startTx = translationX
+            val startTy = translationY
+            val startSx = scaleX
+            val startSy = scaleY
+            val startRot = rotation
+            transformAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = spring.settledDurationMs().coerceIn(80L, 600L)
+                interpolator = spring.toInterpolator()
+                addUpdateListener { anim ->
+                    val t = anim.animatedValue as Float
+                    alpha = (startAlpha + (targetAlpha - startAlpha) * t).coerceIn(0f, 1f)
+                    translationX = startTx + (targetTx - startTx) * t
+                    translationY = startTy + (targetTy - startTy) * t
+                    scaleX = startSx + (targetSx - startSx) * t
+                    scaleY = startSy + (targetSy - startSy) * t
+                    rotation = startRot + (targetRot - startRot) * t
+                }
+                start()
+            }
+        } else {
+            transformAnimator?.cancel()
+            transformAnimator = null
+            if (alpha != targetAlpha) alpha = targetAlpha
+            if (translationX != targetTx) translationX = targetTx
+            if (translationY != targetTy) translationY = targetTy
+            if (scaleX != targetSx) scaleX = targetSx
+            if (scaleY != targetSy) scaleY = targetSy
+            if (rotation != targetRot) rotation = targetRot
+        }
         if (elevation != targetElevation) elevation = targetElevation
+
+        if (Build.VERSION.SDK_INT >= 31 && (prevShared.backdropBlur != shared.backdropBlur || prevDensity != density)) {
+            val blurPx = (shared.backdropBlur.toFloat() * density).coerceAtLeast(0f)
+            setRenderEffect(
+                if (blurPx > 0.5f) {
+                    RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP)
+                } else {
+                    null
+                },
+            )
+        }
+        syncRippleForeground(shared, theme, density)
 
         val needsOwnDraw = shared.background != null || inlineChildren != null
         if (willNotDraw() == needsOwnDraw) {
@@ -1111,6 +1221,32 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
         }
     }
 
+    private fun syncRippleForeground(shared: SharedProps, theme: ViewTheme, density: Float) {
+        if (Build.VERSION.SDK_INT < 23) return
+        if (!shared.ripple) {
+            if (activeRippleDrawable != null) {
+                activeRippleDrawable = null
+                activeRippleKey = 0L
+                foreground = null
+            }
+            return
+        }
+        val baseColor = shared.rippleColor?.let { theme.resolve(it) }
+            ?: argbWithAlpha(theme.resolve(ColorRole.Surface, ColorPart.Ink), 0.14f)
+        val radiusPx = if (shared.shape == ShapeKind.Pill) 9999f else (shared.radius.toFloat() * density).coerceAtLeast(0f)
+        val key = (baseColor.toLong() shl 32) xor radiusPx.toBits().toLong()
+        if (activeRippleDrawable != null && activeRippleKey == key) return
+        val mask = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(0xFFFFFFFF.toInt())
+            cornerRadius = radiusPx
+        }
+        val drawable = RippleDrawable(ColorStateList.valueOf(baseColor), null, mask)
+        activeRippleDrawable = drawable
+        activeRippleKey = key
+        foreground = drawable
+    }
+
     internal fun refreshSharedPalette() {
         val inline = inlineChildren
         if (inline != null) {
@@ -1118,6 +1254,7 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
                 inline[i].inline?.refreshPalette()
             }
         }
+        themeScope?.let { syncRippleForeground(sharedProps, it, hostDensity) }
         if (sharedProps.background != null || sharedProps.borderWidth > 0.0 || inline != null) {
             invalidate()
         }
@@ -1137,6 +1274,7 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
                 theme,
                 hostDensity,
                 rtlMirror,
+                pressedRadiusOverridePx,
             )
         }
         drawInlineChildren(canvas)
@@ -1154,6 +1292,7 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
                     sharedProps,
                     hostDensity,
                     rtlMirror,
+                    pressedRadiusOverridePx,
                 )
             }
         } else {
@@ -1198,6 +1337,7 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
                 theme,
                 hostDensity,
                 rtlMirror,
+                pressedRadiusOverridePx,
             )
         }
     }

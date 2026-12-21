@@ -1,5 +1,6 @@
 #if canImport(UIKit)
 import Foundation
+import LocalAuthentication
 import SafariServices
 import UIKit
 
@@ -232,6 +233,75 @@ public final class PerigeeSystemActions: NSObject, UIDocumentInteractionControll
             return
         }
         UIApplication.shared.open(url, options: [:]) { success in
+            completion(success)
+        }
+    }
+
+    /// Triggers a platform haptic feedback event (`tick`, `toggle_on`, `toggle_off`, `confirm`,
+    /// `reject`, `threshold`, `long_press`, `open`) via UIKit feedback generators.
+    @MainActor
+    @discardableResult
+    public static func triggerHaptic(_ kind: String) -> Bool {
+        switch kind {
+        case "tick":
+            let gen = UISelectionFeedbackGenerator()
+            gen.prepare()
+            gen.selectionChanged()
+        case "toggle_on":
+            let gen = UIImpactFeedbackGenerator(style: .light)
+            gen.prepare()
+            gen.impactOccurred()
+        case "toggle_off":
+            let gen = UIImpactFeedbackGenerator(style: .soft)
+            gen.prepare()
+            gen.impactOccurred()
+        case "confirm":
+            let gen = UINotificationFeedbackGenerator()
+            gen.prepare()
+            gen.notificationOccurred(.success)
+        case "reject":
+            let gen = UINotificationFeedbackGenerator()
+            gen.prepare()
+            gen.notificationOccurred(.error)
+        case "threshold":
+            let gen = UIImpactFeedbackGenerator(style: .rigid)
+            gen.prepare()
+            gen.impactOccurred()
+        case "long_press":
+            let gen = UIImpactFeedbackGenerator(style: .heavy)
+            gen.prepare()
+            gen.impactOccurred()
+        case "open":
+            let gen = UIImpactFeedbackGenerator(style: .medium)
+            gen.prepare()
+            gen.impactOccurred()
+        default:
+            let gen = UISelectionFeedbackGenerator()
+            gen.prepare()
+            gen.selectionChanged()
+        }
+        return true
+    }
+
+    /// Triggers a platform haptic feedback event on the main actor.
+    @MainActor
+    @discardableResult
+    public func haptic(kind: String) -> Bool {
+        Self.triggerHaptic(kind)
+    }
+
+    /// Prompts the user to authenticate via Face ID / Touch ID or device passcode using
+    /// `LocalAuthentication.LAContext` (`.deviceOwnerAuthentication`).
+    public func confirmDeviceOwner(reason: String, completion: @escaping @Sendable (Bool) -> Void) {
+        let context = LAContext()
+        var authError: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
+            completion(false)
+            return
+        }
+        let prompt = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        let localizedReason = prompt.isEmpty ? "Confirm your identity" : prompt
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: localizedReason) { success, _ in
             completion(success)
         }
     }

@@ -295,6 +295,19 @@ public enum SharedViewStyle {
     private static let customBorderLayerName = "perigee.organic.border"
     private static let perCornerFillLayerName = "perigee.percorner.fill"
     private static let sharedBgAppliedKey = "perigee.sharedBgApplied"
+    private static let backdropBlurTag = 0x50455242
+
+    public static func springTiming(for preset: TransitionPreset) -> (duration: TimeInterval, damping: CGFloat)? {
+        switch preset {
+        case .none: return nil
+        case .fastSpatial: return (0.28, 0.72)
+        case .defaultSpatial: return (0.42, 0.82)
+        case .slowSpatial: return (0.58, 0.84)
+        case .fastEffects: return (0.16, 1.0)
+        case .defaultEffects: return (0.24, 1.0)
+        case .slowEffects: return (0.36, 1.0)
+        }
+    }
 
     public static func applyDecoration(
         to view: UIView,
@@ -485,9 +498,67 @@ public enum SharedViewStyle {
                 view.layer.cornerRadius = cr
             }
         }
-        let targetAlpha = CGFloat(max(0.0, min(1.0, shared.opacity)))
-        if view.alpha != targetAlpha {
-            view.alpha = targetAlpha
+        let container = view as? PerigeeContainerView
+        let pressedOpacity = container?.pressedOpacityMultiplier ?? 1.0
+        let pressedScale = container?.pressedScaleMultiplier ?? 1.0
+        let targetAlpha = CGFloat(max(0.0, min(1.0, shared.opacity))) * pressedOpacity
+        let tx = CGFloat(shared.translateX * ds)
+        let ty = CGFloat(shared.translateY * ds)
+        let sx = CGFloat(shared.scaleX) * pressedScale
+        let sy = CGFloat(shared.scaleY) * pressedScale
+        let radians = CGFloat(shared.rotation * Double.pi / 180.0)
+        var targetTransform = CGAffineTransform.identity
+        if tx != 0 || ty != 0 {
+            targetTransform = targetTransform.translatedBy(x: tx, y: ty)
+        }
+        if radians != 0 {
+            targetTransform = targetTransform.rotated(by: radians)
+        }
+        if sx != 1 || sy != 1 {
+            targetTransform = targetTransform.scaledBy(x: sx, y: sy)
+        }
+        let animChanged = view.alpha != targetAlpha || view.transform != targetTransform
+        if animChanged,
+           let spring = Self.springTiming(for: shared.transition),
+           view.window != nil,
+           !UIAccessibility.isReduceMotionEnabled
+        {
+            UIView.animate(
+                withDuration: spring.duration,
+                delay: 0,
+                usingSpringWithDamping: spring.damping,
+                initialSpringVelocity: 0,
+                options: [.allowUserInteraction, .beginFromCurrentState]
+            ) {
+                view.alpha = targetAlpha
+                view.transform = targetTransform
+            }
+        } else {
+            if view.alpha != targetAlpha {
+                view.alpha = targetAlpha
+            }
+            if view.transform != targetTransform {
+                view.transform = targetTransform
+            }
+        }
+
+        if shared.backdropBlur > 0.5 {
+            let existing = view.subviews.first(where: { $0.tag == Self.backdropBlurTag }) as? UIVisualEffectView
+            let style: UIBlurEffect.Style = theme.isEffectiveDark ? .systemThinMaterialDark : .systemThinMaterialLight
+            let blurView = existing ?? {
+                let v = UIVisualEffectView(effect: UIBlurEffect(style: style))
+                v.tag = Self.backdropBlurTag
+                v.isUserInteractionEnabled = false
+                v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                view.insertSubview(v, at: 0)
+                return v
+            }()
+            blurView.frame = view.bounds
+            if existing != nil {
+                blurView.effect = UIBlurEffect(style: style)
+            }
+        } else if let existing = view.subviews.first(where: { $0.tag == Self.backdropBlurTag }) {
+            existing.removeFromSuperview()
         }
         let isOrganicShape = shared.shape != .rect && shared.shape != .pill
         let wantClips = shared.clip

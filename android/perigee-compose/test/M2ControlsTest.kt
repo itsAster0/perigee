@@ -116,7 +116,7 @@ class M2ControlsTest {
         while (!File(root, "crates").exists()) root = root.parentFile!!
         val file = File(root, "crates/perigee-builtins/generated/fixtures/providers.json")
         val cases = (Json(file.readText()).value() as Map<String, List<Map<String, Any?>>>).getValue("cases")
-        assertEquals(36, cases.size, "4 M1 + 9 M2 + 23 M3 Expressive/Pager/Pdf/Web built-ins")
+        assertEquals(38, cases.size, "4 M1 + 9 M2 + 25 M3 Expressive/Pager/Pdf/Web/Canvas/Overlay built-ins")
 
         val registry = PlatformRegistry(
             listOf(
@@ -127,7 +127,7 @@ class M2ControlsTest {
             design = BuiltinsPlatformPlugin.DESIGN,
         )
         val choices = allBuiltinChoices(registry)
-        assertEquals(36, choices.size)
+        assertEquals(38, choices.size)
         val selected = registry.select(choices)
         val byName = selected.associateBy { it.codec.name }
 

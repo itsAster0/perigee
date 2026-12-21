@@ -1636,7 +1636,7 @@ final class ControlsIntegrationTests: XCTestCase {
     @MainActor
     func testDialogSnackbarSearchBarMenuPickerAndNavRailRenderAndEmit() throws {
         let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()], design: BuiltinsUIKitPlugin.design)
-        XCTAssertEqual(registry.controls.count, 36)
+        XCTAssertEqual(registry.controls.count, 38)
         let components = [
             ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view"),
             ComponentChoice(name: "@perigee/dialog", control: "@perigee/uikit-dialog"),
@@ -2425,6 +2425,34 @@ final class ControlsIntegrationTests: XCTestCase {
         let builtinsReg = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()])
         XCTAssertTrue(builtinsReg.controls.contains(where: { $0.component == "@perigee/pdf" }))
         XCTAssertTrue(builtinsReg.controls.contains(where: { $0.component == "@perigee/web" }))
+        XCTAssertTrue(builtinsReg.controls.contains(where: { $0.component == "@perigee/canvas" }))
+        XCTAssertTrue(builtinsReg.controls.contains(where: { $0.component == "@perigee/overlay" }))
+
+        // Phase 3a: overlay anchor clamping, transition spring timings, and SharedProps transforms/pressed states.
+        let overlayOrigin = resolveOverlayChildOrigin(
+            parentSize: CGSize(width: 400, height: 800),
+            childSize: CGSize(width: 120, height: 80),
+            anchorX: 390,
+            anchorY: 780,
+            placement: .anchor
+        )
+        XCTAssertEqual(overlayOrigin.x, 280, accuracy: 0.01)
+        XCTAssertEqual(overlayOrigin.y, 720, accuracy: 0.01)
+        XCTAssertNil(SharedViewStyle.springTiming(for: .none))
+        XCTAssertNotNil(SharedViewStyle.springTiming(for: .fastSpatial))
+        var shared3a = SharedProps()
+        shared3a = try shared3a.setting(SharedPropID.translateX, to: .number(12.0))
+        shared3a = try shared3a.setting(SharedPropID.scaleX, to: .number(1.1))
+        shared3a = try shared3a.setting(SharedPropID.rotation, to: .number(30.0))
+        shared3a = try shared3a.setting(SharedPropID.ripple, to: .bool(true))
+        shared3a = try shared3a.setting(SharedPropID.transition, to: .choice(1))
+        shared3a = try shared3a.setting(SharedPropID.pressedScale, to: .number(0.95))
+        XCTAssertEqual(shared3a.translateX, 12.0, accuracy: 0.001)
+        XCTAssertEqual(shared3a.scaleX, 1.1, accuracy: 0.001)
+        XCTAssertEqual(shared3a.rotation, 30.0, accuracy: 0.001)
+        XCTAssertTrue(shared3a.ripple)
+        XCTAssertEqual(shared3a.transition, .fastSpatial)
+        XCTAssertEqual(shared3a.pressedScale, 0.95)
     }
 }
 #endif

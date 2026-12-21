@@ -16,6 +16,8 @@ pub(crate) struct Flow {
     pub row: bool,
     /// `Some(true)` scrolls along the row.
     pub scroll: Option<bool>,
+    /// True for stack containers (`@perigee/stack`) whose children overlap to fill the container.
+    pub overlay_children: bool,
 }
 
 pub(crate) struct Props<'a> {
@@ -125,7 +127,12 @@ impl Props<'_> {
             Some(PropValue::Choice(index)) => *index == 1,
             Some(_) => false,
         };
-        Flow { row, scroll }
+        let overlay_children = self.spec.name == "@perigee/stack";
+        Flow {
+            row,
+            scroll,
+            overlay_children,
+        }
     }
 
     /// `frame` is the space that a native control adds around its content, in whole pixels.
@@ -370,6 +377,24 @@ impl Parent {
                 None
             }
             Self::Node(flow) => {
+                if flow.overlay_children {
+                    style.position = Position::Absolute;
+                    if style.size.width.is_auto()
+                        && style.inset.left.is_auto()
+                        && style.inset.right.is_auto()
+                    {
+                        style.inset.left = LengthPercentageAuto::length(0.0);
+                        style.inset.right = LengthPercentageAuto::length(0.0);
+                    }
+                    if style.size.height.is_auto()
+                        && style.inset.top.is_auto()
+                        && style.inset.bottom.is_auto()
+                    {
+                        style.inset.top = LengthPercentageAuto::length(0.0);
+                        style.inset.bottom = LengthPercentageAuto::length(0.0);
+                    }
+                    return;
+                }
                 if flow.scroll == Some(flow.row) {
                     style.flex_shrink = 0.0;
                 }

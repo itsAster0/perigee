@@ -158,6 +158,69 @@ public object ButtonGroupCodec : ComponentCodec<ButtonGroupProps> {
     public fun onOverflow(first: Int): EventPayload = EventPayload.of(ON_OVERFLOW, 1 to first)
 }
 
+public enum class CanvasStrokeCap { Round, Butt, Square }
+
+/** A vector drawing primitive rendering SVG paths with fill, linear gradients, dashed/trimmed strokes, and progress animation. */
+public data class CanvasProps(
+    val path: String = "",
+    val viewBoxW: Double = 24.0,
+    val viewBoxH: Double = 24.0,
+    val fill: ColorValue? = null,
+    val stroke: ColorValue? = null,
+    val strokeWidth: Double = 0.0,
+    val strokeCap: CanvasStrokeCap = CanvasStrokeCap.Round,
+    val dash: Double = 0.0,
+    val gap: Double = 0.0,
+    val gradientStart: ColorValue? = null,
+    val gradientEnd: ColorValue? = null,
+    val gradientAngle: Double = 0.0,
+    val progress: Double = 1.0,
+    val label: String = "",
+)
+
+public object CanvasCodec : ComponentCodec<CanvasProps> {
+    override val name: String = "@perigee/canvas"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 5785307892728339126L
+    override val initial: CanvasProps = CanvasProps()
+
+    override fun set(props: CanvasProps, id: Int, value: PropValue): CanvasProps = when (id) {
+        1 -> props.copy(path = value.string())
+        2 -> props.copy(viewBoxW = value.number())
+        3 -> props.copy(viewBoxH = value.number())
+        4 -> props.copy(fill = value.color())
+        5 -> props.copy(stroke = value.color())
+        6 -> props.copy(strokeWidth = value.number())
+        7 -> props.copy(strokeCap = value.choice(CanvasStrokeCap.entries))
+        8 -> props.copy(dash = value.number())
+        9 -> props.copy(gap = value.number())
+        10 -> props.copy(gradientStart = value.color())
+        11 -> props.copy(gradientEnd = value.color())
+        12 -> props.copy(gradientAngle = value.number())
+        13 -> props.copy(progress = value.number())
+        14 -> props.copy(label = value.string())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: CanvasProps, id: Int): CanvasProps = when (id) {
+        1 -> props.copy(path = initial.path)
+        2 -> props.copy(viewBoxW = initial.viewBoxW)
+        3 -> props.copy(viewBoxH = initial.viewBoxH)
+        4 -> props.copy(fill = initial.fill)
+        5 -> props.copy(stroke = initial.stroke)
+        6 -> props.copy(strokeWidth = initial.strokeWidth)
+        7 -> props.copy(strokeCap = initial.strokeCap)
+        8 -> props.copy(dash = initial.dash)
+        9 -> props.copy(gap = initial.gap)
+        10 -> props.copy(gradientStart = initial.gradientStart)
+        11 -> props.copy(gradientEnd = initial.gradientEnd)
+        12 -> props.copy(gradientAngle = initial.gradientAngle)
+        13 -> props.copy(progress = initial.progress)
+        14 -> props.copy(label = initial.label)
+        else -> throw UnknownPropException(name, id)
+    }
+}
+
 public enum class CheckboxChecked { Off, On, Mixed }
 
 public enum class CheckboxOnChangeChecked { Off, On, Mixed }
@@ -657,6 +720,48 @@ public object NavRailCodec : ComponentCodec<NavRailProps> {
     }
 
     public fun onSelect(tab: String): EventPayload = EventPayload.of(ON_SELECT, 1 to tab)
+}
+
+public enum class OverlayPlacement { Center, Top, Bottom, Anchor }
+
+/** An anchored or scrim-backed overlay/portal surface for popovers, tooltips, and custom modals. */
+public data class OverlayProps(
+    val open: Boolean = false,
+    val dismissible: Boolean = true,
+    val scrim: ColorValue? = null,
+    val anchorX: Double = 0.0,
+    val anchorY: Double = 0.0,
+    val placement: OverlayPlacement = OverlayPlacement.Center,
+)
+
+public object OverlayCodec : ComponentCodec<OverlayProps> {
+    override val name: String = "@perigee/overlay"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 1640171896711085120L
+    override val initial: OverlayProps = OverlayProps()
+    public const val ON_DISMISS: Int = 1
+
+    override fun set(props: OverlayProps, id: Int, value: PropValue): OverlayProps = when (id) {
+        1 -> props.copy(open = value.bool())
+        2 -> props.copy(dismissible = value.bool())
+        3 -> props.copy(scrim = value.color())
+        4 -> props.copy(anchorX = value.number())
+        5 -> props.copy(anchorY = value.number())
+        6 -> props.copy(placement = value.choice(OverlayPlacement.entries))
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: OverlayProps, id: Int): OverlayProps = when (id) {
+        1 -> props.copy(open = initial.open)
+        2 -> props.copy(dismissible = initial.dismissible)
+        3 -> props.copy(scrim = initial.scrim)
+        4 -> props.copy(anchorX = initial.anchorX)
+        5 -> props.copy(anchorY = initial.anchorY)
+        6 -> props.copy(placement = initial.placement)
+        else -> throw UnknownPropException(name, id)
+    }
+
+    public fun onDismiss(): EventPayload = EventPayload.of(ON_DISMISS)
 }
 
 public enum class PagerAxis { Vertical, Horizontal }
@@ -1425,29 +1530,52 @@ public object TextInputCodec : ComponentCodec<TextInputProps> {
     public fun onSubmit(text: String): EventPayload = EventPayload.of(ON_SUBMIT, 1 to text)
 }
 
+public enum class ViewOnPointerPhase { Down, Move, Up, Cancel }
+
 /** A box that lays out its children in a row or a column. */
 public data class ViewProps(
     val disabled: Boolean = false,
+    val focusable: Boolean = false,
 )
 
 public object ViewCodec : ComponentCodec<ViewProps> {
     override val name: String = "@perigee/view"
     override val version: String = "1.0"
-    override val fingerprint: Long = 6586229416580471127L
+    override val fingerprint: Long = 528183034164455309L
     override val initial: ViewProps = ViewProps()
     public const val ON_PRESS: Int = 1
+    public const val ON_PRESS_IN: Int = 2
+    public const val ON_PRESS_OUT: Int = 3
+    public const val ON_LONG_PRESS: Int = 4
+    public const val ON_FOCUS: Int = 5
+    public const val ON_POINTER: Int = 6
+    public const val ON_LAYOUT: Int = 7
 
     override fun set(props: ViewProps, id: Int, value: PropValue): ViewProps = when (id) {
         1 -> props.copy(disabled = value.bool())
+        2 -> props.copy(focusable = value.bool())
         else -> throw UnknownPropException(name, id)
     }
 
     override fun reset(props: ViewProps, id: Int): ViewProps = when (id) {
         1 -> props.copy(disabled = initial.disabled)
+        2 -> props.copy(focusable = initial.focusable)
         else -> throw UnknownPropException(name, id)
     }
 
     public fun onPress(): EventPayload = EventPayload.of(ON_PRESS)
+
+    public fun onPressIn(): EventPayload = EventPayload.of(ON_PRESS_IN)
+
+    public fun onPressOut(): EventPayload = EventPayload.of(ON_PRESS_OUT)
+
+    public fun onLongPress(): EventPayload = EventPayload.of(ON_LONG_PRESS)
+
+    public fun onFocus(focused: Boolean): EventPayload = EventPayload.of(ON_FOCUS, 1 to focused)
+
+    public fun onPointer(phase: ViewOnPointerPhase, x: Double, y: Double): EventPayload = EventPayload.of(ON_POINTER, 1 to phase, 2 to x, 3 to y)
+
+    public fun onLayout(x: Double, y: Double, width: Double, height: Double): EventPayload = EventPayload.of(ON_LAYOUT, 1 to x, 2 to y, 3 to width, 4 to height)
 }
 
 /** A native embedded web view with pre-load cookie injection, navigation events, and download handoff. */

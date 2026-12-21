@@ -1283,3 +1283,127 @@ fn ui_platform_and_has_component_work_in_setup_without_snapshot_warnings() {
         screen.warnings()
     );
 }
+
+#[test]
+fn canvas_overlay_pressable_and_view_transforms_serialize_cleanly() {
+    use perigee_builtins::components::{canvas, overlay, view};
+    use perigee_types::{PropValue, shared};
+
+    let table = ComponentTable::new(perigee_builtins::components::components()).expect("table");
+    let canvas_id = table.find(canvas::NAME).expect("canvas").0;
+    let overlay_id = table.find(overlay::NAME).expect("overlay").0;
+    let view_id = table.find(view::NAME).expect("view").0;
+
+    let mut screen = Screen::of(
+        r##"
+        return ui.View {
+            style = {
+                translate_x = 12,
+                translate_y = -4,
+                scale_x = 1.05,
+                scale_y = 0.95,
+                rotation = 15,
+                transition = "fast_spatial",
+                ripple = true,
+                backdrop_blur = 8,
+            },
+            ui.Pressable {
+                style = { radius = 16 },
+                states = {
+                    pressed = { scale = 0.96, radius = 8, opacity = 0.85 },
+                },
+                on_press = function() end,
+                ui.Text { text = "Tap" },
+            },
+            ui.Canvas {
+                path = "M0 0 L24 24",
+                view_box_w = 24,
+                view_box_h = 24,
+                stroke = ui.accent.fill,
+                stroke_width = 2.5,
+                progress = 0.75,
+                label = "Diagonal",
+            },
+            ui.Overlay {
+                open = true,
+                dismissible = true,
+                scrim = ui.surface.fill,
+                anchor_x = 100,
+                anchor_y = 200,
+                placement = "anchor",
+                ui.Text { text = "Popover" },
+            },
+        }
+    "##,
+    );
+
+    let recs = screen.records();
+    let root = &recs[0];
+    assert_eq!(root.kind, view_id);
+    assert_eq!(
+        root.props.get(&shared::id::TRANSLATE_X),
+        Some(&PropValue::Number(12.0))
+    );
+    assert_eq!(
+        root.props.get(&shared::id::TRANSLATE_Y),
+        Some(&PropValue::Number(-4.0))
+    );
+    assert_eq!(
+        root.props.get(&shared::id::ROTATION),
+        Some(&PropValue::Number(15.0))
+    );
+    assert_eq!(
+        root.props.get(&shared::id::RIPPLE),
+        Some(&PropValue::Bool(true))
+    );
+    assert_eq!(
+        root.props.get(&shared::id::BACKDROP_BLUR),
+        Some(&PropValue::Number(8.0))
+    );
+    assert_eq!(
+        root.props.get(&shared::id::TRANSITION),
+        Some(&PropValue::Choice(1))
+    );
+
+    let pressable = recs
+        .iter()
+        .find(|r| r.props.contains_key(&shared::id::PRESSED_SCALE))
+        .expect("pressable view");
+    assert_eq!(
+        pressable.props.get(&shared::id::PRESSED_SCALE),
+        Some(&PropValue::Number(0.96))
+    );
+    assert_eq!(
+        pressable.props.get(&shared::id::PRESSED_RADIUS),
+        Some(&PropValue::Number(8.0))
+    );
+    assert_eq!(
+        pressable.props.get(&shared::id::PRESSED_OPACITY),
+        Some(&PropValue::Number(0.85))
+    );
+
+    let canvas_rec = recs.iter().find(|r| r.kind == canvas_id).expect("canvas");
+    assert_eq!(
+        canvas_rec.props.get(&canvas::PATH),
+        Some(&PropValue::Str("M0 0 L24 24".into()))
+    );
+    assert_eq!(
+        canvas_rec.props.get(&canvas::PROGRESS),
+        Some(&PropValue::Number(0.75))
+    );
+
+    let overlay_rec = recs.iter().find(|r| r.kind == overlay_id).expect("overlay");
+    assert_eq!(
+        overlay_rec.props.get(&overlay::OPEN),
+        Some(&PropValue::Bool(true))
+    );
+    assert_eq!(
+        overlay_rec.props.get(&overlay::ANCHOR_X),
+        Some(&PropValue::Number(100.0))
+    );
+    assert_eq!(
+        overlay_rec.props.get(&overlay::ANCHOR_Y),
+        Some(&PropValue::Number(200.0))
+    );
+    assert!(screen.warnings().is_empty());
+}

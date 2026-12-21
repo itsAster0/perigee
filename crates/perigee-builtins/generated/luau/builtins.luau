@@ -55,6 +55,18 @@ export type AppBarStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A top app bar: small, or a medium or large flexible bar with the title below its actions.
@@ -186,6 +198,18 @@ export type ButtonGroupStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A row of buttons. Connected groups join their buttons; with overflow, buttons that don't fit move behind a menu button.
@@ -200,6 +224,95 @@ export type ButtonGroupProps = {
 	read style: component.Value<ButtonGroupStyle>?,
 	read a11y: component.Value<A11y>?,
 	read [number]: component.Node,
+}
+
+export type CanvasStyle = {
+	read radius_top: number?,
+	read radius_bottom: number?,
+	read margin: (number | component.Space)?,
+	read margin_x: (number | component.Space)?,
+	read margin_y: (number | component.Space)?,
+	read margin_start: (number | component.Space)?,
+	read margin_top: (number | component.Space)?,
+	read margin_end: (number | component.Space)?,
+	read margin_bottom: (number | component.Space)?,
+	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
+	read grow: number?,
+	read shrink: number?,
+	read basis: (number | string | component.Space)?,
+	read width: (number | string | component.Space)?,
+	read height: (number | string | component.Space)?,
+	read min_width: (number | string | component.Space)?,
+	read min_height: (number | string | component.Space)?,
+	read max_width: (number | string | component.Space)?,
+	read max_height: (number | string | component.Space)?,
+	read aspect: number?,
+	read position: ("relative" | "absolute")?,
+	read inset_start: (number | string | component.Space)?,
+	read inset_top: (number | string | component.Space)?,
+	read inset_end: (number | string | component.Space)?,
+	read inset_bottom: (number | string | component.Space)?,
+	read background: component.Color?,
+	read border_width: number?,
+	read border_color: component.Color?,
+	read radius: number?,
+	read opacity: number?,
+	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
+}
+
+-- A vector drawing primitive rendering SVG paths with fill, linear gradients, dashed/trimmed strokes, and progress animation.
+export type CanvasProps = {
+	-- SVG path data (M/L/H/V/C/S/Q/T/A/Z) in viewBox coordinates.
+	read path: component.Value<string>?,
+	-- Logical viewBox width.
+	read view_box_w: component.Value<number>?,
+	-- Logical viewBox height.
+	read view_box_h: component.Value<number>?,
+	-- Optional solid fill color.
+	read fill: component.Value<component.Color>?,
+	-- Optional stroke color.
+	read stroke: component.Value<component.Color>?,
+	-- Stroke width in logical units.
+	read stroke_width: component.Value<number>?,
+	-- Stroke line cap style.
+	read stroke_cap: component.Value<"round" | "butt" | "square">?,
+	-- Dash length in logical units (0 = solid).
+	read dash: component.Value<number>?,
+	-- Dash gap length in logical units.
+	read gap: component.Value<number>?,
+	-- Optional linear gradient start fill color.
+	read gradient_start: component.Value<component.Color>?,
+	-- Optional linear gradient end fill color.
+	read gradient_end: component.Value<component.Color>?,
+	-- Linear gradient angle in degrees (0 = left-to-right, 90 = top-to-bottom).
+	read gradient_angle: component.Value<number>?,
+	-- Stroke trim fraction (0..1) for animated progress and reveal paths.
+	read progress: component.Value<number>?,
+	-- Accessible description of the vector graphic.
+	read label: component.Value<string>?,
+	read style: component.Value<CanvasStyle>?,
+	read a11y: component.Value<A11y>?,
 }
 
 export type CheckboxStyle = {
@@ -243,6 +356,18 @@ export type CheckboxStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A native tri-state checkbox supporting off, on, and mixed (indeterminate) states.
@@ -297,6 +422,18 @@ export type ChipStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A compact assist, filter, input, or suggestion chip.
@@ -368,6 +505,18 @@ export type DialogStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A native modal dialog overlay.
@@ -423,6 +572,18 @@ export type FabStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A floating action button in small, baseline (56), medium (80), large (96), or extended form.
@@ -539,6 +700,18 @@ export type FloatingToolbarStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A floating pill toolbar, or a docked bar, for contextual actions.
@@ -596,6 +769,18 @@ export type IconStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A native vector symbol icon drawn with zero external icon font dependencies.
@@ -654,6 +839,18 @@ export type IconButtonStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A 48dp touch-target native icon button in standard, filled, tonal, or outlined form.
@@ -710,6 +907,18 @@ export type ImageStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A native image from an app asset or URI.
@@ -778,6 +987,18 @@ export type ListStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A virtualized scrollable list. The platform owns scrolling.
@@ -846,6 +1067,18 @@ export type LoadingIndicatorStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- An expressive morphing loading indicator with optional tonal container.
@@ -900,6 +1133,18 @@ export type MenuStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A native modal action menu overlay.
@@ -974,6 +1219,18 @@ export type NavRailStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- An adaptive side navigation rail container with collapsed and expanded modes.
@@ -989,6 +1246,96 @@ export type NavRailProps = {
 	read expanded: component.Value<boolean>?,
 	read on_select: (({ read tab: (string) }) -> ())?,
 	read style: component.Value<NavRailStyle>?,
+	read a11y: component.Value<A11y>?,
+	read [number]: component.Node,
+}
+
+export type OverlayStyle = {
+	read gap: (number | component.Space)?,
+	read padding: (number | component.Space)?,
+	read padding_x: (number | component.Space)?,
+	read padding_y: (number | component.Space)?,
+	read radius_top: number?,
+	read radius_bottom: number?,
+	read margin: (number | component.Space)?,
+	read margin_x: (number | component.Space)?,
+	read margin_y: (number | component.Space)?,
+	read direction: ("column" | "row")?,
+	read wrap: boolean?,
+	read row_gap: (number | component.Space)?,
+	read column_gap: (number | component.Space)?,
+	read padding_start: (number | component.Space)?,
+	read padding_top: (number | component.Space)?,
+	read padding_end: (number | component.Space)?,
+	read padding_bottom: (number | component.Space)?,
+	read align: ("stretch" | "start" | "center" | "end" | "baseline")?,
+	read justify: ("start" | "center" | "end" | "between" | "around" | "evenly")?,
+	read margin_start: (number | component.Space)?,
+	read margin_top: (number | component.Space)?,
+	read margin_end: (number | component.Space)?,
+	read margin_bottom: (number | component.Space)?,
+	read align_self: ("auto" | "stretch" | "start" | "center" | "end" | "baseline")?,
+	read grow: number?,
+	read shrink: number?,
+	read basis: (number | string | component.Space)?,
+	read width: (number | string | component.Space)?,
+	read height: (number | string | component.Space)?,
+	read min_width: (number | string | component.Space)?,
+	read min_height: (number | string | component.Space)?,
+	read max_width: (number | string | component.Space)?,
+	read max_height: (number | string | component.Space)?,
+	read aspect: number?,
+	read position: ("relative" | "absolute")?,
+	read inset_start: (number | string | component.Space)?,
+	read inset_top: (number | string | component.Space)?,
+	read inset_end: (number | string | component.Space)?,
+	read inset_bottom: (number | string | component.Space)?,
+	read background: component.Color?,
+	read border_width: number?,
+	read border_color: component.Color?,
+	read radius: number?,
+	read opacity: number?,
+	read clip: boolean?,
+	read elevation: number?,
+	read shape: ("rect" | "pill" | "cookie9" | "cookie7" | "sunny" | "clover4" | "soft_burst")?,
+	read radius_top_start: number?,
+	read radius_top_end: number?,
+	read radius_bottom_start: number?,
+	read radius_bottom_end: number?,
+	read border_style: ("solid" | "dashed")?,
+	read border_dash: number?,
+	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
+}
+
+-- An anchored or scrim-backed overlay/portal surface for popovers, tooltips, and custom modals.
+export type OverlayProps = {
+	-- Whether the overlay is currently presented.
+	read open: component.Value<boolean>?,
+	-- Whether tapping the scrim emits on_dismiss.
+	read dismissible: component.Value<boolean>?,
+	-- Optional backdrop scrim color behind overlay content.
+	read scrim: component.Value<component.Color>?,
+	-- Anchor X coordinate in logical units when placement is 'anchor'.
+	read anchor_x: component.Value<number>?,
+	-- Anchor Y coordinate in logical units when placement is 'anchor'.
+	read anchor_y: component.Value<number>?,
+	-- How overlay children are positioned inside the overlay layer.
+	read placement: component.Value<"center" | "top" | "bottom" | "anchor">?,
+	-- Fires when the user taps outside a dismissible overlay.
+	read on_dismiss: (() -> ())?,
+	read style: component.Value<OverlayStyle>?,
 	read a11y: component.Value<A11y>?,
 	read [number]: component.Node,
 }
@@ -1048,6 +1395,18 @@ export type PagerStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A native paged swipe container snapping between sibling pages.
@@ -1107,6 +1466,18 @@ export type PdfStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A native vertically paged PDF viewer with pinch zoom (Android PdfRenderer / iOS PDFKit).
@@ -1167,6 +1538,18 @@ export type PickerStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A native date or time picker control.
@@ -1225,6 +1608,18 @@ export type ProgressStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A native determinate or indeterminate linear or circular progress indicator.
@@ -1290,6 +1685,18 @@ export type RadioStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A native single-selection radio button.
@@ -1358,6 +1765,18 @@ export type ScreenStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A navigation screen with native top bar chrome.
@@ -1431,6 +1850,18 @@ export type ScrollStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- Scrolls its children along one axis. The platform owns the offset.
@@ -1490,6 +1921,18 @@ export type SearchBarStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A native pill search field with leading search icon and clear action.
@@ -1547,6 +1990,18 @@ export type SegmentedStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A native segmented or connected single-choice control.
@@ -1624,6 +2079,18 @@ export type SheetStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A native modal bottom sheet with detents.
@@ -1726,6 +2193,18 @@ export type SnackbarStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A transient floating status bar with an optional action.
@@ -1782,6 +2261,18 @@ export type SplitButtonStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A connected primary action button paired with a trailing menu toggle button.
@@ -1856,6 +2347,18 @@ export type StackStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A native navigation stack with predictive back support.
@@ -1963,6 +2466,18 @@ export type TabsStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A native bottom navigation tab container.
@@ -2029,6 +2544,18 @@ export type TextStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A string, or spans with their own styles.
@@ -2099,6 +2626,18 @@ export type TextInputStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A native text editor that owns composition, cursor and selection.
@@ -2177,14 +2716,40 @@ export type ViewStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A box that lays out its children in a row or a column.
 export type ViewProps = {
 	-- Ignores presses and tells assistive tools so.
 	read disabled: component.Value<boolean>?,
+	-- Allows keyboard/accessibility focus traversal and on_focus events.
+	read focusable: component.Value<boolean>?,
 	-- Makes the whole box one button.
 	read on_press: (() -> ())?,
+	-- Fires when a touch or pointer presses down inside the box.
+	read on_press_in: (() -> ())?,
+	-- Fires when a touch or pointer releases or cancels.
+	read on_press_out: (() -> ())?,
+	-- Fires on a sustained long press inside the box.
+	read on_long_press: (() -> ())?,
+	-- Fires when focus enters or leaves the box.
+	read on_focus: (({ read focused: (boolean) }) -> ())?,
+	-- Fires on pointer down, move, up, and cancel with local logical coordinates.
+	read on_pointer: (({ read phase: ("down" | "move" | "up" | "cancel"), read x: (number), read y: (number) }) -> ())?,
+	-- Reports resolved logical box geometry whenever layout changes.
+	read on_layout: (({ read x: (number), read y: (number), read width: (number), read height: (number) }) -> ())?,
 	read style: component.Value<ViewStyle>?,
 	read a11y: component.Value<A11y>?,
 	read [number]: component.Node,
@@ -2231,6 +2796,18 @@ export type WebStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- A native embedded web view with pre-load cookie injection, navigation events, and download handoff.
@@ -2308,6 +2885,18 @@ local _style_0: { [string]: { number } } = {
 	border_style = { 33293 },
 	border_dash = { 33294 },
 	border_gap = { 33295 },
+	translate_x = { 33296 },
+	translate_y = { 33297 },
+	scale_x = { 33298 },
+	scale_y = { 33299 },
+	rotation = { 33300 },
+	ripple = { 33301 },
+	ripple_color = { 33302 },
+	transition = { 33303 },
+	backdrop_blur = { 33304 },
+	pressed_scale = { 33305 },
+	pressed_radius = { 33306 },
+	pressed_opacity = { 33307 },
 }
 table.freeze(_style_0)
 local _style_1: { [string]: { number } } = {
@@ -2391,6 +2980,18 @@ local _style_2: { [string]: { number } } = {
 	border_style = { 33293 },
 	border_dash = { 33294 },
 	border_gap = { 33295 },
+	translate_x = { 33296 },
+	translate_y = { 33297 },
+	scale_x = { 33298 },
+	scale_y = { 33299 },
+	rotation = { 33300 },
+	ripple = { 33301 },
+	ripple_color = { 33302 },
+	transition = { 33303 },
+	backdrop_blur = { 33304 },
+	pressed_scale = { 33305 },
+	pressed_radius = { 33306 },
+	pressed_opacity = { 33307 },
 }
 table.freeze(_style_2)
 
@@ -2450,6 +3051,31 @@ return table.freeze({
 		a11y = _a11y,
 		events = { on_overflow = 1 },
 	}) :: (ButtonGroupProps) -> component.Node,
+	Canvas = component.define({
+		name = "@perigee/canvas",
+		fingerprint = "50498ae066561ab6",
+		children = "none",
+		props = {
+			path = { 1 },
+			view_box_w = { 2 },
+			view_box_h = { 3 },
+			fill = { 4 },
+			stroke = { 5 },
+			stroke_width = { 6 },
+			stroke_cap = { 7 },
+			dash = { 8 },
+			gap = { 9 },
+			gradient_start = { 10 },
+			gradient_end = { 11 },
+			gradient_angle = { 12 },
+			progress = { 13 },
+			label = { 14 },
+		},
+		required = {  },
+		style = _style_0,
+		a11y = _a11y,
+		events = {  },
+	}) :: (CanvasProps) -> component.Node,
 	Checkbox = component.define({
 		name = "@perigee/checkbox",
 		fingerprint = "27a7ed08d6e1b569",
@@ -2657,6 +3283,23 @@ return table.freeze({
 		a11y = _a11y,
 		events = { on_select = 1 },
 	}) :: (NavRailProps) -> component.Node,
+	Overlay = component.define({
+		name = "@perigee/overlay",
+		fingerprint = "16c30fa66a0afc40",
+		children = "many",
+		props = {
+			open = { 1 },
+			dismissible = { 2 },
+			scrim = { 3 },
+			anchor_x = { 4 },
+			anchor_y = { 5 },
+			placement = { 6 },
+		},
+		required = {  },
+		style = _style_2,
+		a11y = _a11y,
+		events = { on_dismiss = 1 },
+	}) :: (OverlayProps) -> component.Node,
 	Pager = component.define({
 		name = "@perigee/pager",
 		fingerprint = "7fddca7555b7126d",
@@ -2961,15 +3604,16 @@ return table.freeze({
 	}) :: (TextInputProps) -> component.Node,
 	View = component.define({
 		name = "@perigee/view",
-		fingerprint = "5b66fcc25081d957",
+		fingerprint = "07547babcfc2a78d",
 		children = "many",
 		props = {
 			disabled = { 1 },
+			focusable = { 2 },
 		},
 		required = {  },
 		style = _style_2,
 		a11y = _a11y,
-		events = { on_press = 1 },
+		events = { on_press = 1, on_press_in = 2, on_press_out = 3, on_long_press = 4, on_focus = 5, on_pointer = 6, on_layout = 7 },
 	}) :: (ViewProps) -> component.Node,
 	Web = component.define({
 		name = "@perigee/web",

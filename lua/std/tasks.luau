@@ -18,6 +18,14 @@ export type TaskHandle = {
 	read done: () -> boolean,
 }
 
+export type ScopeHandle = {
+	read kind: "scope",
+}
+
+export type SpawnOptions = {
+	read scope: ("current" | "root" | ScopeHandle)?,
+}
+
 type PendingRecord = {
 	task_id: number,
 	owner_id: number,
@@ -34,6 +42,7 @@ type TaskRecord = {
 	thread: thread,
 	done: boolean,
 	cancelled: boolean,
+	warned_branch_cancel: boolean?,
 	active_token: number?,
 	active_pending: PendingRecord?,
 }
@@ -45,6 +54,7 @@ local current_task: TaskRecord? = nil
 
 local pending_by_id: { [number]: PendingRecord } = {}
 local pending_by_handle: { [any]: PendingRecord } = setmetatable({}, { __mode = "k" }) :: any
+local scope_by_handle: { [any]: Scope } = setmetatable({}, { __mode = "k" }) :: any
 local pending_by_scope: { [Scope]: { [PendingRecord]: true } } = {}
 local tasks_by_scope: { [Scope]: { [TaskRecord]: true } } = {}
 
@@ -93,12 +103,31 @@ local function close_task(task: TaskRecord)
 	end
 end
 
-local function cancel_pending(rec: PendingRecord)
+local function warn_if_branch_cancelled(task: TaskRecord)
+	if
+		host.debug
+		and task.scope.parent ~= nil
+		and not task.done
+		and not task.cancelled
+		and not task.warned_branch_cancel
+		and task.active_pending ~= nil
+	then
+		task.warned_branch_cancel = true
+		host.warn(
+			"spawned task cancelled while awaiting because its owning branch unmounted; pass { scope = 'root' } or use ui.spawn_in(scope, fn) if it should outlive the branch"
+		)
+	end
+end
+
+local function cancel_pending(rec: PendingRecord, from_scope_close: boolean?)
 	if rec.state == "cancelled" or rec.state == "consumed" then
 		return
 	end
 	local state = rec.state
 	local waiter = rec.waiter
+	if from_scope_close and waiter and waiter.active_pending == rec then
+		warn_if_branch_cancelled(waiter)
+	end
 	rec.state = "cancelled"
 	rec.waiter = nil
 	rec.token = nil
@@ -125,7 +154,7 @@ local function attach_pending(scope: Scope, rec: PendingRecord)
 			pending_by_scope[scope] = nil
 			if active then
 				for item in active do
-					cancel_pending(item)
+					cancel_pending(item, true)
 				end
 			end
 		end)
@@ -154,6 +183,7 @@ local function attach_task(scope: Scope, task: TaskRecord)
 			tasks_by_scope[scope] = nil
 			if active then
 				for item in active do
+					warn_if_branch_cancelled(item)
 					cancel_task(item)
 				end
 			end
@@ -368,8 +398,48 @@ local function step_task(task: TaskRecord, ...: any)
 	end
 end
 
-local function spawn(fn: () -> ()): TaskHandle
-	local scope = owner.task_scope("spawn")
+local function root_of(scope: Scope): Scope
+	local current = scope
+	while current.parent ~= nil do
+		current = current.parent
+	end
+	return current
+end
+
+local function current_scope(): ScopeHandle
+	local scope = owner.task_scope("current_scope")
+	local handle: ScopeHandle = table.freeze({ kind = "scope" :: "scope" })
+	scope_by_handle[handle] = scope
+	return handle
+end
+
+local function resolve_spawn_scope(options: SpawnOptions?): Scope
+	local active = owner.task_scope("spawn")
+	if options == nil then
+		return active
+	end
+	if type(options) ~= "table" then
+		owner.raise("invalid_argument", `spawn options must be a table, received {type(options)}`)
+	end
+	local requested = (options :: any).scope
+	if requested == nil or requested == "current" then
+		return active
+	end
+	if requested == "root" then
+		return root_of(active)
+	end
+	local captured = scope_by_handle[requested]
+	if not captured then
+		owner.raise("invalid_argument", "spawn options.scope must be 'current', 'root', or a handle from ui.current_scope()")
+	end
+	if captured.closed then
+		owner.raise("cancelled", "cannot spawn into a closed scope")
+	end
+	return captured
+end
+
+local function spawn(fn: () -> (), options: SpawnOptions?): TaskHandle
+	local scope = resolve_spawn_scope(options)
 	if type(fn) ~= "function" then
 		owner.raise("invalid_argument", `spawn expects a function, received {type(fn)}`)
 	end
@@ -394,6 +464,10 @@ local function spawn(fn: () -> ()): TaskHandle
 			return task.done
 		end,
 	})
+end
+
+local function spawn_in(scope: ScopeHandle, fn: () -> ()): TaskHandle
+	return spawn(fn, { scope = scope })
 end
 
 local function on_task_resolved(task_id: number, owner_id: number, ok: boolean, payload: any)
@@ -515,6 +589,8 @@ return {
 	call_sync = call_sync,
 	call_async = call_async,
 	spawn = spawn,
+	spawn_in = spawn_in,
+	current_scope = current_scope,
 	await = await,
 	sleep = sleep,
 	clock = clock,

@@ -393,3 +393,59 @@ end
     );
     assert_eq!(res2, "OPEN:false");
 }
+
+#[test]
+fn system_haptic_and_confirm_device_owner_respect_grants_and_record_calls() {
+    let mock = Arc::new(MockSystemActions::new());
+    let plugin = SystemPlugin::builder(mock.clone()).build();
+
+    let script = r#"
+local ui = require("@perigee/std")
+local system = require("@perigee/system")
+
+return function()
+    local status, set_status = ui.signal("pending")
+    local h1 = system.haptic({ kind = "confirm" })
+    local h2 = system.haptic({ kind = "tick" })
+    ui.spawn(function()
+        local authed = ui.await(system.confirm_device_owner({ reason = "Unlock vault" }))
+        set_status("DONE:" .. tostring(h1) .. ":" .. tostring(h2) .. ":" .. tostring(authed))
+    end)
+    return ui.View({ ui.Text({ text = status }) })
+end
+"#;
+
+    let res = run_system_luau(plugin.clone(), script, &["system.auth"], "DONE:");
+    assert_eq!(res, "DONE:true:true:true");
+
+    let calls = mock.recorded_calls();
+    assert!(calls.contains(&RecordedSystemCall::Haptic {
+        kind: perigee_plugin_system::HapticKind::Confirm,
+    }));
+    assert!(calls.contains(&RecordedSystemCall::Haptic {
+        kind: perigee_plugin_system::HapticKind::Tick,
+    }));
+    assert!(calls.contains(&RecordedSystemCall::ConfirmDeviceOwner {
+        reason: "Unlock vault".to_owned(),
+    }));
+
+    // Without system.auth grant, haptic still succeeds (zero grants) while confirm_device_owner is denied.
+    let denied_script = r#"
+local ui = require("@perigee/std")
+local system = require("@perigee/system")
+
+return function()
+    local status, set_status = ui.signal("pending")
+    local h = system.haptic({ kind = "toggle_on" })
+    ui.spawn(function()
+        local ok = pcall(function()
+            return ui.await(system.confirm_device_owner({ reason = "Unlock" }))
+        end)
+        set_status("DENY:" .. tostring(h) .. ":" .. tostring(ok))
+    end)
+    return ui.View({ ui.Text({ text = status }) })
+end
+"#;
+    let denied = run_system_luau(plugin, denied_script, &[], "DENY:");
+    assert_eq!(denied, "DENY:true:false");
+}

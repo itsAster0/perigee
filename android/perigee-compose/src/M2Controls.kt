@@ -1312,3 +1312,27 @@ internal object WebBinding : ComponentBinding<dev.perigee.builtins.generated.Web
         Box(modifier)
     }
 }
+
+internal object CanvasBinding : ComponentBinding<dev.perigee.builtins.generated.CanvasProps> {
+    override val codec = dev.perigee.builtins.generated.CanvasCodec
+    override val id = "@perigee/material-canvas"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("canvas")
+
+    @Composable
+    override fun Render(node: NodeScope<dev.perigee.builtins.generated.CanvasProps>, modifier: Modifier) {
+        Box(modifier)
+    }
+}
+
+internal object OverlayBinding : ComponentBinding<dev.perigee.builtins.generated.OverlayProps> {
+    override val codec = dev.perigee.builtins.generated.OverlayCodec
+    override val id = "@perigee/material-overlay"
+    override val design = BuiltinsPlatformPlugin.DESIGN
+    override val behaviors = listOf("overlay")
+
+    @Composable
+    override fun Render(node: NodeScope<dev.perigee.builtins.generated.OverlayProps>, modifier: Modifier) {
+        Box(modifier)
+    }
+}

@@ -223,7 +223,7 @@ public enum PerigeeIcons {
         return img.withRenderingMode(.alwaysTemplate)
     }
 
-    private static func parseSvgCGPath(_ data: String, scale: CGFloat) -> CGPath {
+    internal static func parseSvgCGPath(_ data: String, scale: CGFloat) -> CGPath {
         let path = CGMutablePath()
         let chars = Array(data.unicodeScalars)
         let n = chars.count

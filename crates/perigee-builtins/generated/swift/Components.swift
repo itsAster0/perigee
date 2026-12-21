@@ -294,6 +294,131 @@ public struct ButtonGroupCodec: ComponentCodec {
     }
 }
 
+public enum CanvasStrokeCap: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case round = 0
+    case butt = 1
+    case square = 2
+}
+
+/// A vector drawing primitive rendering SVG paths with fill, linear gradients, dashed/trimmed strokes, and progress animation.
+public struct CanvasProps: Equatable, Hashable, Sendable {
+    /// SVG path data (M/L/H/V/C/S/Q/T/A/Z) in viewBox coordinates.
+    public var path: String
+    /// Logical viewBox width.
+    public var viewBoxW: Double
+    /// Logical viewBox height.
+    public var viewBoxH: Double
+    /// Optional solid fill color.
+    public var fill: ColorValue?
+    /// Optional stroke color.
+    public var stroke: ColorValue?
+    /// Stroke width in logical units.
+    public var strokeWidth: Double
+    /// Stroke line cap style.
+    public var strokeCap: CanvasStrokeCap
+    /// Dash length in logical units (0 = solid).
+    public var dash: Double
+    /// Dash gap length in logical units.
+    public var gap: Double
+    /// Optional linear gradient start fill color.
+    public var gradientStart: ColorValue?
+    /// Optional linear gradient end fill color.
+    public var gradientEnd: ColorValue?
+    /// Linear gradient angle in degrees (0 = left-to-right, 90 = top-to-bottom).
+    public var gradientAngle: Double
+    /// Stroke trim fraction (0..1) for animated progress and reveal paths.
+    public var progress: Double
+    /// Accessible description of the vector graphic.
+    public var label: String
+
+    public init(
+        path: String = "",
+        viewBoxW: Double = 24.0,
+        viewBoxH: Double = 24.0,
+        fill: ColorValue? = nil,
+        stroke: ColorValue? = nil,
+        strokeWidth: Double = 0.0,
+        strokeCap: CanvasStrokeCap = CanvasStrokeCap.round,
+        dash: Double = 0.0,
+        gap: Double = 0.0,
+        gradientStart: ColorValue? = nil,
+        gradientEnd: ColorValue? = nil,
+        gradientAngle: Double = 0.0,
+        progress: Double = 1.0,
+        label: String = ""
+    ) {
+        self.path = path
+        self.viewBoxW = viewBoxW
+        self.viewBoxH = viewBoxH
+        self.fill = fill
+        self.stroke = stroke
+        self.strokeWidth = strokeWidth
+        self.strokeCap = strokeCap
+        self.dash = dash
+        self.gap = gap
+        self.gradientStart = gradientStart
+        self.gradientEnd = gradientEnd
+        self.gradientAngle = gradientAngle
+        self.progress = progress
+        self.label = label
+    }
+}
+
+public struct CanvasCodec: ComponentCodec {
+    public static let shared = CanvasCodec()
+
+    public let name: String = "@perigee/canvas"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 5785307892728339126
+    public let initial: CanvasProps = CanvasProps()
+
+    public init() {}
+
+    public func set(_ props: CanvasProps, id: UInt16, value: PropValue) throws -> CanvasProps {
+        var copy = props
+        switch id {
+        case 1: copy.path = try value.stringValue()
+        case 2: copy.viewBoxW = try value.numberValue()
+        case 3: copy.viewBoxH = try value.numberValue()
+        case 4: copy.fill = try value.colorValue()
+        case 5: copy.stroke = try value.colorValue()
+        case 6: copy.strokeWidth = try value.numberValue()
+        case 7: copy.strokeCap = try value.choiceValue(CanvasStrokeCap.allCases)
+        case 8: copy.dash = try value.numberValue()
+        case 9: copy.gap = try value.numberValue()
+        case 10: copy.gradientStart = try value.colorValue()
+        case 11: copy.gradientEnd = try value.colorValue()
+        case 12: copy.gradientAngle = try value.numberValue()
+        case 13: copy.progress = try value.numberValue()
+        case 14: copy.label = try value.stringValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: CanvasProps, id: UInt16) throws -> CanvasProps {
+        var copy = props
+        switch id {
+        case 1: copy.path = initial.path
+        case 2: copy.viewBoxW = initial.viewBoxW
+        case 3: copy.viewBoxH = initial.viewBoxH
+        case 4: copy.fill = initial.fill
+        case 5: copy.stroke = initial.stroke
+        case 6: copy.strokeWidth = initial.strokeWidth
+        case 7: copy.strokeCap = initial.strokeCap
+        case 8: copy.dash = initial.dash
+        case 9: copy.gap = initial.gap
+        case 10: copy.gradientStart = initial.gradientStart
+        case 11: copy.gradientEnd = initial.gradientEnd
+        case 12: copy.gradientAngle = initial.gradientAngle
+        case 13: copy.progress = initial.progress
+        case 14: copy.label = initial.label
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+}
+
 public enum CheckboxChecked: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case off = 0
     case on = 1
@@ -1280,6 +1405,93 @@ public struct NavRailCodec: ComponentCodec {
         EventPayload.unchecked(event: NavRailEvents.onSelect, fields: [
             1: .string(tab),
         ])
+    }
+}
+
+public enum OverlayPlacement: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case center = 0
+    case top = 1
+    case bottom = 2
+    case anchor = 3
+}
+
+public enum OverlayEvents {
+    /// Fires when the user taps outside a dismissible overlay.
+    public static let onDismiss: UInt8 = 1
+}
+
+/// An anchored or scrim-backed overlay/portal surface for popovers, tooltips, and custom modals.
+public struct OverlayProps: Equatable, Hashable, Sendable {
+    /// Whether the overlay is currently presented.
+    public var `open`: Bool
+    /// Whether tapping the scrim emits on_dismiss.
+    public var dismissible: Bool
+    /// Optional backdrop scrim color behind overlay content.
+    public var scrim: ColorValue?
+    /// Anchor X coordinate in logical units when placement is 'anchor'.
+    public var anchorX: Double
+    /// Anchor Y coordinate in logical units when placement is 'anchor'.
+    public var anchorY: Double
+    /// How overlay children are positioned inside the overlay layer.
+    public var placement: OverlayPlacement
+
+    public init(
+        `open`: Bool = false,
+        dismissible: Bool = true,
+        scrim: ColorValue? = nil,
+        anchorX: Double = 0.0,
+        anchorY: Double = 0.0,
+        placement: OverlayPlacement = OverlayPlacement.center
+    ) {
+        self.`open` = `open`
+        self.dismissible = dismissible
+        self.scrim = scrim
+        self.anchorX = anchorX
+        self.anchorY = anchorY
+        self.placement = placement
+    }
+}
+
+public struct OverlayCodec: ComponentCodec {
+    public static let shared = OverlayCodec()
+
+    public let name: String = "@perigee/overlay"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 1640171896711085120
+    public let initial: OverlayProps = OverlayProps()
+
+    public init() {}
+
+    public func set(_ props: OverlayProps, id: UInt16, value: PropValue) throws -> OverlayProps {
+        var copy = props
+        switch id {
+        case 1: copy.`open` = try value.boolValue()
+        case 2: copy.dismissible = try value.boolValue()
+        case 3: copy.scrim = try value.colorValue()
+        case 4: copy.anchorX = try value.numberValue()
+        case 5: copy.anchorY = try value.numberValue()
+        case 6: copy.placement = try value.choiceValue(OverlayPlacement.allCases)
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: OverlayProps, id: UInt16) throws -> OverlayProps {
+        var copy = props
+        switch id {
+        case 1: copy.`open` = initial.`open`
+        case 2: copy.dismissible = initial.dismissible
+        case 3: copy.scrim = initial.scrim
+        case 4: copy.anchorX = initial.anchorX
+        case 5: copy.anchorY = initial.anchorY
+        case 6: copy.placement = initial.placement
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public static func onDismiss() -> EventPayload {
+        EventPayload.unchecked(event: OverlayEvents.onDismiss)
     }
 }
 
@@ -2812,20 +3024,43 @@ public struct TextInputCodec: ComponentCodec {
     }
 }
 
+public enum ViewOnPointerPhase: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case down = 0
+    case move = 1
+    case up = 2
+    case cancel = 3
+}
+
 public enum ViewEvents {
     /// Makes the whole box one button.
     public static let onPress: UInt8 = 1
+    /// Fires when a touch or pointer presses down inside the box.
+    public static let onPressIn: UInt8 = 2
+    /// Fires when a touch or pointer releases or cancels.
+    public static let onPressOut: UInt8 = 3
+    /// Fires on a sustained long press inside the box.
+    public static let onLongPress: UInt8 = 4
+    /// Fires when focus enters or leaves the box.
+    public static let onFocus: UInt8 = 5
+    /// Fires on pointer down, move, up, and cancel with local logical coordinates.
+    public static let onPointer: UInt8 = 6
+    /// Reports resolved logical box geometry whenever layout changes.
+    public static let onLayout: UInt8 = 7
 }
 
 /// A box that lays out its children in a row or a column.
 public struct ViewProps: Equatable, Hashable, Sendable {
     /// Ignores presses and tells assistive tools so.
     public var disabled: Bool
+    /// Allows keyboard/accessibility focus traversal and on_focus events.
+    public var focusable: Bool
 
     public init(
-        disabled: Bool = false
+        disabled: Bool = false,
+        focusable: Bool = false
     ) {
         self.disabled = disabled
+        self.focusable = focusable
     }
 }
 
@@ -2834,7 +3069,7 @@ public struct ViewCodec: ComponentCodec {
 
     public let name: String = "@perigee/view"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 6586229416580471127
+    public let fingerprint: UInt64 = 528183034164455309
     public let initial: ViewProps = ViewProps()
 
     public init() {}
@@ -2843,6 +3078,7 @@ public struct ViewCodec: ComponentCodec {
         var copy = props
         switch id {
         case 1: copy.disabled = try value.boolValue()
+        case 2: copy.focusable = try value.boolValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2852,6 +3088,7 @@ public struct ViewCodec: ComponentCodec {
         var copy = props
         switch id {
         case 1: copy.disabled = initial.disabled
+        case 2: copy.focusable = initial.focusable
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2859,6 +3096,41 @@ public struct ViewCodec: ComponentCodec {
 
     public static func onPress() -> EventPayload {
         EventPayload.unchecked(event: ViewEvents.onPress)
+    }
+
+    public static func onPressIn() -> EventPayload {
+        EventPayload.unchecked(event: ViewEvents.onPressIn)
+    }
+
+    public static func onPressOut() -> EventPayload {
+        EventPayload.unchecked(event: ViewEvents.onPressOut)
+    }
+
+    public static func onLongPress() -> EventPayload {
+        EventPayload.unchecked(event: ViewEvents.onLongPress)
+    }
+
+    public static func onFocus(focused: Bool) -> EventPayload {
+        EventPayload.unchecked(event: ViewEvents.onFocus, fields: [
+            1: .bool(focused),
+        ])
+    }
+
+    public static func onPointer(phase: ViewOnPointerPhase, x: Double, y: Double) -> EventPayload {
+        EventPayload.unchecked(event: ViewEvents.onPointer, fields: [
+            1: .choice(phase.rawValue),
+            2: .number(x),
+            3: .number(y),
+        ])
+    }
+
+    public static func onLayout(x: Double, y: Double, width: Double, height: Double) -> EventPayload {
+        EventPayload.unchecked(event: ViewEvents.onLayout, fields: [
+            1: .number(x),
+            2: .number(y),
+            3: .number(width),
+            4: .number(height),
+        ])
     }
 }
 
@@ -2976,6 +3248,7 @@ public enum BuiltinsComponents {
         AppBarCodec.shared,
         ButtonCodec.shared,
         ButtonGroupCodec.shared,
+        CanvasCodec.shared,
         CheckboxCodec.shared,
         ChipCodec.shared,
         DialogCodec.shared,
@@ -2989,6 +3262,7 @@ public enum BuiltinsComponents {
         LoadingIndicatorCodec.shared,
         MenuCodec.shared,
         NavRailCodec.shared,
+        OverlayCodec.shared,
         PagerCodec.shared,
         PdfCodec.shared,
         PickerCodec.shared,

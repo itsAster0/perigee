@@ -2372,3 +2372,121 @@ fn self_cancelling_task_rejects_later_await_and_closes_suspended_yield() {
         ]
     );
 }
+
+#[test]
+fn spawn_root_and_captured_scope_survive_branch_unmount_while_default_warns_in_debug() {
+    let mut next_id = 1300u64;
+    let mut harness = Harness::new(
+        &[("@acme/echo", ECHO_MODULE)],
+        &["@acme/echo"],
+        Box::new(move |_owner, _module, _op, _args, _timeout| {
+            next_id += 1;
+            Ok(ModuleCallOutcome::Pending(TaskId(next_id)))
+        }),
+    );
+
+    harness
+        .mount(
+            &[(
+                "main.luau",
+                r#"local ui = require("@perigee/std")
+                local echo = require("@acme/echo")
+                return function()
+                    local root_scope = ui.current_scope()
+                    local busy_root, set_busy_root = ui.signal(false)
+                    local done_root, set_done_root = ui.signal("idle")
+                    local busy_cap, set_busy_cap = ui.signal(false)
+                    local done_cap, set_done_cap = ui.signal("idle")
+                    local busy_def, set_busy_def = ui.signal(false)
+                    local done_def, set_done_def = ui.signal("idle")
+
+                    return ui.View({
+                        ui.Text({ text = function() return `root={done_root()}|cap={done_cap()}|def={done_def()}` end }),
+                        ui.Show({
+                            when = function() return not busy_root() end,
+                            render = function()
+                                return ui.Button({
+                                    label = "GoRoot",
+                                    on_press = function()
+                                        set_busy_root(true)
+                                        ui.spawn(function()
+                                            set_done_root(ui.await(echo.fetch({})))
+                                            set_busy_root(false)
+                                        end, { scope = "root" })
+                                    end,
+                                })
+                            end,
+                        }),
+                        ui.Show({
+                            when = function() return not busy_cap() end,
+                            render = function()
+                                return ui.Button({
+                                    label = "GoCap",
+                                    on_press = function()
+                                        set_busy_cap(true)
+                                        ui.spawn_in(root_scope, function()
+                                            set_done_cap(ui.await(echo.fetch({})))
+                                            set_busy_cap(false)
+                                        end)
+                                    end,
+                                })
+                            end,
+                        }),
+                        ui.Show({
+                            when = function() return not busy_def() end,
+                            render = function()
+                                return ui.Button({
+                                    label = "GoDef",
+                                    on_press = function()
+                                        set_busy_def(true)
+                                        ui.spawn(function()
+                                            set_done_def(ui.await(echo.fetch({})))
+                                            set_busy_def(false)
+                                        end)
+                                    end,
+                                })
+                            end,
+                        }),
+                    })
+                end"#,
+            )],
+            &["@acme/echo"],
+        )
+        .expect("mount");
+
+    harness.press("GoRoot");
+    harness.press("GoCap");
+    harness.press("GoDef");
+
+    // GoDef's branch-scoped task (1303) was cancelled on branch unmount; GoRoot (1301) and GoCap (1302) survive.
+    assert_eq!(harness.state.cancelled_tasks, [TaskId(1303)]);
+    let root_owner = harness.state.calls[0].owner;
+    let cap_owner = harness.state.calls[1].owner;
+    let def_owner = harness.state.calls[2].owner;
+
+    harness
+        .resolve_task(TaskId(1301), root_owner, Ok(Value::Str("ok".into())))
+        .expect("resolve root");
+    harness
+        .resolve_task(TaskId(1302), cap_owner, Ok(Value::Str("ok".into())))
+        .expect("resolve cap");
+    harness
+        .resolve_task(TaskId(1303), def_owner, Ok(Value::Str("stale".into())))
+        .expect("ignore cancelled def");
+
+    let summary = harness
+        .texts()
+        .into_iter()
+        .find(|t| t.starts_with("root="))
+        .expect("summary text");
+    assert_eq!(summary, "root=ok|cap=ok|def=idle");
+    assert!(
+        harness
+            .state
+            .warnings
+            .iter()
+            .any(|w| w.contains("cancelled while awaiting because its owning branch unmounted")),
+        "expected debug warning when branch-scoped task is cancelled while awaiting; got: {:?}",
+        harness.state.warnings
+    );
+}

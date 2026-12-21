@@ -51,6 +51,8 @@ public final class BuiltinsUIKitPlugin: UIKitPerigeePlugin {
         registrar.component(FabMenuUIKitBinding())
         registrar.component(PdfUIKitBinding())
         registrar.component(WebUIKitBinding())
+        registrar.component(CanvasUIKitBinding())
+        registrar.component(OverlayUIKitBinding())
     }
 }
 
@@ -58,14 +60,30 @@ public final class BuiltinsUIKitPlugin: UIKitPerigeePlugin {
 
 public final class PerigeeContainerView: UIView {
     private var tapRecognizer: UITapGestureRecognizer?
+    private var longPressRecognizer: UILongPressGestureRecognizer?
     var handlesPressAccessibility: Bool = false
     var accessibilityRoleIsNone: Bool = false
     var hasExplicitAccessibilityState: Bool = false
+    var currentShared: SharedProps = SharedProps()
+    var currentTheme: UIKitTheme = UIKitTheme(palette: .defaultLight)
+    var pressedScaleMultiplier: CGFloat = 1.0
+    var pressedOpacityMultiplier: CGFloat = 1.0
+    var handlesPressIn: Bool = false
+    var handlesPressOut: Bool = false
+    var handlesPointer: Bool = false
+    var handlesLayout: Bool = false
+    var focusableNode: Bool = false
+    private var lastReportedSize: CGSize = .zero
+    private var isTouchPressed: Bool = false
+
     var pressEmitter: UIKitEmitter? {
-        didSet { syncTapRecognizer() }
+        didSet { syncRecognizers() }
+    }
+    var eventEmitter: UIKitEmitter? {
+        didSet { syncRecognizers() }
     }
     var onTap: (() -> Void)? {
-        didSet { syncTapRecognizer() }
+        didSet { syncRecognizers() }
     }
 
     internal func resetForRecycle() {
@@ -73,10 +91,21 @@ public final class PerigeeContainerView: UIView {
             sub.removeFromSuperview()
         }
         pressEmitter = nil
+        eventEmitter = nil
         onTap = nil
         handlesPressAccessibility = false
         accessibilityRoleIsNone = false
         hasExplicitAccessibilityState = false
+        handlesPressIn = false
+        handlesPressOut = false
+        handlesPointer = false
+        handlesLayout = false
+        focusableNode = false
+        lastReportedSize = .zero
+        isTouchPressed = false
+        pressedScaleMultiplier = 1.0
+        pressedOpacityMultiplier = 1.0
+        currentShared = SharedProps()
         isUserInteractionEnabled = true
         isHidden = false
         alpha = 1.0
@@ -102,19 +131,161 @@ public final class PerigeeContainerView: UIView {
         guard pressEmitter != nil, isUserInteractionEnabled, emitter.handles(ViewEvents.onPress) else {
             return false
         }
+        if emitter.handles(ViewEvents.onLongPress) != (longPressRecognizer != nil) { return false }
+        if emitter.handles(ViewEvents.onPressIn) != handlesPressIn { return false }
+        if emitter.handles(ViewEvents.onPressOut) != handlesPressOut { return false }
+        if emitter.handles(ViewEvents.onPointer) != handlesPointer { return false }
+        if emitter.handles(ViewEvents.onLayout) != handlesLayout { return false }
         pressEmitter = emitter
+        eventEmitter = emitter
         return true
     }
 
-    private func syncTapRecognizer() {
+    private func syncRecognizers() {
         let active = pressEmitter != nil || onTap != nil
         if active && tapRecognizer == nil {
             let recognizer = UITapGestureRecognizer(target: self, action: #selector(handleTap))
+            recognizer.cancelsTouchesInView = false
             addGestureRecognizer(recognizer)
             tapRecognizer = recognizer
         } else if !active, let recognizer = tapRecognizer {
             removeGestureRecognizer(recognizer)
             tapRecognizer = nil
+        }
+
+        let wantLongPress = eventEmitter?.handles(ViewEvents.onLongPress) == true
+        if wantLongPress && longPressRecognizer == nil {
+            let lp = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
+            addGestureRecognizer(lp)
+            longPressRecognizer = lp
+        } else if !wantLongPress, let lp = longPressRecognizer {
+            removeGestureRecognizer(lp)
+            longPressRecognizer = nil
+        }
+    }
+
+    public override func layoutSubviews() {
+        super.layoutSubviews()
+        if handlesLayout && bounds.size != lastReportedSize {
+            lastReportedSize = bounds.size
+            eventEmitter?.emit(
+                ViewCodec.onLayout(
+                    x: Double(frame.origin.x),
+                    y: Double(frame.origin.y),
+                    width: Double(bounds.width),
+                    height: Double(bounds.height)
+                )
+            )
+        }
+    }
+
+    private func setPressedVisual(_ pressed: Bool) {
+        guard isTouchPressed != pressed else { return }
+        isTouchPressed = pressed
+        let hasPressedStyle = currentShared.pressedScale != nil
+            || currentShared.pressedRadius != nil
+            || currentShared.pressedOpacity != nil
+            || currentShared.ripple
+        guard hasPressedStyle else { return }
+
+        let targetScale: CGFloat = pressed ? CGFloat(currentShared.pressedScale ?? 1.0) : 1.0
+        let defaultRippleOpacity: Double = currentShared.ripple ? 0.85 : 1.0
+        let targetOpacity: CGFloat = pressed ? CGFloat(currentShared.pressedOpacity ?? defaultRippleOpacity) : 1.0
+        pressedScaleMultiplier = targetScale
+        pressedOpacityMultiplier = targetOpacity
+
+        let timing = SharedViewStyle.springTiming(for: currentShared.transition) ?? (duration: 0.22, damping: 0.72)
+        let targetAlpha = CGFloat(max(0.0, min(1.0, currentShared.opacity))) * pressedOpacityMultiplier
+        let sx = CGFloat(currentShared.scaleX) * pressedScaleMultiplier
+        let sy = CGFloat(currentShared.scaleY) * pressedScaleMultiplier
+        let rad = CGFloat(currentShared.rotation * Double.pi / 180.0)
+        var t = CGAffineTransform.identity
+        if currentShared.translateX != 0 || currentShared.translateY != 0 {
+            t = t.translatedBy(x: CGFloat(currentShared.translateX), y: CGFloat(currentShared.translateY))
+        }
+        if rad != 0 { t = t.rotated(by: rad) }
+        if sx != 1 || sy != 1 { t = t.scaledBy(x: sx, y: sy) }
+        let targetCorner: CGFloat? = currentShared.pressedRadius.map { pr in
+            SharedViewStyle.clampedCornerRadius(pressed ? pr : currentShared.radius, boundsSize: bounds.size)
+        }
+
+        let apply = {
+            self.alpha = targetAlpha
+            self.transform = t
+            if let cr = targetCorner {
+                self.layer.cornerRadius = cr
+            }
+        }
+        if window != nil && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(
+                withDuration: timing.duration,
+                delay: 0,
+                usingSpringWithDamping: timing.damping,
+                initialSpringVelocity: 0,
+                options: [.allowUserInteraction, .beginFromCurrentState],
+                animations: apply
+            )
+        } else {
+            apply()
+        }
+    }
+
+    public override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesBegan(touches, with: event)
+        if handlesPressIn {
+            eventEmitter?.emit(ViewCodec.onPressIn())
+        }
+        setPressedVisual(true)
+        if handlesPointer, let pt = touches.first?.location(in: self) {
+            eventEmitter?.emit(ViewCodec.onPointer(phase: .down, x: Double(pt.x), y: Double(pt.y)))
+        }
+    }
+
+    public override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesMoved(touches, with: event)
+        if handlesPointer, let pt = touches.first?.location(in: self) {
+            eventEmitter?.emit(ViewCodec.onPointer(phase: .move, x: Double(pt.x), y: Double(pt.y)))
+        }
+    }
+
+    public override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesEnded(touches, with: event)
+        if handlesPressOut {
+            eventEmitter?.emit(ViewCodec.onPressOut())
+        }
+        setPressedVisual(false)
+        if handlesPointer, let pt = touches.first?.location(in: self) {
+            eventEmitter?.emit(ViewCodec.onPointer(phase: .up, x: Double(pt.x), y: Double(pt.y)))
+        }
+    }
+
+    public override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        super.touchesCancelled(touches, with: event)
+        if handlesPressOut {
+            eventEmitter?.emit(ViewCodec.onPressOut())
+        }
+        setPressedVisual(false)
+        if handlesPointer, let pt = touches.first?.location(in: self) {
+            eventEmitter?.emit(ViewCodec.onPointer(phase: .cancel, x: Double(pt.x), y: Double(pt.y)))
+        }
+    }
+
+    public override var canBecomeFocused: Bool {
+        focusableNode && isUserInteractionEnabled
+    }
+
+    public override func didUpdateFocus(in context: UIFocusUpdateContext, with coordinator: UIFocusAnimationCoordinator) {
+        super.didUpdateFocus(in: context, with: coordinator)
+        if context.nextFocusedView === self {
+            eventEmitter?.emit(ViewCodec.onFocus(focused: true))
+        } else if context.previouslyFocusedView === self {
+            eventEmitter?.emit(ViewCodec.onFocus(focused: false))
+        }
+    }
+
+    @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
+        if recognizer.state == .began {
+            eventEmitter?.emit(ViewCodec.onLongPress())
         }
     }
 
@@ -248,12 +419,21 @@ public final class ViewUIKitBinding: UIKitComponentBinding {
         guard let container = view as? PerigeeContainerView else { return }
         let emitter = scope.emitter
         let handlesPress = emitter.handles(ViewEvents.onPress)
-        let pressable = handlesPress && !scope.props.disabled
-        if container.isUserInteractionEnabled != !scope.props.disabled {
-            container.isUserInteractionEnabled = !scope.props.disabled
+        let enabled = !scope.props.disabled
+        let pressable = handlesPress && enabled
+        if container.isUserInteractionEnabled != enabled {
+            container.isUserInteractionEnabled = enabled
         }
+        container.currentShared = scope.shared
+        container.currentTheme = scope.theme
+        container.handlesPressIn = enabled && emitter.handles(ViewEvents.onPressIn)
+        container.handlesPressOut = enabled && emitter.handles(ViewEvents.onPressOut)
+        container.handlesPointer = enabled && emitter.handles(ViewEvents.onPointer)
+        container.handlesLayout = emitter.handles(ViewEvents.onLayout)
+        container.focusableNode = scope.props.focusable || emitter.handles(ViewEvents.onFocus)
+        container.eventEmitter = enabled ? emitter : nil
         container.pressEmitter = pressable ? emitter : nil
-        container.handlesPressAccessibility = handlesPress
+        container.handlesPressAccessibility = handlesPress || emitter.handles(ViewEvents.onLongPress)
         container.accessibilityRoleIsNone = scope.shared.role == .none
         container.hasExplicitAccessibilityState = scope.shared.hidden
             || scope.shared.label != nil

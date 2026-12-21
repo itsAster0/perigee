@@ -270,6 +270,78 @@
     "name": "border_gap"
   },
   {
+    "group": "decoration",
+    "id": 33296,
+    "kind": "number",
+    "name": "translate_x"
+  },
+  {
+    "group": "decoration",
+    "id": 33297,
+    "kind": "number",
+    "name": "translate_y"
+  },
+  {
+    "group": "decoration",
+    "id": 33298,
+    "kind": "number",
+    "name": "scale_x"
+  },
+  {
+    "group": "decoration",
+    "id": 33299,
+    "kind": "number",
+    "name": "scale_y"
+  },
+  {
+    "group": "decoration",
+    "id": 33300,
+    "kind": "number",
+    "name": "rotation"
+  },
+  {
+    "group": "decoration",
+    "id": 33301,
+    "kind": "boolean",
+    "name": "ripple"
+  },
+  {
+    "group": "decoration",
+    "id": 33302,
+    "kind": "color",
+    "name": "ripple_color"
+  },
+  {
+    "group": "decoration",
+    "id": 33303,
+    "kind": "one of its choices",
+    "name": "transition"
+  },
+  {
+    "group": "decoration",
+    "id": 33304,
+    "kind": "number",
+    "name": "backdrop_blur"
+  },
+  {
+    "group": "decoration",
+    "id": 33305,
+    "kind": "number",
+    "name": "pressed_scale"
+  },
+  {
+    "group": "decoration",
+    "id": 33306,
+    "kind": "number",
+    "name": "pressed_radius"
+  },
+  {
+    "group": "decoration",
+    "id": 33307,
+    "kind": "number",
+    "name": "pressed_opacity"
+  },
+  {
     "group": "a11y",
     "id": 36865,
     "kind": "string",

@@ -23,8 +23,8 @@ use perigee_types::{ModuleFault, ModuleSpec, VersionRange};
 use crate::modules::{Pending, SystemAdapter, SystemModule, system};
 
 pub use crate::actions::{
-    CallbackSystemActions, MockSystemActions, RecordedSystemCall, ShareRequest, SystemActionError,
-    SystemActions, UnavailableSystemActions,
+    CallbackSystemActions, HapticKind, MockSystemActions, RecordedSystemCall, ShareRequest,
+    SystemActionError, SystemActions, UnavailableSystemActions,
 };
 
 const MAX_SHARE_FILES: usize = 32;
@@ -274,6 +274,46 @@ impl SystemModule for SystemInstance {
             }
             actions
                 .open_url(&url, in_app, &cancel)
+                .map_err(map_action_error)
+        }))
+    }
+
+    fn haptic(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: system::HapticArgs,
+    ) -> Result<system::HapticResult, ModuleFault> {
+        let kind = match args.kind {
+            system::HapticArgsKind::Tick => HapticKind::Tick,
+            system::HapticArgsKind::ToggleOn => HapticKind::ToggleOn,
+            system::HapticArgsKind::ToggleOff => HapticKind::ToggleOff,
+            system::HapticArgsKind::Confirm => HapticKind::Confirm,
+            system::HapticArgsKind::Reject => HapticKind::Reject,
+            system::HapticArgsKind::Threshold => HapticKind::Threshold,
+            system::HapticArgsKind::LongPress => HapticKind::LongPress,
+            system::HapticArgsKind::Open => HapticKind::Open,
+        };
+        Ok(self.shared.actions.haptic(kind))
+    }
+
+    fn confirm_device_owner(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: system::ConfirmDeviceOwnerArgs,
+    ) -> Result<Pending<system::ConfirmDeviceOwnerResult>, ModuleFault> {
+        let reason = args.reason.trim().to_owned();
+        if reason.is_empty() || reason.len() > 256 {
+            return Err(ModuleFault::invalid_argument(
+                "confirm_device_owner reason must be 1..=256 bytes",
+            ));
+        }
+        let actions = Arc::clone(&self.shared.actions);
+        Ok(Pending::worker(move |cancel| {
+            if cancel.is_cancelled() {
+                return Err(ModuleFault::cancelled("confirm_device_owner cancelled"));
+            }
+            actions
+                .confirm_device_owner(&reason, &cancel)
                 .map_err(map_action_error)
         }))
     }

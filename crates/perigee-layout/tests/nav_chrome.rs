@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use common::{SURFACE, Stage, controls, env, n, node};
-use perigee_builtins::components::{screen, tabs, view};
+use perigee_builtins::components::{screen, stack, tabs, view};
 use perigee_layout::LayoutFault;
 use perigee_types::env::{ControlMetrics, Metrics};
 use perigee_types::geometry::Edges;
@@ -652,4 +652,38 @@ fn sheet_overlay_does_not_reserve_parent_flex_space() {
     assert_eq!(stage.rect(sh), (0, 0, 320, 480));
     // Sheet's child is laid out at full parent width with its 220px height.
     assert_eq!(stage.rect(tall_content), (0, 0, 320, 220));
+}
+
+#[test]
+fn stack_overlays_all_screens_to_fill_bounds_without_explicit_absolute_position() {
+    let mut stage = Stage::new(nav_env(360, 640, 1.0));
+    let (stk, screen_a, screen_b, screen_c) = stage.build(|txn| {
+        let stk = node(txn, SURFACE, stack::NAME, &[(id::GROW, n(1.0))]);
+        // Base screen styled 100% x 100% without position = "absolute".
+        let a = node(
+            txn,
+            stk,
+            screen::NAME,
+            &[
+                (screen::ROUTE_ID, "a".into()),
+                (id::WIDTH, "100%".into()),
+                (id::HEIGHT, "100%".into()),
+            ],
+        );
+        // Pushed screen styled grow = 1 without position = "absolute".
+        let b = node(
+            txn,
+            stk,
+            screen::NAME,
+            &[(screen::ROUTE_ID, "b".into()), (id::GROW, n(1.0))],
+        );
+        // Pushed screen with no layout style at all.
+        let c = node(txn, stk, screen::NAME, &[(screen::ROUTE_ID, "c".into())]);
+        (stk, a, b, c)
+    });
+
+    assert_eq!(stage.rect(stk), (0, 0, 360, 640));
+    assert_eq!(stage.rect(screen_a), (0, 0, 360, 640));
+    assert_eq!(stage.rect(screen_b), (0, 0, 360, 640));
+    assert_eq!(stage.rect(screen_c), (0, 0, 360, 640));
 }

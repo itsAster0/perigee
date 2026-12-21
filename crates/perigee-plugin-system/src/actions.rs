@@ -6,6 +6,19 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use perigee_sdk::{CancelFlag, ResolvedFile};
 
+/// Semantic haptic feedback cue triggered by `@perigee/system` `haptic`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HapticKind {
+    Tick,
+    ToggleOn,
+    ToggleOff,
+    Confirm,
+    Reject,
+    Threshold,
+    LongPress,
+    Open,
+}
+
 /// Share payload passed to [`SystemActions::share`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShareRequest {
@@ -51,6 +64,22 @@ pub trait SystemActions: Send + Sync {
         in_app: bool,
         cancel: &CancelFlag,
     ) -> Result<bool, SystemActionError>;
+
+    /// Triggers a semantic platform haptic cue. Default no-op returns `false`.
+    fn haptic(&self, _kind: HapticKind) -> bool {
+        false
+    }
+
+    /// Prompts for biometric / device-credential verification. Default returns `Unavailable`.
+    fn confirm_device_owner(
+        &self,
+        _reason: &str,
+        _cancel: &CancelFlag,
+    ) -> Result<bool, SystemActionError> {
+        Err(SystemActionError::Unavailable(
+            "device owner authentication not configured".to_owned(),
+        ))
+    }
 }
 
 /// Default fallback returning [`SystemActionError::Unavailable`] when no host handler is attached.
@@ -167,6 +196,12 @@ pub enum RecordedSystemCall {
         url: String,
         in_app: bool,
     },
+    Haptic {
+        kind: HapticKind,
+    },
+    ConfirmDeviceOwner {
+        reason: String,
+    },
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -178,6 +213,7 @@ pub struct MockSystemActions {
     open_file_result: Mutex<bool>,
     share_result: Mutex<bool>,
     open_url_result: Mutex<bool>,
+    auth_result: Mutex<bool>,
     recorded: Mutex<Vec<RecordedSystemCall>>,
 }
 
@@ -193,6 +229,7 @@ impl MockSystemActions {
             open_file_result: Mutex::new(true),
             share_result: Mutex::new(true),
             open_url_result: Mutex::new(true),
+            auth_result: Mutex::new(true),
             recorded: Mutex::new(Vec::new()),
         }
     }
@@ -207,6 +244,10 @@ impl MockSystemActions {
 
     pub fn set_open_url_result(&self, opened: bool) {
         *lock(&self.open_url_result) = opened;
+    }
+
+    pub fn set_auth_result(&self, authenticated: bool) {
+        *lock(&self.auth_result) = authenticated;
     }
 
     pub fn recorded_calls(&self) -> Vec<RecordedSystemCall> {
@@ -261,5 +302,24 @@ impl SystemActions for MockSystemActions {
             in_app,
         });
         Ok(*lock(&self.open_url_result))
+    }
+
+    fn haptic(&self, kind: HapticKind) -> bool {
+        lock(&self.recorded).push(RecordedSystemCall::Haptic { kind });
+        true
+    }
+
+    fn confirm_device_owner(
+        &self,
+        reason: &str,
+        cancel: &CancelFlag,
+    ) -> Result<bool, SystemActionError> {
+        if cancel.is_cancelled() {
+            return Err(SystemActionError::Cancelled);
+        }
+        lock(&self.recorded).push(RecordedSystemCall::ConfirmDeviceOwner {
+            reason: reason.to_owned(),
+        });
+        Ok(*lock(&self.auth_result))
     }
 }

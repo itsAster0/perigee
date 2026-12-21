@@ -1,0 +1,27 @@
+{
+  "component": "@perigee/canvas",
+  "luau": "Canvas",
+  "version": "1.0",
+  "doc": "A vector drawing primitive rendering SVG paths with fill, linear gradients, dashed/trimmed strokes, and progress animation.",
+  "style": ["item", "decoration"],
+  "children": "none",
+  "measure": "container",
+  "a11y": { "role": "image", "name_from": "label" },
+  "behaviors": ["canvas"],
+  "props": [
+    { "id": 1, "name": "path", "type": "string", "default": "", "effect": "paint", "doc": "SVG path data (M/L/H/V/C/S/Q/T/A/Z) in viewBox coordinates." },
+    { "id": 2, "name": "view_box_w", "type": { "number": { "min": 1, "max": 10000 } }, "default": 24, "effect": "paint", "doc": "Logical viewBox width." },
+    { "id": 3, "name": "view_box_h", "type": { "number": { "min": 1, "max": 10000 } }, "default": 24, "effect": "paint", "doc": "Logical viewBox height." },
+    { "id": 4, "name": "fill", "type": "color", "effect": "paint", "doc": "Optional solid fill color." },
+    { "id": 5, "name": "stroke", "type": "color", "effect": "paint", "doc": "Optional stroke color." },
+    { "id": 6, "name": "stroke_width", "type": { "number": { "min": 0, "max": 200 } }, "default": 0, "effect": "paint", "doc": "Stroke width in logical units." },
+    { "id": 7, "name": "stroke_cap", "type": { "choice": ["round", "butt", "square"] }, "default": "round", "effect": "paint", "doc": "Stroke line cap style." },
+    { "id": 8, "name": "dash", "type": { "number": { "min": 0, "max": 1000 } }, "default": 0, "effect": "paint", "doc": "Dash length in logical units (0 = solid)." },
+    { "id": 9, "name": "gap", "type": { "number": { "min": 0, "max": 1000 } }, "default": 0, "effect": "paint", "doc": "Dash gap length in logical units." },
+    { "id": 10, "name": "gradient_start", "type": "color", "effect": "paint", "doc": "Optional linear gradient start fill color." },
+    { "id": 11, "name": "gradient_end", "type": "color", "effect": "paint", "doc": "Optional linear gradient end fill color." },
+    { "id": 12, "name": "gradient_angle", "type": { "number": { "min": -360, "max": 360 } }, "default": 0, "effect": "paint", "doc": "Linear gradient angle in degrees (0 = left-to-right, 90 = top-to-bottom)." },
+    { "id": 13, "name": "progress", "type": { "number": { "min": 0, "max": 1 } }, "default": 1, "effect": "paint", "doc": "Stroke trim fraction (0..1) for animated progress and reveal paths." },
+    { "id": 14, "name": "label", "type": "string", "default": "", "effect": "paint", "doc": "Accessible description of the vector graphic." }
+  ]
+}

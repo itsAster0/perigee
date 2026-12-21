@@ -128,6 +128,18 @@ export type PlayerViewStyle = {
 	read border_style: ("solid" | "dashed")?,
 	read border_dash: number?,
 	read border_gap: number?,
+	read translate_x: number?,
+	read translate_y: number?,
+	read scale_x: number?,
+	read scale_y: number?,
+	read rotation: number?,
+	read ripple: boolean?,
+	read ripple_color: component.Color?,
+	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read backdrop_blur: number?,
+	read pressed_scale: number?,
+	read pressed_radius: number?,
+	read pressed_opacity: number?,
 }
 
 -- An external island surface bound to a @example/player controller handle.
@@ -216,6 +228,18 @@ local _style_1: { [string]: { number } } = {
 	border_style = { 33293 },
 	border_dash = { 33294 },
 	border_gap = { 33295 },
+	translate_x = { 33296 },
+	translate_y = { 33297 },
+	scale_x = { 33298 },
+	scale_y = { 33299 },
+	rotation = { 33300 },
+	ripple = { 33301 },
+	ripple_color = { 33302 },
+	transition = { 33303 },
+	backdrop_blur = { 33304 },
+	pressed_scale = { 33305 },
+	pressed_radius = { 33306 },
+	pressed_opacity = { 33307 },
 }
 table.freeze(_style_1)
 

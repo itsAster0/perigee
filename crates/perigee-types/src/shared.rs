@@ -235,6 +235,18 @@ fields! {
         BORDER_STYLE = 0x820D "border_style" paint(choice(&["solid", "dashed"]));
         BORDER_DASH = 0x820E "border_dash" paint(number(0.5, HUGE, 6.0));
         BORDER_GAP = 0x820F "border_gap" paint(number(0.5, HUGE, 4.0));
+        TRANSLATE_X = 0x8210 "translate_x" paint(number(-HUGE, HUGE, 0.0));
+        TRANSLATE_Y = 0x8211 "translate_y" paint(number(-HUGE, HUGE, 0.0));
+        SCALE_X = 0x8212 "scale_x" paint(number(0.0, 100.0, 1.0));
+        SCALE_Y = 0x8213 "scale_y" paint(number(0.0, 100.0, 1.0));
+        ROTATION = 0x8214 "rotation" paint(number(-36000.0, 36000.0, 0.0));
+        RIPPLE = 0x8215 "ripple" paint(flag);
+        RIPPLE_COLOR = 0x8216 "ripple_color" color;
+        TRANSITION = 0x8217 "transition" paint(choice(&["none", "fast_spatial", "default_spatial", "slow_spatial", "fast_effects", "default_effects", "slow_effects"]));
+        BACKDROP_BLUR = 0x8218 "backdrop_blur" paint(number(0.0, 100.0, 0.0));
+        PRESSED_SCALE = 0x8219 "pressed_scale" paint(optional_number(0.5, 1.5));
+        PRESSED_RADIUS = 0x821A "pressed_radius" paint(optional_number(0.0, HUGE));
+        PRESSED_OPACITY = 0x821B "pressed_opacity" paint(optional_number(0.0, 1.0));
     }
     A11y {
         A11Y_LABEL = 0x9001 "label" text;

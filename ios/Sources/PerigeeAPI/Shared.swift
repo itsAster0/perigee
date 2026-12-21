@@ -45,6 +45,17 @@ public enum BorderStyle: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case dashed = 1
 }
 
+/// Declarative native transition spring/timing preset carried on shared decoration props.
+public enum TransitionPreset: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case none = 0
+    case fastSpatial = 1
+    case defaultSpatial = 2
+    case slowSpatial = 3
+    case fastEffects = 4
+    case defaultEffects = 5
+    case slowEffects = 6
+}
+
 /// Shared prop IDs matching `tests/vectors/shared.json`.
 public enum SharedPropID {
     /// Smaller IDs belong to the component itself.
@@ -66,6 +77,18 @@ public enum SharedPropID {
     public static let borderStyle: UInt16 = 0x820D
     public static let borderDash: UInt16 = 0x820E
     public static let borderGap: UInt16 = 0x820F
+    public static let translateX: UInt16 = 0x8210
+    public static let translateY: UInt16 = 0x8211
+    public static let scaleX: UInt16 = 0x8212
+    public static let scaleY: UInt16 = 0x8213
+    public static let rotation: UInt16 = 0x8214
+    public static let ripple: UInt16 = 0x8215
+    public static let rippleColor: UInt16 = 0x8216
+    public static let transition: UInt16 = 0x8217
+    public static let backdropBlur: UInt16 = 0x8218
+    public static let pressedScale: UInt16 = 0x8219
+    public static let pressedRadius: UInt16 = 0x821A
+    public static let pressedOpacity: UInt16 = 0x821B
 
     // Accessibility
     public static let label: UInt16 = 0x9001
@@ -104,6 +127,18 @@ public struct SharedProps: Equatable, Hashable, Sendable {
     public var borderStyle: BorderStyle
     public var borderDash: Double
     public var borderGap: Double
+    public var translateX: Double
+    public var translateY: Double
+    public var scaleX: Double
+    public var scaleY: Double
+    public var rotation: Double
+    public var ripple: Bool
+    public var rippleColor: ColorValue?
+    public var transition: TransitionPreset
+    public var backdropBlur: Double
+    public var pressedScale: Double?
+    public var pressedRadius: Double?
+    public var pressedOpacity: Double?
     public var label: String?
     public var value: String?
     public var role: RoleOverride
@@ -133,6 +168,18 @@ public struct SharedProps: Equatable, Hashable, Sendable {
         borderStyle: BorderStyle = .solid,
         borderDash: Double = 6.0,
         borderGap: Double = 4.0,
+        translateX: Double = 0.0,
+        translateY: Double = 0.0,
+        scaleX: Double = 1.0,
+        scaleY: Double = 1.0,
+        rotation: Double = 0.0,
+        ripple: Bool = false,
+        rippleColor: ColorValue? = nil,
+        transition: TransitionPreset = .none,
+        backdropBlur: Double = 0.0,
+        pressedScale: Double? = nil,
+        pressedRadius: Double? = nil,
+        pressedOpacity: Double? = nil,
         label: String? = nil,
         value: String? = nil,
         role: RoleOverride = .auto,
@@ -159,6 +206,18 @@ public struct SharedProps: Equatable, Hashable, Sendable {
         self.borderStyle = borderStyle
         self.borderDash = borderDash
         self.borderGap = borderGap
+        self.translateX = translateX
+        self.translateY = translateY
+        self.scaleX = scaleX
+        self.scaleY = scaleY
+        self.rotation = rotation
+        self.ripple = ripple
+        self.rippleColor = rippleColor
+        self.transition = transition
+        self.backdropBlur = backdropBlur
+        self.pressedScale = pressedScale
+        self.pressedRadius = pressedRadius
+        self.pressedOpacity = pressedOpacity
         self.label = label
         self.value = value
         self.role = role
@@ -204,6 +263,30 @@ public struct SharedProps: Equatable, Hashable, Sendable {
             copy.borderDash = try value.numberValue()
         case SharedPropID.borderGap:
             copy.borderGap = try value.numberValue()
+        case SharedPropID.translateX:
+            copy.translateX = try value.numberValue()
+        case SharedPropID.translateY:
+            copy.translateY = try value.numberValue()
+        case SharedPropID.scaleX:
+            copy.scaleX = try value.numberValue()
+        case SharedPropID.scaleY:
+            copy.scaleY = try value.numberValue()
+        case SharedPropID.rotation:
+            copy.rotation = try value.numberValue()
+        case SharedPropID.ripple:
+            copy.ripple = try value.boolValue()
+        case SharedPropID.rippleColor:
+            copy.rippleColor = try value.colorValue()
+        case SharedPropID.transition:
+            copy.transition = try value.choiceValue(TransitionPreset.allCases)
+        case SharedPropID.backdropBlur:
+            copy.backdropBlur = try value.numberValue()
+        case SharedPropID.pressedScale:
+            copy.pressedScale = try value.numberValue()
+        case SharedPropID.pressedRadius:
+            copy.pressedRadius = try value.numberValue()
+        case SharedPropID.pressedOpacity:
+            copy.pressedOpacity = try value.numberValue()
         case SharedPropID.label:
             copy.label = try value.stringValue()
         case SharedPropID.value:
@@ -266,6 +349,30 @@ public struct SharedProps: Equatable, Hashable, Sendable {
             copy.borderDash = 6.0
         case SharedPropID.borderGap:
             copy.borderGap = 4.0
+        case SharedPropID.translateX:
+            copy.translateX = 0.0
+        case SharedPropID.translateY:
+            copy.translateY = 0.0
+        case SharedPropID.scaleX:
+            copy.scaleX = 1.0
+        case SharedPropID.scaleY:
+            copy.scaleY = 1.0
+        case SharedPropID.rotation:
+            copy.rotation = 0.0
+        case SharedPropID.ripple:
+            copy.ripple = false
+        case SharedPropID.rippleColor:
+            copy.rippleColor = nil
+        case SharedPropID.transition:
+            copy.transition = .none
+        case SharedPropID.backdropBlur:
+            copy.backdropBlur = 0.0
+        case SharedPropID.pressedScale:
+            copy.pressedScale = nil
+        case SharedPropID.pressedRadius:
+            copy.pressedRadius = nil
+        case SharedPropID.pressedOpacity:
+            copy.pressedOpacity = nil
         case SharedPropID.label:
             copy.label = nil
         case SharedPropID.value:

@@ -1378,7 +1378,7 @@ class ViewRendererTest {
         )
         assertEquals("tnum", resolved.fontFeatureSettings)
 
-        // Full 36-control registry swaps cleanly to Material 3 Expressive and back.
+        // Full 38-control registry swaps cleanly to Material 3 Expressive and back.
         val registry = ViewPlatformRegistry(
             plugins = listOf(ViewBuiltinsPlugin(), Material3ViewPlugin(), RetroViewPlugin()),
             design = ViewBuiltinsPlugin.DESIGN,
@@ -1387,7 +1387,7 @@ class ViewRendererTest {
             .filter { it.design == ViewBuiltinsPlugin.DESIGN }
             .sortedBy { it.component }
             .map { ComponentChoice(it.component, it.id) }
-        assertEquals(36, choices.size)
+        assertEquals(38, choices.size)
 
         val m3 = registry.resolve(choices, design = Material3ViewPlugin.DESIGN).associate { it.codec.name to it.id }
         assertEquals(Material3ViewPlugin.APP_BAR, m3["@perigee/app-bar"])
@@ -2289,5 +2289,37 @@ class ViewRendererTest {
         assertEquals(WebCommand.Stop, parseWebCommand("stop"))
         assertEquals(WebCommand.Load("https://example.org"), parseWebCommand("load:https://example.org"))
         assertNull(parseWebCommand("unknown"))
+
+        // Phase 3a primitives: transition presets, overlay anchor clamping, and shared transform/pressed props.
+        assertNull(motionSpecForTransition(dev.perigee.api.TransitionPreset.None))
+        assertEquals(Material3MotionScheme.ExpressiveFastSpatial, motionSpecForTransition(dev.perigee.api.TransitionPreset.FastSpatial))
+        assertEquals(Material3MotionScheme.ExpressiveDefaultEffects, motionSpecForTransition(dev.perigee.api.TransitionPreset.DefaultEffects))
+        val (ox, oy) = resolveOverlayChildOffset(
+            parentW = 400,
+            parentH = 800,
+            childW = 120,
+            childH = 80,
+            anchorXPx = 390,
+            anchorYPx = 780,
+            placement = dev.perigee.builtins.generated.OverlayPlacement.Anchor,
+        )
+        assertEquals(280, ox)
+        assertEquals(720, oy)
+        val sharedTransforms = SharedProps().applyShared(
+            mapOf(
+                0x8210 to PropValue.Number(12.0),
+                0x8212 to PropValue.Number(1.1),
+                0x8214 to PropValue.Number(45.0),
+                0x8215 to PropValue.Bool(true),
+                0x8217 to PropValue.Choice(1),
+                0x8219 to PropValue.Number(0.95),
+            ),
+        )
+        assertEquals(12.0, sharedTransforms.translateX, 0.001)
+        assertEquals(1.1, sharedTransforms.scaleX, 0.001)
+        assertEquals(45.0, sharedTransforms.rotation, 0.001)
+        assertTrue(sharedTransforms.ripple)
+        assertEquals(dev.perigee.api.TransitionPreset.FastSpatial, sharedTransforms.transition)
+        assertEquals(0.95, sharedTransforms.pressedScale)
     }
 }

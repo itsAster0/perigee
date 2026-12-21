@@ -1,0 +1,22 @@
+{
+  "component": "@perigee/overlay",
+  "luau": "Overlay",
+  "version": "1.0",
+  "doc": "An anchored or scrim-backed overlay/portal surface for popovers, tooltips, and custom modals.",
+  "style": ["container", "item", "decoration"],
+  "children": "many",
+  "measure": "overlay",
+  "a11y": { "role": "none" },
+  "behaviors": ["overlay"],
+  "props": [
+    { "id": 1, "name": "open", "type": "bool", "default": false, "effect": "paint", "doc": "Whether the overlay is currently presented." },
+    { "id": 2, "name": "dismissible", "type": "bool", "default": true, "effect": "paint", "doc": "Whether tapping the scrim emits on_dismiss." },
+    { "id": 3, "name": "scrim", "type": "color", "effect": "paint", "doc": "Optional backdrop scrim color behind overlay content." },
+    { "id": 4, "name": "anchor_x", "type": { "number": { "min": -100000, "max": 100000 } }, "default": 0, "effect": "paint", "doc": "Anchor X coordinate in logical units when placement is 'anchor'." },
+    { "id": 5, "name": "anchor_y", "type": { "number": { "min": -100000, "max": 100000 } }, "default": 0, "effect": "paint", "doc": "Anchor Y coordinate in logical units when placement is 'anchor'." },
+    { "id": 6, "name": "placement", "type": { "choice": ["center", "top", "bottom", "anchor"] }, "default": "center", "effect": "paint", "doc": "How overlay children are positioned inside the overlay layer." }
+  ],
+  "events": [
+    { "id": 1, "name": "on_dismiss", "doc": "Fires when the user taps outside a dismissible overlay." }
+  ]
+}

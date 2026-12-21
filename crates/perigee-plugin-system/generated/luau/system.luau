@@ -30,6 +30,18 @@ export type OpenUrlArgs = {
 
 export type OpenUrlResult = boolean
 
+export type HapticArgs = {
+	read kind: "tick" | "toggle_on" | "toggle_off" | "confirm" | "reject" | "threshold" | "long_press" | "open",
+}
+
+export type HapticResult = boolean
+
+export type ConfirmDeviceOwnerArgs = {
+	read reason: string,
+}
+
+export type ConfirmDeviceOwnerResult = boolean
+
 -- Pluggable OS system actions for sandboxed Luau packs: opening stored files via native viewers, OS share sheets (text and/or multiple stored files), and opening safe URLs in the browser or in-app browser.
 export type System = {
 	-- Opens a saved app-owned file (by opaque ID) in an external viewer or native preview (Android ACTION_VIEW via FileProvider / iOS UIDocumentInteractionController). Returns false when no app can handle the file.
@@ -38,6 +50,10 @@ export type System = {
 	read share: (args: ShareArgs?) -> Pending<ShareResult>,
 	-- Opens an allowed URL (http/https by default) in the system browser, or in an in-app browser (Custom Tabs / SFSafariViewController) when in_app is true.
 	read open_url: (args: OpenUrlArgs) -> Pending<OpenUrlResult>,
+	-- Triggers a semantic platform haptic feedback cue (tick, toggle_on, toggle_off, confirm, reject, threshold, long_press, open). Returns true if dispatched.
+	read haptic: (args: HapticArgs) -> HapticResult,
+	-- Prompts the user to verify device ownership via biometric or device credential authentication (Android BiometricPrompt / iOS LocalAuthentication). Returns true if authenticated.
+	read confirm_device_owner: (args: ConfirmDeviceOwnerArgs) -> Pending<ConfirmDeviceOwnerResult>,
 }
 
 local client: System = {
@@ -49,6 +65,12 @@ local client: System = {
 	end,
 	open_url = function(args: OpenUrlArgs): Pending<OpenUrlResult>
 		return std.call_async("@perigee/system", 3, args) :: any
+	end,
+	haptic = function(args: HapticArgs): HapticResult
+		return std.call_sync("@perigee/system", 4, args)
+	end,
+	confirm_device_owner = function(args: ConfirmDeviceOwnerArgs): Pending<ConfirmDeviceOwnerResult>
+		return std.call_async("@perigee/system", 5, args) :: any
 	end,
 }
 

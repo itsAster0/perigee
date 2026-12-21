@@ -2,7 +2,7 @@
   "module": "@perigee/system",
   "version": "1.0",
   "doc": "Pluggable OS system actions for sandboxed Luau packs: opening stored files via native viewers, OS share sheets (text and/or multiple stored files), and opening safe URLs in the browser or in-app browser.",
-  "grants": ["system.open"],
+  "grants": [],
   "limits": {
     "max_arg_bytes": 65536,
     "max_result_bytes": 4096,
@@ -42,6 +42,39 @@
       "args": {
         "url": "string",
         "in_app": { "optional": "bool" }
+      },
+      "result": "bool"
+    },
+    {
+      "id": 4,
+      "name": "haptic",
+      "mode": "sync",
+      "grants": [],
+      "doc": "Triggers a semantic platform haptic feedback cue (tick, toggle_on, toggle_off, confirm, reject, threshold, long_press, open). Returns true if dispatched.",
+      "args": {
+        "kind": {
+          "choice": [
+            "tick",
+            "toggle_on",
+            "toggle_off",
+            "confirm",
+            "reject",
+            "threshold",
+            "long_press",
+            "open"
+          ]
+        }
+      },
+      "result": "bool"
+    },
+    {
+      "id": 5,
+      "name": "confirm_device_owner",
+      "mode": "async",
+      "grants": ["system.auth"],
+      "doc": "Prompts the user to verify device ownership via biometric or device credential authentication (Android BiometricPrompt / iOS LocalAuthentication). Returns true if authenticated.",
+      "args": {
+        "reason": "string"
       },
       "result": "bool"
     }

@@ -100,9 +100,30 @@ export type Pending<T> = {
 	read _value: (() -> T)?,
 }
 
+export type CanvasStyle = builtins.CanvasStyle
+export type CanvasProps = builtins.CanvasProps
+export type OverlayStyle = builtins.OverlayStyle
+export type OverlayProps = builtins.OverlayProps
+export type PressableStateStyle = {
+	read scale: number?,
+	read radius: number?,
+	read opacity: number?,
+}
+export type PressableStates = {
+	read pressed: PressableStateStyle?,
+}
+export type PressableProps = builtins.ViewProps & {
+	read states: PressableStates?,
+}
 export type TaskHandle = {
 	read cancel: () -> (),
 	read done: () -> boolean,
+}
+export type ScopeHandle = {
+	read kind: "scope",
+}
+export type SpawnOptions = {
+	read scope: ("current" | "root" | ScopeHandle)?,
 }
 
 export type StateStream<T> = {
@@ -543,8 +564,16 @@ local function call_async(module: string, op: number, args: any, timeout_ms: num
 	return load_tasks().call_async(module, op, args, timeout_ms)
 end
 
-local function spawn(fn: () -> ()): TaskHandle
-	return load_tasks().spawn(fn)
+local function spawn(fn: () -> (), options: SpawnOptions?): TaskHandle
+	return load_tasks().spawn(fn, options)
+end
+
+local function spawn_in(scope: ScopeHandle, fn: () -> ()): TaskHandle
+	return load_tasks().spawn_in(scope, fn)
+end
+
+local function current_scope(): ScopeHandle
+	return load_tasks().current_scope()
 end
 
 local function await<T>(handle: Pending<T>): T
@@ -892,6 +921,8 @@ return table.freeze({
 	call_sync = call_sync,
 	call_async = call_async,
 	spawn = spawn,
+	spawn_in = spawn_in,
+	current_scope = current_scope,
 	await = await,
 	sleep = sleep,
 	clock = clock,
@@ -903,6 +934,30 @@ return table.freeze({
 	debug_inspect = debug_inspect,
 
 	View = builtins.View,
+	Pressable = function(props: PressableProps): Node
+		local p: any = props
+		local states = p.states
+		if states == nil or states.pressed == nil then
+			return builtins.View(p)
+		end
+		local copy: any = table.clone(p)
+		copy.states = nil
+		local base_style = if type(copy.style) == "table" then table.clone(copy.style) else {}
+		local pressed = states.pressed
+		if pressed.scale ~= nil and base_style.pressed_scale == nil then
+			base_style.pressed_scale = pressed.scale
+		end
+		if pressed.radius ~= nil and base_style.pressed_radius == nil then
+			base_style.pressed_radius = pressed.radius
+		end
+		if pressed.opacity ~= nil and base_style.pressed_opacity == nil then
+			base_style.pressed_opacity = pressed.opacity
+		end
+		copy.style = base_style
+		return builtins.View(copy)
+	end,
+	Canvas = builtins.Canvas,
+	Overlay = builtins.Overlay,
 	Text = builtins.Text,
 	AppBar = builtins.AppBar,
 	Button = builtins.Button,

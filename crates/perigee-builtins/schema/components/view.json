@@ -9,9 +9,42 @@
   "a11y": { "role": "none" },
   "behaviors": ["accessible_name", "disabled", "focus", "keyboard", "press"],
   "props": [
-    { "id": 1, "name": "disabled", "type": "bool", "default": false, "effect": "paint", "doc": "Ignores presses and tells assistive tools so." }
+    { "id": 1, "name": "disabled", "type": "bool", "default": false, "effect": "paint", "doc": "Ignores presses and tells assistive tools so." },
+    { "id": 2, "name": "focusable", "type": "bool", "default": false, "effect": "paint", "doc": "Allows keyboard/accessibility focus traversal and on_focus events." }
   ],
   "events": [
-    { "id": 1, "name": "on_press", "doc": "Makes the whole box one button." }
+    { "id": 1, "name": "on_press", "doc": "Makes the whole box one button." },
+    { "id": 2, "name": "on_press_in", "doc": "Fires when a touch or pointer presses down inside the box." },
+    { "id": 3, "name": "on_press_out", "doc": "Fires when a touch or pointer releases or cancels." },
+    { "id": 4, "name": "on_long_press", "doc": "Fires on a sustained long press inside the box." },
+    {
+      "id": 5,
+      "name": "on_focus",
+      "doc": "Fires when focus enters or leaves the box.",
+      "payload": [
+        { "id": 1, "name": "focused", "type": "bool", "required": true }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "on_pointer",
+      "doc": "Fires on pointer down, move, up, and cancel with local logical coordinates.",
+      "payload": [
+        { "id": 1, "name": "phase", "type": { "choice": ["down", "move", "up", "cancel"] }, "required": true },
+        { "id": 2, "name": "x", "type": { "number": { "min": -1000000, "max": 1000000 } }, "required": true },
+        { "id": 3, "name": "y", "type": { "number": { "min": -1000000, "max": 1000000 } }, "required": true }
+      ]
+    },
+    {
+      "id": 7,
+      "name": "on_layout",
+      "doc": "Reports resolved logical box geometry whenever layout changes.",
+      "payload": [
+        { "id": 1, "name": "x", "type": { "number": { "min": -1000000, "max": 1000000 } }, "required": true },
+        { "id": 2, "name": "y", "type": { "number": { "min": -1000000, "max": 1000000 } }, "required": true },
+        { "id": 3, "name": "width", "type": { "number": { "min": 0, "max": 1000000 } }, "required": true },
+        { "id": 4, "name": "height", "type": { "number": { "min": 0, "max": 1000000 } }, "required": true }
+      ]
+    }
   ]
 }
