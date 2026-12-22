@@ -48,8 +48,8 @@ class NativeHostTest {
         try {
             val client = AndroidPlatformHttpClient()
             fun prepare(encoding: String, limit: Int) {
-                client.prepare(1, "GET", "http://127.0.0.1:${server.address.port}/$encoding",
-                    emptyList(), byteArrayOf(), 5000, limit, emptyList())
+                client.prepare(PlatformHttpCall(1, "GET", "http://127.0.0.1:${server.address.port}/$encoding",
+                    emptyList(), byteArrayOf(), 5000, limit))
             }
             for (encoding in listOf("gzip", "deflate")) {
                 prepare(encoding, payload.size)

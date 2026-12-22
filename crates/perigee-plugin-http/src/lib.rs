@@ -36,8 +36,9 @@ use crate::modules::{HttpAdapter, HttpModule, Pending, Sender, Stream, Update, h
 pub use crate::cookies::{CookieEntry, CookieStore, MemoryCookieStore, format_cookie_header};
 pub use crate::policy::{DefaultHttpPolicy, HttpPolicy, HttpPolicyRequest};
 pub use crate::transport::{
-    DownloadProgressFn, HttpMethod, HttpTransport, HttpTransportError, MockHttpTransport,
-    TransportDownloadResponse, TransportRequest, TransportResponse,
+    DownloadProgressFn, HttpFeatures, HttpMethod, HttpSessionOptions, HttpStack, HttpTransport,
+    HttpTransportError, MockHttpTransport, TransportDownloadResponse, TransportRequest,
+    TransportResponse,
 };
 pub use crate::url::{
     ParsedUrl, decode_base64, encode_base64, encode_form_urlencoded,
@@ -64,6 +65,7 @@ pub struct HttpPluginBuilder {
     file_store: Option<Arc<dyn FileStore>>,
     max_download_bytes: usize,
     max_sessions: usize,
+    allow_inspection: bool,
     max_arg_bytes_override: Option<usize>,
     max_result_bytes_override: Option<usize>,
 }
@@ -78,6 +80,7 @@ impl HttpPluginBuilder {
             file_store: None,
             max_download_bytes: 64 * 1024 * 1024,
             max_sessions: 16,
+            allow_inspection: false,
             max_arg_bytes_override: None,
             max_result_bytes_override: None,
         }
@@ -182,6 +185,13 @@ impl HttpPluginBuilder {
         self
     }
 
+    /// Lets packs open sessions with `inspect = true` (default: `false`). Whoever can install a CA
+    /// on the device can then read those sessions, so offer it as a developer setting.
+    pub fn allow_inspection(mut self, allow: bool) -> Self {
+        self.allow_inspection = allow;
+        self
+    }
+
     pub fn build(self) -> HttpPlugin {
         let default_request_bytes = self.default_policy.max_request_bytes;
         let max_timeout_ms = self.default_policy.max_timeout_ms;
@@ -203,6 +213,7 @@ impl HttpPluginBuilder {
                 file_store: self.file_store,
                 max_download_bytes: self.max_download_bytes,
                 max_sessions: self.max_sessions,
+                allow_inspection: self.allow_inspection,
                 max_arg_bytes: self.max_arg_bytes_override.unwrap_or(derived_arg_bytes),
                 max_result_bytes: self
                     .max_result_bytes_override
@@ -220,6 +231,7 @@ struct HttpShared {
     file_store: Option<Arc<dyn FileStore>>,
     max_download_bytes: usize,
     max_sessions: usize,
+    allow_inspection: bool,
     max_arg_bytes: usize,
     max_result_bytes: usize,
     default_timeout_ms: u64,
@@ -283,6 +295,7 @@ struct SessionState {
     bound: Option<Arc<dyn HttpTransport>>,
     default_headers: Vec<(String, String)>,
     cookies: Arc<dyn CookieStore>,
+    options: HttpSessionOptions,
 }
 
 struct ProgressSubscriber {
@@ -337,6 +350,36 @@ impl HttpInstance {
             .get(&handle)
             .cloned()
             .ok_or_else(|| ModuleFault::stale_handle("HTTP session not found or already closed"))
+    }
+
+    /// Refuses what this host can't do, so a session never quietly gets less than it asked for.
+    fn options(&self, args: &http::CreateSessionArgs) -> Result<HttpSessionOptions, ModuleFault> {
+        let options = HttpSessionOptions {
+            inspect: args.inspect.unwrap_or(false),
+            stack: match args.engine {
+                Some(http::CreateSessionArgsEngine::HttpEngine) => HttpStack::HttpEngine,
+                Some(http::CreateSessionArgsEngine::Platform) | None => HttpStack::Platform,
+            },
+        };
+        if options.inspect && !self.shared.allow_inspection {
+            return Err(ModuleFault::denied("this host doesn't allow inspection"));
+        }
+        if options == HttpSessionOptions::default() {
+            return Ok(options);
+        }
+        if options.inspect && options.stack == HttpStack::HttpEngine {
+            return Err(ModuleFault::invalid_argument(
+                "`inspect` needs the platform engine",
+            ));
+        }
+        let features = self.shared.transport.features();
+        if options.inspect && !features.inspect {
+            return Err(ModuleFault::unsupported("this transport can't inspect"));
+        }
+        if options.stack == HttpStack::HttpEngine && !features.http_engine {
+            return Err(ModuleFault::unsupported("this device has no HttpEngine"));
+        }
+        Ok(options)
     }
 }
 
@@ -404,6 +447,7 @@ impl HttpModule for HttpInstance {
                 return Err(ModuleFault::limit("maximum active HTTP sessions reached"));
             }
         }
+        let options = self.options(&args)?;
         let default_headers: Vec<(String, String)> = args
             .default_headers
             .unwrap_or_default()
@@ -418,9 +462,22 @@ impl HttpModule for HttpInstance {
                 .bind_session(self.shared.policy.clone(), cookies.clone()),
             default_headers,
             cookies,
+            options,
         });
         lock(&self.sessions).insert(handle, state);
         Ok(handle)
+    }
+
+    fn features(
+        &mut self,
+        _: &mut Call<'_>,
+        _: http::FeaturesArgs,
+    ) -> Result<http::FeaturesResult, ModuleFault> {
+        let features = self.shared.transport.features();
+        Ok(http::FeaturesResult {
+            inspect: features.inspect && self.shared.allow_inspection,
+            http_engine: features.http_engine,
+        })
     }
 
     fn close_session(
@@ -510,6 +567,7 @@ impl HttpModule for HttpInstance {
             follow_redirects,
             max_redirects,
             max_response_bytes,
+            options: session.options,
         };
         let transport = Arc::clone(session.bound.as_ref().unwrap_or(&self.shared.transport));
 
@@ -735,6 +793,7 @@ impl HttpModule for HttpInstance {
             follow_redirects,
             max_redirects,
             max_response_bytes: max_download_bytes,
+            options: session.options,
         };
         let transport = Arc::clone(session.bound.as_ref().unwrap_or(&self.shared.transport));
         let progress_subs = Arc::clone(&self.progress_subs);

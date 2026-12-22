@@ -2,9 +2,11 @@ package dev.perigee.api
 
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URI
 import java.security.KeyStore
+import java.security.cert.Certificate
 import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
@@ -13,8 +15,9 @@ import java.util.zip.GZIPInputStream
 import java.util.zip.InflaterInputStream
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLEngine
 import javax.net.ssl.TrustManagerFactory
-import javax.net.ssl.X509TrustManager
+import javax.net.ssl.X509ExtendedTrustManager
 
 class AndroidHttpResult(
     val status: Int = 0,
@@ -24,8 +27,8 @@ class AndroidHttpResult(
     val limit: Long = 0,
 )
 
-/** Blocking, single-hop requests. Call close even after a failure or a redirect. */
-class AndroidPlatformHttpClient {
+/** Requests over [HttpURLConnection], through the proxy of the device's network. */
+class AndroidPlatformHttpClient : PlatformHttp {
     private class Request(val connection: HttpURLConnection, val body: ByteArray, val limit: Int) {
         @Volatile var cancelled = false
         var stream: InputStream? = null
@@ -35,16 +38,13 @@ class AndroidPlatformHttpClient {
 
     private val active = ConcurrentHashMap<Long, Request>()
 
-    fun prepare(
-        requestId: Long, method: String, url: String, headers: List<Pair<String, String>>,
-        body: ByteArray, timeoutMs: Int, maxResponseBytes: Int, extraCaPems: List<ByteArray>,
-    ) {
+    override fun prepare(call: PlatformHttpCall): Unit = with(call) {
         require(maxResponseBytes >= 0 && timeoutMs > 0)
         val uri = URI(url)
         require(uri.scheme.lowercase() in listOf("http", "https") && uri.userInfo == null)
         val conn = uri.toURL().openConnection() as HttpURLConnection
-        if (conn is HttpsURLConnection && extraCaPems.isNotEmpty()) {
-            conn.sslSocketFactory = tls(extraCaPems).socketFactory
+        if (conn is HttpsURLConnection && (inspect || extraCaPems.isNotEmpty())) {
+            conn.sslSocketFactory = tls(extraCaPems, inspect).socketFactory
         }
         conn.instanceFollowRedirects = false
         conn.useCaches = false
@@ -60,7 +60,7 @@ class AndroidPlatformHttpClient {
             conn.doOutput = true
             conn.setFixedLengthStreamingMode(body.size)
         }
-        check(active.putIfAbsent(requestId, Request(conn, body, maxResponseBytes)) == null)
+        check(active.putIfAbsent(id, Request(conn, body, maxResponseBytes)) == null)
     }
 
     private fun perform(id: Long, block: (Request) -> AndroidHttpResult): AndroidHttpResult {
@@ -76,7 +76,7 @@ class AndroidPlatformHttpClient {
         return if (req.cancelled) AndroidHttpResult(errorKind = "cancelled") else result
     }
 
-    fun open(requestId: Long): AndroidHttpResult = perform(requestId) { req ->
+    override fun open(id: Long): AndroidHttpResult = perform(id) { req ->
         val conn = req.connection
         if (conn.doOutput) conn.outputStream.use { it.write(req.body) }
         val status = conn.responseCode
@@ -90,7 +90,7 @@ class AndroidPlatformHttpClient {
         AndroidHttpResult(status, headers)
     }
 
-    fun read(requestId: Long): AndroidHttpResult = perform(requestId) { req ->
+    override fun read(id: Long): AndroidHttpResult = perform(id) { req ->
         val conn = req.connection
         if (req.stream == null) {
             val raw = if (conn.responseCode >= 400) conn.errorStream else conn.inputStream
@@ -114,14 +114,14 @@ class AndroidPlatformHttpClient {
         }
     }
 
-    fun cancel(requestId: Long) {
-        val req = active[requestId] ?: return
+    override fun cancel(id: Long) {
+        val req = active[id] ?: return
         req.cancelled = true
         req.connection.disconnect()
     }
 
-    fun close(requestId: Long) {
-        val req = active.remove(requestId) ?: return
+    override fun close(id: Long) {
+        val req = active.remove(id) ?: return
         try {
             req.stream?.close()
         } finally {
@@ -129,11 +129,11 @@ class AndroidPlatformHttpClient {
         }
     }
 
-    private fun tls(pems: List<ByteArray>): SSLContext {
-        fun manager(store: KeyStore?): X509TrustManager =
+    private fun tls(pems: List<ByteArray>, inspect: Boolean): SSLContext {
+        fun manager(store: KeyStore?): X509ExtendedTrustManager =
             TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
                 init(store)
-            }.trustManagers.filterIsInstance<X509TrustManager>().first()
+            }.trustManagers.filterIsInstance<X509ExtendedTrustManager>().first()
 
         val factory = CertificateFactory.getInstance("X.509")
         val roots = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null, null) }
@@ -142,17 +142,55 @@ class AndroidPlatformHttpClient {
             require(certificates.isNotEmpty())
             for (certificate in certificates) roots.setCertificateEntry("extra-${roots.size()}", certificate)
         }
-        val system = manager(null)
-        val extra = manager(roots)
-        val combined = object : X509TrustManager by system {
-            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
-                try {
-                    system.checkServerTrusted(chain, authType)
-                } catch (_: CertificateException) {
-                    extra.checkServerTrusted(chain, authType)
-                }
-            }
+        if (inspect) {
+            for (certificate in userCas()) roots.setCertificateEntry("user-${roots.size()}", certificate)
         }
-        return SSLContext.getInstance("TLS").apply { init(null, arrayOf(combined), null) }
+        val system = manager(null)
+        // Nothing to add, as when the user hasn't installed a CA.
+        val trust = if (roots.size() == 0) system else EitherTrust(system, manager(roots))
+        return SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
     }
+
+    /** Android keeps the CAs that the user installed next to its own ones. */
+    private fun userCas(): List<Certificate> {
+        val store = KeyStore.getInstance("AndroidCAStore").apply { load(null, null) }
+        return store.aliases().toList().filter { it.startsWith("user:") }.mapNotNull(store::getCertificate)
+    }
+}
+
+/**
+ * Trusts what [system] or [extra] trusts. It passes the socket on, because Android's own manager
+ * needs the host when the app's network security config has rules for a domain.
+ */
+internal class EitherTrust(
+    private val system: X509ExtendedTrustManager,
+    private val extra: X509ExtendedTrustManager,
+) : X509ExtendedTrustManager() {
+    private inline fun either(check: X509ExtendedTrustManager.() -> Unit) {
+        try {
+            system.check()
+        } catch (_: CertificateException) {
+            extra.check()
+        }
+    }
+
+    override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) =
+        either { checkServerTrusted(chain, authType) }
+
+    override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String, socket: Socket) =
+        either { checkServerTrusted(chain, authType, socket) }
+
+    override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String, engine: SSLEngine) =
+        either { checkServerTrusted(chain, authType, engine) }
+
+    override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) =
+        system.checkClientTrusted(chain, authType)
+
+    override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String, socket: Socket) =
+        system.checkClientTrusted(chain, authType, socket)
+
+    override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String, engine: SSLEngine) =
+        system.checkClientTrusted(chain, authType, engine)
+
+    override fun getAcceptedIssuers(): Array<X509Certificate> = system.acceptedIssuers + extra.acceptedIssuers
 }

@@ -58,6 +58,30 @@ CookieHandler unset. Use `with_extra_ca_pems` only for app-selected trust
 anchors. They apply to every host on that transport. The timeout applies
 per hop. Closing a request releases its native stream even after cancellation.
 
+Every session uses the system proxy, including one set for the current Wi-Fi network. To let a
+debugging proxy read https, a session must also trust the CA that the user installed for it:
+
+```lua
+local can = http.features() -- { inspect: boolean, http_engine: boolean }
+local session = http.create_session({ inspect = can.inspect and debug_proxy() })
+```
+
+- `inspect` is off by default and needs `HttpPlugin::builder(..).allow_inspection(true)`. Without
+  it the call raises `denied`. Whoever can install a CA on the phone can then read the session, so
+  offer it as a developer setting. Other sessions keep refusing the proxy's certificate.
+- iOS already trusts the roots that the user enabled in Settings, so `inspect` changes nothing there.
+
+`engine = "http_engine"` sends a session's requests over Android's `HttpEngine`, with HTTP/3 where
+the server offers it. The default is `"platform"`. It needs Android 14. Elsewhere the call raises
+`unsupported`, so show the choice only if `features().http_engine` is true. To include it:
+
+1. Add the `perigee-http` module and declare `android.permission.ACCESS_NETWORK_STATE`.
+2. Create `HostHttpClient(HttpEngineClient.create(context))`. `create` returns null before Android 14.
+
+`HttpEngine` takes its trusted CAs only from the app's network security config. It ignores
+`with_extra_ca_pems`, and together with `inspect` the call raises `invalid_argument`. With
+`follow_redirects = false`, a redirect arrives without its body.
+
 ## App state and clock
 
 `ui.env.app_state()` and `ui.env.is_24_hour()` need no host code. `PerigeeViewSurface` follows

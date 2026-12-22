@@ -1,8 +1,8 @@
 //! Native single-hop HTTP with Rust-owned redirects, session cookies and file streaming.
 use crate::{
-    CookieStore, DownloadProgressFn, HttpMethod, HttpPolicy, HttpPolicyRequest, HttpTransport,
-    HttpTransportError as Error, MemoryCookieStore, ParsedUrl, TransportDownloadResponse,
-    TransportRequest, TransportResponse, format_cookie_header,
+    CookieStore, DownloadProgressFn, HttpFeatures, HttpMethod, HttpPolicy, HttpPolicyRequest,
+    HttpTransport, HttpTransportError as Error, MemoryCookieStore, ParsedUrl,
+    TransportDownloadResponse, TransportRequest, TransportResponse, format_cookie_header,
 };
 use perigee_sdk::{CancelFlag, FileStoreError, FileWriteSink};
 use std::sync::{
@@ -23,6 +23,9 @@ pub struct PlatformHttpHead {
 /// Open blocks for headers. Read returns bounded decoded chunks, empty at EOF.
 /// Cancel can race any operation after prepare. Close releases even unread bodies.
 pub trait PlatformHttpClient: Send + Sync {
+    fn features(&self) -> HttpFeatures {
+        HttpFeatures::default()
+    }
     fn prepare(
         &self,
         id: i64,
@@ -319,6 +322,9 @@ impl PlatformHttpTransport {
 }
 
 impl HttpTransport for PlatformHttpTransport {
+    fn features(&self) -> HttpFeatures {
+        self.client.features()
+    }
     fn bind_session(
         &self,
         policy: Arc<dyn HttpPolicy>,

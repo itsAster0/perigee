@@ -44,6 +44,7 @@ fn request() -> TransportRequest {
         max_response_bytes: 4,
         follow_redirects: true,
         max_redirects: 2,
+        options: crate::HttpSessionOptions::default(),
     }
 }
 fn client(location: &str) -> Arc<Client> {

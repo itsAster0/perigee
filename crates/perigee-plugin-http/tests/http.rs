@@ -14,9 +14,10 @@ use perigee_core::{
 use perigee_luau::LuauFactory;
 use perigee_pack::{PackSource, bundle};
 use perigee_plugin_http::{
-    CookieStore, DefaultHttpPolicy, HttpMethod, HttpPlugin, HttpPolicy, HttpPolicyRequest,
-    MemoryCookieStore, MockHttpTransport, ParsedUrl, TransportResponse, decode_base64,
-    encode_base64, encode_form_urlencoded, format_cookie_header,
+    CookieStore, DefaultHttpPolicy, HttpFeatures, HttpMethod, HttpPlugin, HttpPolicy,
+    HttpPolicyRequest, HttpSessionOptions, HttpStack, MemoryCookieStore, MockHttpTransport,
+    ParsedUrl, TransportResponse, decode_base64, encode_base64, encode_form_urlencoded,
+    format_cookie_header,
 };
 use perigee_sdk::SDK_VERSION;
 use perigee_test::{FakeMeasurer, ManualClock};
@@ -1158,4 +1159,92 @@ end
     let saved = store.list(Some("docs")).expect("list");
     assert_eq!(saved.len(), 1);
     assert_eq!(saved[0].name, "report.pdf");
+}
+
+/// What a script gets for each way to open a session, on this device and host.
+fn session_options(features: HttpFeatures, allow: bool) -> (String, Vec<HttpSessionOptions>) {
+    let transport = Arc::new(
+        MockHttpTransport::new(|req, _| {
+            Ok(TransportResponse {
+                status: 200,
+                final_url: req.url.clone(),
+                headers: vec![],
+                body: vec![],
+            })
+        })
+        .with_features(features),
+    );
+    let plugin = HttpPlugin::builder(transport.clone())
+        .allow_host("a.test")
+        .allow_inspection(allow)
+        .build();
+    let script = r#"
+local ui = require("@perigee/std")
+local http = require("@perigee/http")
+
+return function()
+    local result, set_result = ui.signal("pending")
+    ui.spawn(function()
+        local found = http.features()
+        local said = { `OPT:{found.inspect},{found.http_engine}` }
+        for _, options in {
+            {},
+            { engine = "platform" },
+            { inspect = true },
+            { engine = "http_engine" },
+            { inspect = true, engine = "http_engine" },
+        } :: { any } do
+            local ok, session = pcall(http.create_session, options)
+            if ok then
+                ui.await(http.request({ session = session, method = "get", url = "https://a.test/" }))
+            end
+            table.insert(said, if ok then "ok" else (session :: any).code)
+        end
+        set_result(table.concat(said, " "))
+    end)
+    return ui.View({ ui.Text({ text = result }) })
+end
+"#;
+    let said = run_luau_until_text_with_limits(
+        plugin,
+        Limits::default(),
+        script,
+        &["http.request"],
+        "OPT:",
+    );
+    let seen = transport.recorded_requests();
+    (said, seen.into_iter().map(|req| req.options).collect())
+}
+
+#[test]
+fn a_session_gets_the_engine_and_inspection_it_asked_for_or_fails() {
+    let plain = HttpSessionOptions::default();
+    let inspect = HttpSessionOptions {
+        inspect: true,
+        ..plain
+    };
+    let engine = HttpSessionOptions {
+        stack: HttpStack::HttpEngine,
+        ..plain
+    };
+    let all = HttpFeatures {
+        inspect: true,
+        http_engine: true,
+    };
+
+    let (said, seen) = session_options(all, true);
+    assert_eq!(said, "OPT:true,true ok ok ok ok invalid_argument");
+    assert_eq!(seen, [plain, plain, inspect, engine]);
+
+    // The device could, but the host never said that it may.
+    let (said, seen) = session_options(all, false);
+    assert_eq!(said, "OPT:false,true ok ok denied ok denied");
+    assert_eq!(seen, [plain, plain, engine]);
+
+    let (said, seen) = session_options(HttpFeatures::default(), true);
+    assert_eq!(
+        said,
+        "OPT:false,false ok ok unsupported unsupported invalid_argument"
+    );
+    assert_eq!(seen, [plain, plain]);
 }

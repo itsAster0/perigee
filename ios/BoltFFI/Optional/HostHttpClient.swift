@@ -4,6 +4,9 @@ import PerigeeBridge
 final class HostHttpClient: PlatformHttpClient, Sendable {
     private let client = PerigeeURLSessionHttpClient()
 
+    func hasHttpEngine() -> Bool { false }
+
+    /// `inspect` needs nothing here: iOS trusts a root once the user turned it on in Settings.
     func prepare(request: PlatformHttpRequest) throws {
         try client.prepare(requestId: request.requestId, method: request.method, url: request.url,
                            headers: request.headers.map { ($0.name, $0.value) }, body: request.body,

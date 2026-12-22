@@ -13,6 +13,8 @@ export type Handle_perigee_http_session = { read __perigee_handle_kind: "@perige
 
 export type CreateSessionArgs = {
 	read default_headers: { [string]: string }?,
+	read engine: ("platform" | "http_engine")?,
+	read inspect: boolean?,
 }
 
 export type CreateSessionResult = Handle_perigee_http_session
@@ -81,9 +83,11 @@ export type DownloadProgressArgs = {
 
 export type DownloadProgressResult = { read bytes_received: number, read done: boolean, read download_id: string, read total_bytes: number?, read url: string }
 
+export type FeaturesResult = { read http_engine: boolean, read inspect: boolean }
+
 -- Pluggable handle-scoped HTTP client with cookie jar, policy enforcement, and cancellation.
 export type Http = {
-	-- Opens a handle-scoped HTTP session with its own cookie jar and optional default headers.
+	-- Opens a handle-scoped HTTP session with its own cookie jar and optional default headers. `inspect` also trusts the CAs that the user installed, so a proxy on the device's network can read this session. It needs the platform engine and a host that allows it. Ask `features` first.
 	read create_session: (args: CreateSessionArgs?) -> CreateSessionResult,
 	-- Closes an HTTP session handle and releases its cookie jar.
 	read close_session: (args: CloseSessionArgs) -> CloseSessionResult,
@@ -99,6 +103,8 @@ export type Http = {
 	read download: (args: DownloadArgs) -> Pending<DownloadResult>,
 	-- Subscribes to ordered download progress events (bytes_received, total_bytes, done), optionally filtered to one download_id.
 	read download_progress: (args: DownloadProgressArgs?, on_item: (item: DownloadProgressResult) -> (), options: OrderedOptions?) -> OrderedStream,
+	-- What `create_session` accepts here: `inspect`, and the `http_engine` engine, which Android has from version 14.
+	read features: () -> FeaturesResult,
 }
 
 local client: Http = {
@@ -125,6 +131,9 @@ local client: Http = {
 	end,
 	download_progress = function(args: DownloadProgressArgs?, on_item: (item: DownloadProgressResult) -> (), options: OrderedOptions?): OrderedStream
 		return std.subscribe_ordered("@perigee/http", 8, args or {}, on_item, options)
+	end,
+	features = function(): FeaturesResult
+		return std.call_sync("@perigee/http", 9, nil)
 	end,
 }
 

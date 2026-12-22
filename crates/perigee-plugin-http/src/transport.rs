@@ -29,6 +29,32 @@ impl HttpMethod {
     }
 }
 
+/// The HTTP stack that carries a session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HttpStack {
+    /// `HttpURLConnection` on Android, `URLSession` on iOS.
+    #[default]
+    Platform,
+    /// Android's `HttpEngine`, with HTTP/3.
+    HttpEngine,
+}
+
+/// How a session reaches the network. A transport only gets what its
+/// [`HttpTransport::features`] offer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HttpSessionOptions {
+    /// Also trust the CAs that the user installed.
+    pub inspect: bool,
+    pub stack: HttpStack,
+}
+
+/// What a transport can do beyond plain requests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HttpFeatures {
+    pub inspect: bool,
+    pub http_engine: bool,
+}
+
 /// Outbound HTTP request handed to [`HttpTransport::execute`] and [`HttpTransport::download`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TransportRequest {
@@ -40,6 +66,7 @@ pub struct TransportRequest {
     pub follow_redirects: bool,
     pub max_redirects: u32,
     pub max_response_bytes: usize,
+    pub options: HttpSessionOptions,
 }
 
 /// Raw HTTP response returned by [`HttpTransport::execute`].
@@ -92,6 +119,11 @@ pub type DownloadProgressFn<'a> = &'a mut dyn FnMut(u64, Option<u64>);
 /// Host apps implement this trait once to connect Perigee to `reqwest`, `ureq`, Android
 /// `HttpURLConnection`/OkHttp over FFI, iOS `URLSession`, or [`MockHttpTransport`] in tests.
 pub trait HttpTransport: Send + Sync {
+    /// Which [`HttpSessionOptions`] this transport honors. None unless it says so.
+    fn features(&self) -> HttpFeatures {
+        HttpFeatures::default()
+    }
+
     /// Opt into managing cookies per hop. A bound transport owns cookie injection
     /// and storage for this session and must validate redirects against policy.
     fn bind_session(
@@ -163,6 +195,7 @@ pub struct MockHttpTransport {
     handler: Arc<MockHandler>,
     download_handler: Option<Arc<MockDownloadHandler>>,
     recorded: Mutex<Vec<TransportRequest>>,
+    features: HttpFeatures,
 }
 
 impl MockHttpTransport {
@@ -177,7 +210,14 @@ impl MockHttpTransport {
             handler: Arc::new(handler),
             download_handler: None,
             recorded: Mutex::new(Vec::new()),
+            features: HttpFeatures::default(),
         }
+    }
+
+    /// Pretends to run on a device with these features.
+    pub fn with_features(mut self, features: HttpFeatures) -> Self {
+        self.features = features;
+        self
     }
 
     /// Configures an explicit streaming download handler for multi-chunk progress/cancel tests.
@@ -205,6 +245,10 @@ impl MockHttpTransport {
 }
 
 impl HttpTransport for MockHttpTransport {
+    fn features(&self) -> HttpFeatures {
+        self.features
+    }
+
     fn execute(
         &self,
         request: &TransportRequest,

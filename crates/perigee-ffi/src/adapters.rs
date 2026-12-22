@@ -411,7 +411,8 @@ macro_rules! platform_http {
         pub mod platform_http {
             use perigee_ffi::{PerigeeHostError, export};
             use perigee_plugin_http::{
-                HttpTransportError as Error, PlatformHttpHead, TransportRequest,
+                HttpFeatures, HttpStack, HttpTransportError as Error, PlatformHttpHead,
+                TransportRequest,
             };
             use std::sync::Arc;
             /// One HTTP header key/value pair passed across the FFI boundary.
@@ -434,6 +435,10 @@ macro_rules! platform_http {
                 pub timeout_ms: i32,
                 pub max_response_bytes: i32,
                 pub extra_ca_pems: Vec<Vec<u8>>,
+                /// Also trust the CAs that the user installed.
+                pub inspect: bool,
+                /// Only set after `has_http_engine` said yes.
+                pub http_engine: bool,
             }
 
             #[boltffi::data]
@@ -447,6 +452,7 @@ macro_rules! platform_http {
             }
             #[export]
             pub trait PlatformHttpClient: Send + Sync {
+                fn has_http_engine(&self) -> Result<bool, PerigeeHostError>;
                 fn prepare(&self, request: PlatformHttpRequest) -> Result<(), PerigeeHostError>;
                 fn response_head(
                     &self,
@@ -474,6 +480,12 @@ macro_rules! platform_http {
                 }
             }
             impl perigee_plugin_http::PlatformHttpClient for HostHttpClient {
+                fn features(&self) -> HttpFeatures {
+                    HttpFeatures {
+                        inspect: true,
+                        http_engine: self.0.has_http_engine().unwrap_or(false),
+                    }
+                }
                 fn prepare(
                     &self,
                     id: i64,
@@ -498,6 +510,8 @@ macro_rules! platform_http {
                             max_response_bytes: req.max_response_bytes.min(i32::MAX as usize)
                                 as i32,
                             extra_ca_pems: pems.to_vec(),
+                            inspect: req.options.inspect,
+                            http_engine: req.options.stack == HttpStack::HttpEngine,
                         })
                         .map_err(failed)
                 }

@@ -13,9 +13,11 @@
       "id": 1,
       "name": "create_session",
       "mode": "sync",
-      "doc": "Opens a handle-scoped HTTP session with its own cookie jar and optional default headers.",
+      "doc": "Opens a handle-scoped HTTP session with its own cookie jar and optional default headers. `inspect` also trusts the CAs that the user installed, so a proxy on the device's network can read this session. It needs the platform engine and a host that allows it. Ask `features` first.",
       "args": {
-        "default_headers": { "optional": { "map": "string" } }
+        "default_headers": { "optional": { "map": "string" } },
+        "inspect": { "optional": "bool" },
+        "engine": { "optional": { "choice": ["platform", "http_engine"] } }
       },
       "result": {
         "type": "handle",
@@ -212,6 +214,19 @@
           "bytes_received": "int",
           "total_bytes": { "optional": "int" },
           "done": "bool"
+        }
+      }
+    },
+    {
+      "id": 9,
+      "name": "features",
+      "mode": "sync",
+      "doc": "What `create_session` accepts here: `inspect`, and the `http_engine` engine, which Android has from version 14.",
+      "args": {},
+      "result": {
+        "record": {
+          "inspect": "bool",
+          "http_engine": "bool"
         }
       }
     }

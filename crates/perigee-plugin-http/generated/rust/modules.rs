@@ -331,9 +331,32 @@ pub mod http {
     pub const OP_CLEAR_COOKIES: OpId = OpId(6);
     pub const OP_DOWNLOAD: OpId = OpId(7);
     pub const OP_DOWNLOAD_PROGRESS: OpId = OpId(8);
+    pub const OP_FEATURES: OpId = OpId(9);
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum CreateSessionArgsEngine {
+        Platform,
+        HttpEngine,
+    }
+    impl ModuleValue for CreateSessionArgsEngine {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            match String::from_module_value(value)?.as_str() {
+                "platform" => Ok(Self::Platform),
+                "http_engine" => Ok(Self::HttpEngine),
+                _ => Err(invalid()),
+            }
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            Ok(Value::Str(match self {
+                Self::Platform => "platform",
+                Self::HttpEngine => "http_engine",
+            }.to_owned()))
+        }
+    }
     #[derive(Clone, Debug, PartialEq)]
     pub struct CreateSessionArgs {
         pub default_headers: Option<BTreeMap<String, String>>,
+        pub engine: Option<CreateSessionArgsEngine>,
+        pub inspect: Option<bool>,
     }
     impl ModuleValue for CreateSessionArgs {
         fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
@@ -344,6 +367,8 @@ pub mod http {
             };
             let result = Self {
                 default_headers: ModuleValue::from_module_value(fields.remove("default_headers").unwrap_or(Value::Null))?,
+                engine: ModuleValue::from_module_value(fields.remove("engine").unwrap_or(Value::Null))?,
+                inspect: ModuleValue::from_module_value(fields.remove("inspect").unwrap_or(Value::Null))?,
             };
             if !fields.is_empty() { return Err(invalid()) }
             Ok(result)
@@ -351,6 +376,8 @@ pub mod http {
         fn into_module_value(self) -> Result<Value, ModuleFault> {
             let mut fields = BTreeMap::new();
             if let Some(value) = self.default_headers { fields.insert("default_headers".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.engine { fields.insert("engine".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.inspect { fields.insert("inspect".to_owned(), value.into_module_value()?); }
             Ok(Value::Record(fields))
         }
     }
@@ -857,6 +884,29 @@ pub mod http {
             Ok(Value::Record(fields))
         }
     }
+    pub type FeaturesArgs = ();
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct FeaturesResult {
+        pub http_engine: bool,
+        pub inspect: bool,
+    }
+    impl ModuleValue for FeaturesResult {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                http_engine: ModuleValue::from_module_value(fields.remove("http_engine").ok_or_else(invalid)?)?,
+                inspect: ModuleValue::from_module_value(fields.remove("inspect").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("http_engine".to_owned(), self.http_engine.into_module_value()?);
+            fields.insert("inspect".to_owned(), self.inspect.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
 
     pub fn spec() -> ModuleSpec {
         ModuleSpec {
@@ -866,7 +916,7 @@ pub mod http {
             platforms: vec![],
             grants: vec!["http.request".into()],
             ops: vec![
-                ModuleOpSpec::new(1, "create_session", OpMode::Sync).doc("Opens a handle-scoped HTTP session with its own cookie jar and optional default headers."),
+                ModuleOpSpec::new(1, "create_session", OpMode::Sync).doc("Opens a handle-scoped HTTP session with its own cookie jar and optional default headers. `inspect` also trusts the CAs that the user installed, so a proxy on the device's network can read this session. It needs the platform engine and a host that allows it. Ask `features` first."),
                 ModuleOpSpec::new(2, "close_session", OpMode::Sync).doc("Closes an HTTP session handle and releases its cookie jar."),
                 ModuleOpSpec::new(3, "request", OpMode::Async).doc("Executes an HTTP request through the pluggable transport using the session's cookie jar and configured policy."),
                 ModuleOpSpec::new(4, "export_cookies", OpMode::Sync).doc("Exports all cookies currently stored in the session's cookie jar.").grant("http.cookies"),
@@ -874,6 +924,7 @@ pub mod http {
                 ModuleOpSpec::new(6, "clear_cookies", OpMode::Sync).doc("Clears all cookies stored in the session's cookie jar.").grant("http.cookies"),
                 ModuleOpSpec::new(7, "download", OpMode::Async).doc("Streams an HTTP response off-thread directly into the app-owned FileStore using the session's cookie jar, honoring Content-Disposition when name is omitted and supporting cancellation.").grant("http.request").grant("files.write"),
                 ModuleOpSpec::new(8, "download_progress", OpMode::Stream(StreamMode::Ordered)).doc("Subscribes to ordered download progress events (bytes_received, total_bytes, done), optionally filtered to one download_id.").grant("http.request"),
+                ModuleOpSpec::new(9, "features", OpMode::Sync).doc("What `create_session` accepts here: `inspect`, and the `http_engine` engine, which Android has from version 14."),
             ],
             limits: ModuleLimits {
                 max_arg_bytes: 1114112,
@@ -888,7 +939,7 @@ pub mod http {
 
 /// Pluggable handle-scoped HTTP client with cookie jar, policy enforcement, and cancellation.
 pub trait HttpModule {
-    /// Opens a handle-scoped HTTP session with its own cookie jar and optional default headers.
+    /// Opens a handle-scoped HTTP session with its own cookie jar and optional default headers. `inspect` also trusts the CAs that the user installed, so a proxy on the device's network can read this session. It needs the platform engine and a host that allows it. Ask `features` first.
     fn create_session(&mut self, cx: &mut Call<'_>, args: http::CreateSessionArgs) -> Result<http::CreateSessionResult, ModuleFault>;
     /// Closes an HTTP session handle and releases its cookie jar.
     fn close_session(&mut self, cx: &mut Call<'_>, args: http::CloseSessionArgs) -> Result<http::CloseSessionResult, ModuleFault>;
@@ -904,6 +955,8 @@ pub trait HttpModule {
     fn download(&mut self, cx: &mut Call<'_>, args: http::DownloadArgs) -> Result<Pending<http::DownloadResult>, ModuleFault>;
     /// Subscribes to ordered download progress events (bytes_received, total_bytes, done), optionally filtered to one download_id.
     fn download_progress(&mut self, cx: &mut Call<'_>, args: http::DownloadProgressArgs) -> Result<Stream<http::DownloadProgressResult>, ModuleFault>;
+    /// What `create_session` accepts here: `inspect`, and the `http_engine` engine, which Android has from version 14.
+    fn features(&mut self, cx: &mut Call<'_>, args: http::FeaturesArgs) -> Result<http::FeaturesResult, ModuleFault>;
 
     fn on_session_change(&mut self, _session: SessionGen) {}
 }
@@ -921,6 +974,7 @@ impl<T: HttpModule> Module for HttpAdapter<T> {
             http::OP_CLEAR_COOKIES => (OpMode::Sync, Reply::Ready(self.0.clear_cookies(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
             http::OP_DOWNLOAD => (OpMode::Async, Reply::Pending(self.0.download(cx, ModuleValue::from_module_value(args)?)?.0)),
             http::OP_DOWNLOAD_PROGRESS => (OpMode::Stream(StreamMode::Ordered), Reply::Stream(self.0.download_progress(cx, ModuleValue::from_module_value(args)?)?.0)),
+            http::OP_FEATURES => (OpMode::Sync, Reply::Ready(self.0.features(cx, ModuleValue::from_module_value(args)?)?.into_module_value()?)),
             _ => return Err(ModuleFault::invalid_argument("unknown op")),
         };
         if !reply.matches_mode(expected) {
