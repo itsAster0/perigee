@@ -47,12 +47,14 @@ impl Drop for Hop {
     }
 }
 
-/// Follows same-origin redirects only. The plugin binds one jar per session.
+/// Follows same-origin redirects by default, or cross-origin redirects when opted in via
+/// [`Self::allow_cross_origin_redirects`]. The plugin binds one jar per session.
 /// Direct calls outside the plugin use a temporary jar for the redirect chain.
 #[derive(Clone)]
 pub struct PlatformHttpTransport {
     client: Arc<dyn PlatformHttpClient>,
     extra_ca_pems: Arc<[Vec<u8>]>,
+    allow_cross_origin_redirects: bool,
     session: Option<(Arc<dyn HttpPolicy>, Arc<dyn CookieStore>)>,
 }
 
@@ -68,13 +70,39 @@ fn check<T>(cancel: &CancelFlag, result: Result<T, Error>) -> Result<T, Error> {
     }
 }
 
-fn redirect(base: &ParsedUrl, location: &str) -> Result<ParsedUrl, Error> {
+fn effective_port(url: &ParsedUrl) -> u16 {
+    url.port.unwrap_or(if url.is_https() { 443 } else { 80 })
+}
+
+fn same_origin(a: &ParsedUrl, b: &ParsedUrl) -> bool {
+    a.scheme == b.scheme && a.host == b.host && effective_port(a) == effective_port(b)
+}
+
+fn format_origin(url: &ParsedUrl) -> String {
+    let host = if url.host.contains(':') {
+        format!("[{}]", url.host)
+    } else {
+        url.host.clone()
+    };
+    match url.port {
+        Some(port) => format!("{}://{host}:{port}", url.scheme),
+        None => format!("{}://{host}", url.scheme),
+    }
+}
+
+fn is_sensitive_redirect_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("authorization")
+        || name.eq_ignore_ascii_case("cookie")
+        || name.eq_ignore_ascii_case("proxy-authorization")
+}
+
+fn redirect(
+    base: &ParsedUrl,
+    location: &str,
+    allow_cross_origin: bool,
+) -> Result<ParsedUrl, Error> {
     let location = location.trim().split('#').next().unwrap_or_default();
-    let authority = base.raw[base.scheme.len() + 3..]
-        .split(['/', '?', '#'])
-        .next()
-        .unwrap_or_default();
-    let origin = format!("{}://{}", base.scheme, authority);
+    let origin = format_origin(base);
     let url = if location.starts_with("//") {
         format!("{}:{location}", base.scheme)
     } else if location
@@ -93,13 +121,14 @@ fn redirect(base: &ParsedUrl, location: &str) -> Result<ParsedUrl, Error> {
         let dir = base.path.rsplit_once('/').map_or("", |(dir, _)| dir);
         format!("{origin}{dir}/{location}")
     };
+    if location.contains('\\') || url.contains('\\') {
+        return Err(network("cross-origin or ambiguous redirect"));
+    }
     let parsed = ParsedUrl::parse(&url).map_err(Error::Network)?;
-    let port = |url: &ParsedUrl| url.port.unwrap_or(if url.is_https() { 443 } else { 80 });
-    if url.contains('\\')
-        || parsed.scheme != base.scheme
-        || parsed.host != base.host
-        || port(&parsed) != port(base)
-    {
+    if base.is_https() && !parsed.is_https() {
+        return Err(network("protocol downgrade in redirect"));
+    }
+    if !allow_cross_origin && !same_origin(&parsed, base) {
         return Err(network("cross-origin or ambiguous redirect"));
     }
     let mut parts = Vec::new();
@@ -116,7 +145,8 @@ fn redirect(base: &ParsedUrl, location: &str) -> Result<ParsedUrl, Error> {
         parts.push("");
     }
     let query = url.find('?').map_or("", |i| &url[i..]);
-    ParsedUrl::parse(&format!("{origin}/{}{query}", parts.join("/"))).map_err(Error::Network)
+    let target_origin = format_origin(&parsed);
+    ParsedUrl::parse(&format!("{target_origin}/{}{query}", parts.join("/"))).map_err(Error::Network)
 }
 
 impl PlatformHttpTransport {
@@ -124,11 +154,22 @@ impl PlatformHttpTransport {
         Self {
             client,
             extra_ca_pems: Arc::default(),
+            allow_cross_origin_redirects: false,
             session: None,
         }
     }
     pub fn with_extra_ca_pems(mut self, pems: Vec<Vec<u8>>) -> Self {
         self.extra_ca_pems = pems.into();
+        self
+    }
+    /// Allows following redirects across origins (default: `false`, same-origin only).
+    ///
+    /// Even when enabled, ambiguous/backslash URLs and HTTPS-to-HTTP downgrades are rejected,
+    /// `HttpPolicy::validate_request` still runs on every hop, sensitive headers
+    /// (`Authorization`, `Cookie`, `Proxy-Authorization`) are stripped on cross-origin hops,
+    /// and session cookie jars are neither injected into nor updated from foreign origins.
+    pub fn allow_cross_origin_redirects(mut self, allow: bool) -> Self {
+        self.allow_cross_origin_redirects = allow;
         self
     }
     fn run(
@@ -144,7 +185,8 @@ impl PlatformHttpTransport {
             .as_ref()
             .map_or(&local as &dyn CookieStore, |(_, jar)| jar.as_ref());
         let mut req = request.clone();
-        let mut url = ParsedUrl::parse(&req.url).map_err(Error::Network)?;
+        let initial_url = ParsedUrl::parse(&req.url).map_err(Error::Network)?;
+        let mut url = initial_url.clone();
         if req.url.contains('\\') {
             return Err(network("ambiguous URL"));
         }
@@ -155,8 +197,10 @@ impl PlatformHttpTransport {
         req.max_redirects = 0;
         loop {
             check(cancel, Ok(()))?;
+            let is_initial_origin = same_origin(&url, &initial_url);
             let original_headers = req.headers.len();
-            if !crate::has_header(&req.headers, "cookie")
+            if is_initial_origin
+                && !crate::has_header(&req.headers, "cookie")
                 && let Some(value) = format_cookie_header(&jar.cookies_for_url(&url))
             {
                 req.headers.push(("Cookie".into(), value));
@@ -191,13 +235,15 @@ impl PlatformHttpTransport {
             let start = cookies.len();
             headers.retain(|(name, value)| {
                 if name.eq_ignore_ascii_case("set-cookie") {
-                    cookies.push(value.clone());
+                    if is_initial_origin {
+                        cookies.push(value.clone());
+                    }
                     false
                 } else {
                     true
                 }
             });
-            if cookies.len() > start {
+            if is_initial_origin && cookies.len() > start {
                 jar.store_set_cookies(&url, &cookies[start..]);
             }
             let header = |name: &str| {
@@ -213,7 +259,12 @@ impl PlatformHttpTransport {
                 remaining = remaining
                     .checked_sub(1)
                     .ok_or_else(|| network("redirect limit exceeded"))?;
-                url = redirect(&url, location)?;
+                let next_url = redirect(&url, location, self.allow_cross_origin_redirects)?;
+                if !same_origin(&url, &next_url) {
+                    req.headers
+                        .retain(|(name, _)| !is_sensitive_redirect_header(name));
+                }
+                url = next_url;
                 req.url = url.raw.clone();
                 if (status == 303 && req.method != HttpMethod::Head)
                     || (matches!(status, 301 | 302) && req.method == HttpMethod::Post)

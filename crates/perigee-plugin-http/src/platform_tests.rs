@@ -203,3 +203,119 @@ fn incomplete_body_and_excess_metadata_fail_closed() {
     );
     assert_eq!(fake.seen.lock().unwrap().len(), 1);
 }
+
+#[test]
+fn cross_origin_redirects_opt_in_strips_credentials_isolates_cookies_and_enforces_policy() {
+    let fake = Arc::new(Client {
+        heads: Mutex::new(VecDeque::from([
+            PlatformHttpHead {
+                status: 302,
+                headers: vec![
+                    (
+                        "Location".into(),
+                        "https://cdn.test:8443/v1/../releases/pack.bin?sig=ok".into(),
+                    ),
+                    ("Set-Cookie".into(), "sid=origin; Path=/".into()),
+                ],
+            },
+            PlatformHttpHead {
+                status: 200,
+                headers: vec![
+                    ("Content-Length".into(), "4".into()),
+                    ("Set-Cookie".into(), "tracker=foreign; Path=/".into()),
+                ],
+            },
+        ])),
+        chunks: Mutex::new(VecDeque::from([vec![1, 2], vec![3, 4]])),
+        ..Client::default()
+    });
+    let jar = Arc::new(MemoryCookieStore::default());
+    jar.store_set_cookies(
+        &ParsedUrl::parse("https://cdn.test:8443/").unwrap(),
+        &["existing=foreign; Path=/".into()],
+    );
+    let policy = crate::DefaultHttpPolicy {
+        allow_hosts: vec!["a.test".into(), "cdn.test".into()],
+        ..Default::default()
+    };
+    let transport = PlatformHttpTransport::new(fake.clone())
+        .allow_cross_origin_redirects(true)
+        .bind_session(Arc::new(policy), jar.clone())
+        .unwrap();
+
+    let mut req = request();
+    req.method = HttpMethod::Get;
+    req.body.clear();
+    req.headers = vec![
+        ("Authorization".into(), "Bearer top-secret".into()),
+        ("Proxy-Authorization".into(), "Basic c2VjcmV0".into()),
+        ("Cookie".into(), "manual=1".into()),
+        ("Accept".into(), "application/octet-stream".into()),
+    ];
+
+    let response = transport.execute(&req, &CancelFlag::new()).unwrap();
+    assert_eq!(
+        response.final_url,
+        "https://cdn.test:8443/releases/pack.bin?sig=ok"
+    );
+    assert_eq!(response.body, [1, 2, 3, 4]);
+
+    let seen = fake.seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].url, "https://a.test/x/login");
+    assert_eq!(
+        seen[1].url,
+        "https://cdn.test:8443/releases/pack.bin?sig=ok"
+    );
+    // Sensitive headers stripped and jar cookies NOT injected on foreign origin.
+    assert_eq!(
+        seen[1].headers,
+        [("Accept".into(), "application/octet-stream".into())]
+    );
+    // Jar keeps origin cookie and pre-existing entry, but rejects foreign hop's Set-Cookie.
+    let jar_names: Vec<String> = jar.export_all().into_iter().map(|c| c.name).collect();
+    assert!(jar_names.contains(&"sid".to_owned()));
+    assert!(!jar_names.contains(&"tracker".to_owned()));
+    // Response does not expose foreign Set-Cookie as session cookie.
+    assert!(
+        response
+            .headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+            .all(|(_, v)| !v.contains("tracker=foreign"))
+    );
+}
+
+#[test]
+fn cross_origin_redirects_still_reject_downgrades_backslashes_and_disallowed_hosts() {
+    // Protocol downgrade and backslash/ambiguous URLs remain rejected even when opted in.
+    for location in [
+        "http://cdn.test/pack.bin",
+        "http://a.test/downgrade",
+        "https://cdn.test\\@a.test/evil",
+        "/\\evil.test/pack.bin",
+        "file:///etc/passwd",
+    ] {
+        let fake = client(location);
+        let transport = PlatformHttpTransport::new(fake.clone()).allow_cross_origin_redirects(true);
+        assert!(
+            transport.execute(&request(), &CancelFlag::new()).is_err(),
+            "expected redirect `{location}` to be rejected"
+        );
+        assert_eq!(fake.seen.lock().unwrap().len(), 1);
+    }
+
+    // Policy allow_hosts still blocks disallowed cross-origin redirect targets.
+    let fake = client("https://disallowed.test/pack.bin");
+    let jar = Arc::new(MemoryCookieStore::default());
+    let policy = crate::DefaultHttpPolicy {
+        allow_hosts: vec!["a.test".into()],
+        ..Default::default()
+    };
+    let transport = PlatformHttpTransport::new(fake.clone())
+        .allow_cross_origin_redirects(true)
+        .bind_session(Arc::new(policy), jar)
+        .unwrap();
+    assert!(transport.execute(&request(), &CancelFlag::new()).is_err());
+    assert_eq!(fake.seen.lock().unwrap().len(), 1);
+}
