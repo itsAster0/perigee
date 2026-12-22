@@ -2935,5 +2935,71 @@ class ViewRendererTest {
         assertEquals(4, fakeSelStart)
         assertEquals(4, fakeSelEnd)
         assertEquals(1, emitted.size)
+
+        // Scroll drag tracker: screen-coord deltas stay monotonic even when the view shifts up by
+        // collapsing a sibling header, sub-pixel deltas accumulate without stalling, and pointer
+        // handoff resets cleanly with zero jump.
+        val drag = ViewScrollDragTracker()
+        drag.beginPointer(pointerId = 0, screenX = 100f, screenY = 500f)
+        var scrolledY = 0
+        var headerOffset = 0
+        // Simulate 5 monotonic upward moves of 0.4px each (would stall with naive roundToInt()).
+        for (step in 1..5) {
+            val fingerScreenY = 500f - step * 0.4f
+            val (rawDx, rawDy) = drag.rawDelta(100f, fingerScreenY)
+            assertTrue(rawDy > 0f, "screen-space dy must stay positive on upward drag")
+            val (_, intDy) = drag.consumeIntDelta(rawDx, rawDy)
+            scrolledY += intDy
+            // Even when a sibling header collapses and shifts the scroll view's top by -intDy,
+            // screen coordinates are unaffected, so the next delta never flips sign.
+            headerOffset = (headerOffset + intDy).coerceIn(0, 64)
+        }
+        assertEquals(2, scrolledY)
+        assertEquals(2, headerOffset)
+        // Pointer handoff to finger #1 at a different screen Y produces zero jump.
+        drag.beginPointer(pointerId = 1, screenX = 120f, screenY = 300f)
+        assertEquals(1, drag.activePointerId)
+        val (handoffDx, handoffDy) = drag.rawDelta(120f, 290f)
+        assertEquals(0f, handoffDx)
+        assertEquals(10f, handoffDy)
+
+        // Layout-clamp scroll changes must not notify observers or emit a non-zero user dy.
+        val clampedDispatch = resolveScrollChangeDispatch(
+            axis = dev.perigee.builtins.generated.ScrollAxis.Vertical,
+            l = 0,
+            t = 400,
+            oldl = 0,
+            oldt = 464,
+            density = 2f,
+            clamping = true,
+        )
+        assertFalse(clampedDispatch.notifyObservers)
+        assertEquals(0, clampedDispatch.observerDyPx)
+        assertTrue(clampedDispatch.emitOnScroll)
+        assertEquals(0.0, clampedDispatch.dxDp)
+        assertEquals(0.0, clampedDispatch.dyDp)
+
+        val userDispatch = resolveScrollChangeDispatch(
+            axis = dev.perigee.builtins.generated.ScrollAxis.Vertical,
+            l = 0,
+            t = 464,
+            oldl = 0,
+            oldt = 400,
+            density = 2f,
+            clamping = false,
+        )
+        assertTrue(userDispatch.notifyObservers)
+        assertEquals(64, userDispatch.observerDyPx)
+        assertTrue(userDispatch.emitOnScroll)
+        assertEquals(32.0, userDispatch.dyDp)
+
+        // Organic shapes on leaf PerigeeCanvasGroup (childCount == 0) must skip dispatchDraw child clip.
+        val organicShared = SharedProps(shape = dev.perigee.api.ShapeKind.Cookie9)
+        assertFalse(needsCanvasChildClip(childCount = 0, sharedProps = organicShared, outlineClipActive = false, shapeMorphActive = false))
+        assertFalse(needsCanvasChildClip(childCount = 0, sharedProps = organicShared, outlineClipActive = false, shapeMorphActive = true))
+        assertTrue(needsCanvasChildClip(childCount = 1, sharedProps = organicShared, outlineClipActive = false, shapeMorphActive = false))
+        assertFalse(needsCanvasChildClip(childCount = 0, sharedProps = SharedProps(clip = true), outlineClipActive = false, shapeMorphActive = false))
+        assertTrue(needsCanvasChildClip(childCount = 1, sharedProps = SharedProps(clip = true), outlineClipActive = false, shapeMorphActive = false))
+        assertFalse(needsCanvasChildClip(childCount = 1, sharedProps = SharedProps(clip = true), outlineClipActive = true, shapeMorphActive = false))
     }
 }

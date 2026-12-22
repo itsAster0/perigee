@@ -536,14 +536,24 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
             }
         }
         lastActiveNodeId = nextActiveId
-        syncActiveVisibility()
         if (activeChildIndex in 0 until childCount) {
             lastActiveView = getChildAt(activeChildIndex)
         }
         if (pendingTransitionForward != null && activeChildIndex in 0 until childCount) {
             consumePendingTransition()
         }
+        syncActiveVisibility()
         handler.sync(node, backDispatcher, attached = isAttachedToWindow)
+    }
+
+    override fun onChildrenSynced() {
+        if (activeChildIndex in 0 until childCount) {
+            lastActiveView = getChildAt(activeChildIndex)
+        }
+        if (pendingTransitionForward != null && activeChildIndex in 0 until childCount) {
+            consumePendingTransition()
+        }
+        syncActiveVisibility()
     }
 
     private fun clearPopOverlay() {
@@ -601,8 +611,8 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
         val outgoing = if (prevIdx in 0 until childCount && prevIdx != activeChildIndex) getChildAt(prevIdx) else null
         animatingView = incoming
         outgoingView = outgoing
-        incoming.visibility = View.VISIBLE
-        outgoing?.visibility = View.VISIBLE
+        if (incoming.visibility != View.VISIBLE) incoming.visibility = View.VISIBLE
+        if (outgoing != null && outgoing.visibility != View.VISIBLE) outgoing.visibility = View.VISIBLE
         val basePopBounds = popDrawable?.copyBounds()
         if (popDrawable != null) {
             runCatching { overlay.add(popDrawable) }
@@ -698,12 +708,6 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
         return super.onKeyUp(keyCode, event)
     }
 
-    override fun layoutManagedChildren(parentWidth: Int) {
-        syncActiveVisibility()
-        super.layoutManagedChildren(parentWidth)
-        consumePendingTransition()
-    }
-
     private fun applyPredictiveProgress(progress: Float) {
         predictiveProgress = progress
         val activeIdx = activeChildIndex.coerceIn(0, (childCount - 1).coerceAtLeast(0))
@@ -713,7 +717,7 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
         val dir = if (rtlMirror) -1f else 1f
         val w = width.toFloat()
         if (progress > 0f && underView != null) {
-            underView.visibility = View.VISIBLE
+            if (underView.visibility != View.VISIBLE) underView.visibility = View.VISIBLE
             underView.translationX = -w * 0.12f * (1f - progress) * dir
             val s = 0.95f + 0.05f * progress
             underView.scaleX = s
@@ -721,7 +725,7 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
             underView.alpha = (0.85f + 0.15f * progress).coerceIn(0f, 1f)
         } else if (underView != null && underView !== outgoingView) {
             resetTransitionView(underView)
-            if (activeIdx != underIdx) underView.visibility = View.GONE
+            if (activeIdx != underIdx && underView.visibility != View.GONE) underView.visibility = View.GONE
         }
         if (activeView != null) {
             activeView.translationX = progress * w * 0.18f * dir
@@ -735,7 +739,7 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
         if (childCount <= 1) {
             for (i in 0 until childCount) {
                 val child = getChildAt(i)
-                child.visibility = View.VISIBLE
+                if (child.visibility != View.VISIBLE) child.visibility = View.VISIBLE
                 if (child !== animatingView && child !== outgoingView) {
                     if (predictiveProgress == 0f) resetTransitionView(child)
                 }
@@ -744,10 +748,20 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
         }
         val activeIdx = activeChildIndex.coerceIn(0, childCount - 1)
         val underIdx = if (predictiveProgress > 0f && activeIdx > 0) activeIdx - 1 else -1
+        val pendingOutgoingIdx = if (pendingTransitionForward != null && previousChildIndex in 0 until childCount) {
+            previousChildIndex
+        } else {
+            -1
+        }
         for (i in 0 until childCount) {
             val child = getChildAt(i)
-            val keepVisible = i == activeIdx || i == underIdx || child === outgoingView || child === animatingView
-            child.visibility = if (keepVisible) View.VISIBLE else View.GONE
+            val keepVisible = i == activeIdx ||
+                i == underIdx ||
+                i == pendingOutgoingIdx ||
+                child === outgoingView ||
+                child === animatingView
+            val desired = if (keepVisible) View.VISIBLE else View.GONE
+            if (child.visibility != desired) child.visibility = desired
             if (!keepVisible) {
                 resetTransitionView(child)
             } else if (child !== animatingView && child !== outgoingView && predictiveProgress == 0f) {

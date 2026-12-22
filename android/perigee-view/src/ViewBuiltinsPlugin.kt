@@ -1133,6 +1133,130 @@ internal object ViewButtonBinding : ViewComponentBinding<ButtonProps> {
 }
 
 /**
+ * Window-coordinate touch drag tracker with sub-pixel remainder accumulation and multi-touch
+ * pointer handoff. Shared by [PerigeeScrollView] and [PerigeePagerView] so view-position shifts
+ * during layout (e.g. collapsing sibling headers) never invert drag deltas, and sub-pixel moves
+ * on high-refresh displays accumulate instead of truncating to zero.
+ */
+internal class ViewScrollDragTracker {
+    var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
+        private set
+    var lastScreenX: Float = 0f
+        private set
+    var lastScreenY: Float = 0f
+        private set
+    var remainderX: Float = 0f
+        private set
+    var remainderY: Float = 0f
+        private set
+
+    fun beginPointer(pointerId: Int, screenX: Float, screenY: Float) {
+        activePointerId = pointerId
+        lastScreenX = screenX
+        lastScreenY = screenY
+        remainderX = 0f
+        remainderY = 0f
+    }
+
+    fun resetAnchor(screenX: Float, screenY: Float) {
+        lastScreenX = screenX
+        lastScreenY = screenY
+        remainderX = 0f
+        remainderY = 0f
+    }
+
+    fun reset() {
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        remainderX = 0f
+        remainderY = 0f
+    }
+
+    /** Raw finger displacement (`last - current`) in screen pixels since the last sample. */
+    fun rawDelta(screenX: Float, screenY: Float): Pair<Float, Float> {
+        val rawDx = lastScreenX - screenX
+        val rawDy = lastScreenY - screenY
+        lastScreenX = screenX
+        lastScreenY = screenY
+        return rawDx to rawDy
+    }
+
+    /**
+     * Accumulates fractional pixel deltas and returns integer pixels to scroll, preserving the
+     * fractional remainder for subsequent `ACTION_MOVE` events.
+     */
+    fun consumeIntDelta(rawDx: Float, rawDy: Float): Pair<Int, Int> {
+        val totalX = rawDx + remainderX
+        val totalY = rawDy + remainderY
+        val intX = totalX.roundToInt()
+        val intY = totalY.roundToInt()
+        remainderX = totalX - intX
+        remainderY = totalY - intY
+        return intX to intY
+    }
+}
+
+internal data class ScrollChangeDispatch(
+    val notifyObservers: Boolean,
+    val observerDyPx: Int,
+    val emitOnScroll: Boolean,
+    val dxDp: Double,
+    val dyDp: Double,
+)
+
+internal fun resolveScrollChangeDispatch(
+    axis: ScrollAxis,
+    l: Int,
+    t: Int,
+    oldl: Int,
+    oldt: Int,
+    density: Float,
+    clamping: Boolean,
+): ScrollChangeDispatch {
+    val moved = l != oldl || t != oldt
+    if (clamping) {
+        return ScrollChangeDispatch(
+            notifyObservers = false,
+            observerDyPx = 0,
+            emitOnScroll = moved,
+            dxDp = 0.0,
+            dyDp = 0.0,
+        )
+    }
+    val scale = density.coerceAtLeast(0.01f).toDouble()
+    return ScrollChangeDispatch(
+        notifyObservers = axis == ScrollAxis.Vertical && t != oldt,
+        observerDyPx = t - oldt,
+        emitOnScroll = moved,
+        dxDp = (l - oldl) / scale,
+        dyDp = (t - oldt) / scale,
+    )
+}
+
+private fun motionEventScreenX(event: MotionEvent, pointerIndex: Int): Float =
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+        event.getRawX(pointerIndex)
+    } else {
+        event.getX(pointerIndex) + (event.rawX - event.x)
+    }
+
+private fun motionEventScreenY(event: MotionEvent, pointerIndex: Int): Float =
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+        event.getRawY(pointerIndex)
+    } else {
+        event.getY(pointerIndex) + (event.rawY - event.y)
+    }
+
+private fun addMotionEventInScreenCoords(tracker: VelocityTracker, event: MotionEvent) {
+    val copy = MotionEvent.obtain(event)
+    try {
+        copy.offsetLocation(event.rawX - event.x, event.rawY - event.y)
+        tracker.addMovement(copy)
+    } finally {
+        copy.recycle()
+    }
+}
+
+/**
  * Pure Android [ViewGroup] scroll container owning its own scroll offset and native [OverScroller]
  * fling physics, placing children inside [contentGroup] at `Place.content`.
  */
@@ -1149,9 +1273,9 @@ open class PerigeeScrollView(
     private val minFlingVelocity = ViewConfiguration.get(context).scaledMinimumFlingVelocity
     private val maxFlingVelocity = ViewConfiguration.get(context).scaledMaximumFlingVelocity
     private var velocityTracker: VelocityTracker? = null
-    private var lastTouchX: Float = 0f
-    private var lastTouchY: Float = 0f
+    private val dragTracker = ViewScrollDragTracker()
     private var dragging: Boolean = false
+    private var clampingScrollOffset: Boolean = false
 
     private var sharedProps: SharedProps = SharedProps()
     private var themeScope: ViewTheme? = null
@@ -1516,6 +1640,9 @@ open class PerigeeScrollView(
         refreshTransitionAnimator = null
         stopRefreshMorph()
         glide.cancel()
+        recycleVelocityTracker()
+        dragTracker.reset()
+        dragging = false
         super.onDetachedFromWindow()
     }
 
@@ -1580,7 +1707,12 @@ open class PerigeeScrollView(
         val targetX = if (scrollAxis == ScrollAxis.Horizontal) scrollX.coerceIn(0, maxScrollX()) else 0
         val targetY = if (scrollAxis == ScrollAxis.Vertical) scrollY.coerceIn(0, maxScrollY()) else 0
         if (targetX != scrollX || targetY != scrollY) {
-            scrollTo(targetX, targetY)
+            clampingScrollOffset = true
+            try {
+                scrollTo(targetX, targetY)
+            } finally {
+                clampingScrollOffset = false
+            }
         }
     }
 
@@ -1611,13 +1743,22 @@ open class PerigeeScrollView(
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
         super.onScrollChanged(l, t, oldl, oldt)
         applyStickyOffsets()
-        if (scrollAxis == ScrollAxis.Vertical && t != oldt) {
-            forEachScrollObserver(this) { it.onContentScrolled(t - oldt, t) }
+        val dispatch = resolveScrollChangeDispatch(
+            axis = scrollAxis,
+            l = l,
+            t = t,
+            oldl = oldl,
+            oldt = oldt,
+            density = hostDensity,
+            clamping = clampingScrollOffset,
+        )
+        if (dispatch.notifyObservers) {
+            forEachScrollObserver(this) { it.onContentScrolled(dispatch.observerDyPx, t) }
         }
         val cb = onScrollCallback
-        if (cb != null && (l != oldl || t != oldt)) {
+        if (cb != null && dispatch.emitOnScroll) {
             val scale = hostDensity.coerceAtLeast(0.01f).toDouble()
-            cb(l / scale, t / scale, (l - oldl) / scale, (t - oldt) / scale)
+            cb(l / scale, t / scale, dispatch.dxDp, dispatch.dyDp)
         }
     }
 
@@ -1683,51 +1824,146 @@ open class PerigeeScrollView(
         activeStickyViews.addAll(currentStickyViews)
     }
 
+    private fun obtainVelocityTracker(): VelocityTracker =
+        velocityTracker ?: VelocityTracker.obtain().also { velocityTracker = it }
+
+    private fun handleSecondaryPointerUp(event: MotionEvent) {
+        val pointerIndex = event.actionIndex
+        val pointerId = event.getPointerId(pointerIndex)
+        if (pointerId == dragTracker.activePointerId) {
+            val newIndex = if (pointerIndex == 0) 1 else 0
+            if (newIndex < event.pointerCount) {
+                dragTracker.beginPointer(
+                    pointerId = event.getPointerId(newIndex),
+                    screenX = motionEventScreenX(event, newIndex),
+                    screenY = motionEventScreenY(event, newIndex),
+                )
+            } else {
+                dragTracker.reset()
+            }
+        }
+    }
+
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
-        when (ev.actionMasked) {
+        val action = ev.actionMasked
+        if (action == MotionEvent.ACTION_MOVE && dragging) {
+            return true
+        }
+        when (action) {
             MotionEvent.ACTION_DOWN -> {
                 if (!scroller.isFinished) scroller.abortAnimation()
                 glide.cancel()
-                lastTouchX = ev.x
-                lastTouchY = ev.y
+                val tracker = obtainVelocityTracker()
+                tracker.clear()
+                addMotionEventInScreenCoords(tracker, ev)
+                dragTracker.beginPointer(
+                    pointerId = ev.getPointerId(0),
+                    screenX = motionEventScreenX(ev, 0),
+                    screenY = motionEventScreenY(ev, 0),
+                )
                 dragging = false
             }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                velocityTracker?.let { addMotionEventInScreenCoords(it, ev) }
+                val idx = ev.actionIndex
+                dragTracker.beginPointer(
+                    pointerId = ev.getPointerId(idx),
+                    screenX = motionEventScreenX(ev, idx),
+                    screenY = motionEventScreenY(ev, idx),
+                )
+            }
             MotionEvent.ACTION_MOVE -> {
-                val dx = abs(ev.x - lastTouchX)
-                val dy = abs(ev.y - lastTouchY)
+                velocityTracker?.let { addMotionEventInScreenCoords(it, ev) }
+                val pointerIndex = ev.findPointerIndex(dragTracker.activePointerId)
+                if (pointerIndex < 0) return false
+                val sx = motionEventScreenX(ev, pointerIndex)
+                val sy = motionEventScreenY(ev, pointerIndex)
+                val dx = abs(sx - dragTracker.lastScreenX)
+                val dy = abs(sy - dragTracker.lastScreenY)
                 val shouldScroll = if (scrollAxis == ScrollAxis.Horizontal) {
                     dx > touchSlop && dx > dy && maxScrollX() > 0
                 } else {
-                    val canPullRefresh = onRefreshCallback != null && scrollY == 0 && (ev.y - lastTouchY) > touchSlop
+                    val canPullRefresh = onRefreshCallback != null && scrollY == 0 && (sy - dragTracker.lastScreenY) > touchSlop
                     dy > touchSlop && dy > dx && (maxScrollY() > 0 || canPullRefresh)
                 }
                 if (shouldScroll) {
                     dragging = true
-                    lastTouchX = ev.x
-                    lastTouchY = ev.y
+                    dragTracker.resetAnchor(sx, sy)
+                    parent?.requestDisallowInterceptTouchEvent(true)
                     return true
                 }
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dragging = false
+            MotionEvent.ACTION_POINTER_UP -> {
+                velocityTracker?.let { addMotionEventInScreenCoords(it, ev) }
+                handleSecondaryPointerUp(ev)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                dragging = false
+                dragTracker.reset()
+                recycleVelocityTracker()
+            }
         }
         return dragging
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val tracker = velocityTracker ?: VelocityTracker.obtain().also { velocityTracker = it }
-        tracker.addMovement(event)
-        when (event.actionMasked) {
+        val action = event.actionMasked
+        val tracker = obtainVelocityTracker()
+        when (action) {
             MotionEvent.ACTION_DOWN -> {
                 if (!scroller.isFinished) scroller.abortAnimation()
-                lastTouchX = event.x
-                lastTouchY = event.y
+                glide.cancel()
+                tracker.clear()
+                addMotionEventInScreenCoords(tracker, event)
+                dragTracker.beginPointer(
+                    pointerId = event.getPointerId(0),
+                    screenX = motionEventScreenX(event, 0),
+                    screenY = motionEventScreenY(event, 0),
+                )
+                dragging = false
+                return true
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                addMotionEventInScreenCoords(tracker, event)
+                val idx = event.actionIndex
+                dragTracker.beginPointer(
+                    pointerId = event.getPointerId(idx),
+                    screenX = motionEventScreenX(event, idx),
+                    screenY = motionEventScreenY(event, idx),
+                )
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                val rawDx = lastTouchX - event.x
-                val rawDy = lastTouchY - event.y
-                lastTouchX = event.x
-                lastTouchY = event.y
+                addMotionEventInScreenCoords(tracker, event)
+                var pointerIndex = event.findPointerIndex(dragTracker.activePointerId)
+                if (pointerIndex < 0) {
+                    if (event.pointerCount <= 0) return true
+                    pointerIndex = 0
+                    dragTracker.beginPointer(
+                        pointerId = event.getPointerId(0),
+                        screenX = motionEventScreenX(event, 0),
+                        screenY = motionEventScreenY(event, 0),
+                    )
+                    return true
+                }
+                val sx = motionEventScreenX(event, pointerIndex)
+                val sy = motionEventScreenY(event, pointerIndex)
+                if (!dragging) {
+                    val dx = abs(sx - dragTracker.lastScreenX)
+                    val dy = abs(sy - dragTracker.lastScreenY)
+                    val shouldStart = if (scrollAxis == ScrollAxis.Horizontal) {
+                        dx > touchSlop && dx > dy && maxScrollX() > 0
+                    } else {
+                        val canPullRefresh = onRefreshCallback != null && scrollY == 0 && (sy - dragTracker.lastScreenY) > touchSlop
+                        dy > touchSlop && dy > dx && (maxScrollY() > 0 || canPullRefresh)
+                    }
+                    if (!shouldStart) return true
+                    dragging = true
+                    dragTracker.resetAnchor(sx, sy)
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
+                val (rawDx, rawDy) = dragTracker.rawDelta(sx, sy)
                 if (scrollAxis == ScrollAxis.Vertical && onRefreshCallback != null && scrollY == 0 && (rawDy < 0f || pullingToRefresh)) {
                     val thresholdPx = PULL_TO_REFRESH_THRESHOLD_DP * hostDensity
                     rawPullPx = (rawPullPx - rawDy * PULL_TO_REFRESH_DRAG_MULTIPLIER).coerceIn(0f, thresholdPx * 3f)
@@ -1751,15 +1987,20 @@ open class PerigeeScrollView(
                     invalidate()
                     if (pullingToRefresh) return true
                 }
-                val dx = rawDx.roundToInt()
-                val dy = rawDy.roundToInt()
+                val (dx, dy) = dragTracker.consumeIntDelta(rawDx, rawDy)
                 val nextX = if (scrollAxis == ScrollAxis.Horizontal) (scrollX + dx).coerceIn(0, maxScrollX()) else 0
                 val nextY = if (scrollAxis == ScrollAxis.Vertical) (scrollY + dy).coerceIn(0, maxScrollY()) else 0
                 scrollTo(nextX, nextY)
                 onScrollPositionChanged(moving = true)
                 return true
             }
+            MotionEvent.ACTION_POINTER_UP -> {
+                addMotionEventInScreenCoords(tracker, event)
+                handleSecondaryPointerUp(event)
+                return true
+            }
             MotionEvent.ACTION_UP -> {
+                addMotionEventInScreenCoords(tracker, event)
                 if (pullingToRefresh) {
                     val thresholdPx = PULL_TO_REFRESH_THRESHOLD_DP * hostDensity
                     val fraction = computePullToRefreshFraction(rawPullPx, thresholdPx)
@@ -1788,20 +2029,29 @@ open class PerigeeScrollView(
                         )
                     }
                     recycleVelocityTracker()
+                    dragTracker.reset()
                     dragging = false
                     invalidate()
                     return true
                 }
-                tracker.computeCurrentVelocity(1000, maxFlingVelocity.toFloat())
-                val vx = if (scrollAxis == ScrollAxis.Horizontal) (-tracker.xVelocity).roundToInt() else 0
-                val vy = if (scrollAxis == ScrollAxis.Vertical) (-tracker.yVelocity).roundToInt() else 0
-                if (abs(vx) >= minFlingVelocity || abs(vy) >= minFlingVelocity) {
-                    scroller.fling(scrollX, scrollY, vx, vy, 0, maxScrollX(), 0, maxScrollY())
-                    postInvalidateOnAnimation()
+                if (dragging) {
+                    tracker.computeCurrentVelocity(1000, maxFlingVelocity.toFloat())
+                    val pid = dragTracker.activePointerId
+                    val xVel = if (pid != MotionEvent.INVALID_POINTER_ID) tracker.getXVelocity(pid) else tracker.xVelocity
+                    val yVel = if (pid != MotionEvent.INVALID_POINTER_ID) tracker.getYVelocity(pid) else tracker.yVelocity
+                    val vx = if (scrollAxis == ScrollAxis.Horizontal) (-xVel).roundToInt() else 0
+                    val vy = if (scrollAxis == ScrollAxis.Vertical) (-yVel).roundToInt() else 0
+                    if (abs(vx) >= minFlingVelocity || abs(vy) >= minFlingVelocity) {
+                        scroller.fling(scrollX, scrollY, vx, vy, 0, maxScrollX(), 0, maxScrollY())
+                        postInvalidateOnAnimation()
+                    } else {
+                        onScrollPositionChanged(moving = false)
+                    }
                 } else {
                     onScrollPositionChanged(moving = false)
                 }
                 recycleVelocityTracker()
+                dragTracker.reset()
                 dragging = false
                 return true
             }
@@ -1814,6 +2064,7 @@ open class PerigeeScrollView(
                     refreshScale = 0f
                 }
                 recycleVelocityTracker()
+                dragTracker.reset()
                 dragging = false
                 onScrollPositionChanged(moving = false)
                 invalidate()
@@ -2119,8 +2370,7 @@ class PerigeePagerView(
     private val minFlingVelocity = ViewConfiguration.get(context).scaledMinimumFlingVelocity
     private val maxFlingVelocity = ViewConfiguration.get(context).scaledMaximumFlingVelocity
     private var velocityTracker: VelocityTracker? = null
-    private var lastTouchX: Float = 0f
-    private var lastTouchY: Float = 0f
+    private val dragTracker = ViewScrollDragTracker()
     private var dragging: Boolean = false
     private var scrubbing = false
     private var activePage: Int = 0
@@ -2150,6 +2400,10 @@ class PerigeePagerView(
 
     override fun onDetachedFromWindow() {
         scrubbing = false
+        velocityTracker?.recycle()
+        velocityTracker = null
+        dragTracker.reset()
+        dragging = false
         ViewPagerLinks.forget(this)
         super.onDetachedFromWindow()
     }
@@ -2317,18 +2571,62 @@ class PerigeePagerView(
         publishPosition()
     }
 
+    private fun obtainVelocityTracker(): VelocityTracker =
+        velocityTracker ?: VelocityTracker.obtain().also { velocityTracker = it }
+
+    private fun handleSecondaryPointerUp(event: MotionEvent) {
+        val pointerIndex = event.actionIndex
+        val pointerId = event.getPointerId(pointerIndex)
+        if (pointerId == dragTracker.activePointerId) {
+            val newIndex = if (pointerIndex == 0) 1 else 0
+            if (newIndex < event.pointerCount) {
+                dragTracker.beginPointer(
+                    pointerId = event.getPointerId(newIndex),
+                    screenX = motionEventScreenX(event, newIndex),
+                    screenY = motionEventScreenY(event, newIndex),
+                )
+            } else {
+                dragTracker.reset()
+            }
+        }
+    }
+
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
         if (!props.userScrollEnabled || contentGroup.childCount <= 1) return false
-        when (ev.actionMasked) {
+        val action = ev.actionMasked
+        if (action == MotionEvent.ACTION_MOVE && dragging) {
+            return true
+        }
+        when (action) {
             MotionEvent.ACTION_DOWN -> {
                 if (!scroller.isFinished) scroller.abortAnimation()
-                lastTouchX = ev.x
-                lastTouchY = ev.y
+                val tracker = obtainVelocityTracker()
+                tracker.clear()
+                addMotionEventInScreenCoords(tracker, ev)
+                dragTracker.beginPointer(
+                    pointerId = ev.getPointerId(0),
+                    screenX = motionEventScreenX(ev, 0),
+                    screenY = motionEventScreenY(ev, 0),
+                )
                 dragging = false
             }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                velocityTracker?.let { addMotionEventInScreenCoords(it, ev) }
+                val idx = ev.actionIndex
+                dragTracker.beginPointer(
+                    pointerId = ev.getPointerId(idx),
+                    screenX = motionEventScreenX(ev, idx),
+                    screenY = motionEventScreenY(ev, idx),
+                )
+            }
             MotionEvent.ACTION_MOVE -> {
-                val dx = abs(ev.x - lastTouchX)
-                val dy = abs(ev.y - lastTouchY)
+                velocityTracker?.let { addMotionEventInScreenCoords(it, ev) }
+                val pointerIndex = ev.findPointerIndex(dragTracker.activePointerId)
+                if (pointerIndex < 0) return false
+                val sx = motionEventScreenX(ev, pointerIndex)
+                val sy = motionEventScreenY(ev, pointerIndex)
+                val dx = abs(sx - dragTracker.lastScreenX)
+                val dy = abs(sy - dragTracker.lastScreenY)
                 val shouldIntercept = if (props.axis == PagerAxis.Horizontal) {
                     dx > touchSlop && dx > dy
                 } else {
@@ -2336,55 +2634,120 @@ class PerigeePagerView(
                 }
                 if (shouldIntercept) {
                     dragging = true
-                    lastTouchX = ev.x
-                    lastTouchY = ev.y
+                    dragTracker.resetAnchor(sx, sy)
                     parent?.requestDisallowInterceptTouchEvent(true)
                     return true
                 }
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> dragging = false
+            MotionEvent.ACTION_POINTER_UP -> {
+                velocityTracker?.let { addMotionEventInScreenCoords(it, ev) }
+                handleSecondaryPointerUp(ev)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                dragging = false
+                dragTracker.reset()
+                velocityTracker?.recycle()
+                velocityTracker = null
+            }
         }
         return dragging
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!props.userScrollEnabled || contentGroup.childCount <= 1) return false
-        val tracker = velocityTracker ?: VelocityTracker.obtain().also { velocityTracker = it }
-        tracker.addMovement(event)
-        when (event.actionMasked) {
+        val action = event.actionMasked
+        val tracker = obtainVelocityTracker()
+        when (action) {
             MotionEvent.ACTION_DOWN -> {
                 if (!scroller.isFinished) scroller.abortAnimation()
-                lastTouchX = event.x
-                lastTouchY = event.y
+                tracker.clear()
+                addMotionEventInScreenCoords(tracker, event)
+                dragTracker.beginPointer(
+                    pointerId = event.getPointerId(0),
+                    screenX = motionEventScreenX(event, 0),
+                    screenY = motionEventScreenY(event, 0),
+                )
+                dragging = false
+                return true
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                addMotionEventInScreenCoords(tracker, event)
+                val idx = event.actionIndex
+                dragTracker.beginPointer(
+                    pointerId = event.getPointerId(idx),
+                    screenX = motionEventScreenX(event, idx),
+                    screenY = motionEventScreenY(event, idx),
+                )
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                val dx = (lastTouchX - event.x).roundToInt()
-                val dy = (lastTouchY - event.y).roundToInt()
-                lastTouchX = event.x
-                lastTouchY = event.y
+                addMotionEventInScreenCoords(tracker, event)
+                var pointerIndex = event.findPointerIndex(dragTracker.activePointerId)
+                if (pointerIndex < 0) {
+                    if (event.pointerCount <= 0) return true
+                    pointerIndex = 0
+                    dragTracker.beginPointer(
+                        pointerId = event.getPointerId(0),
+                        screenX = motionEventScreenX(event, 0),
+                        screenY = motionEventScreenY(event, 0),
+                    )
+                    return true
+                }
+                val sx = motionEventScreenX(event, pointerIndex)
+                val sy = motionEventScreenY(event, pointerIndex)
+                if (!dragging) {
+                    val dx = abs(sx - dragTracker.lastScreenX)
+                    val dy = abs(sy - dragTracker.lastScreenY)
+                    val shouldStart = if (props.axis == PagerAxis.Horizontal) {
+                        dx > touchSlop && dx > dy
+                    } else {
+                        dy > touchSlop && dy > dx
+                    }
+                    if (!shouldStart) return true
+                    dragging = true
+                    dragTracker.resetAnchor(sx, sy)
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    return true
+                }
+                val (rawDx, rawDy) = dragTracker.rawDelta(sx, sy)
+                val (dx, dy) = dragTracker.consumeIntDelta(rawDx, rawDy)
                 val maxOff = maxScrollOffsetPx()
                 val nx = if (props.axis == PagerAxis.Horizontal) (scrollX + dx).coerceIn(0, maxOff) else 0
                 val ny = if (props.axis == PagerAxis.Vertical) (scrollY + dy).coerceIn(0, maxOff) else 0
                 scrollTo(nx, ny)
                 return true
             }
+            MotionEvent.ACTION_POINTER_UP -> {
+                addMotionEventInScreenCoords(tracker, event)
+                handleSecondaryPointerUp(event)
+                return true
+            }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                addMotionEventInScreenCoords(tracker, event)
+                val wasDragging = dragging
+                val pid = dragTracker.activePointerId
                 tracker.computeCurrentVelocity(1000, maxFlingVelocity.toFloat())
                 val pos = if (props.axis == PagerAxis.Horizontal) scrollX else scrollY
-                val vel = if (props.axis == PagerAxis.Horizontal) -tracker.xVelocity else -tracker.yVelocity
-                val target = computeSnappedPage(
-                    scrollPosPx = pos,
-                    pageStridePx = pageStridePx(),
-                    velocityPxPerSec = vel,
-                    minFlingVelocity = minFlingVelocity,
-                    currentPage = activePage,
-                    pageCount = contentGroup.childCount,
-                )
+                val vel = if (props.axis == PagerAxis.Horizontal) {
+                    -(if (pid != MotionEvent.INVALID_POINTER_ID) tracker.getXVelocity(pid) else tracker.xVelocity)
+                } else {
+                    -(if (pid != MotionEvent.INVALID_POINTER_ID) tracker.getYVelocity(pid) else tracker.yVelocity)
+                }
                 velocityTracker?.recycle()
                 velocityTracker = null
+                dragTracker.reset()
                 dragging = false
-                snapToPage(target, animate = true, notify = true)
+                if (wasDragging) {
+                    val target = computeSnappedPage(
+                        scrollPosPx = pos,
+                        pageStridePx = pageStridePx(),
+                        velocityPxPerSec = vel,
+                        minFlingVelocity = minFlingVelocity,
+                        currentPage = activePage,
+                        pageCount = contentGroup.childCount,
+                    )
+                    snapToPage(target, animate = true, notify = true)
+                }
                 return true
             }
         }

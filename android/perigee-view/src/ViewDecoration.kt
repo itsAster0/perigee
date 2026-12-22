@@ -991,6 +991,7 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
                 }
                 addViewInLayout(view, index, lp, true)
             }
+            onChildrenSynced()
             childrenLayoutDirty = true
             requestLayout()
             return
@@ -1060,6 +1061,7 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
                         }
                     }
                 }
+                onChildrenSynced()
                 if (layoutDirty) {
                     childrenLayoutDirty = true
                     requestLayout()
@@ -1117,11 +1119,15 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
             }
         }
 
+        onChildrenSynced()
         if (layoutDirty) {
             childrenLayoutDirty = true
             requestLayout()
         }
     }
+
+    /** Hook invoked outside `onLayout` whenever child views are added, removed, or reordered. */
+    protected open fun onChildrenSynced() = Unit
 
     /** Updates child order and direct pixel rects in place, avoiding `requestLayout()` if unchanged. */
     internal fun syncChildren(
@@ -1158,6 +1164,7 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
                         layoutDirty = true
                     }
                 }
+                onChildrenSynced()
                 if (layoutDirty) {
                     childrenLayoutDirty = true
                     requestLayout()
@@ -1207,6 +1214,7 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
             }
         }
 
+        onChildrenSynced()
         if (layoutDirty) {
             childrenLayoutDirty = true
             requestLayout()
@@ -1390,8 +1398,13 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
     }
 
     override fun dispatchDraw(canvas: Canvas) {
-        val needsOrganicClip = shapeMorphFrom != null || (sharedProps.shape != ShapeKind.Rect && sharedProps.shape != ShapeKind.Pill)
-        val useCanvasClip = needsOrganicClip || (sharedProps.clip && !outlineClipActive)
+        val count = childCount
+        val useCanvasClip = needsCanvasChildClip(
+            childCount = count,
+            sharedProps = sharedProps,
+            outlineClipActive = outlineClipActive,
+            shapeMorphActive = shapeMorphFrom != null,
+        )
         val save = if (useCanvasClip) {
             canvas.save().also {
                 BoxDecorationPainter.shared.applyClip(
@@ -1413,7 +1426,6 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
         // Viewport frustum culling for large containers (e.g. 200+ eager cards inside a ScrollView):
         // skip calling `drawChild` on completely offscreen children so scroll/palette/bulk updates
         // only record and draw the visible viewport slice instead of all 200+ offscreen subtrees.
-        val count = childCount
         if (count > 16 && canvas.getClipBounds(sharedDrawClipRect)) {
             val margin = (48f * hostDensity).toInt()
             val clipLeft = sharedDrawClipRect.left - margin
@@ -1454,4 +1466,16 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
             )
         }
     }
+}
+
+internal fun needsCanvasChildClip(
+    childCount: Int,
+    sharedProps: SharedProps,
+    outlineClipActive: Boolean,
+    shapeMorphActive: Boolean,
+): Boolean {
+    if (childCount <= 0) return false
+    val needsOrganicClip = shapeMorphActive ||
+        (sharedProps.shape != ShapeKind.Rect && sharedProps.shape != ShapeKind.Pill)
+    return needsOrganicClip || (sharedProps.clip && !outlineClipActive)
 }
