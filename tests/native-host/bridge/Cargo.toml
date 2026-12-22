@@ -1,0 +1,31 @@
+[workspace]
+
+[package]
+name = "perigee-bridge"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+perigee-builtins = { path = "../../../crates/perigee-builtins" }
+perigee-core = { path = "../../../crates/perigee-core" }
+perigee-ffi = { path = "../../../crates/perigee-ffi" }
+perigee-luau = { path = "../../../crates/perigee-luau" }
+perigee-pack = { path = "../../../crates/perigee-pack" }
+perigee-types = { path = "../../../crates/perigee-types" }
+perigee-sdk = { path = "../../../crates/perigee-sdk" }
+perigee-plugin-background = { path = "../../../crates/perigee-plugin-background" }
+perigee-plugin-notifications = { path = "../../../crates/perigee-plugin-notifications" }
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+panic = "unwind"
+# Line tables for the symbol archive. The shipped library is stripped.
+debug = 1
+
+[patch.crates-io]
+luau0-src = { path = "../../../vendor/luau0-src" }

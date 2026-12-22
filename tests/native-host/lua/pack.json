@@ -1,0 +1,1 @@
+{ "id": "jobs", "entry": "job.luau", "grants": ["background.use", "notifications.use"] }

@@ -546,3 +546,216 @@ macro_rules! platform_notifications {
         }
     };
 }
+
+/// Select OS scheduling and a renderer-free job runner in the app bridge.
+#[macro_export]
+macro_rules! platform_background {
+    () => {
+        pub mod platform_background {
+            use perigee_core::{
+                BatchSink, EngineBuilder, GrantSet, HeadlessRequest, MountEvent, MountId, Observer,
+                SinkError, SystemClock,
+            };
+            use perigee_ffi::{PerigeeHostError, export};
+            use perigee_plugin_background::{
+                BackgroundPlugin, Outcome, Scheduler,
+                modules::background::{ListResult, ListResultItem, RegisterArgs},
+                valid_name,
+            };
+            use perigee_types::{
+                Clock, Env, ModuleFault, Value,
+                text::{MeasureError, TextMetrics, TextPort, TextRequest},
+                wire::Target,
+            };
+            use std::{
+                sync::{Arc, mpsc::RecvTimeoutError},
+                time::Duration,
+            };
+
+            #[boltffi::data]
+            #[derive(Clone)]
+            pub struct ScheduledJob {
+                pub id: String,
+                pub handler: String,
+                pub input: String,
+                pub network: bool,
+                pub interval_ms: i64,
+                pub delay_ms: i64,
+            }
+            #[boltffi::data]
+            #[derive(Clone)]
+            pub struct JobRecord {
+                pub id: String,
+                pub handler: String,
+                pub network: bool,
+                pub interval_ms: i64,
+                pub last_ms: i64,
+                pub result: String,
+                pub error: String,
+                pub scheduled: bool,
+            }
+            #[boltffi::data]
+            #[derive(Clone)]
+            pub struct JobOutcome {
+                pub result: String,
+                pub error: String,
+            }
+            impl From<Outcome> for JobOutcome {
+                fn from(o: Outcome) -> Self {
+                    Self {
+                        result: o.result.into(),
+                        error: o.error.into(),
+                    }
+                }
+            }
+            #[export]
+            pub trait PlatformBackground: Send + Sync {
+                fn schedule(&self, job: ScheduledJob) -> Result<bool, PerigeeHostError>;
+                fn cancel(&self, id: String) -> Result<bool, PerigeeHostError>;
+                fn records(&self) -> Result<Vec<JobRecord>, PerigeeHostError>;
+            }
+            #[export]
+            pub trait PlatformJobControl: Send + Sync {
+                fn stopped(&self) -> Result<bool, PerigeeHostError>;
+            }
+            pub struct HostScheduler(pub Arc<dyn PlatformBackground>);
+            fn unavailable(_: PerigeeHostError) -> ModuleFault {
+                ModuleFault::unavailable("scheduler unavailable")
+            }
+            impl Scheduler for HostScheduler {
+                fn register(&self, a: RegisterArgs) -> Result<bool, ModuleFault> {
+                    self.0
+                        .schedule(ScheduledJob {
+                            id: a.id,
+                            handler: a.handler,
+                            input: a.input.unwrap_or_default(),
+                            network: a.network.unwrap_or_default(),
+                            interval_ms: a.interval_ms.unwrap_or_default() as i64,
+                            delay_ms: a.delay_ms.unwrap_or_default() as i64,
+                        })
+                        .map_err(unavailable)
+                }
+                fn cancel(&self, id: String) -> Result<bool, ModuleFault> {
+                    self.0.cancel(id).map_err(unavailable)
+                }
+                fn list(&self) -> Result<ListResult, ModuleFault> {
+                    let records = self.0.records().map_err(unavailable)?;
+                    if records.len() > 8 {
+                        return Err(ModuleFault::limit("job records"));
+                    }
+                    Ok(records
+                        .into_iter()
+                        .map(|r| ListResultItem {
+                            id: r.id,
+                            handler: r.handler,
+                            network: r.network,
+                            interval_ms: r.interval_ms as f64,
+                            last_ms: r.last_ms as f64,
+                            result: r.result,
+                            error: r.error,
+                            scheduled: r.scheduled,
+                        })
+                        .collect())
+                }
+            }
+
+            struct NoUi;
+            impl Observer for NoUi {
+                fn notify(&self, _: MountId, _: MountEvent) {}
+            }
+            impl BatchSink for NoUi {
+                fn deliver(&self, _: Target, _: Vec<u8>) -> Result<(), SinkError> {
+                    Err(SinkError)
+                }
+            }
+            impl TextPort for NoUi {
+                fn measure(&self, _: &TextRequest) -> Result<TextMetrics, MeasureError> {
+                    Err(MeasureError::Unavailable)
+                }
+            }
+
+            /// Called on an OS worker. The app supplies a fresh builder without a renderer
+            /// and the grants still authorized for this handler. Stop and join before returning.
+            pub fn run(
+                builder: EngineBuilder,
+                job: ScheduledJob,
+                hash: &str,
+                grants: GrantSet,
+                deadline_ms: u64,
+                control: &dyn PlatformJobControl,
+            ) -> JobOutcome {
+                let stopped = || control.stopped().unwrap_or(true);
+                if !valid_name(&job.id)
+                    || !valid_name(&job.handler)
+                    || job.input.len() > 4096
+                    || !(1..=300_000).contains(&deadline_ms)
+                {
+                    return Outcome::failure("invalid_argument").into();
+                }
+                if stopped() {
+                    return Outcome::retry("cancelled").into();
+                }
+                let clock = Arc::new(SystemClock::new());
+                let (plugin, rx) = BackgroundPlugin::invocation();
+                let Ok(engine) = builder
+                    .plugin(plugin)
+                    .text_port(Arc::new(NoUi))
+                    .observer(Arc::new(NoUi))
+                    .batch_sink(Arc::new(NoUi))
+                    .clock(clock.clone())
+                    .build()
+                else {
+                    return Outcome::failure("configuration").into();
+                };
+                let Ok(bundle) = engine.handle().load_bundle(&Default::default()) else {
+                    return Outcome::failure("bundle").into();
+                };
+                if bundle.hash().to_string() != hash {
+                    return Outcome::failure("incompatible").into();
+                }
+                let input = Value::record([
+                    ("id", Value::Str(job.id)),
+                    ("handler", Value::Str(job.handler)),
+                    ("input", Value::Str(job.input)),
+                ]);
+                let req = HeadlessRequest::new(bundle, Env::default())
+                    .input(input)
+                    .grants(grants)
+                    .deadline_ms(deadline_ms);
+                if stopped() {
+                    return Outcome::retry("cancelled").into();
+                }
+                let Ok(id) = engine.handle().start_headless(req) else {
+                    return Outcome::retry("busy").into();
+                };
+                let Ok(running) = engine.spawn() else {
+                    return Outcome::retry("unavailable").into();
+                };
+                let outcome = loop {
+                    if stopped() {
+                        break Outcome::retry("cancelled");
+                    }
+                    let left = deadline_ms.saturating_sub(clock.monotonic_ms());
+                    if left == 0 {
+                        break Outcome::failure("deadline");
+                    }
+                    match rx.recv_timeout(Duration::from_millis(left.min(100))) {
+                        Ok(o) => break o,
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => break Outcome::failure("engine"),
+                    }
+                };
+                if outcome.error == "cancelled" || outcome.error == "deadline" {
+                    let _ = running.handle.cancel_headless(id);
+                } else {
+                    let _ = running.handle.dispose_headless(id);
+                }
+                running.handle.stop();
+                if running.thread.join().is_err() {
+                    return Outcome::failure("engine").into();
+                }
+                outcome.into()
+            }
+        }
+    };
+}

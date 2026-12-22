@@ -57,3 +57,5 @@ fn picker_enforces_size_and_cancellation() {
 }
 
 perigee_ffi::platform_notifications!();
+
+perigee_ffi::platform_background!();

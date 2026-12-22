@@ -1,0 +1,19 @@
+package dev.perigee.background
+
+import kotlin.test.*
+
+class JobsTest {
+    @Test fun stopDoesNotReleaseTheRunningSlot() {
+        val runs = Runs()
+        val first = assertNotNull(runs.begin(7))
+        assertNull(runs.begin(7))
+        runs.stop(7)
+        assertTrue(first.stopped)
+        assertNull(runs.begin(7))
+        runs.end(7, first)
+        val next = assertNotNull(runs.begin(7))
+        runs.end(7, first)
+        assertNull(runs.begin(7))
+        assertFalse(next.stopped)
+    }
+}

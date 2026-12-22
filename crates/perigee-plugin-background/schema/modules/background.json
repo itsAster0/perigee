@@ -1,0 +1,89 @@
+{
+  "module": "@perigee/background",
+  "version": "1.0",
+  "doc": "OS scheduled jobs",
+  "grants": [
+    "background.use"
+  ],
+  "limits": {
+    "max_arg_bytes": 8192,
+    "max_result_bytes": 32768,
+    "default_timeout_ms": 35000
+  },
+  "ops": [
+    {
+      "id": 1,
+      "name": "register",
+      "mode": "async",
+      "grants": [
+        "background.manage"
+      ],
+      "doc": "Creates or replaces a job. Omit interval_ms for one execution.",
+      "args": {
+        "id": "string",
+        "handler": "string",
+        "input": {
+          "optional": "string"
+        },
+        "network": {
+          "optional": "bool"
+        },
+        "interval_ms": {
+          "optional": "number"
+        },
+        "delay_ms": {
+          "optional": "number"
+        }
+      },
+      "result": "bool"
+    },
+    {
+      "id": 2,
+      "name": "cancel",
+      "mode": "async",
+      "grants": [
+        "background.manage"
+      ],
+      "doc": "Removes a schedule and stops live work.",
+      "args": {
+        "id": "string"
+      },
+      "result": "bool"
+    },
+    {
+      "id": 3,
+      "name": "list",
+      "mode": "async",
+      "grants": [
+        "background.manage"
+      ],
+      "doc": "Lists schedules and the last result for each.",
+      "args": {},
+      "result": {
+        "list": {
+          "record": {
+            "id": "string",
+            "handler": "string",
+            "interval_ms": "number",
+            "network": "bool",
+            "last_ms": "number",
+            "result": "string",
+            "error": "string",
+            "scheduled": "bool"
+          }
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "finish",
+      "mode": "sync",
+      "grants": [],
+      "doc": "Ends this headless job with success, retry or failure.",
+      "args": {
+        "result": "string"
+      },
+      "result": "bool"
+    }
+  ]
+}

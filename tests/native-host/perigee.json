@@ -1,0 +1,6 @@
+{
+  "id": "native-host",
+  "targets": { "android": { "renderer": "@perigee/view" }, "ios": { "renderer": "@perigee/uikit" } },
+  "packs": ["lua"],
+  "plugins": ["../../crates/perigee-builtins", "../../crates/perigee-plugin-notifications", "../../crates/perigee-plugin-background"]
+}

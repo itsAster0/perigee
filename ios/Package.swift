@@ -8,6 +8,7 @@ let package = Package(
         .macOS(.v14),
     ],
     products: [
+        .library(name: "PerigeeBackground", targets: ["PerigeeBackground"]),
         .library(name: "PerigeeNotifications", targets: ["PerigeeNotifications"]),
         .library(
             name: "PerigeeAPI",
@@ -19,6 +20,8 @@ let package = Package(
         ),
     ],
     targets: [
+        .target(name: "PerigeeBackground", dependencies: ["PerigeeAPI"]),
+        .testTarget(name: "PerigeeBackgroundTests", dependencies: ["PerigeeBackground"]),
         .target(name: "PerigeeNotifications", dependencies: ["PerigeeAPI"]),
         .testTarget(name: "PerigeeNotificationsTests", dependencies: ["PerigeeNotifications"]),
         .target(

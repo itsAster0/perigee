@@ -1,0 +1,37 @@
+[package]
+name = "perigee-bridge"
+crate = "perigee-bridge"
+
+[targets.apple]
+enabled = true
+output = "../../../build/jobs-apple"
+
+[targets.apple.swift]
+module_name = "PerigeeBridge"
+ffi_module_name = "PerigeeBridgeFFI"
+output = "../../../build/jobs-swift"
+tools_version = "5.10"
+error_style = "throwing"
+
+[targets.android]
+output = "../../../build/jobs/android"
+min_sdk = 28
+ndk_version = "28.2.13676358"
+architectures = ["arm64"]
+
+[targets.android.kotlin]
+package = "dev.perigee.boltffi.generated"
+output = "../android/src/generated"
+library_name = "perigee_bridge"
+desktop_loader = "none"
+
+[targets.android.pack]
+output = "../android/jniLibs"
+
+[targets.android.link]
+export_c_symbols = false
+extra_args = ["-Wl,--build-id=sha1", "-Wl,-z,defs", "-lc++_static", "-lc++abi"]
+
+[targets.android.debug_symbols]
+enabled = true
+output = "../../../build/jobs/symbols"

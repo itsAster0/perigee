@@ -117,3 +117,97 @@ body="Open to read", route="inbox", params={section="new"}})`. Optional
 `at_ms` is Unix time in milliseconds. Posting the same ID replaces it.
 Check the returned boolean. Use `cancel({id="news"})` to retire an ID.
 Reuse up to 48 IDs and channels. Params allow 16 string pairs, 1 KiB total.
+
+## Background jobs
+
+Select `crates/perigee-plugin-background`, add it, `perigee-types` and
+`perigee-core` to the bridge and invoke `perigee_ffi::platform_background!()`.
+Include the matching optional HostBackground source with the generated
+bindings. For the UI engine accept `Arc<dyn platform_background::PlatformBackground>`
+as `scheduler` and register
+`BackgroundPlugin::new(Arc::new(platform_background::HostScheduler(scheduler)))`.
+Construct the native HostBackground with the process jobs instance and the
+verified hash of the job bundle. Use a separate instance per bundle version.
+Declare `@perigee/background` 1.0 and grant the controlling pack
+`background.use` and `background.manage`.
+
+From a UI task, await `bg.register({id="news", handler="refresh", network=true,
+interval_ms=14400000, input="new"})`. Check the boolean. The same ID replaces
+a schedule. For one execution omit the interval and optionally pass
+`delay_ms`. The minimum periodic interval is 15 minutes. The maximum delay
+or interval is 365 days. Use at most eight fixed IDs per app. IDs and handler
+names allow 1–64 ASCII letters, digits, dots, underscores and hyphens. Input
+is a UTF-8 string up to 4096 bytes. Keep secrets out of persisted schedules.
+Await `bg.list()` for schedule state and the last completion time in Unix
+milliseconds, result and safe error code. Completed one-offs keep their last
+record until replacement or `bg.cancel({id="news"})`. Await cancellation too.
+
+Use the public bridge in [the fixture](../tests/native-host/bridge/src/lib.rs)
+as a starting point. Its worker export takes a ScheduledJob, pinned hash,
+PlatformJobControl and selected service clients. Build a fresh engine with
+`renderer: None`, shared process Admission and the job bundle provider.
+Pass the builder, job, hash, current explicit GrantSet, deadline in milliseconds
+(1–300000) and control to `platform_background::run`. It installs the
+invocation plugin, checks the verified hash, starts one owned headless context
+and joins the engine on exit. A changed bundle returns `incompatible`.
+Register again after validating the new handler. Allow only the grants
+needed by the handler, including `background.use` to finish. Recheck user
+authorization on wake. Stop active jobs and cancel schedules on logout.
+
+The [strict entry](../tests/native-host/lua/job.luau) dispatches
+`input().handler` through a fixed table, awaits service calls, then calls
+`bg.finish({result="success"})`, `retry` or `failure` once. The empty
+region creates no native nodes. No Activity, scene or frame acknowledgement
+is involved. Stopping retires delivery rights. A remote write may already
+have happened, so keep handlers idempotent.
+
+### Android
+
+Include `perigee-background`. Add `android.permission.RECEIVE_BOOT_COMPLETED`
+and, for network constraints, `android.permission.ACCESS_NETWORK_STATE`.
+Add INTERNET separately if the app uses the network. Under application add
+
+```xml
+<service android:name="dev.perigee.background.BackgroundService"
+    android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true"/>
+```
+
+In Application.onCreate, install one instance with stable, app-reserved
+JobScheduler numbers. The [fixture](../tests/native-host/android/src/MainActivity.kt)
+shows cold startup, including the notification client.
+
+```kotlin
+val jobs = AndroidJobs(this, mapOf("news" to 5570)) { job, hash, run ->
+    val answer = runJob(job.wire(), hash, JobControl(run), HostNotifications(notices))
+    Outcome(answer.result, answer.error)
+}
+jobs.install()
+```
+
+Jobs are persisted across reboot. Android controls timing and backoff.
+JobService requests rescheduling for retry. Failure and success both finish
+the current execution without requesting a retry. The next periodic run remains.
+
+### iOS
+
+Link PerigeeBackground. Enable Background Modes → Background processing,
+add `processing` to UIBackgroundModes and list each full identifier in
+BGTaskSchedulerPermittedIdentifiers. Retain one instance and call install
+once in application launch before returning from didFinishLaunching.
+Handle a false return as a configuration error.
+
+```swift
+let jobs = BackgroundJobs(slots: ["news": "org.example.app.news"]) { job, hash, run in
+    do {
+        let answer = try runJob(job: job.wire(), hash: hash, control: JobControl(run),
+                                notifications: notifications)
+        return Outcome(answer.result, error: answer.error)
+    } catch { return Outcome("failure", error: "host") }
+}
+let installed = jobs.install()
+```
+
+BGProcessingTaskRequest only sets an earliest start and network requirement.
+The OS chooses whether and when to run. There is no guaranteed interval.
+Periodic and retry requests are submitted again on completion. A retry reports
+an unsuccessful execution. Expiration signals cancellation to the worker.
