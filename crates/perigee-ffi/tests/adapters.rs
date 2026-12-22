@@ -55,3 +55,5 @@ fn picker_enforces_size_and_cancellation() {
     ));
     assert_eq!(picker.pick(&request, &AtomicBool::new(true)), Ok(None));
 }
+
+perigee_ffi::platform_notifications!();

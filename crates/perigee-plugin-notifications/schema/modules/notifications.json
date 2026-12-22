@@ -1,0 +1,81 @@
+{
+  "module": "@perigee/notifications",
+  "version": "1.0",
+  "doc": "Local notifications",
+  "grants": [
+    "notifications.use"
+  ],
+  "limits": {
+    "max_arg_bytes": 8192,
+    "max_result_bytes": 32768,
+    "default_timeout_ms": 35000
+  },
+  "ops": [
+    {
+      "id": 1,
+      "name": "status",
+      "mode": "async",
+      "grants": [],
+      "doc": "Reads notification authorization.",
+      "args": {},
+      "result": "string"
+    },
+    {
+      "id": 2,
+      "name": "request",
+      "mode": "async",
+      "grants": [],
+      "doc": "Requests authorization in a UI context.",
+      "args": {},
+      "result": "string"
+    },
+    {
+      "id": 3,
+      "name": "channel",
+      "mode": "async",
+      "grants": [],
+      "doc": "Creates a named Android channel. Harmless on iOS.",
+      "args": {
+        "id": "string",
+        "name": "string"
+      },
+      "result": "bool"
+    },
+    {
+      "id": 4,
+      "name": "post",
+      "mode": "async",
+      "grants": [],
+      "doc": "Replaces the same ID. Optional at_ms is Unix time in milliseconds.",
+      "args": {
+        "id": "string",
+        "channel": "string",
+        "title": "string",
+        "body": "string",
+        "route": {
+          "optional": "string"
+        },
+        "params": {
+          "optional": {
+            "map": "string"
+          }
+        },
+        "at_ms": {
+          "optional": "number"
+        }
+      },
+      "result": "bool"
+    },
+    {
+      "id": 5,
+      "name": "cancel",
+      "mode": "async",
+      "grants": [],
+      "doc": "Cancels both pending and displayed notifications.",
+      "args": {
+        "id": "string"
+      },
+      "result": "bool"
+    }
+  ]
+}

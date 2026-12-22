@@ -3,6 +3,7 @@ modules:
   - android/perigee-api
   - android/perigee-boltffi
   - android/perigee-compose
+  - android/perigee-notifications
   - android/perigee-view
   - samples/cards/android
   - samples/cards/checks

@@ -1,0 +1,16 @@
+product:
+  type: kmp/lib
+  platforms: [android]
+
+settings:
+  android:
+    namespace: dev.perigee.notifications
+    minSdk: 28
+  kotlin:
+    allWarningsAsErrors: true
+  jvm:
+    jdk:
+      version: 26
+
+dependencies:
+  - ../perigee-api: exported

@@ -480,3 +480,69 @@ macro_rules! platform_http {
         }
     };
 }
+
+/// Local notifications selected by the app bridge.
+#[macro_export]
+macro_rules! platform_notifications {
+    () => {
+        pub mod platform_notifications {
+            use perigee_ffi::{PerigeeHostError, export};
+            use perigee_plugin_notifications::{
+                Notifications,
+                modules::notifications::{ChannelArgs, PostArgs},
+            };
+            use perigee_types::ModuleFault;
+            use std::sync::Arc;
+
+            #[boltffi::data]
+            #[derive(Clone)]
+            pub struct LocalNotification {
+                pub id: String,
+                pub channel: String,
+                pub title: String,
+                pub body: String,
+                pub at_ms: i64,
+                pub route: String,
+                pub keys: Vec<String>,
+                pub values: Vec<String>,
+            }
+            #[export]
+            pub trait PlatformNotifications: Send + Sync {
+                fn permission(&self, prompt: bool) -> Result<String, PerigeeHostError>;
+                fn channel(&self, id: String, name: String) -> Result<bool, PerigeeHostError>;
+                fn post(&self, notice: LocalNotification) -> Result<bool, PerigeeHostError>;
+                fn cancel(&self, id: String) -> Result<bool, PerigeeHostError>;
+            }
+            pub struct HostNotifications(pub Arc<dyn PlatformNotifications>);
+            fn unavailable(_: PerigeeHostError) -> ModuleFault {
+                ModuleFault::unavailable("notifications unavailable")
+            }
+            impl Notifications for HostNotifications {
+                fn permission(&self, prompt: bool) -> Result<String, ModuleFault> {
+                    self.0.permission(prompt).map_err(unavailable)
+                }
+                fn channel(&self, a: ChannelArgs) -> Result<bool, ModuleFault> {
+                    self.0.channel(a.id, a.name).map_err(unavailable)
+                }
+                fn post(&self, a: PostArgs) -> Result<bool, ModuleFault> {
+                    let (keys, values) = a.params.unwrap_or_default().into_iter().unzip();
+                    self.0
+                        .post(LocalNotification {
+                            id: a.id,
+                            channel: a.channel,
+                            title: a.title,
+                            body: a.body,
+                            at_ms: a.at_ms.unwrap_or_default() as i64,
+                            route: a.route.unwrap_or_default(),
+                            keys,
+                            values,
+                        })
+                        .map_err(unavailable)
+                }
+                fn cancel(&self, id: String) -> Result<bool, ModuleFault> {
+                    self.0.cancel(id).map_err(unavailable)
+                }
+            }
+        }
+    };
+}
