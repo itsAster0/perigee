@@ -382,11 +382,17 @@ per frame. Under reduced motion everything goes straight to its end state.
   and moves the old and new content together. Number keys choose the direction themselves.
 - **Style.** `transition_repeat` loops between the plain look and the style. `transition_layout`
   animates new bounds. `pulse_key` plays `pulse` once each time it changes.
-- **Gestures.** `Tabs` and `Segmented` with `follow` track the `Pager` with that `pager_id` through a
-  drag. `Tabs({ hide_on_scroll = "follow" })` moves the bar with the content. The bar
-  then lies over the content, so end the content with room for it. A `Snackbar` can be swiped away.
-- **Programmatic scrolling.** Advance `scroll_to_seq` on `Scroll` or `List` to go to
-  `scroll_to_index` or `scroll_to_y` once. In a `List` the index counts mounted rows.
+- **Gestures.** `Tabs` and `Segmented` with `follow` track the fractional position of the `Pager`
+  with that `pager_id` on the same surface. Dragging the tab pill scrubs that pager.
+  `Tabs` reserves the bar height by default (`bar_scroll = "fixed"`). With `"exit_always"`,
+  content runs under the bar. The bar follows vertical scrolling one for one, snaps hidden
+  at halfway and returns on selection change. Leave room for it at the end of the content.
+  A `Snackbar` can be swiped away.
+- **Programmatic scrolling.** Create `local scroller = ui.scroller()` and pass it to `Scroll` or `List`
+  as `controller = scroller`. Call `scroller.to({ y = 120 })` (or `x` for horizontal scrolling),
+  `scroller.to({ index = 2 })` or `scroller.to_top()`. Indices start at zero and count only
+  mounted rows in a `List`. A request before mount places the content without animation.
+  Later requests animate unless you pass `animated = false` or call `scroller.to_top(false)`.
 - **Values.** `Progress` animates its value unless `animate` is false. `Text({ roll = true })` rolls
   the digits that change in a single line.
 

@@ -88,14 +88,18 @@ final class MotionTests: XCTestCase {
         XCTAssertEqual(RollPlan.number("\u{2212}1,234.5 kg"), -1234.5)
     }
 
+    func testScrubProjectsVelocityAndClampsToTheTabRange() {
+        XCTAssertEqual(scrubTarget(position: 1.2, velocity: 4, count: 4), 2)
+        XCTAssertEqual(scrubTarget(position: 0.4, velocity: -6, count: 4), 0)
+        XCTAssertEqual(scrubTarget(position: 2.6, velocity: 10, count: 4), 3)
+    }
+
     func testABarFollowsTheContentAndSettlesOnOneSide() {
-        var bar = HideOnScroll()
-        XCTAssertEqual(bar.scrolled(0.25, offset: 2), 0.25)
-        XCTAssertEqual(bar.scrolled(0.5, offset: 2.5), 0.75)
-        XCTAssertEqual(bar.rest(offset: 2.5), 1)
-        XCTAssertEqual(bar.scrolled(-0.1, offset: 0), 0)
-        bar.scrolled(0.8, offset: 0.8)
-        XCTAssertEqual(bar.rest(offset: 0.8), 0, "near the top there is always a bar")
+        XCTAssertEqual(barCoverage(0.25, delta: 0.5, offset: 0.75), 0.75)
+        XCTAssertEqual(barCoverage(0.75, delta: 0.5, offset: 2), 1)
+        XCTAssertEqual(barCoverage(0.75, delta: -0.1, offset: 0), 0)
+        XCTAssertEqual(barRest(0.49, offset: 1), 0)
+        XCTAssertEqual(barRest(0.5, offset: 0.5), 1)
     }
 
     func testASwipeTakesTheMessageAwayByDistanceOrSpeed() {
@@ -111,7 +115,7 @@ import UIKit
 
 /// The parts that need a window and a display link.
 final class MotionUIKitTests: XCTestCase {
-    private enum Kind: UInt16 { case view = 1, text, tabs, segmented, pager, scroll, progress, snackbar }
+    private enum Kind: UInt16 { case view = 1, text, tabs, segmented, pager, scroll, progress, snackbar, list }
 
     private let target = Target(surface: 1, mountGeneration: 1, attachment: 1)
     private var window: UIWindow!
@@ -120,7 +124,7 @@ final class MotionUIKitTests: XCTestCase {
     private var revision: UInt64 = 1
 
     private func mount(_ nodes: [NodeRecord], reducedMotion: Bool = false) throws {
-        let names = ["view", "text", "tabs", "segmented", "pager", "scroll", "progress", "snackbar"]
+        let names = ["view", "text", "tabs", "segmented", "pager", "scroll", "progress", "snackbar", "list"]
         engine = FakeEngine(components: names.map {
             ComponentChoice(name: "@perigee/\($0)", control: "@perigee/uikit-\($0)")
         })
@@ -298,30 +302,94 @@ final class MotionUIKitTests: XCTestCase {
         XCTAssertTrue(pill.isHidden)
     }
 
+    func testTabsOnlyFollowTheOuterPager() throws {
+        try mount([
+            node(1, .tabs, in: nil, screen, [1: .string("a"), 2: .string("a|b"), 11: .string("outer")]),
+            node(2, .pager, in: 1, screen, [5: .string("outer")]),
+            node(3, .view, in: 2, screen), node(4, .view, in: 2, screen),
+            node(5, .pager, in: 3, screen, [5: .string("inner")]),
+            node(6, .view, in: 5, screen), node(7, .view, in: 5, screen),
+        ])
+        window.layoutIfNeeded()
+        let tabs = try XCTUnwrap(try view(1) as? PerigeeTabsView)
+        let outer = try XCTUnwrap(try view(2) as? PerigeePagerView)
+        let inner = try XCTUnwrap(try view(5) as? PerigeePagerView)
+        inner.contentOffset.x = 400
+        XCTAssertEqual(tabs.tabBar.selectedItem?.tag, 0)
+        let linked = try XCTUnwrap(PagerLinks.shared.pager(for: tabs))
+        XCTAssertTrue(linked === outer)
+        linked.scrub(to: 0.75)
+        outer.layoutIfNeeded()
+        XCTAssertEqual(outer.contentOffset.x, 300, accuracy: 0.5)
+        XCTAssertEqual(tabs.tabBar.selectedItem?.tag, 1)
+        inner.contentOffset.x = 0
+        XCTAssertEqual(PagerLinks.shared.position(for: tabs), 0.75)
+        XCTAssertEqual(tabs.tabBar.selectedItem?.tag, 1)
+        linked.finishScrub(at: 1, animated: false)
+        XCTAssertEqual(outer.contentOffset.x, 400, accuracy: 0.5)
+    }
+
+    func testListIndexCountsMountedRowsFromTheWindowOrigin() throws {
+        try mount([
+            node(1, .list, in: nil, screen, [
+                5: .number(4000), 6: .number(1200), 11: .string("index:1:1"), 12: .whole(1),
+            ]),
+            node(2, .view, in: 1, row),
+            node(3, .view, in: 1, nextRow),
+        ])
+        window.layoutIfNeeded()
+        let list = try XCTUnwrap(try view(1) as? PerigeeListView)
+        XCTAssertEqual(list.contentOffset.y + list.adjustedContentInset.top, 1300, accuracy: 0.5)
+        let placed = list.contentOffset.y
+        batch([.set(id: 1, props: [11: .string("index:2:0"), 12: .whole(2)])])
+        window.layoutIfNeeded()
+        XCTAssertEqual(list.contentOffset.y, placed, accuracy: 0.5, "unmounted rows have no position")
+    }
+
+    func testBarTranslationAndHitTestingFollowTheSameSpring() throws {
+        try mount([
+            node(1, .tabs, in: nil, screen, [1: .string("a"), 2: .string("a|b"), 10: .choice(1)]),
+        ], reducedMotion: true)
+        window.layoutIfNeeded()
+        let tabs = try XCTUnwrap(try view(1) as? PerigeeTabsView)
+        let height = tabs.tabBar.bounds.height
+        tabs.contentScrolled(by: height / 2, offset: height / 2)
+        XCTAssertEqual(tabs.tabBar.transform.ty, height / 2, accuracy: 0.01)
+        XCTAssertTrue(tabs.tabBar.isUserInteractionEnabled)
+        tabs.contentSettled(offset: height / 2)
+        XCTAssertEqual(tabs.tabBar.transform.ty, height, accuracy: 0.01)
+        XCTAssertFalse(tabs.tabBar.isUserInteractionEnabled)
+        batch([.set(id: 1, props: [1: .string("b")])])
+        XCTAssertEqual(tabs.tabBar.transform, .identity)
+        XCTAssertTrue(tabs.tabBar.isUserInteractionEnabled)
+    }
+
     func testABarHidesWithTheContentAndScrollRequestsRunOnce() throws {
         try mount([
-            node(1, .tabs, in: nil, screen, [1: .string("a"), 2: .string("a|b"), 12: .choice(1)]),
-            node(2, .scroll, in: 1, screen, content: PxSize(width: 400, height: 4000)),
+            node(1, .tabs, in: nil, screen, [1: .string("a"), 2: .string("a|b"), 10: .choice(1)]),
+            node(2, .scroll, in: 1, screen, [5: .string("y:120:1"), 6: .whole(1)], content: PxSize(width: 400, height: 4000)),
             node(3, .view, in: 2, PxRect(left: 0, top: 0, width: 400, height: 2000)),
             node(4, .view, in: 2, PxRect(left: 0, top: 2000, width: 400, height: 2000)),
         ])
         window.layoutIfNeeded()
         let tabs = try XCTUnwrap(try view(1) as? PerigeeTabsView)
         let scroll = try XCTUnwrap(try view(2) as? UIScrollView)
+        XCTAssertEqual(scroll.contentOffset.y, 120, accuracy: 0.5, "mount places immediately")
+        scroll.contentOffset = .zero
         scroll.contentOffset = CGPoint(x: 0, y: 300)
         scroll.contentOffset = CGPoint(x: 0, y: 320)
         XCTAssertGreaterThan(tabs.tabBar.transform.ty, 0)
         scroll.contentOffset = .zero
         XCTAssertEqual(tabs.tabBar.transform, .identity)
 
-        batch([.set(id: 2, props: [8: .whole(1), 9: .whole(1), 10: .bool(false)])])
+        batch([.set(id: 2, props: [5: .string("index:1:0"), 6: .whole(2)])])
         window.layoutIfNeeded()
         XCTAssertEqual(scroll.contentOffset.y, 2000, accuracy: 0.5)
         scroll.contentOffset = CGPoint(x: 0, y: 100)
-        batch([.set(id: 2, props: [8: .whole(0)])])
+        batch([.set(id: 2, props: [5: .string("index:0:0")])])
         window.layoutIfNeeded()
         XCTAssertEqual(scroll.contentOffset.y, 100, accuracy: 0.5, "only the sequence scrolls")
-        batch([.set(id: 2, props: [7: .number(500), 9: .whole(2), 10: .bool(true)]), .reset(id: 2, prop: 8)])
+        batch([.set(id: 2, props: [5: .string("y:500:1"), 6: .whole(3)])])
         window.layoutIfNeeded()
         wait(1)
         XCTAssertEqual(scroll.contentOffset.y, 500, accuracy: 0.5)

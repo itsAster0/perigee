@@ -1542,14 +1542,6 @@ public struct ListProps: Equatable, Hashable, Sendable {
     public var scrollCommand: String
     /// Monotonic sequence counter triggering scroll_command.
     public var scrollSeq: Int32
-    /// Offset along the scroll axis that the next `scroll_to_seq` goes to.
-    public var scrollToY: Double?
-    /// 0-based mounted row that the next `scroll_to_seq` brings to the leading edge. Wins over `scroll_to_y`.
-    public var scrollToIndex: Int32?
-    /// Advance to scroll once. A value above zero on mount places the content without animating.
-    public var scrollToSeq: Int32
-    /// Whether a programmatic scroll glides or jumps.
-    public var scrollAnimated: Bool
 
     public init(
         estimatedRowHeight: Double = 64.0,
@@ -1563,11 +1555,7 @@ public struct ListProps: Equatable, Hashable, Sendable {
         refreshing: Bool = false,
         stickyIndices: String = "",
         scrollCommand: String = "",
-        scrollSeq: Int32 = 0,
-        scrollToY: Double? = nil,
-        scrollToIndex: Int32? = nil,
-        scrollToSeq: Int32 = 0,
-        scrollAnimated: Bool = true
+        scrollSeq: Int32 = 0
     ) {
         self.estimatedRowHeight = estimatedRowHeight
         self.anchorKey = anchorKey
@@ -1581,10 +1569,6 @@ public struct ListProps: Equatable, Hashable, Sendable {
         self.stickyIndices = stickyIndices
         self.scrollCommand = scrollCommand
         self.scrollSeq = scrollSeq
-        self.scrollToY = scrollToY
-        self.scrollToIndex = scrollToIndex
-        self.scrollToSeq = scrollToSeq
-        self.scrollAnimated = scrollAnimated
     }
 }
 
@@ -1593,7 +1577,7 @@ public struct ListCodec: ComponentCodec {
 
     public let name: String = "@perigee/list"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 4305341798600315604
+    public let fingerprint: UInt64 = 9221616678503576090
     public let initial: ListProps = ListProps()
 
     public init() {}
@@ -1613,10 +1597,6 @@ public struct ListCodec: ComponentCodec {
         case 10: copy.stickyIndices = try value.stringValue()
         case 11: copy.scrollCommand = try value.stringValue()
         case 12: copy.scrollSeq = try value.intValue()
-        case 13: copy.scrollToY = try value.numberValue()
-        case 14: copy.scrollToIndex = try value.intValue()
-        case 15: copy.scrollToSeq = try value.intValue()
-        case 16: copy.scrollAnimated = try value.boolValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1637,10 +1617,6 @@ public struct ListCodec: ComponentCodec {
         case 10: copy.stickyIndices = initial.stickyIndices
         case 11: copy.scrollCommand = initial.scrollCommand
         case 12: copy.scrollSeq = initial.scrollSeq
-        case 13: copy.scrollToY = initial.scrollToY
-        case 14: copy.scrollToIndex = initial.scrollToIndex
-        case 15: copy.scrollToSeq = initial.scrollToSeq
-        case 16: copy.scrollAnimated = initial.scrollAnimated
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2671,14 +2647,6 @@ public struct ScrollProps: Equatable, Hashable, Sendable {
     public var scrollCommand: String
     /// Monotonic sequence counter triggering scroll_command.
     public var scrollSeq: Int32
-    /// Offset along the scroll axis that the next `scroll_to_seq` goes to.
-    public var scrollToY: Double?
-    /// 0-based child that the next `scroll_to_seq` brings to the leading edge. Wins over `scroll_to_y`.
-    public var scrollToIndex: Int32?
-    /// Advance to scroll once. A value above zero on mount places the content without animating.
-    public var scrollToSeq: Int32
-    /// Whether a programmatic scroll glides or jumps.
-    public var scrollAnimated: Bool
 
     public init(
         axis: ScrollAxis = ScrollAxis.vertical,
@@ -2686,11 +2654,7 @@ public struct ScrollProps: Equatable, Hashable, Sendable {
         contentInset: ScrollContentInset = ScrollContentInset.none,
         stickyIndices: String = "",
         scrollCommand: String = "",
-        scrollSeq: Int32 = 0,
-        scrollToY: Double? = nil,
-        scrollToIndex: Int32? = nil,
-        scrollToSeq: Int32 = 0,
-        scrollAnimated: Bool = true
+        scrollSeq: Int32 = 0
     ) {
         self.axis = axis
         self.refreshing = refreshing
@@ -2698,10 +2662,6 @@ public struct ScrollProps: Equatable, Hashable, Sendable {
         self.stickyIndices = stickyIndices
         self.scrollCommand = scrollCommand
         self.scrollSeq = scrollSeq
-        self.scrollToY = scrollToY
-        self.scrollToIndex = scrollToIndex
-        self.scrollToSeq = scrollToSeq
-        self.scrollAnimated = scrollAnimated
     }
 }
 
@@ -2710,7 +2670,7 @@ public struct ScrollCodec: ComponentCodec {
 
     public let name: String = "@perigee/scroll"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 8242386869612634075
+    public let fingerprint: UInt64 = 2180865491966995274
     public let initial: ScrollProps = ScrollProps()
 
     public init() {}
@@ -2724,10 +2684,6 @@ public struct ScrollCodec: ComponentCodec {
         case 4: copy.stickyIndices = try value.stringValue()
         case 5: copy.scrollCommand = try value.stringValue()
         case 6: copy.scrollSeq = try value.intValue()
-        case 7: copy.scrollToY = try value.numberValue()
-        case 8: copy.scrollToIndex = try value.intValue()
-        case 9: copy.scrollToSeq = try value.intValue()
-        case 10: copy.scrollAnimated = try value.boolValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2742,10 +2698,6 @@ public struct ScrollCodec: ComponentCodec {
         case 4: copy.stickyIndices = initial.stickyIndices
         case 5: copy.scrollCommand = initial.scrollCommand
         case 6: copy.scrollSeq = initial.scrollSeq
-        case 7: copy.scrollToY = initial.scrollToY
-        case 8: copy.scrollToIndex = initial.scrollToIndex
-        case 9: copy.scrollToSeq = initial.scrollToSeq
-        case 10: copy.scrollAnimated = initial.scrollAnimated
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -3503,11 +3455,6 @@ public enum TabsBarScroll: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case exitAlways = 1
 }
 
-public enum TabsHideOnScroll: UInt16, CaseIterable, Equatable, Hashable, Sendable {
-    case none = 0
-    case follow = 1
-}
-
 public enum TabsEvents {
     /// Fires when any tab is tapped, including the already-selected tab (reselect).
     public static let onSelect: UInt8 = 1
@@ -3528,18 +3475,14 @@ public struct TabsProps: Equatable, Hashable, Sendable {
     public var barVisible: Bool
     /// Extra bottom margin in logical units between the floating tab bar and the bottom safe-area inset.
     public var barBottomMargin: Double
-    /// How the bar sits: a floating capsule over the content, or a docked bar along the bottom edge that reserves its height. A host without a docked bar draws its own.
+    /// How the bar sits: a floating capsule or a docked bar along the bottom edge. A host without a docked bar draws its own.
     public var barStyle: TabsBarStyle
     /// Optional pipe-delimited inline SVG path data aligned with icons for pack-defined vector icons.
     public var iconPaths: String
-    /// Automatically couples the tab indicator and drag scrubbing with a descendant ui.Pager.
-    public var linkPager: Bool
-    /// Controls whether the tab bar stays fixed or tracks descendant vertical scroll 1:1 and snaps at 50%.
+    /// A fixed bar reserves its height. With `exit_always`, content runs under the bar. It follows vertical scrolling 1:1 and snaps at halfway. Leave room at the end of the content for the bar.
     public var barScroll: TabsBarScroll
-    /// The `pager_id` of a Pager whose drag moves the selection indicator natively.
+    /// The `pager_id` of the Pager to track and scrub on this surface.
     public var follow: String
-    /// `follow` slides the bar with the finger as the selected content scrolls, then settles shown or hidden. The bar then covers the content instead of reserving its height, so end the content with room for it.
-    public var hideOnScroll: TabsHideOnScroll
 
     public init(
         selected: String = "",
@@ -3550,10 +3493,8 @@ public struct TabsProps: Equatable, Hashable, Sendable {
         barBottomMargin: Double = 10.0,
         barStyle: TabsBarStyle = TabsBarStyle.floating,
         iconPaths: String = "",
-        linkPager: Bool = true,
         barScroll: TabsBarScroll = TabsBarScroll.fixed,
-        follow: String = "",
-        hideOnScroll: TabsHideOnScroll = TabsHideOnScroll.none
+        follow: String = ""
     ) {
         self.selected = selected
         self.labels = labels
@@ -3563,10 +3504,8 @@ public struct TabsProps: Equatable, Hashable, Sendable {
         self.barBottomMargin = barBottomMargin
         self.barStyle = barStyle
         self.iconPaths = iconPaths
-        self.linkPager = linkPager
         self.barScroll = barScroll
         self.follow = follow
-        self.hideOnScroll = hideOnScroll
     }
 }
 
@@ -3575,7 +3514,7 @@ public struct TabsCodec: ComponentCodec {
 
     public let name: String = "@perigee/tabs"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 7438578001765845340
+    public let fingerprint: UInt64 = 8960984268694210406
     public let initial: TabsProps = TabsProps()
 
     public init() {}
@@ -3591,10 +3530,8 @@ public struct TabsCodec: ComponentCodec {
         case 6: copy.barBottomMargin = try value.numberValue()
         case 7: copy.barStyle = try value.choiceValue(TabsBarStyle.allCases)
         case 8: copy.iconPaths = try value.stringValue()
-        case 9: copy.linkPager = try value.boolValue()
         case 10: copy.barScroll = try value.choiceValue(TabsBarScroll.allCases)
         case 11: copy.follow = try value.stringValue()
-        case 12: copy.hideOnScroll = try value.choiceValue(TabsHideOnScroll.allCases)
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -3611,10 +3548,8 @@ public struct TabsCodec: ComponentCodec {
         case 6: copy.barBottomMargin = initial.barBottomMargin
         case 7: copy.barStyle = initial.barStyle
         case 8: copy.iconPaths = initial.iconPaths
-        case 9: copy.linkPager = initial.linkPager
         case 10: copy.barScroll = initial.barScroll
         case 11: copy.follow = initial.follow
-        case 12: copy.hideOnScroll = initial.hideOnScroll
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy

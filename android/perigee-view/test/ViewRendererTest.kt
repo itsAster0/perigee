@@ -2716,7 +2716,7 @@ class ViewRendererTest {
             assertTrue(cmds.isNotEmpty(), "empty Lucide path for $iconName")
         }
 
-        // Batch 2 pure helpers: programmatic scroll commands, scrub velocity settling, exit_always bar scroll.
+        // Batch 2 pure helpers: programmatic scroll commands, scrub velocity settling.
         assertEquals(ParsedScrollCommand(ScrollCommandKind.Y, 0.0, true), parseScrollCommand("y:0:1"))
         assertEquals(ParsedScrollCommand(ScrollCommandKind.Index, 7.0, false), parseScrollCommand("index:7:0"))
         assertEquals(ParsedScrollCommand(ScrollCommandKind.X, 120.5, true), parseScrollCommand("x:120.5"))
@@ -2726,12 +2726,6 @@ class ViewRendererTest {
         assertEquals(2, computeScrubSettledSlot(currentSlot = 1.2f, velocitySlotsPerSec = 4.0f, count = 4))
         assertEquals(0, computeScrubSettledSlot(currentSlot = 0.4f, velocitySlotsPerSec = -6.0f, count = 4))
         assertEquals(3, computeScrubSettledSlot(currentSlot = 2.6f, velocitySlotsPerSec = 10.0f, count = 4))
-
-        assertEquals(42f, accumulateBarScrollOffset(currentPx = 30f, dyPx = 12f, maxHidePx = 96f), 0.001f)
-        assertEquals(96f, accumulateBarScrollOffset(currentPx = 90f, dyPx = 20f, maxHidePx = 96f), 0.001f)
-        assertEquals(0f, accumulateBarScrollOffset(currentPx = 10f, dyPx = -25f, maxHidePx = 96f), 0.001f)
-        assertFalse(shouldSnapBarHidden(offsetPx = 47f, maxHidePx = 96f))
-        assertTrue(shouldSnapBarHidden(offsetPx = 48f, maxHidePx = 96f))
 
         // Back dispatcher LIFO + single active-state bridge dismisses ONLY the topmost sheet
         // (whether nested or two open siblings), leaving earlier open sheets untouched.

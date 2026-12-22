@@ -20,11 +20,7 @@
     { "id": 9, "name": "refreshing", "type": "bool", "default": false, "effect": "paint", "doc": "Shows a native pull-to-refresh indicator while true." },
     { "id": 10, "name": "sticky_indices", "type": "string", "default": "", "effect": "paint", "doc": "Pipe- or comma-delimited 0-based row indices pinned to the leading edge while scrolling." },
     { "id": 11, "name": "scroll_command", "type": "string", "default": "", "effect": "paint", "doc": "Programmatic scroll command driven by ui.scroller() (e.g. y:0:1 or index:5:1)." },
-    { "id": 12, "name": "scroll_seq", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Monotonic sequence counter triggering scroll_command." },
-    { "id": 13, "name": "scroll_to_y", "type": { "number": { "min": 0 } }, "effect": "paint", "doc": "Offset along the scroll axis that the next `scroll_to_seq` goes to." },
-    { "id": 14, "name": "scroll_to_index", "type": { "int": { "min": 0 } }, "effect": "paint", "doc": "0-based mounted row that the next `scroll_to_seq` brings to the leading edge. Wins over `scroll_to_y`." },
-    { "id": 15, "name": "scroll_to_seq", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Advance to scroll once. A value above zero on mount places the content without animating." },
-    { "id": 16, "name": "scroll_animated", "type": "bool", "default": true, "effect": "paint", "doc": "Whether a programmatic scroll glides or jumps." }
+    { "id": 12, "name": "scroll_seq", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Monotonic sequence counter triggering scroll_command." }
   ],
   "events": [
     {

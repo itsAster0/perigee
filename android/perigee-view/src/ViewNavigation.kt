@@ -12,6 +12,7 @@ import android.text.TextPaint
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
@@ -34,10 +35,11 @@ import dev.perigee.builtins.generated.StackCodec
 import dev.perigee.builtins.generated.StackOnTransitionPhase
 import dev.perigee.builtins.generated.StackProps
 import dev.perigee.builtins.generated.TabsCodec
-import dev.perigee.builtins.generated.TabsHideOnScroll
+import dev.perigee.builtins.generated.TabsBarScroll
 import dev.perigee.builtins.generated.TabsProps
 import java.util.Collections
 import java.util.WeakHashMap
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 // --- Predictive Back Dispatch ---
@@ -929,76 +931,59 @@ internal fun parseViewTabLabels(labels: String): List<String> {
 internal fun tabsContentClipBottomPx(viewHeightPx: Int, barReservePx: Float, hasTabs: Boolean): Float =
     if (hasTabs) (viewHeightPx.toFloat() - barReservePx).coerceAtLeast(0f) else viewHeightPx.toFloat()
 
-/** Retained View for `@perigee/tabs` drawing a native bottom tab bar and emitting `onSelect`. */
-class PerigeeTabsView(context: Context) :
+/** Computes settled slot after scrubbing along the tab bar (`current + velocity * 0.14` slots). */
+internal fun computeScrubSettledSlot(currentSlot: Float, velocitySlotsPerSec: Float, count: Int): Int {
+    if (count <= 1) return 0
+    return (currentSlot + velocitySlotsPerSec * 0.14f).roundToInt().coerceIn(0, count - 1)
+}
+
+/** Shared tab gestures, pager tracking and bar motion for both Android designs. */
+abstract class BaseTabsView internal constructor(context: Context) :
     PerigeeCanvasGroup(context), ViewPagerFollower, ViewScrollObserver {
-    private var props: TabsProps = TabsCodec.initial
-    private var tabs: List<String> = emptyList()
+    internal var props: TabsProps = TabsCodec.initial
+        private set
+    internal var tabs: List<String> = emptyList()
+        private set
     private var onSelectCallback: ((String) -> Unit)? = null
     private var onLongPressCallback: ((String) -> Unit)? = null
-    private var pressedTabIndex: Int = -1
+
+    internal val tabsMotion = ViewTabsMotion(this)
+    internal val animatedTabIndex: Float get() = tabsMotion.index
+    internal val barVisibilityProgress: Float get() = tabsMotion.shown
+    private val springs: ViewMotionScheme get() = themeScope?.motion ?: ViewMotionScheme.Default
+    internal var pressedTabIndex: Int = -1
+    private var lastScrubbedSlotIndex: Int = -1
+    internal var scrubbing: Boolean = false
+    private var longPressTriggered: Boolean = false
     private var touchDownX: Float = 0f
     private var touchDownY: Float = 0f
-    private var longPressTriggered: Boolean = false
+    private var velocityTracker: VelocityTracker? = null
     private val touchSlop: Int = runCatching { ViewConfiguration.get(context).scaledTouchSlop }.getOrDefault(12)
     private val longPressTimeoutMs: Long = runCatching { ViewConfiguration.getLongPressTimeout().toLong() }.getOrDefault(400L)
     private val longPressRunnable = Runnable {
-        if (pressedTabIndex in tabs.indices && onLongPressCallback != null) {
+        if (!scrubbing && pressedTabIndex in tabs.indices && onLongPressCallback != null) {
             longPressTriggered = true
             val tab = tabs[pressedTabIndex]
             pressedTabIndex = -1
             runCatching { performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
             onLongPressCallback?.invoke(tab)
+            invalidate()
         }
     }
-
-    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val indicatorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
-    private val indicatorRect = RectF()
 
     init {
         clipChildren = true
     }
 
-    private fun isBarShown(): Boolean = tabsBarInteractive(props.barVisible, tabs.size)
-
-    private val tabsMotion = ViewTabsMotion(this)
-    private val springs: ViewMotionScheme get() = themeScope?.motion ?: ViewMotionScheme.Default
-
-    override val followedPager: String get() = props.follow
-
-    override fun onPagerPosition(position: Float) = tabsMotion.pagerMoved(position)
-
-    override fun onContentScrolled(dy: Int, offset: Int) {
-        if (props.hideOnScroll == TabsHideOnScroll.Follow) {
-            tabsMotion.scrolled(dy, offset, VIEW_TAB_BAR_HEIGHT_DP * hostDensity)
-        }
-    }
-
-    override fun onContentSettled(offset: Int) {
-        if (props.hideOnScroll == TabsHideOnScroll.Follow) {
-            tabsMotion.settled(offset, VIEW_TAB_BAR_HEIGHT_DP * hostDensity, springs)
-        }
-    }
-
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        ViewPagerLinks.attach(this)
-    }
-
-    override fun onDetachedFromWindow() {
-        removeCallbacks(longPressRunnable)
-        ViewPagerLinks.detach(this)
-        tabsMotion.finish()
-        super.onDetachedFromWindow()
-    }
-
     fun bindTabs(node: ViewNodeScope<TabsProps>) {
-        val selectionChanged = node.props.selected != props.selected
-        props = node.props
-        tabs = parseViewTabLabels(props.labels)
+        val nextProps = node.props
+        val nextTabs = parseViewTabLabels(nextProps.labels)
+        val nextIndex = nextTabs.indexOf(nextProps.selected)
+        val selectionChanged = nextProps.selected != props.selected
+
+        if (!nextProps.barVisible || nextProps.follow != props.follow || nextTabs != tabs) cancelTabTouch()
+        props = nextProps
+        tabs = nextTabs
         onSelectCallback = { tab -> node.emit(TabsCodec.onSelect(tab)) }
         onLongPressCallback = if (node.emitter.handles(TabsCodec.ON_LONG_PRESS)) {
             { tab -> node.emit(TabsCodec.onLongPress(tab)) }
@@ -1007,10 +992,27 @@ class PerigeeTabsView(context: Context) :
         }
         applySharedStyle(node.shared, node.theme, node.density)
         applyViewAccessibility(this, resolveAccessibilityMetadata(node.shared, density = node.density))
-        tabsMotion.setVisible(props.barVisible, springs)
-        if (selectionChanged || props.hideOnScroll == TabsHideOnScroll.None) tabsMotion.showAgain(springs)
-        tabsMotion.select(tabs.indexOf(props.selected), springs)
+
+        tabsMotion.setVisible(nextProps.barVisible, springs)
+        // Another tab may be scrolled to its top, where a hidden bar could not come back.
+        if (selectionChanged || nextProps.barScroll == TabsBarScroll.Fixed) tabsMotion.showAgain(springs)
+        if (!scrubbing) {
+            tabsMotion.select(nextIndex, springs)
+        }
         invalidate()
+    }
+
+    private fun cancelTabTouch() {
+        removeCallbacks(longPressRunnable)
+        velocityTracker?.recycle()
+        velocityTracker = null
+        longPressTriggered = false
+        pressedTabIndex = -1
+        if (scrubbing) {
+            scrubbing = false
+            tabsMotion.release(null, springs)
+            tabsMotion.select(tabs.indexOf(props.selected), springs)
+        }
     }
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
@@ -1030,59 +1032,195 @@ class PerigeeTabsView(context: Context) :
         return super.performAccessibilityAction(action, arguments)
     }
 
+    override val followedPager: String get() = props.follow
+
+    override fun onPagerPosition(position: Float) {
+        if (!scrubbing) tabsMotion.pagerMoved(position)
+    }
+
+    override fun onContentScrolled(dy: Int, offset: Int) {
+        if (props.barVisible && props.barScroll == TabsBarScroll.ExitAlways) {
+            tabsMotion.scrolled(dy, offset, height - floatingCapsule().top)
+        }
+    }
+
+    override fun onContentSettled(offset: Int) {
+        if (props.barVisible && props.barScroll == TabsBarScroll.ExitAlways) {
+            tabsMotion.settled(offset, springs)
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        ViewPagerLinks.attach(this)
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelTabTouch()
+        ViewPagerLinks.detach(this)
+        tabsMotion.finish()
+        super.onDetachedFromWindow()
+    }
+
+    internal open fun floatingCapsule(): FloatingPillBounds = FloatingPillBounds(
+        0f, height - VIEW_TAB_BAR_HEIGHT_DP * hostDensity, width.toFloat(), height.toFloat(),
+    )
+
+    internal open fun cellInsetPx(): Float = 0f
+
+    internal fun barSlidePx(bar: FloatingPillBounds): Float = (1f - barVisibilityProgress) * (height - bar.top)
+
+    internal open fun containsBarPoint(x: Float, y: Float, bar: FloatingPillBounds): Boolean = y >= bar.top
+
+    private fun tabIndexAt(x: Float, capsule: FloatingPillBounds): Int {
+        if (tabs.isEmpty() || capsule.width <= 0f) return -1
+        val inset = cellInsetPx()
+        val innerLeft = capsule.left + inset
+        val innerW = (capsule.width - inset * 2f).coerceAtLeast(1f)
+        val cellW = innerW / tabs.size.toFloat()
+        val raw = ((x - innerLeft) / cellW).toInt().coerceIn(0, tabs.lastIndex)
+        return if (rtlMirror) tabs.lastIndex - raw else raw
+    }
+
+    private fun continuousTabPosition(x: Float, capsule: FloatingPillBounds): Float {
+        if (tabs.size <= 1 || capsule.width <= 0f) return 0f
+        val inset = cellInsetPx()
+        val innerLeft = capsule.left + inset
+        val innerW = (capsule.width - inset * 2f).coerceAtLeast(1f)
+        val cellW = innerW / tabs.size.toFloat()
+        val raw = ((x - innerLeft) / cellW - 0.5f).coerceIn(0f, tabs.lastIndex.toFloat())
+        return if (rtlMirror) tabs.lastIndex.toFloat() - raw else raw
+    }
+
+    private fun isPointInFloatingBar(x: Float, y: Float, capsule: FloatingPillBounds): Boolean {
+        return barVisibilityProgress > 0.001f && containsBarPoint(x, y - barSlidePx(capsule), capsule)
+    }
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        if (!tabsBarInteractive(props.barVisible, tabs.size) || width <= 0 || height <= 0) {
+            return super.onInterceptTouchEvent(event)
+        }
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            val capsule = floatingCapsule()
+            if (isPointInFloatingBar(event.x, event.y, capsule)) {
+                return true
+            }
+        }
+        return super.onInterceptTouchEvent(event)
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!isBarShown() || width <= 0 || height <= 0) return super.onTouchEvent(event)
-        val barPx = VIEW_TAB_BAR_HEIGHT_DP * hostDensity
-        val barTop = height - barPx * tabsMotion.shown
-        if (event.y >= barTop || pressedTabIndex >= 0 || longPressTriggered) {
-            val cellWidth = width.toFloat() / tabs.size.toFloat()
-            val rawIndex = (event.x / cellWidth).toInt().coerceIn(0, tabs.lastIndex)
-            val index = if (rtlMirror) tabs.lastIndex - rawIndex else rawIndex
+        if (!tabsBarInteractive(props.barVisible, tabs.size) || width <= 0 || height <= 0) {
+            return super.onTouchEvent(event)
+        }
+        val capsule = floatingCapsule()
+        val inBar = isPointInFloatingBar(event.x, event.y, capsule)
+        if (inBar || pressedTabIndex >= 0 || scrubbing || longPressTriggered) {
+            val tracker = velocityTracker ?: VelocityTracker.obtain().also { velocityTracker = it }
+            tracker.addMovement(event)
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    if (event.y >= barTop) {
+                    if (inBar) {
                         touchDownX = event.x
                         touchDownY = event.y
-                        pressedTabIndex = index
+                        pressedTabIndex = tabIndexAt(event.x, capsule)
+                        lastScrubbedSlotIndex = pressedTabIndex
+                        scrubbing = false
                         longPressTriggered = false
                         removeCallbacks(longPressRunnable)
-                        if (onLongPressCallback != null) {
+                        if (onLongPressCallback != null && pressedTabIndex in tabs.indices) {
                             postDelayed(longPressRunnable, longPressTimeoutMs)
                         }
+                        invalidate()
                         return true
                     }
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    if (kotlin.math.abs(event.x - touchDownX) > touchSlop || kotlin.math.abs(event.y - touchDownY) > touchSlop) {
-                        removeCallbacks(longPressRunnable)
-                        pressedTabIndex = -1
+                    if (longPressTriggered) return true
+                    if (pressedTabIndex >= 0 || scrubbing) {
+                        val movedX = abs(event.x - touchDownX)
+                        val movedY = abs(event.y - touchDownY)
+                        if (movedX > touchSlop || movedY > touchSlop) {
+                            removeCallbacks(longPressRunnable)
+                        }
+                        if (!scrubbing && movedX > touchSlop) {
+                            scrubbing = true
+                        }
+                        if (scrubbing) {
+                            val slot = continuousTabPosition(event.x, capsule)
+                            tabsMotion.drag(slot)
+                            val nearestSlot = slot.roundToInt().coerceIn(0, tabs.lastIndex)
+                            if (nearestSlot != lastScrubbedSlotIndex) {
+                                lastScrubbedSlotIndex = nearestSlot
+                                val tickHaptic = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                                    HapticFeedbackConstants.SEGMENT_TICK
+                                } else {
+                                    HapticFeedbackConstants.CLOCK_TICK
+                                }
+                                runCatching { performHapticFeedback(tickHaptic) }
+                            }
+                            pressedTabIndex = nearestSlot
+                            invalidate()
+                        }
+                        return true
                     }
-                    return true
                 }
                 MotionEvent.ACTION_UP -> {
                     removeCallbacks(longPressRunnable)
-                    val wasLong = longPressTriggered
+                    val wasLongPress = longPressTriggered
                     longPressTriggered = false
+                    val wasScrubbing = scrubbing
+                    scrubbing = false
                     pressedTabIndex = -1
-                    if (!wasLong && event.y >= barTop) {
-                        onSelectCallback?.invoke(tabs[index])
+                    if (wasLongPress) {
+                        velocityTracker?.recycle()
+                        velocityTracker = null
+                        invalidate()
+                        return true
                     }
+                    val idx = if (wasScrubbing) {
+                        tracker.computeCurrentVelocity(1000)
+                        val inset = cellInsetPx()
+                        val innerW = (capsule.width - inset * 2f).coerceAtLeast(1f)
+                        val cellW = (innerW / tabs.size.toFloat()).coerceAtLeast(1f)
+                        val velSlots = (if (rtlMirror) -tracker.xVelocity else tracker.xVelocity) / cellW
+                        computeScrubSettledSlot(animatedTabIndex, velSlots, tabs.size)
+                    } else if (inBar) {
+                        tabIndexAt(event.x, capsule)
+                    } else {
+                        -1
+                    }
+                    velocityTracker?.recycle()
+                    velocityTracker = null
+                    if (idx in tabs.indices) {
+                        if (wasScrubbing) {
+                            tabsMotion.release(idx, springs)
+                        }
+                        onSelectCallback?.invoke(tabs[idx])
+                    }
+                    invalidate()
                     return true
                 }
                 MotionEvent.ACTION_CANCEL -> {
-                    removeCallbacks(longPressRunnable)
-                    longPressTriggered = false
-                    pressedTabIndex = -1
+                    cancelTabTouch()
+                    invalidate()
                     return true
                 }
             }
-            return true
         }
         return super.onTouchEvent(event)
     }
+}
+
+class PerigeeTabsView(context: Context) : BaseTabsView(context) {
+    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val indicatorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+    private val indicatorRect = RectF()
 
     override fun dispatchDraw(canvas: Canvas) {
-        val barShown = isBarShown()
+        val barShown = tabsBarInteractive(props.barVisible, tabs.size) && barVisibilityProgress > 0.001f
         val barPx = VIEW_TAB_BAR_HEIGHT_DP * hostDensity
         val barTop = tabsContentClipBottomPx(height, barPx * tabsMotion.shown, barShown)
         val save = if (barShown && width > 0 && height > 0) {
@@ -1113,8 +1251,8 @@ class PerigeeTabsView(context: Context) :
             val at = tabsMotion.index.coerceIn(0f, tabs.lastIndex.toFloat())
             val cx = cellW * ((if (rtlMirror) tabs.lastIndex - at else at) + 0.5f)
             val cy = barTop + barPx / 2f
-            val pillW = (cellW * 0.7f).coerceAtMost(72f * hostDensity)
-            val pillH = 32f * hostDensity
+            val pillW = (cellW * 0.7f).coerceAtMost(72f * hostDensity) * (1f + 0.12f * tabsMotion.stretch)
+            val pillH = (if (scrubbing) 36f else 32f) * hostDensity
             indicatorRect.set(cx - pillW / 2f, cy - pillH / 2f, cx + pillW / 2f, cy + pillH / 2f)
             indicatorPaint.color = argbWithAlpha(accent, 0.16f)
             canvas.drawRoundRect(indicatorRect, pillH / 2f, pillH / 2f, indicatorPaint)

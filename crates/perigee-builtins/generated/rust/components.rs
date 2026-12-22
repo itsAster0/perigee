@@ -776,10 +776,6 @@ pub mod list {
     pub const STICKY_INDICES: PropId = PropId(10);
     pub const SCROLL_COMMAND: PropId = PropId(11);
     pub const SCROLL_SEQ: PropId = PropId(12);
-    pub const SCROLL_TO_Y: PropId = PropId(13);
-    pub const SCROLL_TO_INDEX: PropId = PropId(14);
-    pub const SCROLL_TO_SEQ: PropId = PropId(15);
-    pub const SCROLL_ANIMATED: PropId = PropId(16);
     pub const ON_VIEWPORT: EventId = EventId(1);
     pub const ON_REFRESH: EventId = EventId(2);
     pub const ON_SCROLL: EventId = EventId(3);
@@ -788,7 +784,7 @@ pub mod list {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x3bbfa58e1e3692d4,
+            fingerprint: 0x7ff9c382c905f21a,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "estimated_row_height", Kind::Number { min: 1.0, max: 10000.0 }).paint().default(PropValue::Number(64.0)),
@@ -803,10 +799,6 @@ pub mod list {
                 PropSpec::new(10, "sticky_indices", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(11, "scroll_command", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(12, "scroll_seq", Kind::Int { min: 0, max: i32::MAX }).paint().default(PropValue::Int(0)),
-                PropSpec::new(13, "scroll_to_y", Kind::Number { min: 0.0, max: f64::MAX }).paint(),
-                PropSpec::new(14, "scroll_to_index", Kind::Int { min: 0, max: i32::MAX }).paint(),
-                PropSpec::new(15, "scroll_to_seq", Kind::Int { min: 0, max: i32::MAX }).paint().default(PropValue::Int(0)),
-                PropSpec::new(16, "scroll_animated", Kind::Bool).paint().default(PropValue::Bool(true)),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_viewport".into(), payload: vec![PropSpec::new(1, "top_px", Kind::Int { min: i32::MIN, max: i32::MAX }).required(), PropSpec::new(2, "height_px", Kind::Int { min: 0, max: i32::MAX }).required(), PropSpec::new(3, "velocity", Kind::Number { min: f64::MIN, max: f64::MAX }).required(), PropSpec::new(4, "density", Kind::Number { min: 0.001, max: f64::MAX }), PropSpec::new(5, "overscan", Kind::Int { min: 0, max: 100 }), PropSpec::new(6, "scroll_revision", Kind::Int { min: 0, max: i32::MAX }), PropSpec::new(7, "cross_px", Kind::Int { min: 0, max: i32::MAX })], positional: false },
@@ -1325,10 +1317,6 @@ pub mod scroll {
     pub const STICKY_INDICES: PropId = PropId(4);
     pub const SCROLL_COMMAND: PropId = PropId(5);
     pub const SCROLL_SEQ: PropId = PropId(6);
-    pub const SCROLL_TO_Y: PropId = PropId(7);
-    pub const SCROLL_TO_INDEX: PropId = PropId(8);
-    pub const SCROLL_TO_SEQ: PropId = PropId(9);
-    pub const SCROLL_ANIMATED: PropId = PropId(10);
     pub const ON_REFRESH: EventId = EventId(1);
     pub const ON_SCROLL: EventId = EventId(2);
 
@@ -1336,7 +1324,7 @@ pub mod scroll {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x7262d730189adfdb,
+            fingerprint: 0x1e43fd9c3799ab4a,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "axis", Kind::Choice(vec!["vertical".into(), "horizontal".into()])).default(PropValue::Choice(0)),
@@ -1345,10 +1333,6 @@ pub mod scroll {
                 PropSpec::new(4, "sticky_indices", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(5, "scroll_command", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(6, "scroll_seq", Kind::Int { min: 0, max: i32::MAX }).paint().default(PropValue::Int(0)),
-                PropSpec::new(7, "scroll_to_y", Kind::Number { min: 0.0, max: f64::MAX }).paint(),
-                PropSpec::new(8, "scroll_to_index", Kind::Int { min: 0, max: i32::MAX }).paint(),
-                PropSpec::new(9, "scroll_to_seq", Kind::Int { min: 0, max: i32::MAX }).paint().default(PropValue::Int(0)),
-                PropSpec::new(10, "scroll_animated", Kind::Bool).paint().default(PropValue::Bool(true)),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_refresh".into(), payload: vec![], positional: false },
@@ -1728,10 +1712,8 @@ pub mod tabs {
     pub const BAR_BOTTOM_MARGIN: PropId = PropId(6);
     pub const BAR_STYLE: PropId = PropId(7);
     pub const ICON_PATHS: PropId = PropId(8);
-    pub const LINK_PAGER: PropId = PropId(9);
     pub const BAR_SCROLL: PropId = PropId(10);
     pub const FOLLOW: PropId = PropId(11);
-    pub const HIDE_ON_SCROLL: PropId = PropId(12);
     pub const ON_SELECT: EventId = EventId(1);
     pub const ON_LONG_PRESS: EventId = EventId(2);
 
@@ -1739,7 +1721,7 @@ pub mod tabs {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x673b23480549c95c,
+            fingerprint: 0x7c5bcfb70d61c766,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "selected", Kind::Str).paint().default(PropValue::Str("".into())),
@@ -1750,17 +1732,15 @@ pub mod tabs {
                 PropSpec::new(6, "bar_bottom_margin", Kind::Number { min: 0.0, max: 64.0 }).paint().default(PropValue::Number(10.0)),
                 PropSpec::new(7, "bar_style", Kind::Choice(vec!["floating".into(), "docked".into()])).default(PropValue::Choice(0)),
                 PropSpec::new(8, "icon_paths", Kind::Str).paint().default(PropValue::Str("".into())),
-                PropSpec::new(9, "link_pager", Kind::Bool).paint().default(PropValue::Bool(true)),
-                PropSpec::new(10, "bar_scroll", Kind::Choice(vec!["fixed".into(), "exit_always".into()])).paint().default(PropValue::Choice(0)),
+                PropSpec::new(10, "bar_scroll", Kind::Choice(vec!["fixed".into(), "exit_always".into()])).default(PropValue::Choice(0)),
                 PropSpec::new(11, "follow", Kind::Str).paint().default(PropValue::Str("".into())),
-                PropSpec::new(12, "hide_on_scroll", Kind::Choice(vec!["none".into(), "follow".into()])).default(PropValue::Choice(0)),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_select".into(), payload: vec![PropSpec::new(1, "tab", Kind::Str).required()], positional: false },
                 EventSpec { id: EventId(2), name: "on_long_press".into(), payload: vec![PropSpec::new(1, "tab", Kind::Str).required()], positional: false },
             ],
             children: ChildRule::Many,
-            measure: Measure::FramedContainer(ContainerFrame { metric: "tabs.bar".into(), when: Some(FrameWhen::Delimited { prop: PropId(2), delimiters: vec!["|".into(), ",".into()] }), by: None, edge_to_edge: None, visible: Some(PropId(5)), refine: Some(PropId(7)), over: Some(PropId(12)) }),
+            measure: Measure::FramedContainer(ContainerFrame { metric: "tabs.bar".into(), when: Some(FrameWhen::Delimited { prop: PropId(2), delimiters: vec!["|".into(), ",".into()] }), by: None, edge_to_edge: None, visible: Some(PropId(5)), refine: Some(PropId(7)), over: Some(PropId(10)) }),
             a11y: A11ySpec { role: A11yRole::None, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["navigation".into(), "tabs".into()],

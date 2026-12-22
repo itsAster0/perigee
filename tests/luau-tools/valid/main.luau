@@ -8,7 +8,7 @@ local card: ui.ViewStyle = { padding = ui.md, background = ui.accent.fill }
 local function Motion()
 	local day, setDay = ui.signal(1)
 	local loading = ui.signal(true)
-	local seq, setSeq = ui.signal(0)
+	local controller = ui.scroller()
 	local skeleton: ui.ViewStyle = {
 		opacity = 0.4,
 		transition = "slow_effects",
@@ -18,8 +18,7 @@ local function Motion()
 		motion = { fast_spatial = { damping = 0.7, stiffness = 900 } },
 		render = function()
 			return ui.Scroll({
-				scroll_to_index = 2,
-				scroll_to_seq = seq,
+				controller = controller,
 				ui.Show({
 					when = loading,
 					enter = "fade",
@@ -38,7 +37,7 @@ local function Motion()
 					style = function(): ui.ViewStyle
 						return { transition_layout = "default_spatial", pulse_key = tostring(day()), pulse = "flash" }
 					end,
-					on_press = function() setSeq(seq() + 1) end,
+					on_press = function() controller.to({ index = 2 }) end,
 				}),
 				ui.Segmented({ options = "1|2", selected = "1", follow = "days" }),
 				ui.Pager({

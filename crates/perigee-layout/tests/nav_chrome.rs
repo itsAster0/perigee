@@ -191,7 +191,7 @@ fn docked_tabs_use_their_own_metric_and_fall_back_to_the_bar() {
 }
 
 #[test]
-fn tabs_that_hide_on_scroll_let_the_content_run_under_the_bar() {
+fn tabs_with_exit_always_let_the_content_run_under_the_bar() {
     let mut stage = Stage::new(nav_env(400, 800, 1.0));
     let (tab_node, content) = stage.build(|txn| {
         let t = node(
@@ -200,7 +200,7 @@ fn tabs_that_hide_on_scroll_let_the_content_run_under_the_bar() {
             tabs::NAME,
             &[
                 (tabs::LABELS, "One|Two".into()),
-                (tabs::HIDE_ON_SCROLL, "follow".into()),
+                (tabs::BAR_SCROLL, "exit_always".into()),
             ],
         );
         let c = node(txn, t, view::NAME, &[(id::GROW, n(1.0))]);
@@ -209,7 +209,7 @@ fn tabs_that_hide_on_scroll_let_the_content_run_under_the_bar() {
     assert_eq!(stage.rect(content), (0, 0, 400, 800));
 
     stage.build(|txn| {
-        txn.set(tab_node, tabs::HIDE_ON_SCROLL, &"none".into())
+        txn.set(tab_node, tabs::BAR_SCROLL, &"fixed".into())
             .unwrap();
     });
     assert_eq!(stage.rect(content), (0, 0, 400, 720));

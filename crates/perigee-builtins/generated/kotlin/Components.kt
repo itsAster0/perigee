@@ -796,16 +796,12 @@ public data class ListProps(
     val stickyIndices: String = "",
     val scrollCommand: String = "",
     val scrollSeq: Int = 0,
-    val scrollToY: Double? = null,
-    val scrollToIndex: Int? = null,
-    val scrollToSeq: Int = 0,
-    val scrollAnimated: Boolean = true,
 )
 
 public object ListCodec : ComponentCodec<ListProps> {
     override val name: String = "@perigee/list"
     override val version: String = "1.0"
-    override val fingerprint: Long = 4305341798600315604L
+    override val fingerprint: Long = 9221616678503576090L
     override val initial: ListProps = ListProps()
     public const val ON_VIEWPORT: Int = 1
     public const val ON_REFRESH: Int = 2
@@ -824,10 +820,6 @@ public object ListCodec : ComponentCodec<ListProps> {
         10 -> props.copy(stickyIndices = value.string())
         11 -> props.copy(scrollCommand = value.string())
         12 -> props.copy(scrollSeq = value.int())
-        13 -> props.copy(scrollToY = value.number())
-        14 -> props.copy(scrollToIndex = value.int())
-        15 -> props.copy(scrollToSeq = value.int())
-        16 -> props.copy(scrollAnimated = value.bool())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -844,10 +836,6 @@ public object ListCodec : ComponentCodec<ListProps> {
         10 -> props.copy(stickyIndices = initial.stickyIndices)
         11 -> props.copy(scrollCommand = initial.scrollCommand)
         12 -> props.copy(scrollSeq = initial.scrollSeq)
-        13 -> props.copy(scrollToY = initial.scrollToY)
-        14 -> props.copy(scrollToIndex = initial.scrollToIndex)
-        15 -> props.copy(scrollToSeq = initial.scrollToSeq)
-        16 -> props.copy(scrollAnimated = initial.scrollAnimated)
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1357,16 +1345,12 @@ public data class ScrollProps(
     val stickyIndices: String = "",
     val scrollCommand: String = "",
     val scrollSeq: Int = 0,
-    val scrollToY: Double? = null,
-    val scrollToIndex: Int? = null,
-    val scrollToSeq: Int = 0,
-    val scrollAnimated: Boolean = true,
 )
 
 public object ScrollCodec : ComponentCodec<ScrollProps> {
     override val name: String = "@perigee/scroll"
     override val version: String = "1.0"
-    override val fingerprint: Long = 8242386869612634075L
+    override val fingerprint: Long = 2180865491966995274L
     override val initial: ScrollProps = ScrollProps()
     public const val ON_REFRESH: Int = 1
     public const val ON_SCROLL: Int = 2
@@ -1378,10 +1362,6 @@ public object ScrollCodec : ComponentCodec<ScrollProps> {
         4 -> props.copy(stickyIndices = value.string())
         5 -> props.copy(scrollCommand = value.string())
         6 -> props.copy(scrollSeq = value.int())
-        7 -> props.copy(scrollToY = value.number())
-        8 -> props.copy(scrollToIndex = value.int())
-        9 -> props.copy(scrollToSeq = value.int())
-        10 -> props.copy(scrollAnimated = value.bool())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1392,10 +1372,6 @@ public object ScrollCodec : ComponentCodec<ScrollProps> {
         4 -> props.copy(stickyIndices = initial.stickyIndices)
         5 -> props.copy(scrollCommand = initial.scrollCommand)
         6 -> props.copy(scrollSeq = initial.scrollSeq)
-        7 -> props.copy(scrollToY = initial.scrollToY)
-        8 -> props.copy(scrollToIndex = initial.scrollToIndex)
-        9 -> props.copy(scrollToSeq = initial.scrollToSeq)
-        10 -> props.copy(scrollAnimated = initial.scrollAnimated)
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1771,8 +1747,6 @@ public enum class TabsBarStyle { Floating, Docked }
 
 public enum class TabsBarScroll { Fixed, ExitAlways }
 
-public enum class TabsHideOnScroll { None, Follow }
-
 /** A native bottom navigation tab container. */
 public data class TabsProps(
     val selected: String = "",
@@ -1783,16 +1757,14 @@ public data class TabsProps(
     val barBottomMargin: Double = 10.0,
     val barStyle: TabsBarStyle = TabsBarStyle.Floating,
     val iconPaths: String = "",
-    val linkPager: Boolean = true,
     val barScroll: TabsBarScroll = TabsBarScroll.Fixed,
     val follow: String = "",
-    val hideOnScroll: TabsHideOnScroll = TabsHideOnScroll.None,
 )
 
 public object TabsCodec : ComponentCodec<TabsProps> {
     override val name: String = "@perigee/tabs"
     override val version: String = "1.0"
-    override val fingerprint: Long = 7438578001765845340L
+    override val fingerprint: Long = 8960984268694210406L
     override val initial: TabsProps = TabsProps()
     public const val ON_SELECT: Int = 1
     public const val ON_LONG_PRESS: Int = 2
@@ -1806,10 +1778,8 @@ public object TabsCodec : ComponentCodec<TabsProps> {
         6 -> props.copy(barBottomMargin = value.number())
         7 -> props.copy(barStyle = value.choice(TabsBarStyle.entries))
         8 -> props.copy(iconPaths = value.string())
-        9 -> props.copy(linkPager = value.bool())
         10 -> props.copy(barScroll = value.choice(TabsBarScroll.entries))
         11 -> props.copy(follow = value.string())
-        12 -> props.copy(hideOnScroll = value.choice(TabsHideOnScroll.entries))
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1822,10 +1792,8 @@ public object TabsCodec : ComponentCodec<TabsProps> {
         6 -> props.copy(barBottomMargin = initial.barBottomMargin)
         7 -> props.copy(barStyle = initial.barStyle)
         8 -> props.copy(iconPaths = initial.iconPaths)
-        9 -> props.copy(linkPager = initial.linkPager)
         10 -> props.copy(barScroll = initial.barScroll)
         11 -> props.copy(follow = initial.follow)
-        12 -> props.copy(hideOnScroll = initial.hideOnScroll)
         else -> throw UnknownPropException(name, id)
     }
 

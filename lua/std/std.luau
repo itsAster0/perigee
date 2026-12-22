@@ -481,12 +481,6 @@ export type ScrollProps = {
 	read refreshing: Value<boolean?>?,
 	read content_inset: Value<("none" | "safe_area")?>?,
 	read sticky_indices: Value<string?>?,
-	read scroll_command: Value<string?>?,
-	read scroll_seq: Value<number?>?,
-	read scroll_to_y: Value<number?>?,
-	read scroll_to_index: Value<number?>?,
-	read scroll_to_seq: Value<number?>?,
-	read scroll_animated: Value<boolean?>?,
 	read controller: Scroller?,
 	read on_refresh: (() -> ())?,
 	read on_scroll: (({
@@ -513,12 +507,6 @@ export type ListProps = {
 	read scroll_revision: Value<number?>?,
 	read refreshing: Value<boolean?>?,
 	read sticky_indices: Value<string?>?,
-	read scroll_command: Value<string?>?,
-	read scroll_seq: Value<number?>?,
-	read scroll_to_y: Value<number?>?,
-	read scroll_to_index: Value<number?>?,
-	read scroll_to_seq: Value<number?>?,
-	read scroll_animated: Value<boolean?>?,
 	read controller: Scroller?,
 	read on_viewport: (({
 		read top_px: number,
@@ -1035,7 +1023,7 @@ local function create_scroller(): Scroller
 	local function send(cmd: string): ()
 		signals.batch(function()
 			set_scroll_command(cmd)
-			set_scroll_seq(scroll_seq() + 1)
+			set_scroll_seq(signals.untrack(scroll_seq) + 1)
 		end)
 	end
 	return table.freeze({
@@ -1061,18 +1049,18 @@ local function create_scroller(): Scroller
 end
 
 local function with_scroller(props: any): any
-	if props == nil or props.controller == nil then
+	if props == nil then
+		return nil
+	end
+	assert(props.scroll_command == nil and props.scroll_seq == nil, "Use a scroller as controller")
+	if props.controller == nil then
 		return props
 	end
 	local copy: any = table.clone(props)
 	local ctrl = copy.controller :: Scroller
 	copy.controller = nil
-	if copy.scroll_command == nil then
-		copy.scroll_command = ctrl.scroll_command
-	end
-	if copy.scroll_seq == nil then
-		copy.scroll_seq = ctrl.scroll_seq
-	end
+	copy.scroll_command = ctrl.scroll_command
+	copy.scroll_seq = ctrl.scroll_seq
 	return copy
 end
 

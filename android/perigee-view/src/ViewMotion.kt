@@ -724,12 +724,19 @@ internal interface ViewPagerFollower {
     fun onPagerPosition(position: Float)
 }
 
+internal class PagerLink<S : Any>(private val id: String, val surface: S, val position: Float) {
+    fun matches(follower: ViewPagerFollower, scope: S): Boolean =
+        id.isNotEmpty() && follower.followedPager == id && surface === scope
+
+    fun deliver(follower: ViewPagerFollower, scope: S) {
+        if (matches(follower, scope)) follower.onPagerPosition(position)
+    }
+}
+
 /** Connects pagers and the controls that follow them, on the same surface, while both are attached. */
 internal object ViewPagerLinks {
-    private class Link(val surface: View, val position: Float)
-
     private val followers = ArrayList<ViewPagerFollower>()
-    private val pagers = HashMap<View, Pair<String, Link>>()
+    private val pagers = HashMap<PerigeePagerView, PagerLink<View>>()
 
     private fun surfaceOf(view: View): View {
         var at = view
@@ -737,21 +744,17 @@ internal object ViewPagerLinks {
         return at
     }
 
-    fun publish(pager: View, id: String, position: Float) {
+    fun publish(pager: PerigeePagerView, id: String, position: Float) {
         if (id.isEmpty() || !pager.isAttachedToWindow) {
             pagers.remove(pager)
             return
         }
-        val surface = pagers[pager]?.second?.surface ?: surfaceOf(pager)
-        pagers[pager] = id to Link(surface, position)
-        for (follower in followers) {
-            if (follower.followedPager == id && surfaceOf(follower as View) === surface) {
-                follower.onPagerPosition(position)
-            }
-        }
+        val link = PagerLink(id, pagers[pager]?.surface ?: surfaceOf(pager), position)
+        pagers[pager] = link
+        for (follower in followers) link.deliver(follower, surfaceOf(follower as View))
     }
 
-    fun forget(pager: View) {
+    fun forget(pager: PerigeePagerView) {
         pagers.remove(pager)
     }
 
@@ -766,10 +769,13 @@ internal object ViewPagerLinks {
 
     /** Where the followed pager is, or null when there is none: then the control animates by itself. */
     fun <T> position(follower: T): Float? where T : View, T : ViewPagerFollower {
-        val id = follower.followedPager
-        if (id.isEmpty() || !follower.isAttachedToWindow) return null
+        return pager(follower)?.let { pagers[it]?.position }
+    }
+
+    fun <T> pager(follower: T): PerigeePagerView? where T : View, T : ViewPagerFollower {
+        if (follower.followedPager.isEmpty() || !follower.isAttachedToWindow) return null
         val surface = surfaceOf(follower)
-        return pagers.values.firstOrNull { it.first == id && it.second.surface === surface }?.second?.position
+        return pagers.entries.firstOrNull { it.value.matches(follower, surface) }?.key
     }
 }
 
@@ -795,11 +801,8 @@ internal class ViewTabsMotion<T>(private val host: T) where T : View, T : ViewPa
     private val indicator = ViewSpringAnimation(NO_INDEX, 0.002f) { host.invalidate() }
     private val bar = ViewSpringAnimation(1f, 0.002f) { host.invalidate() }
     private val covered = ViewSpringAnimation(0f, 0.002f) { host.invalidate() }
-    private val hiding = ViewHideOnScroll()
-
-    /** The tab a drag along the bar chose, until the pager gets there. */
-    private var awaited = -1
     private var visible = true
+    private var scrubbedPager: PerigeePagerView? = null
 
     val index: Float get() = indicator.value
     val hasIndex: Boolean get() = indicator.value > -0.5f
@@ -807,7 +810,7 @@ internal class ViewTabsMotion<T>(private val host: T) where T : View, T : ViewPa
     /** 1 when the bar is there, 0 when it is gone. */
     val shown: Float get() = (bar.value.coerceIn(0f, 1f) * (1f - covered.value.coerceIn(0f, 1f)))
 
-    val following: Boolean get() = awaited < 0 && ViewPagerLinks.position(host) != null
+    val following: Boolean get() = ViewPagerLinks.pager(host) != null
 
     /** How much the indicator stretches in the direction it moves, in 0..1. */
     val stretch: Float
@@ -826,8 +829,7 @@ internal class ViewTabsMotion<T>(private val host: T) where T : View, T : ViewPa
 
     /** Points the indicator at [selected]. A linked pager decides instead, as long as there is one. */
     fun select(selected: Int, motion: ViewMotionScheme) {
-        if (awaited >= 0 && awaited != selected) awaited = -1
-        val linked = if (awaited < 0) ViewPagerLinks.position(host) else null
+        val linked = ViewPagerLinks.position(host)
         when {
             linked != null -> indicator.snapTo(linked)
             selected < 0 || !hasIndex -> indicator.snapTo(if (selected < 0) NO_INDEX else selected.toFloat())
@@ -835,32 +837,34 @@ internal class ViewTabsMotion<T>(private val host: T) where T : View, T : ViewPa
         }
     }
 
-    fun drag(position: Float) = indicator.snapTo(position)
-
-    /** A drag along the bar ended on [chosen]. The pager still has to get there. */
-    fun release(chosen: Int, motion: ViewMotionScheme) {
-        awaited = if (ViewPagerLinks.position(host) != null) chosen else -1
-        moveTo(indicator, chosen.toFloat(), motion.fastSpatial)
-    }
-
-    fun pagerMoved(position: Float) {
-        if (awaited >= 0) {
-            if (abs(position - awaited) > 0.02f) return
-            awaited = -1
-        }
+    fun drag(position: Float) {
         indicator.snapTo(position)
+        val pager = ViewPagerLinks.pager(host)
+        if (pager !== scrubbedPager) {
+            scrubbedPager?.finishScrub(null)
+            scrubbedPager = pager
+        }
+        pager?.scrubToFractionalPage(position)
     }
+
+    fun release(chosen: Int?, motion: ViewMotionScheme) {
+        val pager = scrubbedPager
+        scrubbedPager = null
+        pager?.finishScrub(chosen.takeIf { pager === ViewPagerLinks.pager(host) })
+        if (chosen != null) select(chosen, motion)
+    }
+
+    fun pagerMoved(position: Float) = indicator.snapTo(position)
 
     fun scrolled(dy: Int, offset: Int, barHeight: Float) {
-        if (barHeight > 0f) covered.snapTo(hiding.scrolled(dy / barHeight, offset / barHeight))
+        if (barHeight > 0f) covered.snapTo(barCoverage(covered.value, dy / barHeight, offset.toFloat()))
     }
 
-    fun settled(offset: Int, barHeight: Float, motion: ViewMotionScheme) {
-        if (barHeight > 0f) moveTo(covered, hiding.rest(offset / barHeight), motion.fastSpatial)
+    fun settled(offset: Int, motion: ViewMotionScheme) {
+        moveTo(covered, barRest(covered.value, offset.toFloat()), motion.fastSpatial)
     }
 
     fun showAgain(motion: ViewMotionScheme) {
-        hiding.show()
         moveTo(covered, 0f, motion.fastSpatial)
     }
 
@@ -877,27 +881,12 @@ internal class ViewTabsMotion<T>(private val host: T) where T : View, T : ViewPa
     }
 }
 
-/** How far a bar is hidden while content scrolls under it: 0 shows it, 1 hides it. */
-internal class ViewHideOnScroll {
-    var hidden: Float = 0f
-        private set
+/** Continue from the displayed fraction when a scroll interrupts a spring. */
+internal fun barCoverage(current: Float, delta: Float, offset: Float): Float =
+    if (offset <= 0f) 0f else (current.coerceIn(0f, 1f) + delta).coerceIn(0f, 1f)
 
-    /** The content scrolled by [delta] to [offset], in a bar's heights. */
-    fun scrolled(delta: Float, offset: Float): Float {
-        hidden = if (offset <= 0f) 0f else (hidden + delta).coerceIn(0f, 1f)
-        return hidden
-    }
-
-    /** Where the bar settles when the finger is gone. */
-    fun rest(offset: Float): Float {
-        hidden = if (offset <= 1f || hidden < 0.5f) 0f else 1f
-        return hidden
-    }
-
-    fun show() {
-        hidden = 0f
-    }
-}
+internal fun barRest(current: Float, offset: Float): Float =
+    if (offset <= 0f || current < 0.5f) 0f else 1f
 
 /** One character on its way between two texts. */
 internal data class RollGlyph(

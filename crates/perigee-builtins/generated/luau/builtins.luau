@@ -1485,14 +1485,6 @@ export type ListProps = {
 	read scroll_command: component.Value<string?>?,
 	-- Monotonic sequence counter triggering scroll_command.
 	read scroll_seq: component.Value<number?>?,
-	-- Offset along the scroll axis that the next `scroll_to_seq` goes to.
-	read scroll_to_y: component.Value<number?>?,
-	-- 0-based mounted row that the next `scroll_to_seq` brings to the leading edge. Wins over `scroll_to_y`.
-	read scroll_to_index: component.Value<number?>?,
-	-- Advance to scroll once. A value above zero on mount places the content without animating.
-	read scroll_to_seq: component.Value<number?>?,
-	-- Whether a programmatic scroll glides or jumps.
-	read scroll_animated: component.Value<boolean?>?,
 	read on_viewport: (({ read top_px: (number), read height_px: (number), read velocity: (number), read density: (number)?, read overscan: (number)?, read scroll_revision: (number)?, read cross_px: (number)? }) -> ())?,
 	read on_refresh: (() -> ())?,
 	read on_scroll: (({ read offset: (number), read viewport_height: (number), read content_height: (number) }) -> ())?,
@@ -2568,14 +2560,6 @@ export type ScrollProps = {
 	read scroll_command: component.Value<string?>?,
 	-- Monotonic sequence counter triggering scroll_command.
 	read scroll_seq: component.Value<number?>?,
-	-- Offset along the scroll axis that the next `scroll_to_seq` goes to.
-	read scroll_to_y: component.Value<number?>?,
-	-- 0-based child that the next `scroll_to_seq` brings to the leading edge. Wins over `scroll_to_y`.
-	read scroll_to_index: component.Value<number?>?,
-	-- Advance to scroll once. A value above zero on mount places the content without animating.
-	read scroll_to_seq: component.Value<number?>?,
-	-- Whether a programmatic scroll glides or jumps.
-	read scroll_animated: component.Value<boolean?>?,
 	read on_refresh: (() -> ())?,
 	read on_scroll: (({ read x: (number), read y: (number), read dx: (number), read dy: (number), read viewport_height: (number)?, read content_height: (number)? }) -> ())?,
 	read style: component.Value<ScrollStyle>?,
@@ -3250,18 +3234,14 @@ export type TabsProps = {
 	read bar_visible: component.Value<boolean?>?,
 	-- Extra bottom margin in logical units between the floating tab bar and the bottom safe-area inset.
 	read bar_bottom_margin: component.Value<number?>?,
-	-- How the bar sits: a floating capsule over the content, or a docked bar along the bottom edge that reserves its height. A host without a docked bar draws its own.
+	-- How the bar sits: a floating capsule or a docked bar along the bottom edge. A host without a docked bar draws its own.
 	read bar_style: component.Value<("floating" | "docked")?>?,
 	-- Optional pipe-delimited inline SVG path data aligned with icons for pack-defined vector icons.
 	read icon_paths: component.Value<string?>?,
-	-- Automatically couples the tab indicator and drag scrubbing with a descendant ui.Pager.
-	read link_pager: component.Value<boolean?>?,
-	-- Controls whether the tab bar stays fixed or tracks descendant vertical scroll 1:1 and snaps at 50%.
+	-- A fixed bar reserves its height. With `exit_always`, content runs under the bar. It follows vertical scrolling 1:1 and snaps at halfway. Leave room at the end of the content for the bar.
 	read bar_scroll: component.Value<("fixed" | "exit_always")?>?,
-	-- The `pager_id` of a Pager whose drag moves the selection indicator natively.
+	-- The `pager_id` of the Pager to track and scrub on this surface.
 	read follow: component.Value<string?>?,
-	-- `follow` slides the bar with the finger as the selected content scrolls, then settles shown or hidden. The bar then covers the content instead of reserving its height, so end the content with room for it.
-	read hide_on_scroll: component.Value<("none" | "follow")?>?,
 	-- Fires when any tab is tapped, including the already-selected tab (reselect).
 	read on_select: (({ read tab: (string) }) -> ())?,
 	-- Fires when a tab is long-pressed (cancelled by drag/slop, suppressing on_select).
@@ -4193,7 +4173,7 @@ return table.freeze({
 	}) :: (ImageProps) -> component.Node,
 	List = component.define({
 		name = "@perigee/list",
-		fingerprint = "3bbfa58e1e3692d4",
+		fingerprint = "7ff9c382c905f21a",
 		children = "many",
 		props = {
 			estimated_row_height = { 1 },
@@ -4208,10 +4188,6 @@ return table.freeze({
 			sticky_indices = { 10 },
 			scroll_command = { 11 },
 			scroll_seq = { 12 },
-			scroll_to_y = { 13 },
-			scroll_to_index = { 14 },
-			scroll_to_seq = { 15 },
-			scroll_animated = { 16 },
 		},
 		required = {  },
 		style = _style_2,
@@ -4420,7 +4396,7 @@ return table.freeze({
 	}) :: (ScreenProps) -> component.Node,
 	Scroll = component.define({
 		name = "@perigee/scroll",
-		fingerprint = "7262d730189adfdb",
+		fingerprint = "1e43fd9c3799ab4a",
 		children = "many",
 		props = {
 			axis = { 1 },
@@ -4429,10 +4405,6 @@ return table.freeze({
 			sticky_indices = { 4 },
 			scroll_command = { 5 },
 			scroll_seq = { 6 },
-			scroll_to_y = { 7 },
-			scroll_to_index = { 8 },
-			scroll_to_seq = { 9 },
-			scroll_animated = { 10 },
 		},
 		required = {  },
 		style = _style_2,
@@ -4580,7 +4552,7 @@ return table.freeze({
 	}) :: (SwitchProps) -> component.Node,
 	Tabs = component.define({
 		name = "@perigee/tabs",
-		fingerprint = "673b23480549c95c",
+		fingerprint = "7c5bcfb70d61c766",
 		children = "many",
 		props = {
 			selected = { 1 },
@@ -4591,10 +4563,8 @@ return table.freeze({
 			bar_bottom_margin = { 6 },
 			bar_style = { 7 },
 			icon_paths = { 8 },
-			link_pager = { 9 },
 			bar_scroll = { 10 },
 			follow = { 11 },
-			hide_on_scroll = { 12 },
 		},
 		required = {  },
 		style = _style_2,

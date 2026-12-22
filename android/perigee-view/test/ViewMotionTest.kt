@@ -128,16 +128,30 @@ class ViewMotionTest {
     }
 
     @Test
+    fun tabs_follow_the_outer_pager_only_on_their_surface() {
+        val surface = Any()
+        val tabs = object : ViewPagerFollower {
+            override val followedPager = "outer"
+            var at = 0f
+            override fun onPagerPosition(position: Float) { at = position }
+        }
+        val outer = PagerLink("outer", surface, 0.75f)
+        val inner = PagerLink("inner", surface, 1f)
+        outer.deliver(tabs, surface)
+        inner.deliver(tabs, surface)
+        outer.deliver(tabs, Any())
+        assertEquals(0.75f, tabs.at)
+        assertFalse(inner.matches(tabs, surface))
+        assertFalse(outer.matches(tabs, Any()))
+    }
+
+    @Test
     fun a_bar_follows_the_content_and_settles_on_one_side() {
-        val bar = ViewHideOnScroll()
-        assertEquals(0.25f, bar.scrolled(0.25f, 2f))
-        assertEquals(0.75f, bar.scrolled(0.5f, 2.5f))
-        assertEquals(1f, bar.rest(2.5f))
-        assertEquals(0.5f, bar.scrolled(-0.5f, 2f))
-        assertEquals(0f, bar.scrolled(-0.1f, 0f))
-        // Near the top there is always a bar.
-        bar.scrolled(0.8f, 0.8f)
-        assertEquals(0f, bar.rest(0.8f))
+        assertEquals(0.75f, barCoverage(0.25f, 0.5f, 0.75f))
+        assertEquals(1f, barCoverage(0.75f, 0.5f, 2f))
+        assertEquals(0f, barCoverage(0.75f, -0.1f, 0f))
+        assertEquals(0f, barRest(0.49f, 1f))
+        assertEquals(1f, barRest(0.5f, 0.5f))
     }
 
     @Test

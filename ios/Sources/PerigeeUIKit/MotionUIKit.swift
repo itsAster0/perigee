@@ -196,25 +196,17 @@ enum MotionLoop {
     }
 }
 
-/// How far a bar is hidden while content scrolls under it: 0 shows it, 1 hides it.
-struct HideOnScroll {
-    private(set) var hidden = 0.0
+func scrubTarget(position: Double, velocity: Double, count: Int) -> Int {
+    max(0, min(count - 1, Int((position + velocity * 0.14).rounded())))
+}
 
-    /// The content scrolled by `delta` to `offset`, in a bar's heights.
-    @discardableResult
-    mutating func scrolled(_ delta: Double, offset: Double) -> Double {
-        hidden = offset <= 0 ? 0 : min(1, max(0, hidden + delta))
-        return hidden
-    }
+/// Continue from the displayed fraction when a scroll interrupts a spring.
+func barCoverage(_ current: Double, delta: Double, offset: Double) -> Double {
+    offset <= 0 ? 0 : min(1, max(0, min(1, max(0, current)) + delta))
+}
 
-    /// Where the bar settles when the finger is gone.
-    @discardableResult
-    mutating func rest(offset: Double) -> Double {
-        hidden = offset <= 1 || hidden < 0.5 ? 0 : 1
-        return hidden
-    }
-
-    mutating func show() { hidden = 0 }
+func barRest(_ current: Double, offset: Double) -> Double {
+    offset <= 0 || current < 0.5 ? 0 : 1
 }
 
 /// What changes when a rolling number changes.
@@ -869,7 +861,7 @@ final class PagerLinks {
     static let shared = PagerLinks()
 
     private struct Pager {
-        weak var view: UIView?
+        weak var view: PerigeePagerView?
         let id: String
         let scope: ObjectIdentifier?
         var position: Double
@@ -878,7 +870,7 @@ final class PagerLinks {
     private var pagers: [Pager] = []
     private let followers = NSHashTable<UIView>.weakObjects()
 
-    func publish(_ view: UIView, id: String, scope: ObjectIdentifier?, position: Double) {
+    func publish(_ view: PerigeePagerView, id: String, scope: ObjectIdentifier?, position: Double) {
         guard !id.isEmpty, view.window != nil else { return forget(view) }
         if let at = pagers.firstIndex(where: { $0.view === view && $0.id == id && $0.scope == scope }) {
             pagers[at].position = position
@@ -915,10 +907,18 @@ final class PagerLinks {
 
     /// Where the followed pager is, or nil when there is none: then the control selects by itself.
     func position(for follower: any PagerFollower) -> Double? {
+        link(for: follower)?.position
+    }
+
+    func pager(for follower: any PagerFollower) -> PerigeePagerView? {
+        link(for: follower)?.view
+    }
+
+    private func link(for follower: any PagerFollower) -> Pager? {
         guard follower.window != nil, !follower.followedPager.isEmpty else { return nil }
         return pagers.first {
             $0.view != nil && $0.id == follower.followedPager && $0.scope == follower.pagerScope
-        }?.position
+        }
     }
 }
 
@@ -932,7 +932,7 @@ protocol ScrollObserver: AnyObject {
 
 /// Tells the ancestors of a scroll view how it moves, without the bounce at its ends.
 struct ScrollReporter {
-    private var last: Double?
+    private var last: Double = 0
 
     private static func offset(_ view: UIScrollView) -> Double {
         let inset = view.adjustedContentInset
@@ -940,9 +940,12 @@ struct ScrollReporter {
         return Double(min(end, max(0, view.contentOffset.y + inset.top)))
     }
 
+    /// A list anchor correction changes the starting offset without scrolling the bar.
+    mutating func rebase(_ view: UIScrollView) { last = Self.offset(view) }
+
     mutating func scrolled(_ view: UIScrollView) {
         let offset = Self.offset(view)
-        let delta = offset - (last ?? offset)
+        let delta = offset - last
         last = offset
         guard delta != 0 else { return }
         Self.visit(view) { $0.contentScrolled(by: delta, offset: offset) }
@@ -962,11 +965,10 @@ struct ScrollReporter {
     }
 }
 
-/// `scroll_to_seq` for a scroll view: goes once to a child or an offset when the sequence advances.
+/// Consume each controller command once, after layout has placed the mounted children.
 final class ScrollRequests {
-    private var sequence: Int32 = 0
-    private var mounted = false
-    private var pending: (offset: Double?, index: Int?, animated: Bool)?
+    private var sequence: Int32?
+    private var pending: (offset: Double, index: Int?, animated: Bool)?
     private weak var view: UIScrollView?
     private var horizontal = false
     private var onEnd: (() -> Void)?
@@ -986,13 +988,27 @@ final class ScrollRequests {
 
     func cancel() { glide.cancel() }
 
-    func update(sequence next: Int32, offset: Double?, index: Int32?, animated: Bool) {
-        defer { mounted = true }
+    func update(sequence next: Int32, command: String, horizontal: Bool) {
         guard next != sequence else { return }
+        let mounted = sequence != nil
         sequence = next
-        guard next > 0, offset != nil || index != nil else { return }
-        // The first request only says where the content starts.
-        pending = (offset, index.map(Int.init), animated && mounted)
+        pending = nil
+        guard next > 0 else { return }
+        let parts = command.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 3, let value = Double(parts[1]), value.isFinite, value >= 0 else { return }
+        let animated = mounted && parts[2] == "1"
+        if parts[0] == "index", let index = Int(exactly: value) {
+            pending = (0, index, animated)
+        } else if parts[0] == (horizontal ? "x" : "y") {
+            pending = (value, nil, animated)
+        }
+    }
+
+    func reset() {
+        cancel()
+        pending = nil
+        sequence = nil
+        onEnd = nil
     }
 
     /// Runs a request once its children are laid out. `onEnd` comes when the content rests again.
@@ -1018,7 +1034,7 @@ final class ScrollRequests {
             let origin = parent === view ? place.origin : parent.convert(place.origin, to: view)
             target = (horizontal ? origin.x : origin.y) + start
         } else {
-            target = CGFloat((request.offset ?? 0) * displayScale) + start
+            target = CGFloat(request.offset * displayScale) + start
         }
         target = max(start, min(max(start, end), target))
         self.view = view

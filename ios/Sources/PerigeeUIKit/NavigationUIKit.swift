@@ -785,7 +785,7 @@ public final class ScreenUIKitBinding: UIKitComponentBinding {
 
 // MARK: - 12. Tabs (UITabBar + tab selection + child reconciliation)
 
-public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAware, PagerFollower, ScrollObserver {
+public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAware, PagerFollower, ScrollObserver, UIGestureRecognizerDelegate {
     public let contentContainer = UIView()
     public let tabBar = UITabBar()
 
@@ -796,14 +796,13 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
 
     private var emitter: UIKitEmitter?
     private var isRTL: Bool = false
-    private var barScrollOffsetPt: CGFloat = 0
     private lazy var longPressRecognizer: UILongPressGestureRecognizer = {
         let rec = UILongPressGestureRecognizer(target: self, action: #selector(handleTabBarLongPress(_:)))
         rec.cancelsTouchesInView = true
         return rec
     }()
 
-    internal var isExitAlwaysBarScroll: Bool {
+    private var isExitAlwaysBarScroll: Bool {
         currentProps.barScroll == .exitAlways && isBarShown
     }
 
@@ -811,11 +810,14 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
 
     /// The selection while it follows a pager. The native bar only knows whole tabs.
     private let followPill = UIView()
+    private weak var scrubbedPager: PerigeePagerView?
+    private var scrubSlot = 0
+    private let tick = UISelectionFeedbackGenerator()
+    private lazy var scrubRecognizer = UIPanGestureRecognizer(target: self, action: #selector(scrubBar(_:)))
     private var followed: Double?
     private(set) var pagerScope: ObjectIdentifier?
     var followedPager: String { currentProps.follow }
 
-    private var hiding = HideOnScroll()
     private lazy var covered = SpringAnimation(0, threshold: 0.002) { [weak self] _ in self?.placeBar() }
 
     public static var defaultBarContentHeight: CGFloat {
@@ -825,6 +827,8 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
     public override init(frame: CGRect) {
         super.init(frame: frame)
         tabBar.delegate = self
+        scrubRecognizer.delegate = self
+        tabBar.addGestureRecognizer(scrubRecognizer)
         tabBar.addGestureRecognizer(longPressRecognizer)
         longPressRecognizer.isEnabled = false
         addSubview(contentContainer)
@@ -836,7 +840,10 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
 
     public override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil { covered.finish() }
+        if window == nil {
+            cancelScrub()
+            covered.finish()
+        }
         PagerLinks.shared.sync(self)
     }
 
@@ -861,6 +868,7 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
         }
         let slot = CGRect(x: between(\.minX), y: between(\.minY), width: between(\.width), height: between(\.height))
         followPill.isHidden = false
+        followPill.transform = .identity
         if PerigeeGlass.isLiquidGlassAvailable {
             // The glass bar has a lens of its own at rest. The pill shows the way between two tabs.
             followPill.frame = slot
@@ -873,6 +881,10 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
                 width: size.width,
                 height: size.height
             )
+        }
+        if scrubbedPager != nil {
+            followPill.alpha = 1
+            followPill.transform = CGAffineTransform(translationX: 0, y: -2).scaledBy(x: 1.12, y: 1.05)
         }
         followPill.layer.cornerRadius = followPill.bounds.height / 2
         let nearest = items[Int(at.rounded())]
@@ -903,25 +915,71 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
 
     func contentScrolled(by delta: Double, offset: Double) {
         let height = Double(tabBar.bounds.height)
-        guard currentProps.hideOnScroll == .follow, height > 0 else { return }
-        covered.snap(to: hiding.scrolled(delta / height, offset: offset / height))
+        guard isExitAlwaysBarScroll, height > 0 else { return }
+        covered.snap(to: barCoverage(covered.value, delta: delta / height, offset: offset))
     }
 
     func contentSettled(offset: Double) {
         let height = Double(tabBar.bounds.height)
-        guard currentProps.hideOnScroll == .follow, height > 0 else { return }
-        covered.animate(to: hiding.rest(offset: offset / height), motion.fastSpatial, in: motion)
+        guard isExitAlwaysBarScroll, height > 0 else { return }
+        covered.animate(to: barRest(covered.value, offset: offset), motion.fastSpatial, in: motion)
     }
 
     private func showBarAgain() {
-        hiding.show()
         covered.animate(to: 0, motion.fastSpatial, in: motion)
     }
 
     private func placeBar() {
         let gone = CGFloat(min(1, max(0, covered.value)))
         tabBar.transform = gone == 0 ? .identity : CGAffineTransform(translationX: 0, y: tabBar.bounds.height * gone)
-        tabBar.isUserInteractionEnabled = isBarShown && gone < 0.5
+        tabBar.isUserInteractionEnabled = isBarShown && gone < 1
+        tabBar.accessibilityElementsHidden = !tabBar.isUserInteractionEnabled
+    }
+
+    public override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === scrubRecognizer else { return true }
+        let velocity = scrubRecognizer.velocity(in: tabBar)
+        return abs(velocity.x) > abs(velocity.y) && tabKeys.count > 1 && PagerLinks.shared.pager(for: self) != nil
+    }
+
+    private func cancelScrub() {
+        guard let pager = scrubbedPager else { return }
+        scrubbedPager = nil
+        pager.finishScrub(at: nil, animated: false)
+        syncFollowedSelection()
+    }
+
+    @objc private func scrubBar(_ gesture: UIPanGestureRecognizer) {
+        if gesture.state == .began {
+            scrubbedPager = PagerLinks.shared.pager(for: self)
+            scrubSlot = Int((followed ?? 0).rounded())
+            tick.prepare()
+        }
+        guard let pager = scrubbedPager else { return }
+        guard gesture.state != .cancelled, gesture.state != .failed, tabKeys.count > 1,
+              PagerLinks.shared.pager(for: self) === pager else {
+            cancelScrub()
+            return
+        }
+        let slots = tabSlots(count: tabKeys.count)
+        let stride = (slots[slots.count - 1].midX - slots[0].midX) / CGFloat(slots.count - 1)
+        guard abs(stride) > 0 else { return cancelScrub() }
+        let x = gesture.location(in: tabBar).x
+        let position = min(Double(slots.count - 1), max(0, Double((x - slots[0].midX) / stride)))
+        if gesture.state == .ended {
+            let velocity = Double(gesture.velocity(in: tabBar).x / stride)
+            let target = scrubTarget(position: position, velocity: velocity, count: slots.count)
+            scrubbedPager = nil
+            pager.finishScrub(at: target, animated: motion.animates)
+            selectTab(at: target)
+        } else {
+            let nearest = Int(position.rounded())
+            if nearest != scrubSlot {
+                tick.selectionChanged()
+                scrubSlot = nearest
+            }
+            pager.scrub(to: position)
+        }
     }
 
     @objc private func handleTabBarLongPress(_ recognizer: UILongPressGestureRecognizer) {
@@ -931,23 +989,6 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
         let raw = max(0, min(tabKeys.count - 1, Int(loc.x / max(1, cellW))))
         let idx = isRTL ? (tabKeys.count - 1 - raw) : raw
         emitter?.emit(TabsCodec.onLongPress(tab: tabKeys[idx]))
-    }
-
-    internal func onNestedScrollDelta(_ dyPt: CGFloat, scrollY: CGFloat) {
-        guard isExitAlwaysBarScroll else { return }
-        let maxHide = max(1, tabBar.bounds.height + 16)
-        barScrollOffsetPt = scrollY <= 0 ? 0 : min(maxHide, max(0, barScrollOffsetPt + dyPt))
-        tabBar.transform = CGAffineTransform(translationX: 0, y: barScrollOffsetPt)
-    }
-
-    internal func onNestedScrollSettled(scrollY: CGFloat) {
-        guard isExitAlwaysBarScroll else { return }
-        let maxHide = max(1, tabBar.bounds.height + 16)
-        let target: CGFloat = (scrollY <= 0 || barScrollOffsetPt < maxHide * 0.5) ? 0 : maxHide
-        barScrollOffsetPt = target
-        UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0.5) {
-            self.tabBar.transform = CGAffineTransform(translationX: 0, y: target)
-        }
     }
 
     required init?(coder: NSCoder) {
@@ -998,6 +1039,9 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
 
     func configure(props: TabsProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
         let selectionChanged = props.selected != currentProps.selected
+        if !props.barVisible || props.follow != currentProps.follow || props.labels != currentProps.labels {
+            cancelScrub()
+        }
         self.currentProps = props
         self.motion = theme.motion
         self.pagerScope = node.surfaceID
@@ -1059,24 +1103,22 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
         tabBar.semanticContentAttribute = isRTL ? .forceRightToLeft : .forceLeftToRight
         let showBar = !items.isEmpty && props.barVisible
         longPressRecognizer.isEnabled = showBar && emitter.handles(TabsEvents.onLongPress)
-        if !showBar || props.barScroll != .exitAlways {
-            barScrollOffsetPt = 0
-            tabBar.transform = .identity
-        }
         tabBar.isHidden = !showBar
-        tabBar.isUserInteractionEnabled = showBar
-        tabBar.accessibilityElementsHidden = !showBar
+        if !showBar { covered.snap(to: 0) }
+        placeBar()
         applyTabAppearance(theme: theme)
         PagerLinks.shared.sync(self)
         syncFollowedSelection()
         // Another tab may be scrolled to its top, where a hidden bar could not come back.
-        if selectionChanged || props.hideOnScroll == .none { showBarAgain() }
+        if selectionChanged || props.barScroll == .fixed { showBarAgain() }
         SharedViewStyle.applyAccessibility(to: self, shared: shared, node: node, isContainer: true)
         contentContainer.frame = bounds
         setNeedsLayout()
     }
 
     func updateAppearance(theme: UIKitTheme) {
+        motion = theme.motion
+        if !motion.animates { covered.finish() }
         applyTabAppearance(theme: theme)
         tabBar.setNeedsDisplay()
     }

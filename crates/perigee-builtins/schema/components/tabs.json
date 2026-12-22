@@ -14,7 +14,7 @@
       },
       "visible": "bar_visible",
       "refine": "bar_style",
-      "over": "hide_on_scroll"
+      "over": "bar_scroll"
     }
   },
   "a11y": { "role": "none" },
@@ -26,12 +26,10 @@
     { "id": 4, "name": "badges", "type": "string", "default": "", "effect": "paint", "doc": "Optional pipe/comma-delimited badge texts or dots aligned with labels." },
     { "id": 5, "name": "bar_visible", "type": "bool", "default": true, "effect": "geometry", "doc": "Shows or hides the bottom navigation tab bar without unmounting selected content or resetting scroll offset." },
     { "id": 6, "name": "bar_bottom_margin", "type": { "number": { "min": 0, "max": 64 } }, "default": 10, "effect": "paint", "doc": "Extra bottom margin in logical units between the floating tab bar and the bottom safe-area inset." },
-    { "id": 7, "name": "bar_style", "type": { "choice": ["floating", "docked"] }, "default": "floating", "effect": "geometry", "doc": "How the bar sits: a floating capsule over the content, or a docked bar along the bottom edge that reserves its height. A host without a docked bar draws its own." },
+    { "id": 7, "name": "bar_style", "type": { "choice": ["floating", "docked"] }, "default": "floating", "effect": "geometry", "doc": "How the bar sits: a floating capsule or a docked bar along the bottom edge. A host without a docked bar draws its own." },
     { "id": 8, "name": "icon_paths", "type": "string", "default": "", "effect": "paint", "doc": "Optional pipe-delimited inline SVG path data aligned with icons for pack-defined vector icons." },
-    { "id": 9, "name": "link_pager", "type": "bool", "default": true, "effect": "paint", "doc": "Automatically couples the tab indicator and drag scrubbing with a descendant ui.Pager." },
-    { "id": 10, "name": "bar_scroll", "type": { "choice": ["fixed", "exit_always"] }, "default": "fixed", "effect": "paint", "doc": "Controls whether the tab bar stays fixed or tracks descendant vertical scroll 1:1 and snaps at 50%." },
-    { "id": 11, "name": "follow", "type": "string", "default": "", "effect": "paint", "doc": "The `pager_id` of a Pager whose drag moves the selection indicator natively." },
-    { "id": 12, "name": "hide_on_scroll", "type": { "choice": ["none", "follow"] }, "default": "none", "effect": "geometry", "doc": "`follow` slides the bar with the finger as the selected content scrolls, then settles shown or hidden. The bar then covers the content instead of reserving its height, so end the content with room for it." }
+    { "id": 10, "name": "bar_scroll", "type": { "choice": ["fixed", "exit_always"] }, "default": "fixed", "effect": "geometry", "doc": "A fixed bar reserves its height. With `exit_always`, content runs under the bar. It follows vertical scrolling 1:1 and snaps at halfway. Leave room at the end of the content for the bar." },
+    { "id": 11, "name": "follow", "type": "string", "default": "", "effect": "paint", "doc": "The `pager_id` of the Pager to track and scrub on this surface." }
   ],
   "events": [
     {

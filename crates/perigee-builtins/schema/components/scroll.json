@@ -14,11 +14,7 @@
     { "id": 3, "name": "content_inset", "type": { "choice": ["none", "safe_area"] }, "default": "none", "effect": "paint", "doc": "Controls automatic system safe-area scroll content padding when drawing edge-to-edge." },
     { "id": 4, "name": "sticky_indices", "type": "string", "default": "", "effect": "paint", "doc": "Pipe- or comma-delimited 0-based child indices pinned to the leading edge while scrolling." },
     { "id": 5, "name": "scroll_command", "type": "string", "default": "", "effect": "paint", "doc": "Programmatic scroll command driven by ui.scroller() (e.g. y:0:1, x:120:0, index:3:1)." },
-    { "id": 6, "name": "scroll_seq", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Monotonic sequence counter triggering scroll_command." },
-    { "id": 7, "name": "scroll_to_y", "type": { "number": { "min": 0 } }, "effect": "paint", "doc": "Offset along the scroll axis that the next `scroll_to_seq` goes to." },
-    { "id": 8, "name": "scroll_to_index", "type": { "int": { "min": 0 } }, "effect": "paint", "doc": "0-based child that the next `scroll_to_seq` brings to the leading edge. Wins over `scroll_to_y`." },
-    { "id": 9, "name": "scroll_to_seq", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Advance to scroll once. A value above zero on mount places the content without animating." },
-    { "id": 10, "name": "scroll_animated", "type": "bool", "default": true, "effect": "paint", "doc": "Whether a programmatic scroll glides or jumps." }
+    { "id": 6, "name": "scroll_seq", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Monotonic sequence counter triggering scroll_command." }
   ],
   "events": [
     { "id": 1, "name": "on_refresh" },

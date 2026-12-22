@@ -1167,7 +1167,7 @@ fn a11y_role_accepts_radio_in_strict_luau_and_runtime() {
 }
 
 #[test]
-fn scroller_and_tabs_batch2_props_typecheck_and_emit_commands() {
+fn scroller_and_tabs_use_the_controller_and_named_pager() {
     use perigee_builtins::components::{list, scroll, tabs};
     use perigee_types::PropValue;
 
@@ -1180,12 +1180,15 @@ fn scroller_and_tabs_batch2_props_typecheck_and_emit_commands() {
         r#"
         local scroller = ui.scroller()
         local list_scroller = ui.scroller()
+        assert(not pcall(ui.Scroll, { scroll_command = "y:0:1" }))
+        assert(not pcall(ui.List, { controller = list_scroller, scroll_seq = 1 }))
+        list_scroller.to({ index = 1 })
         local long_pressed, set_long_pressed = ui.signal("")
 
         return ui.Tabs {
             labels = "Home|Feed",
             selected = "Home",
-            link_pager = true,
+            follow = "shell",
             bar_scroll = "exit_always",
             on_select = function(ev)
                 if ev.tab == "Home" then
@@ -1227,10 +1230,14 @@ fn scroller_and_tabs_batch2_props_typecheck_and_emit_commands() {
         Some(PropValue::Choice(1))
     );
     assert_eq!(
-        find_prop(&screen, tabs_id, tabs::LINK_PAGER),
-        Some(PropValue::Bool(true))
+        find_prop(&screen, tabs_id, tabs::FOLLOW),
+        Some(PropValue::Str("shell".into()))
     );
 
+    assert_eq!(
+        find_prop(&screen, list_id, list::SCROLL_COMMAND),
+        Some(PropValue::Str("index:1:1".into()))
+    );
     screen.press("Top");
 
     assert_eq!(
@@ -1247,9 +1254,10 @@ fn scroller_and_tabs_batch2_props_typecheck_and_emit_commands() {
     );
     assert_eq!(
         find_prop(&screen, list_id, list::SCROLL_SEQ),
-        Some(PropValue::Int(1))
+        Some(PropValue::Int(2))
     );
-    assert!(screen.warnings().is_empty());
+    let warnings = screen.warnings();
+    assert!(warnings.is_empty(), "{warnings:?}");
 }
 
 #[test]
