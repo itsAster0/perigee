@@ -3734,6 +3734,17 @@ public enum TextInputImeAction: UInt16, CaseIterable, Equatable, Hashable, Senda
     case go = 5
 }
 
+public enum TextInputKeyboardType: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case `default` = 0
+    case text = 1
+    case ascii = 2
+    case number = 3
+    case decimal = 4
+    case phone = 5
+    case email = 6
+    case url = 7
+}
+
 public enum TextInputEvents {
     public static let onEdit: UInt8 = 1
     public static let onSubmit: UInt8 = 2
@@ -3772,6 +3783,8 @@ public struct TextInputProps: Equatable, Hashable, Sendable {
     public var prefix: String
     /// Optional inline suffix text after the editable value.
     public var suffix: String
+    /// Soft-keyboard input class decoupled from autofill content_type.
+    public var keyboardType: TextInputKeyboardType
 
     public init(
         value: String = "",
@@ -3791,7 +3804,8 @@ public struct TextInputProps: Equatable, Hashable, Sendable {
         trailingIcon: String = "",
         supportingText: String = "",
         prefix: String = "",
-        suffix: String = ""
+        suffix: String = "",
+        keyboardType: TextInputKeyboardType = TextInputKeyboardType.`default`
     ) {
         self.value = value
         self.placeholder = placeholder
@@ -3811,6 +3825,7 @@ public struct TextInputProps: Equatable, Hashable, Sendable {
         self.supportingText = supportingText
         self.prefix = prefix
         self.suffix = suffix
+        self.keyboardType = keyboardType
     }
 }
 
@@ -3819,7 +3834,7 @@ public struct TextInputCodec: ComponentCodec {
 
     public let name: String = "@perigee/text-input"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 6259189516150500531
+    public let fingerprint: UInt64 = 8156697228677477843
     public let initial: TextInputProps = TextInputProps()
 
     public init() {}
@@ -3845,6 +3860,7 @@ public struct TextInputCodec: ComponentCodec {
         case 16: copy.supportingText = try value.stringValue()
         case 17: copy.prefix = try value.stringValue()
         case 18: copy.suffix = try value.stringValue()
+        case 19: copy.keyboardType = try value.choiceValue(TextInputKeyboardType.allCases)
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -3871,6 +3887,7 @@ public struct TextInputCodec: ComponentCodec {
         case 16: copy.supportingText = initial.supportingText
         case 17: copy.prefix = initial.prefix
         case 18: copy.suffix = initial.suffix
+        case 19: copy.keyboardType = initial.keyboardType
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy

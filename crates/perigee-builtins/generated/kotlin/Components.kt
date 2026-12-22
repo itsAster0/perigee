@@ -1877,6 +1877,8 @@ public enum class TextInputCapitalization { Sentences, None, Words, Characters }
 
 public enum class TextInputImeAction { Default, Done, Next, Search, Send, Go }
 
+public enum class TextInputKeyboardType { Default, Text, Ascii, Number, Decimal, Phone, Email, Url }
+
 /** A native text editor that owns composition, cursor and selection. */
 public data class TextInputProps(
     val value: String = "",
@@ -1897,12 +1899,13 @@ public data class TextInputProps(
     val supportingText: String = "",
     val prefix: String = "",
     val suffix: String = "",
+    val keyboardType: TextInputKeyboardType = TextInputKeyboardType.Default,
 )
 
 public object TextInputCodec : ComponentCodec<TextInputProps> {
     override val name: String = "@perigee/text-input"
     override val version: String = "1.0"
-    override val fingerprint: Long = 6259189516150500531L
+    override val fingerprint: Long = 8156697228677477843L
     override val initial: TextInputProps = TextInputProps()
     public const val ON_EDIT: Int = 1
     public const val ON_SUBMIT: Int = 2
@@ -1926,6 +1929,7 @@ public object TextInputCodec : ComponentCodec<TextInputProps> {
         16 -> props.copy(supportingText = value.string())
         17 -> props.copy(prefix = value.string())
         18 -> props.copy(suffix = value.string())
+        19 -> props.copy(keyboardType = value.choice(TextInputKeyboardType.entries))
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1948,6 +1952,7 @@ public object TextInputCodec : ComponentCodec<TextInputProps> {
         16 -> props.copy(supportingText = initial.supportingText)
         17 -> props.copy(prefix = initial.prefix)
         18 -> props.copy(suffix = initial.suffix)
+        19 -> props.copy(keyboardType = initial.keyboardType)
         else -> throw UnknownPropException(name, id)
     }
 

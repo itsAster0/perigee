@@ -2782,5 +2782,32 @@ class ViewRendererTest {
         assertEquals(dev.perigee.api.ShapeKind.Cookie9, progressShapeToShapeKind(dev.perigee.builtins.generated.ProgressShape.Cookie9))
         assertEquals(dev.perigee.api.ShapeKind.Cookie12, progressShapeToShapeKind(dev.perigee.builtins.generated.ProgressShape.Cookie12))
         assertEquals(dev.perigee.api.ShapeKind.Heart, progressShapeToShapeKind(dev.perigee.builtins.generated.ProgressShape.Heart))
+
+        // TextInput one_time_code stays alphanumeric text (not digits-only), while explicit keyboard_type selects numeric/decimal/phone/url.
+        val otpType = resolveTextInputType(
+            dev.perigee.builtins.generated.TextInputCodec.initial.copy(
+                contentType = dev.perigee.builtins.generated.TextInputContentType.OneTimeCode,
+                capitalization = dev.perigee.builtins.generated.TextInputCapitalization.None,
+                autocorrect = false,
+            ),
+        )
+        assertEquals(android.text.InputType.TYPE_CLASS_TEXT, otpType and android.text.InputType.TYPE_MASK_CLASS)
+        assertTrue((otpType and android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0)
+        val numOtpType = resolveTextInputType(
+            dev.perigee.builtins.generated.TextInputCodec.initial.copy(
+                contentType = dev.perigee.builtins.generated.TextInputContentType.OneTimeCode,
+                keyboardType = dev.perigee.builtins.generated.TextInputKeyboardType.Number,
+            ),
+        )
+        assertEquals(android.text.InputType.TYPE_CLASS_NUMBER, numOtpType and android.text.InputType.TYPE_MASK_CLASS)
+        val decType = resolveTextInputType(
+            dev.perigee.builtins.generated.TextInputCodec.initial.copy(
+                keyboardType = dev.perigee.builtins.generated.TextInputKeyboardType.Decimal,
+            ),
+        )
+        assertEquals(
+            android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL,
+            decType,
+        )
     }
 }

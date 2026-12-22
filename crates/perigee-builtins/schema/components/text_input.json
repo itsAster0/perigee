@@ -26,7 +26,8 @@
     { "id": 15, "name": "trailing_icon", "type": "string", "default": "", "effect": "paint", "doc": "Optional trailing vector icon name." },
     { "id": 16, "name": "supporting_text", "type": "string", "default": "", "effect": "paint", "doc": "Optional helper text displayed beneath the field." },
     { "id": 17, "name": "prefix", "type": "string", "default": "", "effect": "paint", "doc": "Optional inline prefix text before the editable value." },
-    { "id": 18, "name": "suffix", "type": "string", "default": "", "effect": "paint", "doc": "Optional inline suffix text after the editable value." }
+    { "id": 18, "name": "suffix", "type": "string", "default": "", "effect": "paint", "doc": "Optional inline suffix text after the editable value." },
+    { "id": 19, "name": "keyboard_type", "type": { "choice": ["default", "text", "ascii", "number", "decimal", "phone", "email", "url"] }, "default": "default", "effect": "paint", "doc": "Soft-keyboard input class decoupled from autofill content_type." }
   ],
   "events": [
     {

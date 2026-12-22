@@ -3431,6 +3431,8 @@ export type TextInputProps = {
 	read prefix: component.Value<string?>?,
 	-- Optional inline suffix text after the editable value.
 	read suffix: component.Value<string?>?,
+	-- Soft-keyboard input class decoupled from autofill content_type.
+	read keyboard_type: component.Value<("default" | "text" | "ascii" | "number" | "decimal" | "phone" | "email" | "url")?>?,
 	read on_edit: (({ read text: (string), read seq: (number), read selection_start: (number), read selection_end: (number) }) -> ())?,
 	read on_submit: (({ read text: (string) }) -> ())?,
 	read style: component.Value<TextInputStyle>?,
@@ -4598,7 +4600,7 @@ return table.freeze({
 	}) :: (TextProps) -> component.Node,
 	TextInput = component.define({
 		name = "@perigee/text-input",
-		fingerprint = "56dd1bb3cbffecb3",
+		fingerprint = "713268e9d7bbf5d3",
 		children = "none",
 		props = {
 			value = { 1 },
@@ -4619,6 +4621,7 @@ return table.freeze({
 			supporting_text = { 16 },
 			prefix = { 17 },
 			suffix = { 18 },
+			keyboard_type = { 19 },
 		},
 		required = {  },
 		style = _style_0,

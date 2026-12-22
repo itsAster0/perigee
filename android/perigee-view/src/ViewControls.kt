@@ -688,6 +688,7 @@ open class PerigeeTextInputView(context: Context) : EditText(context) {
     protected var hostDensity: Float = 1f
     private var syncing: Boolean = false
     private var lastLineCount: Int = 1
+    private var hasAppliedInputConfig: Boolean = false
 
     init {
         isSingleLine = true
@@ -771,32 +772,18 @@ open class PerigeeTextInputView(context: Context) : EditText(context) {
         if (abs(textSize - targetTextSizePx) > 0.25f) {
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, targetTextSizePx)
         }
-        val inputChanged = prev.multiline != props.multiline ||
+        val inputChanged = !hasAppliedInputConfig ||
+            prev.multiline != props.multiline ||
             prev.secure != props.secure ||
             prev.contentType != props.contentType ||
+            prev.keyboardType != props.keyboardType ||
             prev.capitalization != props.capitalization ||
             prev.autocorrect != props.autocorrect ||
             prev.imeAction != props.imeAction
         if (inputChanged) {
+            hasAppliedInputConfig = true
             isSingleLine = !props.multiline
-            var type = InputType.TYPE_CLASS_TEXT
-            if (props.secure || props.contentType == dev.perigee.builtins.generated.TextInputContentType.Password || props.contentType == dev.perigee.builtins.generated.TextInputContentType.NewPassword) {
-                type = type or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            } else if (props.contentType == dev.perigee.builtins.generated.TextInputContentType.Email) {
-                type = type or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
-            } else if (props.contentType == dev.perigee.builtins.generated.TextInputContentType.OneTimeCode) {
-                type = InputType.TYPE_CLASS_NUMBER
-            } else {
-                if (props.multiline) type = type or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                if (!props.autocorrect) type = type or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-                type = type or when (props.capitalization) {
-                    dev.perigee.builtins.generated.TextInputCapitalization.Characters -> InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-                    dev.perigee.builtins.generated.TextInputCapitalization.Words -> InputType.TYPE_TEXT_FLAG_CAP_WORDS
-                    dev.perigee.builtins.generated.TextInputCapitalization.Sentences -> InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
-                    dev.perigee.builtins.generated.TextInputCapitalization.None -> 0
-                }
-            }
-            inputType = type
+            inputType = resolveTextInputType(props)
             imeOptions = when (props.imeAction) {
                 dev.perigee.builtins.generated.TextInputImeAction.Done -> EditorInfo.IME_ACTION_DONE
                 dev.perigee.builtins.generated.TextInputImeAction.Next -> EditorInfo.IME_ACTION_NEXT
@@ -878,6 +865,56 @@ open class PerigeeTextInputView(context: Context) : EditText(context) {
         val finalW = resolveSize(naturalW, widthMeasureSpec)
         val finalH = resolveSize(naturalH, heightMeasureSpec)
         setMeasuredDimension(finalW, finalH)
+    }
+}
+
+internal fun resolveTextInputType(props: TextInputProps): Int {
+    val secure = props.secure ||
+        props.contentType == dev.perigee.builtins.generated.TextInputContentType.Password ||
+        props.contentType == dev.perigee.builtins.generated.TextInputContentType.NewPassword
+
+    fun textFlags(noSuggestions: Boolean): Int {
+        var flags = 0
+        if (props.multiline) flags = flags or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        if (noSuggestions || !props.autocorrect) flags = flags or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        flags = flags or when (props.capitalization) {
+            dev.perigee.builtins.generated.TextInputCapitalization.Characters -> InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+            dev.perigee.builtins.generated.TextInputCapitalization.Words -> InputType.TYPE_TEXT_FLAG_CAP_WORDS
+            dev.perigee.builtins.generated.TextInputCapitalization.Sentences -> InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            dev.perigee.builtins.generated.TextInputCapitalization.None -> 0
+        }
+        return flags
+    }
+
+    return when (props.keyboardType) {
+        dev.perigee.builtins.generated.TextInputKeyboardType.Number ->
+            InputType.TYPE_CLASS_NUMBER or if (secure) InputType.TYPE_NUMBER_VARIATION_PASSWORD else 0
+        dev.perigee.builtins.generated.TextInputKeyboardType.Decimal ->
+            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        dev.perigee.builtins.generated.TextInputKeyboardType.Phone ->
+            InputType.TYPE_CLASS_PHONE
+        dev.perigee.builtins.generated.TextInputKeyboardType.Email ->
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+        dev.perigee.builtins.generated.TextInputKeyboardType.Url ->
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+        dev.perigee.builtins.generated.TextInputKeyboardType.Ascii ->
+            InputType.TYPE_CLASS_TEXT or
+                (if (secure) InputType.TYPE_TEXT_VARIATION_PASSWORD else 0) or
+                textFlags(noSuggestions = true)
+        dev.perigee.builtins.generated.TextInputKeyboardType.Text ->
+            InputType.TYPE_CLASS_TEXT or
+                (if (secure) InputType.TYPE_TEXT_VARIATION_PASSWORD else 0) or
+                textFlags(noSuggestions = false)
+        dev.perigee.builtins.generated.TextInputKeyboardType.Default -> when {
+            secure -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            props.contentType == dev.perigee.builtins.generated.TextInputContentType.Email ->
+                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            // One-time codes may be alphanumeric / printable ASCII; keep text keyboard with
+            // suggestions off (matching iOS `.default`) while preserving SMS OTP autofill hint.
+            props.contentType == dev.perigee.builtins.generated.TextInputContentType.OneTimeCode ->
+                InputType.TYPE_CLASS_TEXT or textFlags(noSuggestions = true)
+            else -> InputType.TYPE_CLASS_TEXT or textFlags(noSuggestions = false)
+        }
     }
 }
 

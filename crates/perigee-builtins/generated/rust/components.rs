@@ -1828,6 +1828,7 @@ pub mod text_input {
     pub const SUPPORTING_TEXT: PropId = PropId(16);
     pub const PREFIX: PropId = PropId(17);
     pub const SUFFIX: PropId = PropId(18);
+    pub const KEYBOARD_TYPE: PropId = PropId(19);
     pub const ON_EDIT: EventId = EventId(1);
     pub const ON_SUBMIT: EventId = EventId(2);
 
@@ -1835,7 +1836,7 @@ pub mod text_input {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x56dd1bb3cbffecb3,
+            fingerprint: 0x713268e9d7bbf5d3,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "value", Kind::Str).paint().default(PropValue::Str("".into())),
@@ -1856,6 +1857,7 @@ pub mod text_input {
                 PropSpec::new(16, "supporting_text", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(17, "prefix", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(18, "suffix", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(19, "keyboard_type", Kind::Choice(vec!["default".into(), "text".into(), "ascii".into(), "number".into(), "decimal".into(), "phone".into(), "email".into(), "url".into()])).paint().default(PropValue::Choice(0)),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_edit".into(), payload: vec![PropSpec::new(1, "text", Kind::Str).required(), PropSpec::new(2, "seq", Kind::Int { min: 0, max: i32::MAX }).required(), PropSpec::new(3, "selection_start", Kind::Int { min: 0, max: i32::MAX }).required(), PropSpec::new(4, "selection_end", Kind::Int { min: 0, max: i32::MAX }).required()], positional: false },

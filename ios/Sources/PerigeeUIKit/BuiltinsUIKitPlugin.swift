@@ -2497,8 +2497,19 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
         case .password: textContentType = .password
         case .newPassword: textContentType = .newPassword
         case .oneTimeCode: textContentType = .oneTimeCode
-        case .email: textContentType = .emailAddress; keyboardType = .emailAddress
-        case .none: textContentType = nil; keyboardType = .default
+        case .email: textContentType = .emailAddress
+        case .none: textContentType = nil
+        }
+        switch props.keyboardType {
+        case .default:
+            keyboardType = props.contentType == .email ? .emailAddress : .default
+        case .text: keyboardType = .default
+        case .ascii: keyboardType = .asciiCapable
+        case .number: keyboardType = .numberPad
+        case .decimal: keyboardType = .decimalPad
+        case .phone: keyboardType = .phonePad
+        case .email: keyboardType = .emailAddress
+        case .url: keyboardType = .URL
         }
         switch props.capitalization {
         case .none: autocapitalizationType = .none
