@@ -85,4 +85,50 @@ fn fixtures_pass_or_fail_on_the_marked_line() {
         err.contains("unknown style key `scale`"),
         "expected unknown style key error in: {err}"
     );
+
+    // 3. Unknown literal props, which strict Luau lets through on most components.
+    let bad_props = app.join("valid/_tmp_bad_props_check.luau");
+    write(
+        &bad_props,
+        r#"--!strict
+local ui = require("@perigee/std")
+local function node(): ui.Node
+	return ui.Text({ text = "a", style = { color = "primary" }, a11y = { label = "b" } })
+end
+local function yes(): boolean
+	return true
+end
+return {
+	ui.Show({ when = yes, render = node, enter = "fade", fallback = node }),
+	ui.For({
+		each = function(): { number }
+			return { 1 }
+		end,
+		key = function(item: number): number
+			return item
+		end,
+		render = function(): ui.Node
+			return ui.Button({ label = "a", labl = "b" })
+		end,
+		extra = 1,
+	}),
+	ui.Badge({ nope = 1 }),
+	ui.Web({ url = "https://example.com", load_timeout_ms = 0 }),
+	ui.Text({ text = "a", nope = 1 } :: any),
+	ui.Catch({ render = node, fallback = node }),
+}
+"#,
+    );
+    let err = perigee(&["check", bad_props.to_str().expect("UTF-8")]);
+    let _ = fs::remove_file(&bad_props);
+    let err = err.expect_err("unknown props should fail check");
+    for expected in [
+        ":10: Show has no prop `fallback`",
+        ":19: Button has no prop `labl`",
+        ":21: For has no prop `extra`",
+        ":23: Badge has no prop `nope`",
+    ] {
+        assert!(err.contains(expected), "expected {expected} in: {err}");
+    }
+    assert_eq!(err.matches("has no prop").count(), 4, "{err}");
 }

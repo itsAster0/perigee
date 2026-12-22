@@ -640,7 +640,8 @@ See [native integrations](../../ARCHITECTURE.md#native-integrations) for ownersh
   host owns promotion, recovery and state migration policy. Keep signing, channels, per-user
   delivery and deltas deferred. [Pack delivery](../../ARCHITECTURE.md#4-pack-delivery) defines
   the checks and when to introduce specialized interfaces.
-- `perigee check` checks generated modules for drift and runs strict `luau-analyze`.
+- `perigee check` checks generated modules for drift and runs strict `luau-analyze`. It also
+  rejects unknown keys in literal style and prop tables, which strict Luau lets through.
   Use the same import names in the editor, CLI, headless tests and native app. Resolve
   them against allowed modules in the VM. `perigee test` runs Luau tests headless and
   snapshots ops and rects.

@@ -1,6 +1,6 @@
 //! Checks a pack the way CI does: generated code first, then types, bytecode, and style keys.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -36,8 +36,10 @@ pub fn check(path: &Path) -> Result<()> {
 
     // Also run the Luau bytecode compiler (catches >200 local register limits and syntax/codegen
     // errors that luau-analyze does not check) and verify literal keys in style tables/functions
-    // (Luau's solver width-subtypes extra keys inside style function returns).
+    // (Luau's solver width-subtypes extra keys inside style function returns). It does the same to
+    // the props of a component, so those are checked against the generated types too.
     let valid_style_keys = valid_style_key_set();
+    let mut props = PropTypes::new(app.modules_dir());
     let mut errors = Vec::new();
     for file in &files {
         let source =
@@ -46,6 +48,7 @@ pub fn check(path: &Path) -> Result<()> {
             errors.push(format!("{}: compile error: {err}", file.display()));
         }
         check_style_keys(file, &source, &valid_style_keys, &mut errors);
+        check_component_props(file, &source, &mut props, &mut errors);
     }
     if !errors.is_empty() {
         for err in &errors {
@@ -97,6 +100,8 @@ fn valid_style_key_set() -> HashSet<&'static str> {
 enum TokenKind {
     Ident(String),
     Symbol(char),
+    /// A quoted string without escapes, as in `require("@perigee/std")`.
+    Text(String),
     Other,
 }
 
@@ -152,6 +157,7 @@ fn tokenize_luau(source: &str) -> Vec<Token> {
             let quote = b;
             let start_line = line;
             i += 1;
+            let start = i;
             while i < len {
                 let c = bytes[i];
                 if c == b'\\' {
@@ -173,8 +179,13 @@ fn tokenize_luau(source: &str) -> Vec<Token> {
                 }
                 i += 1;
             }
+            let text = source.get(start..i.saturating_sub(1)).unwrap_or_default();
             out.push(Token {
-                kind: TokenKind::Other,
+                kind: if quote == b'`' || text.contains('\\') {
+                    TokenKind::Other
+                } else {
+                    TokenKind::Text(text.to_owned())
+                },
                 line: start_line,
             });
             continue;
@@ -512,68 +523,262 @@ fn check_style_table(
     valid: &HashSet<&'static str>,
     errors: &mut Vec<String>,
 ) -> usize {
-    let n = tokens.len();
-    let mut i = open_brace + 1;
-    let mut brace_depth = 1usize;
-    let mut paren_depth = 0usize;
-    let mut bracket_depth = 0usize;
-    let mut at_entry_start = true;
+    let (keys, end) = literal_keys(tokens, open_brace);
+    for (key, line) in keys {
+        if !valid.contains(key) {
+            errors.push(format!(
+                "{}:{line}: unknown style key `{key}`",
+                file.display()
+            ));
+        }
+    }
+    end
+}
 
-    while i < n && brace_depth > 0 {
-        match &tokens[i].kind {
-            TokenKind::Symbol('{') => {
-                brace_depth += 1;
-                at_entry_start = false;
+/// The top-level `ident = expr` keys of the table that starts at `open_brace`, with their lines,
+/// and the index after its `}`.
+fn literal_keys(tokens: &[Token], open_brace: usize) -> (Vec<(&str, usize)>, usize) {
+    let mut keys = Vec::new();
+    let end = table_entries(tokens, open_brace, |at| {
+        if let TokenKind::Ident(key) = &tokens[at].kind
+            && tokens.get(at + 1).is_some_and(|next| is_sym(next, '='))
+        {
+            keys.push((key.as_str(), tokens[at].line));
+        }
+    });
+    (keys, end)
+}
+
+/// Calls `entry` with the first token of each entry of a table or table type. Returns the index
+/// after its `}`.
+fn table_entries(tokens: &[Token], open_brace: usize, mut entry: impl FnMut(usize)) -> usize {
+    let mut depth = 0usize;
+    let mut starts = false;
+    for (at, token) in tokens.iter().enumerate().skip(open_brace) {
+        if starts && !is_sym(token, '}') {
+            entry(at);
+        }
+        starts = false;
+        match token.kind {
+            TokenKind::Symbol('{' | '(' | '[') => {
+                depth += 1;
+                starts = at == open_brace;
             }
-            TokenKind::Symbol('}') => {
-                brace_depth -= 1;
-                if brace_depth == 0 {
-                    return i + 1;
+            TokenKind::Symbol('}' | ')' | ']') => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return at + 1;
                 }
             }
-            TokenKind::Symbol('(') => {
-                paren_depth += 1;
-                at_entry_start = false;
-            }
-            TokenKind::Symbol(')') => {
-                paren_depth = paren_depth.saturating_sub(1);
-            }
-            TokenKind::Symbol('[') => {
-                bracket_depth += 1;
-                at_entry_start = false;
-            }
-            TokenKind::Symbol(']') => {
-                bracket_depth = bracket_depth.saturating_sub(1);
-            }
-            TokenKind::Symbol(',' | ';')
-                if brace_depth == 1 && paren_depth == 0 && bracket_depth == 0 =>
+            TokenKind::Symbol(',' | ';') => starts = depth == 1,
+            _ => {}
+        }
+    }
+    tokens.len()
+}
+
+/// The props that each component takes, read from the types of the generated modules. What it
+/// can't read has no answer, and then nothing is checked.
+struct PropTypes {
+    folder: PathBuf,
+    modules: BTreeMap<String, Vec<Token>>,
+    known: BTreeMap<(String, String), Option<BTreeSet<String>>>,
+}
+
+impl PropTypes {
+    fn new(folder: PathBuf) -> Self {
+        Self {
+            folder,
+            modules: BTreeMap::new(),
+            known: BTreeMap::new(),
+        }
+    }
+
+    /// `module` is an import such as `@perigee/std`.
+    fn of(&mut self, module: &str, component: &str) -> Option<&BTreeSet<String>> {
+        let key = (module.to_owned(), component.to_owned());
+        if !self.known.contains_key(&key) {
+            let props = self.component(module, component);
+            self.known.insert(key.clone(), props);
+        }
+        self.known.get(&key)?.as_ref()
+    }
+
+    fn load(&mut self, module: &str) -> Vec<Token> {
+        if let Some(tokens) = self.modules.get(module) {
+            return tokens.clone();
+        }
+        let path = module
+            .strip_prefix('@')
+            .map(|name| self.folder.join(format!("{name}.luau")));
+        let source = path.and_then(|path| fs::read_to_string(path).ok());
+        let tokens = tokenize_luau(&source.unwrap_or_default());
+        self.modules.insert(module.to_owned(), tokens.clone());
+        tokens
+    }
+
+    /// The props type of `X` is `XProps`. A module that only passes `X` on may not export it.
+    fn component(&mut self, module: &str, component: &str) -> Option<BTreeSet<String>> {
+        let tokens = self.load(module);
+        let name = format!("{component}Props");
+        if type_body(&tokens, &name).is_some() {
+            return self.record(module, &name, 0);
+        }
+        let from = tokens.windows(5).find_map(|at| match &at[2].kind {
+            TokenKind::Ident(from)
+                if is_ident(&at[0], component)
+                    && is_sym(&at[1], '=')
+                    && is_sym(&at[3], '.')
+                    && is_ident(&at[4], component) =>
             {
-                at_entry_start = true;
+                Some(from.clone())
             }
-            TokenKind::Ident(key)
-                if at_entry_start
-                    && brace_depth == 1
-                    && paren_depth == 0
-                    && bracket_depth == 0
-                    && i + 1 < n
-                    && is_sym(&tokens[i + 1], '=') =>
-            {
-                if !valid.contains(key.as_str()) {
-                    errors.push(format!(
-                        "{}:{}: unknown style key `{key}`",
-                        file.display(),
-                        tokens[i].line
-                    ));
+            _ => None,
+        })?;
+        let from = imports(&tokens).remove(&from)?;
+        self.record(&from, &name, 0)
+    }
+
+    /// The fields of a record type, an alias of one, or an intersection of these.
+    fn record(&mut self, module: &str, name: &str, depth: usize) -> Option<BTreeSet<String>> {
+        if depth > 8 {
+            return None;
+        }
+        let tokens = self.load(module);
+        let mut at = type_body(&tokens, name)?;
+        let mut fields = BTreeSet::new();
+        loop {
+            match &tokens.get(at)?.kind {
+                TokenKind::Symbol('{') => {
+                    let mut closed = true;
+                    at = table_entries(&tokens, at, |mut entry| {
+                        let word = |at: usize| match tokens.get(at).map(|token| &token.kind) {
+                            Some(TokenKind::Ident(word)) => Some(word.as_str()),
+                            _ => None,
+                        };
+                        if matches!(word(entry), Some("read" | "write"))
+                            && !next_is(&tokens, entry, ':')
+                        {
+                            entry += 1;
+                        }
+                        match word(entry) {
+                            Some(field) => {
+                                fields.insert(field.to_owned());
+                            }
+                            // Children have numbers. Any other index allows names not listed here.
+                            None => closed &= word(entry + 1) == Some("number"),
+                        }
+                    });
+                    if !closed {
+                        return None;
+                    }
                 }
-                at_entry_start = false;
-                i += 2;
-                continue;
+                TokenKind::Ident(first) => {
+                    let (from, name) = if next_is(&tokens, at, '.') {
+                        let TokenKind::Ident(name) = &tokens.get(at + 2)?.kind else {
+                            return None;
+                        };
+                        at += 2;
+                        (imports(&tokens).remove(first)?, name)
+                    } else {
+                        (module.to_owned(), first)
+                    };
+                    fields.extend(self.record(&from, name, depth + 1)?);
+                    at += 1;
+                }
+                _ => return None,
             }
-            _ => {
-                at_entry_start = false;
+            match tokens.get(at) {
+                Some(next) if is_sym(next, '&') => at += 1,
+                Some(next) if ['|', '?', '<'].iter().any(|ch| is_sym(next, *ch)) => return None,
+                _ => return Some(fields),
             }
         }
-        i += 1;
     }
-    i
+}
+
+fn next_is(tokens: &[Token], at: usize, ch: char) -> bool {
+    tokens.get(at + 1).is_some_and(|next| is_sym(next, ch))
+}
+
+/// The index after `type name =` or `type name<...> =`.
+fn type_body(tokens: &[Token], name: &str) -> Option<usize> {
+    let found = (tokens.windows(2))
+        .position(|pair| is_ident(&pair[0], "type") && is_ident(&pair[1], name))?;
+    let mut at = found + 2;
+    if is_sym(tokens.get(at)?, '<') {
+        at += tokens[at..].iter().position(|token| is_sym(token, '>'))? + 1;
+    }
+    is_sym(tokens.get(at)?, '=').then_some(at + 1)
+}
+
+/// `local name = require("@scope/module")`. A name that the file declares twice is left out.
+fn imports(tokens: &[Token]) -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
+    let mut declared = BTreeSet::new();
+    for (at, token) in tokens.iter().enumerate() {
+        let Some(TokenKind::Ident(name)) = tokens.get(at + 1).map(|next| &next.kind) else {
+            continue;
+        };
+        if !is_ident(token, "local") {
+            continue;
+        }
+        if !declared.insert(name.clone()) {
+            found.remove(name);
+            continue;
+        }
+        if let Some([equals, require, open, path, ..]) = tokens.get(at + 2..)
+            && is_sym(equals, '=')
+            && is_ident(require, "require")
+            && is_sym(open, '(')
+            && let TokenKind::Text(path) = &path.kind
+        {
+            found.insert(name.clone(), path.clone());
+        }
+    }
+    found
+}
+
+/// Checks the literal keys of `ui.X({ ... })`, for `X` of any generated module. A table that is
+/// cast with `::` is left alone.
+fn check_component_props(
+    file: &Path,
+    source: &str,
+    props: &mut PropTypes,
+    errors: &mut Vec<String>,
+) {
+    let tokens = tokenize_luau(source);
+    let imports = imports(&tokens);
+    for (at, window) in tokens.windows(4).enumerate() {
+        let (TokenKind::Ident(namespace), TokenKind::Ident(component)) =
+            (&window[0].kind, &window[2].kind)
+        else {
+            continue;
+        };
+        if !is_sym(&window[1], '.') || at > 0 && is_sym(&tokens[at - 1], '.') {
+            continue;
+        }
+        let open = at + 3 + usize::from(is_sym(&window[3], '('));
+        if !tokens.get(open).is_some_and(|token| is_sym(token, '{')) {
+            continue;
+        }
+        let Some(module) = imports.get(namespace) else {
+            continue;
+        };
+        let (keys, end) = literal_keys(&tokens, open);
+        if tokens.get(end).is_some_and(|token| is_sym(token, ':')) {
+            continue;
+        }
+        let Some(valid) = props.of(module, component) else {
+            continue;
+        };
+        for (key, line) in keys {
+            if !valid.contains(key) {
+                errors.push(format!(
+                    "{}:{line}: {component} has no prop `{key}`",
+                    file.display()
+                ));
+            }
+        }
+    }
 }

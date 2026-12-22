@@ -396,6 +396,11 @@ impl App {
         Ok(files)
     }
 
+    /// Where the generated Luau modules are, by scope and name.
+    pub(crate) fn modules_dir(&self) -> PathBuf {
+        self.root.join(".perigee/luau")
+    }
+
     /// The app's identifier from `perigee.json`.
     pub(crate) fn id(&self) -> &str {
         &self.json.id
