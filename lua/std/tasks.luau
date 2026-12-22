@@ -35,6 +35,8 @@ type PendingRecord = {
 	token: number?,
 	ok: boolean?,
 	result: any,
+	-- The failure goes to the waiter as it is.
+	raw: boolean?,
 	on_cancel: (() -> ())?,
 }
 
@@ -290,9 +292,11 @@ local function fault_to_failure(fault: any): owner.Failure
 	return owner.new_failure("internal", "task", "task failed", true)
 end
 
-local function deliver_await_result(ok: boolean, payload: any): any
+local function deliver_await_result(ok: boolean, payload: any, raw: boolean?): any
 	if ok then
 		return payload
+	elseif raw then
+		error(payload, 0)
 	end
 	error(fault_to_failure(payload), 0)
 end
@@ -321,7 +325,7 @@ local function await<T>(handle: Pending<T>): T
 		rec.state = "consumed"
 		rec.result = nil
 		detach_pending(rec)
-		return deliver_await_result(ok, result)
+		return deliver_await_result(ok, result, rec.raw)
 	end
 	next_token += 1
 	local token = next_token
@@ -331,7 +335,7 @@ local function await<T>(handle: Pending<T>): T
 	task.active_token = token
 	task.active_pending = rec
 	local ok, payload = coroutine.yield(AWAIT_SENTINEL, token)
-	return deliver_await_result(ok, payload)
+	return deliver_await_result(ok, payload, rec.raw)
 end
 
 local function step_task(task: TaskRecord, ...: any)
@@ -590,7 +594,8 @@ local function clock(interval_ms: number?): () -> number
 	return now
 end
 
-local function deferred<T>(on_cancel: (() -> ())?): (Pending<T>, (boolean, any) -> ())
+-- With `raw`, a failure reaches the waiter as it is, not as a fault of the engine.
+local function deferred<T>(on_cancel: (() -> ())?): (Pending<T>, (boolean, any, boolean?) -> ())
 	local scope = owner.task_scope("deferred")
 	local owner_id = owner.host_owner(scope)
 	local rec: PendingRecord = {
@@ -616,7 +621,7 @@ local function deferred<T>(on_cancel: (() -> ())?): (Pending<T>, (boolean, any) 
 	}
 	table.freeze(handle)
 	pending_by_handle[handle] = rec
-	local function settle(ok: boolean, payload: any)
+	local function settle(ok: boolean, payload: any, raw: boolean?)
 		if rec.state == "cancelled" or rec.state == "consumed" then
 			return
 		end
@@ -625,10 +630,13 @@ local function deferred<T>(on_cancel: (() -> ())?): (Pending<T>, (boolean, any) 
 			cancel_pending(rec)
 			return
 		end
+		rec.raw = raw
 		if rec.state == "pending" then
 			rec.state = "resolved"
 			rec.ok = ok
 			rec.result = payload
+			-- Nobody may ever wait for it, so its scope mustn't keep it.
+			detach_pending(rec)
 			return
 		end
 		if rec.state ~= "awaited" then

@@ -45,6 +45,7 @@ pub const RUNTIME: &[RuntimeModule] = runtime! {
     false "nav"
     false "nodes"
     false "owner"
+    true "queue"
     false "signals"
     true "std"
     false "streams"

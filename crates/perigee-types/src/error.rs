@@ -14,6 +14,8 @@ pub enum FaultCode {
     InvalidArgument,
     StaleHandle,
     Cancelled,
+    /// Waited too long in a queue and never ran.
+    Dropped,
     Deadline,
     Unavailable,
     /// This platform can't do it, so trying again won't help.
@@ -22,7 +24,7 @@ pub enum FaultCode {
 }
 
 impl FaultCode {
-    const ALL: [Self; 13] = [
+    const ALL: [Self; 14] = [
         Self::Script,
         Self::InvalidProp,
         Self::InvalidChild,
@@ -32,6 +34,7 @@ impl FaultCode {
         Self::InvalidArgument,
         Self::StaleHandle,
         Self::Cancelled,
+        Self::Dropped,
         Self::Deadline,
         Self::Unavailable,
         Self::Unsupported,
@@ -54,6 +57,7 @@ impl FaultCode {
             Self::InvalidArgument => "invalid_argument",
             Self::StaleHandle => "stale_handle",
             Self::Cancelled => "cancelled",
+            Self::Dropped => "dropped",
             Self::Deadline => "deadline",
             Self::Unavailable => "unavailable",
             Self::Unsupported => "unsupported",

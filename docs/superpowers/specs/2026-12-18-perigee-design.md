@@ -243,6 +243,27 @@ return Counter
   Ordered subscriptions deliver every item to a consumer, including consecutive identical items.
   Revocation and disposal cancel producers and invalidate queued results. Privileged native
   objects stay behind opaque handles.
+- `@perigee/queue` decides which work starts next, such as requests. It ships only in packs that
+  import it, and every name and number comes from the pack:
+
+  ```luau
+  local q = queue.create({
+      weights = { sources = { screen = 100, sync = 60 }, tags = { user = 2000, shown = 300 }, waiter = 20 },
+      lanes = { start = 10, min = 2, max = 40 },
+      drop_after_ms = 60000,
+      protected = { "user", "shown" },
+  })
+  local release = q.mark("inbox", "shown")
+  local page = ui.await(q.run({ key = "inbox/1", group = "inbox", source = "screen", work = fetch_inbox }))
+  ```
+
+  The highest score starts first. It adds the source, the tags of the run and its group, the
+  callers and the time waited. Ties go to the oldest. A second `run` with the same key joins the
+  first and can only raise it. A caller that leaves doesn't stop the run. Fast runs add lanes.
+  Slow runs and the failures in `shrink_on` halve them. `lane = false` starts a run at once.
+  A run that waits longer than `drop_after_ms` fails with the code `dropped`, unless it is
+  protected. `configure` changes any number at any time. `inspect` lists what waits and runs, with
+  the parts of each score, and `on_event` reports each change.
 - Per-platform files (`screen.android.luau`, `screen.ios.luau`) and a `platform` table (`os`,
   `version`, feature checks) are the escape hatch for platform-only behavior.
 

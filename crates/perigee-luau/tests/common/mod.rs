@@ -2,6 +2,7 @@
 
 #![allow(dead_code)]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use perigee_builtins::components::{button, text};
@@ -13,7 +14,7 @@ use perigee_types::pack::Program;
 use perigee_types::schema::ComponentTable;
 use perigee_types::wire::{Changes, NodeRecord, Op};
 use perigee_types::{
-    ComponentId, EventId, EventSet, Fault, NodeId, OwnerId, PropId, PropValue, Value,
+    ComponentId, EventId, EventSet, Fault, NodeId, OwnerId, PropId, PropValue, TaskId, Value,
 };
 use perigee_ui::{Tree, Txn, UiFault, UiLimits};
 use perigee_vm::{Host, HostError, ScriptInput, ScriptVm, VmConfig, VmFactory, VmFault};
@@ -31,6 +32,16 @@ pub struct Notes {
     pub reports: Vec<(Fault, Diagnostic)>,
     pub warnings: Vec<String>,
     pub again: bool,
+    timers: Timers,
+}
+
+/// Time since the mount. It stands still until [`Screen::advance`].
+#[derive(Default)]
+struct Timers {
+    now_ms: u64,
+    last: u64,
+    /// By when they are due, then by their number.
+    waiting: BTreeMap<(u64, u64), OwnerId>,
 }
 
 struct Turn<'a, 'b> {
@@ -81,6 +92,24 @@ impl Host for Turn<'_, '_> {
     }
     fn request_turn(&mut self) {
         self.notes.again = true;
+    }
+    fn schedule_timer(
+        &mut self,
+        owner: OwnerId,
+        delay_ms: u64,
+        _: bool,
+    ) -> Result<TaskId, HostError> {
+        let timers = &mut self.notes.timers;
+        timers.last += 1;
+        let due = timers.now_ms + delay_ms;
+        timers.waiting.insert((due, timers.last), owner);
+        Ok(TaskId(timers.last))
+    }
+    fn cancel_task(&mut self, task: TaskId) {
+        (self.notes.timers.waiting).retain(|(_, number), _| *number != task.0);
+    }
+    fn wall_ms(&self) -> i64 {
+        self.notes.timers.now_ms.cast_signed()
     }
     fn has_grant(&self, name: &str) -> bool {
         self.grants.iter().any(|g| g == name)
@@ -188,6 +217,24 @@ impl Screen {
 
     pub fn dispatch(&mut self, input: &ScriptInput) -> Result<Changes, VmFault> {
         self.turn(|vm, host| vm.dispatch(input, host))
+    }
+
+    /// Lets time pass and completes each timer in its own turn.
+    pub fn advance(&mut self, ms: u64) -> Result<(), VmFault> {
+        let end = self.notes.timers.now_ms + ms;
+        while let Some(first) = self.notes.timers.waiting.first_entry()
+            && first.key().0 <= end
+        {
+            let ((due, number), owner) = first.remove_entry();
+            self.notes.timers.now_ms = due;
+            self.dispatch(&ScriptInput::TaskResolved {
+                task: TaskId(number),
+                owner,
+                result: Ok(Value::Number(due as f64)),
+            })?;
+        }
+        self.notes.timers.now_ms = end;
+        Ok(())
     }
 
     pub fn dispose(&mut self) -> Changes {

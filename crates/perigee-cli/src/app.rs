@@ -469,13 +469,14 @@ impl App {
         })
     }
 
-    /// The plugin whose components an import offers. A plugin's client modules offer none.
+    /// The plugin whose components an import offers. A plugin's client modules and the
+    /// queue offer none.
     pub fn provider(&self, module: &str) -> Option<&Plugin> {
-        let runtime = RUNTIME.iter().any(|known| known.name == module);
-        if runtime {
-            return self.plugins.get(BUILTINS);
+        match RUNTIME.iter().find(|known| known.name == module) {
+            Some(runtime) if runtime.name == "@perigee/queue" => None,
+            Some(_) => self.plugins.get(BUILTINS),
+            None => self.plugins.get(module),
         }
-        self.plugins.get(module)
     }
 
     /// With `out`, writes only there and leaves the packs alone.
