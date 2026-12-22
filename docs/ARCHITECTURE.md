@@ -160,7 +160,9 @@ Expose validated limits through the host SDK. Rust shares admission across engin
 same host. Subdivide capacity before creating another engine so multiplying engines cannot
 multiply the host allowance. Reserve each VM ceiling logically at creation and return it
 after destruction. The [Cards trials](research/reports/Memory%20and%20performance%20budgets%20for%20Perigee.md)
-start with these configurable limits. Enforce the first applicable limit reached.
+start with these configurable limits. Enforce the first applicable limit reached. The time limits of
+a turn may change between two turns through `Limits::live_turns`. All others stay for the life of the
+host, since capacity is already divided.
 
 | Owner | Initial allowance | At capacity |
 |---|---|---|
@@ -314,7 +316,7 @@ it also ships a Kotlin module (and later a Swift package) with the same ID. It f
 | Host service | `ModuleSpec` with a platform implementation | `HostService` | camera, notifications, biometrics, network fetch |
 | Native integration | platform requirements and event schemas | application lifecycle hooks and platform registrations | background work, incoming OS events |
 | Bundle provider | `BundleProvider` | optional asset access | bundled assets, local selection, later remote selection |
-| Observer | `Observer` (trace spans, faults, lifecycle) | none | crash reporting, performance export, a dev inspector |
+| Observer | `Observer` (stages, faults, lifecycle; on request spans and samples of Luau) | none | crash reporting, performance export, a dev inspector |
 | Lua library | a pack with no UI that others `require` | none | shared Lua helpers, a design system written in Lua |
 
 ```rust

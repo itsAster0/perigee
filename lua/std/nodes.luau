@@ -415,12 +415,27 @@ local function retheme(region: Slot)
 end
 
 -- Builds a branch in its own scope. Returns `true` and its slot, or `false` and the failure.
-local function build(scope: owner.Scope, what: string, render: (...any) -> Node, ...: any)
+-- `site` is what a measurement calls it.
+local function build_as(
+	site: any,
+	scope: owner.Scope,
+	what: string,
+	render: (...any) -> Node,
+	...: any
+): (boolean, any)
+	local started = if owner.now.measured then host.clock_us() else nil
 	local ok, node = owner.run_in(scope, nil, nil, false, false, "setup", render, ...)
-	if not ok then
-		return false, node
+	if ok then
+		ok, node = owner.run_in(scope, nil, nil, false, false, "setup", take, node, what, render)
 	end
-	return owner.run_in(scope, nil, nil, false, false, "setup", take, node, what, render)
+	if started then
+		host.span("build", site, started, 0, if ok then nil else node.code)
+	end
+	return ok, node
+end
+
+local function build(scope: owner.Scope, what: string, render: (...any) -> Node, ...: any)
+	return build_as(render, scope, what, render, ...)
 end
 
 local PRESENCE_FIELDS = { "enter", "exit", "spec" }
@@ -481,6 +496,7 @@ return {
 	arrange = arrange,
 	retheme = retheme,
 	build = build,
+	build_as = build_as,
 	check = check,
 	one_of = one_of,
 	read_presence = read_presence,

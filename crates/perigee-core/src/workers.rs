@@ -20,6 +20,7 @@ use perigee_types::{
 use perigee_vm::HostError;
 
 use crate::engine::{Account, PluginAccounts, PluginBudgets};
+use crate::measure::{CallSpan, JobTiming};
 use crate::observer::Observers;
 use crate::queue::weight;
 use crate::tick::Wakeup;
@@ -85,6 +86,8 @@ pub(crate) struct SubmitRequest {
     pub limits: ModuleLimits,
     pub session_scoped: bool,
     pub cancel: CancelFlag,
+    /// Set while somebody measures.
+    pub timing: Option<Arc<JobTiming>>,
     pub work: PendingWork,
 }
 
@@ -767,9 +770,13 @@ impl WorkerPool {
                 unreachable!()
             };
             let call = current_call();
+            let timing = request.timing.map(|it| (it, self.threads.clock.clone()));
             let job: WorkerJob = Box::new(move |cancel| {
                 let _scope = enter_call(call);
-                job(cancel)
+                match timing {
+                    None => job(cancel),
+                    Some((timing, clock)) => timing.run(&*clock, || job(cancel)),
+                }
             });
 
             let immediate = match accounts.slots.reserve(1) {
@@ -1131,6 +1138,7 @@ struct PendingTask {
     required_grants: Vec<String>,
     cancel: CancelFlag,
     slot: Arc<DeliverySlot>,
+    span: Option<CallSpan>,
 }
 
 struct PendingTimer {
@@ -1157,6 +1165,7 @@ impl TaskTable {
         required_grants: Vec<String>,
         cancel: CancelFlag,
         slot: Arc<DeliverySlot>,
+        span: Option<CallSpan>,
     ) {
         self.tasks.insert(
             key.task,
@@ -1168,6 +1177,7 @@ impl TaskTable {
                 required_grants,
                 cancel,
                 slot,
+                span,
             },
         );
     }
@@ -1253,6 +1263,9 @@ impl TaskTable {
             {
                 let task = self.tasks.remove(&id).expect("present");
                 task.cancel.cancel();
+                if let Some(span) = task.span {
+                    span.finish(Some(FaultCode::Deadline));
+                }
                 expired.push((task.key, ModuleFault::deadline("task deadline exceeded")));
             }
         }
@@ -1363,7 +1376,10 @@ impl TaskTable {
             && entry.session_scoped == completion.session_scoped
             && (!entry.session_scoped || completion.key.session == current_session);
         if valid {
-            self.tasks.remove(&completion.key.task);
+            let done = self.tasks.remove(&completion.key.task);
+            if let Some(span) = done.and_then(|task| task.span) {
+                span.finish(completion.result.as_ref().err().map(|fault| fault.code));
+            }
         } else if !grants_ok && let Some(task) = self.tasks.remove(&completion.key.task) {
             task.slot.retire();
             task.cancel.cancel();

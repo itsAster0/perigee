@@ -50,6 +50,10 @@ type TaskRecord = {
 	warned_branch_cancel: boolean?,
 	active_token: number?,
 	active_pending: PendingRecord?,
+	fn: () -> (),
+	-- While spans are measured: how long it has waited, and since when it waits now.
+	waited_us: number,
+	yielded_us: number?,
 }
 
 local AWAIT_SENTINEL: any = table.freeze({})
@@ -368,7 +372,16 @@ local function step_task(task: TaskRecord, ...: any)
 	now.untracked = true
 	current_task = task
 
+	local resumed = if now.measured then host.clock_us() else nil
+	local since = task.yielded_us
+	local waited = if resumed and since then math.max(0, resumed - since) else 0
+	task.waited_us += waited
 	local ok, first, second = coroutine.resume(task.thread, ...)
+	local failure = if ok then nil else owner.to_failure(first, "task")
+	if resumed then
+		host.span("task", task.fn, resumed - waited, waited, failure and failure.code)
+		task.yielded_us = host.clock_us()
+	end
 
 	current_task = prev_task
 	now.scope, now.task_scope = prev_scope, prev_task_scope
@@ -394,7 +407,7 @@ local function step_task(task: TaskRecord, ...: any)
 			cancel_pending(active_pending)
 		end
 		if not task.cancelled and not task.scope.closed then
-			task.scope.boundary.fail(owner.to_failure(first, "task"))
+			task.scope.boundary.fail(failure :: owner.Failure)
 		end
 		return
 	end
@@ -420,6 +433,36 @@ local function step_task(task: TaskRecord, ...: any)
 			)
 		end
 	end
+end
+
+-- Runs `fn` as one measured piece of work. It may wait, which counts separately.
+local function span<T>(name: string, fn: () -> T): T
+	local now = owner.now
+	local task = current_task
+	local mine = task ~= nil and coroutine.running() == task.thread
+	local started = host.clock_us()
+	local waited = if task and mine then task.waited_us else 0
+	local ok, result
+	if mine then
+		ok, result = pcall(fn)
+	else
+		ok, result = owner.run_in(
+			now.scope,
+			now.task_scope,
+			now.reader,
+			now.pure,
+			now.untracked,
+			now.phase,
+			fn
+		)
+	end
+	local code = if ok then nil else owner.to_failure(result, now.phase).code
+	local wait_us = if task and mine then task.waited_us - waited else 0
+	host.span("custom", name, started, wait_us, code)
+	if not ok then
+		error(result, 0)
+	end
+	return result
 end
 
 local function root_of(scope: Scope): Scope
@@ -474,6 +517,8 @@ local function spawn(fn: () -> (), options: SpawnOptions?): TaskHandle
 		cancelled = false,
 		active_token = nil,
 		active_pending = nil,
+		fn = fn,
+		waited_us = 0,
 	}
 	attach_task(scope, task)
 	step_task(task)
@@ -694,5 +739,6 @@ return {
 	await = await,
 	sleep = sleep,
 	clock = clock,
+	span = span,
 	on_task_resolved = on_task_resolved,
 }

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use perigee_sdk::{Call, CancelFlag, ContextScope, Module, Registry, Reply};
+use perigee_sdk::{Call, CancelFlag, ContextScope, Module, Origin, Registry, Reply};
 use perigee_types::error::{FaultCode, Phase, safe_panic_message};
 use perigee_types::{
     AttachmentId, GrantEpoch, HandleRef, LeaseId, ModuleLimits, NodeId, OpId, OpMode, OwnerId,
@@ -188,6 +188,7 @@ impl Instance {
 /// Module instances are never shared across contexts or packs.
 pub(crate) struct ModuleHost {
     scope: ContextScope,
+    origin: Origin,
     declared: BTreeSet<String>,
     registry: Arc<Registry>,
     /// Knows the plugins that a worker panic retired for the whole engine.
@@ -202,8 +203,13 @@ impl ModuleHost {
         registry: Arc<Registry>,
         budgets: Arc<PluginBudgets>,
     ) -> Self {
+        let origin = Origin {
+            pack: scope.pack.as_str().into(),
+            context: scope.context,
+        };
         Self {
             scope,
+            origin,
             declared: declared.into_iter().collect(),
             registry,
             budgets,
@@ -230,6 +236,16 @@ impl ModuleHost {
 
     pub fn scope(&self) -> &ContextScope {
         &self.scope
+    }
+
+    pub fn origin(&self) -> &Origin {
+        &self.origin
+    }
+
+    /// `@acme/marks.fetch`, if there is such an operation.
+    pub fn op_name(&self, module: &str, op: OpId) -> Option<String> {
+        let spec = self.registry.module(module)?.spec();
+        Some(format!("{module}.{}", spec.op(op)?.name))
     }
 
     /// Checks whether a module is registered and available on this platform.

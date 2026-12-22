@@ -14,10 +14,13 @@ use perigee_types::{
     Clock, ComponentId, ContextGen, Env, EventSet, Fault, GrantEpoch, HostEvent, MountGen, NodeId,
     OpId, OwnerId, PropId, SessionGen, StreamId, SurfaceId, TaskId, Value, ValueLimits,
 };
-use perigee_vm::{Host, HostError, ModuleCallOutcome, ScriptInput, ScriptVm, VmConfig, VmFault};
+use perigee_vm::{
+    Host, HostError, ModuleCallOutcome, ScriptInput, ScriptSpan, ScriptVm, VmConfig, VmFault,
+};
 
 use crate::engine::{Account, Ports, Refused};
 use crate::handles::{ClosedHandle, HandleTable};
+use crate::measure::{CallSpan, Settings, script_span};
 use crate::modules::{ModuleHost, OwnerTree};
 use crate::observer::Observers;
 use crate::queue::weight;
@@ -372,6 +375,7 @@ fn expired(deadline_ms: Option<u64>, clock: &dyn Clock) -> bool {
 /// One live headless execution context on the engine thread.
 pub(crate) struct HeadlessContext {
     vm: Box<dyn ScriptVm>,
+    settings: Settings,
     pub mail: Arc<HeadlessMailbox>,
     pub start_seq: u64,
     pack_id: String,
@@ -392,17 +396,20 @@ impl HeadlessContext {
     pub fn start(arrival: HeadlessArrival, ports: &Ports) -> Result<Self, VmFault> {
         let limits = &ports.limits;
         let components = ports.registry.components();
-        let vm = ports.factory.create(VmConfig {
+        let turns = limits.live_turns.revision();
+        let times = limits.turn_times();
+        let mut vm = ports.factory.create(VmConfig {
             heap: arrival.heap,
-            turn_ms: limits.turn_ms,
-            turn_elapsed_ms: limits.turn_elapsed_ms,
-            first_turn_ms: Some(limits.first_turn_ms),
-            first_turn_elapsed_ms: Some(limits.first_turn_elapsed_ms),
+            turn_ms: times.turn_ms,
+            turn_elapsed_ms: times.turn_elapsed_ms,
+            first_turn_ms: Some(times.first_turn_ms),
+            first_turn_elapsed_ms: Some(times.first_turn_elapsed_ms),
             clock: ports.clock.clone(),
             components: components.clone(),
             scripts: ports.registry.scripts().clone(),
             debug: ports.debug,
         })?;
+        let settings = Settings::first(turns, &ports.observers, &mut *vm);
         let program = arrival.bundle.program(&ports.installed);
         let context_gen = arrival.mail.id.context;
         let user_grants = arrival.mail.current_grants();
@@ -435,6 +442,7 @@ impl HeadlessContext {
 
         let mut ctx = Self {
             vm,
+            settings,
             mail: arrival.mail,
             start_seq: arrival.start_seq,
             pack_id: program.pack.clone(),
@@ -689,6 +697,7 @@ impl HeadlessContext {
         run: impl FnOnce(&mut dyn ScriptVm, &mut dyn Host) -> Result<(), VmFault>,
     ) -> Result<(), VmFault> {
         self.check_deadline(ports)?;
+        (self.settings).follow(&ports.limits, &ports.observers, &mut *self.vm);
         let mut again = false;
         let mut host = HeadlessHost {
             platform: ports.registry.platform(),
@@ -705,6 +714,10 @@ impl HeadlessContext {
             again: &mut again,
         };
         let result = run(&mut *self.vm, &mut host);
+        if let Some(samples) = self.vm.take_samples() {
+            ports.observers.emit_samples(self.modules.origin(), samples);
+        }
+        ports.observers.wake();
         result?;
         self.check_deadline(ports)?;
         self.again |= again;
@@ -767,7 +780,7 @@ struct HeadlessHost<'a> {
     streams: &'a mut StreamTable,
     workers: &'a WorkerPool,
     stream_hub: &'a StreamHub,
-    observers: &'a Observers,
+    observers: &'a Arc<Observers>,
     clock: &'a dyn Clock,
     deadline_ms: Option<u64>,
     again: &'a mut bool,
@@ -778,6 +791,102 @@ fn ui_unavailable() -> HostError {
         FaultCode::Unavailable,
         "UI tree operations are unavailable in headless contexts",
     )
+}
+
+impl HeadlessHost<'_> {
+    fn run_module(
+        &mut self,
+        owner: OwnerId,
+        module: &str,
+        op: OpId,
+        args: Value,
+        timeout_ms: Option<u64>,
+        span: &mut Option<CallSpan>,
+    ) -> Result<ModuleCallOutcome, HostError> {
+        if expired(self.deadline_ms, self.clock) {
+            return Err(HostError::new(FaultCode::Deadline, DEADLINE_MESSAGE));
+        }
+        if !self.owners.is_alive(owner) {
+            return Err(HostError::new(
+                FaultCode::StaleHandle,
+                "its scope was released",
+            ));
+        }
+        let call = next_call();
+        let _scope = enter_call(Some(call));
+        let cancel = CancelFlag::new();
+        let call_result = self.modules.call(
+            owner,
+            module,
+            op,
+            args,
+            timeout_ms,
+            cancel.clone(),
+            self.handles,
+        );
+        let closed = self.handles.take_pending_closed();
+        release_closed_handles(self.modules, closed);
+        let prepared = call_result?;
+        let scope = self.modules.scope();
+        match prepared.reply {
+            Reply::Ready(value) => Ok(ModuleCallOutcome::Ready(value)),
+            Reply::Pending(work) => {
+                let task_id = TaskId(call.0);
+                let key = TaskKey {
+                    surface: scope.surface,
+                    mount: scope.mount,
+                    context: scope.context,
+                    owner,
+                    task: task_id,
+                    session: scope.session,
+                };
+                let slot = self.workers.submit(SubmitRequest {
+                    key,
+                    plugin: prepared.plugin,
+                    arg_bytes: prepared.arg_bytes,
+                    limits: prepared.limits,
+                    session_scoped: prepared.session_scoped,
+                    cancel: cancel.clone(),
+                    timing: span.as_ref().map(CallSpan::job),
+                    work,
+                })?;
+                let deadline_ms = self
+                    .clock
+                    .monotonic_ms()
+                    .saturating_add(prepared.timeout_ms);
+                self.tasks.insert(
+                    key,
+                    deadline_ms,
+                    prepared.session_scoped,
+                    prepared.grant_epoch,
+                    prepared.required_grants,
+                    cancel,
+                    slot,
+                    span.take().map(CallSpan::pending),
+                );
+                Ok(ModuleCallOutcome::Pending(task_id))
+            }
+            Reply::Stream(subscription) => {
+                let opened = self.streams.open(
+                    &prepared.plugin,
+                    owner,
+                    scope.session,
+                    prepared.session_scoped,
+                    prepared.grant_epoch,
+                    prepared.required_grants,
+                    prepared.limits,
+                    cancel,
+                    subscription,
+                    self.stream_hub,
+                )?;
+                Ok(ModuleCallOutcome::Stream {
+                    id: opened.id,
+                    mode: opened.mode,
+                    initial: opened.initial,
+                })
+            }
+        }
+    }
 }
 
 impl Host for HeadlessHost<'_> {
@@ -859,87 +968,13 @@ impl Host for HeadlessHost<'_> {
         args: Value,
         timeout_ms: Option<u64>,
     ) -> Result<ModuleCallOutcome, HostError> {
-        if expired(self.deadline_ms, self.clock) {
-            return Err(HostError::new(FaultCode::Deadline, DEADLINE_MESSAGE));
+        let mut span = CallSpan::start(self.observers, self.modules, module, op);
+        let result = self.run_module(owner, module, op, args, timeout_ms, &mut span);
+        // A pending call takes it along.
+        if let Some(span) = span {
+            span.finish(result.as_ref().err().map(|error| error.code));
         }
-        if !self.owners.is_alive(owner) {
-            return Err(HostError::new(
-                FaultCode::StaleHandle,
-                "its scope was released",
-            ));
-        }
-        let call = next_call();
-        let _scope = enter_call(Some(call));
-        let cancel = CancelFlag::new();
-        let call_result = self.modules.call(
-            owner,
-            module,
-            op,
-            args,
-            timeout_ms,
-            cancel.clone(),
-            self.handles,
-        );
-        let closed = self.handles.take_pending_closed();
-        release_closed_handles(self.modules, closed);
-        let prepared = call_result?;
-        let scope = self.modules.scope();
-        match prepared.reply {
-            Reply::Ready(value) => Ok(ModuleCallOutcome::Ready(value)),
-            Reply::Pending(work) => {
-                let task_id = TaskId(call.0);
-                let key = TaskKey {
-                    surface: scope.surface,
-                    mount: scope.mount,
-                    context: scope.context,
-                    owner,
-                    task: task_id,
-                    session: scope.session,
-                };
-                let slot = self.workers.submit(SubmitRequest {
-                    key,
-                    plugin: prepared.plugin,
-                    arg_bytes: prepared.arg_bytes,
-                    limits: prepared.limits,
-                    session_scoped: prepared.session_scoped,
-                    cancel: cancel.clone(),
-                    work,
-                })?;
-                let deadline_ms = self
-                    .clock
-                    .monotonic_ms()
-                    .saturating_add(prepared.timeout_ms);
-                self.tasks.insert(
-                    key,
-                    deadline_ms,
-                    prepared.session_scoped,
-                    prepared.grant_epoch,
-                    prepared.required_grants,
-                    cancel,
-                    slot,
-                );
-                Ok(ModuleCallOutcome::Pending(task_id))
-            }
-            Reply::Stream(subscription) => {
-                let opened = self.streams.open(
-                    &prepared.plugin,
-                    owner,
-                    scope.session,
-                    prepared.session_scoped,
-                    prepared.grant_epoch,
-                    prepared.required_grants,
-                    prepared.limits,
-                    cancel,
-                    subscription,
-                    self.stream_hub,
-                )?;
-                Ok(ModuleCallOutcome::Stream {
-                    id: opened.id,
-                    mode: opened.mode,
-                    initial: opened.initial,
-                })
-            }
-        }
+        result
     }
 
     fn cancel_task(&mut self, task: TaskId) {
@@ -984,6 +1019,14 @@ impl Host for HeadlessHost<'_> {
 
     fn wall_ms(&self) -> i64 {
         self.clock.wall_ms()
+    }
+
+    fn clock_us(&self) -> u64 {
+        self.observers.now_us()
+    }
+
+    fn span(&mut self, span: ScriptSpan) {
+        script_span(self.observers, self.modules.origin(), span);
     }
 
     fn platform(&self) -> perigee_types::schema::Platform {

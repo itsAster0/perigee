@@ -7,8 +7,8 @@
 use std::fmt;
 use std::sync::Arc;
 
-use perigee_sdk::Scripts;
 use perigee_sdk::limits::Reservation;
+use perigee_sdk::{Interests, Samples, Scripts, SpanKind};
 use perigee_types::error::{Diagnostic, FaultCode, Phase};
 use perigee_types::pack::Program;
 use perigee_types::schema::{ComponentTable, Platform};
@@ -69,6 +69,29 @@ pub trait ScriptVm {
     }
 
     fn heap_bytes(&self) -> usize;
+
+    /// The time for each later turn. Called between turns.
+    fn limit_turns(&mut self, _turn_ms: u64, _turn_elapsed_ms: u64) {}
+
+    /// What to measure from now on. Nothing, unless this is called. Called between turns.
+    fn measure(&mut self, _interests: Interests) {}
+
+    /// What was sampled since the last call.
+    fn take_samples(&mut self) -> Option<Samples> {
+        None
+    }
+}
+
+/// Work that a script has finished, as the runtime reports it to [`Host::span`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptSpan {
+    pub kind: SpanKind,
+    pub name: String,
+    /// From [`Host::clock_us`].
+    pub started_us: u64,
+    /// The part since then that it waited in `ui.await`.
+    pub wait_us: u64,
+    pub fault: Option<FaultCode>,
 }
 
 /// Subscription update delivered from the engine to a VM context.
@@ -239,6 +262,14 @@ pub trait Host {
     fn wall_ms(&self) -> i64 {
         0
     }
+
+    /// The clock for [`Host::span`].
+    fn clock_us(&self) -> u64 {
+        0
+    }
+
+    /// Notes a span that ends now. Only while spans are measured.
+    fn span(&mut self, _span: ScriptSpan) {}
 
     /// Target platform this host is running on.
     fn platform(&self) -> Platform {

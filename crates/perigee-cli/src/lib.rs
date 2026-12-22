@@ -15,6 +15,7 @@ mod pack;
 mod plugin;
 mod scaffold;
 mod test;
+mod tune;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -110,6 +111,9 @@ struct Build {
     /// override Android renderer host: `view` or `compose`
     #[argh(option)]
     renderer: Option<String>,
+    /// set a number for this build, such as limits.turn_ms=400 or insights.detail_rate=1
+    #[argh(option)]
+    tune: Vec<String>,
     /// skip rebuilding the Rust/BoltFFI native bridge
     #[argh(switch)]
     skip_bridge: bool,
@@ -137,6 +141,9 @@ struct Run {
     /// override Android renderer host: `view` or `compose`
     #[argh(option)]
     renderer: Option<String>,
+    /// set a number for this build, such as limits.turn_ms=400 or insights.detail_rate=1
+    #[argh(option)]
+    tune: Vec<String>,
     /// skip building and launch existing artifacts
     #[argh(switch)]
     no_build: bool,
@@ -266,6 +273,7 @@ fn run(command: Command) -> Result<()> {
             platform: args.platform,
             release: args.release,
             renderer: args.renderer,
+            tune: args.tune,
             skip_bridge: args.skip_bridge,
             out: args.out,
             dry_run: args.dry_run,
@@ -275,6 +283,7 @@ fn run(command: Command) -> Result<()> {
             app: args.app,
             release: args.release,
             renderer: args.renderer,
+            tune: args.tune,
             no_build: args.no_build,
             skip_bridge: args.skip_bridge,
             device: args.device,

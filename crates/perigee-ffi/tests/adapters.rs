@@ -448,3 +448,29 @@ fn a_host_line_names_the_call_it_was_written_in() {
         (Some(9), "token=[hidden]")
     );
 }
+
+perigee_ffi::platform_insights!();
+
+#[test]
+fn the_host_adds_its_frames_and_saves_them() {
+    use perigee_plugin_insights::Insights;
+    use platform_insights::{connect, insights_detailed, record_frames, save_insights};
+
+    record_frames(vec![1], 0);
+    save_insights();
+    assert!(!insights_detailed());
+    let folder = std::env::temp_dir().join(format!("perigee-frames-{}", std::process::id()));
+    let clock = std::sync::Arc::new(perigee_test::ManualClock::new());
+    let insights = Insights::builder(clock, &folder, true).open();
+    connect(insights.clone());
+    assert!(insights_detailed());
+    record_frames(vec![8_000, 700_000, -1], 41);
+    save_insights();
+    let frames = insights.report().frames;
+    assert_eq!(
+        (frames.time.count, frames.missed, frames.frozen),
+        (3, 41, 1)
+    );
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    std::fs::remove_dir_all(&folder).unwrap();
+}

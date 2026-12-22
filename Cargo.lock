@@ -647,6 +647,7 @@ dependencies = [
  "perigee-plugin-dnd",
  "perigee-plugin-documents",
  "perigee-plugin-http",
+ "perigee-plugin-insights",
  "perigee-plugin-logs",
  "perigee-plugin-notifications",
  "perigee-plugin-storage",
@@ -774,6 +775,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "perigee-plugin-insights"
+version = "0.0.0"
+dependencies = [
+ "perigee-builtins",
+ "perigee-core",
+ "perigee-luau",
+ "perigee-pack",
+ "perigee-sdk",
+ "perigee-test",
+ "perigee-types",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "perigee-plugin-logs"
 version = "0.0.0"
 dependencies = [
@@ -844,6 +861,22 @@ dependencies = [
  "perigee-sdk",
  "perigee-test",
  "perigee-types",
+]
+
+[[package]]
+name = "perigee-plugin-tuning"
+version = "0.0.0"
+dependencies = [
+ "perigee-builtins",
+ "perigee-core",
+ "perigee-luau",
+ "perigee-pack",
+ "perigee-sdk",
+ "perigee-test",
+ "perigee-types",
+ "serde",
+ "serde_json",
+ "tracing",
 ]
 
 [[package]]

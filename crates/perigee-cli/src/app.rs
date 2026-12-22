@@ -15,6 +15,7 @@ use crate::emit::pretty;
 use crate::imports::imports;
 use crate::outputs::{MARK, Mode, Outputs, apply_single, read};
 use crate::plugin::{Android, Plugin};
+use crate::tune::TuningJson;
 use crate::{Result, emit};
 
 pub(crate) const BUILTINS: &str = "@perigee/builtins";
@@ -36,6 +37,9 @@ pub struct AppJson {
     /// App-wide accepted native requirements.
     #[serde(default)]
     accept_requirements: Vec<RequirementJson>,
+    /// Numbers that the build gives the app.
+    #[serde(default)]
+    pub(crate) tuning: TuningJson,
     /// The Cargo package that tests the packs without a device.
     pub tests: Option<String>,
 }

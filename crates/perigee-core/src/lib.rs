@@ -9,6 +9,7 @@ mod engine;
 mod handles;
 mod headless;
 mod lifecycle;
+mod measure;
 mod modules;
 mod observer;
 mod queue;

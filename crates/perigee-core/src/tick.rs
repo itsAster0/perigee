@@ -195,6 +195,10 @@ impl Clock for SystemClock {
         self.since_start().as_millis() as u64
     }
 
+    fn monotonic_us(&self) -> u64 {
+        self.since_start().as_micros() as u64
+    }
+
     fn thread_cpu_ms(&self) -> u64 {
         let used = clock_gettime(ClockId::ThreadCPUTime);
         let secs = u64::try_from(used.tv_sec).unwrap_or(0);

@@ -2,8 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 const KIB: usize = 1024;
 const MIB: usize = 1024 * KIB;
@@ -30,7 +30,7 @@ impl Default for PluginLimits {
     }
 }
 
-/// The host sets these once. Every value is a maximum.
+/// The host sets these once, when it starts. Every value is a maximum.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// Heap ceilings of all contexts together.
@@ -82,6 +82,92 @@ pub struct Limits {
     pub first_turn_ms: u64,
     /// Wall-clock ceiling for the initial mount turn. At least `first_turn_ms`.
     pub first_turn_elapsed_ms: u64,
+    /// Changes the four limits of a turn while engines run.
+    pub live_turns: LiveTurns,
+}
+
+/// How long scripts may run, as [`Limits`] describes each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TurnTimes {
+    pub turn_ms: u64,
+    pub turn_elapsed_ms: u64,
+    pub first_turn_ms: u64,
+    pub first_turn_elapsed_ms: u64,
+}
+
+/// Lets a host change [`TurnTimes`] while engines run. Clones share it, also those within cloned
+/// [`Limits`]. Contexts look at it between turns, so a turn never sees half a change.
+#[derive(Clone, Debug, Default)]
+pub struct LiveTurns(Arc<LiveTimes>);
+
+#[derive(Debug, Default)]
+struct LiveTimes {
+    revision: AtomicU64,
+    times: Mutex<Option<TurnTimes>>,
+}
+
+impl LiveTurns {
+    /// Counts from the next turn of every context on.
+    pub fn set(&self, times: TurnTimes) -> Result<(), InvalidLimit> {
+        times.validate()?;
+        *self.0.times.lock().unwrap_or_else(PoisonError::into_inner) = Some(times);
+        self.0.revision.fetch_add(1, Ordering::Release);
+        Ok(())
+    }
+
+    /// Grows with each change. Cheap enough to read before every turn.
+    pub fn revision(&self) -> u64 {
+        self.0.revision.load(Ordering::Acquire)
+    }
+}
+
+/// It is a way to change limits and not one of them.
+impl PartialEq for LiveTurns {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for LiveTurns {}
+
+impl TurnTimes {
+    fn validate(self) -> Result<(), InvalidLimit> {
+        let turns = [
+            ("turn_ms", self.turn_ms, Limits::MAX_TURN_MS),
+            (
+                "turn_elapsed_ms",
+                self.turn_elapsed_ms,
+                Limits::MAX_TURN_ELAPSED_MS,
+            ),
+            ("first_turn_ms", self.first_turn_ms, Limits::MAX_TURN_MS),
+            (
+                "first_turn_elapsed_ms",
+                self.first_turn_elapsed_ms,
+                Limits::MAX_TURN_ELAPSED_MS,
+            ),
+        ];
+        for (name, value, most) in turns {
+            let why = match value {
+                0 => "is zero",
+                _ if value > most => "is too large",
+                _ => continue,
+            };
+            return Err(InvalidLimit { name, why });
+        }
+        if self.turn_elapsed_ms < self.turn_ms {
+            return Err(InvalidLimit {
+                name: "turn_elapsed_ms",
+                why: "is shorter than turn_ms",
+            });
+        }
+        if self.first_turn_elapsed_ms < self.first_turn_ms {
+            return Err(InvalidLimit {
+                name: "first_turn_elapsed_ms",
+                why: "is shorter than first_turn_ms",
+            });
+        }
+        Ok(())
+    }
 }
 
 impl Default for Limits {
@@ -114,6 +200,7 @@ impl Default for Limits {
             turn_elapsed_ms: 2_000,
             first_turn_ms: 1_000,
             first_turn_elapsed_ms: 5_000,
+            live_turns: LiveTurns::default(),
         }
     }
 }
@@ -133,10 +220,87 @@ impl fmt::Display for InvalidLimit {
 
 impl std::error::Error for InvalidLimit {}
 
+/// Lists the limits of `Limits` that are one number, so that each has its name in one place.
+macro_rules! named {
+    ($($name:ident)*) => {
+        /// Every limit that is one number. [`Limits::set`] also takes those of a plugin, such as
+        /// `plugins.@perigee/http.slots`.
+        pub const NAMES: &'static [&'static str] = &[$(stringify!($name)),*];
+
+        /// Changes one limit by its name, as a settings file has it. Returns whether there is
+        /// such a limit. Call [`validate`](Self::validate) once all are set.
+        #[must_use]
+        pub fn set(&mut self, name: &str, value: u64) -> bool {
+            if let Some(path) = name.strip_prefix("plugins.") {
+                return self.set_plugin(path, value);
+            }
+            match name {
+                $(stringify!($name) => set_number(&mut self.$name, value),)*
+                _ => return false,
+            }
+            true
+        }
+    };
+}
+
+/// Too large a number becomes the largest, which `validate` refuses.
+fn set_number<T: TryFrom<u64> + TryFrom<usize>>(into: &mut T, value: u64) {
+    if let Some(value) = T::try_from(value)
+        .ok()
+        .or_else(|| T::try_from(usize::MAX).ok())
+    {
+        *into = value;
+    }
+}
+
 impl Limits {
+    named! {
+        host_heap_bytes ui_contexts headless_contexts ui_heap_bytes headless_heap_bytes
+        surface_messages surface_bytes engine_bytes wire_bytes batches_in_flight repair_ms
+        repairs_per_minute text_cache_entries text_cache_bytes workers workers_per_plugin
+        worker_queue_per_plugin pending_bytes subscriptions handles_per_context nodes depth
+        turn_ms turn_elapsed_ms first_turn_ms first_turn_elapsed_ms
+    }
+
+    fn set_plugin(&mut self, path: &str, value: u64) -> bool {
+        let Some((plugin, name)) = path
+            .rsplit_once('.')
+            .filter(|(plugin, _)| !plugin.is_empty())
+        else {
+            return false;
+        };
+        let mut limits = self.plugin_limits(plugin);
+        match name {
+            "slots" => set_number(&mut limits.slots, value),
+            "queued_workers" => set_number(&mut limits.queued_workers, value),
+            "pending_bytes" => set_number(&mut limits.pending_bytes, value),
+            "subscriptions" => set_number(&mut limits.subscriptions, value),
+            _ => return false,
+        }
+        self.plugins.insert(plugin.to_owned(), limits);
+        true
+    }
+
     /// A stuck script holds up every screen of its engine, so no host can wait longer than this.
     pub const MAX_TURN_MS: u64 = 5_000;
     pub const MAX_TURN_ELAPSED_MS: u64 = 30_000;
+
+    /// The limits of a turn that count now.
+    pub fn turn_times(&self) -> TurnTimes {
+        let live = self.live_turns.0.times.lock();
+        live.unwrap_or_else(PoisonError::into_inner)
+            .unwrap_or_else(|| self.own_turn_times())
+    }
+
+    /// Those in the fields, whatever was set since.
+    pub fn own_turn_times(&self) -> TurnTimes {
+        TurnTimes {
+            turn_ms: self.turn_ms,
+            turn_elapsed_ms: self.turn_elapsed_ms,
+            first_turn_ms: self.first_turn_ms,
+            first_turn_elapsed_ms: self.first_turn_elapsed_ms,
+        }
+    }
 
     /// Returns the configured limits for `plugin`, or the host-clamped defaults.
     pub fn plugin_limits(&self, plugin: &str) -> PluginLimits {
@@ -197,40 +361,7 @@ impl Limits {
         for (name, value) in sizes {
             check_bound(name, value)?;
         }
-        let turns = [
-            ("turn_ms", self.turn_ms, Self::MAX_TURN_MS),
-            (
-                "turn_elapsed_ms",
-                self.turn_elapsed_ms,
-                Self::MAX_TURN_ELAPSED_MS,
-            ),
-            ("first_turn_ms", self.first_turn_ms, Self::MAX_TURN_MS),
-            (
-                "first_turn_elapsed_ms",
-                self.first_turn_elapsed_ms,
-                Self::MAX_TURN_ELAPSED_MS,
-            ),
-        ];
-        for (name, value, most) in turns {
-            let why = match value {
-                0 => "is zero",
-                _ if value > most => "is too large",
-                _ => continue,
-            };
-            return Err(InvalidLimit { name, why });
-        }
-        if self.turn_elapsed_ms < self.turn_ms {
-            return Err(InvalidLimit {
-                name: "turn_elapsed_ms",
-                why: "is shorter than turn_ms",
-            });
-        }
-        if self.first_turn_elapsed_ms < self.first_turn_ms {
-            return Err(InvalidLimit {
-                name: "first_turn_elapsed_ms",
-                why: "is shorter than first_turn_ms",
-            });
-        }
+        self.own_turn_times().validate()?;
         let inside = [
             ("ui_heap_bytes", self.ui_heap_bytes, self.host_heap_bytes),
             (

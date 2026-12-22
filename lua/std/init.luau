@@ -66,8 +66,12 @@ local function event(node: number, id: number, payload: any)
 	local handlers = owner.handlers[node]
 	local handler = handlers and handlers[id]
 	if handler then
+		local started = if owner.now.measured then host.clock_us() else nil
 		local ok, failure =
 			owner.run({ task_scope = handler.scope, phase = "event" }, handler.call, payload)
+		if started then
+			host.span("event", handler.call, started, 0, if ok then nil else failure.code)
+		end
 		if not ok then
 			handler.boundary.fail(failure)
 		end
@@ -128,6 +132,10 @@ local function debug_inspect(): typeof(load_inspect().snapshot())
 	return load_inspect().snapshot()
 end
 
+local function measure(spans: boolean)
+	owner.now.measured = spans
+end
+
 local function dispose()
 	owner.swap.exporter = nil
 	owner.swap.restored = nil
@@ -145,5 +153,6 @@ return {
 	restore = restore,
 	export_state = export_state,
 	debug_inspect = debug_inspect,
+	measure = measure,
 	dispose = dispose,
 }

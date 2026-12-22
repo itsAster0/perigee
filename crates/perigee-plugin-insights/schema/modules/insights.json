@@ -1,0 +1,142 @@
+{
+  "module": "@perigee/insights",
+  "version": "1.0",
+  "doc": "How long the app's code takes",
+  "grants": [
+    "insights.read"
+  ],
+  "limits": {
+    "max_arg_bytes": 1024,
+    "max_result_bytes": 524288
+  },
+  "ops": [
+    {
+      "id": 1,
+      "name": "status",
+      "mode": "sync",
+      "grants": [],
+      "doc": "Whether anything is measured, and whether this run was picked for details.",
+      "args": {},
+      "result": { "record": { "enabled": "bool", "detailed": "bool" } }
+    },
+    {
+      "id": 2,
+      "name": "summary",
+      "mode": "sync",
+      "grants": [],
+      "doc": "What this run took so far, the most expensive first. `limit` caps each list, 50 by default. Times nest: an event includes the module calls it made, so don't add them up. Percentiles are up to a quarter too high. A function's own time includes the engine calls it made.",
+      "args": { "limit": { "optional": "int" } },
+      "result": {
+        "record": {
+          "stages": {
+            "list": {
+              "record": {
+                "name": "string",
+                "count": "int",
+                "slow": "int",
+                "total_ms": "number",
+                "p50_ms": "number",
+                "p95_ms": "number",
+                "max_ms": "number"
+              }
+            }
+          },
+          "spans": {
+            "list": {
+              "record": {
+                "pack": "string",
+                "kind": { "choice": ["build", "event", "effect", "task", "subscription", "module", "custom"] },
+                "name": "string",
+                "count": "int",
+                "failed": "int",
+                "slow": "int",
+                "total_ms": "number",
+                "p50_ms": "number",
+                "p95_ms": "number",
+                "max_ms": "number",
+                "wait_p95_ms": "number"
+              }
+            }
+          },
+          "functions": {
+            "list": {
+              "record": {
+                "pack": "string",
+                "name": "string",
+                "self_percent": "number",
+                "total_percent": "number"
+              }
+            }
+          },
+          "frames": {
+            "record": {
+              "count": "int",
+              "missed": "int",
+              "frozen": "int",
+              "p95_ms": "number",
+              "max_ms": "number"
+            }
+          },
+          "faults": { "map": "int" }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "timeline",
+      "mode": "sync",
+      "grants": [],
+      "doc": "The last spans of a detailed run, oldest first. `at_ms` counts from the start of the engine's clock.",
+      "args": {},
+      "result": {
+        "list": {
+          "record": {
+            "pack": "string",
+            "kind": { "choice": ["build", "event", "effect", "task", "subscription", "module", "custom"] },
+            "name": "string",
+            "at_ms": "number",
+            "run_ms": "number",
+            "wait_ms": "number",
+            "fault": { "optional": "string" }
+          }
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "set_enabled",
+      "mode": "async",
+      "grants": ["insights.manage"],
+      "doc": "The user's choice, kept across starts. `false` also deletes everything collected. It counts from the next turn on.",
+      "args": { "enabled": "bool" },
+      "result": "null"
+    },
+    {
+      "id": 5,
+      "name": "collect",
+      "mode": "async",
+      "grants": ["insights.manage"],
+      "doc": "Closes the current report and lists all that wait to be sent, oldest first.",
+      "args": {},
+      "result": { "list": "string" }
+    },
+    {
+      "id": 6,
+      "name": "report",
+      "mode": "async",
+      "grants": ["insights.manage"],
+      "doc": "One report as JSON text, or nil if it is gone.",
+      "args": { "id": "string" },
+      "result": { "optional": "string" }
+    },
+    {
+      "id": 7,
+      "name": "discard",
+      "mode": "async",
+      "grants": ["insights.manage"],
+      "doc": "Deletes a report after it was sent.",
+      "args": { "id": "string" },
+      "result": "null"
+    }
+  ]
+}

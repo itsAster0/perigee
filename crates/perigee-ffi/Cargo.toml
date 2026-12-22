@@ -32,4 +32,5 @@ perigee-plugin-notifications = { path = "../perigee-plugin-notifications" }
 perigee-plugin-background = { path = "../perigee-plugin-background" }
 perigee-plugin-dnd = { path = "../perigee-plugin-dnd" }
 perigee-plugin-logs = { path = "../perigee-plugin-logs" }
+perigee-plugin-insights = { path = "../perigee-plugin-insights" }
 perigee-plugin-calendar = { path = "../perigee-plugin-calendar" }

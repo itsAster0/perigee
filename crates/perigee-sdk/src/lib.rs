@@ -28,7 +28,9 @@ pub use module::{
     Reply, Responder, StreamConnect, StreamControl, StreamSendError, StreamSender, StreamSink,
     StreamUpdate, Subscription, WorkerJob,
 };
-pub use observer::{LifecycleEvent, Observer};
+pub use observer::{
+    Frame, Interests, LifecycleEvent, Observer, Origin, Samples, Span, SpanKind, Stack,
+};
 pub use registry::{
     DesignSelection, Plugin, PluginError, Registrar, Registry, RegistryBuilder, RegistryError,
     Renderer, Scripts,

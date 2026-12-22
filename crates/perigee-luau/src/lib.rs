@@ -4,6 +4,7 @@
 
 mod convert;
 mod loader;
+mod sampler;
 mod sandbox;
 mod ui;
 
@@ -13,6 +14,7 @@ use std::rc::Rc;
 
 use mlua::{Function, IntoLuaMulti, Lua, Table, Value as LuaValue};
 use perigee_sdk::limits::Reservation;
+use perigee_sdk::{Interests, Samples};
 use perigee_types::error::{FaultCode, Phase};
 use perigee_types::pack::Program;
 use perigee_types::{Value, ValueLimits, Version};
@@ -386,6 +388,23 @@ impl ScriptVm for LuauVm {
 
     fn heap_bytes(&self) -> usize {
         self.sandbox.heap_bytes()
+    }
+
+    fn limit_turns(&mut self, turn_ms: u64, turn_elapsed_ms: u64) {
+        self.sandbox.limit_turns(turn_ms, turn_elapsed_ms);
+    }
+
+    fn measure(&mut self, interests: Interests) {
+        self.sandbox.sample(interests.samples);
+        // If this fails the context is out of memory, and the mount says so.
+        let _ = self.sandbox.enter(|_| {
+            let entry: Function = self.init.raw_get("measure")?;
+            entry.call::<()>(interests.spans)
+        });
+    }
+
+    fn take_samples(&mut self) -> Option<Samples> {
+        self.sandbox.take_samples()
     }
 }
 

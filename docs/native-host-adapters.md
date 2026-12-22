@@ -538,6 +538,172 @@ Invoke `perigee_ffi::platform_logs!()` and call `platform_logs::connect(book.clo
 Kotlin and Swift write with the generated `hostLog(level, target, message)`. In a callback of a
 plugin the line names the call, as long as the host stays on that thread.
 
+## Insights
+
+`crates/perigee-plugin-insights` finds out what an app spends its time on, also on the devices of its
+users. It measures by itself: packs and plugins need no changes.
+
+```rust
+let insights = Insights::builder(Arc::new(SystemClock::new()), files.join("insights"), debug)
+    .label("app", "1.4.0")
+    .open();
+builder.plugin(InsightsPlugin::new(insights.clone()))
+```
+
+`debug` is the flag that `EngineConfig` has. Create one `Insights` per process and keep it in a
+`OnceLock`. The folder belongs to the plugin alone, and only one process may use it.
+
+| What | When | Examples |
+|---|---|---|
+| Spans | Always | Builds, events, effects, tasks, subscriptions and module calls, with run and wait time apart |
+| Stages, frames, faults | Always | `perigee.layout`, missed frames, `limit/event` |
+| Functions and stacks | Runs with details | Which Luau functions ran, looked up every 5 ms |
+| Timeline | Runs with details | The last 512 spans |
+
+A span is named after its place in the code, such as `event main.luau:12 save`, `build nav.marks` or
+`module @perigee/http.request`. Name a piece of work of your own with `ui.span`. It returns what the
+function returns, may wait in a task, and costs next to nothing when nobody measures.
+
+```lua
+local marks = ui.span("parse_marks", function() return parse(body) end)
+```
+
+### Settings
+
+Every run of a debug build gets details, and 1 of 100 runs of a release build. Change that in code
+with `settings`, for one build with [`perigee build --tune`](#tuning), or on users' devices with
+`@perigee/tuning`:
+
+| Setting | Default | Range |
+|---|---|---|
+| `insights.enabled` | 1 | 0 or 1. 0 measures nothing |
+| `insights.spans` | 1 | 0 or 1. 0 keeps stages, frames and faults |
+| `insights.detail_rate` | 1 in debug, 0.01 in release | 0 to 1 |
+| `insights.sample_interval_ms` | 5 | 1 to 1,000 |
+| `insights.slow_ms` | 16.667 | 1 to 10,000. Longer work counts as slow |
+| `insights.save_every_s` | 30 | 5 to 3,600 |
+| `insights.max_reports` | 8 | 1 to 64 |
+
+### Showing and sending
+
+Declare `@perigee/insights` 1.0. `insights.read` allows `status`, `summary` and `timeline`. The page
+that sends reports or has the user's switch also needs `insights.manage`.
+
+```lua
+for _, span in insights.summary({ limit = 20 }).spans do
+    -- pack, kind, name, count, failed, slow, total_ms, p50_ms, p95_ms, max_ms, wait_p95_ms
+end
+```
+
+The plugin sends nothing. A pack with the grant uploads the reports to a server of the app, best in a
+[background job](#background-jobs):
+
+```lua
+for _, id in ui.await(insights.collect()) do
+    local body = ui.await(insights.report({ id = id }))
+    if body and upload(body) then ui.await(insights.discard({ id = id })) end
+end
+```
+
+A report is JSON of at most 384 KiB. Those of many devices add up exactly, percentiles included:
+
+```sh
+cargo run -p perigee-plugin-insights --example merge -- reports/*.json
+cargo run -p perigee-plugin-insights --example merge -- --stacks reports/*.json > stacks.folded
+```
+
+### Privacy
+
+- Reports hold names from the code, times, counts and your labels. Arguments, results, messages and
+  routes' parameters never get there. Don't put the user or a device ID in a label, and don't build
+  the name of a `ui.span` from data.
+- Offer a switch. `insights.set_enabled({ enabled = false })` stops at once, deletes everything
+  collected and lasts across starts. Neither a build nor a tuned value turns it on again.
+- Say in the app's privacy notes that it measures, before it sends anything.
+
+### Cost
+
+The engine thread only takes times and copies numbers. One other thread adds them up and writes
+files. If that falls behind, measurements are dropped and the app goes on. `cargo run --release -p
+perigee-plugin-insights --example overhead` prints the cost on a computer.
+
+### Frames
+
+Invoke `perigee_ffi::platform_insights!()` and call `platform_insights::connect(insights.clone())`
+once.
+
+On Android, start `FrameWatch` in `Application.onCreate`. It also saves when the app leaves the
+screen, since the system may end the process there.
+
+```kotlin
+FrameWatch.follow(this, ::recordFrames, ::saveInsights)
+```
+
+iOS has no such report, so its `FrameWatch` runs with every refresh. Start it only where that is
+worth it:
+
+```swift
+let frames = FrameWatch(
+    report: { recordFrames(durationsUs: $0, missed: $1) },
+    save: { saveInsights() })
+if insightsDetailed() { frames.start() }
+```
+
+## Tuning
+
+Limits of the engine and settings of plugins are numbers with a name: `limits.` and a field of
+`Limits`, such as `limits.turn_ms` or `limits.plugins.@perigee/http.slots`, or a plugin's section, such
+as `insights.detail_rate`. `crates/perigee-plugin-tuning` collects them from three places. The later
+one wins:
+
+1. The app's code.
+2. The build: `tuning` in `perigee.json`, or `--tune` on the command line, which wins over the file.
+3. What a pack saved on the device.
+
+```json
+"tuning": {
+  "all": { "limits.turn_ms": 400 },
+  "release": { "insights.detail_rate": 0.05 }
+}
+```
+
+```sh
+perigee run android my-app --tune insights.detail_rate=1 --tune limits.turn_ms=600
+```
+
+A build of your own sets `PERIGEE_TUNING="limits.turn_ms=400,insights.detail_rate=1"` while it compiles
+the bridge. Read all of it before the engine starts:
+
+```rust
+let tuning = Tuning::builder(files.join("tuning.json"))
+    .limits(my_limits())
+    .allow("limits.turn_ms", 100.0..=1_000.0)
+    .allow_all("insights", &perigee_plugin_insights::SETTINGS)
+    .built_in(option_env!("PERIGEE_TUNING"))
+    .open();
+let admission = Admission::new(tuning.limits())?;
+let insights = Insights::builder(clock, dir, debug).tuned(&tuning.section("insights")).open();
+let live = insights.clone();
+tuning.follow("insights", move |name, value| live.tune(name, value));
+builder.plugin(TuningPlugin::new(tuning))
+```
+
+Packs can change only what `allow` names, within its range. The pack that gets the app's remote
+settings declares `@perigee/tuning` 1.0 and gets the grants `tuning.read` and `tuning.write`:
+
+```lua
+local changed = ui.await(tuning.save({ values = { ["limits.turn_ms"] = 500 } }))
+-- changed.applied: { "limits.turn_ms" }, changed.next_start: {}
+```
+
+- **At once**, from the next turn on: `limits.turn_ms`, `limits.turn_elapsed_ms`, both `first_turn`
+  limits, and sections with a `follow`. All settings of insights are such.
+- **From the next start on:** every other limit. Memory, queues and workers are divided up when the
+  engine starts, and the app may already use more than a lower number allows.
+- `save` takes all numbers or none, and refuses limits that don't fit together. `reset` forgets them.
+- If the app starts three times without a working screen, the next start drops the saved numbers, and
+  `status().reverted` is true. So a bad number from a server can't lock users out.
+
 ## Background jobs
 
 Select `crates/perigee-plugin-background`, add it, `perigee-types` and

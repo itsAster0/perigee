@@ -1,0 +1,64 @@
+{
+  "module": "@perigee/tuning",
+  "version": "1.0",
+  "doc": "Numbers that an app may change without an update",
+  "grants": ["tuning.read"],
+  "limits": {
+    "max_arg_bytes": 16384,
+    "max_result_bytes": 65536
+  },
+  "ops": [
+    {
+      "id": 1,
+      "name": "status",
+      "mode": "sync",
+      "grants": [],
+      "doc": "Every number that the host allows to change. `now` counts for this run and `next` from the next start on. Both are nil where the app's own value counts. `reverted` tells that the app dropped saved numbers because it didn't start well with them.",
+      "args": {},
+      "result": {
+        "record": {
+          "reverted": "bool",
+          "values": {
+            "list": {
+              "record": {
+                "name": "string",
+                "min": "number",
+                "max": "number",
+                "now": { "optional": "number" },
+                "next": { "optional": "number" }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "save",
+      "mode": "async",
+      "grants": ["tuning.write"],
+      "doc": "Keeps these numbers and leaves the others as they are. It takes all of them or fails with `invalid_argument`. The result names those that changed at once and all that wait for the next start.",
+      "args": { "values": { "map": "number" } },
+      "result": {
+        "record": {
+          "applied": { "list": "string" },
+          "next_start": { "list": "string" }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "reset",
+      "mode": "async",
+      "grants": ["tuning.write"],
+      "doc": "Forgets these saved numbers, or all of them, with the same result.",
+      "args": { "names": { "optional": { "list": "string" } } },
+      "result": {
+        "record": {
+          "applied": { "list": "string" },
+          "next_start": { "list": "string" }
+        }
+      }
+    }
+  ]
+}

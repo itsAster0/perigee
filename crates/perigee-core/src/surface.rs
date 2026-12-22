@@ -26,11 +26,14 @@ use perigee_types::{
     PropId, PropValue, PxRect, Rev, SessionGen, StreamId, TaskId, Value,
 };
 use perigee_ui::{Tree, Txn, UiFault, UiLimits};
-use perigee_vm::{Host, HostError, ModuleCallOutcome, ScriptInput, ScriptVm, VmConfig, VmFault};
+use perigee_vm::{
+    Host, HostError, ModuleCallOutcome, ScriptInput, ScriptSpan, ScriptVm, VmConfig, VmFault,
+};
 
 use crate::engine::{InspectedNode, InspectedProp, Inspection, MountKind, Ports, ReloadState};
 use crate::handles::{ClosedHandle, HandleTable};
 use crate::lifecycle::{Exhausted, MountEvent, Repairs, notify};
+use crate::measure::{CallSpan, Settings, script_span};
 use crate::modules::{ModuleHost, OwnerTree};
 use crate::observer::Observers;
 use crate::queue::{Mailbox, Pending};
@@ -139,6 +142,7 @@ impl RetainedInput {
 pub(crate) struct Surface {
     // Drops first, on the thread that made it.
     vm: Box<dyn ScriptVm>,
+    settings: Settings,
     tree: Tree,
     /// `None` without a renderer.
     layout: Option<Layout>,
@@ -212,17 +216,20 @@ impl Surface {
     pub fn start(arrival: Arrival, ports: &Ports) -> Result<Self, VmFault> {
         let limits = &ports.limits;
         let components = ports.registry.components();
-        let vm = ports.factory.create(VmConfig {
+        let turns = limits.live_turns.revision();
+        let times = limits.turn_times();
+        let mut vm = ports.factory.create(VmConfig {
             heap: arrival.heap,
-            turn_ms: limits.turn_ms,
-            turn_elapsed_ms: limits.turn_elapsed_ms,
-            first_turn_ms: Some(limits.first_turn_ms),
-            first_turn_elapsed_ms: Some(limits.first_turn_elapsed_ms),
+            turn_ms: times.turn_ms,
+            turn_elapsed_ms: times.turn_elapsed_ms,
+            first_turn_ms: Some(times.first_turn_ms),
+            first_turn_elapsed_ms: Some(times.first_turn_elapsed_ms),
             clock: ports.clock.clone(),
             components: components.clone(),
             scripts: ports.registry.scripts().clone(),
             debug: ports.debug,
         })?;
+        let settings = Settings::first(turns, &ports.observers, &mut *vm);
         let ui = UiLimits {
             nodes: limits.nodes,
             depth: limits.depth,
@@ -272,6 +279,7 @@ impl Surface {
         let host_env = Arc::new(arrival.env);
         let mut surface = Self {
             vm,
+            settings,
             tree: Tree::new(components.clone(), ui),
             layout,
             mail: arrival.mail,
@@ -386,17 +394,20 @@ impl Surface {
         let handed_off = self.export_state(ports);
         let limits = &ports.limits;
         let components = ports.registry.components();
-        let vm = ports.factory.create(VmConfig {
+        let turns = limits.live_turns.revision();
+        let times = limits.turn_times();
+        let mut vm = ports.factory.create(VmConfig {
             heap,
-            turn_ms: limits.turn_ms,
-            turn_elapsed_ms: limits.turn_elapsed_ms,
-            first_turn_ms: Some(limits.first_turn_ms),
-            first_turn_elapsed_ms: Some(limits.first_turn_elapsed_ms),
+            turn_ms: times.turn_ms,
+            turn_elapsed_ms: times.turn_elapsed_ms,
+            first_turn_ms: Some(times.first_turn_ms),
+            first_turn_elapsed_ms: Some(times.first_turn_elapsed_ms),
             clock: ports.clock.clone(),
             components: components.clone(),
             scripts: ports.registry.scripts().clone(),
             debug: ports.debug,
         })?;
+        let settings = Settings::first(turns, &ports.observers, &mut *vm);
         let ui = UiLimits {
             nodes: limits.nodes,
             depth: limits.depth,
@@ -444,6 +455,7 @@ impl Surface {
         let handles = HandleTable::new(limits.handles_per_context, ports.handles.clone());
         let mut replacement = Self {
             vm,
+            settings,
             tree: Tree::new(components.clone(), ui),
             layout,
             mail: self.mail.clone(),
@@ -1249,8 +1261,9 @@ impl Surface {
     ) -> Result<Option<f32>, VmFault> {
         let span = (
             trace::enter(Stage::Vm, self.mail.id, self.sent.0),
-            ports.observers.time(Stage::Vm, &*ports.clock),
+            ports.observers.time(Stage::Vm),
         );
+        (self.settings).follow(&ports.limits, &ports.observers, &mut *self.vm);
         let mut notes = Notes::default();
         let mut next_display_scale: Option<f32> = None;
         let components = ports.registry.components();
@@ -1280,6 +1293,10 @@ impl Surface {
             clock: &*ports.clock,
         };
         let result = run(&mut *self.vm, &mut turn);
+        if let Some(samples) = self.vm.take_samples() {
+            ports.observers.emit_samples(self.modules.origin(), samples);
+        }
+        ports.observers.wake();
         if result.is_ok() {
             let changes = txn.commit();
             self.committed(changes);
@@ -1313,7 +1330,7 @@ impl Surface {
         let changes = std::mem::take(&mut self.changes);
         let span = (
             trace::enter(Stage::Layout, self.mail.id, self.sent.0),
-            ports.observers.time(Stage::Layout, &*ports.clock),
+            ports.observers.time(Stage::Layout),
         );
         let result = layout.apply(&changes, &self.env, &*ports.text);
         drop(span);
@@ -1386,7 +1403,7 @@ impl Surface {
         };
         let span = (
             trace::enter(Stage::Encode, self.mail.id, rev.0),
-            ports.observers.time(Stage::Encode, &*ports.clock),
+            ports.observers.time(Stage::Encode),
         );
         let mut issued_for_snapshot: Vec<(String, HandleRef, LeaseId)> = Vec::new();
         let mut incomplete: Vec<NodeId> = Vec::new();
@@ -1585,7 +1602,7 @@ impl Surface {
         }
         let _span = (
             trace::enter(Stage::Deliver, self.mail.id, rev.0),
-            ports.observers.time(Stage::Deliver, &*ports.clock),
+            ports.observers.time(Stage::Deliver),
         );
         if ports.sink.deliver(target, bytes).is_err() {
             self.mail.retire(target.attachment);
@@ -1801,12 +1818,105 @@ struct Turn<'a, 'b> {
     streams: &'a mut StreamTable,
     workers: &'a WorkerPool,
     stream_hub: &'a StreamHub,
-    observers: &'a Observers,
+    observers: &'a Arc<Observers>,
     clock: &'a dyn Clock,
 }
 
 fn refused<T>(result: Result<T, UiFault>) -> Result<T, HostError> {
     result.map_err(|fault| HostError::new(fault.code, fault.message))
+}
+
+impl Turn<'_, '_> {
+    fn run_module(
+        &mut self,
+        owner: OwnerId,
+        module: &str,
+        op: OpId,
+        args: Value,
+        timeout_ms: Option<u64>,
+        span: &mut Option<CallSpan>,
+    ) -> Result<ModuleCallOutcome, HostError> {
+        if !self.owners.is_alive(owner) {
+            return Err(HostError::new(
+                FaultCode::StaleHandle,
+                "its scope was released",
+            ));
+        }
+        let call = next_call();
+        let _scope = enter_call(Some(call));
+        let cancel = CancelFlag::new();
+        let call_result = self.modules.call(
+            owner,
+            module,
+            op,
+            args,
+            timeout_ms,
+            cancel.clone(),
+            self.handles,
+        );
+        let closed = self.handles.take_pending_closed();
+        release_closed_handles(self.modules, self.handles, self.txn, closed);
+        let prepared = call_result?;
+        let scope = self.modules.scope();
+        match prepared.reply {
+            Reply::Ready(value) => Ok(ModuleCallOutcome::Ready(value)),
+            Reply::Pending(work) => {
+                let task_id = TaskId(call.0);
+                let key = TaskKey {
+                    surface: scope.surface,
+                    mount: scope.mount,
+                    context: scope.context,
+                    owner,
+                    task: task_id,
+                    session: scope.session,
+                };
+                let slot = self.workers.submit(SubmitRequest {
+                    key,
+                    plugin: prepared.plugin,
+                    arg_bytes: prepared.arg_bytes,
+                    limits: prepared.limits,
+                    session_scoped: prepared.session_scoped,
+                    cancel: cancel.clone(),
+                    timing: span.as_ref().map(CallSpan::job),
+                    work,
+                })?;
+                let deadline_ms = self
+                    .clock
+                    .monotonic_ms()
+                    .saturating_add(prepared.timeout_ms);
+                self.tasks.insert(
+                    key,
+                    deadline_ms,
+                    prepared.session_scoped,
+                    prepared.grant_epoch,
+                    prepared.required_grants,
+                    cancel,
+                    slot,
+                    span.take().map(CallSpan::pending),
+                );
+                Ok(ModuleCallOutcome::Pending(task_id))
+            }
+            Reply::Stream(subscription) => {
+                let opened = self.streams.open(
+                    &prepared.plugin,
+                    owner,
+                    scope.session,
+                    prepared.session_scoped,
+                    prepared.grant_epoch,
+                    prepared.required_grants,
+                    prepared.limits,
+                    cancel,
+                    subscription,
+                    self.stream_hub,
+                )?;
+                Ok(ModuleCallOutcome::Stream {
+                    id: opened.id,
+                    mode: opened.mode,
+                    initial: opened.initial,
+                })
+            }
+        }
+    }
 }
 
 impl Host for Turn<'_, '_> {
@@ -2046,84 +2156,13 @@ impl Host for Turn<'_, '_> {
         args: Value,
         timeout_ms: Option<u64>,
     ) -> Result<ModuleCallOutcome, HostError> {
-        if !self.owners.is_alive(owner) {
-            return Err(HostError::new(
-                FaultCode::StaleHandle,
-                "its scope was released",
-            ));
+        let mut span = CallSpan::start(self.observers, self.modules, module, op);
+        let result = self.run_module(owner, module, op, args, timeout_ms, &mut span);
+        // A pending call takes it along.
+        if let Some(span) = span {
+            span.finish(result.as_ref().err().map(|error| error.code));
         }
-        let call = next_call();
-        let _scope = enter_call(Some(call));
-        let cancel = CancelFlag::new();
-        let call_result = self.modules.call(
-            owner,
-            module,
-            op,
-            args,
-            timeout_ms,
-            cancel.clone(),
-            self.handles,
-        );
-        let closed = self.handles.take_pending_closed();
-        release_closed_handles(self.modules, self.handles, self.txn, closed);
-        let prepared = call_result?;
-        let scope = self.modules.scope();
-        match prepared.reply {
-            Reply::Ready(value) => Ok(ModuleCallOutcome::Ready(value)),
-            Reply::Pending(work) => {
-                let task_id = TaskId(call.0);
-                let key = TaskKey {
-                    surface: scope.surface,
-                    mount: scope.mount,
-                    context: scope.context,
-                    owner,
-                    task: task_id,
-                    session: scope.session,
-                };
-                let slot = self.workers.submit(SubmitRequest {
-                    key,
-                    plugin: prepared.plugin,
-                    arg_bytes: prepared.arg_bytes,
-                    limits: prepared.limits,
-                    session_scoped: prepared.session_scoped,
-                    cancel: cancel.clone(),
-                    work,
-                })?;
-                let deadline_ms = self
-                    .clock
-                    .monotonic_ms()
-                    .saturating_add(prepared.timeout_ms);
-                self.tasks.insert(
-                    key,
-                    deadline_ms,
-                    prepared.session_scoped,
-                    prepared.grant_epoch,
-                    prepared.required_grants,
-                    cancel,
-                    slot,
-                );
-                Ok(ModuleCallOutcome::Pending(task_id))
-            }
-            Reply::Stream(subscription) => {
-                let opened = self.streams.open(
-                    &prepared.plugin,
-                    owner,
-                    scope.session,
-                    prepared.session_scoped,
-                    prepared.grant_epoch,
-                    prepared.required_grants,
-                    prepared.limits,
-                    cancel,
-                    subscription,
-                    self.stream_hub,
-                )?;
-                Ok(ModuleCallOutcome::Stream {
-                    id: opened.id,
-                    mode: opened.mode,
-                    initial: opened.initial,
-                })
-            }
-        }
+        result
     }
 
     fn cancel_task(&mut self, task: TaskId) {
@@ -2168,6 +2207,14 @@ impl Host for Turn<'_, '_> {
 
     fn wall_ms(&self) -> i64 {
         self.clock.wall_ms()
+    }
+
+    fn clock_us(&self) -> u64 {
+        self.observers.now_us()
+    }
+
+    fn span(&mut self, span: ScriptSpan) {
+        script_span(self.observers, self.modules.origin(), span);
     }
 
     fn platform(&self) -> Platform {

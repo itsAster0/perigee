@@ -12,6 +12,7 @@ use crate::check;
 use crate::outputs::Mode;
 use crate::pack;
 use crate::scaffold::Renderer;
+use crate::tune;
 
 pub const NDK_VERSION: &str = "28.2.13676358";
 const DEFAULT_EMULATOR: &str = "emulator-5554";
@@ -53,6 +54,8 @@ pub struct BuildOptions {
     pub platform: Option<String>,
     pub release: bool,
     pub renderer: Option<String>,
+    /// `name=number`, which wins over `perigee.json`.
+    pub tune: Vec<String>,
     pub skip_bridge: bool,
     pub out: Option<PathBuf>,
     pub dry_run: bool,
@@ -63,6 +66,8 @@ pub struct RunOptions {
     pub app: Option<PathBuf>,
     pub release: bool,
     pub renderer: Option<String>,
+    /// `name=number`, which wins over `perigee.json`.
+    pub tune: Vec<String>,
     pub no_build: bool,
     pub skip_bridge: bool,
     pub device: Option<String>,
@@ -97,6 +102,8 @@ struct BuildPlan {
     requested_platform: BuildPlatform,
     release: bool,
     skip_bridge: bool,
+    /// What the bridge is built with.
+    tuning: Option<String>,
     android: Option<AndroidTarget>,
     ios: Option<IosTarget>,
 }
@@ -112,6 +119,9 @@ pub fn build(opts: BuildOptions) -> Result<()> {
 }
 
 pub fn run(opts: RunOptions) -> Result<()> {
+    if !opts.tune.is_empty() && opts.no_build {
+        return Err("--tune changes the build, so it can't be used with --no-build".to_owned());
+    }
     match opts.platform.as_str() {
         "android" => run_android(opts),
         "ios" => run_ios(opts),
@@ -130,6 +140,7 @@ fn run_android(opts: RunOptions) -> Result<()> {
         platform: Some("android".to_owned()),
         release: opts.release,
         renderer: opts.renderer,
+        tune: opts.tune,
         skip_bridge: opts.skip_bridge,
         out: None,
         dry_run: opts.dry_run,
@@ -211,6 +222,7 @@ fn run_ios(opts: RunOptions) -> Result<()> {
         platform: Some("ios".to_owned()),
         release: opts.release,
         renderer: opts.renderer,
+        tune: opts.tune,
         skip_bridge: opts.skip_bridge,
         out: None,
         dry_run: opts.dry_run,
@@ -380,6 +392,16 @@ fn resolve_plan(opts: &BuildOptions) -> Result<BuildPlan> {
         ));
     }
 
+    if !opts.tune.is_empty() && opts.skip_bridge {
+        return Err("--tune changes the native bridge, so it can't skip it".to_owned());
+    }
+    let tuning = tune::resolve(&app.json.tuning, &opts.tune, opts.release)?;
+    if tuning.is_some()
+        && let Some(bridge) = &bridge_dir
+    {
+        tune::check_bridge(bridge)?;
+    }
+
     Ok(BuildPlan {
         app_id,
         app_dir,
@@ -388,6 +410,7 @@ fn resolve_plan(opts: &BuildOptions) -> Result<BuildPlan> {
         requested_platform,
         release: opts.release,
         skip_bridge: opts.skip_bridge,
+        tuning,
         android,
         ios,
     })
@@ -658,6 +681,9 @@ fn print_build_plan(plan: &BuildPlan) {
     if let Some(bridge) = &plan.bridge_dir {
         println!("  bridge:     {}", bridge.display());
     }
+    if let Some(tuning) = &plan.tuning {
+        println!("  tuning:     {tuning}");
+    }
 
     let mut step = 1usize;
     println!(
@@ -872,6 +898,7 @@ fn execute_android_build(plan: &BuildPlan, android: &AndroidTarget) -> Result<Pa
                 "--cargo-arg=perigee-ffi/dev-tools",
             ]);
         }
+        boltffi_cmd.envs(plan.tuning.iter().map(|tuning| (tune::VARIABLE, tuning)));
         run_checked(
             boltffi_cmd
                 .current_dir(bridge)
@@ -951,6 +978,7 @@ fn execute_ios_build(plan: &BuildPlan, ios: &IosTarget) -> Result<PathBuf> {
                 "--cargo-arg=perigee-ffi/dev-tools",
             ]);
         }
+        boltffi_cmd.envs(plan.tuning.iter().map(|tuning| (tune::VARIABLE, tuning)));
         run_checked(
             boltffi_cmd
                 .current_dir(bridge)

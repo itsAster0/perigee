@@ -28,6 +28,18 @@ local function react(scope: Scope, step: () -> ())
 	end)
 end
 
+-- A page of a navigation stack goes by its route, which is a name in the code. Every other row goes
+-- by the function that renders it.
+local function site_of(item: any, render: any): any
+	if owner.now.measured and type(item) == "table" then
+		local route = rawget(item, "route")
+		if type(route) == "string" and rawget(item, "instance_id") ~= nil then
+			return `nav.{route}`
+		end
+	end
+	return render
+end
+
 local function Show(props: {
 	read when: () -> boolean,
 	read render: () -> Node,
@@ -280,7 +292,7 @@ local function For(props: {
 			if not row then
 				local inner = owner.open(scope)
 				local get, set = signals.signal(item)
-				local ok, slot = nodes.build(inner, "a row", render, get)
+				local ok, slot = nodes.build_as(site_of(item, render), inner, "a row", render, get)
 				if not ok then
 					error(slot, 0)
 				end

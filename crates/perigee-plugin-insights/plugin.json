@@ -1,0 +1,5 @@
+{
+  "id": "@perigee/insights",
+  "version": "1.0",
+  "rust": "perigee_plugin_insights::InsightsPlugin"
+}

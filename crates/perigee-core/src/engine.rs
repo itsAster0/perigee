@@ -364,7 +364,7 @@ impl EngineBuilder {
         let wakeup = Arc::new(Wakeup::default());
         let queued = Pool::new(limits.engine_bytes);
         let wire = Pool::new(limits.wire_bytes);
-        let observers = Arc::new(Observers::new(registry.observers().to_vec()));
+        let observers = Arc::new(Observers::new(registry.observers().to_vec(), clock.clone()));
         let grant_policy = Arc::new(self.grant_policy);
         let handles = Arc::new(HandleHub::default());
         let plugin_budgets = self.config.admission.plugin_budgets(&registry);

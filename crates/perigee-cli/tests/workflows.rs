@@ -315,6 +315,62 @@ fn build_dry_run_resolves_cards_tracker_and_scaffolded_apps() {
 }
 
 #[test]
+fn tuning_reaches_the_bridge_or_says_why_not() {
+    let repo = repository();
+    let root = folder("workflows_tuning");
+    let app = root.join("demo-app");
+    let app_str = app.to_str().expect("UTF-8");
+    let perigee_root = repo.to_str().expect("UTF-8");
+    let new = [
+        "new",
+        "demo-app",
+        "--dir",
+        app_str,
+        "--perigee-root",
+        perigee_root,
+    ];
+    run_ok(&new, None);
+    let build = |more: &[&'static str]| {
+        let mut args = vec!["build", app_str, "--dry-run", "--platform", "android"];
+        args.extend(more);
+        args
+    };
+    let tune = ["--tune", "limits.turn_ms=400"];
+
+    // A bridge that ignores the numbers would look as if they had no effect.
+    let err = run_err(&build(&tune), None);
+    assert!(err.contains("never reads PERIGEE_TUNING"), "{err}");
+
+    let bridge = app.join("bridge/src/lib.rs");
+    let source = std::fs::read_to_string(&bridge).expect("a bridge");
+    let reads =
+        format!("{source}\npub const TUNING: Option<&str> = option_env!(\"PERIGEE_TUNING\");\n");
+    std::fs::write(&bridge, reads).expect("written");
+    let manifest = app.join("perigee.json");
+    let text = std::fs::read_to_string(&manifest).expect("a manifest");
+    let mut json: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+    json["tuning"] = serde_json::json!({
+        "all": { "limits.turn_ms": 300 },
+        "release": { "insights.detail_rate": 0.05 },
+    });
+    std::fs::write(&manifest, json.to_string()).expect("written");
+
+    let out = run_ok(&build(&["--release"]), None);
+    let expected = "tuning:     insights.detail_rate=0.05,limits.turn_ms=300";
+    assert!(out.contains(expected), "{out}");
+    let out = run_ok(&build(&tune), None);
+    assert!(out.contains("tuning:     limits.turn_ms=400\n"), "{out}");
+
+    let err = run_err(&build(&["--tune", "limits.turn=1"]), None);
+    assert!(err.contains("no such limit"), "{err}");
+    let err = run_err(&build(&[tune[0], tune[1], "--skip-bridge"]), None);
+    assert!(
+        err.contains("--skip-bridge") || err.contains("can't skip"),
+        "{err}"
+    );
+}
+
+#[test]
 fn run_dry_run_enforces_emulator_only_and_resolves_android_and_ios() {
     let repo = repository();
     let cards = repo.join("samples/cards");

@@ -1,16 +1,20 @@
 //! One Luau state with a heap ceiling, a time budget and no way for scripts to hide a breach.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use mlua::{
     ChunkMode, Compiler, Error, FromLuaMulti, Function, IntoLuaMulti, Lua, Table, Value, VmState,
 };
+use perigee_sdk::{Interests, Samples};
 use perigee_types::Clock;
 use perigee_types::error::FaultCode;
+
+use crate::sampler::Sampler;
 
 /// Everything else that Luau or `mlua` defines is removed: the rest reads clocks, loads code,
 /// inspects other functions or writes to the process output.
@@ -132,12 +136,14 @@ const SOURCE_CACHE_MAX_BYTES: usize = 1 << 20;
 struct Watch {
     breach: Cell<Option<Breach>>,
     turn: Cell<Option<Turn>>,
-    turn_ms: u64,
-    turn_elapsed_ms: u64,
+    turn_ms: Cell<u64>,
+    turn_elapsed_ms: Cell<u64>,
     heap_bytes: usize,
     gc_high_water: usize,
     last_gc_live_bytes: Cell<usize>,
     in_gc: Cell<bool>,
+    /// Only while somebody wants samples.
+    sampler: RefCell<Option<Sampler>>,
     clock: Arc<dyn Clock>,
 }
 
@@ -174,11 +180,10 @@ impl Watch {
 
     /// A thread can't use more CPU time than has passed. So the CPU clock, which is slow to read,
     /// waits until the rest of the budget could have been spent.
-    fn is_out_of_time(&self) -> bool {
+    fn is_out_of_time(&self, now: u64) -> bool {
         let Some(turn) = self.turn.get() else {
             return false;
         };
-        let now = self.clock.monotonic_ms();
         if now < turn.check_at {
             return false;
         }
@@ -218,13 +223,31 @@ impl Watch {
     /// breach it fails every time, so a script that catches the error only meets it again.
     fn interrupt(&self, lua: &Lua) -> mlua::Result<VmState> {
         if self.breach().is_none() {
-            if self.is_out_of_time() {
+            // This runs so often that a second look at the clock would show.
+            let now_us = self.clock.monotonic_us();
+            if self.is_out_of_time(now_us / 1_000) {
                 self.fail(Breach::Time);
             } else {
                 self.maybe_collect(lua);
+                self.sample(lua, now_us);
             }
         }
         self.check().map(|()| VmState::Continue)
+    }
+
+    fn sample(&self, lua: &Lua, now_us: u64) {
+        if let Ok(mut sampler) = self.sampler.try_borrow_mut()
+            && let Some(sampler) = &mut *sampler
+        {
+            sampler.look(lua, now_us);
+        }
+    }
+
+    /// Marks the start or the end of a turn for the sampler.
+    fn mark_turn(&self, mark: impl FnOnce(&mut Sampler, u64)) {
+        if let Some(sampler) = &mut *self.sampler.borrow_mut() {
+            mark(sampler, self.clock.monotonic_us());
+        }
     }
 
     fn check(&self) -> mlua::Result<()> {
@@ -307,12 +330,13 @@ impl Sandbox {
         let watch = Rc::new(Watch {
             breach: Cell::new(None),
             turn: Cell::new(None),
-            turn_ms,
-            turn_elapsed_ms,
+            turn_ms: Cell::new(turn_ms),
+            turn_elapsed_ms: Cell::new(turn_elapsed_ms),
             heap_bytes,
             gc_high_water: (heap_bytes / 4).saturating_mul(3),
             last_gc_live_bytes: Cell::new(0),
             in_gc: Cell::new(false),
+            sampler: RefCell::new(None),
             clock,
         });
         let seen = watch.clone();
@@ -340,6 +364,15 @@ impl Sandbox {
 
     pub fn gate(&self) -> Gate {
         Gate(self.watch.clone())
+    }
+
+    pub fn sample(&self, interval: Option<Duration>) {
+        let sampler = interval.map(|it| Sampler::new(it.max(Interests::MIN_SAMPLE_INTERVAL)));
+        self.watch.sampler.replace(sampler);
+    }
+
+    pub fn take_samples(&self) -> Option<Samples> {
+        self.watch.sampler.borrow_mut().as_mut()?.take()
     }
 
     pub fn heap_bytes(&self) -> usize {
@@ -383,7 +416,14 @@ impl Sandbox {
 
     /// The only way in. A breach is reported even if the script claims success.
     pub fn enter<T>(&self, work: impl FnOnce(&Lua) -> mlua::Result<T>) -> Result<T, Stop> {
-        self.enter_with_budget(self.watch.turn_ms, self.watch.turn_elapsed_ms, work)
+        let (turn_ms, turn_elapsed_ms) = (&self.watch.turn_ms, &self.watch.turn_elapsed_ms);
+        self.enter_with_budget(turn_ms.get(), turn_elapsed_ms.get(), work)
+    }
+
+    /// The budget of later turns.
+    pub fn limit_turns(&self, turn_ms: u64, turn_elapsed_ms: u64) {
+        self.watch.turn_ms.set(turn_ms);
+        self.watch.turn_elapsed_ms.set(turn_elapsed_ms);
     }
 
     /// Runs one turn with an explicit CPU and wall-clock budget (used for initial mount).
@@ -398,7 +438,9 @@ impl Sandbox {
         }
         self.watch.maybe_collect(&self.lua);
         self.watch.start_turn(turn_ms, turn_elapsed_ms);
+        self.watch.mark_turn(Sampler::start);
         let result = self.watch.inspect(work(&self.lua));
+        self.watch.mark_turn(Sampler::stop);
         self.watch.turn.set(None);
         match self.watch.breach() {
             Some(breach) => Err(Stop::Breach(breach)),

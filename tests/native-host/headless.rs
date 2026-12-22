@@ -6,7 +6,7 @@ use perigee_pack::{PackSource, bundle};
 use perigee_sdk::{Plugin, SDK_VERSION};
 use perigee_test::{FakeMeasurer, ManualClock};
 use perigee_types::{
-    Env, Fault, Version, VersionRange,
+    Clock, Env, Fault, Version, VersionRange,
     error::Diagnostic,
     pack::{PackKind, PackManifest},
     schema::Platform,
@@ -51,6 +51,30 @@ pub fn start_with(
     grants: &[&str],
     allowed: bool,
 ) -> (Manual, HeadlessId, Arc<ManualClock>) {
+    let clock = Arc::new(ManualClock::new());
+    let limits = Limits::default();
+    let (engine, id) = start_at(
+        clock.clone(),
+        limits,
+        plugin,
+        modules,
+        source,
+        grants,
+        allowed,
+    );
+    (engine, id, clock)
+}
+
+/// For a plugin that needs the engine's clock or limits.
+pub fn start_at(
+    clock: Arc<dyn Clock>,
+    limits: Limits,
+    plugin: impl Plugin + 'static,
+    modules: &[&str],
+    source: &str,
+    grants: &[&str],
+    allowed: bool,
+) -> (Manual, HeadlessId) {
     let pack = "@test/jobs";
     let manifest = PackManifest {
         id: pack.into(),
@@ -79,9 +103,8 @@ pub fn start_with(
         }],
     )
     .encode();
-    let clock = Arc::new(ManualClock::new());
     let engine = EngineBuilder::new(EngineConfig {
-        admission: Admission::new(Limits::default()).unwrap(),
+        admission: Admission::new(limits).unwrap(),
         platform: Platform::Android,
         renderer: None,
         debug: false,
@@ -91,7 +114,7 @@ pub fn start_with(
     .text_port(Arc::new(FakeMeasurer::default()))
     .batch_sink(Arc::new(NoUi))
     .observer(Arc::new(NoUi))
-    .clock(clock.clone())
+    .clock(clock)
     .plugin(Components)
     .plugin(BundledAssets::new(bytes))
     .plugin(plugin)
@@ -105,5 +128,5 @@ pub fn start_with(
         req = req.grants(GrantSet::try_from_iter(grants.iter().copied()).unwrap());
     }
     let id = engine.handle.start_headless(req).unwrap();
-    (engine, id, clock)
+    (engine, id)
 }

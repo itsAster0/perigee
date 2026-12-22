@@ -429,8 +429,12 @@ local function effect(fn: () -> ())
 		if not failure then
 			local inner = owner.open(scope)
 			execution = inner
+			local started = if now.measured then host.clock_us() else nil
 			local ok, result = owner.run_in(inner, nil, reader, false, false, "effect", fn)
 			failure = if ok then nil else result
+			if started then
+				host.span("effect", fn, started, 0, if ok then nil else result.code)
+			end
 		end
 		if failure then
 			scope.boundary.fail(failure)

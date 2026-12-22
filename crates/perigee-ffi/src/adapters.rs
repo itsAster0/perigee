@@ -1327,3 +1327,50 @@ macro_rules! platform_logs {
         }
     };
 }
+
+/// Lets the native host add its frames to the app's `Insights`, and save them.
+#[macro_export]
+macro_rules! platform_insights {
+    () => {
+        pub mod platform_insights {
+            use perigee_ffi::export;
+            use perigee_plugin_insights::Insights;
+            use std::sync::OnceLock;
+
+            static INSIGHTS: OnceLock<Insights> = OnceLock::new();
+
+            /// Measurements belong to the process, so every engine in it shares the first ones.
+            pub fn connect(insights: Insights) {
+                let _ = INSIGHTS.set(insights);
+            }
+
+            /// Whether this run was picked for details. Costly watching belongs only there.
+            #[export]
+            pub fn insights_detailed() -> bool {
+                (INSIGHTS.get()).is_some_and(|it| it.is_enabled() && it.is_detailed())
+            }
+
+            /// Adds what frames took in microseconds, and how many refreshes passed without a new
+            /// frame because one was late. Any thread may call it.
+            #[export]
+            pub fn record_frames(durations_us: Vec<i32>, missed: i32) {
+                if let Some(insights) = INSIGHTS.get() {
+                    let durations: Vec<u64> = (durations_us.into_iter())
+                        .map(|us| u64::try_from(us).unwrap_or(0))
+                        .collect();
+                    insights.record_frames(&durations, u64::try_from(missed).unwrap_or(0));
+                }
+            }
+
+            /// Writes the current report. For when the app leaves the screen, and not on the main
+            /// thread.
+            #[export]
+            pub fn save_insights() {
+                if let Some(insights) = INSIGHTS.get() {
+                    // The next save tries again.
+                    let _ = insights.save();
+                }
+            }
+        }
+    };
+}

@@ -2,11 +2,13 @@
 
 #![allow(dead_code)]
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use perigee_builtins::components::{button, text};
 use perigee_luau::LuauFactory;
+use perigee_sdk::Interests;
 use perigee_sdk::limits::Pool;
 use perigee_test::{ManualClock, Mirror};
 use perigee_types::error::Diagnostic;
@@ -17,7 +19,9 @@ use perigee_types::{
     ComponentId, EventId, EventSet, Fault, NodeId, OwnerId, PropId, PropValue, TaskId, Value,
 };
 use perigee_ui::{Tree, Txn, UiFault, UiLimits};
-use perigee_vm::{Host, HostError, ScriptInput, ScriptVm, VmConfig, VmFactory, VmFault};
+use perigee_vm::{
+    Host, HostError, ScriptInput, ScriptSpan, ScriptVm, VmConfig, VmFactory, VmFault,
+};
 
 pub struct Screen {
     vm: Box<dyn ScriptVm>,
@@ -32,7 +36,10 @@ pub struct Notes {
     pub reports: Vec<(Fault, Diagnostic)>,
     pub warnings: Vec<String>,
     pub again: bool,
+    pub spans: Vec<ScriptSpan>,
     timers: Timers,
+    /// Each look at the clock takes a microsecond.
+    looks: Cell<u64>,
 }
 
 /// Time since the mount. It stands still until [`Screen::advance`].
@@ -111,6 +118,13 @@ impl Host for Turn<'_, '_> {
     fn wall_ms(&self) -> i64 {
         self.notes.timers.now_ms.cast_signed()
     }
+    fn clock_us(&self) -> u64 {
+        self.notes.looks.set(self.notes.looks.get() + 1);
+        self.notes.timers.now_ms * 1_000 + self.notes.looks.get()
+    }
+    fn span(&mut self, span: ScriptSpan) {
+        self.notes.spans.push(span);
+    }
     fn has_grant(&self, name: &str) -> bool {
         self.grants.iter().any(|g| g == name)
     }
@@ -145,6 +159,30 @@ impl Screen {
             notes: Notes::default(),
             grants: Vec::new(),
         }
+    }
+
+    pub fn measure(&mut self, spans: bool) {
+        self.vm.measure(Interests {
+            spans,
+            samples: None,
+        });
+    }
+
+    /// What was measured since the last time, as `kind name`, with the wait in ms and the code of
+    /// a failure if there is one.
+    pub fn spans(&mut self) -> Vec<String> {
+        let show = |span: ScriptSpan| {
+            let mut line = format!("{} {}", span.kind.name(), span.name);
+            if span.wait_us > 0 {
+                line += &format!(" waited {}", span.wait_us / 1_000);
+            }
+            if let Some(code) = span.fault {
+                line += &format!(" {}", code.name());
+            }
+            line
+        };
+        let spans = std::mem::take(&mut self.notes.spans);
+        spans.into_iter().map(show).collect()
     }
 
     pub fn with_grants(mut self, grants: &[&str]) -> Self {

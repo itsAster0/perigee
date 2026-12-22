@@ -38,6 +38,8 @@ perigee generate --plugin crates/perigee-plugin-notifications --check
 perigee generate --plugin crates/perigee-plugin-background --check
 perigee generate --plugin crates/perigee-plugin-dnd --check
 perigee generate --plugin crates/perigee-plugin-logs --check
+perigee generate --plugin crates/perigee-plugin-insights --check
+perigee generate --plugin crates/perigee-plugin-tuning --check
 perigee generate --plugin crates/perigee-plugin-calendar --check
 perigee generate --plugin crates/perigee-plugin-system --check
 perigee generate --app tests/native-host
@@ -88,6 +90,8 @@ perigee generate --plugin crates/perigee-plugin-notifications
 perigee generate --plugin crates/perigee-plugin-background
 perigee generate --plugin crates/perigee-plugin-dnd
 perigee generate --plugin crates/perigee-plugin-logs
+perigee generate --plugin crates/perigee-plugin-insights
+perigee generate --plugin crates/perigee-plugin-tuning
 perigee generate --plugin crates/perigee-plugin-calendar
 perigee generate --plugin crates/perigee-plugin-system
 perigee generate --plugin tests/external-plugin

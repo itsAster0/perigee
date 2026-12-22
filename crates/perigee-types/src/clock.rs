@@ -37,6 +37,11 @@ pub fn host_utc_offset_minutes() -> Option<i32> {
 pub trait Clock: Send + Sync {
     /// For budgets, deadlines and timers. Never goes backwards.
     fn monotonic_ms(&self) -> u64;
+    /// The same clock with a finer step, for measurements. Whole milliseconds unless the clock
+    /// can do better.
+    fn monotonic_us(&self) -> u64 {
+        self.monotonic_ms().saturating_mul(1_000)
+    }
     /// CPU time that the calling thread has used, for script budgets. Compare only values read on
     /// one thread. Slower to read than `monotonic_ms`.
     fn thread_cpu_ms(&self) -> u64;

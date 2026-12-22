@@ -67,6 +67,8 @@ local now = {
 	untracked = false,
 	-- The failure that ends the mount.
 	fatal = nil :: Failure?,
+	-- Somebody wants to know how long things take.
+	measured = false,
 }
 
 local handlers: { [number]: { [number]: Handler } } = {}

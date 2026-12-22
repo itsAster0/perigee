@@ -1,0 +1,21 @@
+[package]
+name = "perigee-plugin-insights"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+perigee-sdk.workspace = true
+perigee-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+perigee-builtins.workspace = true
+perigee-core.workspace = true
+perigee-luau.workspace = true
+perigee-pack.workspace = true
+perigee-test.workspace = true

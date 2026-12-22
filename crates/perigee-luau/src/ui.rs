@@ -8,12 +8,13 @@ use std::sync::{Arc, OnceLock};
 use mlua::{
     ChunkMode, Error, FromLua, Function, IntoLuaMulti, Lua, MultiValue, Table, Value as LuaValue,
 };
+use perigee_sdk::SpanKind;
 use perigee_types::error::{FaultCode, Phase};
 use perigee_types::schema::ComponentTable;
 use perigee_types::{
     ComponentId, EventSet, Fault, NodeId, OpId, OwnerId, PropId, StreamId, TaskId,
 };
-use perigee_vm::{Host, HostError, ModuleCallOutcome, StreamEvent};
+use perigee_vm::{Host, HostError, ModuleCallOutcome, ScriptSpan, StreamEvent};
 
 use crate::convert;
 use crate::sandbox::{Gate, Sandbox, compile_trusted, fault_code};
@@ -40,6 +41,8 @@ const OP_SCHEDULE_TIMER: i64 = 19;
 const OP_WALL_MS: i64 = 20;
 const OP_SET_DISPLAY_SCALE: i64 = 21;
 const OP_HAS_COMPONENT: i64 = 22;
+const OP_CLOCK_US: i64 = 23;
+const OP_SPAN: i64 = 24;
 
 /// Persistent wrappers installed once per VM on `@perigee/ui`. Hot UI tree operations forward
 /// to dedicated typed scoped closures in `slot[2..=8]` (no `MultiValue` boxing); infrequent
@@ -71,6 +74,8 @@ t.schedule_timer = function(owner, delay_ms, pause_when_detached) return slot[1]
 t.wall_ms = function() return slot[1](20) end
 t.set_display_scale = function(factor) return slot[1](21, factor) end
 t.has_component = function(name) return slot[1](22, name) end
+t.clock_us = function() return slot[1](23) end
+t.span = function(kind, site, started_us, wait_us, code) return slot[1](24, kind, site, started_us, wait_us, code) end
 "#;
 
 const SLOT_COUNT: usize = 9;
@@ -121,7 +126,7 @@ pub fn table(
     components: Arc<ComponentTable>,
     debug: bool,
 ) -> mlua::Result<HostTable> {
-    let table = lua.create_table_with_capacity(0, 22)?;
+    let table = lua.create_table_with_capacity(0, 28)?;
     table.raw_set("debug", debug)?;
     let components_for_lookup = components.clone();
     table.raw_set(
@@ -183,6 +188,23 @@ fn location(lua: &Lua, function: Option<Function>) -> mlua::Result<Option<String
         }
     }
     Ok(None)
+}
+
+/// `main.luau:12 load` for a function, and the name itself for a name.
+fn site_name(site: &LuaValue) -> String {
+    match site {
+        LuaValue::String(name) => name.to_string_lossy(),
+        LuaValue::Function(function) => {
+            let info = function.info();
+            let source = info.short_src.unwrap_or_default();
+            let line = info.line_defined.unwrap_or(0);
+            match info.name {
+                Some(name) => format!("{source}:{line} {name}"),
+                None => format!("{source}:{line}"),
+            }
+        }
+        _ => "?".to_owned(),
+    }
 }
 
 /// What a script threw may contain the user's data. Only its line is safe outside development.
@@ -437,6 +459,28 @@ fn dispatch_host(
             }
         }
         OP_WALL_MS => (host.borrow().wall_ms() as f64).into_lua_multi(lua),
+        OP_CLOCK_US => (host.borrow().clock_us() as f64).into_lua_multi(lua),
+        OP_SPAN => {
+            let kind = next_arg::<mlua::String>(lua, &mut args)?;
+            let site = args.pop_front().unwrap_or(LuaValue::Nil);
+            let started = next_arg::<f64>(lua, &mut args)?;
+            let wait = next_arg::<f64>(lua, &mut args)?;
+            let code = next_arg::<Option<mlua::String>>(lua, &mut args)?;
+            let kind = SpanKind::named(&kind.to_str()?)
+                .ok_or_else(|| Error::runtime("no such kind of span"))?;
+            let fault = match code {
+                Some(code) => FaultCode::named(&code.to_str()?),
+                None => None,
+            };
+            host.borrow_mut().span(ScriptSpan {
+                kind,
+                name: site_name(&site),
+                started_us: started as u64,
+                wait_us: wait as u64,
+                fault,
+            });
+            Ok(MultiValue::new())
+        }
         OP_SET_DISPLAY_SCALE => {
             let factor = next_arg::<f64>(lua, &mut args)?;
             if !factor.is_finite() || factor <= 0.0 {

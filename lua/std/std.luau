@@ -748,6 +748,24 @@ local function call_id(handle: Pending<any>): number?
 	return load_tasks().call_id(handle)
 end
 
+-- Measures `fn` under a name for `@perigee/insights` and other observers, and returns its result.
+-- The name must come from the code, never from data. In a task `fn` may wait.
+local function span<T>(name: string, fn: () -> T): T
+	if type(name) ~= "string" or #name > 64 or not string.find(name, "^[%w_%-%./]+$") then
+		owner.raise(
+			"invalid_argument",
+			"span expects a name of up to 64 letters, digits and the characters _ - . /"
+		)
+	end
+	if type(fn) ~= "function" then
+		owner.raise("invalid_argument", `span expects a function, received {type(fn)}`)
+	end
+	if not owner.now.measured then
+		return fn()
+	end
+	return load_tasks().span(name, fn)
+end
+
 local function sleep(ms: number): Pending<number>
 	return load_tasks().sleep(ms)
 end
@@ -1644,6 +1662,7 @@ return table.freeze({
 	current_scope = current_scope,
 	await = await,
 	call_id = call_id,
+	span = span,
 	sleep = sleep,
 	clock = clock,
 	subscribe_state = subscribe_state,

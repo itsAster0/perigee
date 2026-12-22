@@ -93,6 +93,16 @@ export type Host = {
 		pause_when_detached: boolean?
 	) -> (number?, string?, string?),
 	read wall_ms: () -> number,
+	-- While spans are measured: the clock, and a span that ends now. `site` is its function or its
+	-- name, and `code` says why it failed.
+	read clock_us: () -> number,
+	read span: (
+		kind: "build" | "event" | "effect" | "task" | "subscription" | "custom",
+		site: any,
+		started_us: number,
+		wait_us: number,
+		code: string?
+	) -> (),
 	-- Sets the reactive surface-root display density scale multiplier (default 1.0).
 	read set_display_scale: (factor: number) -> (string?, string?),
 }

@@ -360,6 +360,16 @@ local function deliver_state(entry: StateEntry, event: host.StreamEvent)
 	end
 end
 
+local function call_back(entry: OrderedEntry, fn: (any) -> (), value: any): (boolean, any)
+	local started = if owner.now.measured then host.clock_us() else nil
+	local ok, failure =
+		owner.run({ phase = "subscription", task_scope = entry.scope }, fn, value)
+	if started then
+		host.span("subscription", fn, started, 0, if ok then nil else failure.code)
+	end
+	return ok, failure
+end
+
 local function deliver_ordered(entry: OrderedEntry, event: host.StreamEvent)
 	local kind = event.kind
 	if kind == "items" then
@@ -372,8 +382,7 @@ local function deliver_ordered(entry: OrderedEntry, event: host.StreamEvent)
 			if not entry.active or entry.scope.closed then
 				return
 			end
-			local ok, failure =
-				owner.run({ phase = "subscription", task_scope = entry.scope }, entry.on_item, items[at])
+			local ok, failure = call_back(entry, entry.on_item, items[at])
 			if not ok then
 				close_entry(entry, true)
 				if not entry.scope.closed then
@@ -385,8 +394,7 @@ local function deliver_ordered(entry: OrderedEntry, event: host.StreamEvent)
 	elseif kind == "refresh_error" then
 		local on_error = entry.on_error
 		if on_error and event.fault then
-			local ok, failure =
-				owner.run({ phase = "subscription", task_scope = entry.scope }, on_error, event.fault)
+			local ok, failure = call_back(entry, on_error, event.fault)
 			if not ok then
 				close_entry(entry, true)
 				if not entry.scope.closed then
@@ -399,8 +407,7 @@ local function deliver_ordered(entry: OrderedEntry, event: host.StreamEvent)
 		entry.closed_set(true)
 		local on_close = entry.on_close
 		if on_close then
-			local ok, failure =
-				owner.run({ phase = "subscription", task_scope = entry.scope }, on_close, event.fault)
+			local ok, failure = call_back(entry, on_close, event.fault)
 			if not ok and not entry.scope.closed then
 				entry.scope.boundary.fail(failure)
 			end
