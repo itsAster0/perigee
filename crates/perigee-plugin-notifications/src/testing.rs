@@ -1,0 +1,190 @@
+//! A notification host in memory for tests. It outlives an engine, as the native stores do.
+use crate::modules::notifications::*;
+use crate::{EventSignal, MAX_EVENTS, Notifications};
+use perigee_types::ModuleFault;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+/// What a tap on a body or a `route` button hands to the app's link handler.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tap {
+    pub route: String,
+    pub params: BTreeMap<String, String>,
+}
+
+struct State {
+    permission: String,
+    promoted: PromotedStatusResult,
+    channels: BTreeMap<String, ChannelArgs>,
+    posted: Vec<PostArgs>,
+    shown: BTreeMap<String, PostArgs>,
+    events: VecDeque<DrainEventsResultItem>,
+    clock_ms: f64,
+}
+
+/// Records channels and posts, and acts out button presses.
+pub struct FakeNotifications {
+    state: Mutex<State>,
+    signal: Arc<EventSignal>,
+}
+
+impl Default for FakeNotifications {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(State {
+                permission: "granted".into(),
+                promoted: PromotedStatusResult {
+                    supported: false,
+                    allowed: false,
+                },
+                channels: BTreeMap::new(),
+                posted: Vec::new(),
+                shown: BTreeMap::new(),
+                events: VecDeque::new(),
+                clock_ms: 0.0,
+            }),
+            signal: Arc::default(),
+        }
+    }
+}
+
+impl FakeNotifications {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// `granted`, `denied` or `undetermined`. Posting returns false unless it is granted.
+    pub fn set_permission(&self, permission: &str) {
+        self.state().permission = permission.into();
+    }
+
+    pub fn set_promoted_status(&self, supported: bool, allowed: bool) {
+        self.state().promoted = PromotedStatusResult { supported, allowed };
+    }
+
+    /// The time that later presses carry.
+    pub fn set_clock_ms(&self, now: f64) {
+        self.state().clock_ms = now;
+    }
+
+    pub fn channel_named(&self, id: &str) -> Option<ChannelArgs> {
+        self.state().channels.get(id).cloned()
+    }
+
+    /// Every successful post in order, replaced ones included.
+    pub fn posted(&self) -> Vec<PostArgs> {
+        self.state().posted.clone()
+    }
+
+    /// The notification that is on screen or scheduled under this ID.
+    pub fn shown(&self, id: &str) -> Option<PostArgs> {
+        self.state().shown.get(id).cloned()
+    }
+
+    pub fn pending_events(&self) -> usize {
+        self.state().events.len()
+    }
+
+    /// Presses an `event` button: stores the press and wakes open streams. The app stays closed.
+    pub fn press(&self, id: &str, action: &str) -> bool {
+        let mut state = self.state();
+        let Some(params) = state.shown.get(id).and_then(|notice| {
+            let button = button(notice, action, PostArgsActionsKind::Event)?;
+            Some(button.params.clone().unwrap_or_default())
+        }) else {
+            return false;
+        };
+        if state.events.len() == MAX_EVENTS {
+            state.events.pop_front();
+        }
+        let at_ms = state.clock_ms;
+        state.events.push_back(DrainEventsResultItem {
+            id: id.into(),
+            action: action.into(),
+            params,
+            at_ms,
+        });
+        self.signal.notify(state.events.len() as u32);
+        true
+    }
+
+    /// Taps the body.
+    pub fn tap(&self, id: &str) -> Option<Tap> {
+        self.open(id, |notice| {
+            Some((notice.route.clone()?, notice.params.clone()))
+        })
+    }
+
+    /// Taps a `route` button.
+    pub fn tap_action(&self, id: &str, action: &str) -> Option<Tap> {
+        self.open(id, |notice| {
+            let button = button(notice, action, PostArgsActionsKind::Route)?;
+            Some((button.route.clone()?, button.params.clone()))
+        })
+    }
+
+    fn open(
+        &self,
+        id: &str,
+        target: impl FnOnce(&PostArgs) -> Option<(String, Option<BTreeMap<String, String>>)>,
+    ) -> Option<Tap> {
+        let mut state = self.state();
+        let notice = state.shown.get(id)?;
+        let (route, params) = target(notice)?;
+        if notice.auto_cancel.unwrap_or(true) {
+            state.shown.remove(id);
+        }
+        Some(Tap {
+            route,
+            params: params.unwrap_or_default(),
+        })
+    }
+}
+
+fn button<'a>(
+    notice: &'a PostArgs,
+    action: &str,
+    kind: PostArgsActionsKind,
+) -> Option<&'a PostArgsActions> {
+    (notice.actions.iter().flatten()).find(|button| button.id == action && button.kind == kind)
+}
+
+impl Notifications for FakeNotifications {
+    fn permission(&self, _: bool) -> Result<String, ModuleFault> {
+        Ok(self.state().permission.clone())
+    }
+    fn channel(&self, args: ChannelArgs) -> Result<bool, ModuleFault> {
+        self.state().channels.insert(args.id.clone(), args);
+        Ok(true)
+    }
+    fn post(&self, args: PostArgs) -> Result<bool, ModuleFault> {
+        let mut state = self.state();
+        if state.permission != "granted" || !state.channels.contains_key(&args.channel) {
+            return Ok(false);
+        }
+        state.shown.insert(args.id.clone(), args.clone());
+        state.posted.push(args);
+        Ok(true)
+    }
+    fn cancel(&self, id: String) -> Result<bool, ModuleFault> {
+        self.state().shown.remove(&id);
+        Ok(true)
+    }
+    fn drain_events(&self) -> Result<DrainEventsResult, ModuleFault> {
+        Ok(self.state().events.drain(..).collect())
+    }
+    fn promoted_status(&self) -> Result<PromotedStatusResult, ModuleFault> {
+        Ok(self.state().promoted.clone())
+    }
+    fn signal(&self) -> Arc<EventSignal> {
+        self.signal.clone()
+    }
+    fn watch_events(&self) -> Result<(), ModuleFault> {
+        self.signal.notify(self.pending_events() as u32);
+        Ok(())
+    }
+}

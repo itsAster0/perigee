@@ -328,51 +328,76 @@ pub mod notifications {
     pub const OP_CHANNEL: OpId = OpId(3);
     pub const OP_POST: OpId = OpId(4);
     pub const OP_CANCEL: OpId = OpId(5);
+    pub const OP_DRAIN_EVENTS: OpId = OpId(6);
+    pub const OP_WATCH_EVENTS: OpId = OpId(7);
+    pub const OP_PROMOTED_STATUS: OpId = OpId(8);
     pub type StatusArgs = ();
     pub type StatusResult = String;
     pub type RequestArgs = ();
     pub type RequestResult = String;
     #[derive(Clone, Debug, PartialEq)]
     pub struct ChannelArgs {
+        pub description: Option<String>,
         pub id: String,
         pub name: String,
+        pub silent: Option<bool>,
     }
     impl ModuleValue for ChannelArgs {
         fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
             let Value::Record(mut fields) = value else { return Err(invalid()) };
             let result = Self {
+                description: ModuleValue::from_module_value(fields.remove("description").unwrap_or(Value::Null))?,
                 id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
                 name: ModuleValue::from_module_value(fields.remove("name").ok_or_else(invalid)?)?,
+                silent: ModuleValue::from_module_value(fields.remove("silent").unwrap_or(Value::Null))?,
             };
             if !fields.is_empty() { return Err(invalid()) }
             Ok(result)
         }
         fn into_module_value(self) -> Result<Value, ModuleFault> {
             let mut fields = BTreeMap::new();
+            if let Some(value) = self.description { fields.insert("description".to_owned(), value.into_module_value()?); }
             fields.insert("id".to_owned(), self.id.into_module_value()?);
             fields.insert("name".to_owned(), self.name.into_module_value()?);
+            if let Some(value) = self.silent { fields.insert("silent".to_owned(), value.into_module_value()?); }
             Ok(Value::Record(fields))
         }
     }
     pub type ChannelResult = bool;
     #[derive(Clone, Debug, PartialEq)]
-    pub struct PostArgs {
-        pub at_ms: Option<f64>,
-        pub body: String,
-        pub channel: String,
+    pub enum PostArgsActionsKind {
+        Route,
+        Event,
+    }
+    impl ModuleValue for PostArgsActionsKind {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            match String::from_module_value(value)?.as_str() {
+                "route" => Ok(Self::Route),
+                "event" => Ok(Self::Event),
+                _ => Err(invalid()),
+            }
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            Ok(Value::Str(match self {
+                Self::Route => "route",
+                Self::Event => "event",
+            }.to_owned()))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct PostArgsActions {
         pub id: String,
+        pub kind: PostArgsActionsKind,
         pub params: Option<BTreeMap<String, String>>,
         pub route: Option<String>,
         pub title: String,
     }
-    impl ModuleValue for PostArgs {
+    impl ModuleValue for PostArgsActions {
         fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
             let Value::Record(mut fields) = value else { return Err(invalid()) };
             let result = Self {
-                at_ms: ModuleValue::from_module_value(fields.remove("at_ms").unwrap_or(Value::Null))?,
-                body: ModuleValue::from_module_value(fields.remove("body").ok_or_else(invalid)?)?,
-                channel: ModuleValue::from_module_value(fields.remove("channel").ok_or_else(invalid)?)?,
                 id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
+                kind: ModuleValue::from_module_value(fields.remove("kind").ok_or_else(invalid)?)?,
                 params: ModuleValue::from_module_value(fields.remove("params").unwrap_or(Value::Null))?,
                 route: ModuleValue::from_module_value(fields.remove("route").unwrap_or(Value::Null))?,
                 title: ModuleValue::from_module_value(fields.remove("title").ok_or_else(invalid)?)?,
@@ -382,12 +407,124 @@ pub mod notifications {
         }
         fn into_module_value(self) -> Result<Value, ModuleFault> {
             let mut fields = BTreeMap::new();
-            if let Some(value) = self.at_ms { fields.insert("at_ms".to_owned(), value.into_module_value()?); }
-            fields.insert("body".to_owned(), self.body.into_module_value()?);
-            fields.insert("channel".to_owned(), self.channel.into_module_value()?);
             fields.insert("id".to_owned(), self.id.into_module_value()?);
+            fields.insert("kind".to_owned(), self.kind.into_module_value()?);
             if let Some(value) = self.params { fields.insert("params".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.route { fields.insert("route".to_owned(), value.into_module_value()?); }
+            fields.insert("title".to_owned(), self.title.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct PostArgsProgress {
+        pub from_ms: Option<f64>,
+        pub indeterminate: Option<bool>,
+        pub max: Option<f64>,
+        pub points: Option<Vec<f64>>,
+        pub promoted: Option<bool>,
+        pub segments: Option<Vec<f64>>,
+        pub to_ms: Option<f64>,
+        pub value: Option<f64>,
+    }
+    impl ModuleValue for PostArgsProgress {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let mut fields = match value {
+                Value::Record(fields) => fields,
+                Value::Null => BTreeMap::new(),
+                _ => return Err(invalid()),
+            };
+            let result = Self {
+                from_ms: ModuleValue::from_module_value(fields.remove("from_ms").unwrap_or(Value::Null))?,
+                indeterminate: ModuleValue::from_module_value(fields.remove("indeterminate").unwrap_or(Value::Null))?,
+                max: ModuleValue::from_module_value(fields.remove("max").unwrap_or(Value::Null))?,
+                points: ModuleValue::from_module_value(fields.remove("points").unwrap_or(Value::Null))?,
+                promoted: ModuleValue::from_module_value(fields.remove("promoted").unwrap_or(Value::Null))?,
+                segments: ModuleValue::from_module_value(fields.remove("segments").unwrap_or(Value::Null))?,
+                to_ms: ModuleValue::from_module_value(fields.remove("to_ms").unwrap_or(Value::Null))?,
+                value: ModuleValue::from_module_value(fields.remove("value").unwrap_or(Value::Null))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.from_ms { fields.insert("from_ms".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.indeterminate { fields.insert("indeterminate".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.max { fields.insert("max".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.points { fields.insert("points".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.promoted { fields.insert("promoted".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.segments { fields.insert("segments".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.to_ms { fields.insert("to_ms".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.value { fields.insert("value".to_owned(), value.into_module_value()?); }
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct PostArgs {
+        pub actions: Option<Vec<PostArgsActions>>,
+        pub at_ms: Option<f64>,
+        pub auto_cancel: Option<bool>,
+        pub big_text: Option<String>,
+        pub body: String,
+        pub channel: String,
+        pub countdown_to_ms: Option<f64>,
+        pub id: String,
+        pub lines: Option<Vec<String>>,
+        pub ongoing: Option<bool>,
+        pub only_alert_once: Option<bool>,
+        pub params: Option<BTreeMap<String, String>>,
+        pub progress: Option<PostArgsProgress>,
+        pub route: Option<String>,
+        pub short_text: Option<String>,
+        pub sub_text: Option<String>,
+        pub timeout_ms: Option<f64>,
+        pub title: String,
+    }
+    impl ModuleValue for PostArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                actions: ModuleValue::from_module_value(fields.remove("actions").unwrap_or(Value::Null))?,
+                at_ms: ModuleValue::from_module_value(fields.remove("at_ms").unwrap_or(Value::Null))?,
+                auto_cancel: ModuleValue::from_module_value(fields.remove("auto_cancel").unwrap_or(Value::Null))?,
+                big_text: ModuleValue::from_module_value(fields.remove("big_text").unwrap_or(Value::Null))?,
+                body: ModuleValue::from_module_value(fields.remove("body").ok_or_else(invalid)?)?,
+                channel: ModuleValue::from_module_value(fields.remove("channel").ok_or_else(invalid)?)?,
+                countdown_to_ms: ModuleValue::from_module_value(fields.remove("countdown_to_ms").unwrap_or(Value::Null))?,
+                id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
+                lines: ModuleValue::from_module_value(fields.remove("lines").unwrap_or(Value::Null))?,
+                ongoing: ModuleValue::from_module_value(fields.remove("ongoing").unwrap_or(Value::Null))?,
+                only_alert_once: ModuleValue::from_module_value(fields.remove("only_alert_once").unwrap_or(Value::Null))?,
+                params: ModuleValue::from_module_value(fields.remove("params").unwrap_or(Value::Null))?,
+                progress: ModuleValue::from_module_value(fields.remove("progress").unwrap_or(Value::Null))?,
+                route: ModuleValue::from_module_value(fields.remove("route").unwrap_or(Value::Null))?,
+                short_text: ModuleValue::from_module_value(fields.remove("short_text").unwrap_or(Value::Null))?,
+                sub_text: ModuleValue::from_module_value(fields.remove("sub_text").unwrap_or(Value::Null))?,
+                timeout_ms: ModuleValue::from_module_value(fields.remove("timeout_ms").unwrap_or(Value::Null))?,
+                title: ModuleValue::from_module_value(fields.remove("title").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.actions { fields.insert("actions".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.at_ms { fields.insert("at_ms".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.auto_cancel { fields.insert("auto_cancel".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.big_text { fields.insert("big_text".to_owned(), value.into_module_value()?); }
+            fields.insert("body".to_owned(), self.body.into_module_value()?);
+            fields.insert("channel".to_owned(), self.channel.into_module_value()?);
+            if let Some(value) = self.countdown_to_ms { fields.insert("countdown_to_ms".to_owned(), value.into_module_value()?); }
+            fields.insert("id".to_owned(), self.id.into_module_value()?);
+            if let Some(value) = self.lines { fields.insert("lines".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.ongoing { fields.insert("ongoing".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.only_alert_once { fields.insert("only_alert_once".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.params { fields.insert("params".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.progress { fields.insert("progress".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.route { fields.insert("route".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.short_text { fields.insert("short_text".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.sub_text { fields.insert("sub_text".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.timeout_ms { fields.insert("timeout_ms".to_owned(), value.into_module_value()?); }
             fields.insert("title".to_owned(), self.title.into_module_value()?);
             Ok(Value::Record(fields))
         }
@@ -413,6 +550,79 @@ pub mod notifications {
         }
     }
     pub type CancelResult = bool;
+    pub type DrainEventsArgs = ();
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct DrainEventsResultItem {
+        pub action: String,
+        pub at_ms: f64,
+        pub id: String,
+        pub params: BTreeMap<String, String>,
+    }
+    impl ModuleValue for DrainEventsResultItem {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                action: ModuleValue::from_module_value(fields.remove("action").ok_or_else(invalid)?)?,
+                at_ms: ModuleValue::from_module_value(fields.remove("at_ms").ok_or_else(invalid)?)?,
+                id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
+                params: ModuleValue::from_module_value(fields.remove("params").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("action".to_owned(), self.action.into_module_value()?);
+            fields.insert("at_ms".to_owned(), self.at_ms.into_module_value()?);
+            fields.insert("id".to_owned(), self.id.into_module_value()?);
+            fields.insert("params".to_owned(), self.params.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type DrainEventsResult = Vec<DrainEventsResultItem>;
+    pub type WatchEventsArgs = ();
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct WatchEventsResult {
+        pub pending: f64,
+    }
+    impl ModuleValue for WatchEventsResult {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                pending: ModuleValue::from_module_value(fields.remove("pending").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("pending".to_owned(), self.pending.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type PromotedStatusArgs = ();
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct PromotedStatusResult {
+        pub allowed: bool,
+        pub supported: bool,
+    }
+    impl ModuleValue for PromotedStatusResult {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                allowed: ModuleValue::from_module_value(fields.remove("allowed").ok_or_else(invalid)?)?,
+                supported: ModuleValue::from_module_value(fields.remove("supported").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("allowed".to_owned(), self.allowed.into_module_value()?);
+            fields.insert("supported".to_owned(), self.supported.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
 
     pub fn spec() -> ModuleSpec {
         ModuleSpec {
@@ -424,13 +634,16 @@ pub mod notifications {
             ops: vec![
                 ModuleOpSpec::new(1, "status", OpMode::Async).doc("Reads notification authorization."),
                 ModuleOpSpec::new(2, "request", OpMode::Async).doc("Requests authorization in a UI context."),
-                ModuleOpSpec::new(3, "channel", OpMode::Async).doc("Creates a named Android channel. Harmless on iOS."),
-                ModuleOpSpec::new(4, "post", OpMode::Async).doc("Replaces the same ID. Optional at_ms is Unix time in milliseconds."),
+                ModuleOpSpec::new(3, "channel", OpMode::Async).doc("Creates an Android channel. A silent one has low importance, no sound and no vibration. Harmless on iOS."),
+                ModuleOpSpec::new(4, "post", OpMode::Async).doc("Replaces the same ID. Clock times are Unix milliseconds and timeout_ms is a duration. Styling a platform lacks is ignored."),
                 ModuleOpSpec::new(5, "cancel", OpMode::Async).doc("Cancels both pending and displayed notifications."),
+                ModuleOpSpec::new(6, "drain_events", OpMode::Async).doc("Takes the stored presses of event buttons, oldest first. Each one is returned at most once."),
+                ModuleOpSpec::new(7, "watch_events", OpMode::Stream(StreamMode::Ordered)).doc("Reports the stored presses when some wait already and after each new press. Call drain_events to take them."),
+                ModuleOpSpec::new(8, "promoted_status", OpMode::Async).doc("Tells whether the device has promoted ongoing notifications and lets this app post them."),
             ],
             limits: ModuleLimits {
-                max_arg_bytes: 8192,
-                max_result_bytes: 32768,
+                max_arg_bytes: 32768,
+                max_result_bytes: 131072,
                 max_queue_items: 64,
                 max_queue_bytes: 262144,
                 default_timeout_ms: 35000,
@@ -445,12 +658,18 @@ pub trait NotificationsModule {
     fn status(&mut self, cx: &mut Call<'_>, args: notifications::StatusArgs) -> Result<Pending<notifications::StatusResult>, ModuleFault>;
     /// Requests authorization in a UI context.
     fn request(&mut self, cx: &mut Call<'_>, args: notifications::RequestArgs) -> Result<Pending<notifications::RequestResult>, ModuleFault>;
-    /// Creates a named Android channel. Harmless on iOS.
+    /// Creates an Android channel. A silent one has low importance, no sound and no vibration. Harmless on iOS.
     fn channel(&mut self, cx: &mut Call<'_>, args: notifications::ChannelArgs) -> Result<Pending<notifications::ChannelResult>, ModuleFault>;
-    /// Replaces the same ID. Optional at_ms is Unix time in milliseconds.
+    /// Replaces the same ID. Clock times are Unix milliseconds and timeout_ms is a duration. Styling a platform lacks is ignored.
     fn post(&mut self, cx: &mut Call<'_>, args: notifications::PostArgs) -> Result<Pending<notifications::PostResult>, ModuleFault>;
     /// Cancels both pending and displayed notifications.
     fn cancel(&mut self, cx: &mut Call<'_>, args: notifications::CancelArgs) -> Result<Pending<notifications::CancelResult>, ModuleFault>;
+    /// Takes the stored presses of event buttons, oldest first. Each one is returned at most once.
+    fn drain_events(&mut self, cx: &mut Call<'_>, args: notifications::DrainEventsArgs) -> Result<Pending<notifications::DrainEventsResult>, ModuleFault>;
+    /// Reports the stored presses when some wait already and after each new press. Call drain_events to take them.
+    fn watch_events(&mut self, cx: &mut Call<'_>, args: notifications::WatchEventsArgs) -> Result<Stream<notifications::WatchEventsResult>, ModuleFault>;
+    /// Tells whether the device has promoted ongoing notifications and lets this app post them.
+    fn promoted_status(&mut self, cx: &mut Call<'_>, args: notifications::PromotedStatusArgs) -> Result<Pending<notifications::PromotedStatusResult>, ModuleFault>;
 
     fn on_session_change(&mut self, _session: SessionGen) {}
 }
@@ -465,6 +684,9 @@ impl<T: NotificationsModule> Module for NotificationsAdapter<T> {
             notifications::OP_CHANNEL => (OpMode::Async, Reply::Pending(self.0.channel(cx, ModuleValue::from_module_value(args)?)?.0)),
             notifications::OP_POST => (OpMode::Async, Reply::Pending(self.0.post(cx, ModuleValue::from_module_value(args)?)?.0)),
             notifications::OP_CANCEL => (OpMode::Async, Reply::Pending(self.0.cancel(cx, ModuleValue::from_module_value(args)?)?.0)),
+            notifications::OP_DRAIN_EVENTS => (OpMode::Async, Reply::Pending(self.0.drain_events(cx, ModuleValue::from_module_value(args)?)?.0)),
+            notifications::OP_WATCH_EVENTS => (OpMode::Stream(StreamMode::Ordered), Reply::Stream(self.0.watch_events(cx, ModuleValue::from_module_value(args)?)?.0)),
+            notifications::OP_PROMOTED_STATUS => (OpMode::Async, Reply::Pending(self.0.promoted_status(cx, ModuleValue::from_module_value(args)?)?.0)),
             _ => return Err(ModuleFault::invalid_argument("unknown op")),
         };
         if !reply.matches_mode(expected) {

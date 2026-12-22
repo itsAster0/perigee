@@ -1,10 +1,15 @@
 package dev.perigee.notifications
 
 import android.Manifest
-import android.app.*
-import android.content.*
+import android.app.Activity
+import android.app.AlarmManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import dev.perigee.api.EventDispatchResult
 import dev.perigee.api.NativeEvent
@@ -14,22 +19,21 @@ import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 
-private const val PREFIX = "dev.perigee.notifications."
+internal const val PREFIX = "dev.perigee.notifications."
 private const val LIMIT = 48
 private const val FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
 
-internal fun consume(id: String, token: String, read: (String) -> String?, remove: (String) -> Unit): Boolean {
-    if (token.isEmpty() || read(id) != token) return false
-    remove(id)
-    return true
-}
-
-private fun Context.ledger() = getSharedPreferences(PREFIX + "tokens", Context.MODE_PRIVATE)
-private fun Context.manager() = getSystemService(NotificationManager::class.java)!!
+private fun Context.ledger() = getSharedPreferences(PREFIX + "notices", Context.MODE_PRIVATE)
+/** A row that another version of the app wrote may not decode. */
+private fun Context.row(id: String) = ledger().getString(id, null)?.let { runCatching { decodeRow(it) }.getOrNull() }
 private fun Context.alarms() = getSystemService(AlarmManager::class.java)!!
 private fun Context.alarm(id: String) = Intent(this, NotificationAlarm::class.java).setAction(PREFIX + id)
+private fun fresh() = UUID.randomUUID().toString()
 private val lock = Any()
+
+data class PromotedStatus(val supported: Boolean, val allowed: Boolean)
 
 class AndroidNotifications(
     context: Context,
@@ -65,46 +69,54 @@ class AndroidNotifications(
         if (code == REQUEST) prompt.get()?.countDown()
     }
 
-    fun channel(id: String, name: String): Boolean = synchronized(lock) {
-        val manager = app.manager()
-        if (manager.getNotificationChannel(id) == null && manager.notificationChannels.size >= LIMIT) return false
-        manager.createNotificationChannel(NotificationChannel(id, name, NotificationManager.IMPORTANCE_DEFAULT))
-        true
-    }
+    /** Android fixes the sound and vibration of a channel when it is first created. */
+    fun channel(id: String, name: String, description: String? = null, silent: Boolean = false): Boolean =
+        synchronized(lock) {
+            val manager = app.manager()
+            if (manager.getNotificationChannel(id) == null && manager.notificationChannels.size >= LIMIT) return false
+            val importance = if (silent) NotificationManager.IMPORTANCE_LOW else NotificationManager.IMPORTANCE_DEFAULT
+            val channel = NotificationChannel(id, name, importance)
+            channel.description = description
+            if (silent) {
+                channel.setSound(null, null)
+                channel.enableVibration(false)
+            }
+            manager.createNotificationChannel(channel)
+            true
+        }
 
-    fun post(id: String, channel: String, title: String, body: String, atMs: Long,
-             route: String, params: Map<String, String>): Boolean = synchronized(lock) {
+    fun post(notice: Notice): Boolean = synchronized(lock) {
+        val id = notice.id
         val manager = app.manager()
         if (!manager.areNotificationsEnabled() ||
-            (manager.getNotificationChannel(channel)?.importance ?: 0) == 0) return false
+            (manager.getNotificationChannel(notice.channel)?.importance ?: 0) == 0) return false
         val ledger = app.ledger()
         if (!ledger.contains(id) && ledger.all.size >= LIMIT) return false
-        val token = UUID.randomUUID().toString()
-        val notice = Notification.Builder(app, channel).setSmallIcon(icon)
-            .setContentTitle(title).setContentText(body).setAutoCancel(true)
-        if (route.isNotEmpty()) {
-            val tap = Intent(app, target).setAction(PREFIX + "tap")
-                .setData(Uri.fromParts("perigee-notification", id, null))
-                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                .putExtra("token", token)
-            notice.setContentIntent(PendingIntent.getActivity(app, 0, tap, FLAGS))
-        }
-        val payload = org.json.JSONObject().put("token", token).put("route", route)
-            .put("params", org.json.JSONObject(params)).put("when", atMs)
-        if (!ledger.edit().putString(id, payload.toString()).commit()) return false
+        val row = Row(tokenFor(app.row(id), notice, ::fresh), notice, target.name, icon)
+        if (!ledger.edit().putString(id, row.encode()).commit()) return false
         try {
             cancelAlarm(id)
-            if (atMs > System.currentTimeMillis()) {
+            val now = System.currentTimeMillis()
+            if (notice.atMs > now) {
                 manager.cancel(PREFIX + id, 0)
-                val intent = app.alarm(id).putExtra("id", id).putExtra("token", token)
-                    .putExtra("notice", notice.build())
-                app.alarms().set(AlarmManager.RTC_WAKEUP, atMs, PendingIntent.getBroadcast(app, 0, intent, FLAGS))
-            } else manager.notify(PREFIX + id, 0, notice.build())
+                val intent = app.alarm(id).putExtra("id", id).putExtra("token", row.token)
+                app.alarms().set(AlarmManager.RTC_WAKEUP, notice.atMs, PendingIntent.getBroadcast(app, 0, intent, FLAGS))
+            } else manager.notify(PREFIX + id, 0, app.render(row, now))
             true
         } catch (_: RuntimeException) {
             ledger.edit().remove(id).apply()
             false
         }
+    }
+
+    fun promotedStatus() = PromotedStatus(Build.VERSION.SDK_INT >= 36, app.canPromote())
+
+    /** Takes the stored presses of event buttons. Each one is returned at most once. */
+    fun drainEvents(): List<ActionEvent> = eventLog.drain(SavedEvents(app))
+
+    /** Replaces the listener of this process. It gets the stored count soon and after each press. */
+    fun watchEvents(listener: (Int) -> Unit) {
+        thread(name = "perigee-presses") { eventLog.watch(SavedEvents(app), listener) }
     }
 
     private fun cancelAlarm(id: String) {
@@ -121,36 +133,46 @@ class AndroidNotifications(
         app.ledger().edit().remove(id).commit()
     }
 
-    /** Forward from onCreate and onNewIntent. Only local state supplies route data. */
+    /**
+     * Forward from onCreate and onNewIntent. Covers the body and the route buttons. Only local state
+     * supplies route data, and a repeated intent does nothing.
+     */
     fun tap(intent: Intent, enqueue: (String, Map<String, String>) -> Unit): Boolean {
         if (intent.action != PREFIX + "tap") return false
         val id = intent.data?.schemeSpecificPart?.takeIf { it.length <= 64 } ?: return false
         val token = intent.getStringExtra("token") ?: return false
-        val record = synchronized(lock) {
-            val ledger = app.ledger()
-            val data = org.json.JSONObject(ledger.getString(id, null) ?: return false)
-            if (!consume(id, token, { data.getString("token") }) { ledger.edit().remove(it).apply() }) return false
-            data
+        val opened = synchronized(lock) {
+            val opened = app.row(id)?.open(token, intent.data?.fragment, ::fresh) ?: return false
+            val next = opened.next
+            if (next == null) {
+                app.ledger().edit().remove(id).commit()
+                // Android retires a notification after a tap on its body, but not on a button.
+                app.manager().cancel(PREFIX + id, 0)
+            } else {
+                app.ledger().edit().putString(id, next.encode()).commit()
+                app.refreshTaps(next)
+            }
+            opened
         }
-        val params = record.getJSONObject("params")
-        enqueue(record.getString("route"), params.keys().asSequence().associateWith(params::getString))
+        enqueue(opened.route, opened.params)
         return true
     }
 
     companion object { const val REQUEST = 29401 }
 }
 
-/** Explicit, non-exported receiver. Only the latest version may fire. */
+/** Explicit, non-exported receiver. Only the latest version may fire. It is drawn as of now. */
 class NotificationAlarm : BroadcastReceiver() {
-    @Suppress("DEPRECATION")
     override fun onReceive(context: Context, intent: Intent) {
         val id = intent.getStringExtra("id") ?: return
         synchronized(lock) {
-            val record = context.ledger().getString(id, null) ?: return
-            if (org.json.JSONObject(record).getString("token") != intent.getStringExtra("token")) return
-            val notice = intent.getParcelableExtra<Notification>("notice") ?: return
+            val row = context.row(id) ?: return
+            val now = System.currentTimeMillis()
+            if (row.token != intent.getStringExtra("token") || row.notice.atMs > now) return
             val manager = context.manager()
-            if (manager.areNotificationsEnabled()) runCatching { manager.notify(PREFIX + id, 0, notice) }
+            if (manager.areNotificationsEnabled()) {
+                runCatching { manager.notify(PREFIX + id, 0, context.render(row, now)) }
+            }
         }
     }
 }

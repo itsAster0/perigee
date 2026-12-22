@@ -114,9 +114,16 @@ intended pack only. Use one app-owned namespace for IDs.
 
 - Android apps include `perigee-notifications` and the optional
   `HostNotifications.kt`. Add `android.permission.POST_NOTIFICATIONS` to the
-  manifest. For scheduled delivery add
-  `<receiver android:name="dev.perigee.notifications.NotificationAlarm" android:exported="false"/>`
-  under application. Create one `AndroidNotifications(application, MainActivity::class.java, R.drawable.ic_stat)`
+  manifest. For promoted notifications on Android 16 add
+  `android.permission.POST_PROMOTED_NOTIFICATIONS`. For scheduled delivery and
+  for event buttons add these under application:
+
+  ```xml
+  <receiver android:name="dev.perigee.notifications.NotificationAlarm" android:exported="false"/>
+  <receiver android:name="dev.perigee.notifications.PerigeeNotificationActionReceiver" android:exported="false"/>
+  ```
+
+  Create one `AndroidNotifications(application, MainActivity::class.java, R.drawable.ic_stat)`
   with a trailing lambda returning the resumed Activity or null. Pass it to
   `HostNotifications`. Forward `onRequestPermissionsResult` to
   `permissionResult(requestCode)`. Import `dev.perigee.notifications.tap`
@@ -126,10 +133,13 @@ intended pack only. Use one app-owned namespace for IDs.
   `BackgroundEventDispatcher` from `perigee-view`. Inexact alarms end at reboot.
 - iOS apps link `PerigeeNotifications` and include `HostNotifications.swift`.
   Retain one `HostNotifications`. Install a UNUserNotificationCenter delegate
-  at launch, forward default responses to `adapter.host.tap(response, host: host)`
-  and complete the delegate callback. Forward the scene connection notification
-  response there too. Choose foreground presentation in `willPresent`. Local
-  notifications need no push entitlement or usage string.
+  before launch finishes, forward every response to
+  `adapter.host.tap(response, host: host)` and complete the delegate callback.
+  Forward the scene connection notification response there too. An event button
+  may launch the app in the background, so start the engine only once a scene
+  connects. Set the app's own notification categories before the first post.
+  Choose foreground presentation in `willPresent`. Local notifications need no
+  push entitlement or usage string.
 
 Use the process NativeIntegrationHost with a nonzero queue and its default
 clock. Attach its event consumer when the authorized UI can receive links.
@@ -141,11 +151,60 @@ delivery. Cold taps expire after five minutes. There is no crash replay.
 
 Await `status()` or `request()` for `granted`, `denied` or iOS `undetermined`.
 Only request from UI. Await `channel({id="updates", name="Updates"})`
-before posting. Await `post({id="news", channel="updates", title="News",
+before posting. Channels also take a `description` and `silent=true` for no
+sound or vibration. Android fixes those sounds when it creates the channel, so
+use a new ID to change them. iOS ignores channels.
+
+Await `post({id="news", channel="updates", title="News",
 body="Open to read", route="inbox", params={section="new"}})`. Optional
 `at_ms` is Unix time in milliseconds. Posting the same ID replaces it.
 Check the returned boolean. Use `cancel({id="news"})` to retire an ID.
 Reuse up to 48 IDs and channels. Params allow 16 string pairs, 1 KiB total.
+
+| Optional field | Android | iOS |
+|---|---|---|
+| `big_text`, `lines` (up to 20) | Expanded text. `lines` wins over `big_text` | Longer body |
+| `sub_text` | Sub text | Subtitle |
+| `short_text` | Status chip on Android 16 | Ignored |
+| `countdown_to_ms` | Timer that counts down to this Unix time | Ignored |
+| `only_alert_once` | Replacing it makes no sound | Same while it is shown |
+| `ongoing` | "Clear all" keeps it | Ignored |
+| `timeout_ms` | Removed after this duration | Ignored |
+| `auto_cancel` | A tap retires it. On unless set to false | Always retired |
+| `progress` | Progress bar | Ignored |
+| `actions` (up to 3) | Buttons | Buttons |
+
+`progress` takes whole numbers: `value` and `max` (100 by default),
+`indeterminate`, or `from_ms` and `to_ms`. The host turns a time range into a
+position each time it draws the notification. It doesn't redraw by itself.
+`segments` are lengths that add up to `max`. `points` are positions on the bar.
+Android 16 draws them in place of the expanded text. Older versions draw a
+plain bar.
+
+`progress.promoted` asks Android 16 to promote the notification, which also
+makes it ongoing. Elsewhere, or when the user turned this off, it posts as a
+standard one. `promoted_status()` returns `supported` and `allowed`.
+
+A button of kind `route` opens the app with its own `route` and `params`,
+through the same tap channel as the body. A button of kind `event` never opens
+the app or starts an engine. The host stores the press, even when no process
+is alive. On Android the notification stays until the pack cancels it.
+
+```lua
+notifications.watch_events(function()
+    ui.spawn(function()
+        for _, event in ui.await(notifications.drain_events()) do
+            handle(event.id, event.action, event.params, event.at_ms)
+        end
+    end)
+end)
+```
+
+`watch_events` reports presses that wait when it opens and each later one.
+`drain_events` removes them before it returns, so each press arrives at most
+once. A crash after that loses it. The host keeps the newest 64. Jobs can
+drain them too. Tests can use `testing::FakeNotifications` from the plugin,
+which acts out taps and presses.
 
 ## Background jobs
 

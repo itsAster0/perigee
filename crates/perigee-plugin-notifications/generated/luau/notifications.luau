@@ -14,19 +14,32 @@ export type StatusResult = string
 export type RequestResult = string
 
 export type ChannelArgs = {
+	read description: string?,
 	read id: string,
 	read name: string,
+	read silent: boolean?,
 }
 
 export type ChannelResult = boolean
 
 export type PostArgs = {
+	read actions: { { read id: string, read kind: "route" | "event", read params: { [string]: string }?, read route: string?, read title: string } }?,
 	read at_ms: number?,
+	read auto_cancel: boolean?,
+	read big_text: string?,
 	read body: string,
 	read channel: string,
+	read countdown_to_ms: number?,
 	read id: string,
+	read lines: { string }?,
+	read ongoing: boolean?,
+	read only_alert_once: boolean?,
 	read params: { [string]: string }?,
+	read progress: { read from_ms: number?, read indeterminate: boolean?, read max: number?, read points: { number }?, read promoted: boolean?, read segments: { number }?, read to_ms: number?, read value: number? }?,
 	read route: string?,
+	read short_text: string?,
+	read sub_text: string?,
+	read timeout_ms: number?,
 	read title: string,
 }
 
@@ -38,18 +51,30 @@ export type CancelArgs = {
 
 export type CancelResult = boolean
 
+export type DrainEventsResult = { { read action: string, read at_ms: number, read id: string, read params: { [string]: string } } }
+
+export type WatchEventsResult = { read pending: number }
+
+export type PromotedStatusResult = { read allowed: boolean, read supported: boolean }
+
 -- Local notifications
 export type Notifications = {
 	-- Reads notification authorization.
 	read status: () -> Pending<StatusResult>,
 	-- Requests authorization in a UI context.
 	read request: () -> Pending<RequestResult>,
-	-- Creates a named Android channel. Harmless on iOS.
+	-- Creates an Android channel. A silent one has low importance, no sound and no vibration. Harmless on iOS.
 	read channel: (args: ChannelArgs) -> Pending<ChannelResult>,
-	-- Replaces the same ID. Optional at_ms is Unix time in milliseconds.
+	-- Replaces the same ID. Clock times are Unix milliseconds and timeout_ms is a duration. Styling a platform lacks is ignored.
 	read post: (args: PostArgs) -> Pending<PostResult>,
 	-- Cancels both pending and displayed notifications.
 	read cancel: (args: CancelArgs) -> Pending<CancelResult>,
+	-- Takes the stored presses of event buttons, oldest first. Each one is returned at most once.
+	read drain_events: () -> Pending<DrainEventsResult>,
+	-- Reports the stored presses when some wait already and after each new press. Call drain_events to take them.
+	read watch_events: (on_item: (item: WatchEventsResult) -> (), options: OrderedOptions?) -> OrderedStream,
+	-- Tells whether the device has promoted ongoing notifications and lets this app post them.
+	read promoted_status: () -> Pending<PromotedStatusResult>,
 }
 
 local client: Notifications = {
@@ -67,6 +92,15 @@ local client: Notifications = {
 	end,
 	cancel = function(args: CancelArgs): Pending<CancelResult>
 		return std.call_async("@perigee/notifications", 5, args) :: any
+	end,
+	drain_events = function(): Pending<DrainEventsResult>
+		return std.call_async("@perigee/notifications", 6, nil) :: any
+	end,
+	watch_events = function(on_item: (item: WatchEventsResult) -> (), options: OrderedOptions?): OrderedStream
+		return std.subscribe_ordered("@perigee/notifications", 7, nil, on_item, options)
+	end,
+	promoted_status = function(): Pending<PromotedStatusResult>
+		return std.call_async("@perigee/notifications", 8, nil) :: any
 	end,
 }
 

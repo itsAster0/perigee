@@ -6,8 +6,8 @@
     "notifications.use"
   ],
   "limits": {
-    "max_arg_bytes": 8192,
-    "max_result_bytes": 32768,
+    "max_arg_bytes": 32768,
+    "max_result_bytes": 131072,
     "default_timeout_ms": 35000
   },
   "ops": [
@@ -34,10 +34,16 @@
       "name": "channel",
       "mode": "async",
       "grants": [],
-      "doc": "Creates a named Android channel. Harmless on iOS.",
+      "doc": "Creates an Android channel. A silent one has low importance, no sound and no vibration. Harmless on iOS.",
       "args": {
         "id": "string",
-        "name": "string"
+        "name": "string",
+        "description": {
+          "optional": "string"
+        },
+        "silent": {
+          "optional": "bool"
+        }
       },
       "result": "bool"
     },
@@ -46,7 +52,7 @@
       "name": "post",
       "mode": "async",
       "grants": [],
-      "doc": "Replaces the same ID. Optional at_ms is Unix time in milliseconds.",
+      "doc": "Replaces the same ID. Clock times are Unix milliseconds and timeout_ms is a duration. Styling a platform lacks is ignored.",
       "args": {
         "id": "string",
         "channel": "string",
@@ -62,6 +68,93 @@
         },
         "at_ms": {
           "optional": "number"
+        },
+        "big_text": {
+          "optional": "string"
+        },
+        "lines": {
+          "optional": {
+            "list": "string"
+          }
+        },
+        "sub_text": {
+          "optional": "string"
+        },
+        "short_text": {
+          "optional": "string"
+        },
+        "countdown_to_ms": {
+          "optional": "number"
+        },
+        "ongoing": {
+          "optional": "bool"
+        },
+        "only_alert_once": {
+          "optional": "bool"
+        },
+        "auto_cancel": {
+          "optional": "bool"
+        },
+        "timeout_ms": {
+          "optional": "number"
+        },
+        "progress": {
+          "optional": {
+            "record": {
+              "value": {
+                "optional": "number"
+              },
+              "max": {
+                "optional": "number"
+              },
+              "indeterminate": {
+                "optional": "bool"
+              },
+              "from_ms": {
+                "optional": "number"
+              },
+              "to_ms": {
+                "optional": "number"
+              },
+              "segments": {
+                "optional": {
+                  "list": "number"
+                }
+              },
+              "points": {
+                "optional": {
+                  "list": "number"
+                }
+              },
+              "promoted": {
+                "optional": "bool"
+              }
+            }
+          }
+        },
+        "actions": {
+          "optional": {
+            "list": {
+              "record": {
+                "id": "string",
+                "title": "string",
+                "kind": {
+                  "choice": [
+                    "route",
+                    "event"
+                  ]
+                },
+                "route": {
+                  "optional": "string"
+                },
+                "params": {
+                  "optional": {
+                    "map": "string"
+                  }
+                }
+              }
+            }
+          }
         }
       },
       "result": "bool"
@@ -76,6 +169,53 @@
         "id": "string"
       },
       "result": "bool"
+    },
+    {
+      "id": 6,
+      "name": "drain_events",
+      "mode": "async",
+      "grants": [],
+      "doc": "Takes the stored presses of event buttons, oldest first. Each one is returned at most once.",
+      "args": {},
+      "result": {
+        "list": {
+          "record": {
+            "id": "string",
+            "action": "string",
+            "params": {
+              "map": "string"
+            },
+            "at_ms": "number"
+          }
+        }
+      }
+    },
+    {
+      "id": 7,
+      "name": "watch_events",
+      "mode": "ordered",
+      "grants": [],
+      "doc": "Reports the stored presses when some wait already and after each new press. Call drain_events to take them.",
+      "args": {},
+      "result": {
+        "record": {
+          "pending": "number"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "name": "promoted_status",
+      "mode": "async",
+      "grants": [],
+      "doc": "Tells whether the device has promoted ongoing notifications and lets this app post them.",
+      "args": {},
+      "result": {
+        "record": {
+          "supported": "bool",
+          "allowed": "bool"
+        }
+      }
     }
   ]
 }

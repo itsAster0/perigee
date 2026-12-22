@@ -1,21 +1,39 @@
-//! Local notifications. The selected host owns authorization and delivery.
+//! Local notifications. The selected host owns authorization, delivery and stored button presses.
 #![forbid(unsafe_code)]
+mod events;
 #[rustfmt::skip]
 #[path = "../generated/rust/modules.rs"]
 pub mod modules;
+pub mod testing;
+mod validate;
 
-use modules::{ModuleValue, NotificationsAdapter, NotificationsModule, Pending, notifications::*};
+pub use events::EventSignal;
+use modules::{
+    ModuleValue, NotificationsAdapter, NotificationsModule, Pending, Stream, notifications::*,
+};
 use perigee_sdk::{
     Call, ContextScope, Module, ModuleFactory, Plugin, PluginError, Registrar, SDK_VERSION,
 };
 use perigee_types::{ModuleFault, ModuleSpec, VersionRange};
 use std::sync::Arc;
+use validate::{check, valid_id};
+
+/// Event button presses that a host stores. When full, the oldest one makes room.
+pub const MAX_EVENTS: usize = 64;
 
 pub trait Notifications: Send + Sync {
     fn permission(&self, prompt: bool) -> Result<String, ModuleFault>;
     fn channel(&self, args: ChannelArgs) -> Result<bool, ModuleFault>;
     fn post(&self, args: PostArgs) -> Result<bool, ModuleFault>;
     fn cancel(&self, id: String) -> Result<bool, ModuleFault>;
+    /// Clears the stored presses before returning them, so none is returned twice.
+    fn drain_events(&self) -> Result<DrainEventsResult, ModuleFault>;
+    fn promoted_status(&self) -> Result<PromotedStatusResult, ModuleFault>;
+    /// Wakes the open `watch_events` streams.
+    fn signal(&self) -> Arc<EventSignal>;
+    /// Asks the host to notify [`Self::signal`] with the pending count, now and after each press.
+    /// It runs on the engine thread, so the host reads its storage elsewhere.
+    fn watch_events(&self) -> Result<(), ModuleFault>;
 }
 
 #[derive(Clone)]
@@ -69,35 +87,6 @@ impl Instance {
         })
     }
 }
-fn valid_id(s: &str) -> bool {
-    (1..=64).contains(&s.len())
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-}
-fn check(ok: bool) -> Result<(), ModuleFault> {
-    ok.then_some(())
-        .ok_or(ModuleFault::invalid_argument("invalid notification"))
-}
-fn validate(a: &PostArgs) -> Result<(), ModuleFault> {
-    check(
-        valid_id(&a.id)
-            && valid_id(&a.channel)
-            && (1..=256).contains(&a.title.len())
-            && a.body.len() <= 2048
-            && a.at_ms
-                .is_none_or(|t| (0.0..=253402300799999.0).contains(&t) && t.fract() == 0.0)
-            && a.route.as_deref().is_none_or(|s| {
-                !s.is_empty() && s.len() <= 128 && !s.chars().any(char::is_control)
-            })
-            && a.params.as_ref().is_none_or(|p| {
-                a.route.is_some()
-                    && p.len() <= 16
-                    && p.iter().all(|(k, v)| valid_id(k) && v.len() <= 256)
-                    && p.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>() <= 1024
-            }),
-    )
-}
-
 impl NotificationsModule for Instance {
     fn status(&mut self, _: &mut Call<'_>, _: ()) -> Result<Pending<String>, ModuleFault> {
         Ok(self.run(|h| h.permission(false)))
@@ -113,43 +102,36 @@ impl NotificationsModule for Instance {
         _: &mut Call<'_>,
         args: ChannelArgs,
     ) -> Result<Pending<bool>, ModuleFault> {
-        check(valid_id(&args.id) && (1..=128).contains(&args.name.len()))?;
+        validate::channel(&args)?;
         Ok(self.run(move |h| h.channel(args)))
     }
     fn post(&mut self, _: &mut Call<'_>, args: PostArgs) -> Result<Pending<bool>, ModuleFault> {
-        validate(&args)?;
+        validate::post(&args)?;
         Ok(self.run(move |h| h.post(args)))
     }
     fn cancel(&mut self, _: &mut Call<'_>, args: CancelArgs) -> Result<Pending<bool>, ModuleFault> {
-        check(valid_id(&args.id))?;
+        check(valid_id(&args.id), "invalid notification ID")?;
         Ok(self.run(move |h| h.cancel(args.id)))
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn bounds() {
-        let mut a = PostArgs {
-            id: "inbox".into(),
-            channel: "news".into(),
-            title: "News".into(),
-            body: String::new(),
-            at_ms: None,
-            route: None,
-            params: None,
-        };
-        assert!(validate(&a).is_ok());
-        a.params = Some([("id".into(), "42".into())].into());
-        assert!(validate(&a).is_err());
-        a.route = Some("inbox".into());
-        assert!(validate(&a).is_ok());
-        a.at_ms = Some(f64::NAN);
-        assert!(validate(&a).is_err());
-        a.at_ms = None;
-        a.params = Some((0..17).map(|n| (n.to_string(), "x".into())).collect());
-        assert!(validate(&a).is_err());
-        assert!(!valid_id(&"x".repeat(65)));
+    fn drain_events(
+        &mut self,
+        _: &mut Call<'_>,
+        _: (),
+    ) -> Result<Pending<DrainEventsResult>, ModuleFault> {
+        Ok(self.run(|h| h.drain_events()))
+    }
+    fn watch_events(
+        &mut self,
+        _: &mut Call<'_>,
+        _: (),
+    ) -> Result<Stream<WatchEventsResult>, ModuleFault> {
+        Ok(events::watch(self.host.clone()))
+    }
+    fn promoted_status(
+        &mut self,
+        _: &mut Call<'_>,
+        _: (),
+    ) -> Result<Pending<PromotedStatusResult>, ModuleFault> {
+        Ok(self.run(|h| h.promoted_status()))
     }
 }

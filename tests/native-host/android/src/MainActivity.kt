@@ -53,13 +53,16 @@ class MainActivity : Activity() {
         val tap = app.notices.tap(intent, app.host)
         app.host.setEventConsumer { event ->
             val fields = (event.payload as Value.Record).fields
-            if (event.channel != "@perigee/notifications/tap" || fields["route"] != Value.Str("inbox")) {
+            val route = (fields["route"] as? Value.Str)?.value
+            if (event.channel != "@perigee/notifications/tap" || route !in setOf("inbox", "settings")) {
                 false
             } else {
-                runOnUiThread { label.text = "Inbox, taps ${++taps}" }
+                runOnUiThread { label.text = "Opened $route, taps ${++taps}" }
                 true
             }
         }
+        // A pack uses `watch_events` instead. This app has no engine while it is open.
+        app.notices.watchEvents { count -> if (count > 0) runOnUiThread { label.append("\nPresses $count") } }
         if (tap == null && savedInstanceState == null) {
             Thread {
                 val jobs = HostBackground(app.jobs, jobHash())

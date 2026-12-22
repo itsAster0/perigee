@@ -516,12 +516,16 @@ macro_rules! platform_notifications {
         pub mod platform_notifications {
             use perigee_ffi::{PerigeeHostError, export};
             use perigee_plugin_notifications::{
-                Notifications,
-                modules::notifications::{ChannelArgs, PostArgs},
+                EventSignal, Notifications,
+                modules::notifications::{
+                    ChannelArgs, DrainEventsResult, DrainEventsResultItem, PostArgs,
+                    PostArgsActions, PostArgsActionsKind, PostArgsProgress, PromotedStatusResult,
+                },
             };
             use perigee_types::ModuleFault;
-            use std::sync::Arc;
+            use std::sync::{Arc, OnceLock};
 
+            /// `keys` and `values` are the pairs of `params`. An absent time is 0.
             #[boltffi::data]
             #[derive(Clone)]
             pub struct LocalNotification {
@@ -533,24 +537,128 @@ macro_rules! platform_notifications {
                 pub route: String,
                 pub keys: Vec<String>,
                 pub values: Vec<String>,
+                pub big_text: Option<String>,
+                pub lines: Vec<String>,
+                pub sub_text: Option<String>,
+                pub short_text: Option<String>,
+                pub countdown_to_ms: Option<i64>,
+                pub ongoing: bool,
+                pub only_alert_once: bool,
+                pub auto_cancel: bool,
+                pub timeout_ms: i64,
+                pub progress: Option<LocalNotificationProgress>,
+                pub actions: Vec<LocalNotificationAction>,
+            }
+            /// A bar from 0 to `max`. With `to_ms` set, the host derives `value` from the time.
+            /// Without a value, a time or `indeterminate` there is no bar.
+            #[boltffi::data]
+            #[derive(Clone)]
+            pub struct LocalNotificationProgress {
+                pub value: Option<i32>,
+                pub max: i32,
+                pub indeterminate: bool,
+                pub from_ms: i64,
+                pub to_ms: i64,
+                pub segments: Vec<i32>,
+                pub points: Vec<i32>,
+                pub promoted: bool,
+            }
+            /// An event button has no route. Its press is stored, and the app stays closed.
+            #[boltffi::data]
+            #[derive(Clone)]
+            pub struct LocalNotificationAction {
+                pub id: String,
+                pub title: String,
+                pub route: Option<String>,
+                pub keys: Vec<String>,
+                pub values: Vec<String>,
+            }
+            #[boltffi::data]
+            #[derive(Clone)]
+            pub struct NotificationPress {
+                pub id: String,
+                pub action: String,
+                pub keys: Vec<String>,
+                pub values: Vec<String>,
+                pub at_ms: i64,
+            }
+            #[boltffi::data]
+            #[derive(Clone, Copy)]
+            pub struct PromotedNotifications {
+                pub supported: bool,
+                pub allowed: bool,
             }
             #[export]
             pub trait PlatformNotifications: Send + Sync {
                 fn permission(&self, prompt: bool) -> Result<String, PerigeeHostError>;
-                fn channel(&self, id: String, name: String) -> Result<bool, PerigeeHostError>;
+                fn channel(
+                    &self,
+                    id: String,
+                    name: String,
+                    description: Option<String>,
+                    silent: bool,
+                ) -> Result<bool, PerigeeHostError>;
                 fn post(&self, notice: LocalNotification) -> Result<bool, PerigeeHostError>;
                 fn cancel(&self, id: String) -> Result<bool, PerigeeHostError>;
+                /// Clears the stored presses before returning them.
+                fn drain_events(&self) -> Result<Vec<NotificationPress>, PerigeeHostError>;
+                /// Calls `notification_pressed` with the stored count, soon and after each press.
+                /// Returns at once, because it runs on the engine thread.
+                fn watch_events(&self) -> Result<(), PerigeeHostError>;
+                fn promoted_status(&self) -> Result<PromotedNotifications, PerigeeHostError>;
             }
+
+            /// Presses belong to the process, so every engine in it shares this signal.
+            fn signal() -> &'static Arc<EventSignal> {
+                static SIGNAL: OnceLock<Arc<EventSignal>> = OnceLock::new();
+                SIGNAL.get_or_init(Arc::default)
+            }
+            /// Wakes the open `watch_events` streams. It only queues, so any thread may call it.
+            #[export]
+            pub fn notification_pressed(pending: i32) {
+                signal().notify(pending.max(0) as u32);
+            }
+
             pub struct HostNotifications(pub Arc<dyn PlatformNotifications>);
             fn unavailable(_: PerigeeHostError) -> ModuleFault {
                 ModuleFault::unavailable("notifications unavailable")
+            }
+            fn progress(p: PostArgsProgress) -> LocalNotificationProgress {
+                let whole = |list: Option<Vec<f64>>| {
+                    list.unwrap_or_default()
+                        .into_iter()
+                        .map(|n| n as i32)
+                        .collect()
+                };
+                LocalNotificationProgress {
+                    value: p.value.map(|n| n as i32),
+                    max: p.bar_max() as i32,
+                    indeterminate: p.indeterminate.unwrap_or_default(),
+                    from_ms: p.from_ms.unwrap_or_default() as i64,
+                    to_ms: p.to_ms.unwrap_or_default() as i64,
+                    segments: whole(p.segments),
+                    points: whole(p.points),
+                    promoted: p.promoted.unwrap_or_default(),
+                }
+            }
+            fn action(a: PostArgsActions) -> LocalNotificationAction {
+                let (keys, values) = a.params.unwrap_or_default().into_iter().unzip();
+                LocalNotificationAction {
+                    id: a.id,
+                    title: a.title,
+                    route: a.route.filter(|_| a.kind == PostArgsActionsKind::Route),
+                    keys,
+                    values,
+                }
             }
             impl Notifications for HostNotifications {
                 fn permission(&self, prompt: bool) -> Result<String, ModuleFault> {
                     self.0.permission(prompt).map_err(unavailable)
                 }
                 fn channel(&self, a: ChannelArgs) -> Result<bool, ModuleFault> {
-                    self.0.channel(a.id, a.name).map_err(unavailable)
+                    self.0
+                        .channel(a.id, a.name, a.description, a.silent.unwrap_or_default())
+                        .map_err(unavailable)
                 }
                 fn post(&self, a: PostArgs) -> Result<bool, ModuleFault> {
                     let (keys, values) = a.params.unwrap_or_default().into_iter().unzip();
@@ -564,11 +672,47 @@ macro_rules! platform_notifications {
                             route: a.route.unwrap_or_default(),
                             keys,
                             values,
+                            big_text: a.big_text,
+                            lines: a.lines.unwrap_or_default(),
+                            sub_text: a.sub_text,
+                            short_text: a.short_text,
+                            countdown_to_ms: a.countdown_to_ms.map(|n| n as i64),
+                            ongoing: a.ongoing.unwrap_or_default(),
+                            only_alert_once: a.only_alert_once.unwrap_or_default(),
+                            auto_cancel: a.auto_cancel.unwrap_or(true),
+                            timeout_ms: a.timeout_ms.unwrap_or_default() as i64,
+                            progress: a.progress.map(progress),
+                            actions: a.actions.into_iter().flatten().map(action).collect(),
                         })
                         .map_err(unavailable)
                 }
                 fn cancel(&self, id: String) -> Result<bool, ModuleFault> {
                     self.0.cancel(id).map_err(unavailable)
+                }
+                fn drain_events(&self) -> Result<DrainEventsResult, ModuleFault> {
+                    let presses = self.0.drain_events().map_err(unavailable)?;
+                    Ok(presses
+                        .into_iter()
+                        .map(|p| DrainEventsResultItem {
+                            id: p.id,
+                            action: p.action,
+                            params: p.keys.into_iter().zip(p.values).collect(),
+                            at_ms: p.at_ms as f64,
+                        })
+                        .collect())
+                }
+                fn promoted_status(&self) -> Result<PromotedStatusResult, ModuleFault> {
+                    let status = self.0.promoted_status().map_err(unavailable)?;
+                    Ok(PromotedStatusResult {
+                        supported: status.supported,
+                        allowed: status.allowed,
+                    })
+                }
+                fn signal(&self) -> Arc<EventSignal> {
+                    signal().clone()
+                }
+                fn watch_events(&self) -> Result<(), ModuleFault> {
+                    self.0.watch_events().map_err(unavailable)
                 }
             }
         }

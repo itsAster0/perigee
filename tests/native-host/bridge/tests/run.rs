@@ -16,8 +16,14 @@ impl PlatformNotifications for Host {
     fn permission(&self, _: bool) -> Result<String, PerigeeHostError> {
         unreachable!()
     }
-    fn channel(&self, id: String, _: String) -> Result<bool, PerigeeHostError> {
-        Ok(id == "news")
+    fn channel(
+        &self,
+        id: String,
+        _: String,
+        description: Option<String>,
+        silent: bool,
+    ) -> Result<bool, PerigeeHostError> {
+        Ok(id == "news" && description.is_some() && silent)
     }
     fn cancel(&self, _: String) -> Result<bool, PerigeeHostError> {
         unreachable!()
@@ -25,8 +31,32 @@ impl PlatformNotifications for Host {
     fn post(&self, n: LocalNotification) -> Result<bool, PerigeeHostError> {
         assert_eq!(n.route, "inbox");
         assert_eq!(n.values, ["new"]);
+        assert_eq!(n.body, "1 marked as read");
+        assert!(!n.auto_cancel && n.only_alert_once && !n.ongoing);
+        let progress = n.progress.unwrap();
+        assert_eq!((progress.value, progress.max), (Some(3), 9));
+        assert_eq!((progress.segments, progress.points), (vec![4, 5], vec![4]));
+        assert!(progress.promoted && progress.to_ms == 0);
+        assert_eq!(n.actions[0].route, None);
+        assert_eq!(n.actions[0].values, ["new"]);
+        assert_eq!(n.actions[1].route.as_deref(), Some("settings"));
         self.0.store(true, Ordering::Release);
         Ok(true)
+    }
+    fn drain_events(&self) -> Result<Vec<NotificationPress>, PerigeeHostError> {
+        Ok(vec![NotificationPress {
+            id: "latest".into(),
+            action: "read".into(),
+            keys: vec!["section".into()],
+            values: vec!["new".into()],
+            at_ms: 1,
+        }])
+    }
+    fn watch_events(&self) -> Result<(), PerigeeHostError> {
+        unreachable!()
+    }
+    fn promoted_status(&self) -> Result<PromotedNotifications, PerigeeHostError> {
+        unreachable!()
     }
 }
 #[test]
