@@ -581,7 +581,7 @@ with `settings`, for one build with [`perigee build --tune`](#tuning), or on use
 | `insights.detail_rate` | 1 in debug, 0.01 in release | 0 to 1 |
 | `insights.sample_interval_ms` | 5 | 1 to 1,000 |
 | `insights.slow_ms` | 16.667 | 1 to 10,000. Longer work counts as slow |
-| `insights.save_every_s` | 30 | 5 to 3,600 |
+| `insights.save_every_s` | 30 | 5 to 3,600. The first fault of each kind is saved at once |
 | `insights.max_reports` | 8 | 1 to 64 |
 
 ### Showing and sending

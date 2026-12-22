@@ -295,8 +295,13 @@ impl Insights {
         let now = self.0.clock.monotonic_ms();
         if self.is_enabled()
             && now.saturating_sub(self.0.saved_at_ms.load(Ordering::Relaxed)) >= every
-            && let Err(error) = self.save()
         {
+            self.save_or_warn();
+        }
+    }
+
+    fn save_or_warn(&self) {
+        if let Err(error) = self.save() {
             tracing::warn!(target: "perigee.insights", "can't save: {}", error.kind());
         }
     }
@@ -317,7 +322,13 @@ impl Observer for Insights {
         }
     }
     fn on_fault(&self, fault: Fault) {
-        self.observe(|live| live.fault(fault));
+        let mut is_new = false;
+        self.observe(|live| is_new = live.fault(fault));
+        // The app may not live until the next save. There are few kinds, so an app that fails over
+        // and over doesn't write each time.
+        if is_new {
+            self.save_or_warn();
+        }
     }
     fn on_trace(&self, stage: &str, duration_us: u64) {
         self.observe(|live| live.stage(stage, duration_us));

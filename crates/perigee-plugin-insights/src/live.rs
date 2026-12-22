@@ -156,9 +156,12 @@ impl Live {
         self.frames.missed = self.frames.missed.saturating_add(missed);
     }
 
-    pub fn fault(&mut self, fault: Fault) {
+    /// Returns whether it is the first of its kind.
+    pub fn fault(&mut self, fault: Fault) -> bool {
         let name = format!("{}/{}", fault.code.name(), fault.phase.name());
-        *self.faults.entry(name).or_default() += 1;
+        let count = self.faults.entry(name).or_default();
+        *count += 1;
+        *count == 1
     }
 
     pub fn report(&self, labels: &BTreeMap<String, String>, detailed: bool) -> Report {

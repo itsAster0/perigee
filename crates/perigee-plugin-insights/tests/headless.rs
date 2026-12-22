@@ -12,8 +12,9 @@ use perigee_sdk::{
     Registrar, Reply,
 };
 use perigee_test::ManualClock;
+use perigee_types::error::{FaultCode, Phase};
 use perigee_types::{
-    Clock, ModuleFault, ModuleOpSpec, ModuleSpec, OpId, OpMode, Value, Version, VersionRange,
+    Clock, Fault, ModuleFault, ModuleOpSpec, ModuleSpec, OpId, OpMode, Value, Version, VersionRange,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -528,4 +529,45 @@ fn a_long_run_saves_itself() {
     insights.on_trace("perigee.vm", 5);
     assert_eq!(folder.names().len(), 1);
     assert!(clock.monotonic_ms() >= 30_000);
+}
+
+#[test]
+fn a_new_kind_of_fault_is_saved_at_once() {
+    let folder = Folder::new();
+    let clock = Arc::new(ManualClock::new());
+    let insights = builder(&folder, clock.clone()).open();
+    let fault = |code| Fault::new(code, Phase::Effect, "private words").0;
+    // As the next start finds it if the process ends now.
+    let saved = || {
+        let mut names = folder.names().into_iter();
+        let name = names.find(|name| name.ends_with(".current")).unwrap();
+        let text = std::fs::read_to_string(folder.0.join(name)).unwrap();
+        Report::from_json(&text).unwrap()
+    };
+    insights.on_trace("perigee.vm", 5);
+    insights.on_fault(fault(FaultCode::Deadline));
+    let report = saved();
+    assert_eq!(report.faults["deadline/effect"], 1);
+    assert_eq!(report.stages["perigee.vm"].time.count, 1);
+
+    // A screen that fails over and over must not write each time.
+    for _ in 0..100 {
+        insights.on_fault(fault(FaultCode::Deadline));
+    }
+    assert_eq!(saved().faults["deadline/effect"], 1);
+    insights.on_fault(fault(FaultCode::Limit));
+    assert_eq!(saved().faults["deadline/effect"], 101);
+    clock.advance(30_000);
+    insights.on_fault(fault(FaultCode::Deadline));
+    assert_eq!(saved().faults["deadline/effect"], 102);
+
+    // The next report starts over.
+    insights.collect().unwrap();
+    insights.on_fault(fault(FaultCode::Deadline));
+    assert_eq!(saved().faults["deadline/effect"], 1);
+
+    // After a no, nothing is written.
+    insights.set_enabled(false).unwrap();
+    insights.on_fault(fault(FaultCode::Deadline));
+    assert_eq!(folder.names(), ["off"]);
 }
