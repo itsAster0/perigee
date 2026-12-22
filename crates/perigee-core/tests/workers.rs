@@ -2775,3 +2775,180 @@ fn a_banned_module_is_dropped_instead_of_notified() {
     assert_eq!(watcher.dropped.load(Ordering::Acquire), 1);
     rig.stop();
 }
+
+#[test]
+fn queued_workers_wait_for_result_byte_budget_instead_of_refusing() {
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak_active = Arc::new(AtomicUsize::new(0));
+    let started = Arc::new((Mutex::new(0usize), Condvar::new()));
+
+    let g = gate.clone();
+    let a = active.clone();
+    let p = peak_active.clone();
+    let s = started.clone();
+    let mut factory = FnFactory::new("@test/heavy", OpMode::Async, move |_, _| {
+        let g = g.clone();
+        let a = a.clone();
+        let p = p.clone();
+        let s = s.clone();
+        Ok(Reply::Pending(PendingWork::worker(move |_| {
+            let now = a.fetch_add(1, Ordering::AcqRel) + 1;
+            p.fetch_max(now, Ordering::AcqRel);
+            {
+                let (lock, cv) = &*s;
+                let mut count = lock.lock().unwrap();
+                *count += 1;
+                cv.notify_all();
+            }
+            let (lock, cv) = &*g;
+            let mut open = lock.lock().unwrap();
+            while !*open {
+                open = cv.wait(open).unwrap();
+            }
+            drop(open);
+            a.fetch_sub(1, Ordering::AcqRel);
+            Ok(Value::Str("ok".to_owned()))
+        })))
+    });
+    // 5 MiB max result against a 12 MiB per-plugin budget fits at most 2 active calls at once.
+    factory.spec.limits.max_result_bytes = 5 * 1024 * 1024;
+    let factory = Arc::new(factory);
+
+    let mut limits = Limits {
+        workers: 4,
+        workers_per_plugin: 4,
+        worker_queue_per_plugin: 4,
+        pending_bytes: 24 * 1024 * 1024,
+        ..Limits::default()
+    };
+    limits.plugins.insert(
+        "@test/heavy".to_owned(),
+        PluginLimits {
+            slots: 4,
+            queued_workers: 4,
+            pending_bytes: 12 * 1024 * 1024,
+            ..PluginLimits::default()
+        },
+    );
+    let mut rig = ModuleRig::new(limits, 1, vec![factory]);
+
+    // Submit 7 calls: 2 run immediately, 4 wait in the FIFO queue, and the 7th hits the queue limit.
+    let batch = [("@test/heavy", 1); 7];
+    let results = rig.call(0, &batch);
+    for (idx, res) in results[..6].iter().enumerate() {
+        assert!(res.is_ok(), "call {idx} should run or wait, got {res:?}");
+    }
+    assert_eq!(results[6].as_ref().unwrap_err().code, FaultCode::Limit);
+
+    // Wait until the first two workers enter the gate; the remaining 4 must stay queued.
+    {
+        let (lock, cv) = &*started;
+        let mut count = lock.lock().unwrap();
+        while *count < 2 {
+            count = cv.wait(count).unwrap();
+        }
+        assert_eq!(*count, 2);
+    }
+    assert_eq!(peak_active.load(Ordering::Acquire), 2);
+
+    // Open the gate so active calls finish, free result room, and promote all 4 waiters.
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+
+    let outcomes = rig.outcomes(6);
+    assert_eq!(outcomes.len(), 6);
+    for (_, _, outcome) in outcomes {
+        assert_eq!(outcome, Ok(Value::Str("ok".to_owned())));
+    }
+    assert_eq!(rig.engine.handle.usage().plugins.pending_bytes.used, 0);
+    rig.stop();
+}
+
+#[test]
+fn queued_workers_wait_for_shared_host_pending_bytes_across_plugins() {
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let started_a = Arc::new((Mutex::new(0usize), Condvar::new()));
+
+    let g = gate.clone();
+    let sa = started_a.clone();
+    let mut factory_a = FnFactory::new("@test/a", OpMode::Async, move |_, _| {
+        let g = g.clone();
+        let sa = sa.clone();
+        Ok(Reply::Pending(PendingWork::worker(move |_| {
+            {
+                let (lock, cv) = &*sa;
+                let mut count = lock.lock().unwrap();
+                *count += 1;
+                cv.notify_all();
+            }
+            let (lock, cv) = &*g;
+            let mut open = lock.lock().unwrap();
+            while !*open {
+                open = cv.wait(open).unwrap();
+            }
+            Ok(Value::Str("a".to_owned()))
+        })))
+    });
+    factory_a.spec.limits.max_result_bytes = 5 * 1024 * 1024;
+
+    let mut factory_b = FnFactory::new("@test/b", OpMode::Async, |_, _| {
+        Ok(Reply::Pending(PendingWork::worker(|_| {
+            Ok(Value::Str("b".to_owned()))
+        })))
+    });
+    factory_b.spec.limits.max_result_bytes = 5 * 1024 * 1024;
+
+    let limits = Limits {
+        workers: 4,
+        workers_per_plugin: 2,
+        worker_queue_per_plugin: 2,
+        pending_bytes: 12 * 1024 * 1024,
+        ..Limits::default()
+    };
+    let mut rig = ModuleRig::new(limits, 1, vec![Arc::new(factory_a), Arc::new(factory_b)]);
+
+    // Plugin A occupies 10 MiB / 12 MiB of shared host pending_bytes; Plugin B's 2 calls must queue.
+    let res_a = rig.call(0, &[("@test/a", 1), ("@test/a", 1)]);
+    assert!(res_a.iter().all(Result::is_ok), "{res_a:?}");
+
+    {
+        let (lock, cv) = &*started_a;
+        let mut count = lock.lock().unwrap();
+        while *count < 2 {
+            count = cv.wait(count).unwrap();
+        }
+        assert_eq!(*count, 2);
+    }
+
+    let res_b = rig.call(0, &[("@test/b", 1), ("@test/b", 1)]);
+    assert!(
+        res_b.iter().all(Result::is_ok),
+        "plugin B should queue while shared host pending_bytes is full: {res_b:?}"
+    );
+
+    // Release Plugin A; once its result room is freed, Plugin B's queued calls must promote and finish.
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+
+    let outcomes = rig.outcomes(4);
+    assert_eq!(outcomes.len(), 4);
+    let mut a_count = 0;
+    let mut b_count = 0;
+    for (_, _, outcome) in outcomes {
+        match outcome {
+            Ok(Value::Str(s)) if s == "a" => a_count += 1,
+            Ok(Value::Str(s)) if s == "b" => b_count += 1,
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+    }
+    assert_eq!((a_count, b_count), (2, 2));
+    assert_eq!(rig.engine.handle.usage().plugins.pending_bytes.used, 0);
+    rig.stop();
+}

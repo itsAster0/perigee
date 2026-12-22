@@ -44,13 +44,27 @@ pub(crate) struct TaskKey {
     pub session: SessionGen,
 }
 
+/// Holds a result byte reservation and wakes waiting workers when released.
+pub(crate) struct ResultRoomGuard {
+    reservation: Option<Reservation>,
+    threads: Arc<Threads>,
+}
+
+impl Drop for ResultRoomGuard {
+    fn drop(&mut self) {
+        if self.reservation.take().is_some() {
+            self.threads.try_promote();
+        }
+    }
+}
+
 /// A finished task outcome queued for next-turn delivery on the engine thread.
 pub(crate) struct TaskCompletion {
     pub key: TaskKey,
     pub session_scoped: bool,
     pub result: Result<Value, ModuleFault>,
     /// Reserved result memory kept charged until the engine delivers or discards this completion.
-    pub _result_room: Option<Reservation>,
+    pub _result_room: Option<ResultRoomGuard>,
 }
 
 /// Parameters for submitting `PendingWork` to the [`WorkerPool`].
@@ -89,6 +103,7 @@ pub(crate) struct DeliverySlot {
     limits: ModuleLimits,
     completions: Arc<Mutex<VecDeque<TaskCompletion>>>,
     wakeup: Arc<Wakeup>,
+    threads: Arc<Threads>,
     state: Mutex<SlotState>,
 }
 
@@ -110,9 +125,10 @@ impl DeliverySlot {
         key: TaskKey,
         session_scoped: bool,
         limits: ModuleLimits,
-        result_room: Reservation,
+        result_room: Option<Reservation>,
         completions: Arc<Mutex<VecDeque<TaskCompletion>>>,
         wakeup: Arc<Wakeup>,
+        threads: Arc<Threads>,
     ) -> Arc<Self> {
         Arc::new(Self {
             key,
@@ -120,9 +136,8 @@ impl DeliverySlot {
             limits,
             completions,
             wakeup,
-            state: Mutex::new(SlotState::Armed {
-                result_room: Some(result_room),
-            }),
+            threads,
+            state: Mutex::new(SlotState::Armed { result_room }),
         })
     }
 
@@ -133,6 +148,7 @@ impl DeliverySlot {
         result_room: Reservation,
         completions: Arc<Mutex<VecDeque<TaskCompletion>>>,
         wakeup: Arc<Wakeup>,
+        threads: Arc<Threads>,
     ) -> Arc<Self> {
         Arc::new(Self {
             key,
@@ -140,12 +156,27 @@ impl DeliverySlot {
             limits,
             completions,
             wakeup,
+            threads,
             state: Mutex::new(SlotState::Staging {
                 inline: None,
                 abandoned: false,
                 result_room: Some(result_room),
             }),
         })
+    }
+
+    /// Attaches a result byte reservation when a waiting worker is promoted to active execution.
+    /// Returns `false` if the slot was already retired/closed (dropping `room` immediately).
+    fn arm_result_room(&self, room: Reservation) -> bool {
+        let mut state = lock(&self.state);
+        if let SlotState::Armed { result_room } = &mut *state {
+            *result_room = Some(room);
+            true
+        } else {
+            drop(state);
+            drop(room);
+            false
+        }
     }
 
     fn validate_result(&self, result: Result<Value, ModuleFault>) -> Result<Value, ModuleFault> {
@@ -201,8 +232,14 @@ impl DeliverySlot {
                 if inline.is_some() {
                     return Err(DeliveryClosed);
                 }
+                let before = result_room.as_ref().map_or(0, Reservation::amount);
                 let validated = self.prepare_delivery(result, result_room);
+                let after = result_room.as_ref().map_or(0, Reservation::amount);
                 *inline = Some(validated);
+                drop(state);
+                if after < before {
+                    self.threads.try_promote();
+                }
                 Ok(())
             }
             SlotState::Armed { result_room } => {
@@ -210,15 +247,23 @@ impl DeliverySlot {
                 *state = SlotState::Closed;
 
                 // Publish before retirement can finish and shutdown clears the queue.
+                let before = room.as_ref().map_or(0, Reservation::amount);
                 let validated = self.prepare_delivery(result, &mut room);
+                let after = room.as_ref().map_or(0, Reservation::amount);
                 lock(&self.completions).push_back(TaskCompletion {
                     key: self.key,
                     session_scoped: self.session_scoped,
                     result: validated,
-                    _result_room: room,
+                    _result_room: room.map(|reservation| ResultRoomGuard {
+                        reservation: Some(reservation),
+                        threads: self.threads.clone(),
+                    }),
                 });
                 drop(state);
                 self.wakeup.notify();
+                if after < before {
+                    self.threads.try_promote();
+                }
                 Ok(())
             }
             SlotState::Closed => Err(DeliveryClosed),
@@ -233,13 +278,20 @@ impl DeliverySlot {
                 abandoned,
                 result_room,
             } => {
-                if inline.is_none() {
+                let released = if inline.is_none() {
                     *abandoned = true;
-                    result_room.take();
+                    result_room.take()
+                } else {
+                    None
+                };
+                drop(state);
+                if released.is_some() {
+                    drop(released);
+                    self.threads.try_promote();
                 }
             }
             SlotState::Armed { result_room } => {
-                result_room.take();
+                let released = result_room.take();
                 *state = SlotState::Closed;
 
                 lock(&self.completions).push_back(TaskCompletion {
@@ -250,6 +302,10 @@ impl DeliverySlot {
                 });
                 drop(state);
                 self.wakeup.notify();
+                if released.is_some() {
+                    drop(released);
+                    self.threads.try_promote();
+                }
             }
             SlotState::Closed => {}
         }
@@ -271,7 +327,10 @@ impl DeliverySlot {
                     key: self.key,
                     session_scoped: self.session_scoped,
                     result,
-                    _result_room: result_room,
+                    _result_room: result_room.map(|reservation| ResultRoomGuard {
+                        reservation: Some(reservation),
+                        threads: self.threads.clone(),
+                    }),
                 });
                 self.wakeup.notify();
             }
@@ -298,16 +357,35 @@ impl DeliverySlot {
 
     /// Refuses a deferred submission after `submit` returned `Err` or panicked.
     fn refuse_staging(&self) {
-        *lock(&self.state) = SlotState::Closed;
+        let prev = std::mem::replace(&mut *lock(&self.state), SlotState::Closed);
+        let had_room = matches!(
+            prev,
+            SlotState::Staging {
+                result_room: Some(_),
+                ..
+            } | SlotState::Armed {
+                result_room: Some(_),
+            }
+        );
+        drop(prev);
+        if had_room {
+            self.threads.try_promote();
+        }
     }
 
     /// Retires delivery rights atomically. Returns `true` if caller won the race before a job
     /// delivered, or `false` if a job delivery already happened or the slot was already retired.
     pub fn retire(&self) -> bool {
         let mut state = lock(&self.state);
-        match *state {
-            SlotState::Armed { .. } | SlotState::Staging { .. } => {
+        match &mut *state {
+            SlotState::Armed { result_room } | SlotState::Staging { result_room, .. } => {
+                let released = result_room.take();
                 *state = SlotState::Closed;
+                drop(state);
+                if released.is_some() {
+                    drop(released);
+                    self.threads.try_promote();
+                }
                 true
             }
             SlotState::Closed => false,
@@ -384,6 +462,7 @@ struct WaitingJob {
     cancel: CancelFlag,
     slot: Arc<DeliverySlot>,
     arg_room: Reservation,
+    result_bytes: usize,
     _queue_slot: Reservation,
     accounts: PluginAccounts,
 }
@@ -459,11 +538,12 @@ impl Threads {
     }
 
     /// Evicts cancelled/retired waiting jobs and promotes as many FIFO waiters into active worker
-    /// slots as capacity allows. Returns retired waiters whose slots need an `Unavailable` reply
-    /// outside the queue lock.
+    /// slots as capacity (slots and result byte budgets) allows. Returns retired waiters whose
+    /// slots need an `Unavailable` reply outside the queue lock.
     fn promote_waiting(self: &Arc<Self>, queue: &mut WorkerQueue) -> Vec<Arc<DeliverySlot>> {
         let mut retired_slots = Vec::new();
         let mut kept = VecDeque::with_capacity(queue.waiting.len());
+        let mut blocked_plugins: Vec<String> = Vec::new();
         let mut promoted = false;
         while let Some(waiter) = queue.waiting.pop_front() {
             if waiter.cancel.is_cancelled() {
@@ -475,21 +555,41 @@ impl Threads {
                 drop(waiter);
                 continue;
             }
+            if blocked_plugins.iter().any(|p| p == &waiter.plugin) {
+                kept.push_back(waiter);
+                continue;
+            }
             let Ok(plugin_slot) = waiter.accounts.slots.reserve(1) else {
+                blocked_plugins.push(waiter.plugin.clone());
                 kept.push_back(waiter);
                 continue;
             };
             let Ok(worker_slot) = self.worker_slots.reserve(1) else {
                 drop(plugin_slot);
+                blocked_plugins.push(waiter.plugin.clone());
                 kept.push_back(waiter);
                 continue;
             };
+            let Ok(result_room) = waiter.accounts.pending_bytes.reserve(waiter.result_bytes) else {
+                drop(worker_slot);
+                drop(plugin_slot);
+                blocked_plugins.push(waiter.plugin.clone());
+                kept.push_back(waiter);
+                continue;
+            };
+            if !waiter.slot.arm_result_room(result_room) {
+                drop(worker_slot);
+                drop(plugin_slot);
+                drop(waiter);
+                continue;
+            }
             let WaitingJob {
                 plugin,
                 job,
                 cancel,
                 slot,
                 arg_room,
+                result_bytes: _,
                 _queue_slot,
                 accounts: _,
             } = waiter;
@@ -527,9 +627,26 @@ impl Threads {
         retired_slots
     }
 
+    /// Attempts to promote waiting jobs after any slot or pending-byte reservation is released.
+    /// Must only be called when neither `self.queue`, `DeliverySlot::state`, nor `completions` is locked.
+    fn try_promote(self: &Arc<Self>) {
+        let retired = {
+            let mut queue = lock(&self.queue);
+            if queue.shutdown || queue.waiting.is_empty() {
+                return;
+            }
+            self.promote_waiting(&mut queue)
+        };
+        for retired_slot in retired {
+            let _ = retired_slot.deliver(Err(ModuleFault::unavailable(
+                "module worker retired after panic",
+            )));
+        }
+    }
+
     /// Removes cancelled waiting jobs immediately so their queue and byte reservations return to
     /// the plugin budget without waiting for an active worker to finish.
-    fn evict_cancelled_waiters(&self) {
+    fn evict_cancelled_waiters(self: &Arc<Self>) {
         let mut dropped = Vec::new();
         {
             let mut queue = lock(&self.queue);
@@ -543,7 +660,11 @@ impl Threads {
             }
             queue.waiting = kept;
         }
+        let released = !dropped.is_empty();
         drop(dropped);
+        if released {
+            self.try_promote();
+        }
     }
 }
 
@@ -622,18 +743,30 @@ impl WorkerPool {
                 self.budgets.pending_bytes(),
                 &self.worker_slots,
             );
-            let result_room = accounts
-                .pending_bytes
-                .reserve(result_bytes)
-                .map_err(|_| HostError::new(FaultCode::Limit, "worker result byte budget full"))?;
+            let total_needed = request.arg_bytes.saturating_add(result_bytes);
+            if total_needed > accounts.pending_bytes.limit()
+                || total_needed > self.budgets.pending_bytes().limit()
+            {
+                return Err(HostError::new(
+                    FaultCode::Limit,
+                    "worker result byte budget full",
+                ));
+            }
 
             let PendingWork::Worker(job) = request.work else {
                 unreachable!()
             };
 
-            let immediate_slots = match accounts.slots.reserve(1) {
+            let immediate = match accounts.slots.reserve(1) {
                 Ok(plugin_slot) => match self.worker_slots.reserve(1) {
-                    Ok(worker_slot) => Ok((plugin_slot, worker_slot)),
+                    Ok(worker_slot) => match accounts.pending_bytes.reserve(result_bytes) {
+                        Ok(result_room) => Ok((plugin_slot, worker_slot, result_room)),
+                        Err(_) => {
+                            drop(worker_slot);
+                            drop(plugin_slot);
+                            Err("worker result byte budget full")
+                        }
+                    },
                     Err(_) => {
                         drop(plugin_slot);
                         Err("worker pool exhausted")
@@ -642,8 +775,8 @@ impl WorkerPool {
                 Err(_) => Err("plugin worker capacity exhausted"),
             };
 
-            match immediate_slots {
-                Ok((plugin_slot, worker_slot)) => {
+            match immediate {
+                Ok((plugin_slot, worker_slot, result_room)) => {
                     self.active_jobs.fetch_add(1, Ordering::AcqRel);
                     let exit_resources = ExitResources {
                         _plugin_slot: plugin_slot,
@@ -656,9 +789,10 @@ impl WorkerPool {
                         request.key,
                         request.session_scoped,
                         request.limits,
-                        result_room,
+                        Some(result_room),
                         self.completions.clone(),
                         self.wakeup.clone(),
+                        self.threads.clone(),
                     );
                     let queued = QueuedJob {
                         plugin: request.plugin,
@@ -682,9 +816,10 @@ impl WorkerPool {
                         request.key,
                         request.session_scoped,
                         request.limits,
-                        result_room,
+                        None,
                         self.completions.clone(),
                         self.wakeup.clone(),
+                        self.threads.clone(),
                     );
                     let cancel_for_hook = request.cancel.clone();
                     let waiter = WaitingJob {
@@ -693,6 +828,7 @@ impl WorkerPool {
                         cancel: request.cancel,
                         slot: slot.clone(),
                         arg_room,
+                        result_bytes,
                         _queue_slot: queue_slot,
                         accounts: accounts.clone(),
                     };
@@ -707,7 +843,7 @@ impl WorkerPool {
                             ));
                         }
                         queue.waiting.push_back(waiter);
-                        // Re-check immediately in case a slot freed up between reserve and lock.
+                        // Re-check immediately in case capacity freed up between reserve and lock.
                         self.threads.promote_waiting(&mut queue)
                     };
                     for retired_slot in retired {
@@ -753,8 +889,11 @@ impl WorkerPool {
                     counter: self.active_deferred.clone(),
                 })));
                 let exit_for_guard = exit_holder.clone();
+                let threads_for_guard = self.threads.clone();
                 let exit_guard = ExitGuard::new(move || {
-                    drop(lock(&exit_for_guard).take());
+                    if lock(&exit_for_guard).take().is_some() {
+                        threads_for_guard.try_promote();
+                    }
                 });
 
                 let slot = DeliverySlot::new_staging(
@@ -764,6 +903,7 @@ impl WorkerPool {
                     result_room,
                     self.completions.clone(),
                     self.wakeup.clone(),
+                    self.threads.clone(),
                 );
                 let deliver_slot = slot.clone();
                 let drop_slot = slot.clone();
@@ -879,7 +1019,8 @@ impl WorkerPool {
             waiter.slot.retire();
             waiter.cancel.cancel();
         }
-        lock(&self.completions).clear();
+        let drained: Vec<_> = lock(&self.completions).drain(..).collect();
+        drop(drained);
     }
 }
 
