@@ -254,6 +254,8 @@ impl LuauVm {
             }
             None => self.sandbox.enter(work),
         };
+        self.functions
+            .end_spans(result.as_ref().err().map(Stop::code), host);
         // A breach wins over whatever the script reported.
         let fault = match result {
             Ok(()) => ended,

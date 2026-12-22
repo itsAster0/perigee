@@ -133,6 +133,10 @@ impl Host for Turn<'_, '_> {
 impl Screen {
     /// Not mounted yet.
     pub fn new(debug: bool) -> Self {
+        Self::with_clock(debug, ManualClock::new())
+    }
+
+    pub fn with_clock(debug: bool, clock: ManualClock) -> Self {
         let components = perigee_builtins::components::components();
         let components = Arc::new(ComponentTable::new(components).expect("unique names"));
         let heap = Pool::new(8 << 20).reserve(8 << 20).expect("room");
@@ -143,7 +147,7 @@ impl Screen {
             turn_elapsed_ms: 1_000,
             first_turn_ms: None,
             first_turn_elapsed_ms: None,
-            clock: Arc::new(ManualClock::new()),
+            clock: Arc::new(clock),
             components: components.clone(),
             scripts: Arc::new([("@perigee/builtins".to_owned(), script)].into()),
             debug,

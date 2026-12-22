@@ -66,7 +66,7 @@ local function event(node: number, id: number, payload: any)
 	local handlers = owner.handlers[node]
 	local handler = handlers and handlers[id]
 	if handler then
-		local started = if owner.now.measured then host.clock_us() else nil
+		local started = if owner.now.measured then host.start_span("event", handler.call) else nil
 		local ok, failure =
 			owner.run({ task_scope = handler.scope, phase = "event" }, handler.call, payload)
 		if started then

@@ -361,7 +361,7 @@ local function deliver_state(entry: StateEntry, event: host.StreamEvent)
 end
 
 local function call_back(entry: OrderedEntry, fn: (any) -> (), value: any): (boolean, any)
-	local started = if owner.now.measured then host.clock_us() else nil
+	local started = if owner.now.measured then host.start_span("subscription", fn) else nil
 	local ok, failure =
 		owner.run({ phase = "subscription", task_scope = entry.scope }, fn, value)
 	if started then

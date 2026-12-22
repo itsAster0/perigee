@@ -42,6 +42,16 @@ impl Folder {
     }
 }
 
+impl Folder {
+    /// As the next start finds it if the process ends now.
+    fn current(&self) -> Report {
+        let mut names = self.names().into_iter();
+        let name = names.find(|name| name.ends_with(".current")).unwrap();
+        let text = std::fs::read_to_string(self.0.join(name)).unwrap();
+        Report::from_json(&text).unwrap()
+    }
+}
+
 impl Drop for Folder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -537,13 +547,7 @@ fn a_new_kind_of_fault_is_saved_at_once() {
     let clock = Arc::new(ManualClock::new());
     let insights = builder(&folder, clock.clone()).open();
     let fault = |code| Fault::new(code, Phase::Effect, "private words").0;
-    // As the next start finds it if the process ends now.
-    let saved = || {
-        let mut names = folder.names().into_iter();
-        let name = names.find(|name| name.ends_with(".current")).unwrap();
-        let text = std::fs::read_to_string(folder.0.join(name)).unwrap();
-        Report::from_json(&text).unwrap()
-    };
+    let saved = || folder.current();
     insights.on_trace("perigee.vm", 5);
     insights.on_fault(fault(FaultCode::Deadline));
     let report = saved();
@@ -570,4 +574,35 @@ fn a_new_kind_of_fault_is_saved_at_once() {
     insights.set_enabled(false).unwrap();
     insights.on_fault(fault(FaultCode::Deadline));
     assert_eq!(folder.names(), ["off"]);
+}
+
+#[test]
+fn a_stopped_script_leaves_a_report_that_names_it() {
+    let folder = Folder::new();
+    let stopped = run(
+        |clock| builder(&folder, clock).open(),
+        r#"
+        local function parse()
+            busy(600000)
+            while true do end
+        end
+        ui.span("parse", parse)
+        "#,
+        &GRANTS,
+    );
+    assert!(stopped.is_err());
+    let report = folder.current();
+    let faults: Vec<_> = report.faults.keys().collect();
+    assert!(faults[0].starts_with("deadline/"), "{faults:?}");
+    assert_eq!(span(&report, "custom", "parse").failed, 1);
+    let task = report.spans.iter().find(|span| span.kind == "task");
+    assert_eq!(task.unwrap().failed, 1);
+    // The last look came just before the end, so the time is known to the function.
+    let function = |name: &str| {
+        let mut functions = report.functions.iter();
+        functions.find(|it| it.name.ends_with(name)).unwrap()
+    };
+    let (busy, parse) = (function(" busy"), function(" parse"));
+    assert_eq!((busy.own, parse.own), (120_000, 0));
+    assert_eq!(parse.total, 120_000);
 }

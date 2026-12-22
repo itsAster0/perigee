@@ -423,7 +423,7 @@ local function build_as(
 	render: (...any) -> Node,
 	...: any
 ): (boolean, any)
-	local started = if owner.now.measured then host.clock_us() else nil
+	local started = if owner.now.measured then host.start_span("build", site) else nil
 	local ok, node = owner.run_in(scope, nil, nil, false, false, "setup", render, ...)
 	if ok then
 		ok, node = owner.run_in(scope, nil, nil, false, false, "setup", take, node, what, render)

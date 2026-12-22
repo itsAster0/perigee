@@ -226,6 +226,8 @@ impl Watch {
             // This runs so often that a second look at the clock would show.
             let now_us = self.clock.monotonic_us();
             if self.is_out_of_time(now_us / 1_000) {
+                // The last chance to see what took so long.
+                self.sample(lua, now_us);
                 self.fail(Breach::Time);
             } else {
                 self.maybe_collect(lua);

@@ -43,6 +43,7 @@ const OP_SET_DISPLAY_SCALE: i64 = 21;
 const OP_HAS_COMPONENT: i64 = 22;
 const OP_CLOCK_US: i64 = 23;
 const OP_SPAN: i64 = 24;
+const OP_START_SPAN: i64 = 25;
 
 /// Persistent wrappers installed once per VM on `@perigee/ui`. Hot UI tree operations forward
 /// to dedicated typed scoped closures in `slot[2..=8]` (no `MultiValue` boxing); infrequent
@@ -75,6 +76,7 @@ t.wall_ms = function() return slot[1](20) end
 t.set_display_scale = function(factor) return slot[1](21, factor) end
 t.has_component = function(name) return slot[1](22, name) end
 t.clock_us = function() return slot[1](23) end
+t.start_span = function(kind, site) return slot[1](25, kind, site) end
 t.span = function(kind, site, started_us, wait_us, code) return slot[1](24, kind, site, started_us, wait_us, code) end
 "#;
 
@@ -90,11 +92,49 @@ pub struct HostTable {
     table: Table,
     slot: Table,
     components: Arc<ComponentTable>,
+    open_spans: OpenSpans,
 }
 
 impl HostTable {
     pub fn table(&self) -> Table {
         self.table.clone()
+    }
+
+    /// Ends a turn. If it `failed`, whatever still ran fails with it, the innermost first: a
+    /// stopped script can't report that itself.
+    pub fn end_spans(&self, failed: Option<FaultCode>, host: &mut dyn Host) {
+        let mut open = self.open_spans.0.take();
+        let Some(code) = failed else { return };
+        while let Some(span) = open.pop() {
+            host.span(ScriptSpan {
+                kind: span.kind,
+                name: site_name(&span.site),
+                started_us: span.started_us,
+                wait_us: 0,
+                fault: Some(code),
+            });
+        }
+    }
+}
+
+/// The measured work that runs right now, from the outermost.
+#[derive(Default)]
+struct OpenSpans(RefCell<Vec<OpenSpan>>);
+
+struct OpenSpan {
+    kind: SpanKind,
+    site: LuaValue,
+    started_us: u64,
+}
+
+impl OpenSpans {
+    /// What a span contains is over as well: a task that waits leaves its own behind. One that
+    /// began in an earlier turn isn't here.
+    fn close(&self, kind: SpanKind, site: &LuaValue) {
+        let mut open = self.0.borrow_mut();
+        if let Some(at) = (open.iter()).rposition(|it| it.kind == kind && it.site == *site) {
+            open.truncate(at);
+        }
     }
 }
 
@@ -162,6 +202,7 @@ pub fn table(
         table,
         slot,
         components,
+        open_spans: OpenSpans::default(),
     })
 }
 
@@ -188,6 +229,11 @@ fn location(lua: &Lua, function: Option<Function>) -> mlua::Result<Option<String
         }
     }
     Ok(None)
+}
+
+fn span_kind(lua: &Lua, args: &mut MultiValue) -> mlua::Result<SpanKind> {
+    let kind = next_arg::<mlua::String>(lua, args)?;
+    SpanKind::named(&kind.to_str()?).ok_or_else(|| Error::runtime("no such kind of span"))
 }
 
 /// `main.luau:12 load` for a function, and the name itself for a name.
@@ -285,11 +331,12 @@ fn set_host_prop(
 fn dispatch_host(
     lua: &Lua,
     host: &RefCell<&mut dyn Host>,
-    components: &ComponentTable,
+    host_table: &HostTable,
     declared: &Rc<RefCell<BTreeSet<String>>>,
     debug: bool,
     mut args: MultiValue,
 ) -> mlua::Result<MultiValue> {
+    let components = &host_table.components;
     let op = next_arg::<i64>(lua, &mut args)?;
     match op {
         OP_OPEN_OWNER => {
@@ -460,18 +507,28 @@ fn dispatch_host(
         }
         OP_WALL_MS => (host.borrow().wall_ms() as f64).into_lua_multi(lua),
         OP_CLOCK_US => (host.borrow().clock_us() as f64).into_lua_multi(lua),
+        OP_START_SPAN => {
+            let kind = span_kind(lua, &mut args)?;
+            let site = args.pop_front().unwrap_or(LuaValue::Nil);
+            let started_us = host.borrow().clock_us();
+            host_table.open_spans.0.borrow_mut().push(OpenSpan {
+                kind,
+                site,
+                started_us,
+            });
+            (started_us as f64).into_lua_multi(lua)
+        }
         OP_SPAN => {
-            let kind = next_arg::<mlua::String>(lua, &mut args)?;
+            let kind = span_kind(lua, &mut args)?;
             let site = args.pop_front().unwrap_or(LuaValue::Nil);
             let started = next_arg::<f64>(lua, &mut args)?;
             let wait = next_arg::<f64>(lua, &mut args)?;
             let code = next_arg::<Option<mlua::String>>(lua, &mut args)?;
-            let kind = SpanKind::named(&kind.to_str()?)
-                .ok_or_else(|| Error::runtime("no such kind of span"))?;
             let fault = match code {
                 Some(code) => FaultCode::named(&code.to_str()?),
                 None => None,
             };
+            host_table.open_spans.close(kind, &site);
             host.borrow_mut().span(ScriptSpan {
                 kind,
                 name: site_name(&site),
@@ -607,7 +664,7 @@ pub fn with_host(
         let g1 = gate.clone();
         let declared = declared.clone();
         let dispatcher = scope.create_function(move |lua, args: MultiValue| {
-            g1.serve(|| dispatch_host(lua, host, components, &declared, debug, args))
+            g1.serve(|| dispatch_host(lua, host, host_table, &declared, debug, args))
         })?;
         let g2 = gate.clone();
         let set_fn =

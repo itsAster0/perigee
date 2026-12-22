@@ -93,9 +93,14 @@ export type Host = {
 		pause_when_detached: boolean?
 	) -> (number?, string?, string?),
 	read wall_ms: () -> number,
-	-- While spans are measured: the clock, and a span that ends now. `site` is its function or its
-	-- name, and `code` says why it failed.
+	-- While spans are measured: the clock, a span that starts now and one that ends now. `site` is
+	-- its function or its name, and `code` says why it failed. If the turn is stopped, the engine
+	-- ends what is open.
 	read clock_us: () -> number,
+	read start_span: (
+		kind: "build" | "event" | "effect" | "task" | "subscription" | "custom",
+		site: any
+	) -> number,
 	read span: (
 		kind: "build" | "event" | "effect" | "task" | "subscription" | "custom",
 		site: any,

@@ -568,6 +568,9 @@ function returns, may wait in a task, and costs next to nothing when nobody meas
 local marks = ui.span("parse_marks", function() return parse(body) end)
 ```
 
+When a script runs too long or out of memory, the engine stops it and everything that was running
+counts as failed. So the report names the code next to the fault, also in runs without details.
+
 ### Settings
 
 Every run of a debug build gets details, and 1 of 100 runs of a release build. Change that in code

@@ -372,7 +372,7 @@ local function step_task(task: TaskRecord, ...: any)
 	now.untracked = true
 	current_task = task
 
-	local resumed = if now.measured then host.clock_us() else nil
+	local resumed = if now.measured then host.start_span("task", task.fn) else nil
 	local since = task.yielded_us
 	local waited = if resumed and since then math.max(0, resumed - since) else 0
 	task.waited_us += waited
@@ -440,7 +440,7 @@ local function span<T>(name: string, fn: () -> T): T
 	local now = owner.now
 	local task = current_task
 	local mine = task ~= nil and coroutine.running() == task.thread
-	local started = host.clock_us()
+	local started = host.start_span("custom", name)
 	local waited = if task and mine then task.waited_us else 0
 	local ok, result
 	if mine then

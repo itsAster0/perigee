@@ -5,6 +5,8 @@
 mod common;
 
 use common::{Screen, setup};
+use perigee_test::ManualClock;
+use perigee_types::error::FaultCode;
 
 fn measured(body: &str) -> Screen {
     let mut screen = Screen::new(true);
@@ -127,4 +129,86 @@ fn pages_are_named_after_their_route() {
     let spans = screen.spans();
     assert!(spans.contains(&"build nav.item".into()), "{spans:?}");
     assert!(!spans.iter().any(|span| span.contains("private")));
+}
+
+/// A mounted screen whose turns end after a while, however little they do.
+fn rushed(body: &str) -> Screen {
+    let mut screen = Screen::with_clock(true, ManualClock::ticking(1));
+    screen.measure(true);
+    if let Err(fault) = screen.start(&[("main.luau", &setup(body))]) {
+        panic!("{}", fault.diagnostic.message());
+    }
+    screen.spans();
+    screen
+}
+
+#[test]
+fn a_stopped_turn_names_everything_that_was_running() {
+    let mut screen = rushed(
+        r#"
+        local on, set_on = ui.signal(false)
+        local function forever()
+            ui.span("finished", function() return nil end)
+            ui.span("parse", function()
+                -- Catching the end of the turn doesn't help.
+                while true do pcall(function() while true do end end) end
+            end)
+        end
+        local function details()
+            forever()
+            return ui.Text({ text = "never" })
+        end
+        return ui.View({
+            ui.Button({ label = "go", on_press = function() set_on(true) end }),
+            ui.Show({ when = on, render = details }),
+        })"#,
+    );
+    let fault = screen.try_press("go").expect_err("it never ends");
+    assert_eq!(fault.fault.code, FaultCode::Deadline);
+    assert_eq!(
+        screen.spans(),
+        [
+            "event main.luau:15 on_press",
+            "custom finished",
+            "custom parse deadline",
+            "build main.luau:10 details deadline",
+        ]
+    );
+}
+
+#[test]
+fn a_task_that_waited_is_named_too() {
+    let mut screen = rushed(
+        r#"
+        ui.spawn(function()
+            ui.span("load", function() ui.await(ui.sleep(5)) end)
+            while true do end
+        end)
+        return ui.View({})"#,
+    );
+    let fault = screen.advance(10).expect_err("it never ends");
+    assert_eq!(fault.fault.code, FaultCode::Deadline);
+    assert_eq!(
+        screen.spans(),
+        ["custom load waited 5", "task main.luau:2 deadline"]
+    );
+}
+
+#[test]
+fn a_script_without_memory_is_named_and_nothing_is_without_measuring() {
+    const GROW: &str = r#"
+        local kept = {}
+        local function grow()
+            while true do table.insert(kept, table.create(10000, 1)) end
+        end
+        return ui.Button({ label = "go", on_press = grow })"#;
+    let mut screen = measured(GROW);
+    screen.spans();
+    let fault = screen.try_press("go").expect_err("it needs too much");
+    assert_eq!(fault.fault.code, FaultCode::Limit);
+    assert_eq!(screen.spans(), ["event main.luau:3 grow limit"]);
+
+    let mut screen = Screen::of(GROW);
+    assert!(screen.try_press("go").is_err());
+    assert!(screen.spans().is_empty());
 }
