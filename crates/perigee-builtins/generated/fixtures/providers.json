@@ -1833,7 +1833,7 @@
           ],
           "component": "@perigee/image",
           "design": "@fixture/design",
-          "fingerprint": "52b0b428b69dbcea",
+          "fingerprint": "361f4bd4298d216d",
           "id": "@perigee/image-fixture",
           "variants": []
         }
@@ -1847,7 +1847,7 @@
             ],
             "component": "@perigee/image",
             "design": "@fixture/design",
-            "fingerprint": "52b0b428b69dbceb",
+            "fingerprint": "361f4bd4298d216c",
             "id": "@perigee/image-fixture",
             "variants": []
           },
@@ -1858,7 +1858,7 @@
             "behaviors": [],
             "component": "@perigee/image",
             "design": "@fixture/design",
-            "fingerprint": "52b0b428b69dbcea",
+            "fingerprint": "361f4bd4298d216d",
             "id": "@perigee/image-fixture",
             "variants": []
           },

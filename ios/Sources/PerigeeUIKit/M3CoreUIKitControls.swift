@@ -4,8 +4,12 @@ import Foundation
 import PerigeeAPI
 import UIKit
 
-/// Standard icon name -> SF Symbol mapper (outlined + filled variants) shared across
-/// `PerigeeIconView`, `PerigeeIconButtonView`, `PerigeeChipView`, `PerigeeFabView`, and `PerigeeTabsView`.
+/// Icon images shared across `PerigeeIconView`, `PerigeeIconButtonView`, `PerigeeChipView`,
+/// `PerigeeFabView`, and `PerigeeTabsView`.
+///
+/// A name resolves to the app's own icon, then to a built-in Lucide glyph (the same paths the Android
+/// renderer draws), then to an SF Symbol. The point size is the whole viewBox, as in Lucide, so a glyph
+/// is never inset further than its own margin.
 public enum PerigeeIcons {
     private struct CustomSvgIcon: Sendable {
         let pathData: String
@@ -25,7 +29,7 @@ public enum PerigeeIcons {
         filledPathData: String? = nil,
         fillOnly: Bool = false
     ) {
-        let key = normalize(name)
+        let key = canonicalName(name)
         customLock.lock()
         customIcons[key] = CustomSvgIcon(
             pathData: pathData,
@@ -37,7 +41,7 @@ public enum PerigeeIcons {
     }
 
     public static func unregisterSvgPath(name: String) {
-        let key = normalize(name)
+        let key = canonicalName(name)
         customLock.lock()
         customIcons.removeValue(forKey: key)
         customLock.unlock()
@@ -55,6 +59,33 @@ public enum PerigeeIcons {
             .replacingOccurrences(of: "_", with: "-")
     }
 
+    /// The name an alias stands for. The Android renderer has the same table.
+    internal static func canonicalName(_ raw: String) -> String {
+        let name = normalize(raw)
+        switch name {
+        case "+", "add": return "plus"
+        case "close": return "x"
+        case "done": return "check"
+        case "person": return "user"
+        case "notifications": return "bell"
+        case "back": return "arrow-left"
+        case "forward": return "arrow-right"
+        case "compose", "square-pen": return "edit"
+        case "delete": return "trash"
+        case "visibility": return "eye"
+        case "visibility-off": return "eye-off"
+        case "warning", "circle-alert": return "alert-circle"
+        case "more", "more-horizontal": return "ellipsis"
+        case "more-vertical": return "ellipsis-vertical"
+        case "refresh": return "refresh-cw"
+        case "flask": return "flask-conical"
+        case "house": return "home"
+        case "funnel": return "filter"
+        default: return name
+        }
+    }
+
+    /// The SF Symbol closest to a standard icon name, for native controls that take a symbol name.
     public static func sfSymbolName(for raw: String, filled: Bool) -> String? {
         let norm = normalize(raw)
         let pair: (outline: String, fill: String)? = switch norm {
@@ -172,31 +203,6 @@ public enum PerigeeIcons {
         return filled ? pair.fill : pair.outline
     }
 
-    private static let builtinLucideSvgPaths: [String: String] = [
-        "circle-user": "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z M15 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z M7 20.662V19a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v1.662",
-        "calendar-range": "M8 2v4 M16 2v4 M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M3 10h18 M17 14h-6 M13 18H7 M7 14h.01 M17 18h.01",
-        "bell-ring": "M10.268 21a2 2 0 0 0 3.464 0 M22 8c0-2.3-.8-4.3-2-6 M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326 M4 2C2.8 3.7 2 5.7 2 8",
-        "calendar-check": "M8 2v4 M16 2v4 M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M3 10h18 M9 16l2 2 4-4",
-        "wrench": "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z",
-        "refresh-ccw": "M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8 M3 3v5h5 M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16 M16 16h5v5",
-        "refresh-cw": "M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8 M21 3v5h-5 M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16 M8 16H3v5",
-        "bug": "M8 2l1.88 1.88 M14.12 3.88L16 2 M9 7.13v-1a3.003 3.003 0 1 1 6 0v1 M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6 M12 20v-9 M6.53 9C4.6 8.8 3 7.1 3 5 M6 13H2 M3 21c0-2.1 1.7-3.9 3.8-4 M20.97 5c0 2.1-1.6 3.8-3.5 4 M22 13h-4 M17.2 17c2.1.1 3.8 1.9 3.8 4",
-        "sun-moon": "M12 8a2.83 2.83 0 0 0 4 4 4 4 0 1 1-4-4 M12 2v2 M12 20v2 M4.9 4.9l1.4 1.4 M17.7 17.7l1.4 1.4 M2 12h2 M20 12h2 M6.3 17.7l-1.4 1.4 M19.1 4.9l-1.4 1.4",
-        "vibrate": "M2 8l2 2-2 2 2 2-2 2 M22 8l-2 2 2 2-2 2 2 2 M9 5h6a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z",
-        "zoom-in": "M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z M21 21l-4.35-4.35 M11 8v6 M8 11h6",
-        "sliders-horizontal": "M21 4h-7 M10 4H3 M21 12h-9 M8 12H3 M21 20h-5 M12 20H3 M14 2v4 M8 10v4 M16 18v4",
-        "github": "M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4 M9 18c-4.51 2-5-2-7-2",
-        "instagram": "M7 2h10a5 5 0 0 1 5 5v10a5 5 0 0 1-5 5H7a5 5 0 0 1-5-5V7a5 5 0 0 1 5-5Z M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37Z M17.5 6.5h.01",
-        "radio": "M4.9 19.1C1 15.2 1 8.8 4.9 4.9 M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5 M14 12a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5 M19.1 4.9C23 8.8 23 15.1 19.1 19",
-        "bell-off": "M10.268 21a2 2 0 0 0 3.464 0 M17 17H4a1 1 0 0 1-.74-1.673C4.59 13.956 6 12.499 6 8a6 6 0 0 1 .258-1.742 M2 2l20 20 M8.668 3.01A6 6 0 0 1 18 8c0 2.687.77 4.653 1.707 6.05",
-        "calendar-sync": "M11 10v4h4 M11 14l1.535-1.605a5 5 0 0 1 8 1.5 M16 2v4 M21 18l-1.535 1.605a5 5 0 0 1-8-1.5 M21 22v-4h-4 M21 8.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4.3 M3 10h4 M8 2v4",
-        "hash": "M4 9h16 M4 15h16 M10 3L8 21 M16 3l-2 18",
-        "award": "M15.477 12.89l1.515 8.526a.5.5 0 0 1-.81.47l-3.58-2.687a1 1 0 0 0-1.197 0l-3.586 2.686a.5.5 0 0 1-.81-.469l1.514-8.526 M18 8a6 6 0 1 1-12 0 6 6 0 0 1 12 0Z",
-        "at-sign": "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8",
-        "inbox": "M22 12h-6l-2 3h-4l-2-3H2 M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z",
-        "rotate-cw": "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8 M21 3v5h-5",
-    ]
-
     public static func hasInlineFilledVariant(_ svgPathData: String) -> Bool {
         svgPathData.contains("::")
     }
@@ -231,7 +237,7 @@ public enum PerigeeIcons {
         let chosen = (filled ? filledPath : nil) ?? outlinePath
         guard !chosen.isEmpty else { return nil }
         return renderSvgIcon(
-            pathData: chosen,
+            outline: [chosen],
             viewBoxSize: viewBoxSize,
             pointSize: pointSize,
             filled: filled && !fillOnly,
@@ -241,51 +247,81 @@ public enum PerigeeIcons {
 
     @MainActor
     public static func uiImage(named raw: String, filled: Bool = false, pointSize: CGFloat = 20) -> UIImage? {
-        let key = normalize(raw)
+        let key = canonicalName(raw)
         customLock.lock()
         let custom = customIcons[key]
         customLock.unlock()
         if let custom {
             let d = (filled ? custom.filledPathData : nil) ?? custom.pathData
-            if let img = renderSvgIcon(pathData: d, viewBoxSize: custom.viewBoxSize, pointSize: pointSize, filled: filled, fillOnly: custom.fillOnly) {
+            if let img = renderSvgIcon(
+                outline: [d],
+                viewBoxSize: custom.viewBoxSize,
+                pointSize: pointSize,
+                filled: filled,
+                fillOnly: custom.fillOnly
+            ) {
                 return img
             }
         }
+        if let img = builtinImage(key, filled: filled, pointSize: pointSize) { return img }
         let config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: filled ? .semibold : .regular)
         if let mapped = sfSymbolName(for: raw, filled: filled),
            let img = UIImage(systemName: mapped, withConfiguration: config)
         {
             return img
         }
-        if let lucidePath = builtinLucideSvgPaths[key],
-           let img = renderSvgIcon(pathData: lucidePath, viewBoxSize: 24, pointSize: pointSize, filled: false, fillOnly: false)
-        {
-            return img
-        }
         return UIImage(systemName: raw, withConfiguration: config)
     }
 
+    @MainActor private static let builtinImages = NSCache<NSString, UIImage>()
+
+    @MainActor
+    private static func builtinImage(_ key: String, filled: Bool, pointSize: CGFloat) -> UIImage? {
+        guard let outline = LucideIcons.paths[key] else { return nil }
+        // An icon without filled areas keeps its outline when selected.
+        let fills = filled ? LucideIcons.fills[key] ?? [] : []
+        let cacheKey = "\(key)|\(!fills.isEmpty)|\(pointSize)" as NSString
+        if let cached = builtinImages.object(forKey: cacheKey) { return cached }
+        let image = renderSvgIcon(outline: outline, fills: fills, viewBoxSize: 24, pointSize: pointSize)
+        if let image { builtinImages.setObject(image, forKey: cacheKey) }
+        return image
+    }
+
+    /// Lucide's stroke width in its 24x24 box.
+    private static let stroke: CGFloat = 2
+
+    /// Draws `outline` over `fills`. Each string is its own SVG element, so it starts from the origin.
     @MainActor
     private static func renderSvgIcon(
-        pathData: String,
+        outline: [String],
+        fills: [LucideFill] = [],
         viewBoxSize: CGFloat,
         pointSize: CGFloat,
-        filled: Bool,
-        fillOnly: Bool
+        filled: Bool = false,
+        fillOnly: Bool = false
     ) -> UIImage? {
         let side = max(8, pointSize)
-        let scale = side / max(1, viewBoxSize)
-        let cgPath = parseSvgCGPath(pathData, scale: scale)
-        if cgPath.isEmpty { return nil }
+        func combined(_ elements: [String], scale: CGFloat) -> CGPath {
+            let path = CGMutablePath()
+            for element in elements { path.addPath(SvgPath(element, scale: scale).path) }
+            return path
+        }
+        let path = combined(outline, scale: side / max(1, viewBoxSize))
+        if path.isEmpty { return nil }
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side))
         let img = renderer.image { ctx in
             let cg = ctx.cgContext
+            for fill in fills {
+                cg.setFillColor(UIColor.black.withAlphaComponent(CGFloat(fill.alpha)).cgColor)
+                cg.addPath(combined(fill.paths, scale: side / 24))
+                cg.fillPath(using: .evenOdd)
+            }
             cg.setStrokeColor(UIColor.black.cgColor)
             cg.setFillColor(UIColor.black.cgColor)
             cg.setLineCap(.round)
             cg.setLineJoin(.round)
-            cg.setLineWidth(max(1.4, 2.0 * scale))
-            cg.addPath(cgPath)
+            cg.setLineWidth(stroke * side / 24)
+            cg.addPath(path)
             if fillOnly {
                 cg.fillPath()
             } else if filled {
@@ -297,283 +333,9 @@ public enum PerigeeIcons {
         return img.withRenderingMode(.alwaysTemplate)
     }
 
-    internal static func parseSvgCGPath(_ data: String, scale: CGFloat) -> CGPath {
-        let path = CGMutablePath()
-        let chars = Array(data.unicodeScalars)
-        let n = chars.count
-        var i = 0
-        var cmd: UnicodeScalar = "\0"
-        var cx: CGFloat = 0
-        var cy: CGFloat = 0
-        var startX: CGFloat = 0
-        var startY: CGFloat = 0
-        var lastCtrlX: CGFloat = 0
-        var lastCtrlY: CGFloat = 0
-        var lastCmd: UnicodeScalar = "\0"
-
-        func skipSep() {
-            while i < n && (CharacterSet.whitespacesAndNewlines.contains(chars[i]) || chars[i] == ",") {
-                i += 1
-            }
-        }
-
-        func nextFlag() -> Bool? {
-            skipSep()
-            guard i < n else { return nil }
-            let ch = chars[i]
-            if ch == "0" {
-                i += 1
-                return false
-            }
-            if ch == "1" {
-                i += 1
-                return true
-            }
-            return nil
-        }
-
-        func nextFloat() -> CGFloat? {
-            skipSep()
-            guard i < n else { return nil }
-            let start = i
-            if chars[i] == "+" || chars[i] == "-" { i += 1 }
-            var digits = false
-            while i < n && chars[i] >= "0" && chars[i] <= "9" {
-                digits = true; i += 1
-            }
-            if i < n && chars[i] == "." {
-                i += 1
-                while i < n && chars[i] >= "0" && chars[i] <= "9" {
-                    digits = true; i += 1
-                }
-            }
-            guard digits else { i = start; return nil }
-            let s = String(String.UnicodeScalarView(chars[start..<i]))
-            return Double(s).map { CGFloat($0) }
-        }
-
-        while i < n {
-            skipSep()
-            if i >= n { break }
-            let ch = chars[i]
-            if CharacterSet.letters.contains(ch) {
-                cmd = ch
-                i += 1
-            } else if cmd == "\0" {
-                break
-            }
-            switch cmd {
-            case "M", "m":
-                guard let x = nextFloat(), let y = nextFloat() else { return path }
-                cx = (cmd == "m") ? cx + x : x
-                cy = (cmd == "m") ? cy + y : y
-                startX = cx; startY = cy
-                path.move(to: CGPoint(x: cx * scale, y: cy * scale))
-                lastCmd = cmd
-                cmd = (cmd == "m") ? "l" : "L"
-            case "L", "l":
-                guard let x = nextFloat(), let y = nextFloat() else { return path }
-                cx = (cmd == "l") ? cx + x : x
-                cy = (cmd == "l") ? cy + y : y
-                path.addLine(to: CGPoint(x: cx * scale, y: cy * scale))
-                lastCmd = cmd
-            case "H", "h":
-                guard let x = nextFloat() else { return path }
-                cx = (cmd == "h") ? cx + x : x
-                path.addLine(to: CGPoint(x: cx * scale, y: cy * scale))
-                lastCmd = cmd
-            case "V", "v":
-                guard let y = nextFloat() else { return path }
-                cy = (cmd == "v") ? cy + y : y
-                path.addLine(to: CGPoint(x: cx * scale, y: cy * scale))
-                lastCmd = cmd
-            case "C", "c":
-                guard let x1 = nextFloat(), let y1 = nextFloat(),
-                      let x2 = nextFloat(), let y2 = nextFloat(),
-                      let x = nextFloat(), let y = nextFloat() else { return path }
-                let rel = cmd == "c"
-                let ax1 = rel ? cx + x1 : x1, ay1 = rel ? cy + y1 : y1
-                let ax2 = rel ? cx + x2 : x2, ay2 = rel ? cy + y2 : y2
-                cx = rel ? cx + x : x; cy = rel ? cy + y : y
-                path.addCurve(
-                    to: CGPoint(x: cx * scale, y: cy * scale),
-                    control1: CGPoint(x: ax1 * scale, y: ay1 * scale),
-                    control2: CGPoint(x: ax2 * scale, y: ay2 * scale)
-                )
-                lastCtrlX = ax2; lastCtrlY = ay2; lastCmd = cmd
-            case "S", "s":
-                guard let x2 = nextFloat(), let y2 = nextFloat(),
-                      let x = nextFloat(), let y = nextFloat() else { return path }
-                let rel = cmd == "s"
-                let reflect = lastCmd == "C" || lastCmd == "c" || lastCmd == "S" || lastCmd == "s"
-                let ax1 = reflect ? 2 * cx - lastCtrlX : cx
-                let ay1 = reflect ? 2 * cy - lastCtrlY : cy
-                let ax2 = rel ? cx + x2 : x2, ay2 = rel ? cy + y2 : y2
-                cx = rel ? cx + x : x; cy = rel ? cy + y : y
-                path.addCurve(
-                    to: CGPoint(x: cx * scale, y: cy * scale),
-                    control1: CGPoint(x: ax1 * scale, y: ay1 * scale),
-                    control2: CGPoint(x: ax2 * scale, y: ay2 * scale)
-                )
-                lastCtrlX = ax2; lastCtrlY = ay2; lastCmd = cmd
-            case "Q", "q":
-                guard let x1 = nextFloat(), let y1 = nextFloat(),
-                      let x = nextFloat(), let y = nextFloat() else { return path }
-                let rel = cmd == "q"
-                let ax1 = rel ? cx + x1 : x1, ay1 = rel ? cy + y1 : y1
-                cx = rel ? cx + x : x; cy = rel ? cy + y : y
-                path.addQuadCurve(
-                    to: CGPoint(x: cx * scale, y: cy * scale),
-                    control: CGPoint(x: ax1 * scale, y: ay1 * scale)
-                )
-                lastCtrlX = ax1; lastCtrlY = ay1; lastCmd = cmd
-            case "T", "t":
-                guard let x = nextFloat(), let y = nextFloat() else { return path }
-                let rel = cmd == "t"
-                let reflect = lastCmd == "Q" || lastCmd == "q" || lastCmd == "T" || lastCmd == "t"
-                let ax1 = reflect ? 2 * cx - lastCtrlX : cx
-                let ay1 = reflect ? 2 * cy - lastCtrlY : cy
-                cx = rel ? cx + x : x; cy = rel ? cy + y : y
-                path.addQuadCurve(
-                    to: CGPoint(x: cx * scale, y: cy * scale),
-                    control: CGPoint(x: ax1 * scale, y: ay1 * scale)
-                )
-                lastCtrlX = ax1; lastCtrlY = ay1; lastCmd = cmd
-            case "A", "a":
-                guard let rx = nextFloat(), let ry = nextFloat(), let rot = nextFloat(),
-                      let largeArc = nextFlag(), let sweep = nextFlag(),
-                      let x = nextFloat(), let y = nextFloat() else { return path }
-                let rel = cmd == "a"
-                let tx = rel ? cx + x : x
-                let ty = rel ? cy + y : y
-                Self.appendSvgArcCubics(
-                    to: path,
-                    scale: scale,
-                    x1: Double(cx),
-                    y1: Double(cy),
-                    rxIn: Double(rx),
-                    ryIn: Double(ry),
-                    xAxisRotationDeg: Double(rot),
-                    largeArcFlag: largeArc,
-                    sweepFlag: sweep,
-                    x2: Double(tx),
-                    y2: Double(ty)
-                )
-                cx = tx; cy = ty
-                lastCtrlX = cx; lastCtrlY = cy; lastCmd = cmd
-            case "Z", "z":
-                path.closeSubpath()
-                cx = startX; cy = startY
-                lastCmd = cmd
-            default:
-                return path
-            }
-        }
-        return path
-    }
-
     /// Returns the bounding box of an SVG `d` path string in its own coordinate space (`scale = 1`).
     public static func svgPathBoundingBox(_ data: String) -> CGRect {
-        parseSvgCGPath(data, scale: 1.0).boundingBoxOfPath
-    }
-
-    /// Converts an SVG elliptical arc (W3C SVG 1.1 Appendix F.6.5 & F.6.6 endpoint-to-center
-    /// parameterization) into `<= 90°` cubic Bézier segments (`alpha = 4/3 * tan(dTheta / 4)`).
-    private static func appendSvgArcCubics(
-        to path: CGMutablePath,
-        scale: CGFloat,
-        x1: Double,
-        y1: Double,
-        rxIn: Double,
-        ryIn: Double,
-        xAxisRotationDeg: Double,
-        largeArcFlag: Bool,
-        sweepFlag: Bool,
-        x2: Double,
-        y2: Double
-    ) {
-        if abs(x1 - x2) < 1e-9 && abs(y1 - y2) < 1e-9 { return }
-        var rx = abs(rxIn)
-        var ry = abs(ryIn)
-        if rx < 1e-9 || ry < 1e-9 {
-            path.addLine(to: CGPoint(x: CGFloat(x2) * scale, y: CGFloat(y2) * scale))
-            return
-        }
-        let phi = xAxisRotationDeg.truncatingRemainder(dividingBy: 360.0) * .pi / 180.0
-        let cosPhi = cos(phi)
-        let sinPhi = sin(phi)
-
-        let dx2 = (x1 - x2) * 0.5
-        let dy2 = (y1 - y2) * 0.5
-        let x1p = cosPhi * dx2 + sinPhi * dy2
-        let y1p = -sinPhi * dx2 + cosPhi * dy2
-
-        let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry)
-        if lambda > 1.0 {
-            let s = sqrt(lambda)
-            rx *= s
-            ry *= s
-        }
-
-        let rx2 = rx * rx
-        let ry2 = ry * ry
-        let x1p2 = x1p * x1p
-        let y1p2 = y1p * y1p
-        let denom = rx2 * y1p2 + ry2 * x1p2
-        let numer = max(0.0, rx2 * ry2 - denom)
-        let coeff = (largeArcFlag == sweepFlag ? -1.0 : 1.0) * (denom > 1e-18 ? sqrt(numer / denom) : 0.0)
-        let cxp = coeff * (rx * y1p / ry)
-        let cyp = coeff * (-ry * x1p / rx)
-
-        let cx = cosPhi * cxp - sinPhi * cyp + (x1 + x2) * 0.5
-        let cy = sinPhi * cxp + cosPhi * cyp + (y1 + y2) * 0.5
-
-        func vectorAngle(_ ux: Double, _ uy: Double, _ vx: Double, _ vy: Double) -> Double {
-            let dot = ux * vx + uy * vy
-            let len = sqrt((ux * ux + uy * uy) * (vx * vx + vy * vy))
-            let cosA = len > 1e-18 ? max(-1.0, min(1.0, dot / len)) : 1.0
-            let angle = acos(cosA)
-            return (ux * vy - uy * vx < 0.0) ? -angle : angle
-        }
-
-        let ux = (x1p - cxp) / rx
-        let uy = (y1p - cyp) / ry
-        let vx = (-x1p - cxp) / rx
-        let vy = (-y1p - cyp) / ry
-
-        let theta1 = vectorAngle(1.0, 0.0, ux, uy)
-        var dTheta = vectorAngle(ux, uy, vx, vy)
-        if !sweepFlag && dTheta > 0.0 {
-            dTheta -= 2.0 * .pi
-        } else if sweepFlag && dTheta < 0.0 {
-            dTheta += 2.0 * .pi
-        }
-
-        let segments = max(1, Int(ceil(abs(dTheta) / (.pi * 0.5))))
-        let segDelta = dTheta / Double(segments)
-        let alpha = (4.0 / 3.0) * tan(segDelta * 0.25)
-
-        func mapPoint(_ ex: Double, _ ey: Double) -> CGPoint {
-            let px = cx + cosPhi * (rx * ex) - sinPhi * (ry * ey)
-            let py = cy + sinPhi * (rx * ex) + cosPhi * (ry * ey)
-            return CGPoint(x: CGFloat(px) * scale, y: CGFloat(py) * scale)
-        }
-
-        var angle = theta1
-        for seg in 0..<segments {
-            let nextAngle = angle + segDelta
-            let cos1 = cos(angle)
-            let sin1 = sin(angle)
-            let cos2 = cos(nextAngle)
-            let sin2 = sin(nextAngle)
-            let c1 = mapPoint(cos1 - alpha * sin1, sin1 + alpha * cos1)
-            let c2 = mapPoint(cos2 + alpha * sin2, sin2 - alpha * cos2)
-            let end = (seg == segments - 1)
-                ? CGPoint(x: CGFloat(x2) * scale, y: CGFloat(y2) * scale)
-                : mapPoint(cos2, sin2)
-            path.addCurve(to: end, control1: c1, control2: c2)
-            angle = nextAngle
-        }
+        SvgPath(data).path.boundingBoxOfPath
     }
 }
 
@@ -617,9 +379,9 @@ public final class PerigeeIconView: UIView {
         alpha = CGFloat(max(0, min(1, shared.opacity)))
         let size = CGFloat(max(8, min(256, props.size))) * displayScale
         let inlineImage = !props.path.isEmpty
-            ? PerigeeIcons.uiImage(svgPathData: props.path, filled: props.filled, pointSize: size * 0.85)
+            ? PerigeeIcons.uiImage(svgPathData: props.path, filled: props.filled, pointSize: size)
             : nil
-        if let img = inlineImage ?? PerigeeIcons.uiImage(named: props.name, filled: props.filled, pointSize: size * 0.85) {
+        if let img = inlineImage ?? PerigeeIcons.uiImage(named: props.name, filled: props.filled, pointSize: size) {
             imageView.image = img
             imageView.isHidden = false
             fallbackLabel.isHidden = true
@@ -719,7 +481,7 @@ public final class PerigeeIconButtonView: UIButton {
         isEnabled = !props.disabled
         alpha = props.disabled ? 0.45 : CGFloat(max(0, min(1, shared.opacity)))
         pressHandler = { emitter.emit(IconButtonCodec.onPress()) }
-        if let img = PerigeeIcons.uiImage(named: props.icon, filled: props.selected, pointSize: 20) {
+        if let img = PerigeeIcons.uiImage(named: props.icon, filled: props.selected, pointSize: 22) {
             setImage(img, for: .normal)
             setTitle(nil, for: .normal)
         } else {
@@ -975,7 +737,7 @@ public final class PerigeeChipView: UIView {
         mainButton.titleLabel?.font = UIFont.systemFont(ofSize: 14, weight: .medium)
         mainButton.titleLabel?.lineBreakMode = .byTruncatingTail
         mainButton.addAction(UIAction { [weak self] _ in self?.pressHandler?() }, for: .touchUpInside)
-        dismissButton.setImage(PerigeeIcons.uiImage(named: "x", filled: false, pointSize: 12), for: .normal)
+        dismissButton.setImage(PerigeeIcons.uiImage(named: "x", filled: false, pointSize: 14), for: .normal)
         dismissButton.addAction(UIAction { [weak self] _ in self?.dismissHandler?() }, for: .touchUpInside)
         addSubview(mainButton)
         addSubview(dismissButton)
@@ -1004,7 +766,7 @@ public final class PerigeeChipView: UIView {
         } else {
             leadIcon = props.icon
         }
-        if let icon = leadIcon, let img = PerigeeIcons.uiImage(named: icon, filled: props.selected, pointSize: 14) {
+        if let icon = leadIcon, let img = PerigeeIcons.uiImage(named: icon, filled: props.selected, pointSize: 16) {
             mainButton.setImage(img, for: .normal)
         } else {
             mainButton.setImage(nil, for: .normal)

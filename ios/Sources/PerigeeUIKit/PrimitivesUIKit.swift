@@ -72,7 +72,7 @@ public final class PerigeeCanvasView: UIView {
 
         let vbW = CGFloat(max(0.001, props.viewBoxW))
         let vbH = CGFloat(max(0.001, props.viewBoxH))
-        let rawPath = PerigeeIcons.parseSvgCGPath(props.path, scale: 1.0)
+        let rawPath = SvgPath(props.path).path
         var transform = CGAffineTransform(scaleX: b.width / vbW, y: b.height / vbH)
         let scaledPath = rawPath.copy(using: &transform) ?? rawPath
 

@@ -92,7 +92,7 @@ public final class PerigeeAppBarView: UIView {
         subtitleLabel.font = UIFont.preferredFont(forTextStyle: .footnote)
 
         navigationButton.isHidden = props.navigation.trimmingCharacters(in: .whitespaces).isEmpty
-        navigationButton.setImage(PerigeeIcons.uiImage(named: props.navigation, pointSize: 20), for: .normal)
+        navigationButton.setImage(PerigeeIcons.uiImage(named: props.navigation, pointSize: 24), for: .normal)
         navigationButton.accessibilityLabel = props.navigationLabel.isEmpty ? props.navigation : props.navigationLabel
 
         let icons = pipeList(props.actions).filter { !$0.isEmpty }
@@ -109,7 +109,7 @@ public final class PerigeeAppBarView: UIView {
         for (index, icon) in icons.enumerated() {
             let button = actionButtons[index]
             button.tag = index
-            button.setImage(PerigeeIcons.uiImage(named: icon, pointSize: 20), for: .normal)
+            button.setImage(PerigeeIcons.uiImage(named: icon, pointSize: 24), for: .normal)
             button.accessibilityLabel = index < labels.count && !labels[index].isEmpty ? labels[index] : icon
         }
         alpha = CGFloat(max(0, min(1, shared.opacity)))
@@ -204,7 +204,7 @@ public final class PerigeeButtonGroupView: UIView {
         super.init(frame: frame)
         contentContainer.clipsToBounds = true
         addSubview(contentContainer)
-        overflowButton.setImage(PerigeeIcons.uiImage(named: "more-vertical", pointSize: 20), for: .normal)
+        overflowButton.setImage(PerigeeIcons.uiImage(named: "more-vertical", pointSize: 24), for: .normal)
         overflowButton.layer.cornerRadius = 20
         overflowButton.isHidden = true
         overflowButton.addTarget(self, action: #selector(overflow), for: .touchUpInside)
@@ -407,7 +407,7 @@ public final class PerigeeFabMenuView: UIButton {
             button.setTitle(label, for: .normal)
             button.titleLabel?.font = UIFontMetrics(forTextStyle: .headline).scaledFont(for: .systemFont(ofSize: 16, weight: .medium))
             if index < icons.count, !icons[index].isEmpty {
-                button.setImage(PerigeeIcons.uiImage(named: icons[index], pointSize: 20), for: .normal)
+                button.setImage(PerigeeIcons.uiImage(named: icons[index], pointSize: 24), for: .normal)
             }
             button.backgroundColor = c.item
             button.tintColor = c.onItem

@@ -10,6 +10,7 @@ import dev.perigee.api.ComponentChoice
 import dev.perigee.api.ControllerLeaseRegistry
 import dev.perigee.api.Flow
 import dev.perigee.api.HandleLease
+import dev.perigee.api.Json
 import dev.perigee.api.Live
 import dev.perigee.api.NodeRecord
 import dev.perigee.api.Op
@@ -30,6 +31,7 @@ import dev.perigee.api.TypeRole
 import dev.perigee.api.handleKindHash
 import dev.perigee.builtins.generated.ButtonProps
 import dev.perigee.builtins.generated.ButtonVariant
+import dev.perigee.builtins.generated.ImageProps
 import dev.perigee.builtins.generated.ListProps
 import dev.perigee.builtins.generated.ScreenCodec
 import dev.perigee.builtins.generated.SheetCodec
@@ -221,9 +223,13 @@ class ViewRendererTest {
         assertEquals(700, custom.fontWeight)
         assertEquals(Flow.Rtl, custom.direction)
 
-        // Subpixel positioning flag matches Compose TextMotion.Static (SUBPIXEL on, LINEAR off).
+        // A span keeps the weight of the text around it unless it sets its own.
+        assertEquals(700, spanWeight(TextSpan("tilted", italic = true), custom))
+        assertEquals(600, spanWeight(TextSpan("strong", weight = 600), custom))
+
+        // Compose's TextMotion.Static: antialiased and hinted, neither SUBPIXEL nor LINEAR.
         assertTrue((PERIGEE_TEXT_PAINT_FLAGS and android.graphics.Paint.ANTI_ALIAS_FLAG) != 0)
-        assertTrue((PERIGEE_TEXT_PAINT_FLAGS and android.graphics.Paint.SUBPIXEL_TEXT_FLAG) != 0)
+        assertEquals(0, PERIGEE_TEXT_PAINT_FLAGS and android.graphics.Paint.SUBPIXEL_TEXT_FLAG)
         assertEquals(0, PERIGEE_TEXT_PAINT_FLAGS and android.graphics.Paint.LINEAR_TEXT_FLAG)
 
         // Centered CSS/Compose line box splits half-leading equally and never shrinks below font height.
@@ -1730,6 +1736,93 @@ class ViewRendererTest {
         assertFalse(isPointInFloatingPill(540f, 2390f, pillCustom, density = 3f))
     }
     @Test
+    fun image_sources_resolve_stored_file_ids_without_paths() {
+        assertEquals("f_01", ImageProps(file = "f_01").file)
+        assertEquals("", ImageProps(file = "f_01").source)
+        val stored = java.io.File.createTempFile("perigee-image", ".png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+        val empty = java.io.File.createTempFile("perigee-image", ".png")
+        val asked = ArrayList<String>()
+        try {
+            assertNull(PerigeeImageSources.resolve("f_01"), "nothing resolves before the host registers")
+            PerigeeImageSources.registerResolver { id ->
+                asked += id
+                when (id) {
+                    "f_01" -> stored
+                    "f_empty" -> empty
+                    "f_dir" -> stored.parentFile
+                    "f_throws" -> error("store closed")
+                    else -> null
+                }
+            }
+            assertEquals(stored, PerigeeImageSources.resolve("f_01"))
+            for (id in listOf("f_empty", "f_dir", "f_throws", "f_missing")) assertNull(PerigeeImageSources.resolve(id), id)
+            // Anything that could be a path never reaches the host.
+            asked.clear()
+            for (id in listOf("", "../f_01", "/data/f_01", "a.png", "a b", "f%2e", "\u00e9", "x".repeat(97))) {
+                assertNull(PerigeeImageSources.resolve(id), id)
+            }
+            assertTrue(asked.isEmpty(), "asked for $asked")
+            PerigeeImageSources.clearResolver()
+            assertNull(PerigeeImageSources.resolve("f_01"))
+        } finally {
+            PerigeeImageSources.clearResolver()
+            stored.delete()
+            empty.delete()
+        }
+
+        // `file` wins over `source`. A `perigee-file://` source names the same store.
+        assertEquals("f_01", PerigeeImageSources.storedId("hero", "f_01"))
+        assertEquals("f_02", PerigeeImageSources.storedId("perigee-file://f_02", null))
+        assertEquals("f_02", PerigeeImageSources.storedId(" Perigee-File://f_02", " "))
+        assertNull(PerigeeImageSources.storedId("hero", null))
+        assertNull(PerigeeImageSources.storedId("file:///data/a.png", null))
+
+        // Decoding is bounded: a photo is sampled down and an implausible size is refused.
+        assertEquals(1, PerigeeImageSources.sampleSize(2048, 1024))
+        assertEquals(2, PerigeeImageSources.sampleSize(4032, 3024))
+        assertEquals(3, PerigeeImageSources.sampleSize(100, 4097))
+        assertNull(PerigeeImageSources.sampleSize(0, 10))
+        assertNull(PerigeeImageSources.sampleSize(65_000, 65_000))
+    }
+
+    @Test
+    fun builtin_icons_are_lucide_paths_that_parse_completely() {
+        val vectors = Json.vectors("icons.json")
+        assertEquals(vectors.map { it["name"] as String }.toSet(), LucideIcons.paths.keys)
+        fun check(name: String, data: String): FloatArray {
+            val parsed = parseSvgPath(data)
+            assertTrue(parsed.complete, "$name stops early: $data")
+            assertEquals(0, parsed.degenerateArcs, "$name has an arc that draws nothing: $data")
+            val bounds = svgCommandsBounds(parsed.commands)
+            assertTrue(bounds.all { it in 0f..24f }, "$name leaves the 24x24 box: ${bounds.toList()}")
+            return bounds
+        }
+        for (icon in vectors) {
+            val name = icon["name"] as String
+            val paths = (icon["paths"] as List<*>).map { it as String }
+            assertEquals(paths, LucideIcons.paths.getValue(name), name)
+            assertTrue(ViewVectorIcons.isKnown(name), name)
+            val bounds = paths.map { check(name, it) }
+            val width = bounds.maxOf { it[2] } - bounds.minOf { it[0] }
+            val height = bounds.maxOf { it[3] } - bounds.minOf { it[1] }
+            // A chevron is the narrowest glyph and a minus the flattest. None is inset any further.
+            assertTrue(maxOf(width, height) >= 6f, "$name is empty or shrunk: $width x $height")
+
+            val fills = (icon["fills"] as List<*>).map { fill -> (fill as Map<*, *>)["paths"] as List<*> }
+            val drawn = LucideIcons.fills[name].orEmpty()
+            assertEquals(fills, drawn.map { it.paths.toList() }, name)
+            assertEquals(fills.isNotEmpty(), ViewVectorIcons.hasFilledVariant(name), name)
+            drawn.forEach { fill -> fill.paths.forEach { check(name, it) } }
+        }
+        // Names with their own Lucide glyph are never aliased to another icon.
+        for (name in LucideIcons.paths.keys) assertEquals(name, ViewVectorIcons.canonicalName(name))
+        // An arc back to its own start draws nothing.
+        assertEquals(1, parseSvgPath("M4 4a2 2 0 0 1 0 0").degenerateArcs)
+        assertFalse(parseSvgPath("M4 4L").complete)
+        assertFalse(parseSvgPath("M4 4H8Z5").complete, "a number after Z ends the path")
+    }
+
+    @Test
     fun material3_expressive_shapes_follow_the_official_polygons() {
         val shapes = Material3ExpressiveShapes
         fun lobes(outline: Material3ExpressiveShapes.Outline): Int {
@@ -1746,17 +1839,33 @@ class ViewRendererTest {
             }
             return count
         }
-        for (outline in listOf(
-            shapes.Circle, shapes.SoftBurst, shapes.Cookie9Sided, shapes.Cookie7Sided, shapes.Cookie4Sided,
-            shapes.Pentagon, shapes.Pill, shapes.Sunny, shapes.Oval, shapes.Clover4Leaf,
-        )) {
+        // Outline bounds and rotation diameter of `MaterialShapes` after `RoundedPolygon.normalized()`,
+        // measured from graphics-shapes 1.1.0 and material3 1.5.0-alpha22.
+        val official = listOf(
+            shapes.Circle to floatArrayOf(0.0081f, 0.0040f, 1.0000f, 0.9960f),
+            shapes.SoftBurst to floatArrayOf(0.0296f, 0.0082f, 0.9704f, 0.9918f),
+            shapes.Cookie12Sided to floatArrayOf(0.0103f, 0.0052f, 0.9897f, 0.9845f),
+            shapes.Cookie9Sided to floatArrayOf(0.0183f, 0.0142f, 0.9817f, 0.9676f),
+            shapes.Cookie7Sided to floatArrayOf(0.0267f, 0.0218f, 0.9733f, 0.9542f),
+            shapes.Cookie6Sided to floatArrayOf(0.0540f, 0.0227f, 0.9460f, 0.9773f),
+            shapes.Cookie4Sided to floatArrayOf(0.0622f, 0.0621f, 0.9381f, 0.9379f),
+            shapes.Pentagon to floatArrayOf(0.0141f, 0.0428f, 0.9859f, 0.9572f),
+            shapes.Pill to floatArrayOf(0f, 0f, 1f, 1f),
+            shapes.Sunny to floatArrayOf(0.0093f, 0.0062f, 0.9969f, 0.9938f),
+            shapes.Oval to floatArrayOf(0.0151f, 0.0151f, 0.9849f, 0.9849f),
+            shapes.Clover4Leaf to floatArrayOf(0.0281f, 0.0281f, 0.9719f, 0.9719f),
+            shapes.Clover8Leaf to floatArrayOf(0.0366f, 0.0366f, 0.9634f, 0.9634f),
+            shapes.Diamond to floatArrayOf(0.0848f, 0.0074f, 0.9152f, 1f),
+            shapes.Gem to floatArrayOf(0.0153f, 0.0001f, 0.9849f, 1f),
+            shapes.Flower to floatArrayOf(0f, 0f, 1f, 1f),
+            shapes.Burst to floatArrayOf(0.0010f, 0.0005f, 0.9990f, 0.9985f),
+            shapes.Heart to floatArrayOf(0.0169f, 0.0813f, 0.9831f, 0.9451f),
+        )
+        official.forEachIndexed { index, (outline, bounds) ->
             val xs = outline.points.filterIndexed { i, _ -> i % 2 == 0 }
             val ys = outline.points.filterIndexed { i, _ -> i % 2 == 1 }
-            assertTrue(xs.min() >= -1e-3f && ys.min() >= -1e-3f && xs.max() <= 1.001f && ys.max() <= 1.001f, "normalized to the unit square")
-            // RoundedPolygon.normalized() uses the cubic control-point box (`calculateBounds(approximate = true)`),
-            // so rounded curves sit slightly inside [0, 1] rather than touching 1.000.
-            val span = maxOf(xs.max() - xs.min(), ys.max() - ys.min())
-            assertTrue(span in 0.85f..1.001f, "control-point normalized span=$span out of expected range")
+            val drawn = listOf(xs.min(), ys.min(), xs.max(), ys.max())
+            drawn.forEachIndexed { edge, value -> assertEquals(bounds[edge], value, 0.002f, "shape $index edge $edge of $drawn") }
         }
         val cookie9Xs = shapes.Cookie9Sided.points.filterIndexed { i, _ -> i % 2 == 0 }
         val cookie9Ys = shapes.Cookie9Sided.points.filterIndexed { i, _ -> i % 2 == 1 }
@@ -1771,7 +1880,7 @@ class ViewRendererTest {
         // The pill runs along the diagonal: two far ends.
         assertEquals(2, lobes(shapes.Pill))
         // Rotation-safe scale and an overshooting morph spring that ends at rest.
-        assertTrue(shapes.IndeterminateScale in 0.7f..1f)
+        assertEquals(1f / 1.1553f, shapes.IndeterminateScale, 0.002f)
         val samples = (0..100).map { shapes.MorphInterpolator.getInterpolation(it / 100f) }
         assertTrue(samples.max() > 1f, "the morph spring overshoots")
         assertEquals(1f, samples.last(), 0.01f)
@@ -1913,6 +2022,11 @@ class ViewRendererTest {
         assertEquals(customHighest, roleTokens.surfaceContainerHighest)
         assertEquals(customOutline, roleTokens.outline)
         assertEquals(customOutlineVar, roleTokens.outlineVariant)
+        // A readable text colour as the ink would draw rims and dividers stronger than the outline.
+        val softLine = 0xFFC7C6C6.toInt()
+        val textInk = 0xFF464747.toInt()
+        assertEquals(softLine, quieterLine(outline = softLine, ink = textInk, surface = 0xFFFFFFFF.toInt()))
+        assertEquals(textInk, quieterLine(outline = softLine, ink = textInk, surface = 0xFF121414.toInt()))
         assertEquals(customTertiary, roleTokens.tertiaryContainer)
         assertEquals(customTertiaryInk, roleTokens.onTertiaryContainer)
 

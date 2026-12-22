@@ -736,7 +736,7 @@ class Material3ButtonView(context: Context) : View(context) {
             val startX = (w - totalW) * 0.5f
             ViewVectorIcons.draw(
                 canvas, props.icon, startX + iconPx * 0.5f, h * 0.5f, iconPx,
-                argbWithAlpha(colors.ink, disabledAlpha), props.checked, iconPaint, labelPaint, iconPath, rectF,
+                argbWithAlpha(colors.ink, disabledAlpha), props.checked, iconPaint, labelPaint, iconPath,
             )
             labelPaint.textAlign = Paint.Align.LEFT
             canvas.drawText(props.label, startX + iconPx + gap, baseline, labelPaint)

@@ -194,94 +194,10 @@ public enum SharedViewStyle {
         return min(CGFloat(requested), half)
     }
 
+    /// The Expressive `shape` stretched over `bounds`, or `nil` for a plain rounded rectangle.
     public static func organicShapePath(for shape: ShapeKind, in bounds: CGRect) -> CGPath? {
         guard bounds.width > 0, bounds.height > 0 else { return nil }
-        let cx = bounds.midX
-        let cy = bounds.midY
-        if shape == .oval {
-            let inset = CGRect(
-                x: bounds.minX,
-                y: bounds.minY + bounds.height * 0.18,
-                width: bounds.width,
-                height: bounds.height * 0.64
-            )
-            return UIBezierPath(ovalIn: inset).cgPath
-        }
-        if shape == .heart {
-            let path = CGMutablePath()
-            let samples = 96
-            for i in 0..<samples {
-                let t = (2.0 * Double.pi * Double(i)) / Double(samples)
-                let hx = 16.0 * pow(sin(t), 3.0)
-                let hy = -(13.0 * cos(t) - 5.0 * cos(2.0 * t) - 2.0 * cos(3.0 * t) - cos(4.0 * t))
-                let u = (hx / 34.0) + 0.5
-                let v = (hy / 34.0) + 0.46
-                let pt = CGPoint(x: bounds.minX + CGFloat(u) * bounds.width, y: bounds.minY + CGFloat(v) * bounds.height)
-                if i == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
-            }
-            path.closeSubpath()
-            return path
-        }
-        let params: (lobes: Int, innerRatio: Double, smooth: Double)
-        switch shape {
-        case .cookie12: params = (12, 0.84, 0.68)
-        case .cookie9: params = (9, 0.84, 0.65)
-        case .cookie7: params = (7, 0.78, 0.68)
-        case .cookie6: params = (6, 0.76, 0.68)
-        case .cookie4: params = (4, 0.72, 0.68)
-        case .sunny: params = (8, 0.80, 0.30)
-        case .clover4: params = (4, 0.66, 0.75)
-        case .clover8: params = (8, 0.72, 0.72)
-        case .softBurst: params = (10, 0.78, 0.35)
-        case .diamond: params = (4, 0.68, 0.25)
-        case .pentagon: params = (5, 0.82, 0.35)
-        case .gem: params = (6, 0.78, 0.30)
-        case .flower: params = (8, 0.74, 0.75)
-        case .burst: params = (12, 0.72, 0.20)
-        case .rect, .pill, .oval, .heart: return nil
-        }
-        let outer = 0.5
-        let inner = outer * params.innerRatio
-        let mid = (outer + inner) * 0.5
-        let amp = (outer - inner) * 0.5
-        let path = CGMutablePath()
-        let samples = 96
-        for i in 0..<samples {
-            let theta = (2.0 * Double.pi * Double(i)) / Double(samples) - Double.pi * 0.5
-            let wave = cos(Double(params.lobes) * theta)
-            let shaped: Double
-            if params.smooth >= 0.5 {
-                shaped = wave
-            } else {
-                let sharp = wave >= 0 ? pow(wave, 0.72) : -pow(-wave, 0.72)
-                shaped = wave * params.smooth * 2.0 + sharp * (1.0 - params.smooth * 2.0)
-            }
-            let r = mid + amp * shaped
-            let x = cx + CGFloat(r * cos(theta)) * bounds.width
-            let y = cy + CGFloat(r * sin(theta)) * bounds.height
-            if i == 0 {
-                path.move(to: CGPoint(x: x, y: y))
-            } else {
-                path.addLine(to: CGPoint(x: x, y: y))
-            }
-        }
-        path.closeSubpath()
-        return path
-    }
-
-    private static func circleSampledPath(in bounds: CGRect) -> CGPath {
-        let path = CGMutablePath()
-        let samples = 96
-        let cx = bounds.midX
-        let cy = bounds.midY
-        for i in 0..<samples {
-            let theta = (2.0 * Double.pi * Double(i)) / Double(samples) - Double.pi * 0.5
-            let x = cx + CGFloat(0.5 * cos(theta)) * bounds.width
-            let y = cy + CGFloat(0.5 * sin(theta)) * bounds.height
-            if i == 0 { path.move(to: CGPoint(x: x, y: y)) } else { path.addLine(to: CGPoint(x: x, y: y)) }
-        }
-        path.closeSubpath()
-        return path
+        return OrganicShape.named(shape)?.path(in: bounds)
     }
 
     private static func animatePathChange(
@@ -436,7 +352,7 @@ public enum SharedViewStyle {
             }
             let existingMask = view.layer.mask as? CAShapeLayer
             let previousPath: CGPath? = existingMask?.path
-                ?? (shared.transition != .none && view.layer.cornerRadius > 0 ? Self.circleSampledPath(in: view.bounds) : nil)
+                ?? (shared.transition != .none && view.layer.cornerRadius > 0 ? OrganicShape.circle.path(in: view.bounds) : nil)
             let mask = existingMask ?? CAShapeLayer()
             mask.frame = view.bounds
             if shared.transition != .none, previousPath != nil {

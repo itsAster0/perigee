@@ -659,12 +659,12 @@ open class PerigeeSearchBarView(context: Context) : ViewGroup(context) {
         val iconColor = argbWithAlpha(tokens.onSurfaceVariant, if (props.disabled) 0.38f else 1f)
         ViewVectorIcons.draw(
             canvas, "search", 26f * hostDensity, h * 0.5f, 20f * hostDensity, iconColor, false,
-            iconPaint, fallbackTextPaint, iconPath, rectF,
+            iconPaint, fallbackTextPaint, iconPath,
         )
         if (!editText.text.isNullOrEmpty() && !props.disabled) {
             ViewVectorIcons.draw(
                 canvas, "x", w - 22f * hostDensity, h * 0.5f, 18f * hostDensity, iconColor, false,
-                iconPaint, fallbackTextPaint, iconPath, rectF,
+                iconPaint, fallbackTextPaint, iconPath,
             )
         }
     }
@@ -895,7 +895,7 @@ open class PerigeeMenuView(context: Context) : View(context) {
                 ViewVectorIcons.draw(
                     canvas, iconName, cardRect.left + 26f * hostDensity, cy, 20f * hostDensity,
                     if (selected) colors.selectedInk else colors.iconInk, selected,
-                    iconPaint, textPaint, iconPath, rowRect,
+                    iconPaint, textPaint, iconPath,
                 )
                 textX = cardRect.left + 48f * hostDensity
             }
@@ -1103,11 +1103,11 @@ open class PerigeePickerView(context: Context) : View(context) {
         val iconColor = argbWithAlpha(tokens.onSurfaceVariant, fade)
         ViewVectorIcons.draw(
             canvas, iconName, 22f * hostDensity, h * 0.5f, 20f * hostDensity, iconColor, false,
-            iconPaint, valuePaint, iconPath, rectF,
+            iconPaint, valuePaint, iconPath,
         )
         ViewVectorIcons.draw(
             canvas, "chevron-down", w - 20f * hostDensity, h * 0.5f, 16f * hostDensity, iconColor, false,
-            iconPaint, valuePaint, iconPath, rectF,
+            iconPaint, valuePaint, iconPath,
         )
         val textX = 42f * hostDensity
         val maxW = (w - textX - 36f * hostDensity).coerceAtLeast(0f)
@@ -1273,7 +1273,7 @@ open class PerigeeNavRailView(context: Context) : PerigeeCanvasGroup(context) {
                 if (iconName != null) {
                     ViewVectorIcons.draw(
                         canvas, iconName, pillLeft + 24f * hostDensity, pillCy, 22f * hostDensity, ink, isSelected,
-                        iconPaint, labelPaint, iconPath, rectF,
+                        iconPaint, labelPaint, iconPath,
                     )
                     textX = pillLeft + 46f * hostDensity
                 }
@@ -1303,7 +1303,7 @@ open class PerigeeNavRailView(context: Context) : PerigeeCanvasGroup(context) {
                 if (iconName != null) {
                     ViewVectorIcons.draw(
                         canvas, iconName, cx, pillCy, 22f * hostDensity, iconInk, isSelected,
-                        iconPaint, labelPaint, iconPath, rectF,
+                        iconPaint, labelPaint, iconPath,
                     )
                 }
                 labelPaint.color = labelInk
@@ -1387,7 +1387,7 @@ class Material3NavRailView(context: Context) : PerigeeNavRailView(context) {
                 if (iconName != null) {
                     ViewVectorIcons.draw(
                         canvas, iconName, textX + 12f * d, pillCy, 24f * d, ink, isSelected,
-                        iconPaint, labelPaint, iconPath, rectF,
+                        iconPaint, labelPaint, iconPath,
                     )
                     textX += 24f * d + 8f * d
                 }
@@ -1416,7 +1416,7 @@ class Material3NavRailView(context: Context) : PerigeeNavRailView(context) {
                 if (iconName != null) {
                     ViewVectorIcons.draw(
                         canvas, iconName, cx, pillCy, 24f * d, iconInk, isSelected,
-                        iconPaint, labelPaint, iconPath, rectF,
+                        iconPaint, labelPaint, iconPath,
                     )
                 }
                 labelPaint.color = labelInk

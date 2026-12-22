@@ -206,12 +206,15 @@ internal fun spToPx(
 }
 
 /**
- * Default [Paint] flags for text measurement and drawing.
- * Matches Jetpack Compose `TextMotion.Static`: antialiased + subpixel positioning (no forced
- * linear-text scaling), keeping glyph advances consistent between measure and draw.
+ * Default [Paint] flags for text measurement and drawing, as Compose sets them for its default
+ * `TextMotion.Static`: antialiased and hinted, with neither `SUBPIXEL_TEXT_FLAG` nor
+ * `LINEAR_TEXT_FLAG`. `LINEAR_TEXT_FLAG` changes advance widths, so it can move a line break.
+ * Labels drawn straight onto a canvas use the same flags, so they measure like laid-out text.
  */
-internal const val PERIGEE_TEXT_PAINT_FLAGS: Int =
-    Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG
+internal const val PERIGEE_TEXT_PAINT_FLAGS: Int = Paint.ANTI_ALIAS_FLAG
+
+/** A paint with [PERIGEE_TEXT_PAINT_FLAGS] and Compose's font hinting, which a new paint may have off. */
+private fun newTextPaint(): TextPaint = TextPaint(PERIGEE_TEXT_PAINT_FLAGS).apply { hinting = Paint.HINTING_ON }
 
 /** Centered CSS/Compose-style line box metrics (`LineHeightStyle(Alignment.Center, Trim.None)`). */
 internal data class LineBoxMetrics(
@@ -295,7 +298,7 @@ internal data class TextPaintTemplateKey(
 
 private val textPaintTemplateCache = ConcurrentHashMap<TextPaintTemplateKey, TextPaint>(32)
 
-private val scratchTextPaintThreadLocal = ThreadLocal.withInitial { TextPaint(PERIGEE_TEXT_PAINT_FLAGS) }
+private val scratchTextPaintThreadLocal = ThreadLocal.withInitial { newTextPaint() }
 
 private fun textPaintTemplateKey(
     resolved: ResolvedTextStyle,
@@ -329,7 +332,7 @@ internal fun cachedTextPaintTemplate(
     displayMetrics: DisplayMetrics? = null,
     key: TextPaintTemplateKey = textPaintTemplateKey(resolved, density, fontScale, displayMetrics),
 ): TextPaint {
-    return textPaintTemplateCache[key] ?: TextPaint(PERIGEE_TEXT_PAINT_FLAGS).apply {
+    return textPaintTemplateCache[key] ?: newTextPaint().apply {
         this.density = density
         this.textSize = Float.fromBits(key.textSizeBits)
         this.color = 0xFF000000.toInt()
@@ -394,8 +397,13 @@ internal fun buildTextPaint(
     }
 }
 
+/** The weight [span] is drawn at. A span that only turns italic keeps the weight of the text around it. */
+internal fun spanWeight(span: TextSpan, style: ResolvedTextStyle): Int =
+    (span.weight ?: style.fontWeight).coerceIn(1, 1000)
+
 /**
- * Builds the [CharSequence] for measuring or drawing.
+ * Builds the [CharSequence] for measuring or drawing. A span that changes weight or slant stays in
+ * the typeface of [style].
  *
  * When [paintColor] is null (engine measurement), colours are omitted completely so colour-only
  * spans never invalidate measurement or cache keys. Single unstyled text without an explicit
@@ -403,6 +411,7 @@ internal fun buildTextPaint(
  */
 internal fun buildTextCharSequence(
     spans: List<TextSpan>,
+    style: ResolvedTextStyle,
     density: Float,
     fontScale: Float,
     displayMetrics: DisplayMetrics? = null,
@@ -429,8 +438,7 @@ internal fun buildTextCharSequence(
             builder.setSpan(AbsoluteSizeSpan(px, false), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         if (span.weight != null || span.italic) {
-            val weight = (span.weight ?: 400).coerceIn(1, 1000)
-            val tf = cachedTypeface(Typeface.DEFAULT, weight, span.italic)
+            val tf = cachedTypeface(style.typeface, spanWeight(span, style), span.italic)
             builder.setSpan(TypefaceSpan(tf), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
         val spanColor = span.color

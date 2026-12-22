@@ -313,9 +313,9 @@ public final class PerigeeListItemView: UIControl {
         supportingLabel.isHidden = props.supporting.isEmpty
         trailingLabel.text = props.trailingText
         trailingLabel.isHidden = props.trailingText.isEmpty
-        leadingImage.image = props.leadingIcon.isEmpty ? nil : PerigeeIcons.uiImage(named: props.leadingIcon, filled: props.selected, pointSize: 22)
+        leadingImage.image = props.leadingIcon.isEmpty ? nil : PerigeeIcons.uiImage(named: props.leadingIcon, filled: props.selected, pointSize: 24)
         leadingImage.isHidden = leadingImage.image == nil
-        trailingImage.image = props.trailingIcon.isEmpty ? nil : PerigeeIcons.uiImage(named: props.trailingIcon, filled: false, pointSize: 20)
+        trailingImage.image = props.trailingIcon.isEmpty ? nil : PerigeeIcons.uiImage(named: props.trailingIcon, filled: false, pointSize: 24)
         trailingImage.isHidden = trailingImage.image == nil
         applyTheme()
         SharedViewStyle.applyAccessibility(
@@ -574,7 +574,7 @@ public final class PerigeeNavigationDrawerView: UIView {
             b.tag = idx
             b.setTitle("  \(label)", for: .normal)
             if idx < icons.count, !icons[idx].isEmpty {
-                b.setImage(PerigeeIcons.uiImage(named: icons[idx], filled: label == props.selected, pointSize: 18), for: .normal)
+                b.setImage(PerigeeIcons.uiImage(named: icons[idx], filled: label == props.selected, pointSize: 22), for: .normal)
             } else {
                 b.setImage(nil, for: .normal)
             }
@@ -682,12 +682,12 @@ public final class PerigeeBottomAppBarView: UIView {
         for (idx, icon) in icons.enumerated() {
             let b = actionButtons[idx]
             b.tag = idx
-            b.setImage(PerigeeIcons.uiImage(named: icon, filled: false, pointSize: 20), for: .normal)
+            b.setImage(PerigeeIcons.uiImage(named: icon, filled: false, pointSize: 24), for: .normal)
             b.accessibilityLabel = idx < labels.count && !labels[idx].isEmpty ? labels[idx] : icon
         }
         fabButton.isHidden = props.fabIcon.isEmpty
         if !props.fabIcon.isEmpty {
-            fabButton.setImage(PerigeeIcons.uiImage(named: props.fabIcon, filled: false, pointSize: 22), for: .normal)
+            fabButton.setImage(PerigeeIcons.uiImage(named: props.fabIcon, filled: false, pointSize: 24), for: .normal)
             fabButton.accessibilityLabel = props.fabLabel.isEmpty ? props.fabIcon : props.fabLabel
         }
         applyTheme()

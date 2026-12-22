@@ -359,7 +359,6 @@ class PerigeeListItemView(context: Context) : View(context) {
                 iconPaint,
                 headlinePaint,
                 iconPath,
-                rectF,
             )
             textStart += iconSize + 16f * hostDensity
         }
@@ -376,7 +375,6 @@ class PerigeeListItemView(context: Context) : View(context) {
                 iconPaint,
                 headlinePaint,
                 iconPath,
-                rectF,
             )
             textEnd -= iconSize + 12f * hostDensity
         }
@@ -687,7 +685,7 @@ class PerigeeNavigationDrawerView(context: Context) : PerigeeCanvasGroup(context
             var tx = sheetLeft + 28f * hostDensity
             if (iconName.isNotEmpty()) {
                 val iconSz = 22f * hostDensity
-                ViewVectorIcons.draw(canvas, iconName, tx + iconSz * 0.5f, rowTop + rowH * 0.5f, iconSz, ink, selected, iconPaint, itemPaint, iconPath, rectF)
+                ViewVectorIcons.draw(canvas, iconName, tx + iconSz * 0.5f, rowTop + rowH * 0.5f, iconSz, ink, selected, iconPaint, itemPaint, iconPath)
                 tx += iconSz + 12f * hostDensity
             }
             itemPaint.color = ink
@@ -785,7 +783,6 @@ class PerigeeBottomAppBarView(context: Context) : View(context) {
                 iconPaint,
                 iconFillPaint,
                 iconPath,
-                fabRect,
             )
         }
         if (props.fabIcon.isNotEmpty()) {
@@ -807,7 +804,6 @@ class PerigeeBottomAppBarView(context: Context) : View(context) {
                 iconPaint,
                 iconFillPaint,
                 iconPath,
-                RectF(),
             )
         } else {
             fabRect.setEmpty()

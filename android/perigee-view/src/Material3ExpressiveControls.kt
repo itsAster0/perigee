@@ -1,13 +1,16 @@
 package dev.perigee.view
 
 import android.animation.ValueAnimator
+import android.annotation.TargetApi
 import android.content.Context
 import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.RenderNode
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.os.Build
@@ -57,6 +60,7 @@ import dev.perigee.builtins.generated.TextInputCodec
 import dev.perigee.builtins.generated.TextInputProps
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -232,11 +236,44 @@ internal fun resolveMaterial3TabActivePillStyle(
         )
     }
 
+private const val M3_TABS_BAR_ELEVATION_DP: Float = 10f
+
+/**
+ * A pill with the platform's own elevation shadow, as `Surface(shadowElevation)` draws it. It is a
+ * render node inside its view's drawing, because only the pill casts a shadow and not the view.
+ * API 29 and later, on hardware canvases.
+ */
+@TargetApi(Build.VERSION_CODES.Q)
+private class ElevatedCapsule {
+    private val node = RenderNode("perigee-tabs-bar")
+    private val outline = Outline()
+
+    fun draw(canvas: Canvas, bounds: RectF, elevationPx: Float, paint: Paint) {
+        val w = bounds.width()
+        val h = bounds.height()
+        node.setPosition(0, 0, ceil(w).toInt(), ceil(h).toInt())
+        node.elevation = elevationPx
+        outline.setRoundRect(0, 0, w.roundToInt(), h.roundToInt(), h / 2f)
+        outline.alpha = 1f
+        node.setOutline(outline)
+        node.beginRecording().drawRoundRect(0f, 0f, w, h, h / 2f, h / 2f, paint)
+        node.endRecording()
+        val save = canvas.save()
+        canvas.translate(bounds.left, bounds.top)
+        canvas.enableZ()
+        canvas.drawRenderNode(node)
+        canvas.disableZ()
+        canvas.restoreToCount(save)
+    }
+}
+
+internal fun tabsBarInteractive(barVisible: Boolean, tabCount: Int): Boolean = barVisible && tabCount > 0
+
 /**
  * Material 3 Expressive Floating Pill Navigation Bar:
  * - Centered `62dp` full-pill floating capsule (`14dp` horizontal margin, floating `10dp` above
  *   system navigation safe area) with `~96%`-alpha `surfaceContainerHigh` tonal fill, `1dp`
- *   `outlineVariant` hairline rim, and soft elevation shadow floating over scrolled content.
+ *   `outlineVariant` hairline rim, and the platform's `10dp` elevation shadow over scrolled content.
  * - Full-pill translucent active indicator (`5dp` inset) with a subtle `1dp` rim, driven by
  *   `MotionScheme.Expressive.FastSpatial` spring physics with subtle transition stretch and
  *   horizontal drag scrubbing across tabs.
@@ -300,7 +337,7 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
     internal val isPagerLinked: Boolean get() = props.linkPager
     internal val isExitAlwaysBarScroll: Boolean get() = props.barScroll == TabsBarScroll.ExitAlways && props.barVisible
 
-    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private var barNode: ElevatedCapsule? = null
     private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val indicatorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -308,11 +345,11 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
     private val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconPath = Path()
-    private val iconRect = RectF()
+    private val badgeRect = RectF()
     private val labelPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val badgeTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
     private val pillRect = RectF()
-    private val shadowRect = RectF()
+    private val rimRect = RectF()
     private val indicatorRect = RectF()
 
     init {
@@ -782,31 +819,28 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
         pillRect.set(capsule.left, capsule.top, capsule.right, capsule.bottom)
         val pillR = capsule.height / 2f
 
-        // Two-layer Android RenderNode 10dp elevation shadow (ambient halo + lower spot/key shadow)
-        // beneath the translucent elevated tonal floating capsule.
         val effectiveDark = theme.isEffectiveDark()
-        barPaint.color = argbWithAlpha(tokens.surfaceContainerHigh, 0.96f)
-        barPaint.setShadowLayer(
-            18f * hostDensity,
-            0f,
-            2f * hostDensity,
-            argbWithAlpha(0xFF000000.toInt(), if (effectiveDark) 0.28f else 0.10f),
-        )
-        canvas.drawRoundRect(pillRect, pillR, pillR, barPaint)
-        barPaint.setShadowLayer(
-            14f * hostDensity,
-            0f,
-            8f * hostDensity,
-            argbWithAlpha(0xFF000000.toInt(), if (effectiveDark) 0.42f else 0.20f),
-        )
-        canvas.drawRoundRect(pillRect, pillR, pillR, barPaint)
-        barPaint.clearShadowLayer()
+        barPaint.color = argbWithAlpha(tokens.surfaceContainerHigh, if (effectiveDark) 0.96f else 0.97f)
+        val elevated = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && canvas.isHardwareAccelerated
+        if (elevated) {
+            val capsuleNode = barNode ?: ElevatedCapsule().also { barNode = it }
+            capsuleNode.draw(canvas, pillRect, M3_TABS_BAR_ELEVATION_DP * hostDensity, barPaint)
+        } else {
+            barPaint.setShadowLayer(
+                M3_TABS_BAR_ELEVATION_DP * hostDensity,
+                0f,
+                4f * hostDensity,
+                argbWithAlpha(0xFF000000.toInt(), 0.2f),
+            )
+            canvas.drawRoundRect(pillRect, pillR, pillR, barPaint)
+            barPaint.clearShadowLayer()
+        }
 
         computeBorderGeometry(pillRect.width(), pillRect.height(), 1f * hostDensity, pillR)?.let { g ->
             rimPaint.color = argbWithAlpha(tokens.outlineVariant, if (effectiveDark) 0.55f else 0.65f)
             rimPaint.strokeWidth = g.strokeWidth
-            shadowRect.set(pillRect.left + g.left, pillRect.top + g.top, pillRect.left + g.right, pillRect.top + g.bottom)
-            canvas.drawRoundRect(shadowRect, g.cornerRadius, g.cornerRadius, rimPaint)
+            rimRect.set(pillRect.left + g.left, pillRect.top + g.top, pillRect.left + g.right, pillRect.top + g.bottom)
+            canvas.drawRoundRect(rimRect, g.cornerRadius, g.cornerRadius, rimPaint)
         }
 
         val inset = 5f * hostDensity
@@ -842,13 +876,13 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
             computeBorderGeometry(indicatorRect.width(), indicatorRect.height(), 1f * hostDensity, indicatorR)?.let { g ->
                 rimPaint.color = activeStyle.rim
                 rimPaint.strokeWidth = g.strokeWidth
-                shadowRect.set(
+                rimRect.set(
                     indicatorRect.left + g.left,
                     indicatorRect.top + g.top,
                     indicatorRect.left + g.right,
                     indicatorRect.top + g.bottom,
                 )
-                canvas.drawRoundRect(shadowRect, g.cornerRadius, g.cornerRadius, rimPaint)
+                canvas.drawRoundRect(rimRect, g.cornerRadius, g.cornerRadius, rimPaint)
             }
         }
 
@@ -916,7 +950,6 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
                         paint = iconPaint,
                         textPaint = labelPaint,
                         path = iconPath,
-                        rect = iconRect,
                     )
                 }
                 labelPaint.textSize = spToPx(labelSp, hostDensity, fontScale, textEnv?.displayMetrics)
@@ -945,8 +978,8 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
                     badgeTextPaint.typeface = resolvedLabelTypeface(textEnv, 700)
                     val bw = (badgeTextPaint.measureText(badgeText) + 8f * hostDensity).coerceAtLeast(14f * hostDensity)
                     val bh = 14f * hostDensity
-                    iconRect.set(bx - bw * 0.5f, by - bh * 0.5f, bx + bw * 0.5f, by + bh * 0.5f)
-                    canvas.drawRoundRect(iconRect, bh * 0.5f, bh * 0.5f, badgePaint)
+                    badgeRect.set(bx - bw * 0.5f, by - bh * 0.5f, bx + bw * 0.5f, by + bh * 0.5f)
+                    canvas.drawRoundRect(badgeRect, bh * 0.5f, bh * 0.5f, badgePaint)
                     val bfm = badgeTextPaint.fontMetrics
                     canvas.drawText(badgeText, bx, by - (bfm.ascent + bfm.descent) * 0.5f, badgeTextPaint)
                 }
@@ -1026,7 +1059,6 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
                     paint = iconPaint,
                     textPaint = labelPaint,
                     path = iconPath,
-                    rect = iconRect,
                 )
                 labelPaint.textSize = spToPx(12f, hostDensity, fontScale, textEnv?.displayMetrics)
                 labelPaint.typeface = resolvedLabelTypeface(textEnv, if (selected) 700 else 500)
@@ -1050,10 +1082,10 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
                     badgeTextPaint.typeface = resolvedLabelTypeface(textEnv, 500)
                     val bh = 16f * hostDensity
                     val bw = (badgeTextPaint.measureText(badgeText) + 8f * hostDensity).coerceAtLeast(bh)
-                    iconRect.set(bx - bw * 0.25f, by - bh * 0.5f, bx + bw * 0.75f, by + bh * 0.5f)
-                    canvas.drawRoundRect(iconRect, bh * 0.5f, bh * 0.5f, badgePaint)
+                    badgeRect.set(bx - bw * 0.25f, by - bh * 0.5f, bx + bw * 0.75f, by + bh * 0.5f)
+                    canvas.drawRoundRect(badgeRect, bh * 0.5f, bh * 0.5f, badgePaint)
                     val bfm = badgeTextPaint.fontMetrics
-                    canvas.drawText(badgeText, iconRect.centerX(), by - (bfm.ascent + bfm.descent) * 0.5f, badgeTextPaint)
+                    canvas.drawText(badgeText, badgeRect.centerX(), by - (bfm.ascent + bfm.descent) * 0.5f, badgeTextPaint)
                 }
             }
         }
@@ -1188,7 +1220,6 @@ class Material3TextInputView(context: Context) : PerigeeTextInputView(context) {
     private val metaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val iconPath = Path()
-    private val iconRect = RectF()
     private var fieldFocused: Boolean = false
     private var textEnv: ViewTextEnvironment? = null
 
@@ -1269,14 +1300,14 @@ class Material3TextInputView(context: Context) : PerigeeTextInputView(context) {
             val iconColor = argbWithAlpha(if (hasError) errorColor else tokens.onSurfaceVariant, fade)
             ViewVectorIcons.draw(
                 canvas, props.leadingIcon, scrollX + 22f * hostDensity, h * 0.5f, 18f * hostDensity,
-                iconColor, false, iconPaint, metaPaint, iconPath, iconRect,
+                iconColor, false, iconPaint, metaPaint, iconPath,
             )
         }
         if (props.trailingIcon.isNotEmpty()) {
             val iconColor = argbWithAlpha(if (hasError) errorColor else tokens.onSurfaceVariant, fade)
             ViewVectorIcons.draw(
                 canvas, props.trailingIcon, scrollX + w - 22f * hostDensity, h * 0.5f, 18f * hostDensity,
-                iconColor, false, iconPaint, metaPaint, iconPath, iconRect,
+                iconColor, false, iconPaint, metaPaint, iconPath,
             )
         }
         if (props.label.isNotEmpty()) {
@@ -1612,7 +1643,6 @@ class Material3SegmentedView(context: Context) : PerigeeSegmentedView(context) {
                             paint = checkPaint,
                             textPaint = labelPaint,
                             path = checkPath,
-                            rect = rectF,
                         )
                     }
                     labelPaint.textSize = fontSizePx

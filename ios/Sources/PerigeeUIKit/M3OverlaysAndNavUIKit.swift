@@ -495,7 +495,7 @@ public final class PerigeeMenuView: UIView {
             config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
             let isSelected = !currentProps.selected.isEmpty && label == currentProps.selected
             if idx < icons.count && !icons[idx].isEmpty {
-                config.image = PerigeeIcons.uiImage(named: icons[idx], filled: isSelected, pointSize: 18)
+                config.image = PerigeeIcons.uiImage(named: icons[idx], filled: isSelected, pointSize: 20)
             }
             btn.configuration = config
             btn.addAction(UIAction { [weak self] _ in
@@ -771,7 +771,7 @@ public final class PerigeeNavRailView: UIView {
             config.imagePlacement = currentProps.expanded ? .leading : .top
             config.imagePadding = currentProps.expanded ? 10 : 4
             if idx < icons.count && !icons[idx].isEmpty {
-                config.image = PerigeeIcons.uiImage(named: icons[idx], filled: isSelected, pointSize: 18)
+                config.image = PerigeeIcons.uiImage(named: icons[idx], filled: isSelected, pointSize: 24)
             }
             config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
                 var out = incoming

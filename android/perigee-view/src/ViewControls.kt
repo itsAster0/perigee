@@ -91,6 +91,7 @@ class PerigeeImageView(context: Context) : ImageView(context) {
     private var props: ImageProps = ImageCodec.initial
     private var themeScope: ViewTheme = ViewTheme.root { ViewPalette.Light }
     private var loadedSource: String? = null
+    private var loadedFile: String? = null
     private var hasDrawable: Boolean = false
     private val placeholderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
 
@@ -98,9 +99,16 @@ class PerigeeImageView(context: Context) : ImageView(context) {
         props = node.props
         themeScope = node.theme
         scaleType = imageScaleTypeFor(props.fit)
-        if (loadedSource != props.source) {
+        val file = PerigeeImageSources.storedId(props.source, props.file)
+        // A stored file may be written after its ID is first shown, so a miss is tried again.
+        if (loadedSource != props.source || loadedFile != file || (file != null && !hasDrawable)) {
             loadedSource = props.source
-            val drawable = loadLocalDrawable(context, props.source)
+            loadedFile = file
+            val drawable = if (file != null) {
+                PerigeeImageSources.decode(file, context.resources)
+            } else {
+                loadLocalDrawable(context, props.source)
+            }
             hasDrawable = drawable != null
             setImageDrawable(drawable)
         }

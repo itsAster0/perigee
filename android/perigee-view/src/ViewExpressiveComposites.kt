@@ -227,7 +227,7 @@ open class PerigeeAppBarView(context: Context) : View(context) {
                 fillPaint.color = argbWithAlpha(color, 0.10f)
                 canvas.drawCircle(cx, rowCy, 20f * d, fillPaint)
             }
-            ViewVectorIcons.draw(canvas, icon, cx, rowCy, iconPx, color, false, iconPaint, titlePaint, iconPath, rectF)
+            ViewVectorIcons.draw(canvas, icon, cx, rowCy, iconPx, color, false, iconPaint, titlePaint, iconPath)
         }
         if (hasNavigation) drawSlot(0, props.navigation, titleInk)
         actions.forEachIndexed { i, icon -> drawSlot(i + 1, icon, tokens.onSurfaceVariant) }
@@ -446,7 +446,7 @@ open class PerigeeButtonGroupView(context: Context) : PerigeeCanvasGroup(context
         }
         ViewVectorIcons.draw(
             canvas, "more-vertical", cx, cy, 24f * hostDensity, tokens.onSecondaryContainer, false,
-            iconPaint, iconTextPaint, iconPath, iconRect,
+            iconPaint, iconTextPaint, iconPath,
         )
     }
 
@@ -750,7 +750,7 @@ open class PerigeeFabMenuView(context: Context) : View(context) {
         val iconPx = (24f + (20f - 24f) * t) * hostDensity
         canvas.save()
         canvas.rotate(90f * t, rectF.centerX(), rectF.centerY())
-        ViewVectorIcons.draw(canvas, icon, rectF.centerX(), rectF.centerY(), iconPx, ink, false, iconPaint, textPaint, iconPath, RectF())
+        ViewVectorIcons.draw(canvas, icon, rectF.centerX(), rectF.centerY(), iconPx, ink, false, iconPaint, textPaint, iconPath)
         canvas.restore()
     }
 }
@@ -853,7 +853,7 @@ internal class FabMenuItemsView(context: Context, private val owner: PerigeeFabM
             val cy = top + rowH / 2f
             if (icon != null) {
                 val cx = if (owner.rtl) x - 12f * d else x + 12f * d
-                ViewVectorIcons.draw(canvas, icon, cx, cy, 24f * d, ink, false, iconPaint, textPaint, iconPath, RectF())
+                ViewVectorIcons.draw(canvas, icon, cx, cy, 24f * d, ink, false, iconPaint, textPaint, iconPath)
                 x = if (owner.rtl) x - 32f * d else x + 32f * d
             }
             textPaint.color = ink

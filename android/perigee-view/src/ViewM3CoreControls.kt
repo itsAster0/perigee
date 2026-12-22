@@ -135,7 +135,6 @@ open class PerigeeIconView(context: Context) : View(context) {
             paint = paint,
             textPaint = textPaint,
             path = path,
-            rect = rectF,
         )
     }
 }
@@ -290,7 +289,6 @@ open class PerigeeIconButtonView(context: Context) : View(context) {
             paint = iconPaint,
             textPaint = textPaint,
             path = iconPath,
-            rect = rectF,
         )
     }
 }
@@ -804,11 +802,11 @@ open class PerigeeChipView(context: Context) : View(context) {
         val centerY = top + visualH * 0.5f
         if (hasLead) {
             val iconCx = if (rtlMirror) w - padH - iconSize * 0.5f else padH + iconSize * 0.5f
-            ViewVectorIcons.draw(canvas, leadingIcon, iconCx, centerY, iconSize, tintedFg, props.selected, iconPaint, labelPaint, iconPath, rectF)
+            ViewVectorIcons.draw(canvas, leadingIcon, iconCx, centerY, iconSize, tintedFg, props.selected, iconPaint, labelPaint, iconPath)
         }
         if (hasTrail) {
             val trailCx = if (rtlMirror) padH + iconSize * 0.5f else w - padH - iconSize * 0.5f
-            ViewVectorIcons.draw(canvas, "x", trailCx, centerY, 14f * hostDensity, tintedFg, false, iconPaint, labelPaint, iconPath, rectF)
+            ViewVectorIcons.draw(canvas, "x", trailCx, centerY, 14f * hostDensity, tintedFg, false, iconPaint, labelPaint, iconPath)
         }
 
         val env = textEnv

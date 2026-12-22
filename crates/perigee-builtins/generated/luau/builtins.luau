@@ -1308,13 +1308,16 @@ export type ImageStyle = {
 	read pressed_opacity: number?,
 }
 
--- A native image from an app asset or URI.
+-- A native image from an app asset, a URI or a stored file.
 export type ImageProps = {
-	read source: component.Value<string>,
+	-- App asset name, `data:` image, sandbox `file://` URI or `perigee-file://<id>`.
+	read source: component.Value<string?>?,
 	read fit: component.Value<("contain" | "cover" | "fill" | "none")?>?,
 	read tint: component.Value<component.Color?>?,
 	-- Accessible description of the image.
 	read alt: component.Value<string?>?,
+	-- Opaque `@perigee/files` ID of a stored image. Used in place of `source`.
+	read file: component.Value<string?>?,
 	read style: component.Value<ImageStyle>?,
 	read a11y: component.Value<A11y>?,
 }
@@ -3966,15 +3969,16 @@ return table.freeze({
 	}) :: (IconButtonProps) -> component.Node,
 	Image = component.define({
 		name = "@perigee/image",
-		fingerprint = "52b0b428b69dbcea",
+		fingerprint = "361f4bd4298d216d",
 		children = "none",
 		props = {
 			source = { 1 },
 			fit = { 2 },
 			tint = { 3 },
 			alt = { 4 },
+			file = { 5 },
 		},
-		required = { "source" },
+		required = {  },
 		style = _style_0,
 		a11y = _a11y,
 		events = {  },

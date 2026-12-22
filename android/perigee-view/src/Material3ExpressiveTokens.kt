@@ -103,6 +103,16 @@ object Material3ShapeScale {
 }
 
 /**
+ * The `outlineVariant` of a theme that replaces `outline`: its ink, unless that stands out from
+ * [surface] more than the outline itself. Themes may give a readable text colour as the ink, which
+ * would draw every decorative line darker than the outline.
+ */
+internal fun quieterLine(outline: Int, ink: Int, surface: Int): Int {
+    val base = argbLuminance(surface)
+    return if (abs(argbLuminance(ink) - base) > abs(argbLuminance(outline) - base)) outline else ink
+}
+
+/**
  * Full Material 3 Expressive tonal surface container & role color ladder
  * (`ColorLightTokens.kt`, `ColorDarkTokens.kt`, `expressiveLightColorScheme()`).
  */
@@ -312,7 +322,11 @@ data class Material3ColorTokens(
                 theme.overrides(dev.perigee.api.ColorRole.OutlineVariant) ->
                     theme.resolve(dev.perigee.api.ColorRole.OutlineVariant, dev.perigee.api.ColorPart.Fill)
                 theme.overrides(dev.perigee.api.ColorRole.Outline) ->
-                    theme.resolve(dev.perigee.api.ColorRole.Outline, dev.perigee.api.ColorPart.Ink)
+                    quieterLine(
+                        outline,
+                        theme.resolve(dev.perigee.api.ColorRole.Outline, dev.perigee.api.ColorPart.Ink),
+                        surface,
+                    )
                 else -> argbWithAlpha(outline, 0.42f)
             }
             val onSurfaceVariant = when {

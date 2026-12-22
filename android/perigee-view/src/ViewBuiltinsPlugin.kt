@@ -753,6 +753,7 @@ internal fun resolveTextDrawLayout(
     }
     val text = buildTextCharSequence(
         spans = spans,
+        style = resolved,
         density = env.density,
         fontScale = env.fontScale,
         displayMetrics = env.displayMetrics,
@@ -997,7 +998,7 @@ class PerigeeButtonView(context: Context) : View(context) {
             val startX = (w - totalW) * 0.5f
             ViewVectorIcons.draw(
                 canvas, props.icon, startX + iconSize * 0.5f, h * 0.5f, iconSize,
-                argbWithAlpha(resolvedInk, fade), props.checked, iconPaint, labelPaint, iconPath, rectF,
+                argbWithAlpha(resolvedInk, fade), props.checked, iconPaint, labelPaint, iconPath,
             )
             labelPaint.textAlign = Paint.Align.LEFT
             canvas.drawText(props.label, startX + iconSize + gap, baseline, labelPaint)

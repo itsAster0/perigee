@@ -9,19 +9,23 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
 
 /**
  * The Material 3 Expressive shapes (`MaterialShapes`), drawn from the same vertices and corner
- * roundings as the official rounded polygons and normalized the same way: each shape fits a unit
- * square, centred along its shorter side.
+ * roundings as the official rounded polygons and normalized the same way.
  *
- * Corners are circular arcs tangent to both sides, as `CornerRounding(radius)` with no smoothing.
- * When two corners ask for more of a side than it has, both cuts shrink in proportion. Outlines
- * are resampled by arc length into [SAMPLE_COUNT] points. A morph pairs the two outlines at the
- * cyclic offset with the least total distance, then blends point by point.
+ * Corners are circular arcs tangent to both sides, eased into them where `CornerRounding` asks for
+ * smoothing. When two corners ask for more of a side than it has, both cuts shrink in proportion.
+ * `RoundedPolygon.normalized()` fits the box around the corner cubics' control points to the unit
+ * square, so the drawn outline sits up to 6% inside it. Fitting the outline itself would draw every
+ * shape too large.
+ *
+ * Outlines are resampled by arc length into [SAMPLE_COUNT] points. A morph pairs the two outlines
+ * at the cyclic offset with the least total distance, then blends point by point.
  *
  * No Compose, `androidx.*` or graphics-shapes dependency.
  */
@@ -39,18 +43,18 @@ object Material3ExpressiveShapes {
     val Cookie12Sided: Outline by lazy { outline(star(12, 0.80, 0.5).rotated(-90.0)) }
     val Cookie9Sided: Outline by lazy { outline(star(9, 0.8, 0.5).rotated(-90.0)) }
     val Cookie7Sided: Outline by lazy { outline(star(7, 0.75, 0.5).rotated(-90.0)) }
-    val Cookie6Sided: Outline by lazy { outline(star(6, 0.75, 0.5).rotated(-90.0)) }
+    val Cookie6Sided: Outline by lazy { outline(cookie6()) }
     val Cookie4Sided: Outline by lazy { outline(cookie4()) }
     val Pentagon: Outline by lazy { outline(pentagon()) }
     val Pill: Outline by lazy { outline(pill()) }
     val Sunny: Outline by lazy { outline(star(8, 0.8, 0.15)) }
-    val Oval: Outline by lazy { outline(circle(numVertices = 10).scaled(1.0, 0.64).rotated(-45.0)) }
+    val Oval: Outline by lazy { outline(circle(numVertices = 8).scaled(1.0, 0.64).rotated(-45.0)) }
     val Clover4Leaf: Outline by lazy { outline(clover4()) }
     val Clover8Leaf: Outline by lazy { outline(clover8()) }
     val Diamond: Outline by lazy { outline(diamond()) }
     val Gem: Outline by lazy { outline(gem()) }
-    val Flower: Outline by lazy { outline(star(8, 0.74, 0.68)) }
-    val Burst: Outline by lazy { outline(star(12, 0.72, 0.14)) }
+    val Flower: Outline by lazy { outline(flower()) }
+    val Burst: Outline by lazy { outline(burst()) }
     val Heart: Outline by lazy { outline(heart()) }
 
     private val alignedPairs = java.util.concurrent.ConcurrentHashMap<Pair<dev.perigee.api.ShapeKind, dev.perigee.api.ShapeKind>, FloatArray>()
@@ -62,16 +66,10 @@ object Material3ExpressiveShapes {
 
     /**
      * `calculateScaleFactor`: shrinks the sequence so every shape stays inside the indicator
-     * while it rotates.
+     * while it rotates. A normalized shape's box has a longer side of 1.
      */
     val IndeterminateScale: Float by lazy {
-        var scale = 1f
-        for (shape in IndeterminateSequence) {
-            val (w, h) = shape.boundsSize()
-            val side = shape.maxRadius() * 2f
-            if (side > 0f) scale = min(scale, max(w / side, h / side))
-        }
-        scale
+        IndeterminateSequence.minOf { shape -> min(1f, 1f / (shape.maxRadius() * 2f)) }
     }
 
     /** Each step's `to` outline, shifted to line up with its `from` outline. */
@@ -229,33 +227,49 @@ object Material3ExpressiveShapes {
 
     // --- Polygons, as in `MaterialShapes` ---
 
-    /** A vertex and its corner radius, in the polygon's own units. */
-    internal class Vertex(val x: Double, val y: Double, val radius: Double)
+    /** A vertex with its corner radius and smoothing, in the polygon's own units. */
+    private class Vertex(val x: Double, val y: Double, val radius: Double, val smoothing: Double = 0.0)
 
-    internal class Polygon(val vertices: List<Vertex>, val centerX: Double, val centerY: Double, val circle: Boolean = false) {
+    /**
+     * A rounded polygon: the cubics of its corners as `[x0, y0, cx0, cy0, cx1, cy1, x1, y1]`,
+     * joined by straight sides, and its centre.
+     */
+    private class Polygon(val cubics: List<DoubleArray>, val centerX: Double, val centerY: Double) {
         fun rotated(degrees: Double): Polygon {
             val r = degrees * PI / 180.0
             val c = cos(r)
             val s = sin(r)
+            return mapped { x, y -> (x * c - y * s) to (x * s + y * c) }
+        }
+
+        fun scaled(sx: Double, sy: Double): Polygon = mapped { x, y -> (x * sx) to (y * sy) }
+
+        fun mapped(transform: (Double, Double) -> Pair<Double, Double>): Polygon {
+            val (cx, cy) = transform(centerX, centerY)
             return Polygon(
-                vertices.map { Vertex(it.x * c - it.y * s, it.x * s + it.y * c, it.radius) },
-                centerX * c - centerY * s,
-                centerX * s + centerY * c,
-                circle,
+                cubics.map { cubic ->
+                    val out = DoubleArray(cubic.size)
+                    for (i in cubic.indices step 2) {
+                        val (x, y) = transform(cubic[i], cubic[i + 1])
+                        out[i] = x
+                        out[i + 1] = y
+                    }
+                    out
+                },
+                cx,
+                cy,
             )
         }
-
-        fun scaled(sx: Double, sy: Double): Polygon =
-            Polygon(vertices.map { Vertex(it.x * sx, it.y * sy, it.radius) }, centerX * sx, centerY * sy, circle)
     }
 
-    /** `RoundedPolygon.circle`: drawn as an exact circle (or, once scaled, an ellipse). */
+    /** `RoundedPolygon.circle`: a regular polygon around the unit circle, fully rounded. */
     private fun circle(numVertices: Int): Polygon {
-        val pts = (0 until numVertices).map {
+        val radius = 1.0 / cos(PI / numVertices)
+        val vertices = (0 until numVertices).map {
             val a = 2.0 * PI * it / numVertices
-            Vertex(cos(a), sin(a), 0.0)
+            Vertex(radius * cos(a), radius * sin(a), 1.0)
         }
-        return Polygon(pts, 0.0, 0.0, circle = true)
+        return rounded(vertices, 0.0, 0.0)
     }
 
     /** `RoundedPolygon.star`: outer and inner vertices alternate, all with the same rounding. */
@@ -267,64 +281,67 @@ object Material3ExpressiveShapes {
             vertices += Vertex(cos(outer), sin(outer), rounding)
             vertices += Vertex(innerRadius * cos(inner), innerRadius * sin(inner), rounding)
         }
-        return Polygon(vertices, 0.0, 0.0)
+        return rounded(vertices, 0.0, 0.0)
     }
 
-    private class Pnr(val x: Double, val y: Double, val r: Double = 0.0)
+    private fun softBurst() = custom(listOf(Vertex(0.193, 0.277, 0.053), Vertex(0.176, 0.055, 0.053)), reps = 10)
 
-    private fun softBurst() = custom(listOf(Pnr(0.193, 0.277, 0.053), Pnr(0.176, 0.055, 0.053)), reps = 10)
+    private fun cookie4() = custom(listOf(Vertex(1.237, 1.236, 0.258), Vertex(0.500, 0.918, 0.233)), reps = 4)
 
-    private fun cookie4() = custom(listOf(Pnr(1.237, 1.236, 0.258), Pnr(0.500, 0.918, 0.233)), reps = 4)
+    private fun cookie6() = custom(listOf(Vertex(0.723, 0.884, 0.394), Vertex(0.500, 1.099, 0.398)), reps = 6)
+
+    private fun burst() = custom(listOf(Vertex(0.500, -0.006, 0.006), Vertex(0.592, 0.158, 0.006)), reps = 12)
+
+    private fun flower() = custom(
+        listOf(Vertex(0.370, 0.187, 0.0), Vertex(0.416, 0.049, 0.381), Vertex(0.479, 0.001, 0.095)),
+        reps = 8,
+        mirroring = true,
+    )
 
     private fun pentagon() = custom(
-        listOf(Pnr(0.500, -0.009, 0.172), Pnr(1.030, 0.365, 0.164), Pnr(0.828, 0.970, 0.169)),
+        listOf(Vertex(0.500, -0.009, 0.172), Vertex(1.030, 0.365, 0.164), Vertex(0.828, 0.970, 0.169)),
         reps = 1,
         mirroring = true,
     )
 
     private fun pill() = custom(
-        listOf(Pnr(0.961, 0.039, 0.426), Pnr(1.001, 0.428), Pnr(1.000, 0.609, 1.000)),
+        listOf(Vertex(0.961, 0.039, 0.426), Vertex(1.001, 0.428, 0.0), Vertex(1.000, 0.609, 1.000)),
         reps = 2,
         mirroring = true,
     )
 
     private fun clover4() = custom(
-        listOf(Pnr(0.500, 0.074), Pnr(0.725, -0.099, 0.476)),
+        listOf(Vertex(0.500, 0.074, 0.0), Vertex(0.725, -0.099, 0.476)),
         reps = 4,
         mirroring = true,
     )
 
-    private fun clover8() = custom(
-        listOf(Pnr(0.500, 0.036), Pnr(0.758, -0.101, 0.209)),
-        reps = 8,
-        mirroring = true,
-    )
+    private fun clover8() = custom(listOf(Vertex(0.500, 0.036, 0.0), Vertex(0.758, -0.101, 0.209)), reps = 8)
 
     private fun diamond() = custom(
-        listOf(Pnr(0.500, 1.096, 0.151), Pnr(0.040, 0.500, 0.159)),
+        listOf(Vertex(0.500, 1.096, 0.151, smoothing = 0.524), Vertex(0.040, 0.500, 0.159)),
         reps = 2,
-        mirroring = true,
     )
 
     private fun gem() = custom(
-        listOf(Pnr(0.499, 1.023, 0.241), Pnr(-0.005, 0.792, 0.208), Pnr(0.073, 0.258, 0.228), Pnr(0.433, -0.000, 0.491)),
+        listOf(Vertex(0.499, 1.023, 0.241, smoothing = 0.778), Vertex(-0.005, 0.792, 0.208), Vertex(0.073, 0.258, 0.228), Vertex(0.433, -0.000, 0.491)),
         reps = 1,
         mirroring = true,
     )
 
     private fun heart() = custom(
         listOf(
-            Pnr(0.500, 0.268, 0.016),
-            Pnr(0.792, -0.066, 0.958),
-            Pnr(1.064, 0.276, 1.000),
-            Pnr(0.501, 0.946, 0.129),
+            Vertex(0.500, 0.268, 0.016),
+            Vertex(0.792, -0.066, 0.958),
+            Vertex(1.064, 0.276, 1.000),
+            Vertex(0.501, 0.946, 0.129),
         ),
         reps = 1,
         mirroring = true,
     )
 
     /** `MaterialShapes.customPolygon` with `doRepeat`, around `(0.5, 0.5)`. */
-    private fun custom(points: List<Pnr>, reps: Int, mirroring: Boolean = false): Polygon {
+    private fun custom(points: List<Vertex>, reps: Int, mirroring: Boolean = false): Polygon {
         val cx = 0.5
         val cy = 0.5
         val out = ArrayList<Vertex>()
@@ -339,7 +356,7 @@ object Material3ExpressiveShapes {
                     if (i > 0 || rep % 2 == 0) {
                         val deg = section * rep + if (rep % 2 == 0) angles[i] else section - angles[i] + 2 * angles[0]
                         val a = deg * PI / 180.0
-                        out += Vertex(cos(a) * distances[i] + cx, sin(a) * distances[i] + cy, points[i].r)
+                        out += Vertex(cos(a) * distances[i] + cx, sin(a) * distances[i] + cy, points[i].radius, points[i].smoothing)
                     }
                 }
             }
@@ -349,152 +366,180 @@ object Material3ExpressiveShapes {
                 val a = (k / points.size) * 2.0 * PI / reps
                 val dx = p.x - cx
                 val dy = p.y - cy
-                out += Vertex(dx * cos(a) - dy * sin(a) + cx, dx * sin(a) + dy * cos(a) + cy, p.r)
+                out += Vertex(dx * cos(a) - dy * sin(a) + cx, dx * sin(a) + dy * cos(a) + cy, p.radius, p.smoothing)
             }
         }
-        return Polygon(out, cx, cy)
+        return rounded(out, cx, cy)
     }
 
     // --- Outlines ---
 
-    private const val ARC_STEP_RAD = PI / 72.0
+    /** Points sampled along each corner cubic, before resampling the whole outline. */
+    private const val CUBIC_STEPS = 48
 
-    private class DenseWithBounds(
-        val dense: DoubleArray,
-        val minX: Double,
-        val minY: Double,
-        val maxX: Double,
-        val maxY: Double,
-    )
-
-    /** The dense outline of [polygon] as `(x, y)` pairs, with rounded corners. */
-    internal fun denseOutline(polygon: Polygon): DoubleArray = denseOutlineWithControlBounds(polygon).dense
-
-    /**
-     * Evaluates both the dense sampled curve and the cubic Bézier anchor+control-point bounding
-     * box matching `androidx.graphics.shapes.RoundedPolygon.calculateBounds(approximate = true)`.
-     */
-    private fun denseOutlineWithControlBounds(polygon: Polygon): DenseWithBounds {
-        val v = polygon.vertices
+    /** Rounds every corner of the polygon through [v], as the `RoundedPolygon` factory does. */
+    private fun rounded(v: List<Vertex>, centerX: Double, centerY: Double): Polygon {
         val n = v.size
-        val out = ArrayList<Double>(n * 24)
-        var minX = Double.MAX_VALUE
-        var minY = Double.MAX_VALUE
-        var maxX = -Double.MAX_VALUE
-        var maxY = -Double.MAX_VALUE
-        fun include(x: Double, y: Double) {
-            if (x < minX) minX = x
-            if (x > maxX) maxX = x
-            if (y < minY) minY = y
-            if (y > maxY) maxY = y
-        }
-        if (polygon.circle) {
-            // `RoundedPolygon.circle` is fully rounded: an exact circle, carried through the same
-            // scale and rotation as its vertices, with `n`-arc cubic control-point bounds.
-            val m = circleTransform(polygon)
-            for (p in circle(360).vertices) {
-                val x = m[0] * p.x + m[1] * p.y + polygon.centerX
-                val y = m[2] * p.x + m[3] * p.y + polygon.centerY
-                out += x
-                out += y
-                include(x, y)
-            }
-            val sweep = 2.0 * PI / n.coerceAtLeast(3)
-            val k = (4.0 / 3.0) * tan(sweep / 4.0)
-            for (i in 0 until n) {
-                val a0 = (i - 0.5) * sweep
-                val a1 = (i + 0.5) * sweep
-                val c0ux = cos(a0) - sin(a0) * k
-                val c0uy = sin(a0) + cos(a0) * k
-                val c1ux = cos(a1) + sin(a1) * k
-                val c1uy = sin(a1) - cos(a1) * k
-                include(m[0] * c0ux + m[1] * c0uy + polygon.centerX, m[2] * c0ux + m[3] * c0uy + polygon.centerY)
-                include(m[0] * c1ux + m[1] * c1uy + polygon.centerX, m[2] * c1ux + m[3] * c1uy + polygon.centerY)
-            }
-            return DenseWithBounds(out.toDoubleArray(), minX, minY, maxX, maxY)
-        }
-        val cut = DoubleArray(n)
-        val cosA = DoubleArray(n)
-        val sinA = DoubleArray(n)
-        for (i in 0 until n) {
+        fun before(i: Int) = v[(i - 1 + n) % n]
+        fun after(i: Int) = v[(i + 1) % n]
+        // How far along its sides each corner reaches: for its arc alone, and with its smoothing.
+        val arcCut = DoubleArray(n) { i ->
             val p = v[i]
-            val prev = v[(i - 1 + n) % n]
-            val next = v[(i + 1) % n]
-            val (d1x, d1y) = unit(prev.x - p.x, prev.y - p.y)
-            val (d2x, d2y) = unit(next.x - p.x, next.y - p.y)
-            val c = (d1x * d2x + d1y * d2y).coerceIn(-1.0, 1.0)
-            val s = sqrt(1.0 - c * c)
-            cosA[i] = c
-            sinA[i] = s
-            cut[i] = if (s > 1e-3) p.radius * (c + 1.0) / s else 0.0
+            val (d1x, d1y) = unit(before(i).x - p.x, before(i).y - p.y)
+            val (d2x, d2y) = unit(after(i).x - p.x, after(i).y - p.y)
+            val c = d1x * d2x + d1y * d2y
+            val s = sqrt((1.0 - c * c).coerceAtLeast(0.0))
+            if (s > 1e-3) p.radius * (c + 1.0) / s else 0.0
         }
-        // Each side holds at most its own length of cuts.
-        val ratio = DoubleArray(n) { i ->
-            val a = v[i]
-            val b = v[(i + 1) % n]
-            val side = hypot(b.x - a.x, b.y - a.y)
-            val want = cut[i] + cut[(i + 1) % n]
-            if (want > side && want > 0.0) side / want else 1.0
-        }
+        val fullCut = DoubleArray(n) { i -> arcCut[i] * (1.0 + v[i].smoothing) }
+        // Each side holds at most its own length of cuts. Smoothing gives way before the arcs do.
+        val arcRatio = DoubleArray(n) { 1.0 }
+        val smoothRatio = DoubleArray(n) { 1.0 }
         for (i in 0 until n) {
-            val p = v[i]
-            val prev = v[(i - 1 + n) % n]
-            val next = v[(i + 1) % n]
-            val actual = cut[i] * min(ratio[(i - 1 + n) % n], ratio[i])
-            val (d1x, d1y) = unit(prev.x - p.x, prev.y - p.y)
-            val (d2x, d2y) = unit(next.x - p.x, next.y - p.y)
-            if (actual <= 1e-9) {
-                out += p.x
-                out += p.y
-                include(p.x, p.y)
-                continue
-            }
-            val t1x = p.x + d1x * actual
-            val t1y = p.y + d1y * actual
-            val t2x = p.x + d2x * actual
-            val t2y = p.y + d2y * actual
-            val halfSin = sqrt(((1.0 - cosA[i]) / 2.0).coerceAtLeast(1e-12))
-            val radius = actual * sinA[i] / (1.0 + cosA[i])
-            val (bx, by) = unit(d1x + d2x, d1y + d2y)
-            val ccx = p.x + bx * radius / halfSin
-            val ccy = p.y + by * radius / halfSin
-            val start = atan2(t1y - ccy, t1x - ccx)
-            var sweep = atan2(t2y - ccy, t2x - ccx) - start
-            while (sweep > PI) sweep -= 2 * PI
-            while (sweep < -PI) sweep += 2 * PI
-            // Circular-arc cubic Bézier anchors & control points (matches Cubic.circularArc).
-            val k = radius * (4.0 / 3.0) * tan(abs(sweep) / 4.0)
-            include(t1x, t1y)
-            include(t2x, t2y)
-            include(t1x - d1x * k, t1y - d1y * k)
-            include(t2x - d2x * k, t2y - d2y * k)
-            val steps = max(2, (abs(sweep) / ARC_STEP_RAD).toInt() + 1)
-            for (kStep in 0..steps) {
-                val a = start + sweep * kStep / steps
-                val x = ccx + radius * cos(a)
-                val y = ccy + radius * sin(a)
-                out += x
-                out += y
-                include(x, y)
+            val next = (i + 1) % n
+            val side = hypot(v[next].x - v[i].x, v[next].y - v[i].y)
+            val arcs = arcCut[i] + arcCut[next]
+            val full = fullCut[i] + fullCut[next]
+            if (arcs > side) {
+                arcRatio[i] = side / arcs
+                smoothRatio[i] = 0.0
+            } else if (full > side) {
+                smoothRatio[i] = (side - arcs) / (full - arcs)
             }
         }
-        return DenseWithBounds(out.toDoubleArray(), minX, minY, maxX, maxY)
+        val cubics = ArrayList<DoubleArray>(n + 1)
+        for (i in 0 until n) {
+            val side = (i - 1 + n) % n
+            val cut = arcCut[i] * min(arcRatio[side], arcRatio[i])
+            val corner = corner(
+                p = v[i],
+                before = before(i),
+                after = after(i),
+                cut = cut,
+                smoothingBefore = v[i].smoothing * smoothRatio[side],
+                smoothingAfter = v[i].smoothing * smoothRatio[i],
+            )
+            // `RoundedPolygon` starts its outline halfway along the first arc. Two cubics keep their
+            // control points closer to the arc than one, which moves the box of a symmetric shape.
+            if (i == 0 && corner.size == 3) {
+                cubics += corner[0]
+                cubics += halves(corner[1])
+                cubics += corner[2]
+            } else {
+                cubics += corner
+            }
+        }
+        return Polygon(cubics, centerX, centerY)
     }
 
-    /** The linear map that took the unit circle's first two vertices to the polygon's. */
-    private fun circleTransform(polygon: Polygon): DoubleArray {
-        val v = polygon.vertices
-        val a1 = 2.0 * PI / v.size
-        val ux1 = cos(a1)
-        val uy1 = sin(a1)
-        val px0 = v[0].x - polygon.centerX
-        val py0 = v[0].y - polygon.centerY
-        val px1 = v[1].x - polygon.centerX
-        val py1 = v[1].y - polygon.centerY
-        // Columns: the image of (1, 0) is p0; the image of (ux1, uy1) is p1.
-        val m1 = (px1 - px0 * ux1) / uy1
-        val m3 = (py1 - py0 * ux1) / uy1
-        return doubleArrayOf(px0, m1, py0, m3)
+    /**
+     * The cubics of the corner at [p]: a curve easing out of the side to [before], the arc, and a
+     * curve easing into the side to [after]. The outer two are single points without smoothing.
+     */
+    private fun corner(
+        p: Vertex,
+        before: Vertex,
+        after: Vertex,
+        cut: Double,
+        smoothingBefore: Double,
+        smoothingAfter: Double,
+    ): List<DoubleArray> {
+        if (cut <= 1e-9) return listOf(doubleArrayOf(p.x, p.y, p.x, p.y, p.x, p.y, p.x, p.y))
+        val (d1x, d1y) = unit(before.x - p.x, before.y - p.y)
+        val (d2x, d2y) = unit(after.x - p.x, after.y - p.y)
+        val cosAngle = (d1x * d2x + d1y * d2y).coerceIn(-1.0, 1.0)
+        val radius = cut * sqrt(1.0 - cosAngle * cosAngle) / (1.0 + cosAngle)
+        val (bx, by) = unit(d1x + d2x, d1y + d2y)
+        val distance = hypot(radius, cut)
+        val cx = p.x + bx * distance
+        val cy = p.y + by * distance
+        // Where the arc touches each side when nothing is smoothed.
+        val t1x = p.x + d1x * cut
+        val t1y = p.y + d1y * cut
+        val t2x = p.x + d2x * cut
+        val t2y = p.y + d2y * cut
+        val lead = easing(p, d1x, d1y, cut, smoothingBefore, t1x, t1y, t2x, t2y, cx, cy, radius)
+        val tail = easing(p, d2x, d2y, cut, smoothingAfter, t2x, t2y, t1x, t1y, cx, cy, radius)
+        return listOf(
+            lead,
+            arc(cx, cy, lead[6], lead[7], tail[6], tail[7]),
+            doubleArrayOf(tail[6], tail[7], tail[4], tail[5], tail[2], tail[3], tail[0], tail[1]),
+        )
+    }
+
+    /**
+     * The curve from a side, in direction `(dx, dy)` from [p], onto the corner's circle. The arc
+     * would touch this side at `(tx, ty)` and the other at `(ox, oy)`.
+     */
+    private fun easing(
+        p: Vertex,
+        dx: Double,
+        dy: Double,
+        cut: Double,
+        smoothing: Double,
+        tx: Double,
+        ty: Double,
+        ox: Double,
+        oy: Double,
+        cx: Double,
+        cy: Double,
+        radius: Double,
+    ): DoubleArray {
+        val startX = p.x + dx * cut * (1.0 + smoothing)
+        val startY = p.y + dy * cut * (1.0 + smoothing)
+        val (rx, ry) = unit(
+            tx + (ox - tx) * 0.5 * smoothing - cx,
+            ty + (oy - ty) * 0.5 * smoothing - cy,
+        )
+        val endX = cx + rx * radius
+        val endY = cy + ry * radius
+        // The last handle is where the circle's tangent at the end crosses the side.
+        val cross = dx * rx + dy * ry
+        val along = if (abs(cross) < 1e-9) 0.0 else ((endX - p.x) * rx + (endY - p.y) * ry) / cross
+        val handleX = if (abs(cross) < 1e-9) tx else p.x + dx * along
+        val handleY = if (abs(cross) < 1e-9) ty else p.y + dy * along
+        return doubleArrayOf(
+            startX, startY,
+            (startX + 2.0 * handleX) / 3.0, (startY + 2.0 * handleY) / 3.0,
+            handleX, handleY,
+            endX, endY,
+        )
+    }
+
+    /** The shorter arc around `(cx, cy)` between two points on its circle, as one cubic. */
+    private fun arc(cx: Double, cy: Double, x0: Double, y0: Double, x1: Double, y1: Double): DoubleArray {
+        val ax = x0 - cx
+        val ay = y0 - cy
+        val bx = x1 - cx
+        val by = y1 - cy
+        val turn = atan2(ax * by - ay * bx, ax * bx + ay * by)
+        val k = 4.0 / 3.0 * tan(turn / 4.0)
+        return doubleArrayOf(x0, y0, x0 - ay * k, y0 + ax * k, x1 + by * k, y1 - bx * k, x1, y1)
+    }
+
+    /** Cubic [c] split at its midpoint. */
+    private fun halves(c: DoubleArray): List<DoubleArray> {
+        val first = DoubleArray(8)
+        val second = DoubleArray(8)
+        for (axis in 0..1) {
+            val p0 = c[axis]
+            val p1 = c[axis + 2]
+            val p2 = c[axis + 4]
+            val p3 = c[axis + 6]
+            val a = (p0 + p1) / 2.0
+            val b = (p1 + p2) / 2.0
+            val d = (p2 + p3) / 2.0
+            val mid = (a + 2.0 * b + d) / 4.0
+            first[axis] = p0
+            first[axis + 2] = a
+            first[axis + 4] = (a + b) / 2.0
+            first[axis + 6] = mid
+            second[axis] = mid
+            second[axis + 2] = (b + d) / 2.0
+            second[axis + 4] = d
+            second[axis + 6] = p3
+        }
+        return listOf(first, second)
     }
 
     private fun unit(x: Double, y: Double): Pair<Double, Double> {
@@ -502,24 +547,41 @@ object Material3ExpressiveShapes {
         return if (len < 1e-12) 0.0 to 0.0 else (x / len) to (y / len)
     }
 
-    /** Normalizes [polygon] as `RoundedPolygon.normalized()` (control-point bounds) and resamples it by arc length. */
-    internal fun outline(polygon: Polygon): Outline {
-        val result = denseOutlineWithControlBounds(polygon)
-        val dense = result.dense
-        val count = dense.size / 2
-        val minX = result.minX
-        val minY = result.minY
-        val maxX = result.maxX
-        val maxY = result.maxY
+    /**
+     * Normalizes [polygon] as `RoundedPolygon.normalized()`, by the box around its control points,
+     * and resamples it by arc length.
+     */
+    private fun outline(polygon: Polygon): Outline {
+        var minX = Double.MAX_VALUE
+        var minY = Double.MAX_VALUE
+        var maxX = -Double.MAX_VALUE
+        var maxY = -Double.MAX_VALUE
+        for (cubic in polygon.cubics) {
+            for (i in cubic.indices step 2) {
+                minX = min(minX, cubic[i]); maxX = max(maxX, cubic[i])
+                minY = min(minY, cubic[i + 1]); maxY = max(maxY, cubic[i + 1])
+            }
+        }
         val w = maxX - minX
         val h = maxY - minY
         val side = max(w, h)
         val ox = (side - w) / 2.0 - minX
         val oy = (side - h) / 2.0 - minY
-        val nx = DoubleArray(count) { (dense[it * 2] + ox) / side }
-        val ny = DoubleArray(count) { (dense[it * 2 + 1] + oy) / side }
         val cx = (polygon.centerX + ox) / side
         val cy = (polygon.centerY + oy) / side
+
+        val count = polygon.cubics.size * (CUBIC_STEPS + 1)
+        val nx = DoubleArray(count)
+        val ny = DoubleArray(count)
+        polygon.cubics.forEachIndexed { index, c ->
+            for (step in 0..CUBIC_STEPS) {
+                val t = step.toDouble() / CUBIC_STEPS
+                val u = 1.0 - t
+                val at = index * (CUBIC_STEPS + 1) + step
+                nx[at] = (u * u * u * c[0] + 3 * u * u * t * c[2] + 3 * u * t * t * c[4] + t * t * t * c[6] + ox) / side
+                ny[at] = (u * u * u * c[1] + 3 * u * u * t * c[3] + 3 * u * t * t * c[5] + t * t * t * c[7] + oy) / side
+            }
+        }
 
         // Clockwise on screen (positive signed area in y-down coordinates) for every shape.
         var area = 0.0
@@ -569,6 +631,24 @@ object Material3ExpressiveShapes {
             points[k * 2] = (nx[seg] + (nx[j] - nx[seg]) * f).toFloat()
             points[k * 2 + 1] = (ny[seg] + (ny[j] - ny[seg]) * f).toFloat()
         }
+        // Even spacing steps over sharp corners, so each sample moves to the point of the outline
+        // nearest to it that sticks out most from the line between its neighbours.
+        val even = points.copyOf()
+        val reach = DoubleArray(SAMPLE_COUNT)
+        for (i in 0 until count) {
+            val along = (cum[i] - startS + total) % total
+            val k = (along / total * SAMPLE_COUNT).roundToInt() % SAMPLE_COUNT
+            val before = (k - 1 + SAMPLE_COUNT) % SAMPLE_COUNT * 2
+            val after = (k + 1) % SAMPLE_COUNT * 2
+            val chordX = even[after] - even[before]
+            val chordY = even[after + 1] - even[before + 1]
+            val height = abs(chordX * (ny[i] - even[before + 1]) - chordY * (nx[i] - even[before]))
+            if (height > reach[k]) {
+                reach[k] = height
+                points[k * 2] = nx[i].toFloat()
+                points[k * 2 + 1] = ny[i].toFloat()
+            }
+        }
         return Outline(points, cx.toFloat(), cy.toFloat())
     }
 
@@ -595,18 +675,6 @@ object Material3ExpressiveShapes {
             val i = k / 2
             to[((i + bestShift) % n) * 2 + (k % 2)]
         }
-    }
-
-    private fun Outline.boundsSize(): Pair<Float, Float> {
-        var minX = Float.MAX_VALUE
-        var minY = Float.MAX_VALUE
-        var maxX = -Float.MAX_VALUE
-        var maxY = -Float.MAX_VALUE
-        for (i in 0 until SAMPLE_COUNT) {
-            minX = min(minX, points[i * 2]); maxX = max(maxX, points[i * 2])
-            minY = min(minY, points[i * 2 + 1]); maxY = max(maxY, points[i * 2 + 1])
-        }
-        return (maxX - minX) to (maxY - minY)
     }
 
     private fun Outline.maxRadius(): Float {

@@ -233,6 +233,7 @@ internal object AndroidViewTextShaper : ViewTextShaper {
         }
         val text = buildTextCharSequence(
             spans = spans,
+            style = resolved,
             density = environment.density,
             fontScale = environment.fontScale,
             displayMetrics = environment.displayMetrics,

@@ -743,18 +743,19 @@ public object IconButtonCodec : ComponentCodec<IconButtonProps> {
 
 public enum class ImageFit { Contain, Cover, Fill, None }
 
-/** A native image from an app asset or URI. */
+/** A native image from an app asset, a URI or a stored file. */
 public data class ImageProps(
     val source: String = "",
     val fit: ImageFit = ImageFit.Contain,
     val tint: ColorValue? = null,
     val alt: String? = null,
+    val file: String? = null,
 )
 
 public object ImageCodec : ComponentCodec<ImageProps> {
     override val name: String = "@perigee/image"
     override val version: String = "1.0"
-    override val fingerprint: Long = 5958460393966648554L
+    override val fingerprint: Long = 3899919176928403821L
     override val initial: ImageProps = ImageProps()
 
     override fun set(props: ImageProps, id: Int, value: PropValue): ImageProps = when (id) {
@@ -762,6 +763,7 @@ public object ImageCodec : ComponentCodec<ImageProps> {
         2 -> props.copy(fit = value.choice(ImageFit.entries))
         3 -> props.copy(tint = value.color())
         4 -> props.copy(alt = value.string())
+        5 -> props.copy(file = value.string())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -770,6 +772,7 @@ public object ImageCodec : ComponentCodec<ImageProps> {
         2 -> props.copy(fit = initial.fit)
         3 -> props.copy(tint = initial.tint)
         4 -> props.copy(alt = initial.alt)
+        5 -> props.copy(file = initial.file)
         else -> throw UnknownPropException(name, id)
     }
 }

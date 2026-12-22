@@ -6,6 +6,8 @@ Bytes and behaviour that every renderer and transport has to share. They name no
   and encoding that value gives the same bytes. A bad one has an `error` and must change nothing.
 - `sessions.json` lists conversations between an engine and one renderer, in order.
 - `shared.json` lists the properties that every component accepts.
+- `icons.json` lists the built-in icons: Lucide's path data in a 24x24 box, and the areas painted under
+  a filled icon. Both renderers compare their own tables with it.
 
 Steps of a session:
 
@@ -19,3 +21,6 @@ Steps of a session:
 | `nodes` | What has to be on screen now, parents first |
 
 Run `UPDATE_VECTORS=1 cargo test -p perigee-ffi --test vectors` after a change to the protocol.
+
+`lucide_icons.py` writes `icons.json` and both renderers' tables from an unpacked `lucide-static`
+package. The command is at the top of the script.

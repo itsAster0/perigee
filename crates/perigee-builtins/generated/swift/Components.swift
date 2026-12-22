@@ -1438,24 +1438,29 @@ public enum ImageFit: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case none = 3
 }
 
-/// A native image from an app asset or URI.
+/// A native image from an app asset, a URI or a stored file.
 public struct ImageProps: Equatable, Hashable, Sendable {
+    /// App asset name, `data:` image, sandbox `file://` URI or `perigee-file://<id>`.
     public var source: String
     public var fit: ImageFit
     public var tint: ColorValue?
     /// Accessible description of the image.
     public var alt: String?
+    /// Opaque `@perigee/files` ID of a stored image. Used in place of `source`.
+    public var file: String?
 
     public init(
         source: String = "",
         fit: ImageFit = ImageFit.contain,
         tint: ColorValue? = nil,
-        alt: String? = nil
+        alt: String? = nil,
+        file: String? = nil
     ) {
         self.source = source
         self.fit = fit
         self.tint = tint
         self.alt = alt
+        self.file = file
     }
 }
 
@@ -1464,7 +1469,7 @@ public struct ImageCodec: ComponentCodec {
 
     public let name: String = "@perigee/image"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 5958460393966648554
+    public let fingerprint: UInt64 = 3899919176928403821
     public let initial: ImageProps = ImageProps()
 
     public init() {}
@@ -1476,6 +1481,7 @@ public struct ImageCodec: ComponentCodec {
         case 2: copy.fit = try value.choiceValue(ImageFit.allCases)
         case 3: copy.tint = try value.colorValue()
         case 4: copy.alt = try value.stringValue()
+        case 5: copy.file = try value.stringValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1488,6 +1494,7 @@ public struct ImageCodec: ComponentCodec {
         case 2: copy.fit = initial.fit
         case 3: copy.tint = initial.tint
         case 4: copy.alt = initial.alt
+        case 5: copy.file = initial.file
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy

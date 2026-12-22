@@ -2489,6 +2489,62 @@ final class ControlsIntegrationTests: XCTestCase {
         ] {
             XCTAssertNotNil(PerigeeIcons.uiImage(named: icon, filled: false), "missing iOS icon \(icon)")
         }
+
+        // Every built-in Lucide icon draws at exactly the size asked for, outlined and filled.
+        for icon in LucideIcons.paths.keys.sorted() {
+            XCTAssertEqual(PerigeeIcons.canonicalName(icon), icon, "\(icon) is aliased away from its own glyph")
+            for filled in [false, true] {
+                let image = try XCTUnwrap(PerigeeIcons.uiImage(named: icon, filled: filled, pointSize: 24), icon)
+                XCTAssertEqual(image.size, CGSize(width: 24, height: 24), icon)
+                XCTAssertEqual(image.renderingMode, .alwaysTemplate, icon)
+                XCTAssertFalse(image.isSymbolImage, "\(icon) falls back to an SF Symbol")
+            }
+        }
+        XCTAssertTrue(PerigeeIcons.uiImage(named: "star.fill")?.isSymbolImage ?? false, "SF Symbol names still work")
+    }
+
+    @MainActor
+    func testImageDrawsAStoredFileByItsId() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("f_\(UUID().uuidString).png")
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 2), format: {
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            return format
+        }()).image { $0.fill(CGRect(x: 0, y: 0, width: 4, height: 2)) }
+        try XCTUnwrap(picture.pngData()).write(to: url)
+        defer {
+            PerigeeImageSources.clearResolver()
+            try? FileManager.default.removeItem(at: url)
+        }
+        let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()], design: BuiltinsUIKitPlugin.design)
+        let engine = FakeEngine(components: [ComponentChoice(name: "@perigee/image", control: "@perigee/uikit-image")])
+        let replay = try SurfaceReplay(engine: engine, registry: registry)
+        replay.attach(environment: makeEnvironment(density: 2.0), palette: .defaultLight)
+        let target = Target(surface: 1, mountGeneration: 1, attachment: 1)
+        var stored = false
+        PerigeeImageSources.registerResolver { id in stored && id == "f_01" ? url : nil }
+        replay.deliver(.snapshot(Snapshot(
+            target: target,
+            revision: 1,
+            environment: 1,
+            nodes: [
+                NodeRecord(
+                    id: 1, kind: 1, parent: nil,
+                    props: [5: .string("f_01")],
+                    binding: .none,
+                    rect: PxRect(left: 0, top: 0, width: 80, height: 40),
+                    content: nil
+                ),
+            ]
+        )))
+        let view = try XCTUnwrap(replay.node(1)?.view as? PerigeeImageView)
+        XCTAssertNil(view.image)
+        // The file is written after its ID was first shown.
+        stored = true
+        replay.deliver(.batch(Batch(target: target, base: 1, revision: 2, environment: 1, ops: [
+            .set(id: 1, props: [4: .string("Photo")]),
+        ])))
+        XCTAssertEqual(view.image?.size, CGSize(width: 4, height: 2))
     }
 }
 #endif

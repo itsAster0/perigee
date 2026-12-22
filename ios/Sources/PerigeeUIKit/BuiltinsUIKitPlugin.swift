@@ -898,11 +898,11 @@ private final class PerigeeButtonTitleView: UIView {
             context: nil
         )
         let drawY = floor((bounds.height - measured.height) * 0.5)
+        let iconSide: CGFloat = min(18, bounds.height * 0.6)
         if !iconName.isEmpty,
-           let iconImg = PerigeeIcons.uiImage(named: iconName, filled: iconFilled, pointSize: 15)?
+           let iconImg = PerigeeIcons.uiImage(named: iconName, filled: iconFilled, pointSize: iconSide)?
                .withTintColor(textColor, renderingMode: .alwaysOriginal)
         {
-            let iconSide: CGFloat = min(18, bounds.height * 0.6)
             let gap: CGFloat = 6
             let totalW = min(bounds.width, iconSide + gap + ceil(measured.width))
             let startX = max(0, floor((bounds.width - totalW) * 0.5))
@@ -1929,6 +1929,7 @@ internal func loadLocalUIImage(source: String, sandboxRoots: [URL] = ImageSource
 
 public final class PerigeeImageView: UIImageView {
     private var loadedSource: String?
+    private var loadedFile: String?
     private var loadedBaseImage: UIImage?
     private var currentTint: ColorValue?
 
@@ -1949,9 +1950,16 @@ public final class PerigeeImageView: UIImageView {
         case .fill: contentMode = .scaleToFill
         case .none: contentMode = .center
         }
-        if loadedSource != scope.props.source {
+        let file = PerigeeImageSources.storedId(source: scope.props.source, file: scope.props.file)
+        // A stored file may be written after its ID is first shown, so a miss is tried again.
+        if loadedSource != scope.props.source || loadedFile != file || (file != nil && loadedBaseImage == nil) {
             loadedSource = scope.props.source
-            loadedBaseImage = loadLocalUIImage(source: scope.props.source)
+            loadedFile = file
+            if let file {
+                loadedBaseImage = PerigeeImageSources.decode(file).map { UIImage(cgImage: $0) }
+            } else {
+                loadedBaseImage = loadLocalUIImage(source: scope.props.source)
+            }
         }
         currentTint = scope.props.tint
         if let tint = scope.props.tint {
@@ -2264,7 +2272,7 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
         }
         textColor = theme.resolve(.surface, .ink)
         tintColor = theme.resolve(.accent, .fill)
-        if !props.leadingIcon.isEmpty, let img = PerigeeIcons.uiImage(named: props.leadingIcon, filled: false, pointSize: 16) {
+        if !props.leadingIcon.isEmpty, let img = PerigeeIcons.uiImage(named: props.leadingIcon, filled: false, pointSize: 18) {
             let iv = UIImageView(image: img)
             iv.contentMode = .center
             iv.tintColor = props.error.isEmpty ? theme.palette.outline : theme.resolve(.critical, .fill)
@@ -2275,7 +2283,7 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
             leftView = nil
             leftViewMode = .never
         }
-        if !props.trailingIcon.isEmpty, let img = PerigeeIcons.uiImage(named: props.trailingIcon, filled: false, pointSize: 16) {
+        if !props.trailingIcon.isEmpty, let img = PerigeeIcons.uiImage(named: props.trailingIcon, filled: false, pointSize: 18) {
             let iv = UIImageView(image: img)
             iv.contentMode = .center
             iv.tintColor = props.error.isEmpty ? theme.palette.outline : theme.resolve(.critical, .fill)
@@ -2898,7 +2906,7 @@ private func makeSegmentCompositeImage(icon: UIImage, title: String) -> UIImage 
     let font = UIFont.systemFont(ofSize: 13, weight: .medium)
     let titleSize = (title as NSString).size(withAttributes: [.font: font])
     let gap: CGFloat = title.isEmpty ? 0 : 5
-    let iconSize = CGSize(width: 15, height: 15)
+    let iconSize = icon.size
     let totalW = ceil(iconSize.width + gap + titleSize.width)
     let totalH = ceil(max(iconSize.height, titleSize.height))
     let renderer = UIGraphicsImageRenderer(size: CGSize(width: max(1, totalW), height: max(1, totalH)))
@@ -2968,9 +2976,9 @@ public final class PerigeeSegmentedView: UIView {
                 let iconName = index < nextIcons.count ? nextIcons[index] : ""
                 let resolvedImage: UIImage?
                 if !iconPath.isEmpty {
-                    resolvedImage = PerigeeIcons.uiImage(svgPathData: iconPath, filled: false, pointSize: 16)
+                    resolvedImage = PerigeeIcons.uiImage(svgPathData: iconPath, filled: false, pointSize: 18)
                 } else if !iconName.isEmpty {
-                    resolvedImage = PerigeeIcons.uiImage(named: iconName, filled: false, pointSize: 16)
+                    resolvedImage = PerigeeIcons.uiImage(named: iconName, filled: false, pointSize: 18)
                 } else {
                     resolvedImage = nil
                 }
@@ -3780,10 +3788,10 @@ public final class PerigeeFabView: UIButton {
         let trimmedLabel = props.label.trimmingCharacters(in: .whitespacesAndNewlines)
         let iconPt: CGFloat
         switch props.size {
-        case .small: iconPt = 18
-        case .baseline: iconPt = 22
-        case .medium: iconPt = 26
-        case .large: iconPt = 30
+        case .small: iconPt = 24
+        case .baseline: iconPt = 24
+        case .medium: iconPt = 28
+        case .large: iconPt = 32
         }
         if let image = PerigeeIcons.uiImage(named: props.icon, filled: false, pointSize: iconPt) {
             setImage(image, for: .normal)
