@@ -743,6 +743,11 @@ local function await<T>(handle: Pending<T>): T
 	return load_tasks().await(handle)
 end
 
+-- The `call` of the native log lines that this work caused. See `@perigee/logs`.
+local function call_id(handle: Pending<any>): number?
+	return load_tasks().call_id(handle)
+end
+
 local function sleep(ms: number): Pending<number>
 	return load_tasks().sleep(ms)
 end
@@ -1638,6 +1643,7 @@ return table.freeze({
 	spawn_in = spawn_in,
 	current_scope = current_scope,
 	await = await,
+	call_id = call_id,
 	sleep = sleep,
 	clock = clock,
 	subscribe_state = subscribe_state,

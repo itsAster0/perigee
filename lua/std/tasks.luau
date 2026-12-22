@@ -38,6 +38,8 @@ type PendingRecord = {
 	-- The failure goes to the waiter as it is.
 	raw: boolean?,
 	on_cancel: (() -> ())?,
+	-- A module works on it. The engine then gives the call and the task the same number.
+	called: boolean?,
 }
 
 type TaskRecord = {
@@ -264,6 +266,7 @@ local function call_async(module: string, op: number, args: any, timeout_ms: num
 		token = nil,
 		ok = nil,
 		result = nil,
+		called = true,
 	}
 	pending_by_id[rec.task_id] = rec
 	attach_pending(scope, rec)
@@ -279,6 +282,15 @@ local function call_async(module: string, op: number, args: any, timeout_ms: num
 	table.freeze(handle)
 	pending_by_handle[handle] = rec
 	return handle
+end
+
+-- What native log lines name as their cause. Nil for a pending handle that no module works on.
+local function call_id(handle: Pending<any>): number?
+	local rec = pending_by_handle[handle]
+	if not rec then
+		return owner.raise("invalid_argument", "call_id expects a pending handle")
+	end
+	return if rec.called then rec.task_id else nil
 end
 
 local function fault_to_failure(fault: any): owner.Failure
@@ -674,6 +686,7 @@ return {
 	has_component = has_component,
 	call_sync = call_sync,
 	call_async = call_async,
+	call_id = call_id,
 	deferred = deferred,
 	spawn = spawn,
 	spawn_in = spawn_in,

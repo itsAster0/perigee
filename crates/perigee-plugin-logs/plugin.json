@@ -1,0 +1,5 @@
+{
+  "id": "@perigee/logs",
+  "version": "1.0",
+  "rust": "perigee_plugin_logs::LogsPlugin"
+}

@@ -462,6 +462,82 @@ other call raises an `unsupported` fault.
 In tests, `testing::FakeCalendarActions` acts out the permission and keeps the
 calendar in memory. Read it with `calendar()` or `event(key)`.
 
+## Native log lines
+
+A pack can read what the host and its plugins log, for example for a log page. Select
+`crates/perigee-plugin-logs`. The host lists the `tracing` targets that packs may read. Lines of
+other targets are never stored.
+
+```rust
+let book = LogBook::builder(Arc::new(SystemClock::new()))
+    .allow("myapp_net", LevelFilter::DEBUG) // and `myapp_net::dns`
+    .allow("Login", LevelFilter::INFO)      // lines of the native host
+    .field("attempt")
+    .build();
+let _ = book.install();
+let logs = LogsPlugin::new(book);
+```
+
+`tracing` has one subscriber per process, so create one book and keep it in a `OnceLock`. An app
+with a subscriber of its own calls `book.event(event)` from it instead of `install`, for example in
+`Layer::on_event`. Declare `@perigee/logs` 1.0 and grant `logs.read` to the pack with the log page
+only. The grant covers lines of every pack's calls.
+
+```lua
+local call = http.request({ url = url })
+local ok, response = pcall(ui.await, call)
+for _, line in logs.read({ call = ui.call_id(call) }).lines do
+    -- at_ms, level, target, message, fields, call
+end
+```
+
+To follow the log, open a watcher in the page and read on from `next`. The watcher reports once and
+then stays quiet until the next `read`, so a burst of lines wakes the pack only once.
+
+```lua
+local after = 0
+logs.watch(function()
+    repeat
+        local page = logs.read({ after = after })
+        after = page.next
+        append(page.lines)
+    until not page.more
+end)
+```
+
+- The book is in memory. It keeps 500 lines, or what `max_lines` says, and at most 1 MiB. `missed`
+  counts the lines that made room before the pack read them. IDs start again with the app.
+- A message is cut at 1 KiB and a field at 256 bytes. A line has up to 8 fields.
+- `call` is absent if no call caused the line.
+
+### Secrets
+
+- A structured field shows its value only if the host named it with `field`. Others read
+  `[hidden]`, and so does every field whose name sounds secret. Log private values as fields, never
+  inside a message.
+- Messages are free text, so masking there is only a safety net. It hides queries and user info of
+  URLs, bearer and basic credentials, JSON web tokens, private keys and what follows names such as
+  `password`, `token` or `Cookie`. A value without quotes is hidden up to the end of the line.
+- Add `redact` for what only the app knows, such as account numbers. Allow a library's target only
+  after reading what it logs.
+
+### Calls that leave their thread
+
+Lines logged in `Module::call`, a worker job or the start of deferred work name their call. A plugin
+that continues elsewhere takes it along:
+
+```rust
+runtime.spawn(with_call(async move { /* .. */ })); // a future, whichever thread polls it
+let call = current_call();
+thread::spawn(move || { let _scope = enter_call(call); /* .. */ });
+```
+
+### Lines of the native host
+
+Invoke `perigee_ffi::platform_logs!()` and call `platform_logs::connect(book.clone())` once. Then
+Kotlin and Swift write with the generated `hostLog(level, target, message)`. In a callback of a
+plugin the line names the call, as long as the host stays on that thread.
+
 ## Background jobs
 
 Select `crates/perigee-plugin-background`, add it, `perigee-types` and

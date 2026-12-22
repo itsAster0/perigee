@@ -16,7 +16,7 @@ use perigee_sdk::limits::Limits;
 use perigee_sdk::{
     Call, CancelFlag, ContextScope, DeliveryClosed, ExitGuard, LifecycleEvent, Module,
     ModuleFactory, Observer as SdkObserver, PendingWork, Plugin, PluginError, Registrar, Reply,
-    Responder, SDK_VERSION,
+    Responder, SDK_VERSION, current_call,
 };
 use perigee_test::{FakeFactory, ManualClock, Script};
 use perigee_types::error::{FaultCode, Phase};
@@ -303,6 +303,109 @@ impl ModuleFactory for EchoFactory {
         self.opens.fetch_add(1, Ordering::AcqRel);
         Ok(Box::new(EchoModule { count: 0 }))
     }
+}
+
+/// Answers with the call that its code ran for.
+struct CallIdModule(ModuleSpec);
+
+impl CallIdModule {
+    fn new() -> Self {
+        let mut spec = EchoFactory::new("@test/calls", ModuleLimits::default()).spec;
+        spec.ops = vec![
+            ModuleOpSpec::new(1, "sync", OpMode::Sync),
+            ModuleOpSpec::new(2, "worker", OpMode::Async),
+            ModuleOpSpec::new(3, "deferred", OpMode::Async),
+        ];
+        Self(spec)
+    }
+}
+
+fn call_now() -> Value {
+    Value::Number(current_call().map_or(0.0, |call| call.0 as f64))
+}
+
+impl Module for CallIdModule {
+    fn call(&mut self, _cx: &mut Call<'_>, op: OpId, _args: Value) -> Result<Reply, ModuleFault> {
+        Ok(match op.0 {
+            1 => Reply::Ready(call_now()),
+            2 => Reply::Pending(PendingWork::worker(|_| Ok(call_now()))),
+            _ => Reply::Pending(PendingWork::deferred(|reply, _guard, _cancel| {
+                let _ = reply.deliver_ok(call_now());
+                Ok(())
+            })),
+        })
+    }
+}
+
+impl ModuleFactory for CallIdModule {
+    fn spec(&self) -> &ModuleSpec {
+        &self.0
+    }
+
+    fn open(&self, _scope: ContextScope) -> Result<Box<dyn Module>, ModuleFault> {
+        Ok(Box::new(Self(self.0.clone())))
+    }
+}
+
+#[test]
+fn plugin_code_knows_the_call_it_runs_for() {
+    let log = ScriptLog::default();
+    let cmds = CmdQueue::default();
+    let offer = Offer::default();
+    offer.set(bundle_with_modules("@test/app", &["@test/calls"]));
+    let mut engine = build_driver_engine(
+        Limits::default(),
+        vec![Arc::new(ModulePlugin {
+            id: "@test/calls".to_owned(),
+            factories: vec![Arc::new(CallIdModule::new())],
+        })],
+        log.clone(),
+        cmds.clone(),
+        Arc::new(ManualClock::new()),
+        offer,
+    );
+    let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+    let mount = engine
+        .handle
+        .mount(MountRequest {
+            surface: SurfaceId(1),
+            kind: MountKind::Ui,
+            bundle,
+            env: env(),
+            input: None,
+        })
+        .expect("mount");
+    engine.settle();
+    for op in [1, 2, 3] {
+        cmds.push(Cmd::Call {
+            owner: OwnerId(0),
+            module: "@test/calls".to_owned(),
+            op: OpId(op),
+            args: Value::Null,
+            timeout_ms: None,
+        });
+    }
+    engine.handle.update_input(mount, Value::Null).expect("go");
+    engine.settle();
+    let mut outcomes = Vec::new();
+    while outcomes.len() < 2 {
+        engine.settle();
+        outcomes.extend(log.take_outcomes());
+        std::thread::yield_now();
+    }
+
+    let started = log.take_sync();
+    let Ok(ModuleCallOutcome::Ready(Value::Number(sync))) = started[0] else {
+        panic!("{started:?}");
+    };
+    assert!(sync > 0.0);
+    // A pending call has one number for both.
+    for (task, _, result) in &outcomes {
+        assert_eq!(result, &Ok(Value::Number(task.0 as f64)));
+        assert!(task.0 as f64 > sync);
+    }
+    assert_ne!(outcomes[0].0, outcomes[1].0);
+    assert_eq!(current_call(), None);
 }
 
 fn build_driver_engine(

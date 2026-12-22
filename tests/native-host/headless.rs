@@ -39,6 +39,18 @@ pub fn start(
     grants: &[&str],
     allowed: bool,
 ) -> (Manual, HeadlessId, Arc<ManualClock>) {
+    let module = plugin.id().to_owned();
+    start_with(plugin, &[&module], source, grants, allowed)
+}
+
+/// For a plugin with more modules than the one named like it.
+pub fn start_with(
+    plugin: impl Plugin + 'static,
+    modules: &[&str],
+    source: &str,
+    grants: &[&str],
+    allowed: bool,
+) -> (Manual, HeadlessId, Arc<ManualClock>) {
     let pack = "@test/jobs";
     let manifest = PackManifest {
         id: pack.into(),
@@ -51,11 +63,9 @@ pub fn start(
         components: Default::default(),
         platform_components: Default::default(),
         optional_components: Default::default(),
-        modules: [(
-            plugin.id().into(),
-            VersionRange::compatible(Version::new(1, 0)),
-        )]
-        .into(),
+        modules: (modules.iter())
+            .map(|&name| (name.into(), VersionRange::compatible(Version::new(1, 0))))
+            .collect(),
         optional: Default::default(),
         grants: grants.iter().map(|s| s.to_string()).collect(),
         codegen: Default::default(),

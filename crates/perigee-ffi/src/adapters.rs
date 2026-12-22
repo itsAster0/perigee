@@ -1281,3 +1281,49 @@ macro_rules! platform_calendar {
         }
     };
 }
+
+/// Lets the native host write into the app's `LogBook`.
+#[macro_export]
+macro_rules! platform_logs {
+    () => {
+        pub mod platform_logs {
+            use perigee_ffi::export;
+            use perigee_plugin_logs::{Level, LogBook};
+            use std::sync::OnceLock;
+
+            static BOOK: OnceLock<LogBook> = OnceLock::new();
+
+            #[boltffi::data]
+            #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+            pub enum HostLogLevel {
+                Error,
+                Warn,
+                Info,
+                Debug,
+                Trace,
+            }
+
+            /// Lines belong to the process, so every engine in it shares the first book.
+            pub fn connect(book: LogBook) {
+                let _ = BOOK.set(book);
+            }
+
+            /// Stores one line, or nothing before `connect` and for a target that the book doesn't
+            /// allow. Any thread may call it. Within a callback of a module, the line belongs to
+            /// the call that led there.
+            #[export]
+            pub fn host_log(level: HostLogLevel, target: String, message: String) {
+                let level = match level {
+                    HostLogLevel::Error => Level::ERROR,
+                    HostLogLevel::Warn => Level::WARN,
+                    HostLogLevel::Info => Level::INFO,
+                    HostLogLevel::Debug => Level::DEBUG,
+                    HostLogLevel::Trace => Level::TRACE,
+                };
+                if let Some(book) = BOOK.get() {
+                    book.write(level, &target, &message);
+                }
+            }
+        }
+    };
+}

@@ -11,6 +11,7 @@ use perigee_pack::BundleSnapshot;
 use perigee_sdk::limits::{Pool, Reservation};
 use perigee_sdk::{
     CancelFlag, ContextKind, ContextScope, DesignSelection, GrantSet, LifecycleEvent, Reply,
+    enter_call,
 };
 use perigee_types::error::{Diagnostic, FaultCode, Phase};
 use perigee_types::schema::{ComponentSpec, ComponentTable, EventSpec, Kind, Platform};
@@ -35,7 +36,7 @@ use crate::observer::Observers;
 use crate::queue::{Mailbox, Pending};
 use crate::streams::{ReadyStreamEvent, StreamHub, StreamTable};
 use crate::trace::{self, Stage};
-use crate::workers::{SubmitRequest, TaskCompletion, TaskKey, TaskTable, WorkerPool};
+use crate::workers::{SubmitRequest, TaskCompletion, TaskKey, TaskTable, WorkerPool, next_call};
 
 /// Takes finished messages to the renderer. Called on the engine thread, and it must not wait
 /// for the renderer.
@@ -2051,6 +2052,8 @@ impl Host for Turn<'_, '_> {
                 "its scope was released",
             ));
         }
+        let call = next_call();
+        let _scope = enter_call(Some(call));
         let cancel = CancelFlag::new();
         let call_result = self.modules.call(
             owner,
@@ -2068,7 +2071,7 @@ impl Host for Turn<'_, '_> {
         match prepared.reply {
             Reply::Ready(value) => Ok(ModuleCallOutcome::Ready(value)),
             Reply::Pending(work) => {
-                let task_id = self.tasks.allocate_id()?;
+                let task_id = TaskId(call.0);
                 let key = TaskKey {
                     surface: scope.surface,
                     mount: scope.mount,
@@ -2147,7 +2150,7 @@ impl Host for Turn<'_, '_> {
                 "its scope was released",
             ));
         }
-        let task_id = self.tasks.allocate_id()?;
+        let task_id = TaskId(next_call().0);
         let scope = self.modules.scope();
         let key = TaskKey {
             surface: scope.surface,

@@ -559,6 +559,34 @@ fn bounded_values_on_module_calls_are_enforced() {
 }
 
 #[test]
+fn call_id_names_module_calls_only() {
+    let mut harness = Harness::new(
+        &[("@acme/echo", ECHO_MODULE)],
+        &["@acme/echo"],
+        Box::new(|_, _, _, _, _| Ok(ModuleCallOutcome::Pending(TaskId(77)))),
+    );
+    harness
+        .mount(
+            &[(
+                "main.luau",
+                r#"local ui = require("@perigee/std")
+                local echo = require("@acme/echo")
+                return function()
+                    local call = echo.fetch("hi")
+                    assert(ui.call_id(call) == 77)
+                    call.cancel()
+                    assert(ui.call_id(call) == 77, "a cancelled call may have logged")
+                    local ok, err = pcall(ui.call_id, {} :: any)
+                    assert(not ok and (err :: any).code == "invalid_argument")
+                    return ui.View({})
+                end"#,
+            )],
+            &["@acme/echo"],
+        )
+        .expect("mount");
+}
+
+#[test]
 fn wrong_reply_modes_fail_cleanly_and_clean_up_resources() {
     // Sync call receiving Pending cancels the task and fails with Internal.
     let mut harness = Harness::new(

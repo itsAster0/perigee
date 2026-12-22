@@ -34,7 +34,9 @@ id! {
     EventId(u8);
     /// Operation ID within a module descriptor. Explicit and 1-based.
     OpId(u16);
-    /// Pending async module call within an execution context.
+    /// One call from a script into a module. Unique within the process and never zero.
+    CallId(u64);
+    /// Pending async module call or timer. A call has the number of its `CallId`.
     TaskId(u64);
     /// Active owner-bound subscription within an execution context.
     StreamId(u64);

@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use perigee_pack::BundleSnapshot;
 use perigee_sdk::limits::{Limits, Pool, Reservation};
-use perigee_sdk::{CancelFlag, ContextKind, ContextScope, GrantSet, LifecycleEvent, Reply};
+use perigee_sdk::{
+    CancelFlag, ContextKind, ContextScope, GrantSet, LifecycleEvent, Reply, enter_call,
+};
 use perigee_types::error::{Diagnostic, FaultCode, Phase};
 use perigee_types::{
     Clock, ComponentId, ContextGen, Env, EventSet, Fault, GrantEpoch, HostEvent, MountGen, NodeId,
@@ -21,7 +23,7 @@ use crate::observer::Observers;
 use crate::queue::weight;
 use crate::streams::{ReadyStreamEvent, StreamHub, StreamTable};
 use crate::tick::Wakeup;
-use crate::workers::{SubmitRequest, TaskCompletion, TaskKey, TaskTable, WorkerPool};
+use crate::workers::{SubmitRequest, TaskCompletion, TaskKey, TaskTable, WorkerPool, next_call};
 
 /// Unique identifier for a headless execution context.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -866,6 +868,8 @@ impl Host for HeadlessHost<'_> {
                 "its scope was released",
             ));
         }
+        let call = next_call();
+        let _scope = enter_call(Some(call));
         let cancel = CancelFlag::new();
         let call_result = self.modules.call(
             owner,
@@ -883,7 +887,7 @@ impl Host for HeadlessHost<'_> {
         match prepared.reply {
             Reply::Ready(value) => Ok(ModuleCallOutcome::Ready(value)),
             Reply::Pending(work) => {
-                let task_id = self.tasks.allocate_id()?;
+                let task_id = TaskId(call.0);
                 let key = TaskKey {
                     surface: scope.surface,
                     mount: scope.mount,
@@ -962,7 +966,7 @@ impl Host for HeadlessHost<'_> {
                 "its scope was released",
             ));
         }
-        let task_id = self.tasks.allocate_id()?;
+        let task_id = TaskId(next_call().0);
         let scope = self.modules.scope();
         let key = TaskKey {
             surface: scope.surface,

@@ -647,6 +647,7 @@ dependencies = [
  "perigee-plugin-dnd",
  "perigee-plugin-documents",
  "perigee-plugin-http",
+ "perigee-plugin-logs",
  "perigee-plugin-notifications",
  "perigee-plugin-storage",
  "perigee-plugin-system",
@@ -770,6 +771,20 @@ dependencies = [
  "perigee-test",
  "perigee-types",
  "serde",
+]
+
+[[package]]
+name = "perigee-plugin-logs"
+version = "0.0.0"
+dependencies = [
+ "perigee-builtins",
+ "perigee-core",
+ "perigee-luau",
+ "perigee-pack",
+ "perigee-sdk",
+ "perigee-test",
+ "perigee-types",
+ "tracing",
 ]
 
 [[package]]

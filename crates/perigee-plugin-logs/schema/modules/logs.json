@@ -1,0 +1,59 @@
+{
+  "module": "@perigee/logs",
+  "version": "1.0",
+  "doc": "Log lines of the host and its plugins",
+  "grants": [
+    "logs.read"
+  ],
+  "limits": {
+    "max_arg_bytes": 1024,
+    "max_result_bytes": 262144
+  },
+  "ops": [
+    {
+      "id": 1,
+      "name": "read",
+      "mode": "sync",
+      "grants": [],
+      "doc": "Returns stored lines, oldest first. Pass `next` as `after` to continue, at once while `more` is true. `call` keeps the lines of one call, see `ui.call_id`. `missed` counts lines after `after` that made room before you read them.",
+      "args": {
+        "after": { "optional": "int" },
+        "call": { "optional": "int" },
+        "limit": { "optional": "int" }
+      },
+      "result": {
+        "record": {
+          "lines": {
+            "list": {
+              "record": {
+                "id": "int",
+                "at_ms": "number",
+                "level": { "choice": ["error", "warn", "info", "debug", "trace"] },
+                "target": "string",
+                "message": "string",
+                "fields": { "map": "string" },
+                "call": { "optional": "int" }
+              }
+            }
+          },
+          "next": "int",
+          "more": "bool",
+          "missed": "int"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "watch",
+      "mode": "ordered",
+      "grants": [],
+      "doc": "Says that there are lines to read: now if some are stored, and then once after each `read` when a new one comes in.",
+      "args": {},
+      "result": {
+        "record": {
+          "latest": "int"
+        }
+      }
+    }
+  ]
+}

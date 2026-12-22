@@ -3,16 +3,19 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use perigee_sdk::limits::{Pool, Reservation};
-use perigee_sdk::{CancelFlag, DeliveryClosed, ExitGuard, PendingWork, Responder, WorkerJob};
+use perigee_sdk::{
+    CancelFlag, DeliveryClosed, ExitGuard, PendingWork, Responder, WorkerJob, current_call,
+    enter_call,
+};
 use perigee_types::error::{FaultCode, Phase, safe_panic_message};
 use perigee_types::{
-    Clock, ContextGen, Fault, GrantEpoch, ModuleFault, ModuleLimits, MountGen, OwnerId, SessionGen,
-    SurfaceId, TaskId, Value, ValueError,
+    CallId, Clock, ContextGen, Fault, GrantEpoch, ModuleFault, ModuleLimits, MountGen, OwnerId,
+    SessionGen, SurfaceId, TaskId, Value, ValueError,
 };
 use perigee_vm::HostError;
 
@@ -42,6 +45,13 @@ pub(crate) struct TaskKey {
     pub owner: OwnerId,
     pub task: TaskId,
     pub session: SessionGen,
+}
+
+/// Numbers a module call. Every engine of the process shares the count, because they also share
+/// the log that names it. Timers take from it too, so no two pending tasks look alike.
+pub(crate) fn next_call() -> CallId {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    CallId(LAST.fetch_add(1, Ordering::Relaxed) + 1)
 }
 
 /// Holds a result byte reservation and wakes waiting workers when released.
@@ -756,6 +766,11 @@ impl WorkerPool {
             let PendingWork::Worker(job) = request.work else {
                 unreachable!()
             };
+            let call = current_call();
+            let job: WorkerJob = Box::new(move |cancel| {
+                let _scope = enter_call(call);
+                job(cancel)
+            });
 
             let immediate = match accounts.slots.reserve(1) {
                 Ok(plugin_slot) => match self.worker_slots.reserve(1) {
@@ -1127,21 +1142,11 @@ struct PendingTimer {
 /// Per-context table of in-flight async tasks and timers with deterministic deadline and cancellation tracking.
 #[derive(Default)]
 pub(crate) struct TaskTable {
-    next_id: u64,
     tasks: BTreeMap<TaskId, PendingTask>,
     timers: BTreeMap<TaskId, PendingTimer>,
 }
 
 impl TaskTable {
-    pub fn allocate_id(&mut self) -> Result<TaskId, HostError> {
-        let next = self
-            .next_id
-            .checked_add(1)
-            .ok_or_else(|| HostError::new(FaultCode::Limit, "too many tasks"))?;
-        self.next_id = next;
-        Ok(TaskId(next))
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn insert(
         &mut self,

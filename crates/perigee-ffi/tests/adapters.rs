@@ -419,3 +419,32 @@ fn a_calendar_sync_reaches_the_host_and_a_failure_is_unavailable() {
     let fault = ModuleFault::unavailable("calendar unavailable");
     assert_eq!(host("granted").remove(), Err(fault));
 }
+
+perigee_ffi::platform_logs!();
+
+#[test]
+fn a_host_line_names_the_call_it_was_written_in() {
+    use perigee_plugin_logs::{LevelFilter, LogBook};
+    use perigee_sdk::enter_call;
+    use perigee_types::CallId;
+    use platform_logs::{HostLogLevel, connect, host_log};
+
+    let write = |target: &str| host_log(HostLogLevel::Info, target.into(), "token=abc".into());
+    write("Login");
+    let book = LogBook::builder(std::sync::Arc::new(perigee_test::ManualClock::new()))
+        .allow("Login", LevelFilter::INFO)
+        .build();
+    connect(book.clone());
+    write("Other");
+    host_log(HostLogLevel::Debug, "Login".into(), "too detailed".into());
+    {
+        let _scope = enter_call(Some(CallId(9)));
+        write("Login");
+    }
+    let lines = book.read(0, None, 10).lines;
+    assert_eq!(lines.len(), 1);
+    assert_eq!(
+        (lines[0].call, &*lines[0].message),
+        (Some(9), "token=[hidden]")
+    );
+}

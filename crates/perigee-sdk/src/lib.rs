@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod bundle;
+pub mod call;
 pub mod files;
 pub mod grants;
 pub mod limits;
@@ -14,6 +15,7 @@ pub mod observer;
 mod registry;
 
 pub use bundle::{BundleProvider, BundleRequest, ProviderError};
+pub use call::{CallScope, WithCall, current_call, enter_call, with_call};
 pub use files::{
     FileExporter, FileInfo, FileStore, FileStoreError, FileStoreLimits, FileWriteSink,
     LocalFileStore, MemoryFileStore, ResolvedFile, infer_mime_type, sanitize_file_name,
