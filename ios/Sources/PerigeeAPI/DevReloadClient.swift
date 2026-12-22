@@ -150,7 +150,9 @@ public final class DevReloadClient: @unchecked Sendable {
                         ws.send(.string(reply)) { _ in }
                     }
                 case .data(let data):
-                    self.applyCandidate(data, revision: nil)
+                    if let reply = self.applyCandidate(data, revision: nil) {
+                        ws.send(.string(reply)) { _ in }
+                    }
                 @unknown default:
                     break
                 }
@@ -210,8 +212,7 @@ public final class DevReloadClient: @unchecked Sendable {
                 onStatus?(.stale(phase: "decode", message: "invalid base64", lastValidHash: lastHash))
                 return nil
             }
-            applyCandidate(candidate, revision: revision)
-            return nil
+            return applyCandidate(candidate, revision: revision)
 
         case "rejected":
             let phase = (obj["phase"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "rejected"
@@ -232,7 +233,8 @@ public final class DevReloadClient: @unchecked Sendable {
         }
     }
 
-    internal func applyCandidate(_ candidate: Data, revision: Int64?) {
+    @discardableResult
+    internal func applyCandidate(_ candidate: Data, revision: Int64?) -> String? {
         do {
             let hash = try target.reloadCandidate(candidate)
             lock.lock()
@@ -240,19 +242,39 @@ public final class DevReloadClient: @unchecked Sendable {
             stale = false
             lock.unlock()
             onStatus?(.fresh(hash: hash, revision: revision))
+            return nil
         } catch let error as PerigeeError {
             lock.lock()
             stale = true
             let lastHash = lastAppliedHash
             lock.unlock()
             onStatus?(.stale(phase: error.code.rawValue, message: error.reason, lastValidHash: lastHash))
+            return buildReloadError(revision: revision, code: error.code.rawValue, message: error.reason)
         } catch {
             lock.lock()
             stale = true
             let lastHash = lastAppliedHash
             lock.unlock()
             onStatus?(.stale(phase: "reload", message: error.localizedDescription, lastValidHash: lastHash))
+            return buildReloadError(revision: revision, code: "reload", message: error.localizedDescription)
         }
+    }
+
+    private func buildReloadError(revision: Int64?, code: String, message: String) -> String {
+        var envelope: [String: Any] = [
+            "kind": "reload_error",
+            "code": code,
+            "message": message,
+        ]
+        if let revision {
+            envelope["revision"] = revision
+        }
+        if let encoded = try? JSONSerialization.data(withJSONObject: envelope),
+           let json = String(data: encoded, encoding: .utf8)
+        {
+            return json
+        }
+        return #"{"kind":"reload_error","code":"reload","message":"client refused reload"}"#
     }
 
     private func buildInspectResponse(reqId: String) -> String {

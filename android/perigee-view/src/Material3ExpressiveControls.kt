@@ -1210,37 +1210,71 @@ class Material3TextInputView(context: Context) : PerigeeTextInputView(context) {
         }
     }
 
+    private var lastTextColor: Int = 0
+    private var lastHintColor: Int = 0
+    private var lastFillColor: Int = 0
+    private var lastStrokeColor: Int = 0
+    private var lastStrokePx: Int = -1
+    private var lastCornerRadiusPx: Float = -1f
+
     override fun applyPaletteColors() {
         val tokens = Material3ColorTokens.resolve(themeScope)
         val fade = if (props.disabled) 0.38f else 1f
         val hasError = props.error.isNotEmpty()
-        setTextColor(argbWithAlpha(tokens.onSurface, fade))
-        setHintTextColor(argbWithAlpha(tokens.onSurfaceVariant, if (props.disabled) 0.45f else 0.85f))
+        val textCol = argbWithAlpha(tokens.onSurface, fade)
+        if (textCol != lastTextColor) {
+            lastTextColor = textCol
+            setTextColor(textCol)
+        }
+        val hintCol = argbWithAlpha(tokens.onSurfaceVariant, if (props.disabled) 0.45f else 0.85f)
+        if (hintCol != lastHintColor) {
+            lastHintColor = hintCol
+            setHintTextColor(hintCol)
+        }
 
+        val cornerPx: Float
+        val fillColor: Int
+        val strokePx: Int
+        val strokeColor: Int
         when (props.variant) {
             dev.perigee.builtins.generated.TextInputVariant.Borderless -> {
-                containerDrawable.cornerRadius = 0f
-                containerDrawable.setColor(0x00000000)
-                containerDrawable.setStroke(0, 0x00000000)
+                cornerPx = 0f
+                fillColor = 0x00000000
+                strokePx = 0
+                strokeColor = 0x00000000
             }
             dev.perigee.builtins.generated.TextInputVariant.Filled -> {
-                containerDrawable.cornerRadius = Material3ShapeScale.EXTRA_SMALL_DP * hostDensity
-                val fillColor = tokens.surfaceContainerHighest
-                containerDrawable.setColor(argbWithAlpha(fillColor, if (props.disabled) 0.5f else 1f))
-                containerDrawable.setStroke(0, 0x00000000)
+                cornerPx = Material3ShapeScale.EXTRA_SMALL_DP * hostDensity
+                fillColor = argbWithAlpha(tokens.surfaceContainerHighest, if (props.disabled) 0.5f else 1f)
+                strokePx = 0
+                strokeColor = 0x00000000
             }
             dev.perigee.builtins.generated.TextInputVariant.Outlined -> {
-                containerDrawable.cornerRadius = Material3ShapeScale.MEDIUM_DP * hostDensity
-                val fillColor = if (fieldFocused) tokens.surfaceContainerLow else tokens.surfaceContainerLowest
-                containerDrawable.setColor(argbWithAlpha(fillColor, if (props.disabled) 0.5f else 1f))
-                val strokePx = ((if ((fieldFocused || hasError) && !props.disabled) 2f else 1f) * hostDensity).roundToInt().coerceAtLeast(1)
-                val strokeColor = when {
+                cornerPx = Material3ShapeScale.MEDIUM_DP * hostDensity
+                fillColor = argbWithAlpha(
+                    if (fieldFocused) tokens.surfaceContainerLow else tokens.surfaceContainerLowest,
+                    if (props.disabled) 0.5f else 1f,
+                )
+                strokePx = ((if ((fieldFocused || hasError) && !props.disabled) 2f else 1f) * hostDensity).roundToInt().coerceAtLeast(1)
+                strokeColor = when {
                     hasError && !props.disabled -> themeScope.resolve(ColorRole.Critical, ColorPart.Fill)
                     fieldFocused && !props.disabled -> tokens.primary
                     else -> argbWithAlpha(tokens.outline, fade * 0.85f)
                 }
-                containerDrawable.setStroke(strokePx, strokeColor)
             }
+        }
+        if (cornerPx != lastCornerRadiusPx) {
+            lastCornerRadiusPx = cornerPx
+            containerDrawable.cornerRadius = cornerPx
+        }
+        if (fillColor != lastFillColor) {
+            lastFillColor = fillColor
+            containerDrawable.setColor(fillColor)
+        }
+        if (strokePx != lastStrokePx || strokeColor != lastStrokeColor) {
+            lastStrokePx = strokePx
+            lastStrokeColor = strokeColor
+            containerDrawable.setStroke(strokePx, strokeColor)
         }
     }
 

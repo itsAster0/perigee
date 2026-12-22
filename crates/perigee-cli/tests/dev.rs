@@ -513,6 +513,21 @@ fn websocket_handshake_rejects_unwanted_origin_headers() {
     assert_eq!(msg["kind"], "reload");
     assert_eq!(msg["hash"], build.hash);
 
+    // Client refusal (`reload_error`) is accepted without closing the WebSocket session.
+    client
+        .send_json(&serde_json::json!({
+            "kind": "reload_error",
+            "revision": msg["revision"],
+            "code": "unavailable",
+            "message": "built without dev-tools",
+        }))
+        .expect("send reload_error");
+    client
+        .send_json(&serde_json::json!({ "kind": "host_hello" }))
+        .expect("connection stays open after reload_error");
+    let ack = client.recv_json().expect("host_ack after reload_error");
+    assert_eq!(ack["kind"], "host_ack");
+
     let _ = client.close();
     server.shutdown();
 }

@@ -316,10 +316,15 @@ local function Catch(props: {
 
 	local function recover(failure: owner.Failure)
 		region.items = nodes.empty_items
+		local incident = owner.report(failure)
+		if host.debug then
+			host.warn(`ui.Catch [{failure.code}/{failure.phase}] {failure.message}`)
+		end
 		local fault = table.freeze({
 			code = failure.code,
 			phase = failure.phase,
-			incident = owner.report(failure),
+			incident = incident,
+			message = if host.debug then failure.message else nil,
 		})
 		-- Nothing catches a fallback, or one broken screen could replace another forever.
 		local inner = owner.open(scope, owner.terminal)

@@ -314,9 +314,45 @@ public final class PerigeeSnackbarView: UIView {
     }
 
     private func applyTheme(_ theme: UIKitTheme) {
-        barView.backgroundColor = theme.resolve(.surface, .ink)
-        messageLabel.textColor = theme.resolve(.surface, .fill)
-        actionButton.setTitleColor(theme.resolve(.accent, .fill), for: .normal)
+        let inverseSurface = theme.resolve(.surface, .ink)
+        let inverseOnSurface = theme.resolve(.surface, .fill)
+        let primary = theme.resolve(.accent, .fill)
+        barView.backgroundColor = inverseSurface
+        messageLabel.textColor = inverseOnSurface
+        actionButton.setTitleColor(Self.deriveInversePrimary(primary: primary, inverseSurface: inverseSurface), for: .normal)
+    }
+
+    /// Derives a readable M3 `inversePrimary` against `inverseSurface` (matching Android
+    /// `Material3ColorTokens.deriveInversePrimary`), so monochrome `#000000` light accents remain
+    /// legible on dark snackbars.
+    internal static func deriveInversePrimary(primary: UIColor, inverseSurface: UIColor) -> UIColor {
+        func rgba(_ c: UIColor) -> (CGFloat, CGFloat, CGFloat, CGFloat) {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+            if c.getRed(&r, green: &g, blue: &b, alpha: &a) {
+                return (r, g, b, a)
+            }
+            var w: CGFloat = 0
+            if c.getWhite(&w, alpha: &a) {
+                return (w, w, w, a)
+            }
+            return (0, 0, 0, 1)
+        }
+        func lum(_ rgb: (CGFloat, CGFloat, CGFloat, CGFloat)) -> CGFloat {
+            0.2126 * rgb.0 + 0.7152 * rgb.1 + 0.0722 * rgb.2
+        }
+        func blend(_ a: (CGFloat, CGFloat, CGFloat, CGFloat), _ target: CGFloat, _ t: CGFloat) -> (CGFloat, CGFloat, CGFloat, CGFloat) {
+            (a.0 + (target - a.0) * t, a.1 + (target - a.1) * t, a.2 + (target - a.2) * t, 1.0)
+        }
+        let p = rgba(primary)
+        let inv = rgba(inverseSurface)
+        let invLum = lum(inv)
+        let invDark = invLum < 0.45
+        let target: CGFloat = invDark ? 1.0 : 0.0
+        var cand = blend(p, target, invDark ? 0.55 : 0.45)
+        if abs(lum(cand) - invLum) < 0.42 {
+            cand = blend(p, target, invDark ? 0.78 : 0.72)
+        }
+        return UIColor(red: cand.0, green: cand.1, blue: cand.2, alpha: 1.0)
     }
 
     private func cancelTimer() {

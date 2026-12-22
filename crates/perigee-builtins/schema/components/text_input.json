@@ -9,7 +9,7 @@
   "a11y": { "role": "text_field" },
   "behaviors": ["accessible_name", "disabled", "editable", "focus", "ime", "keyboard"],
   "props": [
-    { "id": 1, "name": "value", "type": "string", "default": "" },
+    { "id": 1, "name": "value", "type": "string", "default": "", "effect": "paint" },
     { "id": 2, "name": "placeholder", "type": "string", "effect": "paint" },
     { "id": 3, "name": "disabled", "type": "bool", "default": false, "effect": "paint" },
     { "id": 4, "name": "multiline", "type": "bool", "default": false },

@@ -397,8 +397,14 @@ fn dispatch_host(
             };
             match outcome {
                 Ok(outcome) => outcome_table(lua, &outcome)?.into_lua_multi(lua),
-                Err(error) => (None::<Table>, Some(error.code.name()), Some(error.message))
-                    .into_lua_multi(lua),
+                Err(error) => {
+                    let message = if debug {
+                        error.message
+                    } else {
+                        redact(&error.message)
+                    };
+                    (None::<Table>, Some(error.code.name()), Some(message)).into_lua_multi(lua)
+                }
             }
         }
         OP_CANCEL_TASK => {

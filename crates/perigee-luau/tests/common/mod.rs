@@ -93,6 +93,8 @@ impl Screen {
             heap,
             turn_ms: 1_000,
             turn_elapsed_ms: 1_000,
+            first_turn_ms: None,
+            first_turn_elapsed_ms: None,
             clock: Arc::new(ManualClock::new()),
             components: components.clone(),
             scripts: Arc::new([("@perigee/builtins".to_owned(), script)].into()),

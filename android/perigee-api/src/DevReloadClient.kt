@@ -113,7 +113,7 @@ public class DevReloadClient(
                 while (!closed.get()) {
                     when (val frame = connection.readMessage()) {
                         is DevWsFrame.Text -> handleText(connection, frame.text)
-                        is DevWsFrame.Binary -> applyCandidate(frame.bytes, revision = null)
+                        is DevWsFrame.Binary -> applyCandidate(connection, frame.bytes, revision = null)
                         is DevWsFrame.Close -> {
                             runCatching { connection.sendClose(1000, "") }
                             break
@@ -161,7 +161,7 @@ public class DevReloadClient(
                     onStatus(DevReloadStatus.Stale("decode", error.message ?: "invalid base64", lastAppliedHash))
                     return
                 }
-                applyCandidate(bytes, revision)
+                applyCandidate(connection, bytes, revision)
             }
             "rejected" -> {
                 stale = true
@@ -178,7 +178,7 @@ public class DevReloadClient(
         }
     }
 
-    private fun applyCandidate(bytes: ByteArray, revision: Long?) {
+    private fun applyCandidate(connection: DevWsConnection, bytes: ByteArray, revision: Long?) {
         try {
             val hash = target.reloadCandidate(bytes)
             lastAppliedHash = hash
@@ -186,23 +186,22 @@ public class DevReloadClient(
             onStatus(DevReloadStatus.Fresh(hash, revision))
         } catch (error: PerigeeException) {
             stale = true
-            onStatus(
-                DevReloadStatus.Stale(
-                    error.code.name.lowercase(Locale.ROOT),
-                    error.message.orEmpty(),
-                    lastAppliedHash,
-                ),
-            )
+            val code = error.code.name.lowercase(Locale.ROOT)
+            val msg = error.message.orEmpty()
+            onStatus(DevReloadStatus.Stale(code, msg, lastAppliedHash))
+            sendReloadError(connection, revision, code, msg)
         } catch (error: Exception) {
             stale = true
-            onStatus(
-                DevReloadStatus.Stale(
-                    "reload",
-                    error.message ?: error.javaClass.simpleName,
-                    lastAppliedHash,
-                ),
-            )
+            val msg = error.message ?: error.javaClass.simpleName
+            onStatus(DevReloadStatus.Stale("reload", msg, lastAppliedHash))
+            sendReloadError(connection, revision, "reload", msg)
         }
+    }
+
+    private fun sendReloadError(connection: DevWsConnection, revision: Long?, code: String, message: String) {
+        val revPart = if (revision != null) ""","revision":$revision""" else ""
+        val frame = """{"kind":"reload_error"$revPart,"code":${DevReloadJson.quote(code)},"message":${DevReloadJson.quote(message)}}"""
+        runCatching { connection.sendText(frame) }
     }
 
     private fun respondToInspect(connection: DevWsConnection, reqId: String) {

@@ -725,7 +725,7 @@ internal class ViewNodeStore(
                 }
                 touchedParents += node.parent
                 layoutAffected = true
-                if (sizeOrContentChanged) {
+                if (sizeOrContentChanged || node.emitter.handles(dev.perigee.builtins.generated.ViewCodec.ON_LAYOUT)) {
                     updatedNodes += node
                 }
             }
@@ -777,7 +777,7 @@ internal class ViewNodeStore(
                 }
                 touchedParents += node.parent
                 layoutAffected = true
-                if (sizeOrContentChanged) {
+                if (sizeOrContentChanged || node.emitter.handles(dev.perigee.builtins.generated.ViewCodec.ON_LAYOUT)) {
                     updatedNodes += node
                 }
             }

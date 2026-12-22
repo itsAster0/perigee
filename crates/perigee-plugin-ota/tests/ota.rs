@@ -1386,6 +1386,8 @@ fn local_bytecode_cache_precompiles_hydrates_invalidates_corrupt_and_prunes() {
                 .expect("room"),
             turn_ms: 1_000,
             turn_elapsed_ms: 1_000,
+            first_turn_ms: None,
+            first_turn_elapsed_ms: None,
             clock: Arc::new(ManualClock::new()),
             components: components_table,
             scripts: Arc::new(BTreeMap::from([(

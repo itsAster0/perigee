@@ -2753,5 +2753,34 @@ class ViewRendererTest {
         assertEquals(listOf(4L, 2L), dismissed)
         outerReg.unregister()
         assertEquals(listOf(true, false), bridgeStates)
+
+        // Snackbar inversePrimary remains readable against dark inverseSurface even for monochrome #000000 light accent.
+        val monoLight = ViewTheme.root { ViewPalette.Light }.nested(
+            listOf(mapOf(ColorRole.Accent to ColorPair(fill = lit(0xFF000000.toInt()), ink = lit(0xFFFFFFFF.toInt())))),
+        )
+        val monoTokens = Material3ColorTokens.resolve(monoLight)
+        val invSurfLum = argbLuminance(monoTokens.inverseSurface)
+        val invPrimLum = argbLuminance(monoTokens.inversePrimary)
+        assertTrue(
+            kotlin.math.abs(invPrimLum - invSurfLum) >= 0.40f,
+            "monochrome inversePrimary must contrast with inverseSurface (got $invPrimLum vs $invSurfLum)",
+        )
+
+        // Untracked controlled TextInput (edit_seq = 0) ignores stale rapid-typing echoes while still honoring external clear.
+        val rapid = ViewTextInputEditorState("", initialSeq = 0)
+        val typed = "ABCDEFGH"
+        for (i in 1..typed.length) {
+            rapid.onUserEdit(typed.substring(0, i), i, i, composing = false)
+        }
+        assertEquals("ABCDEFGH", rapid.text)
+        // Stale echoes arriving out-of-phase must never clobber the live typed buffer.
+        assertFalse(rapid.applyProgrammatic("A", editSeq = 0))
+        assertFalse(rapid.applyProgrammatic("AB", editSeq = 0))
+        assertFalse(rapid.applyProgrammatic("ABC", editSeq = 0))
+        assertEquals("ABCDEFGH", rapid.text)
+        // Catching up to current text is a no-op; external Clear ("") still applies.
+        assertFalse(rapid.applyProgrammatic("ABCDEFGH", editSeq = 0))
+        assertTrue(rapid.applyProgrammatic("", editSeq = 0))
+        assertEquals("", rapid.text)
     }
 }

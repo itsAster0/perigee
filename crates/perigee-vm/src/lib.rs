@@ -29,10 +29,14 @@ pub struct VmConfig {
     /// A hard ceiling, in force before any pack code runs. The context gives it back after its
     /// memory is gone, also when creation fails.
     pub heap: Reservation,
-    /// CPU time for one call.
+    /// CPU time for one steady-state call.
     pub turn_ms: u64,
-    /// How long one call may last in all.
+    /// How long one steady-state call may last in all.
     pub turn_elapsed_ms: u64,
+    /// Optional CPU time budget for the initial mount turn (defaults to `turn_ms` when `None`).
+    pub first_turn_ms: Option<u64>,
+    /// Optional wall-clock ceiling for the initial mount turn (defaults to `turn_elapsed_ms` when `None`).
+    pub first_turn_elapsed_ms: Option<u64>,
     pub clock: Arc<dyn Clock>,
     pub components: Arc<ComponentTable>,
     pub scripts: Arc<Scripts>,

@@ -83,6 +83,11 @@ impl LuauFactory {
     /// Creates a concrete [`LuauVm`] for callers that also use debug-only inspection hooks.
     pub fn create_luau(&self, config: VmConfig) -> Result<LuauVm, VmFault> {
         let refuse = |stop: Stop| VmFault::new(stop.code(), Phase::Setup, &stop.message());
+        let first_turn_ms = config.first_turn_ms.unwrap_or(config.turn_ms);
+        let first_turn_elapsed_ms = config
+            .first_turn_elapsed_ms
+            .unwrap_or(config.turn_elapsed_ms)
+            .max(first_turn_ms);
         let sandbox = Sandbox::new(
             config.heap.amount(),
             config.turn_ms,
@@ -102,7 +107,7 @@ impl LuauFactory {
         let factory_native = false;
         let declared = Rc::new(RefCell::new(BTreeSet::new()));
         let (loader, init, functions) = sandbox
-            .enter(|lua| {
+            .enter_with_budget(first_turn_ms, first_turn_elapsed_ms, |lua| {
                 let functions = ui::table(lua, &sandbox, config.components, debug)?;
                 let loader = Loader::new(
                     sandbox.clone(),
@@ -121,6 +126,8 @@ impl LuauFactory {
             functions,
             declared,
             debug,
+            first_turn_ms,
+            first_turn_elapsed_ms,
             loader,
             sandbox,
             state: State::New,
@@ -151,6 +158,8 @@ pub struct LuauVm {
     functions: ui::HostTable,
     declared: Rc<RefCell<BTreeSet<String>>>,
     debug: bool,
+    first_turn_ms: u64,
+    first_turn_elapsed_ms: u64,
     loader: Rc<Loader>,
     sandbox: Rc<Sandbox>,
     state: State,
@@ -200,11 +209,22 @@ impl LuauVm {
         host: &mut dyn Host,
         arguments: impl FnOnce(&Self, &Lua) -> mlua::Result<A>,
     ) -> Result<(), VmFault> {
+        self.run_with_budget(phase, entry, None, host, arguments)
+    }
+
+    fn run_with_budget<A: IntoLuaMulti>(
+        &mut self,
+        phase: Phase,
+        entry: &str,
+        budget: Option<(u64, u64)>,
+        host: &mut dyn Host,
+        arguments: impl FnOnce(&Self, &Lua) -> mlua::Result<A>,
+    ) -> Result<(), VmFault> {
         if let State::Retired(fault) = &self.state {
             return Err(fault.clone());
         }
         let mut ended = None;
-        let result = self.sandbox.enter(|lua| {
+        let work = |lua: &Lua| {
             let gate = self.sandbox.gate();
             ui::with_host(
                 lua,
@@ -224,7 +244,14 @@ impl LuauVm {
                     Ok(())
                 },
             )
-        });
+        };
+        let result = match budget {
+            Some((turn_ms, turn_elapsed_ms)) => {
+                self.sandbox
+                    .enter_with_budget(turn_ms, turn_elapsed_ms, work)
+            }
+            None => self.sandbox.enter(work),
+        };
         // A breach wins over whatever the script reported.
         let fault = match result {
             Ok(()) => ended,
@@ -252,7 +279,8 @@ impl ScriptVm for LuauVm {
             let message = "a context mounts one program";
             return Err(VmFault::new(FaultCode::Internal, Phase::Setup, message));
         }
-        self.run(Phase::Setup, "mount", host, |vm, lua| {
+        let budget = Some((self.first_turn_ms, self.first_turn_elapsed_ms));
+        self.run_with_budget(Phase::Setup, "mount", budget, host, |vm, lua| {
             vm.loader.entry(lua, program)
         })?;
         self.state = State::Mounted;
@@ -385,6 +413,8 @@ mod tests {
                 heap,
                 turn_ms: 1_000,
                 turn_elapsed_ms: 1_000,
+                first_turn_ms: None,
+                first_turn_elapsed_ms: None,
                 clock: Arc::new(ManualClock::new()),
                 components,
                 scripts,
@@ -706,6 +736,8 @@ mod tests {
                 heap,
                 turn_ms: 1_000,
                 turn_elapsed_ms: 1_000,
+                first_turn_ms: None,
+                first_turn_elapsed_ms: None,
                 clock: Arc::new(ManualClock::new()),
                 components: components.clone(),
                 scripts: scripts.clone(),
@@ -735,6 +767,8 @@ mod tests {
                 heap: heap2,
                 turn_ms: 1_000,
                 turn_elapsed_ms: 1_000,
+                first_turn_ms: None,
+                first_turn_elapsed_ms: None,
                 clock: Arc::new(ManualClock::new()),
                 components,
                 scripts,

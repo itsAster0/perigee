@@ -409,7 +409,11 @@ impl ModuleHost {
             let opened = catch_unwind(AssertUnwindSafe(|| factory.open(open_scope)));
             let instance = match opened {
                 Ok(Ok(instance)) => instance,
-                Ok(Err(fault)) => return Err(HostError::new(fault.code, fault.detail)),
+                Ok(Err(fault)) => {
+                    let (safe, _diag) =
+                        perigee_types::Fault::from_module(fault, phase_for_mode(op_spec.mode));
+                    return Err(HostError::new(safe.code, safe.safe_message()));
+                }
                 Err(_) => {
                     self.instances
                         .insert(module_name.to_owned(), Instance::Retired);
@@ -436,7 +440,11 @@ impl ModuleHost {
         let reply = instance
             .enter(|module| module.call(&mut call_cx, op_id, args))
             .map_err(|stopped| stopped.into_error(phase_for_mode(op_spec.mode)))?
-            .map_err(|fault| HostError::new(fault.code, fault.detail))?;
+            .map_err(|fault| {
+                let (safe, _diag) =
+                    perigee_types::Fault::from_module(fault, phase_for_mode(op_spec.mode));
+                HostError::new(safe.code, safe.safe_message())
+            })?;
 
         if !reply.matches_mode(op_spec.mode) {
             return Err(HostError::new(

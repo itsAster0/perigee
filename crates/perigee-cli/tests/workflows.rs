@@ -583,7 +583,7 @@ fn fake_native_tools(dir: &Path) -> (std::ffi::OsString, PathBuf) {
     let record = format!("echo \"${{0##*/}} $*\" >> '{}'\n", log.display());
     let boltffi = format!(
         "#!/bin/sh\n{record}test \"$1 $2\" = 'pack apple' || exit 2\nshift 2\n\
-         for arg in \"$@\"; do case \"$arg\" in --release|--deny-skipped) ;; *) exit 2 ;; esac; done\n\
+         for arg in \"$@\"; do case \"$arg\" in --release|--deny-skipped|--cargo-arg=*) ;; *) exit 2 ;; esac; done\n\
          test \"$IPHONEOS_DEPLOYMENT_TARGET\" = 17.0 || exit 3\n"
     );
     write(&dir.join("boltffi"), &boltffi);
@@ -609,11 +609,27 @@ fn ios_build_calls_boltffi_with_supported_options() {
     let plan = run_ok(&["build", app_str, "--platform", "ios", "--dry-run"], None);
     assert!(
         plan.contains(
-            "IPHONEOS_DEPLOYMENT_TARGET=17.0 boltffi pack apple --release --deny-skipped"
+            "IPHONEOS_DEPLOYMENT_TARGET=17.0 boltffi pack apple --release --deny-skipped --cargo-arg=--features --cargo-arg=perigee-ffi/dev-tools"
         ),
         "{plan}"
     );
     assert!(!plan.contains("--simulator-only"), "{plan}");
+    let release_plan = run_ok(
+        &[
+            "build",
+            app_str,
+            "--platform",
+            "ios",
+            "--release",
+            "--dry-run",
+        ],
+        None,
+    );
+    assert!(
+        release_plan.contains("boltffi pack apple --release --deny-skipped\n")
+            || !release_plan.contains("--cargo-arg=perigee-ffi/dev-tools"),
+        "{release_plan}"
+    );
 
     let (path, log) = fake_native_tools(&root.join("tools"));
     let build = |extra: &[&str]| {
@@ -640,7 +656,7 @@ fn ios_build_calls_boltffi_with_supported_options() {
     );
     let calls = read(&log);
     assert!(
-        calls.starts_with("boltffi pack apple --release --deny-skipped\nxcodebuild "),
+        calls.starts_with("boltffi pack apple --release --deny-skipped --cargo-arg=--features --cargo-arg=perigee-ffi/dev-tools\nxcodebuild "),
         "{calls}"
     );
 }

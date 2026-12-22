@@ -1926,7 +1926,7 @@ public data class TextInputProps(
 public object TextInputCodec : ComponentCodec<TextInputProps> {
     override val name: String = "@perigee/text-input"
     override val version: String = "1.0"
-    override val fingerprint: Long = 1932098047926043148L
+    override val fingerprint: Long = 6259189516150500531L
     override val initial: TextInputProps = TextInputProps()
     public const val ON_EDIT: Int = 1
     public const val ON_SUBMIT: Int = 2

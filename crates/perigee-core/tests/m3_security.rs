@@ -1002,7 +1002,7 @@ fn trust_isolation_across_contexts_and_session_retirement() {
     let limits = Limits {
         ui_contexts: 3,
         headless_contexts: 2,
-        host_heap_bytes: 64 * 1024 * 1024,
+        host_heap_bytes: 128 * 1024 * 1024,
         ..Limits::default()
     };
     let mut h = Harness::new(limits, policy, candidate);

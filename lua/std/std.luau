@@ -91,8 +91,8 @@ export type TextInputStyle = builtins.TextInputStyle
 export type TextInputProps = builtins.TextInputProps
 export type ScrollStyle = builtins.ScrollStyle
 
--- What went wrong, without private details.
-export type Fault = { read code: string, read phase: string, read incident: string }
+-- What went wrong, without private details in release builds. `message` is populated in debug builds.
+export type Fault = { read code: string, read phase: string, read incident: string, read message: string? }
 
 export type Pending<T> = {
 	read kind: "pending",

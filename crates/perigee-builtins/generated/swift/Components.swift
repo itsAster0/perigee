@@ -3851,7 +3851,7 @@ public struct TextInputCodec: ComponentCodec {
 
     public let name: String = "@perigee/text-input"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 1932098047926043148
+    public let fingerprint: UInt64 = 6259189516150500531
     public let initial: TextInputProps = TextInputProps()
 
     public init() {}

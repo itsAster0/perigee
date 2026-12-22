@@ -80,7 +80,8 @@ public final class PerigeeContainerView: UIView {
     var handlesPointer: Bool = false
     var handlesLayout: Bool = false
     var focusableNode: Bool = false
-    private var lastReportedSize: CGSize = .zero
+    private var lastReportedLayoutRect: CGRect? = nil
+    private var lastReportedAttachment: UInt64 = 0
     private var isTouchPressed: Bool = false
 
     var pressEmitter: UIKitEmitter? {
@@ -108,7 +109,8 @@ public final class PerigeeContainerView: UIView {
         handlesPointer = false
         handlesLayout = false
         focusableNode = false
-        lastReportedSize = .zero
+        lastReportedLayoutRect = nil
+        lastReportedAttachment = 0
         isTouchPressed = false
         currentDisplayScale = 1.0
         currentShared = SharedProps()
@@ -170,18 +172,35 @@ public final class PerigeeContainerView: UIView {
         }
     }
 
+    internal func emitLayoutIfChanged(rect: CGRect, emitter: UIKitEmitter?, attachment: UInt64) {
+        guard handlesLayout, let emitter else { return }
+        if lastReportedLayoutRect != rect || lastReportedAttachment != attachment {
+            lastReportedLayoutRect = rect
+            lastReportedAttachment = attachment
+            emitter.emit(
+                ViewCodec.onLayout(
+                    x: Double(rect.origin.x),
+                    y: Double(rect.origin.y),
+                    width: Double(rect.size.width),
+                    height: Double(rect.size.height)
+                )
+            )
+        }
+    }
+
+    internal func clearReportedLayout() {
+        lastReportedLayoutRect = nil
+        lastReportedAttachment = 0
+    }
+
     public override func layoutSubviews() {
         super.layoutSubviews()
         let size = UIKitMotion.layoutSize(of: self)
-        if handlesLayout && size != lastReportedSize {
-            lastReportedSize = size
-            eventEmitter?.emit(
-                ViewCodec.onLayout(
-                    x: Double(frame.origin.x),
-                    y: Double(frame.origin.y),
-                    width: Double(size.width),
-                    height: Double(size.height)
-                )
+        if handlesLayout && (size.width > 0 || size.height > 0 || lastReportedLayoutRect != nil) {
+            emitLayoutIfChanged(
+                rect: CGRect(origin: frame.origin, size: size),
+                emitter: eventEmitter,
+                attachment: lastReportedAttachment
             )
         }
     }
@@ -432,10 +451,28 @@ public final class ViewUIKitBinding: UIKitComponentBinding {
         container.handlesPressIn = enabled && emitter.handles(ViewEvents.onPressIn)
         container.handlesPressOut = enabled && emitter.handles(ViewEvents.onPressOut)
         container.handlesPointer = enabled && emitter.handles(ViewEvents.onPointer)
+        let wasHandlingLayout = container.handlesLayout
         container.handlesLayout = emitter.handles(ViewEvents.onLayout)
+        if !container.handlesLayout || !wasHandlingLayout {
+            container.clearReportedLayout()
+        }
         container.focusableNode = scope.props.focusable || emitter.handles(ViewEvents.onFocus)
-        container.eventEmitter = enabled ? emitter : nil
+        container.eventEmitter = (enabled || container.handlesLayout) ? emitter : nil
         container.pressEmitter = pressable ? emitter : nil
+        if container.handlesLayout && (scope.rect.width > 0 || scope.rect.height > 0) {
+            let safeScale = max(1.0, scope.surroundings?.scale ?? 1.0)
+            let resolved = CGRect(
+                x: CGFloat(scope.rect.left) / safeScale,
+                y: CGFloat(scope.rect.top) / safeScale,
+                width: CGFloat(max(0, scope.rect.width)) / safeScale,
+                height: CGFloat(max(0, scope.rect.height)) / safeScale
+            )
+            container.emitLayoutIfChanged(
+                rect: resolved,
+                emitter: emitter,
+                attachment: scope.attachment
+            )
+        }
         container.handlesPressAccessibility = handlesPress || emitter.handles(ViewEvents.onLongPress)
         container.accessibilityRoleIsNone = scope.shared.role == .none
         container.hasExplicitAccessibilityState = scope.shared.hidden
@@ -1823,6 +1860,8 @@ public final class ScrollUIKitBinding: UIKitComponentBinding {
 public final class PerigeePagerView: UIScrollView, UIScrollViewDelegate {
     private var props: PagerProps = PagerCodec.shared.initial
     private var activePage: Int = 0
+    private var requestedPage: Int = 0
+    private var pendingPageSync: Bool = false
     private var onPageHandler: ((Int32) -> Void)?
     private var onProgressHandler: ((Double) -> Void)?
     private var pagerScope: ObjectIdentifier?
@@ -1894,10 +1933,19 @@ public final class PerigeePagerView: UIScrollView, UIScrollViewDelegate {
         alwaysBounceHorizontal = props.axis == .horizontal
         alwaysBounceVertical = props.axis == .vertical
         let pages = pageViews()
-        let clamped = pages.isEmpty ? max(0, Int(props.page)) : max(0, min(pages.count - 1, Int(props.page)))
-        if pageChanged && clamped != activePage {
-            activePage = clamped
-            scrollToPage(clamped, animated: bounds.width > 0 && bounds.height > 0 && !UIAccessibility.isReduceMotionEnabled)
+        let nextRequested = max(0, Int(props.page))
+        requestedPage = nextRequested
+        if pageChanged || nextRequested != activePage {
+            if pages.count > nextRequested && bounds.width > 0 && bounds.height > 0 {
+                pendingPageSync = false
+                activePage = nextRequested
+                scrollToPage(nextRequested, animated: pageChanged && !UIAccessibility.isReduceMotionEnabled)
+            } else {
+                // Children added in the same turn arrive right after `updateView`; defer clamping
+                // until `layoutSubviews()` sees the updated subview list.
+                pendingPageSync = true
+                activePage = pages.isEmpty ? nextRequested : max(0, min(pages.count - 1, nextRequested))
+            }
         }
         publishPosition()
         setNeedsLayout()
@@ -1945,14 +1993,27 @@ public final class PerigeePagerView: UIScrollView, UIScrollViewDelegate {
         if contentSize != nextSize {
             contentSize = nextSize
         }
-        if !isDragging && !isDecelerating && !isProgrammaticScroll {
-            let clamped = pages.isEmpty ? 0 : max(0, min(pages.count - 1, activePage))
-            activePage = clamped
-            let expected = props.axis == .horizontal
-                ? CGPoint(x: CGFloat(clamped) * stride, y: 0)
-                : CGPoint(x: 0, y: CGFloat(clamped) * stride)
-            if abs(contentOffset.x - expected.x) > 0.5 || abs(contentOffset.y - expected.y) > 0.5 {
-                contentOffset = expected
+        if !isDragging && !isDecelerating {
+            if pendingPageSync {
+                pendingPageSync = false
+                isProgrammaticScroll = false
+                let clamped = pages.isEmpty ? 0 : max(0, min(pages.count - 1, requestedPage))
+                activePage = clamped
+                let expected = props.axis == .horizontal
+                    ? CGPoint(x: CGFloat(clamped) * stride, y: 0)
+                    : CGPoint(x: 0, y: CGFloat(clamped) * stride)
+                if abs(contentOffset.x - expected.x) > 0.5 || abs(contentOffset.y - expected.y) > 0.5 {
+                    contentOffset = expected
+                }
+            } else if !isProgrammaticScroll {
+                let clamped = pages.isEmpty ? 0 : max(0, min(pages.count - 1, activePage))
+                activePage = clamped
+                let expected = props.axis == .horizontal
+                    ? CGPoint(x: CGFloat(clamped) * stride, y: 0)
+                    : CGPoint(x: 0, y: CGFloat(clamped) * stride)
+                if abs(contentOffset.x - expected.x) > 0.5 || abs(contentOffset.y - expected.y) > 0.5 {
+                    contentOffset = expected
+                }
             }
         }
         publishPosition()
@@ -2005,6 +2066,8 @@ public final class PerigeePagerView: UIScrollView, UIScrollViewDelegate {
         let stride = pageStride()
         let pos = props.axis == .horizontal ? contentOffset.x : contentOffset.y
         let settled = max(0, min(pages.count - 1, Int((pos / stride).rounded())))
+        pendingPageSync = false
+        requestedPage = settled
         if settled != activePage {
             activePage = settled
             onPageHandler?(Int32(settled))
@@ -2392,6 +2455,8 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
     public private(set) var lastAppliedSeq: Int32 = 0
     private var pendingReplacement: (value: String, seq: Int32)?
     private var editorText: String = ""
+    private var lastProgrammaticValue: String = ""
+    private var pendingUserEdits: [String] = []
     private var wasComposing: Bool = false
     private var markedTextActive: Bool = false
     private var isSyncingFromEngine: Bool = false
@@ -2530,6 +2595,33 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
 
     @discardableResult
     private func applyProgrammatic(value: String, editSeq: Int32) -> Bool {
+        // Untracked controlled inputs (`edit_seq == 0` when the pack only binds `value = v`):
+        // ignore stale echoes of the user's own earlier keystrokes while still honoring genuine
+        // external replacements (e.g. a Clear button setting `value = ""`).
+        if editSeq == 0 && lastAppliedSeq == 0 && localEditSeq > 0 {
+            if value == (text ?? "") {
+                lastProgrammaticValue = value
+                pendingUserEdits.removeAll(keepingCapacity: true)
+                return false
+            }
+            if let idx = pendingUserEdits.firstIndex(of: value) {
+                pendingUserEdits.removeFirst(idx + 1)
+                lastProgrammaticValue = value
+                return false
+            }
+            if value == lastProgrammaticValue {
+                return false
+            }
+            if isEffectivelyComposing {
+                pendingReplacement = (value, 0)
+                lastProgrammaticValue = value
+                return false
+            }
+            lastProgrammaticValue = value
+            pendingUserEdits.removeAll(keepingCapacity: true)
+            applyProgrammaticImmediately(value: value, editSeq: 0)
+            return true
+        }
         // Reject stale programmatic updates whose editSeq precedes live local edits or last applied seq.
         guard editSeq >= localEditSeq && editSeq >= lastAppliedSeq else {
             return false
@@ -2541,8 +2633,12 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
             return false
         }
         if (text ?? "") == value && editSeq == lastAppliedSeq {
+            lastProgrammaticValue = value
+            pendingUserEdits.removeAll(keepingCapacity: true)
             return false
         }
+        lastProgrammaticValue = value
+        pendingUserEdits.removeAll(keepingCapacity: true)
         applyProgrammaticImmediately(value: value, editSeq: editSeq)
         return true
     }
@@ -2554,6 +2650,8 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
             text = value
         }
         editorText = value
+        lastProgrammaticValue = value
+        pendingUserEdits.removeAll(keepingCapacity: true)
         lastAppliedSeq = max(lastAppliedSeq, editSeq)
         localEditSeq = max(localEditSeq, editSeq)
         pendingReplacement = nil
@@ -2575,6 +2673,8 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
             text = value
         }
         editorText = value
+        lastProgrammaticValue = value
+        pendingUserEdits.removeAll(keepingCapacity: true)
     }
 
     public func reportIntrinsicSizeIfNeeded() {
@@ -2641,6 +2741,10 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
 
         if textChanged {
             localEditSeq += 1
+            pendingUserEdits.append(current)
+            if pendingUserEdits.count > 64 {
+                pendingUserEdits.removeFirst()
+            }
             emitCurrentEdit(text: current, seq: localEditSeq)
             reportIntrinsicSizeIfNeeded()
         }
@@ -2653,7 +2757,7 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
     private func flushPendingReplacementIfValid() {
         guard !isEffectivelyComposing, let pending = pendingReplacement else { return }
         pendingReplacement = nil
-        if pending.seq >= localEditSeq && pending.seq >= lastAppliedSeq {
+        if pending.seq == 0 || (pending.seq >= localEditSeq && pending.seq >= lastAppliedSeq) {
             applyProgrammaticImmediately(value: pending.value, editSeq: pending.seq)
             reportIntrinsicSizeIfNeeded()
         }

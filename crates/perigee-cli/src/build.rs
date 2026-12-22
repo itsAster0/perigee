@@ -697,9 +697,17 @@ fn print_build_plan(plan: &BuildPlan) {
         if !plan.skip_bridge
             && let Some(bridge) = &plan.bridge_dir
         {
+            let mut args = vec!["pack", "android", "--release", "--deny-skipped"];
+            if !plan.release {
+                args.extend([
+                    "--cargo-arg=--features",
+                    "--cargo-arg=perigee-ffi/dev-tools",
+                ]);
+            }
             println!(
-                "  step {step}: (cd {} && boltffi pack android --release --deny-skipped)",
-                bridge.display()
+                "  step {step}: (cd {} && boltffi {})",
+                bridge.display(),
+                args.join(" ")
             );
             step += 1;
             if let Some(from) = &android.copy_jnilibs_from {
@@ -747,10 +755,17 @@ fn print_build_plan(plan: &BuildPlan) {
         if !plan.skip_bridge
             && let Some(bridge) = &plan.bridge_dir
         {
+            let mut args: Vec<&str> = BOLTFFI_PACK_APPLE.to_vec();
+            if !plan.release {
+                args.extend([
+                    "--cargo-arg=--features",
+                    "--cargo-arg=perigee-ffi/dev-tools",
+                ]);
+            }
             println!(
                 "  step {step}: (cd {} && IPHONEOS_DEPLOYMENT_TARGET={IOS_DEPLOYMENT_TARGET} boltffi {})",
                 bridge.display(),
-                BOLTFFI_PACK_APPLE.join(" ")
+                args.join(" ")
             );
             step += 1;
         }
@@ -849,9 +864,16 @@ fn execute_android_build(plan: &BuildPlan, android: &AndroidTarget) -> Result<Pa
                 sdk.display()
             )
         })?;
+        let mut boltffi_cmd = Command::new("boltffi");
+        boltffi_cmd.args(["pack", "android", "--release", "--deny-skipped"]);
+        if !plan.release {
+            boltffi_cmd.args([
+                "--cargo-arg=--features",
+                "--cargo-arg=perigee-ffi/dev-tools",
+            ]);
+        }
         run_checked(
-            Command::new("boltffi")
-                .args(["pack", "android", "--release", "--deny-skipped"])
+            boltffi_cmd
                 .current_dir(bridge)
                 .env("ANDROID_HOME", &sdk)
                 .env("CXX_aarch64_linux_android", clangxx)
@@ -921,9 +943,16 @@ fn execute_ios_build(plan: &BuildPlan, ios: &IosTarget) -> Result<PathBuf> {
     if !plan.skip_bridge
         && let Some(bridge) = &plan.bridge_dir
     {
+        let mut boltffi_cmd = Command::new("boltffi");
+        boltffi_cmd.args(BOLTFFI_PACK_APPLE);
+        if !plan.release {
+            boltffi_cmd.args([
+                "--cargo-arg=--features",
+                "--cargo-arg=perigee-ffi/dev-tools",
+            ]);
+        }
         run_checked(
-            Command::new("boltffi")
-                .args(BOLTFFI_PACK_APPLE)
+            boltffi_cmd
                 .current_dir(bridge)
                 .env("IPHONEOS_DEPLOYMENT_TARGET", IOS_DEPLOYMENT_TARGET),
             "boltffi pack apple",

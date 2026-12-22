@@ -4622,7 +4622,7 @@ return table.freeze({
 	}) :: (TextProps) -> component.Node,
 	TextInput = component.define({
 		name = "@perigee/text-input",
-		fingerprint = "1ad030f019db820c",
+		fingerprint = "56dd1bb3cbffecb3",
 		children = "none",
 		props = {
 			value = { 1 },

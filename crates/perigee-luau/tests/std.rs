@@ -466,6 +466,8 @@ fn keyed_for_uses_lis_to_minimize_place_calls() {
             heap,
             turn_ms: 1_000,
             turn_elapsed_ms: 1_000,
+            first_turn_ms: None,
+            first_turn_elapsed_ms: None,
             clock: Arc::new(ManualClock::new()),
             components: components.clone(),
             scripts,
@@ -741,7 +743,7 @@ const PANEL: &str = "local n, set = ui.signal(1)
                     })
                 end,
                 fallback = function(fault, reset)
-                    assert(fault.incident ~= '' and fault.message == nil)
+                    assert(fault.incident ~= '' and type(fault.message) == 'string' and fault.message ~= '')
                     reset()
                     return ui.Button({ label = `{fault.code} in {fault.phase}`, on_press = function()
                         reset()
@@ -1205,6 +1207,8 @@ return table.freeze({
                 heap,
                 turn_ms: 1_000,
                 turn_elapsed_ms: 1_000,
+                first_turn_ms: None,
+                first_turn_elapsed_ms: None,
                 clock: Arc::new(ManualClock::new()),
                 components: components.clone(),
                 scripts,
@@ -1538,6 +1542,8 @@ return table.freeze({
             heap,
             turn_ms: 1_000,
             turn_elapsed_ms: 1_000,
+            first_turn_ms: None,
+            first_turn_elapsed_ms: None,
             clock: Arc::new(ManualClock::new()),
             components: components.clone(),
             scripts,
@@ -1704,6 +1710,8 @@ fn unscoped_computed_subscriptions_do_not_pin_memory_on_long_lived_signal() {
             heap,
             turn_ms: 5_000,
             turn_elapsed_ms: 5_000,
+            first_turn_ms: None,
+            first_turn_elapsed_ms: None,
             clock: Arc::new(ManualClock::new()),
             components: components.clone(),
             scripts,
@@ -1885,6 +1893,8 @@ fn cross_pack_require_resolves_entry_and_subpaths_and_blocks_escapes() {
             heap: Pool::new(4 << 20).reserve(4 << 20).expect("room"),
             turn_ms: 1_000,
             turn_elapsed_ms: 1_000,
+            first_turn_ms: None,
+            first_turn_elapsed_ms: None,
             clock: Arc::new(ManualClock::new()),
             components: components.clone(),
             scripts: scripts.clone(),
@@ -1962,6 +1972,8 @@ end
             heap: Pool::new(4 << 20).reserve(4 << 20).expect("room"),
             turn_ms: 1_000,
             turn_elapsed_ms: 1_000,
+            first_turn_ms: None,
+            first_turn_elapsed_ms: None,
             clock: Arc::new(ManualClock::new()),
             components,
             scripts,
@@ -2086,6 +2098,8 @@ end
             heap: Pool::new(4 << 20).reserve(4 << 20).expect("room"),
             turn_ms: 1_000,
             turn_elapsed_ms: 1_000,
+            first_turn_ms: None,
+            first_turn_elapsed_ms: None,
             clock: Arc::new(ManualClock::new()),
             components,
             scripts,
@@ -2126,6 +2140,8 @@ fn env_exposes_reactive_color_scheme_dark_and_app_version_and_cookie12_shape() {
             heap: Pool::new(4 << 20).reserve(4 << 20).expect("room"),
             turn_ms: 1_000,
             turn_elapsed_ms: 1_000,
+            first_turn_ms: None,
+            first_turn_elapsed_ms: None,
             clock: Arc::new(ManualClock::new()),
             components,
             scripts,
@@ -2195,5 +2211,100 @@ end
             .any(|c| format!("{c:?}").contains("dark:true:2.4.1(420)")),
         "expected reactive dark env update: {:?}",
         host.changes
+    );
+}
+
+#[test]
+fn catch_exposes_fault_message_and_warns_in_debug_only() {
+    use std::collections::BTreeMap;
+
+    use perigee_luau::LuauFactory;
+    use perigee_sdk::limits::Pool;
+    use perigee_test::{ManualClock, RecordingHost};
+    use perigee_types::pack::Program;
+    use perigee_types::schema::ComponentTable;
+    use perigee_vm::{ScriptVm, VmConfig};
+
+    let program = Program {
+        pack: "catch-diag".into(),
+        entry: "main.luau".into(),
+        sources: [(
+            "main.luau".to_owned(),
+            r#"
+local ui = require("@perigee/std")
+return function()
+    return ui.Catch({
+        render = function()
+            error("kaboom-bad-style")
+        end,
+        fallback = function(f)
+            return ui.Text({ text = f.code .. "|" .. tostring(f.message) })
+        end,
+    })
+end
+"#
+            .into(),
+        )]
+        .into(),
+        ..Program::default()
+    };
+
+    let run_mode = |debug: bool| {
+        let components = Arc::new(
+            ComponentTable::new(perigee_builtins::components::components()).expect("unique names"),
+        );
+        let scripts = Arc::new(BTreeMap::from([(
+            "@perigee/builtins".to_owned(),
+            perigee_builtins::components::SCRIPT.into(),
+        )]));
+        let mut vm = LuauFactory::new()
+            .create_luau(VmConfig {
+                heap: Pool::new(4 << 20).reserve(4 << 20).expect("room"),
+                turn_ms: 1_000,
+                turn_elapsed_ms: 1_000,
+                first_turn_ms: Some(1_000),
+                first_turn_elapsed_ms: Some(1_000),
+                clock: Arc::new(ManualClock::new()),
+                components,
+                scripts,
+                debug,
+            })
+            .expect("vm");
+        let mut host = RecordingHost::default();
+        vm.mount(&program, &mut host).expect("mount");
+        host
+    };
+
+    let debug_host = run_mode(true);
+    assert!(
+        debug_host
+            .changes
+            .iter()
+            .any(|c| format!("{c:?}").contains("kaboom-bad-style")),
+        "debug Fault.message should reach fallback: {:?}",
+        debug_host.changes
+    );
+    assert!(
+        debug_host
+            .warnings
+            .iter()
+            .any(|w| w.contains("ui.Catch") && w.contains("kaboom-bad-style")),
+        "debug ui.Catch should log host.warn: {:?}",
+        debug_host.warnings
+    );
+
+    let release_host = run_mode(false);
+    assert!(
+        release_host
+            .changes
+            .iter()
+            .any(|c| format!("{c:?}").contains("script|nil")),
+        "release Fault.message must stay nil: {:?}",
+        release_host.changes
+    );
+    assert!(
+        release_host.warnings.is_empty(),
+        "release ui.Catch must not emit debug warnings: {:?}",
+        release_host.warnings
     );
 }

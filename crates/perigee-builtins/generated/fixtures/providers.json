@@ -3832,7 +3832,7 @@
           ],
           "component": "@perigee/text-input",
           "design": "@fixture/design",
-          "fingerprint": "1ad030f019db820c",
+          "fingerprint": "56dd1bb3cbffecb3",
           "id": "@perigee/text-input-fixture",
           "variants": []
         }
@@ -3851,7 +3851,7 @@
             ],
             "component": "@perigee/text-input",
             "design": "@fixture/design",
-            "fingerprint": "1ad030f019db820d",
+            "fingerprint": "56dd1bb3cbffecb2",
             "id": "@perigee/text-input-fixture",
             "variants": []
           },
@@ -3868,7 +3868,7 @@
             ],
             "component": "@perigee/text-input",
             "design": "@fixture/design",
-            "fingerprint": "1ad030f019db820c",
+            "fingerprint": "56dd1bb3cbffecb3",
             "id": "@perigee/text-input-fixture",
             "variants": []
           },
@@ -3885,7 +3885,7 @@
             ],
             "component": "@perigee/text-input",
             "design": "@fixture/design",
-            "fingerprint": "1ad030f019db820c",
+            "fingerprint": "56dd1bb3cbffecb3",
             "id": "@perigee/text-input-fixture",
             "variants": []
           },
@@ -3902,7 +3902,7 @@
             ],
             "component": "@perigee/text-input",
             "design": "@fixture/design",
-            "fingerprint": "1ad030f019db820c",
+            "fingerprint": "56dd1bb3cbffecb3",
             "id": "@perigee/text-input-fixture",
             "variants": []
           },
@@ -3919,7 +3919,7 @@
             ],
             "component": "@perigee/text-input",
             "design": "@fixture/design",
-            "fingerprint": "1ad030f019db820c",
+            "fingerprint": "56dd1bb3cbffecb3",
             "id": "@perigee/text-input-fixture",
             "variants": []
           },
@@ -3936,7 +3936,7 @@
             ],
             "component": "@perigee/text-input",
             "design": "@fixture/design",
-            "fingerprint": "1ad030f019db820c",
+            "fingerprint": "56dd1bb3cbffecb3",
             "id": "@perigee/text-input-fixture",
             "variants": []
           },
@@ -3953,7 +3953,7 @@
             ],
             "component": "@perigee/text-input",
             "design": "@fixture/design",
-            "fingerprint": "1ad030f019db820c",
+            "fingerprint": "56dd1bb3cbffecb3",
             "id": "@perigee/text-input-fixture",
             "variants": []
           },

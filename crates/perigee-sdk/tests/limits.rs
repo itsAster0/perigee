@@ -27,7 +27,7 @@ fn default_limits_are_valid() {
 #[test]
 fn impossible_limits_are_named() {
     type Change = fn(&mut Limits);
-    let cases: [(&str, &str, Change); 9] = [
+    let cases: [(&str, &str, Change); 13] = [
         ("surface_messages", "is zero", |l| l.surface_messages = 0),
         ("turn_ms", "is too large", |l| l.turn_ms = u64::MAX),
         ("turn_ms", "is too large", |l| {
@@ -41,6 +41,19 @@ fn impossible_limits_are_named() {
         ("turn_elapsed_ms", "is shorter than turn_ms", |l| {
             l.turn_elapsed_ms = l.turn_ms - 1
         }),
+        ("first_turn_ms", "is zero", |l| l.first_turn_ms = 0),
+        ("first_turn_ms", "is too large", |l| {
+            l.first_turn_ms = Limits::MAX_TURN_MS + 1;
+            l.first_turn_elapsed_ms = Limits::MAX_TURN_ELAPSED_MS;
+        }),
+        ("first_turn_elapsed_ms", "is too large", |l| {
+            l.first_turn_elapsed_ms = Limits::MAX_TURN_ELAPSED_MS + 1
+        }),
+        (
+            "first_turn_elapsed_ms",
+            "is shorter than first_turn_ms",
+            |l| l.first_turn_elapsed_ms = l.first_turn_ms - 1,
+        ),
         ("wire_bytes", "is too large", |l| l.wire_bytes = usize::MAX),
         ("ui_heap_bytes", "is larger than", |l| {
             l.ui_heap_bytes = l.host_heap_bytes + 1
@@ -62,6 +75,12 @@ fn impossible_limits_are_named() {
 fn a_host_can_set_both_turn_limits() {
     let limits = Limits::default();
     assert_eq!((limits.turn_ms, limits.turn_elapsed_ms), (250, 2_000));
+    assert_eq!(
+        (limits.first_turn_ms, limits.first_turn_elapsed_ms),
+        (1_000, 5_000)
+    );
+    assert_eq!(limits.ui_heap_bytes, 24 * 1024 * 1024);
+    assert_eq!(limits.host_heap_bytes, 64 * 1024 * 1024);
     for (turn_ms, turn_elapsed_ms) in [
         (1, 1),
         (500, 5_000),

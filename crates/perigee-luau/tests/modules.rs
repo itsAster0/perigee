@@ -203,6 +203,8 @@ impl Harness {
                 heap,
                 turn_ms: 1_000,
                 turn_elapsed_ms: 1_000,
+                first_turn_ms: None,
+                first_turn_elapsed_ms: None,
                 clock: Arc::new(ManualClock::new()),
                 components: components.clone(),
                 scripts: Arc::new(scripts),
@@ -2489,4 +2491,43 @@ fn spawn_root_and_captured_scope_survive_branch_unmount_while_default_warns_in_d
         "expected debug warning when branch-scoped task is cancelled while awaiting; got: {:?}",
         harness.state.warnings
     );
+}
+
+#[test]
+fn sync_native_module_call_succeeds_inside_getter_and_computed() {
+    let mut harness = Harness::new(
+        &[("@acme/echo", ECHO_MODULE)],
+        &["@acme/echo"],
+        Box::new(|_, _, _, args, _| match args {
+            Value::Str(s) => Ok(ModuleCallOutcome::Ready(Value::Str(format!("sync:{s}")))),
+            other => Ok(ModuleCallOutcome::Ready(other)),
+        }),
+    );
+    harness
+        .mount(
+            &[(
+                "main.luau",
+                r#"local ui = require("@perigee/std")
+                local echo = require("@acme/echo")
+                return function()
+                    local tag, set_tag = ui.signal("alpha")
+                    local derived = ui.computed(function()
+                        return echo.echo("c-" .. tag())
+                    end)
+                    return ui.View({
+                        ui.Text({ text = function() return echo.echo(tag()) end }),
+                        ui.Text({ text = derived }),
+                        ui.Button({ label = "Next", on_press = function() set_tag("beta") end }),
+                    })
+                end"#,
+            )],
+            &["@acme/echo"],
+        )
+        .expect("mount with call_sync in getter and computed");
+
+    assert!(harness.texts().contains(&"sync:alpha".to_owned()));
+    assert!(harness.texts().contains(&"sync:c-alpha".to_owned()));
+    harness.press("Next");
+    assert!(harness.texts().contains(&"sync:beta".to_owned()));
+    assert!(harness.texts().contains(&"sync:c-beta".to_owned()));
 }

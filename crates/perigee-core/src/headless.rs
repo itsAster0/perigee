@@ -394,6 +394,8 @@ impl HeadlessContext {
             heap: arrival.heap,
             turn_ms: limits.turn_ms,
             turn_elapsed_ms: limits.turn_elapsed_ms,
+            first_turn_ms: Some(limits.first_turn_ms),
+            first_turn_elapsed_ms: Some(limits.first_turn_elapsed_ms),
             clock: ports.clock.clone(),
             components: components.clone(),
             scripts: ports.registry.scripts().clone(),

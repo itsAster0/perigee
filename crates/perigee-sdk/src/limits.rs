@@ -77,16 +77,21 @@ pub struct Limits {
     /// How long one turn may last in all, for a script that is blocked or gets no CPU time. At
     /// least `turn_ms`.
     pub turn_elapsed_ms: u64,
+    /// CPU time allowed for the initial mount turn (a shell mounting multiple screens/pages on a
+    /// slow device needs more headroom than steady-state event turns).
+    pub first_turn_ms: u64,
+    /// Wall-clock ceiling for the initial mount turn. At least `first_turn_ms`.
+    pub first_turn_elapsed_ms: u64,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            host_heap_bytes: 32 * MIB,
+            host_heap_bytes: 64 * MIB,
             ui_contexts: 2,
             headless_contexts: 1,
-            ui_heap_bytes: 12 * MIB,
-            headless_heap_bytes: 8 * MIB,
+            ui_heap_bytes: 24 * MIB,
+            headless_heap_bytes: 16 * MIB,
             surface_messages: 64,
             surface_bytes: 256 * KIB,
             engine_bytes: MIB,
@@ -107,6 +112,8 @@ impl Default for Limits {
             depth: 100,
             turn_ms: 250,
             turn_elapsed_ms: 2_000,
+            first_turn_ms: 1_000,
+            first_turn_elapsed_ms: 5_000,
         }
     }
 }
@@ -197,6 +204,12 @@ impl Limits {
                 self.turn_elapsed_ms,
                 Self::MAX_TURN_ELAPSED_MS,
             ),
+            ("first_turn_ms", self.first_turn_ms, Self::MAX_TURN_MS),
+            (
+                "first_turn_elapsed_ms",
+                self.first_turn_elapsed_ms,
+                Self::MAX_TURN_ELAPSED_MS,
+            ),
         ];
         for (name, value, most) in turns {
             let why = match value {
@@ -210,6 +223,12 @@ impl Limits {
             return Err(InvalidLimit {
                 name: "turn_elapsed_ms",
                 why: "is shorter than turn_ms",
+            });
+        }
+        if self.first_turn_elapsed_ms < self.first_turn_ms {
+            return Err(InvalidLimit {
+                name: "first_turn_elapsed_ms",
+                why: "is shorter than first_turn_ms",
             });
         }
         let inside = [

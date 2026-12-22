@@ -145,6 +145,7 @@ struct Watch {
 #[derive(Clone, Copy)]
 struct Turn {
     cpu_start: u64,
+    turn_ms: u64,
     /// The CPU budget can't be spent before this.
     check_at: u64,
     end: u64,
@@ -160,12 +161,13 @@ impl Watch {
         self.breach.get()
     }
 
-    fn start_turn(&self) {
+    fn start_turn(&self, turn_ms: u64, turn_elapsed_ms: u64) {
         let now = self.clock.monotonic_ms();
-        let end = now.saturating_add(self.turn_elapsed_ms);
+        let end = now.saturating_add(turn_elapsed_ms);
         self.turn.set(Some(Turn {
             cpu_start: self.clock.thread_cpu_ms(),
-            check_at: now.saturating_add(self.turn_ms).min(end),
+            turn_ms,
+            check_at: now.saturating_add(turn_ms).min(end),
             end,
         }));
     }
@@ -184,7 +186,7 @@ impl Watch {
             return true;
         }
         let used = self.clock.thread_cpu_ms().saturating_sub(turn.cpu_start);
-        let left = self.turn_ms.saturating_sub(used);
+        let left = turn.turn_ms.saturating_sub(used);
         let check_at = now.saturating_add(left).min(turn.end);
         self.turn.set(Some(Turn { check_at, ..turn }));
         left == 0
@@ -381,11 +383,21 @@ impl Sandbox {
 
     /// The only way in. A breach is reported even if the script claims success.
     pub fn enter<T>(&self, work: impl FnOnce(&Lua) -> mlua::Result<T>) -> Result<T, Stop> {
+        self.enter_with_budget(self.watch.turn_ms, self.watch.turn_elapsed_ms, work)
+    }
+
+    /// Runs one turn with an explicit CPU and wall-clock budget (used for initial mount).
+    pub fn enter_with_budget<T>(
+        &self,
+        turn_ms: u64,
+        turn_elapsed_ms: u64,
+        work: impl FnOnce(&Lua) -> mlua::Result<T>,
+    ) -> Result<T, Stop> {
         if let Some(breach) = self.watch.breach() {
             return Err(Stop::Breach(breach));
         }
         self.watch.maybe_collect(&self.lua);
-        self.watch.start_turn();
+        self.watch.start_turn(turn_ms, turn_elapsed_ms);
         let result = self.watch.inspect(work(&self.lua));
         self.watch.turn.set(None);
         match self.watch.breach() {
@@ -452,7 +464,12 @@ pub fn compile_trusted(source: &str) -> mlua::Result<Vec<u8>> {
     }
     let bytes = compiler().compile(source)?;
     if bytes.is_empty() || bytes[0] == 0 {
-        return Err(Error::runtime("failed to compile Luau source"));
+        let detail = bytes
+            .get(1..)
+            .map(|msg| String::from_utf8_lossy(msg).trim().to_owned())
+            .filter(|msg| !msg.is_empty())
+            .unwrap_or_else(|| "failed to compile Luau source".to_owned());
+        return Err(Error::runtime(detail));
     }
     Ok(bytes)
 }

@@ -6,6 +6,7 @@ export type FaultValue = {
 	read code: string,
 	read phase: string,
 	read incident: string,
+	read message: string?,
 }
 
 export type ModuleOutcome = {

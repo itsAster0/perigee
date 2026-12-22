@@ -141,6 +141,7 @@ data class Material3ColorTokens(
     val outlineVariant: Int,
     val inverseSurface: Int,
     val inverseOnSurface: Int,
+    val inversePrimary: Int,
 ) {
     companion object {
         val ExpressiveLight = Material3ColorTokens(
@@ -168,6 +169,7 @@ data class Material3ColorTokens(
             outlineVariant = 0xFFCAC4D0.toInt(),
             inverseSurface = 0xFF322F35.toInt(),
             inverseOnSurface = 0xFFF5EFF7.toInt(),
+            inversePrimary = 0xFFD0BCFF.toInt(),
         )
 
         val ExpressiveDark = Material3ColorTokens(
@@ -195,7 +197,26 @@ data class Material3ColorTokens(
             outlineVariant = 0xFF49454F.toInt(),
             inverseSurface = 0xFFE6E0E9.toInt(),
             inverseOnSurface = 0xFF322F35.toInt(),
+            inversePrimary = 0xFF6750A4.toInt(),
         )
+
+        /**
+         * Derives a high-contrast M3 `inversePrimary` against [inverseSurface] (e.g. a bright tint
+         * on dark snackbars in light mode — including monochrome `#000000` primary — and a deep
+         * accent on light snackbars in dark mode).
+         */
+        internal fun deriveInversePrimary(primary: Int, inverseSurface: Int): Int {
+            val invDark = argbLuminance(inverseSurface) < 0.45f
+            val target = if (invDark) 0xFFFFFFFF.toInt() else 0xFF000000.toInt()
+            // Blend toward the contrasting pole until luminance separation is comfortably readable.
+            var candidate = blendArgb(primary, target, if (invDark) 0.55f else 0.45f)
+            val invLum = argbLuminance(inverseSurface)
+            val contrast = abs(argbLuminance(candidate) - invLum)
+            if (contrast < 0.42f) {
+                candidate = blendArgb(primary, target, if (invDark) 0.78f else 0.72f)
+            }
+            return candidate
+        }
 
         /**
          * Resolves exact M3 Expressive tokens for [theme], deriving effective light/dark polarity
@@ -359,6 +380,7 @@ data class Material3ColorTokens(
                 outlineVariant = outlineVariant,
                 inverseSurface = onSurface,
                 inverseOnSurface = surface,
+                inversePrimary = deriveInversePrimary(primary, onSurface),
             )
         }
     }

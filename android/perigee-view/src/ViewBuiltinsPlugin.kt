@@ -228,6 +228,7 @@ open class PerigeeBoxView(context: Context) : PerigeeCanvasGroup(context), View.
     private var handlesPointer: Boolean = false
     private var handlesLayout: Boolean = false
     private var lastReportedLayout: IntArray? = null
+    private var lastReportedAttachment: Long = -1L
     private var isTouchPressed: Boolean = false
     private var pressSpring: ViewSpringAnimation? = null
     private var lastA11y: ViewAccessibilityMetadata? = null
@@ -325,17 +326,39 @@ open class PerigeeBoxView(context: Context) : PerigeeCanvasGroup(context), View.
         return super.onTouchEvent(event)
     }
 
+    private fun emitLayoutIfChanged(
+        xPx: Int,
+        yPx: Int,
+        wPx: Int,
+        hPx: Int,
+        density: Float,
+        emitter: ViewEmitter?,
+        attachment: Long,
+    ) {
+        if (!handlesLayout || emitter == null) return
+        val w = wPx.coerceAtLeast(0)
+        val h = hPx.coerceAtLeast(0)
+        val prev = lastReportedLayout
+        if (prev == null ||
+            lastReportedAttachment != attachment ||
+            prev[0] != xPx ||
+            prev[1] != yPx ||
+            prev[2] != w ||
+            prev[3] != h
+        ) {
+            lastReportedLayout = intArrayOf(xPx, yPx, w, h)
+            lastReportedAttachment = attachment
+            val d = density.coerceAtLeast(0.5f).toDouble()
+            emitter.emit(ViewCodec.onLayout(xPx / d, yPx / d, w / d, h / d))
+        }
+    }
+
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         super.onLayout(changed, l, t, r, b)
-        if (handlesLayout) {
-            val w = (r - l).coerceAtLeast(0)
-            val h = (b - t).coerceAtLeast(0)
-            val prev = lastReportedLayout
-            if (prev == null || prev[0] != l || prev[1] != t || prev[2] != w || prev[3] != h) {
-                lastReportedLayout = intArrayOf(l, t, w, h)
-                val d = hostDensity.coerceAtLeast(0.5f).toDouble()
-                boundEmitter?.emit(ViewCodec.onLayout(l / d, t / d, w / d, h / d))
-            }
+        val w = (r - l).coerceAtLeast(0)
+        val h = (b - t).coerceAtLeast(0)
+        if (w > 0 || h > 0 || lastReportedLayout != null) {
+            emitLayoutIfChanged(l, t, w, h, hostDensity, boundEmitter, lastReportedAttachment)
         }
     }
 
@@ -349,6 +372,7 @@ open class PerigeeBoxView(context: Context) : PerigeeCanvasGroup(context), View.
         handlesPointer = false
         handlesLayout = false
         lastReportedLayout = null
+        lastReportedAttachment = -1L
         if (clickBound) {
             clickBound = false
             setOnClickListener(null)
@@ -380,12 +404,30 @@ open class PerigeeBoxView(context: Context) : PerigeeCanvasGroup(context), View.
         handlesPressIn = emitter.handles(ViewCodec.ON_PRESS_IN)
         handlesPressOut = emitter.handles(ViewCodec.ON_PRESS_OUT)
         handlesPointer = emitter.handles(ViewCodec.ON_POINTER)
+        val wasHandlingLayout = handlesLayout
         handlesLayout = emitter.handles(ViewCodec.ON_LAYOUT)
+        if (!handlesLayout) {
+            lastReportedLayout = null
+            lastReportedAttachment = -1L
+        } else if (!wasHandlingLayout) {
+            lastReportedLayout = null
+        }
         val enabled = !props.disabled
         if (isEnabled != enabled) isEnabled = enabled
         applySharedStyle(shared, node.theme, node.density)
-        val wantAnyEmitter = (clickable || longClickable || focusHandled || handlesPressIn || handlesPressOut || handlesPointer || handlesLayout) && enabled
+        val wantAnyEmitter = handlesLayout || ((clickable || longClickable || focusHandled || handlesPressIn || handlesPressOut || handlesPointer) && enabled)
         boundEmitter = if (wantAnyEmitter) emitter else null
+        if (handlesLayout && (node.rect.width > 0 || node.rect.height > 0)) {
+            emitLayoutIfChanged(
+                xPx = node.rect.x,
+                yPx = node.rect.y,
+                wPx = node.rect.width,
+                hPx = node.rect.height,
+                density = node.density,
+                emitter = emitter,
+                attachment = node.attachment,
+            )
+        }
 
         val wantClick = clickable && enabled
         if (wantClick) {
@@ -2146,6 +2188,8 @@ class PerigeePagerView(
     private var lastTouchY: Float = 0f
     private var dragging: Boolean = false
     private var activePage: Int = 0
+    private var requestedPage: Int = 0
+    private var pendingPageSync: Boolean = false
     private var hasLaidOut: Boolean = false
     private var onPageCallback: ((Int) -> Unit)? = null
     private var onProgressCallback: ((Double) -> Unit)? = null
@@ -2203,15 +2247,23 @@ class PerigeePagerView(
         val targetAlpha = sharedProps.opacity.toFloat().coerceIn(0f, 1f)
         if (alpha != targetAlpha) alpha = targetAlpha
         applyViewAccessibility(this, resolveAccessibilityMetadata(sharedProps, density = node.density))
+        val nextRequested = next.page.coerceAtLeast(0)
+        requestedPage = nextRequested
         if (layoutChanged) {
             requestLayout()
         }
         val count = contentGroup.childCount
-        val clamped = if (count > 0) next.page.coerceIn(0, count - 1) else next.page.coerceAtLeast(0)
-        if ((pageChanged || !hasLaidOut) && !dragging) {
-            activePage = clamped
-            if (hasLaidOut) {
-                snapToPage(clamped, animate = pageChanged, notify = false)
+        if ((pageChanged || !hasLaidOut || nextRequested != activePage) && !dragging) {
+            if (count > nextRequested && hasLaidOut) {
+                pendingPageSync = false
+                activePage = nextRequested
+                snapToPage(nextRequested, animate = pageChanged, notify = false)
+            } else {
+                // Children for this turn may be added in `syncChildNodes` right after `bindPager`;
+                // defer clamping until `onLayout` sees the final `contentGroup.childCount`.
+                pendingPageSync = true
+                activePage = if (count > 0) nextRequested.coerceIn(0, count - 1) else nextRequested
+                requestLayout()
             }
         }
         publishPosition()
@@ -2270,6 +2322,8 @@ class PerigeePagerView(
         val count = contentGroup.childCount
         val clamped = if (count > 0) target.coerceIn(0, count - 1) else 0
         val changed = clamped != activePage
+        pendingPageSync = false
+        requestedPage = clamped
         activePage = clamped
         val offset = clamped * pageStridePx()
         val tx = if (props.axis == PagerAxis.Horizontal) offset else 0
@@ -2317,14 +2371,28 @@ class PerigeePagerView(
         val ch = if (props.axis == PagerAxis.Vertical) (count * h + (count - 1) * spacing).coerceAtLeast(h) else h
         contentGroup.layout(0, 0, cw, ch)
         hasLaidOut = w > 0 && h > 0
-        if (!dragging && scroller.isFinished) {
-            val clamped = if (contentGroup.childCount > 0) activePage.coerceIn(0, contentGroup.childCount - 1) else 0
-            activePage = clamped
-            val offset = clamped * pageStridePx()
-            val tx = if (props.axis == PagerAxis.Horizontal) offset else 0
-            val ty = if (props.axis == PagerAxis.Vertical) offset else 0
-            if (scrollX != tx || scrollY != ty) {
-                scrollTo(tx, ty)
+        if (!dragging) {
+            val childCount = contentGroup.childCount
+            if (pendingPageSync) {
+                pendingPageSync = false
+                if (!scroller.isFinished) scroller.abortAnimation()
+                val clamped = if (childCount > 0) requestedPage.coerceIn(0, childCount - 1) else 0
+                activePage = clamped
+                val offset = clamped * pageStridePx()
+                val tx = if (props.axis == PagerAxis.Horizontal) offset else 0
+                val ty = if (props.axis == PagerAxis.Vertical) offset else 0
+                if (scrollX != tx || scrollY != ty) {
+                    scrollTo(tx, ty)
+                }
+            } else if (scroller.isFinished) {
+                val clamped = if (childCount > 0) activePage.coerceIn(0, childCount - 1) else 0
+                activePage = clamped
+                val offset = clamped * pageStridePx()
+                val tx = if (props.axis == PagerAxis.Horizontal) offset else 0
+                val ty = if (props.axis == PagerAxis.Vertical) offset else 0
+                if (scrollX != tx || scrollY != ty) {
+                    scrollTo(tx, ty)
+                }
             }
         }
         publishPosition()

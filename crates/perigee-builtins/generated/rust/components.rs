@@ -1851,10 +1851,10 @@ pub mod text_input {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x1ad030f019db820c,
+            fingerprint: 0x56dd1bb3cbffecb3,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
-                PropSpec::new(1, "value", Kind::Str).default(PropValue::Str("".into())),
+                PropSpec::new(1, "value", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(2, "placeholder", Kind::Str).paint(),
                 PropSpec::new(3, "disabled", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(4, "multiline", Kind::Bool).default(PropValue::Bool(false)),

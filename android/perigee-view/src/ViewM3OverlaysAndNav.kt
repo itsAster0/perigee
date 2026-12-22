@@ -416,11 +416,11 @@ open class PerigeeSnackbarView(context: Context) : View(context) {
 
     protected open fun updatePaints(env: ViewTextEnvironment?) {
         val tokens = Material3ColorTokens.resolve(themeScope)
-        bgPaint.color = tokens.onSurface
-        textPaint.color = tokens.surface
+        bgPaint.color = tokens.inverseSurface
+        textPaint.color = tokens.inverseOnSurface
         textPaint.textSize = 14f * hostDensity
         textPaint.typeface = resolvedLabelTypeface(env, 400)
-        actionPaint.color = themeScope.resolve(ColorRole.Accent, ColorPart.Fill)
+        actionPaint.color = tokens.inversePrimary
         actionPaint.textSize = 14f * hostDensity
         actionPaint.typeface = resolvedTitleTypeface(env, 600)
     }
@@ -659,15 +659,25 @@ open class PerigeeSearchBarView(context: Context) : ViewGroup(context) {
     }
 
     open fun bind(node: ViewNodeScope<SearchBarProps>) {
+        val prevProps = props
         boundNode = node
         props = node.props
         themeScope = node.theme
         hostDensity = node.density
-        isEnabled = !props.disabled
-        editText.isEnabled = !props.disabled
-        editText.hint = props.placeholder
-        editText.setTextSize(TypedValue.COMPLEX_UNIT_PX, 16f * hostDensity)
-        editText.typeface = resolvedLabelTypeface(node.textEnvironment, 400)
+        val enabled = !props.disabled
+        if (isEnabled != enabled) isEnabled = enabled
+        if (editText.isEnabled != enabled) editText.isEnabled = enabled
+        if (editText.hint?.toString() != props.placeholder) {
+            editText.hint = props.placeholder
+        }
+        val targetTextSizePx = 16f * hostDensity
+        if (abs(editText.textSize - targetTextSizePx) > 0.25f) {
+            editText.setTextSize(TypedValue.COMPLEX_UNIT_PX, targetTextSizePx)
+        }
+        val targetTypeface = resolvedLabelTypeface(node.textEnvironment, 400)
+        if (editText.typeface != targetTypeface) {
+            editText.typeface = targetTypeface
+        }
         if (props.editSeq >= localSeq) {
             localSeq = props.editSeq
             val current = editText.text?.toString() ?: ""
@@ -689,7 +699,9 @@ open class PerigeeSearchBarView(context: Context) : ViewGroup(context) {
                 density = node.density,
             ),
         )
-        requestLayout()
+        if (prevProps.disabled != props.disabled || prevProps.placeholder != props.placeholder) {
+            requestLayout()
+        }
         invalidate()
     }
 

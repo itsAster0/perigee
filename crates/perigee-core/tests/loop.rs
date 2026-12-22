@@ -246,10 +246,7 @@ fn host_data_needs_no_interaction() {
 
 #[test]
 fn host_limits_are_shared_and_exact() {
-    let limits = Limits {
-        host_heap_bytes: 32 << 20,
-        ..Limits::default()
-    };
+    let limits = Limits::default();
     let one = World::new(limits);
     let mut first = Rig::of(one.clone());
     let mut second = Rig::of(World::sharing(one.admission.clone()));

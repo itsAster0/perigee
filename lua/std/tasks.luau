@@ -222,7 +222,7 @@ local function has_component(name: string): boolean
 end
 
 local function call_sync(module: string, op: number, args: any, timeout_ms: number?): any
-	local scope = owner.task_scope("call_sync")
+	local scope = owner.sync_scope("call_sync")
 	validate_call_args(module, op, timeout_ms)
 	local outcome, code, message =
 		host.call_module(owner.host_owner(scope), module, op, args, timeout_ms)

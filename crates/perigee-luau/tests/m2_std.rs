@@ -26,6 +26,8 @@ fn create_luau_vm(debug: bool) -> perigee_luau::LuauVm {
             heap,
             turn_ms: 5_000,
             turn_elapsed_ms: 5_000,
+            first_turn_ms: None,
+            first_turn_elapsed_ms: None,
             clock: Arc::new(ManualClock::new()),
             components,
             scripts: Arc::new([("@perigee/builtins".to_owned(), script)].into()),

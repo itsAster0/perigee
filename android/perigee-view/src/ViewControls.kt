@@ -507,6 +507,9 @@ class ViewTextInputEditorState(initialText: String = "", initialSeq: Int = 0) {
     var deferredReplacement: Pair<String, Int>? = null
         private set
 
+    private var lastProgrammaticValue: String = initialText
+    private val pendingUserEdits = ArrayDeque<String>()
+
     fun onUserEdit(
         nextText: String,
         rawSelStart: Int,
@@ -529,6 +532,12 @@ class ViewTextInputEditorState(initialText: String = "", initialSeq: Int = 0) {
         var emission: ViewEditEmission? = null
         if (textChanged || selectionChanged) {
             localSeq += 1
+            if (textChanged) {
+                pendingUserEdits.addLast(nextText)
+                while (pendingUserEdits.size > 64) {
+                    pendingUserEdits.removeFirst()
+                }
+            }
             emission = ViewEditEmission(text = nextText, seq = localSeq, selectionStart = lo, selectionEnd = hi)
         }
 
@@ -537,7 +546,7 @@ class ViewTextInputEditorState(initialText: String = "", initialSeq: Int = 0) {
             deferredReplacement = null
             if (pending != null) {
                 val (pendingText, pendingSeq) = pending
-                if (pendingSeq >= localSeq && pendingSeq >= lastAppliedSeq) {
+                if (pendingSeq == 0 || (pendingSeq >= localSeq && pendingSeq >= lastAppliedSeq)) {
                     applyImmediate(pendingText, pendingSeq)
                 }
             }
@@ -546,6 +555,34 @@ class ViewTextInputEditorState(initialText: String = "", initialSeq: Int = 0) {
     }
 
     fun applyProgrammatic(nextText: String, editSeq: Int): Boolean {
+        // Untracked controlled inputs (`edit_seq == 0` when the pack only binds `value = v`):
+        // ignore stale echoes of the user's own earlier keystrokes while still honoring genuine
+        // external replacements (e.g. a Clear button setting `value = ""`).
+        if (editSeq == 0 && lastAppliedSeq == 0 && localSeq > 0) {
+            if (nextText == text) {
+                lastProgrammaticValue = nextText
+                pendingUserEdits.clear()
+                return false
+            }
+            val echoIndex = pendingUserEdits.indexOf(nextText)
+            if (echoIndex >= 0) {
+                repeat(echoIndex + 1) { pendingUserEdits.removeFirst() }
+                lastProgrammaticValue = nextText
+                return false
+            }
+            if (nextText == lastProgrammaticValue) {
+                return false
+            }
+            if (isComposing) {
+                deferredReplacement = nextText to 0
+                lastProgrammaticValue = nextText
+                return false
+            }
+            lastProgrammaticValue = nextText
+            pendingUserEdits.clear()
+            applyImmediate(nextText, 0)
+            return true
+        }
         if (editSeq < localSeq || editSeq < lastAppliedSeq) {
             return false
         }
@@ -557,8 +594,12 @@ class ViewTextInputEditorState(initialText: String = "", initialSeq: Int = 0) {
             return false
         }
         if (nextText == text && editSeq == lastAppliedSeq) {
+            lastProgrammaticValue = nextText
+            pendingUserEdits.clear()
             return false
         }
+        lastProgrammaticValue = nextText
+        pendingUserEdits.clear()
         applyImmediate(nextText, editSeq)
         return true
     }
@@ -571,6 +612,8 @@ class ViewTextInputEditorState(initialText: String = "", initialSeq: Int = 0) {
         localSeq = initialSeq
         lastAppliedSeq = initialSeq
         deferredReplacement = null
+        lastProgrammaticValue = initialText
+        pendingUserEdits.clear()
     }
 
     private fun applyImmediate(nextText: String, editSeq: Int) {
@@ -644,6 +687,7 @@ open class PerigeeTextInputView(context: Context) : EditText(context) {
     protected var themeScope: ViewTheme = ViewTheme.root { ViewPalette.Light }
     protected var hostDensity: Float = 1f
     private var syncing: Boolean = false
+    private var lastLineCount: Int = 1
 
     init {
         isSingleLine = true
@@ -675,6 +719,10 @@ open class PerigeeTextInputView(context: Context) : EditText(context) {
                 if (!composing && editable.toString() != editorState.text) {
                     syncTextFromEditorState()
                 }
+                if (props.multiline && lineCount > 0 && lineCount != lastLineCount) {
+                    lastLineCount = lineCount
+                    requestLayout()
+                }
             }
         })
         setOnEditorActionListener { _, actionId, event ->
@@ -700,7 +748,10 @@ open class PerigeeTextInputView(context: Context) : EditText(context) {
         themeScope = node.theme
         hostDensity = node.density
 
-        isEnabled = !props.disabled
+        val enabled = !props.disabled
+        if (isEnabled != enabled) {
+            isEnabled = enabled
+        }
         if (hint?.toString() != props.placeholder) {
             hint = props.placeholder
         }

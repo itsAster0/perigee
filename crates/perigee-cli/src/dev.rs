@@ -1194,6 +1194,22 @@ fn handle_text_message(
             let ack = json!({ "kind": "host_ack" });
             send_to_writer(writer, &WsMessage::Text(ack.to_string()))
         }
+        "reload_error" => {
+            let code = value
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or("reload");
+            let message = value
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("client refused reload");
+            match value.get("revision").and_then(Value::as_u64) {
+                Some(rev) => eprintln!("client refused reload #{rev} [{code}]: {message}"),
+                None => eprintln!("client refused reload [{code}]: {message}"),
+            }
+            Ok(())
+        }
+        "reload_ack" => Ok(()),
         "inspect_snapshot" => {
             let payload = value.get("payload").cloned().unwrap_or(Value::Null);
             state.lock().expect("server state lock").inspection_snapshot = Some(payload);

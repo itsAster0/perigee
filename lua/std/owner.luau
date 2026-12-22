@@ -255,6 +255,20 @@ local function task_scope(what: string): Scope
 	return scope
 end
 
+-- Pure synchronous module calls may run inside getters and computeds too.
+local function sync_scope(what: string): Scope
+	local scope = now.scope or now.task_scope
+	if not scope then
+		return raise(
+			"invalid_argument",
+			`{what} needs a component, an effect, a branch, a getter or an event around it`
+		)
+	elseif scope.closed then
+		return raise("stale_handle", "this part of the screen is gone")
+	end
+	return scope
+end
+
 -- The engine's number of a scope. Most scopes never need one.
 local function host_owner(scope: Scope): number
 	if scope.host then
@@ -479,6 +493,7 @@ return {
 	open = open,
 	current = current,
 	task_scope = task_scope,
+	sync_scope = sync_scope,
 	host_owner = host_owner,
 	add_reader = add_reader,
 	add_bound = add_bound,
