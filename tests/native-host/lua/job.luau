@@ -17,7 +17,7 @@ local function schedule_session(now: number): boolean
                         channel = "news", title = "Session", body = "Now", route = "inbox",
                         ongoing = true, auto_cancel = false, countdown_to_ms = now + 3 * minute,
                         progress = { from_ms = now, to_ms = now + 3 * minute },
-                        actions = { { id = "read", title = "Done", kind = "event" } },
+                        actions = { { id = "read", title = "Done", kind = "event", dismiss = true } },
                     },
                 },
                 {
@@ -59,6 +59,7 @@ local handlers: { [string]: (string, number) -> string } = {
             actions = {
                 { id = "read", title = "Mark read", kind = "event", params = { section = input } },
                 { id = "settings", title = "Settings", kind = "route", route = "settings" },
+                { id = "done", title = "Done", kind = "event", dismiss = true },
             },
         }))
         return if posted and schedule_session(now) then "success" else "failure"

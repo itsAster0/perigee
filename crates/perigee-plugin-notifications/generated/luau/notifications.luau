@@ -23,7 +23,7 @@ export type ChannelArgs = {
 export type ChannelResult = boolean
 
 export type PostArgs = {
-	read actions: { { read id: string, read kind: "route" | "event", read params: { [string]: string }?, read route: string?, read title: string } }?,
+	read actions: { { read dismiss: boolean?, read id: string, read kind: "route" | "event", read params: { [string]: string }?, read route: string?, read title: string } }?,
 	read at_ms: number?,
 	read auto_cancel: boolean?,
 	read big_text: string?,
@@ -60,7 +60,7 @@ export type WatchEventsResult = { read pending: number }
 export type PromotedStatusResult = { read allowed: boolean, read supported: boolean }
 
 export type ScheduleFramesArgs = {
-	read frames: { { read content: { read actions: ({ { read id: string, read kind: "route" | "event", read params: { [string]: string }?, read route: string?, read title: string } })?, read auto_cancel: boolean?, read big_text: string?, read body: string, read body_tone: ({ read from: number, read to: number, read tone: "info" | "safe" | "caution" | "danger" })?, read channel: string, read countdown_to_ms: number?, read lines: { string }?, read ongoing: boolean?, read only_alert_once: boolean?, read params: { [string]: string }?, read progress: ({ read from_ms: number?, read indeterminate: boolean?, read max: number?, read point_tones: ({ "none" | "info" | "safe" | "caution" | "danger" })?, read points: { number }?, read promoted: boolean?, read segment_tones: ({ "none" | "info" | "safe" | "caution" | "danger" })?, read segments: { number }?, read to_ms: number?, read value: number? })?, read route: string?, read short_text: string?, read sub_text: string?, read timeout_ms: number?, read title: string, read title_tone: ({ read from: number, read to: number, read tone: "info" | "safe" | "caution" | "danger" })? }, read expires_ms: number?, read from_ms: number, read id: string, read to_ms: number } },
+	read frames: { { read content: { read actions: ({ { read dismiss: boolean?, read id: string, read kind: "route" | "event", read params: { [string]: string }?, read route: string?, read title: string } })?, read auto_cancel: boolean?, read big_text: string?, read body: string, read body_tone: ({ read from: number, read to: number, read tone: "info" | "safe" | "caution" | "danger" })?, read channel: string, read countdown_to_ms: number?, read lines: { string }?, read ongoing: boolean?, read only_alert_once: boolean?, read params: { [string]: string }?, read progress: ({ read from_ms: number?, read indeterminate: boolean?, read max: number?, read point_tones: ({ "none" | "info" | "safe" | "caution" | "danger" })?, read points: { number }?, read promoted: boolean?, read segment_tones: ({ "none" | "info" | "safe" | "caution" | "danger" })?, read segments: { number }?, read to_ms: number?, read value: number? })?, read route: string?, read short_text: string?, read sub_text: string?, read timeout_ms: number?, read title: string, read title_tone: ({ read from: number, read to: number, read tone: "info" | "safe" | "caution" | "danger" })? }, read expires_ms: number?, read from_ms: number, read id: string, read to_ms: number } },
 	read group: string,
 	read redraw_every_ms: number?,
 }

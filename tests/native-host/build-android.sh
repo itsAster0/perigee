@@ -9,7 +9,7 @@ dir=build/jobs-fixture
 mkdir -p "$dir/android"
 cp -RL android/perigee-api android/perigee-view android/perigee-background android/perigee-notifications "$dir/android/"
 mkdir -p "$dir/jobs"
-cp -R tests/native-host/android/ "$dir/jobs/"
+cp -R tests/native-host/android/. "$dir/jobs/"
 cp android/perigee-boltffi/optional/HostBackground.kt android/perigee-boltffi/optional/HostNotifications.kt "$dir/jobs/src/"
 cat > "$dir/project.yaml" <<'YAML'
 modules:

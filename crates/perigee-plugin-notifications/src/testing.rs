@@ -99,12 +99,14 @@ impl FakeNotifications {
         self.state().events.len()
     }
 
-    /// Presses an `event` button: stores the press and wakes open streams. The app stays closed.
+    /// Presses an `event` button: stores the press, takes the notification down if the button has
+    /// `dismiss`, and wakes open streams. The app stays closed.
     pub fn press(&self, id: &str, action: &str) -> bool {
         let mut state = self.state();
-        let Some(params) = state.shown.get(id).and_then(|notice| {
+        let Some((params, dismiss)) = state.shown.get(id).and_then(|notice| {
             let button = button(notice, action, PostArgsActionsKind::Event)?;
-            Some(button.params.clone().unwrap_or_default())
+            let params = button.params.clone().unwrap_or_default();
+            Some((params, button.dismiss == Some(true)))
         }) else {
             return false;
         };
@@ -118,6 +120,9 @@ impl FakeNotifications {
             params,
             at_ms,
         });
+        if dismiss {
+            state.shown.remove(id);
+        }
         self.signal.notify(state.events.len() as u32);
         true
     }

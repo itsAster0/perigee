@@ -35,6 +35,18 @@ internal fun fresh() = UUID.randomUUID().toString()
 /** Guards the stored notices and frames of this process. */
 internal val lock = Any()
 
+/** What the user could do with a swipe. A frame stays known, so that a redraw doesn't bring it back. */
+internal fun Context.dismiss(key: String, nowMs: Long) {
+    synchronized(lock) {
+        if ('/' !in key) {
+            // The app replaced it with one for later, which already took this one down.
+            if ((row(key)?.notice?.atMs ?: 0) > nowMs) return
+            ledger().edit().remove(key).commit()
+        }
+        manager().cancel(PREFIX + key, 0)
+    }
+}
+
 data class PromotedStatus(val supported: Boolean, val allowed: Boolean)
 
 class AndroidNotifications(

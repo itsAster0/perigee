@@ -13,7 +13,7 @@ class EventLogTest {
     @Test fun pressesOutliveTheProcessAndDrainOnce() {
         val disk = Disk()
         EventLog().press(disk, event(1))
-        EventLog().press(disk, event(2))
+        assertTrue(EventLog().press(disk, event(2)))
         val restarted = EventLog()
         assertEquals(listOf(event(1), event(2)), restarted.drain(disk))
         assertEquals(emptyList(), restarted.drain(disk))
@@ -22,6 +22,7 @@ class EventLogTest {
     @Test fun aFailedClearHandsOutNothing() {
         val disk = Disk(listOf(event(1)), works = false)
         assertFails { EventLog().drain(disk) }
+        assertFalse(EventLog().press(disk, event(2)))
         disk.works = true
         assertEquals(listOf(event(1)), EventLog().drain(disk))
     }

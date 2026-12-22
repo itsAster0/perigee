@@ -40,6 +40,10 @@ impl PlatformNotifications for Host {
         assert_eq!(n.actions[0].route, None);
         assert_eq!(n.actions[0].values, ["new"]);
         assert_eq!(n.actions[1].route.as_deref(), Some("settings"));
+        assert_eq!(
+            [0, 1, 2].map(|at| n.actions[at].dismiss),
+            [false, false, true]
+        );
         self.0.store(true, Ordering::Release);
         Ok(true)
     }

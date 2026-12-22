@@ -93,7 +93,10 @@ pub fn post(a: &PostArgs) -> Result<(), ModuleFault> {
         check(actions.len() <= 3, "a notification has at most 3 actions")?;
         for (at, action) in actions.iter().enumerate() {
             let routed = match action.kind {
-                PostArgsActionsKind::Route => action.route.as_deref().is_some_and(valid_route),
+                // `auto_cancel` decides for a button that opens the app.
+                PostArgsActionsKind::Route => {
+                    action.route.as_deref().is_some_and(valid_route) && action.dismiss != Some(true)
+                }
                 PostArgsActionsKind::Event => action.route.is_none(),
             };
             check(
@@ -290,6 +293,7 @@ mod tests {
             id: id.into(),
             title: "Go".into(),
             kind,
+            dismiss: None,
             route: route.map(String::from),
             params: None,
         };
@@ -307,6 +311,12 @@ mod tests {
         assert!(!with(|a| a.actions = Some(vec![route(None)])));
         let mixed = action("a", PostArgsActionsKind::Event, Some("inbox"));
         assert!(!with(|a| a.actions = Some(vec![mixed])));
+        let dismissing = |mut action: PostArgsActions| {
+            action.dismiss = Some(true);
+            with(|a| a.actions = Some(vec![action]))
+        };
+        assert!(dismissing(event("a")));
+        assert!(!dismissing(route(Some("inbox"))));
     }
 
     #[test]

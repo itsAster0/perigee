@@ -9,6 +9,8 @@ data class NoticeAction(
     val title: String,
     val route: String? = null,
     val params: Map<String, String> = emptyMap(),
+    /** Takes the notification down once the press of an event button is stored. */
+    val dismiss: Boolean = false,
 )
 
 /** Semantic colour span over [Notice.title] or [Notice.body] (`start`/`end` in UTF-16 code units). */
@@ -126,7 +128,8 @@ internal fun Notice.toJson(): JSONObject {
             .put("points", JSONArray(points)).put("point_tones", JSONArray(pointTones))
     }
     val buttons = actions.map {
-        JSONObject().put("id", it.id).put("title", it.title).put("route", it.route).put("params", JSONObject(it.params))
+        JSONObject().put("id", it.id).put("title", it.title).put("route", it.route)
+            .put("params", JSONObject(it.params)).put("dismiss", it.dismiss)
     }
     return JSONObject()
         .put("id", id).put("channel", channel).put("title", title).put("body", body)
@@ -153,7 +156,7 @@ internal fun JSONObject.toNotice(): Notice {
         )
     }
     val buttons = getJSONArray("actions").objects().map {
-        NoticeAction(it.getString("id"), it.getString("title"), it.text("route"), it.params())
+        NoticeAction(it.getString("id"), it.getString("title"), it.text("route"), it.params(), it.optBoolean("dismiss"))
     }
     return Notice(
         id = getString("id"),

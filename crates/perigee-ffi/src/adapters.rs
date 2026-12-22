@@ -601,6 +601,8 @@ macro_rules! platform_notifications {
             pub struct LocalNotificationAction {
                 pub id: String,
                 pub title: String,
+                /// Take the notification down as soon as the press of an event button is stored.
+                pub dismiss: bool,
                 pub route: Option<String>,
                 pub keys: Vec<String>,
                 pub values: Vec<String>,
@@ -741,6 +743,7 @@ macro_rules! platform_notifications {
                 LocalNotificationAction {
                     id: a.id,
                     title: a.title,
+                    dismiss: a.dismiss.unwrap_or_default(),
                     route: a.route.filter(|_| a.kind == PostArgsActionsKind::Route),
                     keys,
                     values,

@@ -29,6 +29,7 @@ private fun Context.openIntent(row: Row, action: String?): PendingIntent {
 private fun Context.eventIntent(key: String, action: NoticeAction): PendingIntent {
     val press = Intent(this, PerigeeNotificationActionReceiver::class.java).setAction(PREFIX + "event")
         .setData(link(key, action.id)).putExtra("params", action.params.toBundle())
+        .putExtra("dismiss", action.dismiss)
     return PendingIntent.getBroadcast(this, 0, press, FLAGS)
 }
 

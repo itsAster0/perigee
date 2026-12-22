@@ -247,7 +247,10 @@ expanded text only where it shows `title` or `body`, not in `big_text` or `lines
 A button of kind `route` opens the app with its own `route` and `params`,
 through the same tap channel as the body. A button of kind `event` never opens
 the app or starts an engine. The host stores the press, even when no process
-is alive. On Android the notification stays until the pack cancels it.
+is alive. On Android the notification stays until the pack cancels it. With
+`dismiss = true` on the button, Android takes it down as soon as the press is
+stored, even while the app is closed. iOS always does. A `route` button can't
+have `dismiss`, since `auto_cancel` covers it.
 
 ```lua
 notifications.watch_events(function()
@@ -296,7 +299,7 @@ ui.await(notifications.clear_frames({ group = "today" }))
 - `redraw_every_ms`, at least 60000, moves a bar with `from_ms` and `to_ms`
   while it is on screen. There are no wakeups between frames.
 - A frame that the user dismissed or tapped away stays away until the next frame
-  or the next `schedule_frames`.
+  or the next `schedule_frames`. The same goes for a button with `dismiss`.
 - Alarms are inexact and can be late while the device idles. They are exact if
   the app already holds the exact alarm permission.
 - The result is false for a channel that doesn't exist, which changes nothing.

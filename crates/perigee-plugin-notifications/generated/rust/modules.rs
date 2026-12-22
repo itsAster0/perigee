@@ -388,6 +388,7 @@ pub mod notifications {
     }
     #[derive(Clone, Debug, PartialEq)]
     pub struct PostArgsActions {
+        pub dismiss: Option<bool>,
         pub id: String,
         pub kind: PostArgsActionsKind,
         pub params: Option<BTreeMap<String, String>>,
@@ -398,6 +399,7 @@ pub mod notifications {
         fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
             let Value::Record(mut fields) = value else { return Err(invalid()) };
             let result = Self {
+                dismiss: ModuleValue::from_module_value(fields.remove("dismiss").unwrap_or(Value::Null))?,
                 id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
                 kind: ModuleValue::from_module_value(fields.remove("kind").ok_or_else(invalid)?)?,
                 params: ModuleValue::from_module_value(fields.remove("params").unwrap_or(Value::Null))?,
@@ -409,6 +411,7 @@ pub mod notifications {
         }
         fn into_module_value(self) -> Result<Value, ModuleFault> {
             let mut fields = BTreeMap::new();
+            if let Some(value) = self.dismiss { fields.insert("dismiss".to_owned(), value.into_module_value()?); }
             fields.insert("id".to_owned(), self.id.into_module_value()?);
             fields.insert("kind".to_owned(), self.kind.into_module_value()?);
             if let Some(value) = self.params { fields.insert("params".to_owned(), value.into_module_value()?); }
@@ -819,6 +822,7 @@ pub mod notifications {
     }
     #[derive(Clone, Debug, PartialEq)]
     pub struct ScheduleFramesArgsFramesContentActions {
+        pub dismiss: Option<bool>,
         pub id: String,
         pub kind: ScheduleFramesArgsFramesContentActionsKind,
         pub params: Option<BTreeMap<String, String>>,
@@ -829,6 +833,7 @@ pub mod notifications {
         fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
             let Value::Record(mut fields) = value else { return Err(invalid()) };
             let result = Self {
+                dismiss: ModuleValue::from_module_value(fields.remove("dismiss").unwrap_or(Value::Null))?,
                 id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
                 kind: ModuleValue::from_module_value(fields.remove("kind").ok_or_else(invalid)?)?,
                 params: ModuleValue::from_module_value(fields.remove("params").unwrap_or(Value::Null))?,
@@ -840,6 +845,7 @@ pub mod notifications {
         }
         fn into_module_value(self) -> Result<Value, ModuleFault> {
             let mut fields = BTreeMap::new();
+            if let Some(value) = self.dismiss { fields.insert("dismiss".to_owned(), value.into_module_value()?); }
             fields.insert("id".to_owned(), self.id.into_module_value()?);
             fields.insert("kind".to_owned(), self.kind.into_module_value()?);
             if let Some(value) = self.params { fields.insert("params".to_owned(), value.into_module_value()?); }

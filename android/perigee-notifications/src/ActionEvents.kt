@@ -19,11 +19,12 @@ internal interface EventStore {
 internal class EventLog {
     private var listener: ((Int) -> Unit)? = null
 
-    /** When full, the oldest press makes room. */
-    @Synchronized fun press(store: EventStore, event: ActionEvent) {
+    /** When full, the oldest press makes room. Returns false if the press isn't stored. */
+    @Synchronized fun press(store: EventStore, event: ActionEvent): Boolean {
         val events = (store.read() + event).takeLast(MAX_EVENTS)
-        store.write(events)
+        val stored = store.write(events)
         listener?.invoke(events.size)
+        return stored
     }
 
     /** Clears first. A failed write returns nothing, so no press is ever handed out twice. */
@@ -65,16 +66,20 @@ internal class SavedEvents(context: Context) : EventStore {
 
 internal fun Map<String, String>.toBundle() = Bundle().also { forEach(it::putString) }
 
-/** Stores the press of an event button. It opens no activity and starts no engine. */
+/** Stores the press of an event button and may dismiss its notification. It starts no activity or engine. */
 class PerigeeNotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != PREFIX + "event") return
+        val key = intent.data?.schemeSpecificPart ?: return
         // A press on a frame names the frame, not its group.
-        val id = intent.data?.schemeSpecificPart?.substringAfterLast('/') ?: return
+        val id = key.substringAfterLast('/')
         val action = intent.data?.fragment ?: return
         val extras = intent.getBundleExtra("params") ?: Bundle()
         val params = extras.keySet().associateWith { extras.getString(it).orEmpty() }
         // The process may end after this returns, so the write is synchronous.
-        eventLog.press(SavedEvents(context), ActionEvent(id, action, params, System.currentTimeMillis()))
+        val now = System.currentTimeMillis()
+        val stored = eventLog.press(SavedEvents(context), ActionEvent(id, action, params, now))
+        // A press that got lost can be repeated only while the notification is there.
+        if (stored && intent.getBooleanExtra("dismiss", false)) context.dismiss(key, now)
     }
 }

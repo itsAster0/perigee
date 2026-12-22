@@ -66,5 +66,5 @@ private fun LocalNotification.local() =
                 promoted = promoted,
             )
         },
-        actions = actions.map { NoticeAction(it.id, it.title, it.route, it.keys.zip(it.values).toMap()) },
+        actions = actions.map { NoticeAction(it.id, it.title, it.route, it.keys.zip(it.values).toMap(), it.dismiss) },
     )
