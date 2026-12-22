@@ -18,9 +18,9 @@ use perigee_types::schema::{Name, Platform};
 use perigee_types::text::TextPort;
 use perigee_types::wire::{MAX_MESSAGE, ToEngine, WireError};
 use perigee_types::{
-    BindingGen, Clock, ComponentId, ContextGen, Env, EnvRev, EventSet, Fault, HostEvent,
-    MeasureRev, MemoryPressure, MountGen, NativeRequirement, NodeId, OpMode, PropId, PxRect, Rev,
-    SessionGen, SurfaceId, Value,
+    BindingGen, Clock, ComponentId, ContextGen, Env, EnvRev, EventSet, HostEvent, MeasureRev,
+    MemoryPressure, MountGen, NativeRequirement, NodeId, OpMode, PropId, PxRect, Rev, SessionGen,
+    SurfaceId, Value,
 };
 use perigee_vm::{VmFactory, VmFault};
 
@@ -29,7 +29,7 @@ use crate::headless::{
     HeadlessArrival, HeadlessContext, HeadlessEnd, HeadlessId, HeadlessMailbox, HeadlessRequest,
     HostEventQueue, HostEventStats,
 };
-use crate::lifecycle::{MountEvent, MountId, Observer, notify};
+use crate::lifecycle::{MountEvent, MountId, Observer, notify, notify_headless};
 use crate::observer::{ObserverStats, Observers};
 use crate::queue::{Mailbox, check_plain_input, weight};
 use crate::sessions::{Sessions, Waiting};
@@ -1688,12 +1688,21 @@ impl Core {
 
     fn cancel_before_start(&self, mail: &HeadlessMailbox, why: &'static str) {
         self.close_headless(mail);
-        let context = mail.id.context;
-        let (fault, _) = Fault::new_redacted(FaultCode::Cancelled, Phase::Task, why);
-        self.ports
+        self.fail_headless(
+            mail.id,
+            VmFault::new(FaultCode::Cancelled, Phase::Task, why),
+        );
+    }
+
+    fn fail_headless(&self, id: HeadlessId, failure: VmFault) {
+        let (context, fault) = (id.context, failure.fault);
+        let ports = &self.ports;
+        ports
             .observers
-            .emit_fault(fault, self.ports.clock.monotonic_ms());
-        self.ports
+            .emit_fault(fault, ports.clock.monotonic_ms());
+        // Before the plugins hear of it. One of them may end the run.
+        notify_headless(&*ports.observer, id, failure);
+        ports
             .observers
             .emit_lifecycle(LifecycleEvent::HeadlessFailed { context, fault });
     }
@@ -1888,15 +1897,7 @@ impl Core {
                 Ok(ctx) => self.headless.push_back(ctx),
                 Err(vm_fault) => {
                     self.close_headless(&mail);
-                    self.ports
-                        .observers
-                        .emit_fault(vm_fault.fault, self.ports.clock.monotonic_ms());
-                    self.ports
-                        .observers
-                        .emit_lifecycle(LifecycleEvent::HeadlessFailed {
-                            context,
-                            fault: vm_fault.fault,
-                        });
+                    self.fail_headless(mail.id, vm_fault);
                 }
             }
         }
@@ -1943,7 +1944,6 @@ impl Core {
         let mail = ctx.mail.clone();
         let context = mail.id.context;
         self.close_headless(&mail);
-        let now = self.ports.clock.monotonic_ms();
         match end {
             HeadlessEnd::Completed => {
                 ctx.dispose(&self.ports);
@@ -1960,25 +1960,18 @@ impl Core {
             }
             HeadlessEnd::Cancelled => {
                 ctx.dispose(&self.ports);
-                let (fault, _) = Fault::new_redacted(
-                    FaultCode::Cancelled,
-                    Phase::Task,
-                    "headless context cancelled",
+                self.fail_headless(
+                    mail.id,
+                    VmFault::new(
+                        FaultCode::Cancelled,
+                        Phase::Task,
+                        "headless context cancelled",
+                    ),
                 );
-                self.ports.observers.emit_fault(fault, now);
-                self.ports
-                    .observers
-                    .emit_lifecycle(LifecycleEvent::HeadlessFailed { context, fault });
             }
             HeadlessEnd::Failed(vm_fault) => {
                 drop(ctx);
-                self.ports.observers.emit_fault(vm_fault.fault, now);
-                self.ports
-                    .observers
-                    .emit_lifecycle(LifecycleEvent::HeadlessFailed {
-                        context,
-                        fault: vm_fault.fault,
-                    });
+                self.fail_headless(mail.id, vm_fault);
             }
         }
     }
@@ -2069,18 +2062,8 @@ impl Core {
         }
         let lost_headless: Vec<_> = lock(&self.shared.headless_mail).values().cloned().collect();
         for mail in lost_headless {
-            let context = mail.id.context;
             self.close_headless(&mail);
-            let vm_fault = fault(panicked.unwrap_or("lost"));
-            self.ports
-                .observers
-                .emit_fault(vm_fault.fault, self.ports.clock.monotonic_ms());
-            self.ports
-                .observers
-                .emit_lifecycle(LifecycleEvent::HeadlessFailed {
-                    context,
-                    fault: vm_fault.fault,
-                });
+            self.fail_headless(mail.id, fault(panicked.unwrap_or("lost")));
         }
         self.shared.host_events.clear();
         lock(&self.shared.pending_reload).take();

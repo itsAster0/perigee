@@ -861,8 +861,8 @@ macro_rules! platform_background {
     () => {
         pub mod platform_background {
             use perigee_core::{
-                BatchSink, EngineBuilder, GrantSet, HeadlessRequest, MountEvent, MountId, Observer,
-                SinkError, SystemClock,
+                BatchSink, EngineBuilder, GrantSet, HeadlessId, HeadlessRequest, MountEvent,
+                MountId, Observer, SinkError, SystemClock,
             };
             use perigee_ffi::{PerigeeHostError, export};
             use perigee_plugin_background::{
@@ -871,12 +871,13 @@ macro_rules! platform_background {
                 valid_name,
             };
             use perigee_types::{
-                Clock, Env, ModuleFault, Value,
+                Clock, Env, Fault, ModuleFault, Value,
+                error::Diagnostic,
                 text::{MeasureError, TextMetrics, TextPort, TextRequest},
                 wire::Target,
             };
             use std::{
-                sync::{Arc, mpsc::RecvTimeoutError},
+                sync::{Arc, OnceLock, mpsc::RecvTimeoutError},
                 time::Duration,
             };
 
@@ -907,12 +908,16 @@ macro_rules! platform_background {
             pub struct JobOutcome {
                 pub result: String,
                 pub error: String,
+                /// Why the engine refused or stopped the job, up to 1 KiB. Script errors can quote
+                /// what the script handled, so it is for the host's private log only.
+                pub detail: String,
             }
             impl From<Outcome> for JobOutcome {
                 fn from(o: Outcome) -> Self {
                     Self {
                         result: o.result.into(),
                         error: o.error.into(),
+                        detail: String::new(),
                     }
                 }
             }
@@ -967,10 +972,16 @@ macro_rules! platform_background {
                 }
             }
 
-            struct NoUi;
-            impl Observer for NoUi {
+            /// Keeps the message that plugins don't get.
+            #[derive(Default)]
+            struct Failure(OnceLock<String>);
+            impl Observer for Failure {
                 fn notify(&self, _: MountId, _: MountEvent) {}
+                fn headless_failed(&self, _: HeadlessId, _: Fault, diagnostic: Diagnostic) {
+                    let _ = self.0.set(diagnostic.message().to_owned());
+                }
             }
+            struct NoUi;
             impl BatchSink for NoUi {
                 fn deliver(&self, _: Target, _: Vec<u8>) -> Result<(), SinkError> {
                     Err(SinkError)
@@ -1004,11 +1015,12 @@ macro_rules! platform_background {
                     return Outcome::retry("cancelled").into();
                 }
                 let clock = Arc::new(SystemClock::new());
+                let failure = Arc::new(Failure::default());
                 let (plugin, rx) = BackgroundPlugin::invocation();
                 let Ok(engine) = builder
                     .plugin(plugin)
                     .text_port(Arc::new(NoUi))
-                    .observer(Arc::new(NoUi))
+                    .observer(failure.clone())
                     .batch_sink(Arc::new(NoUi))
                     .clock(clock.clone())
                     .build()
@@ -1053,6 +1065,8 @@ macro_rules! platform_background {
                         Err(RecvTimeoutError::Disconnected) => break Outcome::failure("engine"),
                     }
                 };
+                // Read before the cleanup below, which may cancel the context itself.
+                let detail = failure.0.get().cloned().unwrap_or_default();
                 if outcome.error == "cancelled" || outcome.error == "deadline" {
                     let _ = running.handle.cancel_headless(id);
                 } else {
@@ -1062,7 +1076,10 @@ macro_rules! platform_background {
                 if running.thread.join().is_err() {
                     return Outcome::failure("engine").into();
                 }
-                outcome.into()
+                JobOutcome {
+                    detail,
+                    ..outcome.into()
+                }
             }
         }
     };

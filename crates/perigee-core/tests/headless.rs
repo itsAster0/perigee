@@ -352,6 +352,11 @@ fn headless_context_rejects_ui_ops_never_marks_ui_healthy_and_isolates_faults() 
                 if *context == h3.context && fault.code == FaultCode::Script
             ))
     );
+    // The host alone gets the message, for its log. The two runs that it disposed didn't fail.
+    assert_eq!(
+        *mount_events.1.lock().expect("failures"),
+        [format!("{} headless crash", h3.context.0)]
+    );
     assert_eq!(engine.handle.usage().headless_contexts.used, 0);
     assert_eq!(engine.handle.usage().ui_contexts.used, 1);
 

@@ -45,6 +45,25 @@ fn completion_grant_and_termination() {
     }
 }
 
+/// Anywhere in the pack, also without debug: the log names the module and the grant.
+#[test]
+fn a_refused_module_is_named_in_the_log() {
+    let local = r#"local bg = require("@perigee/background")
+"#;
+    let inside = IDLE
+        .replace(local, "")
+        .replace("return ui.Show", &format!("{local} return ui.Show"));
+    for source in [IDLE.to_owned(), inside] {
+        let (plugin, rx) = BackgroundPlugin::invocation();
+        let (mut engine, _, _) = host::start(plugin, &source, &["background.use"], false);
+        engine.settle();
+        assert_eq!(rx.try_recv().unwrap(), Outcome::failure("denied"));
+        let why = host::FAILURE.take();
+        let expected = "can't import `@perigee/background`: missing grant `background.use`";
+        assert!(why.contains(expected), "{why}");
+    }
+}
+
 #[test]
 fn manage_grant_gates_upsert_list_and_cancel() {
     use perigee_plugin_background::{Scheduler, modules::background::*};

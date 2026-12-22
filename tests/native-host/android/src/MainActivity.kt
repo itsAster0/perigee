@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import android.widget.TextView
 import dev.perigee.api.NativeIntegrationHost
 import dev.perigee.api.Value
@@ -24,6 +25,7 @@ class JobsApplication : Application() {
     val jobs by lazy {
         AndroidJobs(this, mapOf("news" to 5570)) { job, hash, run ->
             val answer = runJob(job.wire(), hash, JobControl(run), HostNotifications(notices))
+            if (answer.detail.isNotEmpty()) Log.w("Jobs", "${answer.error}: ${answer.detail}")
             Outcome(answer.result, answer.error)
         }
     }

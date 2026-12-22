@@ -227,6 +227,84 @@ fn frames_cross_with_their_end_or_as_unsupported() {
 
 perigee_ffi::platform_background!();
 
+#[test]
+fn a_failed_job_tells_the_host_why() {
+    use perigee_builtins::{BundledAssets, Components};
+    use perigee_core::{Admission, EngineBuilder, EngineConfig, GrantPolicy, GrantSet, Limits};
+    use perigee_ffi::PerigeeHostError;
+    use perigee_types::{
+        Version, VersionRange,
+        error::{FaultCode, Phase},
+        pack::{PackKind, PackManifest, Program},
+    };
+    use perigee_vm::{Host, VmFault};
+    use platform_background::{PlatformJobControl, ScheduledJob, run};
+
+    struct Running;
+    impl PlatformJobControl for Running {
+        fn stopped(&self) -> Result<bool, PerigeeHostError> {
+            Ok(false)
+        }
+    }
+    struct Refused;
+    impl perigee_test::Script for Refused {
+        fn mount(&mut self, _: &Program, _: &mut dyn Host) -> Result<(), VmFault> {
+            let why = "can't import `@perigee/files`: missing grant `files.use`";
+            Err(VmFault::new(FaultCode::Denied, Phase::Setup, why))
+        }
+    }
+    let manifest = PackManifest {
+        id: "@test/jobs".into(),
+        version: Version::new(1, 0),
+        kind: PackKind::Code,
+        entry: Some("main.luau".into()),
+        api: "0.1..1.0".parse().unwrap(),
+        sdk: VersionRange::compatible(perigee_sdk::SDK_VERSION),
+        std: "0.1..1.0".parse().unwrap(),
+        components: Default::default(),
+        platform_components: Default::default(),
+        optional_components: Default::default(),
+        modules: Default::default(),
+        optional: Default::default(),
+        grants: vec![],
+        codegen: Default::default(),
+        files: vec![],
+    };
+    let files = vec![("main.luau".into(), b"return nil".to_vec())];
+    let pack = perigee_pack::bundle(
+        "@test/jobs",
+        vec![perigee_pack::PackSource { manifest, files }],
+    );
+    let hash = perigee_pack::hash(&pack.manifest).to_string();
+    let builder = EngineBuilder::new(EngineConfig {
+        admission: Admission::new(Limits::default()).unwrap(),
+        platform: perigee_ffi::platform(),
+        renderer: None,
+        debug: false,
+    })
+    .grant_policy(GrantPolicy::deny_all())
+    .vm_factory(perigee_test::FakeFactory::new(|_| {
+        Ok(Box::new(Refused) as _)
+    }))
+    .plugin(Components)
+    .plugin(BundledAssets::new(pack.encode()))
+    .provider(BundledAssets::PROVIDER);
+    let job = ScheduledJob {
+        id: "news".into(),
+        handler: "refresh".into(),
+        input: String::new(),
+        network: false,
+        interval_ms: 0,
+        delay_ms: 0,
+    };
+    let outcome = run(builder, job, &hash, GrantSet::new(), 20_000, &Running);
+    assert_eq!((&*outcome.result, &*outcome.error), ("failure", "denied"));
+    assert_eq!(
+        outcome.detail,
+        "can't import `@perigee/files`: missing grant `files.use`"
+    );
+}
+
 perigee_ffi::platform_dnd!();
 
 #[test]

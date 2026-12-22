@@ -275,14 +275,25 @@ impl ModuleHost {
             .registry
             .module(module_name)
             .ok_or_else(|| HostError::new(FaultCode::Unavailable, "module is unavailable"))?;
-        if !self.scope.has_all_grants(&factory.spec().grants) {
-            return Err(HostError::new(FaultCode::Denied, "module grant denied"));
-        }
+        self.check_grants(&factory.spec().grants)?;
         let retired = matches!(self.instances.get(module_name), Some(Instance::Retired));
         if retired || self.is_banned(module_name) {
             return Err(Stopped::Retired.into_error(Phase::Task));
         }
         Ok(())
+    }
+
+    /// Names each missing grant, so that a refusal can be fixed from its message.
+    fn check_grants(&self, required: &[String]) -> Result<(), HostError> {
+        let missing: Vec<_> = (required.iter())
+            .filter(|grant| !self.has_grant(grant))
+            .map(|grant| format!("`{grant}`"))
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let message = format!("missing grant {}", missing.join(", "));
+        Err(HostError::new(FaultCode::Denied, message))
     }
 
     /// Updates the context's session generation and notifies all opened module instances.
@@ -380,12 +391,7 @@ impl ModuleHost {
         })?;
         let required_grants: Vec<String> =
             spec.required_grants(op_spec).map(str::to_owned).collect();
-        if !self.scope.has_all_grants(&required_grants) {
-            return Err(HostError::new(
-                FaultCode::Denied,
-                "required grant not active",
-            ));
-        }
+        self.check_grants(&required_grants)?;
         let limits = spec.limits;
 
         // Validate arguments before opening or invoking the module (handles allowed in args).

@@ -6,17 +6,26 @@ use perigee_pack::{PackSource, bundle};
 use perigee_sdk::{Plugin, SDK_VERSION};
 use perigee_test::{FakeMeasurer, ManualClock};
 use perigee_types::{
-    Env, Version, VersionRange,
+    Env, Fault, Version, VersionRange,
+    error::Diagnostic,
     pack::{PackKind, PackManifest},
     schema::Platform,
     wire::Target,
 };
-use std::sync::Arc;
+use std::{cell::RefCell, sync::Arc};
+
+thread_local! {
+    /// The message of the last run that failed on this thread, as a host would log it.
+    pub static FAILURE: RefCell<String> = const { RefCell::new(String::new()) };
+}
 
 struct NoUi;
 impl Observer for NoUi {
     fn notify(&self, _: MountId, _: MountEvent) {
         panic!("unexpected mount")
+    }
+    fn headless_failed(&self, _: HeadlessId, _: Fault, diagnostic: Diagnostic) {
+        FAILURE.set(diagnostic.message().to_owned());
     }
 }
 impl BatchSink for NoUi {

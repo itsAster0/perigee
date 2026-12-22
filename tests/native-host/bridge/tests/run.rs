@@ -102,6 +102,11 @@ fn run_and_reject_stale_bundle() {
     assert_eq!(stale.error, "incompatible");
     assert!(!host.0.load(Ordering::Acquire));
     let current = run_job(job, job_hash().unwrap(), host.clone(), host.clone()).unwrap();
-    assert_eq!(current.result, "success", "{}", current.error);
+    assert_eq!(
+        current.result, "success",
+        "{}: {}",
+        current.error, current.detail
+    );
+    assert_eq!(current.detail, "");
     assert!(host.0.load(Ordering::Acquire));
 }

@@ -15,7 +15,7 @@ use perigee_sdk::limits::Limits;
 use perigee_sdk::*;
 use perigee_test::{FakeFactory, FakeMeasurer, ManualClock, Mirror, Script};
 use perigee_types::env::{ControlMetrics, Metrics};
-use perigee_types::error::{FaultCode, Phase};
+use perigee_types::error::{Diagnostic, FaultCode, Phase};
 use perigee_types::pack::{Candidate, PackKind, PackManifest, Program};
 use perigee_types::schema::*;
 use perigee_types::shared::Group;
@@ -384,11 +384,14 @@ impl Sink {
 }
 
 #[derive(Default)]
-pub struct Events(Mutex<Vec<(MountId, MountEvent)>>);
+pub struct Events(Mutex<Vec<(MountId, MountEvent)>>, pub Mutex<Vec<String>>);
 
 impl Observer for Events {
     fn notify(&self, mount: MountId, event: MountEvent) {
         lock(&self.0).push((mount, event));
+    }
+    fn headless_failed(&self, id: HeadlessId, _: Fault, diagnostic: Diagnostic) {
+        lock(&self.1).push(format!("{} {}", id.context.0, diagnostic.message()));
     }
 }
 

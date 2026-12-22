@@ -7,6 +7,9 @@ use perigee_layout::Recovery;
 use perigee_types::error::Diagnostic;
 use perigee_types::wire::Target;
 use perigee_types::{Fault, MountGen, Rev, SurfaceId};
+use perigee_vm::VmFault;
+
+use crate::headless::HeadlessId;
 
 /// One mount of one surface. A later mount of the same surface is another one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -61,12 +64,22 @@ pub enum MountEvent {
 /// Called on the engine thread. It should only pass the event on.
 pub trait Observer: Send + Sync {
     fn notify(&self, mount: MountId, event: MountEvent);
+
+    /// A renderer-free context ended early. Plugin observers get the fault alone.
+    fn headless_failed(&self, _id: HeadlessId, _fault: Fault, _diagnostic: Diagnostic) {}
 }
 
 /// A broken observer can't hold up the engine.
 pub(crate) fn notify(observer: &dyn Observer, mount: MountId, event: MountEvent) {
-    let call = AssertUnwindSafe(|| observer.notify(mount, event));
-    if catch_unwind(call).is_err() {
+    guarded(|| observer.notify(mount, event));
+}
+
+pub(crate) fn notify_headless(observer: &dyn Observer, id: HeadlessId, failure: VmFault) {
+    guarded(|| observer.headless_failed(id, failure.fault, failure.diagnostic));
+}
+
+fn guarded(call: impl FnOnce()) {
+    if catch_unwind(AssertUnwindSafe(call)).is_err() {
         tracing::error!("an observer panicked");
     }
 }

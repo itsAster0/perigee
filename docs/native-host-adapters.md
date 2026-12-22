@@ -470,6 +470,11 @@ Pass the builder, job, hash, current explicit GrantSet, deadline in milliseconds
 (1–300000) and control to `platform_background::run`. It installs the
 invocation plugin, checks the verified hash, starts one owned headless context
 and joins the engine on exit. A changed bundle returns `incompatible`.
+When the engine refuses or stops the job, `JobOutcome.detail` says why, for example
+``can't import `@perigee/files`: missing grant `files.use` ``. Write it to a private log
+only: outside debug builds it hides what a script threw, but debug builds show it.
+Scripts, job records and plugin observers get the safe `error` code alone. A host with
+its own engine gets the same message from `Observer::headless_failed`.
 Register again after validating the new handler. Allow only the grants
 needed by the handler, including `background.use` to finish. Recheck user
 authorization on wake. Stop active jobs and cancel schedules on logout.

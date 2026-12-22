@@ -257,7 +257,11 @@ impl LuauVm {
             Ok(()) => ended,
             Err(stop) => {
                 let message = match &stop {
-                    Stop::Script(_) if !self.debug => ui::redact(&stop.message()),
+                    // An error with a code is our own refusal of an import. It names the module and
+                    // its grants only.
+                    Stop::Script(error) if !self.debug && sandbox::fault_code(error).is_none() => {
+                        ui::redact(&stop.message())
+                    }
                     _ => stop.message(),
                 };
                 Some(VmFault::new(stop.code(), phase, &message))
