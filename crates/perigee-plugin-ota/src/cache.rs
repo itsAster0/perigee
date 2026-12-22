@@ -134,7 +134,7 @@ impl BytecodeCache {
                 let module_key = if is_entry {
                     path.clone()
                 } else {
-                    format!("{}/{path}", manifest.id)
+                    perigee_types::pack::dependency_bytecode_key(&manifest.id, path)
                 };
                 let Ok(bytecode) = compiler.compile(source) else {
                     continue;
@@ -191,7 +191,7 @@ impl BytecodeCache {
         }
         for (pack_id, files) in &program.extra_packs {
             for (path, source) in files {
-                let key = format!("{pack_id}/{path}");
+                let key = perigee_types::pack::dependency_bytecode_key(pack_id, path);
                 if let Some(bytecode) = self.load_verified_entry(
                     pack_hash,
                     &key,

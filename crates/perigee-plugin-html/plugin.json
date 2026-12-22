@@ -1,0 +1,6 @@
+{
+  "id": "@perigee/html",
+  "version": "1.0",
+  "requires": ["@perigee/builtins"],
+  "rust": "perigee_plugin_html::HtmlPlugin::default()"
+}

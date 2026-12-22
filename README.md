@@ -148,6 +148,33 @@ mise run ios-cards
 cargo run -p perigee-cli -- new my-app --dir ../my-app --perigee-root .
 ```
 
+### Share Luau code between packs
+
+List both folders in `perigee.json` under `packs`. Give each pack an ID, version and entry in
+`pack.json`. For a pack named `mod-a`, use `require("@mod-a")` for its entry or
+`require("@mod-a/foo")` for `foo.luau`. Run `perigee generate --app <app>` after changing
+imports. The CLI follows literal imports across packs and checks each member before packaging.
+Relative paths stay within their pack. Members share a VM and the entry pack's grants.
+
+### Query HTML
+
+List `crates/perigee-plugin-html` alongside `crates/perigee-builtins` in the app's plugins.
+Link the HTML crate in the bridge and register `HtmlPlugin::default()` or set limits with
+`HtmlPlugin::builder()`. The entry pack must request `html.parse` and the host must grant it.
+
+```luau
+--!strict
+local html = require("@perigee/html")
+local doc = html.parse({ html = "<p>One &amp; two</p>" })
+local paragraph = html.select_first({ doc = doc, selector = "p" })
+html.close({ doc = doc })
+return if paragraph then paragraph.text else ""
+```
+
+The parser supports tag, ID, class and attribute selectors, child and descendant combinators,
+and comma-separated lists. Scripts are returned as text and never executed. Use
+`html.text_async({ html = source })` for cancellable text extraction on a worker.
+
 ### Common `mise` tasks
 
 | Command | What it does |

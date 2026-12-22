@@ -623,3 +623,82 @@ return table.freeze({
         host.changes
     );
 }
+
+#[test]
+fn cross_pack_identity_survives_precompilation_and_relative_imports() {
+    let mut app = program(&[
+        (
+            "main.luau",
+            r#"--!strict
+local ui = require("@perigee/std")
+local a = require("@mod-a")
+assert(a == require("@mod-a/main"))
+assert(a == require("@mod-b/lib"))
+assert(a.value == 42 and require("./mod-b/lib") == 1)
+return function() return ui.View({}) end"#,
+        ),
+        ("mod-b/lib.luau", "return 1"),
+    ]);
+    app.pack_entries.insert("mod-a".into(), "main.luau".into());
+    app.extra_packs.insert(
+        "mod-a".into(),
+        [("main.luau".into(), "return require('@mod-b/lib')".into())].into(),
+    );
+    app.extra_packs.insert(
+        "mod-b".into(),
+        [
+            (
+                "lib.luau".into(),
+                "--!native\nreturn {value=require('./value')}".into(),
+            ),
+            ("value.luau".into(), "return 42".into()),
+        ]
+        .into(),
+    );
+    for compiled in [false, true] {
+        if compiled {
+            assert_eq!(perigee_luau::prepare_program_bytecode(&mut app), 5);
+            assert_eq!(perigee_luau::prepare_program_bytecode(&mut app), 0);
+        }
+        Setup::default()
+            .create()
+            .unwrap()
+            .mount(&app, &mut RecordingHost::default())
+            .unwrap();
+    }
+}
+
+#[test]
+fn dependencies_cannot_escape_or_resolve_missing_sources() {
+    for name in [
+        "@missing/foo",
+        "@mod-b/missing",
+        "@mod-b/../private",
+        "@mod-b//private",
+        "../private",
+        "@perigee/ui",
+        "@mod-b/loop",
+    ] {
+        let mut app = program(&[
+            ("main.luau", "return require('@mod-b/loop')"),
+            ("private.luau", EMPTY),
+        ]);
+        app.extra_packs.insert(
+            "mod-b".into(),
+            [(
+                "loop.luau".into(),
+                format!("return require('{name}')").into(),
+            )]
+            .into(),
+        );
+        let err = Setup::default()
+            .create()
+            .unwrap()
+            .mount(&app, &mut RecordingHost::default())
+            .unwrap_err();
+        assert!(
+            err.diagnostic.message().contains("import"),
+            "{name}: {err:?}"
+        );
+    }
+}

@@ -142,6 +142,18 @@ pub struct Installed {
     pub modules: BTreeMap<String, Version>,
 }
 
+/// Per-code-pack import and compilation policy inside a shared execution context.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PackPolicy {
+    pub modules: Vec<String>,
+    pub codegen: CodegenPreference,
+}
+
+/// Entry paths cannot contain a colon. Length-prefix the ID so nested IDs stay distinct.
+pub fn dependency_bytecode_key(pack: &str, path: &str) -> String {
+    format!(":{}:{pack}/{path}", pack.len())
+}
+
 /// The sources of one verified bundle, ready to run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Program {
@@ -154,7 +166,9 @@ pub struct Program {
     pub pack_entries: BTreeMap<String, String>,
     /// Verified Luau sources of secondary code packs in the same bundle (`pack_id -> (path -> source)`).
     pub extra_packs: BTreeMap<String, BTreeMap<String, Arc<str>>>,
-    /// The modules that the pack declared and the app offers.
+    /// Every code pack, including the entry. Grants still belong to the entry context.
+    pub pack_policies: BTreeMap<String, PackPolicy>,
+    /// Union of available declarations for the context's module host.
     pub modules: Vec<String>,
     /// Named grants declared by the entry pack's manifest.
     pub grants: Vec<String>,

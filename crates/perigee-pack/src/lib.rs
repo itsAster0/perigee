@@ -14,7 +14,7 @@ use std::sync::Arc;
 use perigee_types::pack::{
     BundleManifest, Candidate, CandidatePack, Hash, Installed, MAX_BUNDLE_BYTES, MAX_FILES,
     MAX_GRANT_NAME_BYTES, MAX_GRANTS, MAX_MODULE_BYTES, MAX_PACK_BYTES, MAX_PACKS, PackKind,
-    PackManifest, Program, is_valid_grant_name,
+    PackManifest, PackPolicy, Program, is_valid_grant_name,
 };
 use perigee_types::wire::WireError;
 use perigee_types::{Version, VersionRange};
@@ -173,6 +173,21 @@ pub fn verify(candidate: Candidate, installed: &Installed) -> Result<BundleSnaps
     }
     if let Some(hash) = offered.into_keys().next() {
         return Err(PackError::UnlistedPack(hash));
+    }
+    let mut aliases = BTreeSet::new();
+    for (id, pack) in &packs {
+        if pack.manifest.kind == PackKind::Code {
+            let alias = id.strip_prefix('@').unwrap_or(id);
+            if !is_plain(alias) || alias.starts_with('@') {
+                return Err(PackError::BadEntry {
+                    pack: id.clone(),
+                    why: "invalid code pack ID",
+                });
+            }
+            if !aliases.insert(alias) {
+                return Err(PackError::DuplicatePack(id.clone()));
+            }
+        }
     }
     match packs.get(&manifest.entry) {
         None => return Err(PackError::MissingPack(manifest.entry)),
@@ -417,20 +432,34 @@ impl BundleSnapshot {
             let text = std::str::from_utf8(bytes).ok()?;
             Some((path.clone(), Arc::from(text)))
         };
-        let mut modules: BTreeSet<String> = pack.manifest.modules.keys().cloned().collect();
-        for (name, range) in &pack.manifest.optional {
-            if installed
-                .modules
-                .get(name)
-                .is_some_and(|version| range.contains(*version))
-            {
-                modules.insert(name.clone());
-            }
-        }
+        let mut modules = BTreeSet::new();
+        let mut pack_policies = BTreeMap::new();
         let mut pack_entries = BTreeMap::new();
         let mut extra_packs = BTreeMap::new();
         for (id, other) in &self.packs {
-            if id == &self.entry || other.manifest.kind != PackKind::Code {
+            if other.manifest.kind != PackKind::Code {
+                continue;
+            }
+            let manifest = &other.manifest;
+            let mut available: BTreeSet<_> = manifest.modules.keys().cloned().collect();
+            for (name, range) in &manifest.optional {
+                if installed
+                    .modules
+                    .get(name)
+                    .is_some_and(|version| range.contains(*version))
+                {
+                    available.insert(name.clone());
+                }
+            }
+            modules.extend(available.iter().cloned());
+            pack_policies.insert(
+                id.clone(),
+                PackPolicy {
+                    modules: available.into_iter().collect(),
+                    codegen: manifest.codegen,
+                },
+            );
+            if id == &self.entry {
                 continue;
             }
             if let Some(entry) = &other.manifest.entry {
@@ -443,18 +472,6 @@ impl BundleSnapshot {
                 .filter_map(source)
                 .collect();
             extra_packs.insert(id.clone(), files);
-            for name in other.manifest.modules.keys() {
-                modules.insert(name.clone());
-            }
-            for (name, range) in &other.manifest.optional {
-                if installed
-                    .modules
-                    .get(name)
-                    .is_some_and(|version| range.contains(*version))
-                {
-                    modules.insert(name.clone());
-                }
-            }
         }
         Program {
             pack: self.entry.clone(),
@@ -465,6 +482,7 @@ impl BundleSnapshot {
                 .collect(),
             pack_entries,
             extra_packs,
+            pack_policies,
             modules: modules.into_iter().collect(),
             grants: pack.manifest.grants.clone(),
             codegen: pack.manifest.codegen,

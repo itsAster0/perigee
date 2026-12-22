@@ -66,7 +66,16 @@ pub(crate) fn installed(app: &App) -> Installed {
 
 /// Holds only the files that the entry reaches. The same sources give the same bytes.
 pub(crate) fn bundle_candidate(app: &App, path: &Path) -> Result<Candidate> {
-    let pack = app.pack(path)?;
+    let entry = &app.pack(path)?.json.id;
+    let sources = app
+        .bundle_packs(path)?
+        .iter()
+        .map(|pack| pack_source(app, pack))
+        .collect::<Result<_>>()?;
+    Ok(perigee_pack::bundle(entry, sources))
+}
+
+fn pack_source(app: &App, pack: &crate::app::Pack) -> Result<PackSource> {
     let id = &pack.json.id;
     validate_grants(&pack.json.grants).map_err(|error| format!("{id}: {error}"))?;
     let version = (pack.json.version.as_deref())
@@ -187,10 +196,7 @@ pub(crate) fn bundle_candidate(app: &App, path: &Path) -> Result<Candidate> {
     let files = (pack.sources.iter())
         .map(|(path, source)| (path.clone(), source.clone().into_bytes()))
         .collect();
-    Ok(perigee_pack::bundle(
-        id,
-        vec![PackSource { manifest, files }],
-    ))
+    Ok(PackSource { manifest, files })
 }
 
 /// Components that a function of the standard library builds, by where a pack finds it.

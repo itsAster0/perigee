@@ -441,3 +441,149 @@ fn a_pack_builds_only_if_the_renderer_draws_its_components() {
     );
     assert!(!out.exists());
 }
+
+#[test]
+fn cross_pack_imports_ship_only_the_reachable_graph() {
+    let app = folder("cross-pack");
+    write(
+        &app.join("perigee.json"),
+        r#"{
+        "id":"app", "targets":{"desktop":{"renderer":"test"}},
+        "packs":["app","lib/a","lib/b","other"], "plugins":[]
+    }"#,
+    );
+    for (folder, id, source) in [
+        (
+            "app",
+            "app",
+            r#"local root = require("@mod-a")
+local a = require("@mod-a/foo")
+return function(): string
+    local value: string = a
+    return value .. root.suffix
+end"#,
+        ),
+        ("lib/a", "mod-a", r#"return {suffix = "!"}"#),
+        ("lib/b", "@mod-b", "return {}"),
+        ("other", "unused", r#"return require("@mod-a/private")"#),
+    ] {
+        write(
+            &app.join(folder).join("pack.json"),
+            &format!(r#"{{"id":"{id}","version":"1.0","entry":"main.luau"}}"#),
+        );
+        write(
+            &app.join(folder).join("main.luau"),
+            &format!("--!strict\n{source}\n"),
+        );
+    }
+    write(
+        &app.join("lib/a/foo.luau"),
+        r#"return require("@mod-b/nested/bar")"#,
+    );
+    write(&app.join("lib/a/private.luau"), "return 1");
+    write(
+        &app.join("lib/b/nested/bar.luau"),
+        r#"return require("../words")"#,
+    );
+    let words = app.join("lib/b/words.luau");
+    write(&words, r#"return "ok""#);
+    generate("--app", &app).unwrap();
+    let out = app.join("app.bundle");
+    let pack = app.join("app");
+    let build = || {
+        perigee(&[
+            "pack",
+            "build",
+            pack.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ])
+    };
+    build().unwrap();
+    let candidate = Candidate::decode(&fs::read(&out).unwrap()).unwrap();
+    assert_eq!(candidate.packs.len(), 3);
+    for pack in &candidate.packs {
+        let manifest = PackManifest::decode(&pack.manifest).unwrap();
+        assert!(manifest.modules.is_empty());
+        assert!(pack.files.iter().all(|(name, _)| name != "private.luau"));
+    }
+    write(&words, "return 1");
+    let error = build().expect_err("cross-pack type mismatch");
+    assert!(error.contains("TypeError"), "{error}");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(app.join("app/main.luau"), app.join("lib/a/escape.luau"))
+            .unwrap();
+        write(&pack.join("main.luau"), "return require('@mod-a/escape')");
+        let error = generate("--app", &app).expect_err("cross-pack symlink escape");
+        assert!(error.contains("leaves the pack through a link"), "{error}");
+    }
+    for name in ["@mod-a/../other", "@mod-a/missing", "@missing/foo"] {
+        write(
+            &pack.join("main.luau"),
+            &format!("return require('{name}')"),
+        );
+        generate("--app", &app).expect_err("unresolved import");
+    }
+}
+
+#[test]
+fn scoped_dependency_uses_html_from_its_init_module() {
+    let app = folder("cross-pack-html");
+    let config = serde_json::json!({
+        "id":"app", "targets":{"android":{"renderer":"@perigee/view"}},
+        "packs":["app","lib"],
+        "plugins":[repository().join("crates/perigee-builtins"), repository().join("crates/perigee-plugin-html")],
+    });
+    write(&app.join("perigee.json"), &config.to_string());
+    write(
+        &app.join("app/pack.json"),
+        r#"{"id":"app","version":"1.0","entry":"main.luau","grants":["html.parse"]}"#,
+    );
+    write(
+        &app.join("lib/pack.json"),
+        r#"{"id":"@acme/reader","version":"1.0","entry":"init.luau"}"#,
+    );
+    write(
+        &app.join("app/main.luau"),
+        r#"--!strict
+local reader = require("@acme/reader")
+return function(): string return reader("<p>Hi</p>") end"#,
+    );
+    write(
+        &app.join("lib/init.luau"),
+        r#"--!strict
+local html = require("@perigee/html")
+return function(source: string): string
+    local doc = html.parse({html = source})
+    local text = html.text({doc = doc})
+    html.close({doc = doc})
+    return text
+end"#,
+    );
+    generate("--app", &app).unwrap();
+    let entry = app.join("app");
+    perigee(&["check", entry.to_str().unwrap()]).unwrap();
+    let out = app.join("app.bundle");
+    perigee(&[
+        "pack",
+        "build",
+        entry.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ])
+    .unwrap();
+    let candidate = Candidate::decode(&fs::read(out).unwrap()).unwrap();
+    assert_eq!(candidate.packs.len(), 2);
+    for pack in candidate.packs {
+        let manifest = PackManifest::decode(&pack.manifest).unwrap();
+        assert_eq!(
+            manifest.modules.contains_key("@perigee/html"),
+            manifest.id == "@acme/reader"
+        );
+        assert_eq!(
+            manifest.grants.contains(&"html.parse".to_owned()),
+            manifest.id == "app"
+        );
+    }
+}

@@ -703,6 +703,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "perigee-plugin-html"
+version = "0.0.0"
+dependencies = [
+ "perigee-builtins",
+ "perigee-core",
+ "perigee-luau",
+ "perigee-pack",
+ "perigee-sdk",
+ "perigee-test",
+ "perigee-types",
+]
+
+[[package]]
 name = "perigee-plugin-http"
 version = "0.0.0"
 dependencies = [

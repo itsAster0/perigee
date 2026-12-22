@@ -624,3 +624,75 @@ fn platform_components_and_optional_components_validate_per_target_platform() {
         Err(PackError::Incompatible { needs, .. }) if needs == "@acme/ios-glass"
     ));
 }
+
+#[test]
+fn mixed_bundle_keeps_code_policies_separate_and_data_inert() {
+    let mut app = cards();
+    app.manifest.grants = vec!["entry.read".into()];
+    let mut library = cards();
+    library.manifest.id = "mod-b".into();
+    library.manifest.codegen = CodegenPreference::Never;
+    library.manifest.grants = vec!["html.parse".into()];
+    library
+        .manifest
+        .modules
+        .insert("@acme/html".into(), range("2.0..3.0"));
+    library
+        .manifest
+        .optional
+        .insert("@acme/absent".into(), range("1.0..2.0"));
+    let mut data = cards();
+    data.manifest.id = "data".into();
+    data.files.retain(|(path, _)| !path.ends_with(".luau"));
+    data.manifest.kind = PackKind::Data;
+    data.manifest.entry = None;
+    let snapshot = verify(bundle("cards", vec![app, library, data]), &installed()).unwrap();
+    let program = snapshot.program(&installed());
+    assert_eq!(program.grants, ["entry.read"]);
+    assert_eq!(program.extra_packs.len(), 1);
+    assert_eq!(program.extra_packs["mod-b"].len(), 2);
+    assert_eq!(
+        program.pack_policies["mod-b"].codegen,
+        CodegenPreference::Never
+    );
+    assert_eq!(program.pack_policies["mod-b"].modules, ["@acme/html"]);
+    assert!(program.pack_policies["cards"].modules.is_empty());
+    let mut incompatible = installed();
+    incompatible.modules.clear();
+    assert!(
+        matches!(snapshot.check(&incompatible),Err(PackError::Incompatible {pack,..}) if pack=="mod-b")
+    );
+}
+
+#[test]
+fn rejects_ambiguous_import_aliases_and_incompatible_library_requirements() {
+    let mut lib = cards();
+    lib.manifest.id = "@cards".into();
+    assert!(matches!(
+        refused(bundle("cards", vec![cards(), lib])),
+        PackError::DuplicatePack(_)
+    ));
+    for field in ["api", "sdk", "std", "component", "platform"] {
+        let mut lib = cards();
+        lib.manifest.id = "mod-b".into();
+        let bad = range("9.0..10.0");
+        match field {
+            "api" => lib.manifest.api = bad,
+            "sdk" => lib.manifest.sdk = bad,
+            "std" => lib.manifest.std = bad,
+            "component" => {
+                lib.manifest.components.insert("@perigee/view".into(), bad);
+            }
+            _ => {
+                lib.manifest
+                    .platform_components
+                    .entry(Platform::Android)
+                    .or_default()
+                    .insert("@perigee/view".into(), bad);
+            }
+        }
+        assert!(
+            matches!(refused(bundle("cards",vec![cards(),lib])),PackError::Incompatible{pack,..} if pack=="mod-b")
+        );
+    }
+}

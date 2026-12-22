@@ -1,0 +1,242 @@
+{
+  "module": "@perigee/html",
+  "version": "1.0",
+  "doc": "Generic bounded HTML document parser and selector query module using opaque handles.",
+  "grants": ["html.parse"],
+  "limits": {
+    "max_arg_bytes": 1048576,
+    "max_result_bytes": 1048576
+  },
+  "ops": [
+    {
+      "id": 1,
+      "name": "parse",
+      "mode": "sync",
+      "doc": "Parses an HTML document or fragment and returns an opaque document handle.",
+      "args": {
+        "html": "string"
+      },
+      "result": {
+        "type": "handle",
+        "provider": "@perigee/html",
+        "resource": "document"
+      }
+    },
+    {
+      "id": 2,
+      "name": "select",
+      "mode": "sync",
+      "doc": "Queries elements matching a CSS selector within the document.",
+      "args": {
+        "doc": {
+          "type": "handle",
+          "provider": "@perigee/html",
+          "resource": "document"
+        },
+        "selector": "string",
+        "max_results": {
+          "optional": "int"
+        }
+      },
+      "result": {
+        "list": {
+          "record": {
+            "tag": "string",
+            "id": "string",
+            "class_name": "string",
+            "text": "string",
+            "attrs": {
+              "map": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "select_first",
+      "mode": "sync",
+      "doc": "Returns the first element matching a CSS selector, or nil.",
+      "args": {
+        "doc": {
+          "type": "handle",
+          "provider": "@perigee/html",
+          "resource": "document"
+        },
+        "selector": "string"
+      },
+      "result": {
+        "optional": {
+          "record": {
+            "tag": "string",
+            "id": "string",
+            "class_name": "string",
+            "text": "string",
+            "attrs": {
+              "map": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "text",
+      "mode": "sync",
+      "doc": "Returns whitespace-collapsed visible text outside comments, script, and style tags.",
+      "args": {
+        "doc": {
+          "type": "handle",
+          "provider": "@perigee/html",
+          "resource": "document"
+        }
+      },
+      "result": "string"
+    },
+    {
+      "id": 5,
+      "name": "inputs",
+      "mode": "sync",
+      "doc": "Extracts input elements (hidden or visible) with their name, type, value, and id.",
+      "args": {
+        "doc": {
+          "type": "handle",
+          "provider": "@perigee/html",
+          "resource": "document"
+        },
+        "form_selector": {
+          "optional": "string"
+        }
+      },
+      "result": {
+        "list": {
+          "record": {
+            "name": "string",
+            "input_type": "string",
+            "value": "string",
+            "id": "string"
+          }
+        }
+      }
+    },
+    {
+      "id": 6,
+      "name": "options",
+      "mode": "sync",
+      "doc": "Extracts option elements from the first select matching selector.",
+      "args": {
+        "doc": {
+          "type": "handle",
+          "provider": "@perigee/html",
+          "resource": "document"
+        },
+        "selector": "string"
+      },
+      "result": {
+        "list": {
+          "record": {
+            "value": "string",
+            "text": "string",
+            "selected": "bool"
+          }
+        }
+      }
+    },
+    {
+      "id": 7,
+      "name": "tables",
+      "mode": "sync",
+      "doc": "Extracts tables and their direct rows, cells, attributes, and clickable descendant links.",
+      "args": {
+        "doc": {
+          "type": "handle",
+          "provider": "@perigee/html",
+          "resource": "document"
+        },
+        "selector": {
+          "optional": "string"
+        },
+        "max_tables": {
+          "optional": "int"
+        },
+        "max_rows": {
+          "optional": "int"
+        }
+      },
+      "result": {
+        "list": {
+          "record": {
+            "id": "string",
+            "class_name": "string",
+            "rows": {
+              "list": {
+                "record": {
+                  "is_header_only": "bool",
+                  "cells": {
+                    "list": {
+                      "record": {
+                        "is_header": "bool",
+                        "text": "string",
+                        "attrs": {
+                          "map": "string"
+                        },
+                        "links": {
+                          "list": {
+                            "record": {
+                              "tag": "string",
+                              "href": "string",
+                              "onclick": "string",
+                              "text": "string"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": 8,
+      "name": "scripts",
+      "mode": "sync",
+      "doc": "Returns the raw text bodies of inline script tags in document order.",
+      "args": {
+        "doc": {
+          "type": "handle",
+          "provider": "@perigee/html",
+          "resource": "document"
+        }
+      },
+      "result": {
+        "list": "string"
+      }
+    },
+    {
+      "id": 9,
+      "name": "close",
+      "mode": "sync",
+      "doc": "Closes a parsed HTML document handle and frees its memory.",
+      "args": {
+        "doc": {
+          "type": "handle",
+          "provider": "@perigee/html",
+          "resource": "document"
+        }
+      },
+      "result": "bool"
+    },
+    {
+      "id": 10,
+      "name": "text_async",
+      "mode": "async",
+      "doc": "Parses HTML and extracts visible text on a cancellable worker without retaining a document.",
+      "args": { "html": "string" },
+      "result": "string"
+    }
+  ]
+}

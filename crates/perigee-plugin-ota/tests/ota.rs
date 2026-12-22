@@ -1369,7 +1369,10 @@ fn local_bytecode_cache_precompiles_hydrates_invalidates_corrupt_and_prunes() {
     assert!(
         program
             .compiled_bytecode
-            .contains_key("@acme/lib/init.luau")
+            .contains_key(&perigee_types::pack::dependency_bytecode_key(
+                "@acme/lib",
+                "init.luau"
+            ))
     );
 
     // Executing the hydrated Program via LuauVm runs the cached local bytecode cleanly!

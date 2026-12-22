@@ -19,6 +19,7 @@ pub fn check(path: &Path) -> Result<()> {
 
     let mut files = Vec::new();
     sources(path, &mut files)?;
+    files.extend(app.dependency_sources(path)?);
     if files.is_empty() {
         return Err(format!("{} has no Luau files", path.display()));
     }

@@ -780,6 +780,10 @@ impl DevSession {
         let mut files = Vec::new();
         check::sources(&self.pack_path, &mut files)
             .map_err(|e| (RejectedPhase::Compatibility, e))?;
+        files.extend(
+            app.dependency_sources(&self.pack_path)
+                .map_err(|e| (RejectedPhase::Compatibility, e))?,
+        );
         if files.is_empty() {
             return Err((
                 RejectedPhase::Syntax,

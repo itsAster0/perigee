@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Component as PathPart, Path, PathBuf};
 
-use perigee_luau::RUNTIME;
+use perigee_luau::{RUNTIME, cross_pack_path, pack_import};
 use perigee_types::schema::ComponentTable;
 use serde::Deserialize;
 use serde_json::json;
@@ -99,7 +99,7 @@ impl AcceptedRequirementJson {
 }
 
 /// Required modules declared in `pack.json`, as either a list of names or a name->detail map.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(untagged)]
 pub enum PackModulesJson {
     List(Vec<String>),
@@ -129,7 +129,7 @@ impl PackModulesJson {
 }
 
 /// Optional imports declared in `pack.json`, as either a name->fallback map or a list of names.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(untagged)]
 pub enum PackOptionalJson {
     Map(BTreeMap<String, String>),
@@ -163,7 +163,7 @@ impl PackOptionalJson {
 }
 
 /// The parts of a pack that decide what the app has to ship.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct PackJson {
     pub id: String,
     /// Only a pack that gets built needs one.
@@ -190,10 +190,16 @@ pub struct App {
     root: PathBuf,
     pub json: AppJson,
     packs: Vec<Pack>,
+    /// Literal pack imports point the analyzer at the original source.
+    pack_imports: BTreeMap<String, PathBuf>,
+    edges: BTreeMap<File, Vec<File>>,
     pub plugins: BTreeMap<String, Plugin>,
     /// Qualified module name to the plugin ID that owns it.
     module_owners: BTreeMap<String, String>,
 }
+
+/// Pack index and path within that pack.
+type File = (usize, String);
 
 pub struct Pack {
     folder: PathBuf,
@@ -239,13 +245,155 @@ impl App {
         let packs: Vec<_> = (json.packs.iter())
             .map(|folder| Pack::load(root, folder))
             .collect::<Result<_>>()?;
-        Ok(Self {
+        let mut app = Self {
             root: root.to_owned(),
             json,
             packs,
             plugins,
             module_owners,
-        })
+            pack_imports: BTreeMap::new(),
+            edges: BTreeMap::new(),
+        };
+        app.follow()?;
+        Ok(app)
+    }
+
+    fn follow(&mut self) -> Result<()> {
+        let mut ids = BTreeMap::new();
+        let mut next = VecDeque::new();
+        let mut roots = Vec::new();
+        for (index, pack) in self.packs.iter().enumerate() {
+            let id = &pack.json.id;
+            let alias = id.strip_prefix('@').unwrap_or(id);
+            if cross_pack_path(alias).is_none() || alias.starts_with('@') {
+                return Err(format!("invalid pack ID {id}"));
+            }
+            if ids.insert(alias.to_owned(), index).is_some() {
+                return Err(format!("two packs claim @{alias}"));
+            }
+            next.push_back((index, pack.json.entry.clone()));
+            roots.push(
+                self.root
+                    .join(&pack.folder)
+                    .canonicalize()
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+        while let Some((index, file)) = next.pop_front() {
+            if self.packs[index].sources.contains_key(&file) {
+                continue;
+            }
+            let shown = self.packs[index].folder.join(&file).display().to_string();
+            let source = read(&roots[index].join(&file))?;
+            let names = imports(&source)
+                .map_err(|line| format!("{shown}:{line}: `require` needs a literal name"))?;
+            let mut edges = Vec::new();
+            for name in names {
+                let (target, path) = if name.starts_with('@') {
+                    let reserved = self.plugins.contains_key(&name)
+                        || self.module_owners.contains_key(&name)
+                        || RUNTIME.iter().any(|module| module.name == name);
+                    let dep = pack_import(&name, ids.keys().map(String::as_str));
+                    let Some((id, sub)) = dep.filter(|_| !reserved) else {
+                        self.packs[index]
+                            .imports
+                            .entry(name)
+                            .or_default()
+                            .insert(shown.clone());
+                        continue;
+                    };
+                    let target = ids[id];
+                    let pack = &self.packs[target];
+                    let path = match sub {
+                        Some(sub) => cross_pack_path(sub)
+                            .ok_or_else(|| format!("{shown}: invalid cross-pack path `{name}`"))?,
+                        None => pack.json.entry.clone(),
+                    };
+                    self.pack_imports
+                        .insert(name.clone(), pack.folder.join(&path));
+                    (target, path)
+                } else {
+                    let folder = Path::new(&file).parent().unwrap_or(Path::new(""));
+                    let path = relative(folder, &name).ok_or_else(|| {
+                        format!("{shown}: `{name}` leaves the pack or has no `./`")
+                    })?;
+                    (
+                        index,
+                        path.iter()
+                            .filter_map(|p| p.to_str())
+                            .collect::<Vec<_>>()
+                            .join("/"),
+                    )
+                };
+                let resolved = roots[target]
+                    .join(&path)
+                    .canonicalize()
+                    .map_err(|_| format!("{shown}: `{name}` doesn't exist"))?;
+                if !resolved.starts_with(&roots[target]) {
+                    return Err(format!("{shown}: `{name}` leaves the pack through a link"));
+                }
+                edges.push((target, path));
+            }
+            next.extend(edges.iter().cloned());
+            self.packs[index].sources.insert(file.clone(), source);
+            self.edges.insert((index, file), edges);
+        }
+        Ok(())
+    }
+
+    /// Each dependency needs its declared entry as well as the requested subpaths.
+    /// Ignore files reached only from another app entry.
+    pub(crate) fn bundle_packs(&self, path: &Path) -> Result<Vec<Pack>> {
+        let entry = self.pack(path)?;
+        let index = self
+            .packs
+            .iter()
+            .position(|p| p.json.id == entry.json.id)
+            .unwrap();
+        let mut next = vec![(index, entry.json.entry.clone())];
+        let mut members = BTreeMap::new();
+        while let Some((index, file)) = next.pop() {
+            let pack = &self.packs[index];
+            let member = members.entry(index).or_insert_with(|| {
+                next.push((index, pack.json.entry.clone()));
+                Pack {
+                    folder: pack.folder.clone(),
+                    json: pack.json.clone(),
+                    imports: BTreeMap::new(),
+                    sources: BTreeMap::new(),
+                }
+            });
+            if member.sources.contains_key(&file) {
+                continue;
+            }
+            member
+                .sources
+                .insert(file.clone(), pack.sources[&file].clone());
+            let shown = pack.folder.join(&file).display().to_string();
+            for (name, files) in &pack.imports {
+                if files.contains(&shown) {
+                    member
+                        .imports
+                        .entry(name.clone())
+                        .or_default()
+                        .insert(shown.clone());
+                }
+            }
+            next.extend(self.edges[&(index, file)].iter().cloned());
+        }
+        Ok(members.into_values().collect())
+    }
+
+    pub(crate) fn dependency_sources(&self, path: &Path) -> Result<Vec<PathBuf>> {
+        let entry = self.pack(path)?;
+        let mut files = Vec::new();
+        for member in self.bundle_packs(path)? {
+            if member.json.id != entry.json.id {
+                let root = self.root.join(member.folder);
+                files.extend(member.sources.keys().map(|file| root.join(file)));
+            }
+        }
+        Ok(files)
     }
 
     /// The app's identifier from `perigee.json`.
@@ -341,6 +489,7 @@ impl App {
         let all_imports: BTreeSet<String> = selected_plugins
             .iter()
             .chain(&selected_modules)
+            .chain(self.pack_imports.keys())
             .cloned()
             .collect();
         self.write_modules(
@@ -352,9 +501,23 @@ impl App {
         let default = self.root.join(".perigee");
         outputs.apply(out.unwrap_or(&default), mode)?;
         if out.is_none() {
+            let mut folders = BTreeSet::new();
             for pack in &self.packs {
-                let path = self.root.join(&pack.folder).join(".luaurc");
-                apply_single(&path, &self.pack_config(pack, &all_imports), mode)?;
+                let folder = normal(&pack.folder);
+                // Luau resolves aliases in a root init.luau from its parent directory.
+                if pack.sources.contains_key("init.luau")
+                    && let Some(parent) = folder.parent()
+                {
+                    let path = self.root.join(parent).join(".luaurc");
+                    if !path.exists() || read(&path)?.contains(MARK) {
+                        folders.insert(parent.to_owned());
+                    }
+                }
+                folders.insert(folder);
+            }
+            for folder in folders {
+                let path = self.root.join(&folder).join(".luaurc");
+                apply_single(&path, &pack_config(&folder, &all_imports), mode)?;
             }
         }
         Ok(())
@@ -391,17 +554,45 @@ impl App {
                 }
             }
         }
+        // Forward imports instead of copying source so edits retain their types and locations.
+        for (name, target) in &self.pack_imports {
+            let alias = &name[1..];
+            let up = "../".repeat(2 + alias.matches('/').count());
+            let mut path = normal(target);
+            if path.ends_with("init.luau") {
+                path.pop();
+            } else {
+                path.set_extension("");
+            }
+            let import = format!("{up}{}", path.display());
+            // Luau refuses ambiguous file/directory pairs. An init module resolves
+            // relative imports from the directory's parent.
+            let prefix = format!("{name}/");
+            let nested = all_imports
+                .range(prefix.clone()..)
+                .next()
+                .is_some_and(|next| next.starts_with(&prefix));
+            let suffix = if nested { "/init.luau" } else { ".luau" };
+            outputs.add(
+                format!("luau/{alias}{suffix}"),
+                format!("--!strict\n-- {MARK}.\nreturn require({})\n", json!(import)),
+            );
+        }
         outputs.add("luau/.luaurc", config(all_imports, "."));
     }
+}
 
-    fn pack_config(&self, pack: &Pack, selected: &BTreeSet<String>) -> String {
-        let up = pack
-            .folder
-            .components()
-            .filter(|part| matches!(part, PathPart::Normal(_)))
-            .count();
-        config(selected, &format!("{}.perigee/luau", "../".repeat(up)))
-    }
+fn pack_config(folder: &Path, selected: &BTreeSet<String>) -> String {
+    let up = folder
+        .components()
+        .filter(|part| matches!(part, PathPart::Normal(_)))
+        .count();
+    let prefix = if up == 0 {
+        "./".to_owned()
+    } else {
+        "../".repeat(up)
+    };
+    config(selected, &format!("{prefix}.perigee/luau"))
 }
 
 fn platform(target: &str) -> Option<PlatformJson> {
@@ -457,12 +648,11 @@ impl Pack {
             sources: BTreeMap::new(),
             json,
         };
-        pack.follow(&path)?;
+        pack.validate_entry(&path)?;
         Ok(pack)
     }
 
-    /// Reads every file reachable from the entry, whichever branch imports it.
-    fn follow(&mut self, root: &Path) -> Result<()> {
+    fn validate_entry(&mut self, root: &Path) -> Result<()> {
         let entry = PathBuf::from(&self.json.entry);
         let inside = !entry.is_absolute()
             && entry
@@ -492,35 +682,11 @@ impl Pack {
             .components()
             .filter(|part| !matches!(part, PathPart::CurDir))
             .collect();
-        let mut next = VecDeque::from([entry]);
-        let mut seen = BTreeSet::from([next[0].clone()]);
-        while let Some(file) = next.pop_front() {
-            let shown = self.folder.join(&file).display().to_string();
-            let source = read(&root.join(&file))?;
-            let names = imports(&source)
-                .map_err(|line| format!("{shown}:{line}: `require` needs a literal name"))?;
-            for name in names {
-                if name.starts_with('@') {
-                    self.imports.entry(name).or_default().insert(shown.clone());
-                    continue;
-                }
-                let folder = file.parent().unwrap_or(Path::new(""));
-                let target = relative(folder, &name)
-                    .ok_or_else(|| format!("{shown}: `{name}` leaves the pack or has no `./`"))?;
-                // The path is clean, but a link on the way can still lead elsewhere.
-                let resolved = (root.join(&target).canonicalize())
-                    .map_err(|_| format!("{shown}: `{name}` doesn't exist"))?;
-                if !resolved.starts_with(&root_real) {
-                    return Err(format!("{shown}: `{name}` leaves the pack through a link"));
-                }
-                if seen.insert(target.clone()) {
-                    next.push_back(target);
-                }
-            }
-            let parts = file.iter().filter_map(|part| part.to_str());
-            let path = parts.collect::<Vec<_>>().join("/");
-            self.sources.insert(path, source);
-        }
+        self.json.entry = entry
+            .iter()
+            .filter_map(|p| p.to_str())
+            .collect::<Vec<_>>()
+            .join("/");
         Ok(())
     }
 }

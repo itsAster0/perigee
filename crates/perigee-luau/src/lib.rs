@@ -19,7 +19,7 @@ use perigee_types::{Value, ValueLimits, Version};
 use perigee_vm::{Host, ScriptInput, ScriptVm, VmConfig, VmFactory, VmFault};
 
 pub use convert::SealedHandle;
-pub use loader::{RUNTIME, RuntimeModule};
+pub use loader::{RUNTIME, RuntimeModule, cross_pack_path, pack_import};
 pub use sandbox::{BYTECODE_COMPILER_FINGERPRINT, has_native_annotation, should_enable_native};
 
 /// Compiles verified Luau source text into local `.luauc` bytecode using Perigee's canonical
@@ -43,7 +43,7 @@ pub fn prepare_program_bytecode(program: &mut Program) -> usize {
     }
     for (pack_id, files) in &program.extra_packs {
         for (path, source) in files {
-            let key = format!("{pack_id}/{path}");
+            let key = perigee_types::pack::dependency_bytecode_key(pack_id, path);
             if !program.compiled_bytecode.contains_key(&key)
                 && let Ok(bytes) = sandbox::compile_trusted(source)
             {
