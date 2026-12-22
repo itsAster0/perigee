@@ -12,7 +12,8 @@
     { "id": 1, "name": "page", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Active 0-based page index." },
     { "id": 2, "name": "user_scroll_enabled", "type": "bool", "default": true, "effect": "paint", "doc": "Whether swipe gestures advance between pages." },
     { "id": 3, "name": "page_spacing", "type": { "number": { "min": 0, "max": 200 } }, "default": 0, "effect": "paint", "doc": "Gap in dp between adjacent pages." },
-    { "id": 4, "name": "axis", "type": { "choice": ["vertical", "horizontal"] }, "default": "horizontal", "doc": "Paging direction (horizontal by default)." }
+    { "id": 4, "name": "axis", "type": { "choice": ["vertical", "horizontal"] }, "default": "horizontal", "doc": "Paging direction (horizontal by default)." },
+    { "id": 5, "name": "pager_id", "type": "string", "default": "", "effect": "paint", "doc": "Name that `follow` on Tabs or Segmented refers to, unique on the surface." }
   ],
   "events": [
     {
@@ -20,6 +21,13 @@
       "name": "on_page",
       "payload": [
         { "id": 1, "name": "page", "type": { "int": { "min": 0 } }, "required": true }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "on_scroll_progress",
+      "payload": [
+        { "id": 1, "name": "position", "type": { "number": { "min": 0 } }, "required": true, "doc": "Fractional page index, such as 1.25 a quarter of the way from the second page to the third." }
       ]
     }
   ]

@@ -55,6 +55,7 @@ import dev.perigee.builtins.generated.SplitButtonVariant
 import dev.perigee.builtins.generated.TabsBarScroll
 import dev.perigee.builtins.generated.TabsBarStyle
 import dev.perigee.builtins.generated.TabsCodec
+import dev.perigee.builtins.generated.TabsHideOnScroll
 import dev.perigee.builtins.generated.TabsProps
 import dev.perigee.builtins.generated.TextInputCodec
 import dev.perigee.builtins.generated.TextInputProps
@@ -294,7 +295,8 @@ internal fun accumulateBarScrollOffset(currentPx: Float, dyPx: Float, maxHidePx:
 internal fun shouldSnapBarHidden(offsetPx: Float, maxHidePx: Float): Boolean =
     maxHidePx > 0f && offsetPx >= maxHidePx * 0.5f
 
-class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
+class Material3TabsView(context: Context) :
+    PerigeeCanvasGroup(context), ViewPagerFollower, ViewScrollObserver {
     private var props: TabsProps = TabsCodec.initial
     private var tabs: List<String> = emptyList()
     private var tabIcons: List<String> = emptyList()
@@ -304,12 +306,11 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
     private var onSelectCallback: ((String) -> Unit)? = null
     private var onLongPressCallback: ((String) -> Unit)? = null
 
-    private var animatedTabIndex: Float = -1f
-    private var transitionStretch: Float = 0f
+    private val tabsMotion = ViewTabsMotion(this)
+    private val animatedTabIndex: Float get() = tabsMotion.index
+    private val barVisibilityProgress: Float get() = tabsMotion.shown
+    private val springs: ViewMotionScheme get() = themeScope?.motion ?: ViewMotionScheme.Default
     private var scrubLiftProgress: Float = 0f
-    private var tabSlideAnimator: ValueAnimator? = null
-    private var barVisibilityProgress: Float = 1f
-    private var barVisibilityAnimator: ValueAnimator? = null
     private var barScrollOffsetPx: Float = 0f
     private var barScrollSnapAnimator: ValueAnimator? = null
     private var pressedTabIndex: Int = -1
@@ -357,9 +358,8 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
     fun bindMaterial3Tabs(node: ViewNodeScope<TabsProps>) {
         val nextProps = node.props
         val nextTabs = parseViewTabLabels(nextProps.labels)
-        val prevIndex = tabs.indexOf(props.selected)
         val nextIndex = nextTabs.indexOf(nextProps.selected)
-        val visibilityChanged = nextProps.barVisible != props.barVisible
+        val selectionChanged = nextProps.selected != props.selected
 
         props = nextProps
         tabs = nextTabs
@@ -386,18 +386,15 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
             scrubbing = false
             scrubLiftProgress = 0f
             pressedTabIndex = -1
-            transitionStretch = 0f
         }
-        if (visibilityChanged) {
-            animateBarVisibility(nextProps.barVisible)
-        } else if (barVisibilityAnimator == null) {
-            barVisibilityProgress = if (nextProps.barVisible) 1f else 0f
-        }
-        if (prevIndex != nextIndex && barScrollOffsetPx > 0f) {
+        tabsMotion.setVisible(nextProps.barVisible, springs)
+        // Another tab may be scrolled to its top, where a hidden bar could not come back.
+        if (selectionChanged || nextProps.hideOnScroll == TabsHideOnScroll.None) tabsMotion.showAgain(springs)
+        if (selectionChanged && barScrollOffsetPx > 0f) {
             snapBarScrollOffset(0f)
         }
         if (!scrubbing) {
-            animateIndicator(prevIndex, nextIndex)
+            tabsMotion.select(nextIndex, springs)
         }
         invalidate()
     }
@@ -425,13 +422,7 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
 
     internal fun onLinkedPagerScrolled(fractionalPage: Float) {
         if (!props.linkPager || scrubbing || tabs.isEmpty()) return
-        tabSlideAnimator?.cancel()
-        tabSlideAnimator = null
-        val clamped = fractionalPage.coerceIn(0f, tabs.lastIndex.toFloat())
-        val frac = clamped - kotlin.math.floor(clamped)
-        animatedTabIndex = clamped
-        transitionStretch = (sin(frac * PI).toFloat().coerceAtLeast(0f)) * 0.35f
-        invalidate()
+        tabsMotion.pagerMoved(fractionalPage.coerceIn(0f, tabs.lastIndex.toFloat()))
     }
 
     private fun maxBarHidePx(): Float {
@@ -505,61 +496,35 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
         return super.performAccessibilityAction(action, arguments)
     }
 
-    private fun animateBarVisibility(visible: Boolean) {
-        barVisibilityAnimator?.cancel()
-        barVisibilityAnimator = null
-        val target = if (visible) 1f else 0f
-        if (!isAttachedToWindow || !canRunViewAnimators()) {
-            barVisibilityProgress = target
-            return
-        }
-        val start = barVisibilityProgress
-        val spring = Material3MotionScheme.ExpressiveFastSpatial
-        barVisibilityAnimator = ValueAnimator.ofFloat(start, target).apply {
-            duration = spring.settledDurationMs()
-            interpolator = spring.toInterpolator()
-            addUpdateListener { anim ->
-                barVisibilityProgress = (anim.animatedValue as Float).coerceIn(0f, 1f)
-                invalidate()
-            }
-            start()
+    override val followedPager: String get() = props.follow
+
+    override fun onPagerPosition(position: Float) {
+        if (!scrubbing) tabsMotion.pagerMoved(position)
+    }
+
+    override fun onContentScrolled(dy: Int, offset: Int) {
+        if (props.hideOnScroll == TabsHideOnScroll.Follow) tabsMotion.scrolled(dy, offset, height - floatingCapsule().top)
+    }
+
+    override fun onContentSettled(offset: Int) {
+        if (props.hideOnScroll == TabsHideOnScroll.Follow) {
+            tabsMotion.settled(offset, height - floatingCapsule().top, springs)
         }
     }
 
-    private fun animateIndicator(prevIndex: Int, nextIndex: Int) {
-        tabSlideAnimator?.cancel()
-        tabSlideAnimator = null
-        if (nextIndex < 0 || prevIndex < 0 || prevIndex == nextIndex || !isAttachedToWindow || !canRunViewAnimators()) {
-            animatedTabIndex = nextIndex.toFloat()
-            transitionStretch = 0f
-            return
-        }
-        val start = if (animatedTabIndex >= 0f) animatedTabIndex else prevIndex.toFloat()
-        val spring = Material3MotionScheme.ExpressiveFastSpatial
-        tabSlideAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = spring.settledDurationMs()
-            interpolator = spring.toInterpolator()
-            addUpdateListener { animator ->
-                val p = animator.animatedValue as Float
-                animatedTabIndex = start + (nextIndex.toFloat() - start) * p
-                val rawFrac = animator.animatedFraction
-                transitionStretch = sin(rawFrac * PI).toFloat().coerceAtLeast(0f)
-                invalidate()
-            }
-            start()
-        }
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        ViewPagerLinks.attach(this)
     }
 
     override fun onDetachedFromWindow() {
         cancelPendingLongPress()
         velocityTracker?.recycle()
         velocityTracker = null
-        tabSlideAnimator?.cancel()
-        tabSlideAnimator = null
-        barVisibilityAnimator?.cancel()
-        barVisibilityAnimator = null
         barScrollSnapAnimator?.cancel()
         barScrollSnapAnimator = null
+        ViewPagerLinks.detach(this)
+        tabsMotion.finish()
         super.onDetachedFromWindow()
     }
 
@@ -681,13 +646,10 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
                         if (!scrubbing && movedX > touchSlop) {
                             scrubbing = true
                             scrubLiftProgress = 1f
-                            tabSlideAnimator?.cancel()
-                            tabSlideAnimator = null
                         }
                         if (scrubbing) {
                             val slot = continuousTabPosition(event.x, capsule)
-                            animatedTabIndex = slot
-                            transitionStretch = 0.65f
+                            tabsMotion.drag(slot)
                             val nearestSlot = slot.roundToInt().coerceIn(0, tabs.lastIndex)
                             if (nearestSlot != lastScrubbedSlotIndex) {
                                 lastScrubbedSlotIndex = nearestSlot
@@ -713,7 +675,6 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
                     scrubbing = false
                     scrubLiftProgress = 0f
                     pressedTabIndex = -1
-                    transitionStretch = 0f
                     if (wasLongPress) {
                         velocityTracker?.recycle()
                         velocityTracker = null
@@ -737,7 +698,7 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
                     if (idx in tabs.indices) {
                         if (wasScrubbing) {
                             findLinkedPager()?.settleToPage(idx, animate = true)
-                            animateIndicator(animatedTabIndex.roundToInt(), idx)
+                            tabsMotion.release(idx, springs)
                         }
                         onSelectCallback?.invoke(tabs[idx])
                     } else {
@@ -745,7 +706,7 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
                         if (current in tabs.indices) {
                             findLinkedPager()?.settleToPage(current, animate = true)
                         }
-                        animateIndicator(animatedTabIndex.roundToInt(), current)
+                        tabsMotion.select(current, springs)
                     }
                     invalidate()
                     return true
@@ -756,14 +717,13 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
                     scrubbing = false
                     scrubLiftProgress = 0f
                     pressedTabIndex = -1
-                    transitionStretch = 0f
                     velocityTracker?.recycle()
                     velocityTracker = null
                     val current = tabs.indexOf(props.selected)
                     if (current in tabs.indices) {
                         findLinkedPager()?.settleToPage(current, animate = true)
                     }
-                    animateIndicator(animatedTabIndex.roundToInt(), current)
+                    tabsMotion.select(current, springs)
                     invalidate()
                     return true
                 }
@@ -857,13 +817,13 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
 
         // Spring-animated full-pill active indicator with subtle horizontal stretch during motion.
         if (selectedIndex in tabs.indices || scrubbing) {
-            val logicalPos = if (animatedTabIndex >= 0f) {
+            val logicalPos = if (tabsMotion.hasIndex) {
                 animatedTabIndex.coerceIn(0f, (tabs.size - 1).toFloat())
             } else {
                 selectedIndex.toFloat()
             }
             val visualPos = if (rtlMirror) (tabs.size - 1).toFloat() - logicalPos else logicalPos
-            val extraStretch = cellW * 0.12f * transitionStretch
+            val extraStretch = cellW * 0.12f * (if (scrubbing) 0.65f else tabsMotion.stretch)
             val cx = innerLeft + cellW * (visualPos + 0.5f)
             val indHalfW = (cellW * 0.5f + extraStretch * 0.5f)
             val left = (cx - indHalfW).coerceAtLeast(innerLeft)
@@ -1016,11 +976,7 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
         val indicatorTop = bar.top + 6f * hostDensity
         val labelCenterY = indicatorTop + indicatorH + 4f * hostDensity + 8f * hostDensity
         val maxTextW = (cellW - 8f * hostDensity).coerceAtLeast(0f)
-        val arrival = if (animatedTabIndex >= 0f && selectedIndex >= 0) {
-            (1f - abs(animatedTabIndex - selectedIndex)).coerceIn(0f, 1f)
-        } else {
-            1f
-        }
+        val following = tabsMotion.following
 
         for (i in tabs.indices) {
             val selected = i == selectedIndex
@@ -1035,11 +991,14 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
             val pillCy = if (showIcon) indicatorTop + indicatorH / 2f else bar.centerY
             val pillW = if (showIcon) indicatorW else (labelPaint.measureText(drawn) + 32f * hostDensity).coerceAtMost(cellW)
 
-            if (selected || (pressedTabIndex == i && !scrubbing)) {
-                val grow = if (selected) arrival else 1f
+            // With a pager, the old and the new indicator trade places as the pages move.
+            val near = if (tabsMotion.hasIndex) (1f - abs(animatedTabIndex - i)).coerceIn(0f, 1f) else 1f
+            val holds = if (following) near > 0f else selected
+            if (holds || (pressedTabIndex == i && !scrubbing)) {
+                val grow = if (holds) near else 1f
                 val halfW = pillW / 2f * grow
                 indicatorRect.set(cx - halfW, pillCy - indicatorH / 2f, cx + halfW, pillCy + indicatorH / 2f)
-                indicatorPaint.color = if (selected) tokens.secondaryContainer else argbWithAlpha(tokens.onSurface, 0.08f)
+                indicatorPaint.color = if (holds) tokens.secondaryContainer else argbWithAlpha(tokens.onSurface, 0.08f)
                 canvas.drawRoundRect(indicatorRect, indicatorH / 2f, indicatorH / 2f, indicatorPaint)
             }
 
@@ -1478,7 +1437,7 @@ class Material3SegmentedView(context: Context) : PerigeeSegmentedView(context) {
             pressExpandProgress = target
             return
         }
-        val spring = Material3MotionScheme.ExpressiveFastSpatial
+        val spring = themeScope.motion.fastSpatial
         pressAnimator = ValueAnimator.ofFloat(pressExpandProgress, target).apply {
             duration = spring.settledDurationMs()
             interpolator = spring.toInterpolator()
@@ -1559,7 +1518,7 @@ class Material3SegmentedView(context: Context) : PerigeeSegmentedView(context) {
 
         // Sliding full-pill active selection capsule.
         if (selectedIndex in 0 until count) {
-            val logicalPos = if (animatedIndex >= 0f) {
+            val logicalPos = if (animatedIndex > -0.5f) {
                 animatedIndex.coerceIn(0f, (count - 1).toFloat())
             } else {
                 selectedIndex.toFloat()
@@ -1795,7 +1754,7 @@ class Material3ProgressView(context: Context) : PerigeeProgressView(context) {
         if (props.wavy) {
             m3StrokePaint.strokeWidth = strokeW
             if (value != null) {
-                val fraction = clampProgressFraction(value)
+                val fraction = shownFraction
                 val activeW = w * fraction
                 val amp = (Material3WavyPath.LINEAR_AMPLITUDE_DP * hostDensity)
                     .coerceAtMost(((h - strokeW) / 2f).coerceAtLeast(0f)) *
@@ -1867,7 +1826,7 @@ class Material3ProgressView(context: Context) : PerigeeProgressView(context) {
         val top = centerY - r
         val bottom = centerY + r
         if (value != null) {
-            val fraction = clampProgressFraction(value)
+            val fraction = shownFraction
             val activeW = w * fraction
             if (!props.showStop) {
                 // Continuous rounded track + active fill with zero gap or stop dot.
@@ -1932,7 +1891,7 @@ class Material3ProgressView(context: Context) : PerigeeProgressView(context) {
         val activeSweep: Float
         val ampScale: Float
         if (value != null) {
-            val fraction = clampProgressFraction(value)
+            val fraction = shownFraction
             startAngle = -90f
             activeSweep = 360f * fraction
             ampScale = amplitude.coerceIn(0f, 1f)

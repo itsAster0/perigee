@@ -367,6 +367,29 @@ return Preview
   Respect reduced motion, reduced transparency and non-colour cues. Reserve button hit areas
   in layout, targeting 48 dp on Android and 44 pt on iOS.
 
+### Motion
+
+Lua says what changes. Native runs every frame, so no motion needs a script timer or a message
+per frame. Under reduced motion everything goes straight to its end state.
+
+- **Springs.** `transition` names a spring token. `ui.Theme({ motion = { fast_spatial = { damping,
+  stiffness } } })` replaces the tokens it names for everything inside. A new target keeps the
+  value and velocity of a spring that is still moving.
+- **Presence.** `Show` and `For` take `enter`, `exit` and `spec`. Only content built after the first
+  run animates in. A branch that leaves is disposed at once and animates out as a picture, so it
+  keeps no scope and receives no events. `expand` also moves the siblings.
+- **Swap.** `ui.Swap({ key, render, transition, direction })` rebuilds its branch when the key changes
+  and moves the old and new content together. Number keys choose the direction themselves.
+- **Style.** `transition_repeat` loops between the plain look and the style. `transition_layout`
+  animates new bounds. `pulse_key` plays `pulse` once each time it changes.
+- **Gestures.** `Tabs` and `Segmented` with `follow` track the `Pager` with that `pager_id` through a
+  drag. `Tabs({ hide_on_scroll = "follow" })` moves the bar with the content. The bar
+  then lies over the content, so end the content with room for it. A `Snackbar` can be swiped away.
+- **Programmatic scrolling.** Advance `scroll_to_seq` on `Scroll` or `List` to go to
+  `scroll_to_index` or `scroll_to_y` once. In a `List` the index counts mounted rows.
+- **Values.** `Progress` animates its value unless `animate` is false. `Text({ roll = true })` rolls
+  the digits that change in a single line.
+
 ### Navigation
 
 - **Lua owns navigation state; native draws it and owns the gestures.** The route stack, the selected

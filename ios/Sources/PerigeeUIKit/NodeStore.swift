@@ -77,6 +77,10 @@ public final class UIKitNode {
     public var view: UIView?
 
     weak var measureLink: SurfaceLink?
+
+    /// Names the surface the node is on.
+    var surfaceID: ObjectIdentifier? { measureLink.map { ObjectIdentifier($0) } }
+
     var measureEnvRev: UInt64 = 0
     var lastMeasureRev: UInt64?
     var measureSeq: UInt64 = 0
@@ -204,20 +208,18 @@ public enum SharedViewStyle {
         on layer: CAShapeLayer,
         from previousPath: CGPath?,
         to nextPath: CGPath,
-        transition: TransitionPreset
+        transition: TransitionPreset,
+        motion: MotionScheme
     ) {
-        guard let previousPath,
-              UIView.areAnimationsEnabled,
-              let timing = springTiming(for: transition)
-        else {
+        guard let previousPath, motion.animates, let spring = motion.spring(transition) else {
             layer.path = nextPath
             return
         }
         let anim = CASpringAnimation(keyPath: "path")
         anim.fromValue = previousPath
         anim.toValue = nextPath
-        anim.damping = CGFloat(2.0 * timing.damping * sqrt(1.0 / max(timing.duration, 0.05)))
-        anim.stiffness = CGFloat(1.0 / max(timing.duration * timing.duration, 0.01))
+        anim.stiffness = CGFloat(spring.stiffness)
+        anim.damping = CGFloat(2 * spring.damping * spring.stiffness.squareRoot())
         anim.duration = anim.settlingDuration
         layer.path = nextPath
         layer.add(anim, forKey: "perigee.shape.morph")
@@ -284,18 +286,6 @@ public enum SharedViewStyle {
     private static let sharedBgAppliedKey = "perigee.sharedBgApplied"
     private static let backdropBlurTag = 0x50455242
 
-    public static func springTiming(for preset: TransitionPreset) -> (duration: TimeInterval, damping: CGFloat)? {
-        switch preset {
-        case .none: return nil
-        case .fastSpatial: return (0.28, 0.72)
-        case .defaultSpatial: return (0.42, 0.82)
-        case .slowSpatial: return (0.58, 0.84)
-        case .fastEffects: return (0.16, 1.0)
-        case .defaultEffects: return (0.24, 1.0)
-        case .slowEffects: return (0.36, 1.0)
-        }
-    }
-
     public static func applyDecoration(
         to view: UIView,
         shared: SharedProps,
@@ -356,7 +346,7 @@ public enum SharedViewStyle {
             let mask = existingMask ?? CAShapeLayer()
             mask.frame = view.bounds
             if shared.transition != .none, previousPath != nil {
-                Self.animatePathChange(on: mask, from: previousPath, to: organic, transition: shared.transition)
+                Self.animatePathChange(on: mask, from: previousPath, to: organic, transition: shared.transition, motion: theme.motion)
             } else {
                 mask.path = organic
             }
@@ -377,7 +367,7 @@ public enum SharedViewStyle {
                     }()
                 borderLayer.frame = view.bounds
                 if shared.transition != .none, let prevBorder = existingBorder?.path ?? previousPath {
-                    Self.animatePathChange(on: borderLayer, from: prevBorder, to: organic, transition: shared.transition)
+                    Self.animatePathChange(on: borderLayer, from: prevBorder, to: organic, transition: shared.transition, motion: theme.motion)
                 } else {
                     borderLayer.path = organic
                 }
@@ -497,42 +487,15 @@ public enum SharedViewStyle {
                 view.layer.cornerRadius = cr
             }
         }
-        let container = view as? PerigeeContainerView
-        let pressedOpacity = container?.pressedOpacityMultiplier ?? 1.0
-        let pressedScale = container?.pressedScaleMultiplier ?? 1.0
-        let targetAlpha = CGFloat(max(0.0, min(1.0, shared.opacity))) * pressedOpacity
-        let tx = CGFloat(shared.translateX * ds)
-        let ty = CGFloat(shared.translateY * ds)
-        let sx = CGFloat(shared.scaleX) * pressedScale
-        let sy = CGFloat(shared.scaleY) * pressedScale
-        let radians = CGFloat(shared.rotation * Double.pi / 180.0)
-        var targetTransform = CGAffineTransform.identity
-        if tx != 0 || ty != 0 {
-            targetTransform = targetTransform.translatedBy(x: tx, y: ty)
-        }
-        if radians != 0 {
-            targetTransform = targetTransform.rotated(by: radians)
-        }
-        if sx != 1 || sy != 1 {
-            targetTransform = targetTransform.scaledBy(x: sx, y: sy)
-        }
-        let animChanged = view.alpha != targetAlpha || view.transform != targetTransform
-        if animChanged,
-           let spring = Self.springTiming(for: shared.transition),
-           view.window != nil,
-           !UIAccessibility.isReduceMotionEnabled
-        {
-            UIView.animate(
-                withDuration: spring.duration,
-                delay: 0,
-                usingSpringWithDamping: spring.damping,
-                initialSpringVelocity: 0,
-                options: [.allowUserInteraction, .beginFromCurrentState]
-            ) {
-                view.alpha = targetAlpha
-                view.transform = targetTransform
-            }
-        } else {
+        if !UIKitMotion.applyStyle(to: view, shared: shared, scheme: theme.motion, displayScale: ds) {
+            let targetAlpha = CGFloat(max(0.0, min(1.0, shared.opacity)))
+            let targetTransform = CGAffineTransform.style(
+                x: shared.translateX * ds,
+                y: shared.translateY * ds,
+                degrees: shared.rotation,
+                scaleX: shared.scaleX,
+                scaleY: shared.scaleY
+            )
             if view.alpha != targetAlpha {
                 view.alpha = targetAlpha
             }
@@ -768,6 +731,50 @@ public final class UIKitNodeStore {
             return PerigeeDialogView.contentWidthPx(viewportWidthPx: p.rect.width, scale: scale)
         }
         return max(p.rect.width, p.content?.width ?? 0)
+    }
+
+    /// Whether a node carries a theme of its own.
+    private static func themesNothing(_ shared: SharedProps) -> Bool {
+        shared.scopes.isEmpty && shared.motion.springs.isEmpty
+    }
+
+    /// Containers with a branch that expands or collapses, whose other children glide out of its way.
+    private var gliding: [UInt64: MotionSpring] = [:]
+    /// New nodes that animate in as soon as they have a view.
+    private var entering: Set<UInt64> = []
+
+    /// Notes the branches that arrive with motion, and lets the ones that leave go with a picture of
+    /// their own. Comes before any view changes. A snapshot only restores, so it has none of either.
+    private func preparePresence(_ staged: Staged, connected: [UIKitNode], surroundings: UIKitSurroundings) {
+        gliding.removeAll()
+        entering.removeAll()
+        guard !staged.isSnapshot else { return }
+        var directions: [UInt64: SwapDirection] = [:]
+        for node in connected where node.shared.motion.enter != .none {
+            entering.insert(node.id)
+            directions[node.parent] = directions[node.parent] ?? node.shared.motion.swapDirection
+            if node.shared.motion.enter == .expand, let motion = nodes[node.parent]?.theme.motion {
+                gliding[node.parent] = motion.presence(.expand, node.shared.motion.presenceSpec)
+            }
+        }
+        for id in staged.removed {
+            // What was inside a branch leaves with its picture.
+            guard let node = nodes[id], node.shared.motion.exit != .none,
+                  !staged.removed.contains(node.parent), let view = node.view
+            else { continue }
+            let motion = node.theme.motion
+            ExitSnapshot.start(
+                view,
+                shared: node.shared,
+                scheme: motion,
+                displayScale: Double(surroundings.displayScale),
+                rtl: surroundings.environment.rtl,
+                direction: directions[node.parent] ?? .none
+            )
+            if node.shared.motion.exit == .expand {
+                gliding[node.parent] = motion.presence(.expand, node.shared.motion.presenceSpec)
+            }
+        }
     }
 
     private static func applyFrame(_ targetFrame: CGRect, to view: UIView) {
@@ -1143,6 +1150,7 @@ public final class UIKitNodeStore {
     private func recycleDisconnectedViews(_ disconnected: [UIKitNode]) {
         for old in disconnected {
             guard let view = old.view else { continue }
+            UIKitMotion.clear(view)
             let binding = old.binding
             guard binding.recycleLimit > 0 else { continue }
             let key = ObjectIdentifier(binding)
@@ -1201,7 +1209,7 @@ public final class UIKitNodeStore {
         self.surroundings = surroundings
         guard palette != surroundings.palette else { return }
         palette = surroundings.palette
-        let rootTheme = UIKitTheme(palette: surroundings.palette)
+        let rootTheme = Self.rootTheme(surroundings)
         applyAppearanceOnlyTree(roots, parentTheme: rootTheme, surroundings: surroundings)
         appearanceOnlyCount += 1
     }
@@ -1271,7 +1279,7 @@ public final class UIKitNodeStore {
             }
         }
 
-        let rootTheme = UIKitTheme(palette: effectiveSurroundings.palette)
+        let rootTheme = Self.rootTheme(effectiveSurroundings)
 
         for id in staged.draftOrder {
             guard let draft = staged.drafts[id], draft.node == nil else { continue }
@@ -1357,7 +1365,7 @@ public final class UIKitNodeStore {
                 sizeOrContentChanged = true
             }
 
-            if !draft.shared.scopes.isEmpty || !node.shared.scopes.isEmpty {
+            if !Self.themesNothing(draft.shared) || !Self.themesNothing(node.shared) {
                 hasThemeScopes = true
                 anyScopeTouched = true
             }
@@ -1439,6 +1447,8 @@ public final class UIKitNodeStore {
             roots = nextRoots
         }
 
+        preparePresence(staged, connected: connected, surroundings: effectiveSurroundings)
+
         if staged.isSnapshot {
             var next: [UInt64: UIKitNode] = [:]
             next.reserveCapacity(staged.drafts.count)
@@ -1493,6 +1503,10 @@ public final class UIKitNodeStore {
                     )
                     child.surroundings = effectiveSurroundings
                     if directFrameShift, let view = child.view {
+                        let shifted = UIKitMotion.place(of: view).offsetBy(dx: dxPt, dy: dyPt)
+                        if move(child, view, to: shifted, parentId: op.parent, theme: child.theme, rtl: rtl) {
+                            continue
+                        }
                         if view.transform == .identity {
                             var f = view.frame
                             f.origin.x += dxPt
@@ -1564,13 +1578,17 @@ public final class UIKitNodeStore {
         return Changes(connected: connected, reset: resetNodes, disconnected: disconnected)
     }
 
+    private static func rootTheme(_ surroundings: UIKitSurroundings) -> UIKitTheme {
+        UIKitTheme(palette: surroundings.palette, motion: MotionScheme(reduced: surroundings.environment.reducedMotion))
+    }
+
     private func applyAppearanceOnlyTree(
         _ list: [UIKitNode],
         parentTheme: UIKitTheme,
         surroundings: UIKitSurroundings
     ) {
         for node in list {
-            let nodeTheme = node.shared.scopes.isEmpty ? parentTheme : parentTheme.nested(node.shared.scopes)
+            let nodeTheme = Self.themesNothing(node.shared) ? parentTheme : parentTheme.nested(node.shared)
             node.theme = nodeTheme
             node.surroundings = surroundings
             if let view = node.view {
@@ -1619,7 +1637,7 @@ public final class UIKitNodeStore {
                 continue
             }
 
-            let nodeTheme = node.shared.scopes.isEmpty ? parentTheme : parentTheme.nested(node.shared.scopes)
+            let nodeTheme = Self.themesNothing(node.shared) ? parentTheme : parentTheme.nested(node.shared)
             node.theme = nodeTheme
             node.surroundings = surroundings
 
@@ -1642,7 +1660,11 @@ public final class UIKitNodeStore {
                     scale: scale,
                     rtl: rtl
                 )
-                Self.applyFrame(targetFrame, to: view)
+                // A new parent width is a rotation or a resize, which moves everything at once.
+                let jumps = isNew || forceFullRefresh || parentSizeChanged
+                if !move(node, view, to: targetFrame, parentId: parentId, theme: nodeTheme, rtl: rtl, jumps: jumps) {
+                    Self.applyFrame(targetFrame, to: view)
+                }
                 SharedViewStyle.applyDecoration(
                     to: view,
                     shared: node.shared,
@@ -1651,6 +1673,15 @@ public final class UIKitNodeStore {
                     displayScale: surroundings.displayScale
                 )
                 node.binding.updateView(view, for: node)
+                if isNew, entering.contains(node.id) {
+                    UIKitMotion.enter(
+                        view,
+                        shared: node.shared,
+                        scheme: nodeTheme.motion,
+                        displayScale: Double(surroundings.displayScale),
+                        rtl: rtl
+                    )
+                }
             } else if isFrameOnly {
                 // Position-only Op.Place shift: only update frame — skip decoration, a11y, and view re-bind!
                 let targetFrame = Self.resolveFrame(
@@ -1659,7 +1690,9 @@ public final class UIKitNodeStore {
                     scale: scale,
                     rtl: rtl
                 )
-                Self.applyFrame(targetFrame, to: view)
+                if !move(node, view, to: targetFrame, parentId: parentId, theme: nodeTheme, rtl: rtl) {
+                    Self.applyFrame(targetFrame, to: view)
+                }
             } else if forceAppearance {
                 SharedViewStyle.applyAppearanceOnly(to: view, shared: node.shared, theme: nodeTheme)
                 node.binding.updateAppearance(view, for: node)
@@ -1698,6 +1731,28 @@ public final class UIKitNodeStore {
         if syncHierarchy {
             Self.reconcileSubviews(parentView: parentView, desired: desiredSubviews)
         }
+    }
+
+    /// Moves a view that was already on screen with motion. Returns false when it has none.
+    private func move(
+        _ node: UIKitNode,
+        _ view: UIView,
+        to frame: CGRect,
+        parentId: UInt64,
+        theme: UIKitTheme,
+        rtl: Bool,
+        jumps: Bool = false
+    ) -> Bool {
+        let own = theme.motion.spring(node.shared.motion.layout)
+        return UIKitMotion.move(
+            view,
+            to: frame,
+            spring: jumps ? nil : own ?? gliding[parentId],
+            // A sibling that only glides out of the way takes its new size at once.
+            resizes: own != nil,
+            scheme: theme.motion,
+            rtl: rtl
+        )
     }
 
     private static func reconcileSubviews(parentView: UIView, desired: [UIView]) {

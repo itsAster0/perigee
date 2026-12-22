@@ -2459,9 +2459,9 @@ class ViewRendererTest {
         assertNull(parseWebCommand("unknown"))
 
         // Phase 3a primitives: transition presets, overlay anchor clamping, and shared transform/pressed props.
-        assertNull(motionSpecForTransition(dev.perigee.api.TransitionPreset.None))
-        assertEquals(Material3MotionScheme.ExpressiveFastSpatial, motionSpecForTransition(dev.perigee.api.TransitionPreset.FastSpatial))
-        assertEquals(Material3MotionScheme.ExpressiveDefaultEffects, motionSpecForTransition(dev.perigee.api.TransitionPreset.DefaultEffects))
+        assertNull(ViewMotionScheme.Default.spec(dev.perigee.api.TransitionPreset.None))
+        assertEquals(Material3MotionScheme.ExpressiveFastSpatial, ViewMotionScheme.Default.spec(dev.perigee.api.TransitionPreset.FastSpatial))
+        assertEquals(Material3MotionScheme.ExpressiveDefaultEffects, ViewMotionScheme.Default.spec(dev.perigee.api.TransitionPreset.DefaultEffects))
         val (ox, oy) = resolveOverlayChildOffset(
             parentW = 400,
             parentH = 800,

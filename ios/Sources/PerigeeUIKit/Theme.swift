@@ -171,21 +171,25 @@ public final class UIKitTheme {
     private let parent: UIKitTheme?
     private let overrides: ScopeMap
     private let paletteProvider: () -> UIKitPalette
+    /// The springs behind the motion tokens in this scope.
+    public let motion: MotionScheme
 
     public var palette: UIKitPalette { paletteProvider() }
 
     public init(
         parent: UIKitTheme? = nil,
         overrides: ScopeMap = [:],
+        motion: MotionScheme? = nil,
         palette: @escaping () -> UIKitPalette
     ) {
         self.parent = parent
         self.overrides = overrides
+        self.motion = motion ?? parent?.motion ?? MotionScheme()
         self.paletteProvider = palette
     }
 
-    public convenience init(palette: UIKitPalette) {
-        self.init(parent: nil, overrides: [:], palette: { palette })
+    public convenience init(palette: UIKitPalette, motion: MotionScheme = MotionScheme()) {
+        self.init(parent: nil, overrides: [:], motion: motion, palette: { palette })
     }
 
     public func resolve(_ color: ColorValue) -> UIColor {
@@ -253,6 +257,17 @@ public final class UIKitTheme {
         scopes.reduce(self) { outer, scope in
             UIKitTheme(parent: outer, overrides: scope, palette: paletteProvider)
         }
+    }
+
+    /// The theme for a node: this one unless the node is a `Theme` with colors or springs of its own.
+    func nested(_ shared: SharedProps) -> UIKitTheme {
+        let colors = shared.scopes.isEmpty ? self : nested(shared.scopes)
+        guard !shared.motion.springs.isEmpty else { return colors }
+        return UIKitTheme(
+            parent: colors,
+            motion: colors.motion.with(shared.motion.springs),
+            palette: paletteProvider
+        )
     }
 
     public static func colorFromARGB(_ argb: UInt32) -> UIColor {

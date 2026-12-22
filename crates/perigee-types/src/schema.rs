@@ -211,6 +211,9 @@ pub struct ContainerFrame {
     /// Optional geometry choice prop narrowing the metric, as in `tabs.bar.docked`. A host that
     /// lacks the narrower metric falls back to the one without it.
     pub refine: Option<PropId>,
+    /// Optional geometry choice prop that, away from its first choice, draws the chrome over the
+    /// children, so it reserves nothing. For chrome that moves out of the way by itself.
+    pub over: Option<PropId>,
 }
 
 /// Which props decide the size of some text. Break strategy and hyphenation are missing on

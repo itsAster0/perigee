@@ -181,6 +181,60 @@ public final class CachedTextLayout: @unchecked Sendable {
         return true
     }
 
+    /// Where the characters of a single line are, for text that rolls. Nil for anything longer.
+    struct LineCells {
+        /// The left edge of each UTF-16 unit, and the right end of the line.
+        let edges: [CGFloat]
+        let top: CGFloat
+        let bottom: CGFloat
+        let baseline: CGFloat
+    }
+
+    func lineCells(count: Int) -> LineCells? {
+        guard metrics.lines == 1, !metrics.overflow, count > 0 else { return nil }
+        switch backend {
+        case let .coreText(lines, baselinePts):
+            guard lines.count == 1, let line = lines.first, let baseline = baselinePts.first,
+                  CTLineGetStringRange(line).length == count
+            else { return nil }
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+            return LineCells(
+                edges: (0...count).map { CTLineGetOffsetForStringIndex(line, $0, nil) },
+                top: baseline - ascent,
+                bottom: baseline + descent,
+                baseline: baseline
+            )
+        case let .textKit2(_, layoutManager, _):
+            drawLock.lock()
+            defer { drawLock.unlock() }
+            var fragments: [NSTextLayoutFragment] = []
+            layoutManager.enumerateTextLayoutFragments(from: nil, options: [.ensuresLayout]) {
+                fragments.append($0)
+                return fragments.count < 2
+            }
+            guard fragments.count == 1, let fragment = fragments.first,
+                  fragment.textLineFragments.count == 1, let line = fragment.textLineFragments.first,
+                  line.characterRange.length >= count
+            else { return nil }
+            let bounds = line.typographicBounds
+            let origin = CGPoint(
+                x: fragment.layoutFragmentFrame.minX + bounds.minX,
+                y: fragment.layoutFragmentFrame.minY + bounds.minY
+            )
+            let start = line.characterRange.location
+            var edges = (0..<count).map { origin.x + line.locationForCharacter(at: start + $0).x }
+            edges.append(origin.x + bounds.width)
+            return LineCells(
+                edges: edges,
+                top: origin.y,
+                bottom: origin.y + bounds.height,
+                baseline: origin.y + line.glyphOrigin.y
+            )
+        }
+    }
+
     /// Applies paint colors without invalidating layout, then draws into `context`.
     public func draw(in context: CGContext, defaultColor: UIColor, spanColors: [UIColor?]) {
         switch backend {

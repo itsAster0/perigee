@@ -39,6 +39,78 @@ public enum class TransitionPreset {
     SlowEffects,
 }
 
+/** How a looping `transition` runs. */
+public enum class TransitionRepeat { None, Reverse, Restart }
+
+/** The one-shot effect that plays when `pulse_key` changes. */
+public enum class PulseEffect { Pop, Flash }
+
+/** How a branch arrives or leaves. */
+public enum class PresenceEffect { None, Fade, Scale, SlideX, SlideY, Expand }
+
+/** Which way a keyed swap moves. [None] for branches that leave the way they came. */
+public enum class SwapDirection { None, Forward, Backward }
+
+/** A theme's own spring for one motion token. A null half keeps the outer theme's value. */
+public data class SpringOverride(val damping: Double? = null, val stiffness: Double? = null)
+
+/** The motion half of [SharedProps]: loops, pulses, presence and a theme's own springs. */
+public data class MotionProps(
+    val repeat: TransitionRepeat = TransitionRepeat.None,
+    val layout: TransitionPreset = TransitionPreset.None,
+    val pulseKey: String? = null,
+    val pulse: PulseEffect = PulseEffect.Pop,
+    val enter: PresenceEffect = PresenceEffect.None,
+    val exit: PresenceEffect = PresenceEffect.None,
+    val presenceSpec: TransitionPreset = TransitionPreset.None,
+    val swapDirection: SwapDirection = SwapDirection.None,
+    /** What `Theme({ motion })` replaces, by token. */
+    val springs: Map<TransitionPreset, SpringOverride> = emptyMap(),
+) {
+    /** The value after setting [id], or null when [id] isn't a motion prop. */
+    internal fun set(id: Int, value: PropValue): MotionProps? = when (id) {
+        0x8230 -> copy(repeat = value.choice(TransitionRepeat.entries))
+        0x8231 -> copy(layout = value.choice(TransitionPreset.entries))
+        0x8232 -> copy(pulseKey = value.string())
+        0x8233 -> copy(pulse = value.choice(PulseEffect.entries))
+        in SPRINGS -> withSpring(id, value.number())
+        0xA020 -> copy(enter = value.choice(PresenceEffect.entries))
+        0xA021 -> copy(exit = value.choice(PresenceEffect.entries))
+        0xA022 -> copy(presenceSpec = value.choice(TransitionPreset.entries))
+        0xA023 -> copy(swapDirection = value.choice(SwapDirection.entries))
+        else -> null
+    }
+
+    /** The value after resetting [id], or null when [id] isn't a motion prop. */
+    internal fun reset(id: Int): MotionProps? = when (id) {
+        0x8230 -> copy(repeat = TransitionRepeat.None)
+        0x8231 -> copy(layout = TransitionPreset.None)
+        0x8232 -> copy(pulseKey = null)
+        0x8233 -> copy(pulse = PulseEffect.Pop)
+        in SPRINGS -> withSpring(id, null)
+        0xA020 -> copy(enter = PresenceEffect.None)
+        0xA021 -> copy(exit = PresenceEffect.None)
+        0xA022 -> copy(presenceSpec = TransitionPreset.None)
+        0xA023 -> copy(swapDirection = SwapDirection.None)
+        else -> null
+    }
+
+    private fun withSpring(id: Int, value: Double?): MotionProps {
+        val at = id - SPRINGS.first
+        val token = TransitionPreset.entries[at / 2 + 1]
+        val old = springs[token] ?: SpringOverride()
+        val next = if (at % 2 == 0) old.copy(damping = value) else old.copy(stiffness = value)
+        return copy(springs = if (next == SpringOverride()) springs - token else springs + (token to next))
+    }
+
+    public companion object {
+        public val None: MotionProps = MotionProps()
+
+        /** Damping and stiffness for each token, in the order of [TransitionPreset]. */
+        private val SPRINGS = 0xA010..0xA01B
+    }
+}
+
 /** What every component accepts besides its own properties. Layout's part stays in the engine. */
 public data class SharedProps(
     val background: ColorValue? = null,
@@ -78,6 +150,7 @@ public data class SharedProps(
     val live: Live = Live.Off,
     val scopes: List<ColorScope> = emptyList(),
     val displayScale: Double = 1.0,
+    val motion: MotionProps = MotionProps.None,
 ) {
     public fun set(id: Int, value: PropValue): SharedProps = when (id) {
         0x8201 -> copy(background = value.color())
@@ -117,7 +190,8 @@ public data class SharedProps(
         0x9008 -> copy(live = value.choice(Live.entries))
         0xA001 -> copy(scopes = value.scopes())
         0xA002 -> copy(displayScale = value.number())
-        else -> if (isLayoutId(id)) this else throw UnknownPropException("every component", id)
+        else -> motion.set(id, value)?.let { copy(motion = it) }
+            ?: if (isLayoutId(id)) this else throw UnknownPropException("every component", id)
     }
 
     /** Applies all shared props (`id >= FIRST`) in [props] with at most one allocation. */
@@ -159,6 +233,7 @@ public data class SharedProps(
         var lv = live
         var scp = scopes
         var ds = displayScale
+        var mo = motion
         var changed = false
         for ((id, v) in props) {
             if (id < FIRST) continue
@@ -200,7 +275,15 @@ public data class SharedProps(
                 0x9008 -> { lv = v.choice(Live.entries); changed = true }
                 0xA001 -> { scp = v.scopes(); changed = true }
                 0xA002 -> { ds = v.number(); changed = true }
-                else -> if (!isLayoutId(id)) throw UnknownPropException("every component", id)
+                else -> {
+                    val next = mo.set(id, v)
+                    if (next != null) {
+                        mo = next
+                        changed = true
+                    } else if (!isLayoutId(id)) {
+                        throw UnknownPropException("every component", id)
+                    }
+                }
             }
         }
         return if (!changed) this else SharedProps(
@@ -241,6 +324,7 @@ public data class SharedProps(
             live = lv,
             scopes = scp,
             displayScale = ds,
+            motion = mo,
         )
     }
 
@@ -282,7 +366,8 @@ public data class SharedProps(
         0x9008 -> copy(live = Live.Off)
         0xA001 -> copy(scopes = emptyList())
         0xA002 -> copy(displayScale = 1.0)
-        else -> if (isLayoutId(id)) this else throw UnknownPropException("every component", id)
+        else -> motion.reset(id)?.let { copy(motion = it) }
+            ?: if (isLayoutId(id)) this else throw UnknownPropException("every component", id)
     }
 
     public companion object {

@@ -191,6 +191,31 @@ fn docked_tabs_use_their_own_metric_and_fall_back_to_the_bar() {
 }
 
 #[test]
+fn tabs_that_hide_on_scroll_let_the_content_run_under_the_bar() {
+    let mut stage = Stage::new(nav_env(400, 800, 1.0));
+    let (tab_node, content) = stage.build(|txn| {
+        let t = node(
+            txn,
+            SURFACE,
+            tabs::NAME,
+            &[
+                (tabs::LABELS, "One|Two".into()),
+                (tabs::HIDE_ON_SCROLL, "follow".into()),
+            ],
+        );
+        let c = node(txn, t, view::NAME, &[(id::GROW, n(1.0))]);
+        (t, c)
+    });
+    assert_eq!(stage.rect(content), (0, 0, 400, 800));
+
+    stage.build(|txn| {
+        txn.set(tab_node, tabs::HIDE_ON_SCROLL, &"none".into())
+            .unwrap();
+    });
+    assert_eq!(stage.rect(content), (0, 0, 400, 720));
+}
+
+#[test]
 fn tabs_with_only_delimiters_and_spaces_reserves_no_bottom_bar() {
     let mut stage = Stage::new(nav_env(360, 640, 1.0));
     let (tab_node, body) = stage.build(|txn| {
@@ -298,6 +323,7 @@ fn custom_framed_container_supports_choice_variants_and_unconditional_chrome() {
             edge_to_edge: None,
             visible: None,
             refine: None,
+            over: None,
         }),
         a11y: A11ySpec {
             role: A11yRole::None,
@@ -442,6 +468,7 @@ fn custom_delimited_framed_container_uses_schema_predicate_without_metric_specia
             edge_to_edge: None,
             visible: None,
             refine: None,
+            over: None,
         }),
         a11y: A11ySpec {
             role: A11yRole::None,
@@ -473,6 +500,7 @@ fn custom_delimited_framed_container_uses_schema_predicate_without_metric_specia
             edge_to_edge: None,
             visible: None,
             refine: None,
+            over: None,
         }),
         a11y: A11ySpec {
             role: A11yRole::None,

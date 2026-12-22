@@ -785,7 +785,7 @@ public final class ScreenUIKitBinding: UIKitComponentBinding {
 
 // MARK: - 12. Tabs (UITabBar + tab selection + child reconciliation)
 
-public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAware {
+public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAware, PagerFollower, ScrollObserver {
     public let contentContainer = UIView()
     public let tabBar = UITabBar()
 
@@ -807,6 +807,17 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
         currentProps.barScroll == .exitAlways && isBarShown
     }
 
+    private var motion = MotionScheme()
+
+    /// The selection while it follows a pager. The native bar only knows whole tabs.
+    private let followPill = UIView()
+    private var followed: Double?
+    private(set) var pagerScope: ObjectIdentifier?
+    var followedPager: String { currentProps.follow }
+
+    private var hiding = HideOnScroll()
+    private lazy var covered = SpringAnimation(0, threshold: 0.002) { [weak self] _ in self?.placeBar() }
+
     public static var defaultBarContentHeight: CGFloat {
         PerigeeGlass.isLiquidGlassAvailable ? 62 : 49
     }
@@ -818,6 +829,99 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
         longPressRecognizer.isEnabled = false
         addSubview(contentContainer)
         addSubview(tabBar)
+        followPill.isHidden = true
+        followPill.isUserInteractionEnabled = false
+        tabBar.addSubview(followPill)
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { covered.finish() }
+        PagerLinks.shared.sync(self)
+    }
+
+    func pagerMoved(to position: Double?) {
+        followed = position
+        syncFollowedSelection()
+    }
+
+    private func syncFollowedSelection() {
+        guard let items = tabBar.items, !items.isEmpty else { return }
+        guard let followed, tabBar.bounds.width > 0 else {
+            followPill.isHidden = true
+            return
+        }
+        let at = min(Double(items.count - 1), max(0, followed))
+        let slots = tabSlots(count: items.count)
+        let from = slots[Int(at)]
+        let to = slots[min(items.count - 1, Int(at) + 1)]
+        let share = CGFloat(at - at.rounded(.down))
+        func between(_ path: KeyPath<CGRect, CGFloat>) -> CGFloat {
+            from[keyPath: path] + (to[keyPath: path] - from[keyPath: path]) * share
+        }
+        let slot = CGRect(x: between(\.minX), y: between(\.minY), width: between(\.width), height: between(\.height))
+        followPill.isHidden = false
+        if PerigeeGlass.isLiquidGlassAvailable {
+            // The glass bar has a lens of its own at rest. The pill shows the way between two tabs.
+            followPill.frame = slot
+            followPill.alpha = CGFloat(min(1, 4 * abs(at - at.rounded())))
+        } else {
+            let size = CGSize(width: min(64, slot.width * 0.7), height: min(32, slot.height * 0.6))
+            followPill.frame = CGRect(
+                x: slot.midX - size.width / 2,
+                y: max(2, slot.minY + slot.height * 0.36 - size.height / 2),
+                width: size.width,
+                height: size.height
+            )
+        }
+        followPill.layer.cornerRadius = followPill.bounds.height / 2
+        let nearest = items[Int(at.rounded())]
+        if tabBar.selectedItem !== nearest { tabBar.selectedItem = nearest }
+    }
+
+    /// Where the native bar put its buttons, first tab first, or even shares of its width.
+    private func tabSlots(count: Int) -> [CGRect] {
+        var queue: [UIView] = [tabBar]
+        while count > 1, !queue.isEmpty {
+            let view = queue.removeFirst()
+            let kinds = Dictionary(grouping: view.subviews.filter { $0 !== followPill && !$0.bounds.isEmpty }) {
+                ObjectIdentifier(type(of: $0))
+            }
+            for buttons in kinds.values where buttons.count == count {
+                let slots = buttons.map { $0.convert($0.bounds, to: tabBar) }.sorted { $0.minX < $1.minX }
+                let apart = zip(slots, slots.dropFirst()).allSatisfy { $1.midX - $0.midX > $0.width / 2 }
+                if apart { return isRTL ? slots.reversed() : slots }
+            }
+            queue += view.subviews
+        }
+        let cell = tabBar.bounds.width / CGFloat(count)
+        let height = tabBar.bounds.height - safeAreaInsets.bottom
+        return (0..<count).map { index in
+            CGRect(x: cell * CGFloat(isRTL ? count - 1 - index : index), y: 0, width: cell, height: height)
+        }
+    }
+
+    func contentScrolled(by delta: Double, offset: Double) {
+        let height = Double(tabBar.bounds.height)
+        guard currentProps.hideOnScroll == .follow, height > 0 else { return }
+        covered.snap(to: hiding.scrolled(delta / height, offset: offset / height))
+    }
+
+    func contentSettled(offset: Double) {
+        let height = Double(tabBar.bounds.height)
+        guard currentProps.hideOnScroll == .follow, height > 0 else { return }
+        covered.animate(to: hiding.rest(offset: offset / height), motion.fastSpatial, in: motion)
+    }
+
+    private func showBarAgain() {
+        hiding.show()
+        covered.animate(to: 0, motion.fastSpatial, in: motion)
+    }
+
+    private func placeBar() {
+        let gone = CGFloat(min(1, max(0, covered.value)))
+        tabBar.transform = gone == 0 ? .identity : CGAffineTransform(translationX: 0, y: tabBar.bounds.height * gone)
+        tabBar.isUserInteractionEnabled = isBarShown && gone < 0.5
     }
 
     @objc private func handleTabBarLongPress(_ recognizer: UILongPressGestureRecognizer) {
@@ -870,7 +974,11 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
             let fitted = tabBar.sizeThatFits(CGSize(width: bounds.width, height: bounds.height)).height
             barHeight = min(bounds.height, max(minHeight, fitted))
         }
-        tabBar.frame = CGRect(x: 0, y: max(0, bounds.height - barHeight), width: bounds.width, height: barHeight)
+        // Not the frame: the bar may be hidden with a transform.
+        tabBar.bounds = CGRect(x: 0, y: 0, width: bounds.width, height: barHeight)
+        tabBar.center = CGPoint(x: bounds.width / 2, y: max(0, bounds.height - barHeight) + barHeight / 2)
+        placeBar()
+        if followed != nil { syncFollowedSelection() }
         contentContainer.frame = bounds
         if isBarShown {
             bringSubviewToFront(tabBar)
@@ -889,7 +997,10 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
     }
 
     func configure(props: TabsProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
+        let selectionChanged = props.selected != currentProps.selected
         self.currentProps = props
+        self.motion = theme.motion
+        self.pagerScope = node.surfaceID
         self.emitter = emitter
         self.isRTL = node.surroundings?.environment.rtl ?? false
 
@@ -934,7 +1045,10 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
             let badge = idx < parsedBadges.count ? parsedBadges[idx] : ""
             item.badgeValue = badge.isEmpty ? nil : badge
         }
-        if let selectedIndex = tabKeys.firstIndex(of: props.selected), selectedIndex < items.count {
+        followed = PagerLinks.shared.position(for: self)
+        if followed != nil {
+            // The pager says which tab is selected, until it is gone.
+        } else if let selectedIndex = tabKeys.firstIndex(of: props.selected), selectedIndex < items.count {
             tabBar.selectedItem = items[selectedIndex]
         } else if props.selected.isEmpty {
             tabBar.selectedItem = items.first
@@ -953,6 +1067,10 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
         tabBar.isUserInteractionEnabled = showBar
         tabBar.accessibilityElementsHidden = !showBar
         applyTabAppearance(theme: theme)
+        PagerLinks.shared.sync(self)
+        syncFollowedSelection()
+        // Another tab may be scrolled to its top, where a hidden bar could not come back.
+        if selectionChanged || props.hideOnScroll == .none { showBarAgain() }
         SharedViewStyle.applyAccessibility(to: self, shared: shared, node: node, isContainer: true)
         contentContainer.frame = bounds
         setNeedsLayout()
@@ -965,6 +1083,7 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
 
     private func applyTabAppearance(theme: UIKitTheme) {
         tabBar.tintColor = theme.resolve(.accent, .fill)
+        followPill.backgroundColor = theme.resolve(.accent, .fill).withAlphaComponent(0.16)
         tabBar.unselectedItemTintColor = theme.resolve(.surface, .ink).withAlphaComponent(0.65)
         tabBar.barTintColor = theme.resolve(.surface, .fill)
     }
@@ -1026,7 +1145,10 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
 
     public func selectTab(at index: Int) {
         guard index >= 0 && index < tabKeys.count else { return }
-        if let items = tabBar.items, index < items.count {
+        if followed != nil {
+            // The pager moves the selection once it turns the page.
+            syncFollowedSelection()
+        } else if let items = tabBar.items, index < items.count {
             tabBar.selectedItem = items[index]
         }
         emitter?.emit(TabsCodec.onSelect(tab: tabKeys[index]))

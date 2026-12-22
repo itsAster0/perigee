@@ -32,7 +32,6 @@ import dev.perigee.api.PxRect
 import dev.perigee.api.RoleOverride
 import dev.perigee.api.ShapeKind
 import dev.perigee.api.SharedProps
-import dev.perigee.api.TransitionPreset
 import kotlin.math.ceil
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -250,16 +249,6 @@ internal fun applyViewAccessibility(view: View, metadata: ViewAccessibilityMetad
     if (view.isEnabled != metadata.isEnabled) {
         view.isEnabled = metadata.isEnabled
     }
-}
-
-internal fun motionSpecForTransition(preset: TransitionPreset): Material3SpringSpec? = when (preset) {
-    TransitionPreset.None -> null
-    TransitionPreset.FastSpatial -> Material3MotionScheme.ExpressiveFastSpatial
-    TransitionPreset.DefaultSpatial -> Material3MotionScheme.ExpressiveDefaultSpatial
-    TransitionPreset.SlowSpatial -> Material3MotionScheme.ExpressiveSlowSpatial
-    TransitionPreset.FastEffects -> Material3MotionScheme.ExpressiveFastEffects
-    TransitionPreset.DefaultEffects -> Material3MotionScheme.ExpressiveDefaultEffects
-    TransitionPreset.SlowEffects -> Material3MotionScheme.ExpressiveSlowEffects
 }
 
 internal fun hasPerCornerRadius(shared: SharedProps): Boolean =
@@ -534,6 +523,7 @@ internal fun resetRecycledLayoutParams(params: ViewGroup.LayoutParams?) {
         params.rect = PxRect.Zero
         params.width = 0
         params.height = 0
+        params.placed = false
     }
 }
 
@@ -546,6 +536,8 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
     class LayoutParams(
         var rect: PxRect = PxRect.Zero,
         var needsNativeMeasure: Boolean = false,
+        /** Whether layout has put the child somewhere it can move from. */
+        internal var placed: Boolean = false,
     ) : ViewGroup.LayoutParams(rect.width.coerceAtLeast(0), rect.height.coerceAtLeast(0))
 
     var rtlMirror: Boolean = false
@@ -568,7 +560,9 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
     internal var pressedRadiusOverridePx: Float? = null
     internal var pressedScaleMultiplier: Float = 1f
     internal var pressedOpacityMultiplier: Float = 1f
-    private var transformAnimator: ValueAnimator? = null
+    private var visualExtraWidth: Float = 0f
+    private var visualExtraHeight: Float = 0f
+    private var glideSpec: Material3SpringSpec? = null
     private var shapeMorphFrom: ShapeKind? = null
     private var shapeMorphProgress: Float = 1f
     private var shapeMorphAnimator: ValueAnimator? = null
@@ -721,8 +715,7 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
     }
 
     internal open fun resetForRecycle() {
-        transformAnimator?.cancel()
-        transformAnimator = null
+        glideSpec = null
         if (childCount > 0) removeAllViews()
         inlineChildren = null
         inlineAccessibility = null
@@ -767,13 +760,13 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
         private val sharedDrawClipRect = Rect()
         private val sharedRoundedOutlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(view: View, outline: Outline) {
-                val w = view.width
-                val h = view.height
+                val group = view as PerigeeCanvasGroup
+                val w = group.visualWidth
+                val h = group.visualHeight
                 if (w <= 0 || h <= 0) {
                     outline.setEmpty()
                     return
                 }
-                val group = view as PerigeeCanvasGroup
                 val r = BoxDecorationPainter.shared.resolvedRadiusPx(
                     w.toFloat(),
                     h.toFloat(),
@@ -839,6 +832,8 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
 
     override fun onViewAdded(child: View?) {
         super.onViewAdded(child)
+        // It may come from another parent, where its old place meant something else.
+        (child?.layoutParams as? LayoutParams)?.placed = false
         childrenLayoutDirty = true
     }
 
@@ -853,9 +848,14 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
             return
         }
         viewTraceSection({ "perigee.view.layout:$layoutRevision" }) {
+            // A new width is a rotation or a resize, which moves everything at once.
+            val resized = parentWidth != lastLayoutWidth
             lastLayoutWidth = parentWidth
             childrenLayoutDirty = false
+            if (resized) glideSpec = null
+            animatesPlacement = !resized
             layoutManagedChildren(parentWidth)
+            glideSpec = null
         }
     }
 
@@ -869,24 +869,65 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
             val ch = rect.height.coerceAtLeast(0)
             val left = if (rtlMirror) parentWidth - rect.x - cw else rect.x
             val top = rect.y
-            val right = left + cw
-            val bottom = top + ch
-            if (child.isLayoutRequested || child.width != cw || child.height != ch) {
-                if (child.isLayoutRequested ||
-                    child.left != left ||
-                    child.top != top ||
-                    child.right != right ||
-                    child.bottom != bottom
-                ) {
-                    child.layout(left, top, right, bottom)
-                }
-            } else {
-                val dx = left - child.left
-                val dy = top - child.top
-                if (dx != 0) child.offsetLeftAndRight(dx)
-                if (dy != 0) child.offsetTopAndBottom(dy)
-            }
+            placeChild(child, lp, left, top, cw, ch)
         }
+    }
+
+    private var animatesPlacement: Boolean = false
+
+    /** Puts [child] at its final place. One that moves with motion is drawn on its way there. */
+    protected fun placeChild(child: View, lp: LayoutParams, left: Int, top: Int, width: Int, height: Int) {
+        val oldLeft = child.left
+        val oldTop = child.top
+        val oldWidth = child.width
+        val oldHeight = child.height
+        val right = left + width
+        val bottom = top + height
+        if (child.isLayoutRequested || oldWidth != width || oldHeight != height) {
+            if (child.isLayoutRequested ||
+                oldLeft != left ||
+                oldTop != top ||
+                child.right != right ||
+                child.bottom != bottom
+            ) {
+                child.layout(left, top, right, bottom)
+            }
+        } else {
+            val dx = left - oldLeft
+            val dy = top - oldTop
+            if (dx != 0) child.offsetLeftAndRight(dx)
+            if (dy != 0) child.offsetTopAndBottom(dy)
+        }
+        if (lp.placed && animatesPlacement) {
+            ViewMotion.layoutChanged(
+                view = child,
+                dx = left - oldLeft,
+                dy = top - oldTop,
+                dw = width - oldWidth,
+                dh = height - oldHeight,
+                glide = glideSpec,
+            )
+        }
+        lp.placed = true
+    }
+
+    /** Children that move in the next layout glide there: a sibling expands or collapses. */
+    internal fun glideNextLayout(spec: Material3SpringSpec) {
+        glideSpec = spec
+        childrenLayoutDirty = true
+        requestLayout()
+    }
+
+    /** The size the box is drawn at, while a layout transition changes it. */
+    internal val visualWidth: Int get() = (width + visualExtraWidth).roundToInt().coerceAtLeast(0)
+    internal val visualHeight: Int get() = (height + visualExtraHeight).roundToInt().coerceAtLeast(0)
+
+    internal fun setVisualExtra(width: Float, height: Float) {
+        if (visualExtraWidth == width && visualExtraHeight == height) return
+        visualExtraWidth = width
+        visualExtraHeight = height
+        if (outlineClipActive) invalidateOutline()
+        invalidate()
     }
 
     /**
@@ -913,6 +954,7 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
             lp.rect = PxRect(r.x + dx, r.y + dy, r.width, r.height)
             if (dx != 0) child.offsetLeftAndRight(dx)
             if (dy != 0) child.offsetTopAndBottom(dy)
+            if (lp.placed) ViewMotion.layoutChanged(child, dx, dy, 0, 0, glideSpec)
         }
         // Moved children may now be near the viewport with a redraw still deferred.
         enclosingScrollView()?.flushDeferredTextViewsIfNeeded()
@@ -1179,53 +1221,9 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
         themeScope = theme
         hostDensity = density
 
-        val targetAlpha = (shared.opacity.toFloat().coerceIn(0f, 1f) * pressedOpacityMultiplier).coerceIn(0f, 1f)
         val targetElevation = (shared.elevation.toFloat() * density).coerceAtLeast(0f)
-        val targetTx = shared.translateX.toFloat() * density
-        val targetTy = shared.translateY.toFloat() * density
-        val targetSx = shared.scaleX.toFloat() * pressedScaleMultiplier
-        val targetSy = shared.scaleY.toFloat() * pressedScaleMultiplier
-        val targetRot = shared.rotation.toFloat()
-
-        val animatableChanged = alpha != targetAlpha ||
-            translationX != targetTx ||
-            translationY != targetTy ||
-            scaleX != targetSx ||
-            scaleY != targetSy ||
-            rotation != targetRot
-        val spring = motionSpecForTransition(shared.transition)
-        if (animatableChanged && spring != null && prevTheme != null && isAttachedToWindow && canRunViewAnimators()) {
-            transformAnimator?.cancel()
-            val startAlpha = alpha
-            val startTx = translationX
-            val startTy = translationY
-            val startSx = scaleX
-            val startSy = scaleY
-            val startRot = rotation
-            transformAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = spring.settledDurationMs().coerceIn(80L, 600L)
-                interpolator = spring.toInterpolator()
-                addUpdateListener { anim ->
-                    val t = anim.animatedValue as Float
-                    alpha = (startAlpha + (targetAlpha - startAlpha) * t).coerceIn(0f, 1f)
-                    translationX = startTx + (targetTx - startTx) * t
-                    translationY = startTy + (targetTy - startTy) * t
-                    scaleX = startSx + (targetSx - startSx) * t
-                    scaleY = startSy + (targetSy - startSy) * t
-                    rotation = startRot + (targetRot - startRot) * t
-                }
-                start()
-            }
-        } else {
-            transformAnimator?.cancel()
-            transformAnimator = null
-            if (alpha != targetAlpha) alpha = targetAlpha
-            if (translationX != targetTx) translationX = targetTx
-            if (translationY != targetTy) translationY = targetTy
-            if (scaleX != targetSx) scaleX = targetSx
-            if (scaleY != targetSy) scaleY = targetSy
-            if (rotation != targetRot) rotation = targetRot
-        }
+        val spring = theme.motion.spec(shared.transition)
+        ViewMotion.applyStyle(this, shared, theme, density, pressedScaleMultiplier, pressedOpacityMultiplier)
         if (elevation != targetElevation) elevation = targetElevation
 
         if (prevShared.shape != shared.shape) {
@@ -1362,8 +1360,6 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
     }
 
     override fun onDetachedFromWindow() {
-        transformAnimator?.cancel()
-        transformAnimator = null
         shapeMorphAnimator?.cancel()
         shapeMorphAnimator = null
         shapeMorphFrom = null
@@ -1372,8 +1368,8 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        val w = width
-        val h = height
+        val w = visualWidth
+        val h = visualHeight
         if (w <= 0 || h <= 0) return
         val theme = themeScope
         if (theme != null && sharedProps.background != null) {
@@ -1400,8 +1396,8 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
             canvas.save().also {
                 BoxDecorationPainter.shared.applyClip(
                     canvas,
-                    width.toFloat(),
-                    height.toFloat(),
+                    visualWidth.toFloat(),
+                    visualHeight.toFloat(),
                     sharedProps,
                     hostDensity,
                     rtlMirror,
@@ -1446,8 +1442,8 @@ open class PerigeeCanvasGroup(context: Context) : ViewGroup(context) {
         if (theme != null && sharedProps.borderWidth > 0.0) {
             BoxDecorationPainter.shared.drawBorder(
                 canvas,
-                width.toFloat(),
-                height.toFloat(),
+                visualWidth.toFloat(),
+                visualHeight.toFloat(),
                 sharedProps,
                 theme,
                 hostDensity,

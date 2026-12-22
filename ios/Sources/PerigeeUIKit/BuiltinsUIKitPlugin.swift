@@ -74,8 +74,7 @@ public final class PerigeeContainerView: UIView {
     var hasExplicitAccessibilityState: Bool = false
     var currentShared: SharedProps = SharedProps()
     var currentTheme: UIKitTheme = UIKitTheme(palette: .defaultLight)
-    var pressedScaleMultiplier: CGFloat = 1.0
-    var pressedOpacityMultiplier: CGFloat = 1.0
+    var currentDisplayScale: CGFloat = 1.0
     var handlesPressIn: Bool = false
     var handlesPressOut: Bool = false
     var handlesPointer: Bool = false
@@ -111,8 +110,7 @@ public final class PerigeeContainerView: UIView {
         focusableNode = false
         lastReportedSize = .zero
         isTouchPressed = false
-        pressedScaleMultiplier = 1.0
-        pressedOpacityMultiplier = 1.0
+        currentDisplayScale = 1.0
         currentShared = SharedProps()
         isUserInteractionEnabled = true
         isHidden = false
@@ -174,17 +172,23 @@ public final class PerigeeContainerView: UIView {
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        if handlesLayout && bounds.size != lastReportedSize {
-            lastReportedSize = bounds.size
+        let size = UIKitMotion.layoutSize(of: self)
+        if handlesLayout && size != lastReportedSize {
+            lastReportedSize = size
             eventEmitter?.emit(
                 ViewCodec.onLayout(
                     x: Double(frame.origin.x),
                     y: Double(frame.origin.y),
-                    width: Double(bounds.width),
-                    height: Double(bounds.height)
+                    width: Double(size.width),
+                    height: Double(size.height)
                 )
             )
         }
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { UIKitMotion.wake() }
     }
 
     private func setPressedVisual(_ pressed: Bool) {
@@ -199,42 +203,32 @@ public final class PerigeeContainerView: UIView {
         let targetScale: CGFloat = pressed ? CGFloat(currentShared.pressedScale ?? 1.0) : 1.0
         let defaultRippleOpacity: Double = currentShared.ripple ? 0.85 : 1.0
         let targetOpacity: CGFloat = pressed ? CGFloat(currentShared.pressedOpacity ?? defaultRippleOpacity) : 1.0
-        pressedScaleMultiplier = targetScale
-        pressedOpacityMultiplier = targetOpacity
-
-        let timing = SharedViewStyle.springTiming(for: currentShared.transition) ?? (duration: 0.22, damping: 0.72)
-        let targetAlpha = CGFloat(max(0.0, min(1.0, currentShared.opacity))) * pressedOpacityMultiplier
-        let sx = CGFloat(currentShared.scaleX) * pressedScaleMultiplier
-        let sy = CGFloat(currentShared.scaleY) * pressedScaleMultiplier
-        let rad = CGFloat(currentShared.rotation * Double.pi / 180.0)
-        var t = CGAffineTransform.identity
-        if currentShared.translateX != 0 || currentShared.translateY != 0 {
-            t = t.translatedBy(x: CGFloat(currentShared.translateX), y: CGFloat(currentShared.translateY))
-        }
-        if rad != 0 { t = t.rotated(by: rad) }
-        if sx != 1 || sy != 1 { t = t.scaledBy(x: sx, y: sy) }
-        let targetCorner: CGFloat? = currentShared.pressedRadius.map { pr in
-            SharedViewStyle.clampedCornerRadius(pressed ? pr : currentShared.radius, boundsSize: bounds.size)
-        }
-
-        let apply = {
-            self.alpha = targetAlpha
-            self.transform = t
-            if let cr = targetCorner {
-                self.layer.cornerRadius = cr
-            }
-        }
-        if window != nil && !UIAccessibility.isReduceMotionEnabled {
+        let motion = currentTheme.motion
+        UIKitMotion.press(
+            self,
+            shared: currentShared,
+            scheme: motion,
+            displayScale: Double(currentDisplayScale),
+            scale: Double(targetScale),
+            opacity: Double(targetOpacity)
+        )
+        guard let pressedRadius = currentShared.pressedRadius else { return }
+        let corner = SharedViewStyle.clampedCornerRadius(
+            (pressed ? pressedRadius : currentShared.radius) * Double(currentDisplayScale),
+            boundsSize: bounds.size
+        )
+        if window != nil && motion.animates {
             UIView.animate(
-                withDuration: timing.duration,
+                withDuration: 0.22,
                 delay: 0,
-                usingSpringWithDamping: timing.damping,
+                usingSpringWithDamping: 0.72,
                 initialSpringVelocity: 0,
-                options: [.allowUserInteraction, .beginFromCurrentState],
-                animations: apply
-            )
+                options: [.allowUserInteraction, .beginFromCurrentState]
+            ) {
+                self.layer.cornerRadius = corner
+            }
         } else {
-            apply()
+            layer.cornerRadius = corner
         }
     }
 
@@ -434,6 +428,7 @@ public final class ViewUIKitBinding: UIKitComponentBinding {
         }
         container.currentShared = scope.shared
         container.currentTheme = scope.theme
+        container.currentDisplayScale = scope.surroundings?.displayScale ?? 1.0
         container.handlesPressIn = enabled && emitter.handles(ViewEvents.onPressIn)
         container.handlesPressOut = enabled && emitter.handles(ViewEvents.onPressOut)
         container.handlesPointer = enabled && emitter.handles(ViewEvents.onPointer)
@@ -517,6 +512,8 @@ public final class PerigeeTextView: UIView {
     private var lastWidthPx: Int32 = 0
     internal var needsDeferredDisplay: Bool = false
     internal var hasDeferredBackingStore: Bool = false
+    private var rolling: RollPlan?
+    private lazy var roll = SpringAnimation(1, threshold: 0.002) { [weak self] _ in self?.setNeedsDisplay() }
     private weak var cachedScrollView: PerigeeScrollView?
     private var resolvedScrollView: Bool = false
 
@@ -538,6 +535,7 @@ public final class PerigeeTextView: UIView {
 
     public override func didMoveToWindow() {
         super.didMoveToWindow()
+        if window == nil && rolling != nil { stopRolling() }
         guard window != nil, needsDeferredDisplay else { return }
         if isWithinScrollPrefetchViewport() {
             needsDeferredDisplay = false
@@ -556,7 +554,80 @@ public final class PerigeeTextView: UIView {
         super.setNeedsLayout()
     }
 
+    private func stopRolling() {
+        rolling = nil
+        roll.begin(at: 1)
+        roll.finish()
+    }
+
+    private func startRolling(from old: TextProps?, to new: TextProps, motion: MotionScheme) {
+        if let old, new.roll, window != nil, motion.animates, new.text.spans.count == 1,
+           let plan = RollPlan(from: old.text.plain, to: new.text.plain)
+        {
+            rolling = plan
+            roll.begin(at: 0)
+            roll.animate(to: 1, motion.defaultSpatial, in: motion)
+        } else if rolling != nil {
+            stopRolling()
+        }
+    }
+
+    /// Draws the changed characters on their way. Returns false when the text can't roll.
+    private func drawRoll(_ layout: CachedTextLayout, in context: CGContext) -> Bool {
+        guard let plan = rolling, roll.isRunning, let text = lastProps?.text.plain else { return false }
+        let characters = Array(text)
+        // One UTF-16 unit for each character, so an index means the same to the layout.
+        guard characters.count == text.utf16.count, let cells = layout.lineCells(count: characters.count) else {
+            return false
+        }
+        let color = spanColors.first.flatMap { $0 } ?? defaultColor
+        let line = CGRect(x: bounds.minX, y: cells.top, width: bounds.width, height: cells.bottom - cells.top)
+
+        context.saveGState()
+        context.addRect(bounds)
+        for glyph in plan.changed where glyph.index < characters.count {
+            let left = cells.edges[glyph.index]
+            context.addRect(CGRect(x: left, y: line.minY, width: cells.edges[glyph.index + 1] - left, height: line.height))
+        }
+        context.clip(using: .evenOdd)
+        layout.draw(in: context, defaultColor: defaultColor, spanColors: spanColors)
+        context.restoreGState()
+
+        context.saveGState()
+        context.clip(to: line)
+        let progress = roll.value
+        let shown = min(1, max(0, progress))
+        let reach = line.height * plan.direction
+        func draw(_ character: Character, centeredIn cell: ClosedRange<CGFloat>?, x: CGFloat, dy: CGFloat, alpha: Double) {
+            let glyph = CTLineCreateWithAttributedString(NSAttributedString(
+                string: String(character),
+                attributes: [
+                    .font: layout.baseFont,
+                    .foregroundColor: color.withAlphaComponent(color.cgColor.alpha * alpha),
+                ]
+            ))
+            var left = x
+            if let cell {
+                left = (cell.lowerBound + cell.upperBound - CTLineGetTypographicBounds(glyph, nil, nil, nil)) / 2
+            }
+            context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+            context.textPosition = CGPoint(x: left, y: cells.baseline + dy)
+            CTLineDraw(glyph, context)
+        }
+        for glyph in plan.changed where glyph.index < characters.count {
+            let left = cells.edges[glyph.index]
+            draw(characters[glyph.index], centeredIn: nil, x: left, dy: reach * (1 - progress), alpha: shown)
+            if let old = glyph.from {
+                let right = max(left, cells.edges[glyph.index + 1])
+                draw(old, centeredIn: left...right, x: left, dy: -reach * progress, alpha: 1 - shown)
+            }
+        }
+        context.restoreGState()
+        return true
+    }
+
     internal func resetForRecycle() {
+        stopRolling()
         cachedLayout = nil
         defaultColor = .label
         spanColors = []
@@ -700,6 +771,9 @@ public final class PerigeeTextView: UIView {
         updateColors(props: props, theme: theme)
         let colorChanged = prevProps == nil || prevColor != defaultColor || prevSpans != spanColors
 
+        if prevProps?.text != props.text || !props.roll {
+            startRolling(from: prevProps, to: props, motion: theme.motion)
+        }
         lastProps = props
         lastSurroundings = surroundings
         lastWidthPx = widthPx
@@ -771,7 +845,10 @@ public final class PerigeeTextView: UIView {
         if cachedLayout == nil, let props = lastProps, let surroundings = lastSurroundings {
             resolveCachedLayout(props: props, surroundings: surroundings, widthPx: lastWidthPx)
         }
-        cachedLayout?.draw(in: context, defaultColor: defaultColor, spanColors: spanColors)
+        guard let layout = cachedLayout else { return }
+        if !drawRoll(layout, in: context) {
+            layout.draw(in: context, defaultColor: defaultColor, spanColors: spanColors)
+        }
     }
 }
 
@@ -1336,6 +1413,9 @@ public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate, Perige
     private var onScrollHandler: ((Double, Double, Double, Double) -> Void)?
     private var lastReportedOffset: CGPoint = .zero
     private var hasDeferredTextViews: Bool = false
+    private var motion = MotionScheme()
+    private var reporter = ScrollReporter()
+    private let requests = ScrollRequests()
     private var lastSyncedBounds: CGRect = .null
 
     public override init(frame: CGRect) {
@@ -1367,9 +1447,36 @@ public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate, Perige
     }
 
     internal func didSyncChildren(for node: UIKitNode) {
+        runScrollRequest()
         if hasDeferredTextViews {
             syncVisibleTextViews(force: true, evictOffscreen: false)
         }
+    }
+
+    /// Notes a new `scroll_to_seq`. It runs once the children of the same message are in place.
+    func requestScroll(_ props: ScrollProps, motion: MotionScheme) {
+        self.motion = motion
+        requests.update(
+            sequence: props.scrollToSeq,
+            offset: props.scrollToY,
+            index: props.scrollToIndex,
+            animated: props.scrollAnimated
+        )
+    }
+
+    private func runScrollRequest() {
+        requests.run(
+            in: self,
+            horizontal: scrollAxis == .horizontal,
+            displayScale: Double(displayScale),
+            motion: motion,
+            children: {
+                let top = subviews.filter { $0.tag == perigeeManagedViewTag }
+                // Sticky children look through a single wrapper the same way.
+                return top.count == 1 && top[0] is PerigeeContainerView ? top[0].subviews : top
+            },
+            onEnd: { [weak self] in self?.reportSettled() }
+        )
     }
 
     public override func layoutSubviews() {
@@ -1377,7 +1484,15 @@ public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate, Perige
         if bounds != lastSyncedBounds {
             syncVisibleTextViews(force: false, evictOffscreen: true)
         }
+        runScrollRequest()
         applyStickyOffsets()
+    }
+
+    private func reportSettled() {
+        if scrollAxis == .vertical {
+            enclosingExitAlwaysTabs()?.onNestedScrollSettled(scrollY: contentOffset.y)
+            reporter.settled(self)
+        }
     }
 
     private func syncVisibleTextViews(force: Bool, evictOffscreen: Bool) {
@@ -1536,6 +1651,7 @@ public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate, Perige
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
         applyStickyOffsets()
+        if scrollAxis == .vertical { reporter.scrolled(self) }
         let current = scrollView.contentOffset
         let dx = Double(current.x - lastReportedOffset.x)
         let dy = Double(current.y - lastReportedOffset.y)
@@ -1550,15 +1666,13 @@ public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate, Perige
     }
 
     public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if !decelerate && scrollAxis == .vertical {
-            enclosingExitAlwaysTabs()?.onNestedScrollSettled(scrollY: scrollView.contentOffset.y)
+        if !decelerate {
+            reportSettled()
         }
     }
 
     public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-        if scrollAxis == .vertical {
-            enclosingExitAlwaysTabs()?.onNestedScrollSettled(scrollY: scrollView.contentOffset.y)
-        }
+        reportSettled()
     }
 
     private func contentChildren() -> [UIView] {
@@ -1686,6 +1800,8 @@ public final class ScrollUIKitBinding: UIKitComponentBinding {
                 }
                 : nil
         )
+        scroll.requestScroll(scope.props, motion: scope.theme.motion)
+        scroll.setNeedsLayout()
         scroll.configureRefresh(
             enabled: scope.props.axis == .vertical && scope.emitter.handles(ScrollEvents.onRefresh),
             refreshing: scope.props.refreshing,
@@ -1708,7 +1824,29 @@ public final class PerigeePagerView: UIScrollView, UIScrollViewDelegate {
     private var props: PagerProps = PagerCodec.shared.initial
     private var activePage: Int = 0
     private var onPageHandler: ((Int32) -> Void)?
+    private var onProgressHandler: ((Double) -> Void)?
+    private var pagerScope: ObjectIdentifier?
     private var isProgrammaticScroll: Bool = false
+
+    /// Where the pages are, such as 1.25 a quarter of the way from the second page.
+    private var pagePosition: Double {
+        guard bounds.width > 0, bounds.height > 0 else { return Double(activePage) }
+        return Double((props.axis == .horizontal ? contentOffset.x : contentOffset.y) / pageStride())
+    }
+
+    private func publishPosition() {
+        PagerLinks.shared.publish(self, id: props.pagerId, scope: pagerScope, position: pagePosition)
+    }
+
+    public func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        publishPosition()
+        onProgressHandler?(pagePosition)
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        publishPosition()
+    }
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1738,10 +1876,17 @@ public final class PerigeePagerView: UIScrollView, UIScrollViewDelegate {
         return max(1, extent + spacing)
     }
 
-    func configure(props: PagerProps, onPage: ((Int32) -> Void)?) {
+    func configure(
+        props: PagerProps,
+        scope: ObjectIdentifier?,
+        onPage: ((Int32) -> Void)?,
+        onProgress: ((Double) -> Void)?
+    ) {
         let pageChanged = props.page != self.props.page
         self.props = props
+        pagerScope = scope
         onPageHandler = onPage
+        onProgressHandler = onProgress
         isScrollEnabled = props.userScrollEnabled
         let spacing = max(0, props.pageSpacing)
         isPagingEnabled = spacing == 0
@@ -1752,8 +1897,9 @@ public final class PerigeePagerView: UIScrollView, UIScrollViewDelegate {
         let clamped = pages.isEmpty ? max(0, Int(props.page)) : max(0, min(pages.count - 1, Int(props.page)))
         if pageChanged && clamped != activePage {
             activePage = clamped
-            scrollToPage(clamped, animated: bounds.width > 0 && bounds.height > 0)
+            scrollToPage(clamped, animated: bounds.width > 0 && bounds.height > 0 && !UIAccessibility.isReduceMotionEnabled)
         }
+        publishPosition()
         setNeedsLayout()
     }
 
@@ -1809,6 +1955,7 @@ public final class PerigeePagerView: UIScrollView, UIScrollViewDelegate {
                 contentOffset = expected
             }
         }
+        publishPosition()
     }
 
     public func scrollViewWillEndDragging(
@@ -1884,8 +2031,12 @@ public final class PagerUIKitBinding: UIKitComponentBinding {
         guard let pager = view as? PerigeePagerView else { return }
         pager.configure(
             props: scope.props,
+            scope: scope.node.surfaceID,
             onPage: scope.emitter.handles(PagerEvents.onPage)
                 ? { page in scope.emitter.emit(PagerCodec.onPage(page: page)) }
+                : nil,
+            onProgress: scope.emitter.handles(PagerEvents.onScrollProgress)
+                ? { position in scope.emitter.emit(PagerCodec.onScrollProgress(position: position)) }
                 : nil
         )
         SharedViewStyle.applyAccessibility(to: pager, shared: scope.shared, node: scope.node)
@@ -2593,6 +2744,9 @@ public final class PerigeeListView: UIScrollView, UIScrollViewDelegate {
     private var lastReportedTopPx: Int32?
     private var lastOffset: CGFloat = 0
     private var lastTimestamp: TimeInterval = 0
+    private var reporter = ScrollReporter()
+    private let requests = ScrollRequests()
+    private var motion = MotionScheme()
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -2629,12 +2783,29 @@ public final class PerigeeListView: UIScrollView, UIScrollViewDelegate {
             lastViewportSizePt = bounds.size
             emitViewportForCurrentSizeIfNeeded()
         }
+        // The rows of the message that asked for it are in place now.
+        requests.run(
+            in: self,
+            horizontal: currentProps.axis == .horizontal,
+            displayScale: 1,
+            motion: motion,
+            children: { contentContainer.subviews },
+            onEnd: { [weak self] in self?.settle() }
+        )
     }
 
     func configure(props: ListProps, scope: UIKitNodeScope<ListProps>) {
         self.currentProps = props
         self.emitter = scope.emitter
         self.scale = scope.surroundings?.scale ?? 1.0
+        motion = scope.theme.motion
+        requests.update(
+            sequence: props.scrollToSeq,
+            offset: props.scrollToY,
+            index: props.scrollToIndex,
+            animated: props.scrollAnimated
+        )
+        setNeedsLayout()
         alwaysBounceVertical = props.axis == .vertical
         alwaysBounceHorizontal = props.axis == .horizontal
         let refreshEnabled = props.axis == .vertical && (scope.emitter.handles(ListEvents.onRefresh) || props.refreshing)
@@ -2798,6 +2969,7 @@ public final class PerigeeListView: UIScrollView, UIScrollViewDelegate {
             if dy != 0 {
                 enclosingExitAlwaysTabs()?.onNestedScrollDelta(dy, scrollY: contentOffset.y)
             }
+            reporter.scrolled(self)
         }
         if let emitter, emitter.handles(ListEvents.onScroll) {
             let isVert = currentProps.axis == .vertical
@@ -2806,20 +2978,26 @@ public final class PerigeeListView: UIScrollView, UIScrollViewDelegate {
             let ch = Double(isVert ? contentSize.height : contentSize.width)
             emitter.emit(ListCodec.onScroll(offset: offset, viewportHeight: vh, contentHeight: ch))
         }
-        emitViewport(moving: isDragging || isDecelerating)
+        emitViewport(moving: isDragging || isDecelerating || requests.isGliding)
     }
 
-    public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if !decelerate && currentProps.axis == .vertical {
-            enclosingExitAlwaysTabs()?.onNestedScrollSettled(scrollY: scrollView.contentOffset.y)
+    private func settle() {
+        if currentProps.axis == .vertical {
+            enclosingExitAlwaysTabs()?.onNestedScrollSettled(scrollY: contentOffset.y)
         }
+        emitViewport(moving: false)
+        if currentProps.axis == .vertical { reporter.settled(self) }
+    }
+
+
+    public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
         if !decelerate {
-            emitViewport(moving: false)
+            settle()
         }
     }
 
     public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-        emitViewport(moving: false)
+        settle()
     }
 
     private func emitViewportForCurrentSizeIfNeeded() {
@@ -2972,8 +3150,14 @@ private func makeSegmentCompositeImage(icon: UIImage, title: String) -> UIImage 
     return img.withRenderingMode(.alwaysTemplate)
 }
 
-public final class PerigeeSegmentedView: UIView {
+public final class PerigeeSegmentedView: UIView, PagerFollower {
     public let segmentedControl = UISegmentedControl()
+    /// The selection while it follows a pager. The native one only knows whole segments.
+    private let followPill = UIView()
+    private var followed: Double?
+    private var pillColor: UIColor = .clear
+    private(set) var followedPager: String = ""
+    private(set) var pagerScope: ObjectIdentifier?
     private var options: [String] = []
     private var icons: [String] = []
     private var iconPaths: [String] = []
@@ -2988,7 +3172,47 @@ public final class PerigeeSegmentedView: UIView {
             },
             for: .valueChanged
         )
+        followPill.isHidden = true
+        followPill.isUserInteractionEnabled = false
+        followPill.layer.cornerCurve = .continuous
+        addSubview(followPill)
         addSubview(segmentedControl)
+    }
+
+    func pagerMoved(to position: Double?) {
+        followed = position
+        syncFollowedSelection()
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        PagerLinks.shared.sync(self)
+    }
+
+    private func syncFollowedSelection() {
+        let count = segmentedControl.numberOfSegments
+        guard let followed, count > 0, bounds.width > 0 else {
+            followPill.isHidden = true
+            segmentedControl.selectedSegmentTintColor = pillColor
+            return
+        }
+        let at = min(Double(count - 1), max(0, followed))
+        followPill.isHidden = false
+        followPill.backgroundColor = pillColor
+        segmentedControl.selectedSegmentTintColor = .clear
+        let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let cell = segmentedControl.frame.width / CGFloat(count)
+        let x = segmentedControl.frame.minX + cell * CGFloat(rtl ? Double(count - 1) - at : at)
+        followPill.frame = CGRect(x: x, y: segmentedControl.frame.minY, width: cell, height: segmentedControl.frame.height)
+            .insetBy(dx: 2, dy: 2)
+        followPill.layer.cornerRadius = PerigeeGlass.isLiquidGlassAvailable ? followPill.bounds.height / 2 : 7
+        // The label colors change halfway, as the pill passes from one segment to the next.
+        let nearest = Int(at.rounded())
+        if segmentedControl.selectedSegmentIndex != nearest {
+            isSyncing = true
+            segmentedControl.selectedSegmentIndex = nearest
+            isSyncing = false
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -3000,6 +3224,7 @@ public final class PerigeeSegmentedView: UIView {
         let height = min(bounds.height, max(32, bounds.height))
         let y = (bounds.height - height) / 2
         segmentedControl.frame = CGRect(x: 0, y: y, width: bounds.width, height: height)
+        if followed != nil { syncFollowedSelection() }
     }
 
     func configure(
@@ -3044,7 +3269,10 @@ public final class PerigeeSegmentedView: UIView {
         }
 
         let targetIndex = nextOptions.firstIndex(of: props.selected) ?? UISegmentedControl.noSegment
-        if segmentedControl.selectedSegmentIndex != targetIndex {
+        followedPager = props.follow
+        pagerScope = node.surfaceID
+        followed = PagerLinks.shared.position(for: self)
+        if followed == nil, segmentedControl.selectedSegmentIndex != targetIndex {
             segmentedControl.selectedSegmentIndex = targetIndex
         }
 
@@ -3056,6 +3284,7 @@ public final class PerigeeSegmentedView: UIView {
         }
 
         applyTheme(theme)
+        PagerLinks.shared.sync(self)
 
         var traits: UIAccessibilityTraits = []
         if props.disabled { traits.insert(.notEnabled) }
@@ -3078,7 +3307,8 @@ public final class PerigeeSegmentedView: UIView {
         let accentInk = theme.resolve(.accent, .ink)
         let surfaceInk = theme.resolve(.surface, .ink)
         let useAccentPill = theme.overrides(.accent)
-        segmentedControl.selectedSegmentTintColor = useAccentPill ? accent : theme.palette.tonal
+        pillColor = useAccentPill ? accent : theme.palette.tonal
+        syncFollowedSelection()
         segmentedControl.setTitleTextAttributes(
             [.foregroundColor: surfaceInk],
             for: .normal
@@ -3140,9 +3370,24 @@ public final class PerigeeProgressView: UIView {
     private let circularProgressLayer = CAShapeLayer()
     private var currentProps: ProgressProps = ProgressCodec.shared.initial
     private var currentTheme: UIKitTheme = UIKitTheme(palette: .defaultLight)
+    /// The determinate fraction on screen, on its way to the real one.
+    private lazy var shown = SpringAnimation(0, threshold: 0.001) { [weak self] in self?.show(fraction: $0) }
+
+    /// The first time on screen, the fraction grows from nothing.
+    private var wasShown = false
+
+    private func show(fraction: Double) {
+        let clamped = min(1, max(0, fraction))
+        linearProgressView.progress = Float(clamped)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        circularProgressLayer.strokeEnd = CGFloat(clamped)
+        CATransaction.commit()
+    }
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
+        circularProgressLayer.strokeEnd = 0
         addSubview(linearProgressView)
         indeterminateTrack.clipsToBounds = true
         indeterminateTrack.addSubview(indeterminateBar)
@@ -3227,6 +3472,16 @@ public final class PerigeeProgressView: UIView {
 
     public override func didMoveToWindow() {
         super.didMoveToWindow()
+        if window == nil {
+            shown.finish()
+        } else if !wasShown {
+            wasShown = true
+            let fraction = shown.target
+            if currentProps.animate && currentProps.value != nil && currentTheme.motion.animates {
+                shown.snap(to: 0)
+                shown.animate(to: fraction, currentTheme.motion.slowEffects, in: currentTheme.motion)
+            }
+        }
         syncAnimations()
     }
 
@@ -3242,9 +3497,6 @@ public final class PerigeeProgressView: UIView {
 
         let isLinear = props.variant == .linear
         let isDeterminate = props.value != nil
-        let clamped = props.value.map { v -> Float in
-            v.isFinite ? Float(max(0, min(1, v))) : 0
-        } ?? 0
 
         linearProgressView.isHidden = !(isLinear && isDeterminate)
         indeterminateTrack.isHidden = !(isLinear && !isDeterminate)
@@ -3252,13 +3504,12 @@ public final class PerigeeProgressView: UIView {
         circularTrackLayer.isHidden = !(!isLinear && isDeterminate)
         circularProgressLayer.isHidden = !(!isLinear && isDeterminate)
 
-        if isLinear && isDeterminate {
-            linearProgressView.progress = clamped
-        } else if !isLinear && isDeterminate {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            circularProgressLayer.strokeEnd = CGFloat(clamped)
-            CATransaction.commit()
+        // The next determinate value grows from nothing again.
+        let fraction = props.value.map { $0.isFinite ? max(0, min(1, $0)) : 0 } ?? 0
+        if props.animate && isDeterminate && window != nil {
+            shown.animate(to: fraction, theme.motion.slowEffects, in: theme.motion)
+        } else {
+            shown.snap(to: fraction)
         }
 
         applyTheme(theme)

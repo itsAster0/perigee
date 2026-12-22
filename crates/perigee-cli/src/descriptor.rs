@@ -284,6 +284,7 @@ struct ContainerFrameJson {
     edge_to_edge: Option<String>,
     visible: Option<String>,
     refine: Option<String>,
+    over: Option<String>,
 }
 
 enum FrameWhenJson {
@@ -1085,6 +1086,18 @@ impl Find<'_> {
                     }
                     None => None,
                 };
+                let over = match &frame.over {
+                    Some(name) => {
+                        let prop = self.prop(name, "choice", is_choice)?;
+                        if prop.effect != Effect::Geometry {
+                            return Err(format!(
+                                "`{name}` lets container chrome cover content and must have geometry effect"
+                            ));
+                        }
+                        Some(prop.id)
+                    }
+                    None => None,
+                };
                 Measure::FramedContainer(ContainerFrame {
                     metric: frame.metric.clone().into(),
                     when,
@@ -1092,6 +1105,7 @@ impl Find<'_> {
                     edge_to_edge,
                     visible,
                     refine,
+                    over,
                 })
             }
             MeasureJson::Fixed(fixed) => {

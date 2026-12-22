@@ -13,7 +13,10 @@ type Scope = owner.Scope
 
 local SHOW_FIELDS = { "when", "render" }
 local FOR_FIELDS = { "each", "key", "render" }
+local SWAP_FIELDS = { "key", "render" }
+local SWAP_OPTIONS = { "transition", "direction", "spec" }
 local CATCH_FIELDS = { "render", "fallback" }
+local DIRECTIONS: { [string]: true } = { forward = true, backward = true }
 
 -- Runs `step` whenever what it reads has changed. Failures go to the surrounding boundary.
 local function react(scope: Scope, step: () -> ())
@@ -25,10 +28,19 @@ local function react(scope: Scope, step: () -> ())
 	end)
 end
 
-local function Show(props: { read when: () -> boolean, read render: () -> Node }): Node
-	nodes.check("Show", props, SHOW_FIELDS)
+local function Show(props: {
+	read when: () -> boolean,
+	read render: () -> Node,
+	read enter: string?,
+	read exit: string?,
+	read spec: string?,
+}): Node
+	nodes.check("Show", props, SHOW_FIELDS, nodes.PRESENCE_FIELDS)
 	local when, render = props.when, props.render
 	local node, region = nodes.new()
+	region.presence = nodes.read_presence("Show", props)
+	-- What is there from the start doesn't animate in.
+	local started = false
 	local scope = region.scope
 	local shown = signals.computed(function()
 		return if when() then true else false
@@ -48,8 +60,81 @@ local function Show(props: { read when: () -> boolean, read render: () -> Node }
 			if not ok then
 				error(slot, 0)
 			end
+			slot.entering = started
+			started = true
 			nodes.fill(region, { slot })
 		end
+		started = true
+	end)
+	return node
+end
+
+-- One branch at a time, rebuilt when its key changes.
+local function Swap(props: {
+	read key: () -> any,
+	read render: (any) -> Node,
+	read transition: string?,
+	read direction: any?,
+	read spec: string?,
+}): Node
+	nodes.check("Swap", props, SWAP_FIELDS, SWAP_OPTIONS)
+	local key, render = props.key, props.render
+	local transition = props.transition or "fade"
+	nodes.one_of("Swap", "transition", transition, nodes.EFFECTS)
+	local spec = props.spec
+	if spec ~= nil then
+		nodes.one_of("Swap", "spec", spec, nodes.SPRINGS)
+	end
+	local direction = props.direction
+	local node, region = nodes.new()
+	local scope = region.scope
+	local branch: Scope?
+	local current: any
+
+	local function way(next_key: any): string
+		local found: any = direction
+		if type(found) == "function" then
+			found = signals.untrack(found)
+		end
+		if found ~= nil then
+			if type(found) ~= "string" or not DIRECTIONS[found] then
+				owner.raise("invalid_prop", "Swap · direction · expected forward or backward")
+			end
+			return found
+		end
+		-- Numbers have an order of their own.
+		if type(next_key) == "number" and type(current) == "number" and next_key < current then
+			return "backward"
+		end
+		return "forward"
+	end
+
+	react(scope, function()
+		local next_key = key()
+		if branch and rawequal(next_key, current) then
+			return
+		end
+		local entering = branch ~= nil
+		region.presence = {
+			enter = transition,
+			exit = transition,
+			spec = spec,
+			direction = way(next_key),
+		}
+		current = next_key
+		if branch then
+			owner.close(branch)
+			branch = nil
+			region.items = nodes.empty_items
+		end
+		local inner = owner.open(scope)
+		branch = inner
+		local ok, slot = nodes.build(inner, "what Swap renders", render, next_key)
+		if not ok then
+			error(slot, 0)
+		end
+		slot.entering = entering
+		nodes.fill(region, { slot })
 	end)
 	return node
 end
@@ -82,10 +167,15 @@ local function For(props: {
 	read each: () -> { any },
 	read key: (any) -> string | number,
 	read render: (item: () -> any) -> Node,
+	read enter: string?,
+	read exit: string?,
+	read spec: string?,
 }): Node
-	nodes.check("For", props, FOR_FIELDS)
+	nodes.check("For", props, FOR_FIELDS, nodes.PRESENCE_FIELDS)
 	local each, key, render = props.each, props.key, props.render
 	local node, region = nodes.new()
+	region.presence = nodes.read_presence("For", props)
+	local started = false
 	local scope = region.scope
 	local rows: { [string | number]: Row } = {}
 	local scratch_keys: { string | number } = {}
@@ -195,6 +285,7 @@ local function For(props: {
 					error(slot, 0)
 				end
 				slot.key = name
+				slot.entering = started
 				row = { scope = inner, slot = slot, item = item, set = set }
 				kept[name] = row
 			elseif not rawequal(row.item, item) then
@@ -204,6 +295,7 @@ local function For(props: {
 			end
 			order[at] = row.slot
 		end
+		started = true
 		nodes.arrange(region, order)
 	end)
 	return node
@@ -287,4 +379,4 @@ local function run_resets()
 	end
 end
 
-return { Show = Show, For = For, Catch = Catch, run_resets = run_resets }
+return { Show = Show, For = For, Swap = Swap, Catch = Catch, run_resets = run_resets }

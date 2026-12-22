@@ -229,7 +229,7 @@ open class PerigeeBoxView(context: Context) : PerigeeCanvasGroup(context), View.
     private var handlesLayout: Boolean = false
     private var lastReportedLayout: IntArray? = null
     private var isTouchPressed: Boolean = false
-    private var pressAnimator: android.animation.ValueAnimator? = null
+    private var pressSpring: ViewSpringAnimation? = null
     private var lastA11y: ViewAccessibilityMetadata? = null
 
     override fun onClick(v: View) {
@@ -258,50 +258,39 @@ open class PerigeeBoxView(context: Context) : PerigeeCanvasGroup(context), View.
     private fun animatePressedState(pressed: Boolean) {
         if (isTouchPressed == pressed) return
         isTouchPressed = pressed
-        val targetScale = if (pressed) (sharedProps.pressedScale?.toFloat() ?: 1f) else 1f
-        val targetOpacity = if (pressed) (sharedProps.pressedOpacity?.toFloat() ?: 1f) else 1f
-        val baseRadiusPx = (sharedProps.radius.toFloat() * hostDensity).coerceAtLeast(0f)
-        val targetRadiusPx = if (pressed) {
-            sharedProps.pressedRadius?.let { (it.toFloat() * hostDensity).coerceAtLeast(0f) }
-        } else {
-            null
-        }
         val hasAnimProps = sharedProps.pressedScale != null || sharedProps.pressedRadius != null || sharedProps.pressedOpacity != null
         if (!hasAnimProps) return
-        pressAnimator?.cancel()
-        val startScale = pressedScaleMultiplier
-        val startOpacity = pressedOpacityMultiplier
-        val startRadius = pressedRadiusOverridePx ?: baseRadiusPx
-        val endRadius = targetRadiusPx ?: baseRadiusPx
-        val animRadius = sharedProps.pressedRadius != null
-        val spring = motionSpecForTransition(sharedProps.transition) ?: Material3MotionScheme.ExpressiveFastSpatial
-        if (isAttachedToWindow && canRunViewAnimators()) {
-            pressAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = spring.settledDurationMs().coerceIn(90L, 260L)
-                interpolator = spring.toInterpolator()
-                addUpdateListener { anim ->
-                    val t = anim.animatedValue as Float
-                    pressedScaleMultiplier = startScale + (targetScale - startScale) * t
-                    pressedOpacityMultiplier = startOpacity + (targetOpacity - startOpacity) * t
-                    scaleX = sharedProps.scaleX.toFloat() * pressedScaleMultiplier
-                    scaleY = sharedProps.scaleY.toFloat() * pressedScaleMultiplier
-                    alpha = (sharedProps.opacity.toFloat().coerceIn(0f, 1f) * pressedOpacityMultiplier).coerceIn(0f, 1f)
-                    if (animRadius) {
-                        pressedRadiusOverridePx = if (!pressed && t >= 0.99f) null else startRadius + (endRadius - startRadius) * t
-                        invalidate()
-                    }
-                }
-                start()
-            }
+        val spring = pressSpring ?: ViewSpringAnimation(0f, 0.004f, ::applyPress).also { pressSpring = it }
+        val motion = themeScope?.motion ?: ViewMotionScheme.Default
+        val target = if (pressed) 1f else 0f
+        if (isAttachedToWindow) {
+            spring.animateTo(target, motion.spec(sharedProps.transition) ?: motion.fastSpatial)
         } else {
-            pressedScaleMultiplier = targetScale
-            pressedOpacityMultiplier = targetOpacity
-            pressedRadiusOverridePx = targetRadiusPx
-            scaleX = sharedProps.scaleX.toFloat() * pressedScaleMultiplier
-            scaleY = sharedProps.scaleY.toFloat() * pressedScaleMultiplier
-            alpha = (sharedProps.opacity.toFloat().coerceIn(0f, 1f) * pressedOpacityMultiplier).coerceIn(0f, 1f)
-            if (animRadius) invalidate()
+            spring.snapTo(target)
         }
+    }
+
+    /** Shows [amount] of the pressed look. A spring may go a little below 0 or above 1. */
+    private fun applyPress(amount: Float) {
+        fun part(pressed: Double?): Float = if (pressed == null) 1f else 1f + (pressed.toFloat() - 1f) * amount
+        pressedScaleMultiplier = part(sharedProps.pressedScale)
+        pressedOpacityMultiplier = part(sharedProps.pressedOpacity)
+        ViewMotion.press(this, sharedProps, pressedScaleMultiplier, pressedOpacityMultiplier)
+        val pressedRadius = sharedProps.pressedRadius
+        if (pressedRadius != null || pressedRadiusOverridePx != null) {
+            val base = (sharedProps.radius.toFloat() * hostDensity).coerceAtLeast(0f)
+            pressedRadiusOverridePx = if (pressedRadius == null || amount == 0f) {
+                null
+            } else {
+                (base + (pressedRadius.toFloat() * hostDensity - base) * amount).coerceAtLeast(0f)
+            }
+            invalidate()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        pressSpring?.finish()
+        super.onDetachedFromWindow()
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -352,8 +341,7 @@ open class PerigeeBoxView(context: Context) : PerigeeCanvasGroup(context), View.
 
     override fun resetForRecycle() {
         super.resetForRecycle()
-        pressAnimator?.cancel()
-        pressAnimator = null
+        pressSpring?.snapTo(0f)
         isTouchPressed = false
         boundEmitter = null
         handlesPressIn = false
@@ -567,6 +555,8 @@ class PerigeeTextView(context: Context) : View(context) {
     }
 
     internal fun resetForRecycle() {
+        rolling = null
+        roll.cancel()
         props = TextCodec.initial
         sharedProps = SharedProps()
         textEnv = null
@@ -582,8 +572,75 @@ class PerigeeTextView(context: Context) : View(context) {
         resetRecycledLayoutParams(layoutParams)
     }
 
+    // The old and the new characters while a number rolls.
+    private var rolling: RollPlan? = null
+    private val roll = ViewSpringAnimation(1f, 0.002f) { invalidate() }
+
+    private fun startRoll(from: TextProps, to: TextProps, theme: ViewTheme) {
+        rolling = if (to.roll && isAttachedToWindow && to.text.spans.size == 1 && canRunViewAnimators()) {
+            rollPlan(from.text.plain, to.text.plain)
+        } else {
+            null
+        }
+        if (rolling == null) {
+            roll.snapQuietly(1f)
+            return
+        }
+        roll.snapQuietly(0f)
+        roll.animateTo(1f, theme.motion.defaultSpatial)
+    }
+
+    /** Draws [layout] with its changed characters on their way. Returns false when it can't. */
+    private fun drawRoll(canvas: Canvas, layout: Layout): Boolean {
+        val plan = rolling ?: return false
+        if (!roll.isRunning || layout.lineCount != 1 || layout.getEllipsisCount(0) > 0) return false
+        val text = layout.text
+        val top = layout.getLineTop(0).toFloat()
+        val bottom = layout.getLineBottom(0).toFloat()
+        val baseline = layout.getLineBaseline(0).toFloat()
+        val reach = (bottom - top) * plan.direction
+        val progress = roll.value
+        val shown = progress.coerceIn(0f, 1f)
+        val paint = layout.paint
+        val ink = paint.color
+        val inkAlpha = paint.alpha
+
+        fun edge(index: Int): Float =
+            if (index < text.length) layout.getPrimaryHorizontal(index) else layout.getLineRight(0)
+
+        val save = canvas.save()
+        for (glyph in plan.changed) {
+            if (glyph.index >= text.length) continue
+            canvas.clipOutRect(edge(glyph.index), top, edge(glyph.index + 1), bottom)
+        }
+        layout.draw(canvas)
+        canvas.restoreToCount(save)
+
+        canvas.save()
+        canvas.clipRect(0f, top, width.toFloat(), bottom)
+        for (glyph in plan.changed) {
+            if (glyph.index >= text.length) continue
+            val left = edge(glyph.index)
+            paint.alpha = (inkAlpha * shown).toInt()
+            canvas.drawText(text, glyph.index, glyph.index + 1, left, baseline + reach * (1f - progress), paint)
+            val old = glyph.from?.toString() ?: continue
+            val inset = (edge(glyph.index + 1) - left - paint.measureText(old)) / 2f
+            paint.alpha = (inkAlpha * (1f - shown)).toInt()
+            canvas.drawText(old, left + inset, baseline - reach * progress, paint)
+        }
+        canvas.restoreToCount(save)
+        paint.color = ink
+        return true
+    }
+
+    override fun onDetachedFromWindow() {
+        roll.finish()
+        super.onDetachedFromWindow()
+    }
+
     fun bindText(node: ViewNodeScope<TextProps>) {
         val nextProps = node.props
+        if (nextProps.text != props.text || !nextProps.roll) startRoll(props, nextProps, node.theme)
         val nextEnv = node.textEnvironment
         val nextRtl = node.rtl
         val geometryChanged = props.text != nextProps.text ||
@@ -663,7 +720,7 @@ class PerigeeTextView(context: Context) : View(context) {
         if (layout != null) {
             val ink = themeScope.resolve(props.color ?: DEFAULT_INK)
             layout.paint.color = ink
-            layout.draw(canvas)
+            if (!drawRoll(canvas, layout)) layout.draw(canvas)
         }
 
         if (save >= 0) {
@@ -841,8 +898,11 @@ internal object ViewTextBinding : ViewComponentBinding<TextProps> {
 
     override val drawsInline: Boolean get() = true
 
-    override fun inlineDrawing(node: ViewNodeScope<TextProps>, previous: ViewInlineDrawing?): ViewInlineDrawing =
-        (previous as? TextInlineDrawing)?.also { it.invalidate() } ?: TextInlineDrawing(node)
+    override fun inlineDrawing(node: ViewNodeScope<TextProps>, previous: ViewInlineDrawing?): ViewInlineDrawing? {
+        // Rolling digits redraw themselves, so they need a View.
+        if (node.props.roll) return null
+        return (previous as? TextInlineDrawing)?.also { it.invalidate() } ?: TextInlineDrawing(node)
+    }
 
     override val recycleLimit: Int get() = 64
 
@@ -1134,6 +1194,65 @@ open class PerigeeScrollView(
     private var onScrollCallback: ((Double, Double, Double, Double) -> Unit)? = null
     private var lastScrollSeq: Int = 0
 
+    // Programmatic scrolling: a request waits for the layout of the message it came with.
+    private var scrollSeq: Int = 0
+    private var scrollRequest: ViewScrollRequest? = null
+    private val glide = ViewSpringAnimation(0f, 0.5f) { at ->
+        val offset = at.roundToInt()
+        if (scrollAxis == ScrollAxis.Horizontal) {
+            scrollTo(offset.coerceIn(0, maxScrollX()), 0)
+        } else {
+            scrollTo(0, offset.coerceIn(0, maxScrollY()))
+        }
+    }
+
+    protected fun requestScroll(seq: Int, offset: Double?, index: Int?, animated: Boolean) {
+        if (seq == scrollSeq) return
+        // The first request only says where the content starts.
+        val jumps = scrollSeq == 0 && contentGroup.childCount == 0
+        scrollSeq = seq
+        if (seq == 0 || (offset == null && index == null)) return
+        scrollRequest = ViewScrollRequest(offset, index, animated && !jumps)
+        requestLayout()
+    }
+
+    private fun runScrollRequest() {
+        val request = scrollRequest ?: return
+        if (width <= 0 || height <= 0) return
+        scrollRequest = null
+        val horizontal = scrollAxis == ScrollAxis.Horizontal
+        val wanted = request.index?.let(::childOffset)
+            ?: request.offset?.let { (it * hostDensity).roundToInt() }
+            ?: return
+        val target = wanted.coerceIn(0, if (horizontal) maxScrollX() else maxScrollY())
+        if (!scroller.isFinished) scroller.abortAnimation()
+        glide.cancel()
+        val from = if (horizontal) scrollX else scrollY
+        if (request.animated && isAttachedToWindow && canRunViewAnimators()) {
+            glide.snapQuietly(from.toFloat())
+            // Content must not swing past its target.
+            val stiffness = (themeScope?.motion ?: ViewMotionScheme.Default).defaultSpatial.stiffness
+            glide.animateTo(target.toFloat(), Material3SpringSpec(1f, stiffness))
+        } else {
+            scrollTo(if (horizontal) target else 0, if (horizontal) 0 else target)
+            onScrollPositionChanged(moving = false)
+        }
+    }
+
+    /** Where the child at [index] starts, looking through one wrapper as sticky children do. */
+    private fun childOffset(index: Int): Int? {
+        val horizontal = scrollAxis == ScrollAxis.Horizontal
+        val wrapper = (contentGroup.getChildAt(0) as? PerigeeCanvasGroup)?.takeIf { contentGroup.childCount == 1 }
+        val container = wrapper ?: contentGroup
+        val origin = if (wrapper == null) 0 else if (horizontal) wrapper.left else wrapper.top
+        container.inlineChildren?.let { nodes ->
+            val rect = nodes.getOrNull(index)?.place?.rect ?: return null
+            return origin + if (horizontal) rect.x else rect.y
+        }
+        val child = container.getChildAt(index) ?: return null
+        return origin + if (horizontal) child.left else child.top
+    }
+
     // Pull-to-refresh state (M3 Expressive PullToRefreshDefaults.LoadingIndicator: 48dp contained
     // morphing LoadingIndicator, 80dp threshold, 0.5 drag multiplier, overshoot tension, threshold
     // haptic, programmatic refreshing support, and spring scale-out).
@@ -1211,6 +1330,7 @@ open class PerigeeScrollView(
             lastScrollSeq = node.props.scrollSeq
             applyScrollCommand(node.props.scrollCommand, estimatedItemExtentDp = null)
         }
+        requestScroll(node.props.scrollToSeq, node.props.scrollToY, node.props.scrollToIndex, node.props.scrollAnimated)
     }
 
     protected fun applyScrollCommand(raw: String, estimatedItemExtentDp: Double?) {
@@ -1249,6 +1369,7 @@ open class PerigeeScrollView(
             }
         }
         if (!scroller.isFinished) scroller.abortAnimation()
+        glide.cancel()
         if (cmd.animated && isAttachedToWindow && canRunViewAnimators()) {
             val dx = targetX - scrollX
             val dy = targetY - scrollY
@@ -1412,6 +1533,7 @@ open class PerigeeScrollView(
         refreshTransitionAnimator?.cancel()
         refreshTransitionAnimator = null
         stopRefreshMorph()
+        glide.cancel()
         super.onDetachedFromWindow()
     }
 
@@ -1499,6 +1621,7 @@ open class PerigeeScrollView(
         val ch = (contentHeightPx + safeAreaExtraBottomPx()).coerceAtLeast(h)
         contentGroup.layout(0, 0, cw, ch)
         clampScrollOffset()
+        runScrollRequest()
         applyStickyOffsets()
         flushDeferredTextViewsIfNeeded()
     }
@@ -1508,7 +1631,9 @@ open class PerigeeScrollView(
         applyStickyOffsets()
         if (scrollAxis == ScrollAxis.Vertical && t != oldt) {
             findEnclosingExitAlwaysTabs()?.onNestedScrollDelta((t - oldt).toFloat(), t)
+            forEachScrollObserver(this) { it.onContentScrolled(t - oldt, t) }
         }
+        if (glide.isRunning) onScrollPositionChanged(moving = true)
         val cb = onScrollCallback
         if (cb != null && (l != oldl || t != oldt)) {
             val scale = hostDensity.coerceAtLeast(0.01f).toDouble()
@@ -1582,6 +1707,7 @@ open class PerigeeScrollView(
         when (ev.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 if (!scroller.isFinished) scroller.abortAnimation()
+                glide.cancel()
                 lastTouchX = ev.x
                 lastTouchY = ev.y
                 dragging = false
@@ -1729,6 +1855,7 @@ open class PerigeeScrollView(
         flushDeferredTextViewsIfNeeded()
         if (!moving && scrollAxis == ScrollAxis.Vertical) {
             findEnclosingExitAlwaysTabs()?.onNestedScrollSettled(scrollY)
+            forEachScrollObserver(this) { it.onContentSettled(scrollY) }
         }
     }
 
@@ -1900,6 +2027,8 @@ internal fun parseScrollCommand(raw: String): ParsedScrollCommand? {
     return ParsedScrollCommand(kind, value, animated)
 }
 
+internal class ViewScrollRequest(val offset: Double?, val index: Int?, val animated: Boolean)
+
 internal fun parseStickyIndices(raw: String): Set<Int> {
     if (raw.isBlank()) return emptySet()
     val out = LinkedHashSet<Int>()
@@ -2019,6 +2148,33 @@ class PerigeePagerView(
     private var activePage: Int = 0
     private var hasLaidOut: Boolean = false
     private var onPageCallback: ((Int) -> Unit)? = null
+    private var onProgressCallback: ((Double) -> Unit)? = null
+
+    private fun pagePosition(): Float {
+        val offset = if (props.axis == PagerAxis.Horizontal) scrollX else scrollY
+        return if (hasLaidOut) offset.toFloat() / pageStridePx() else activePage.toFloat()
+    }
+
+    private fun publishPosition() = ViewPagerLinks.publish(this, props.pagerId, pagePosition())
+
+    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+        super.onScrollChanged(l, t, oldl, oldt)
+        publishPosition()
+        onProgressCallback?.invoke(pagePosition().toDouble())
+        if (props.axis == PagerAxis.Horizontal && l != oldl && width > 0) {
+            findEnclosingLinkedTabs()?.onLinkedPagerScrolled(fractionalPage())
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        publishPosition()
+    }
+
+    override fun onDetachedFromWindow() {
+        ViewPagerLinks.forget(this)
+        super.onDetachedFromWindow()
+    }
 
     init {
         setWillNotDraw(false)
@@ -2039,6 +2195,11 @@ class PerigeePagerView(
         } else {
             null
         }
+        onProgressCallback = if (node.emitter.handles(PagerCodec.ON_SCROLL_PROGRESS)) {
+            { position -> node.emit(PagerCodec.onScrollProgress(position)) }
+        } else {
+            null
+        }
         val targetAlpha = sharedProps.opacity.toFloat().coerceIn(0f, 1f)
         if (alpha != targetAlpha) alpha = targetAlpha
         applyViewAccessibility(this, resolveAccessibilityMetadata(sharedProps, density = node.density))
@@ -2053,6 +2214,7 @@ class PerigeePagerView(
                 snapToPage(clamped, animate = pageChanged, notify = false)
             }
         }
+        publishPosition()
         invalidate()
     }
 
@@ -2104,13 +2266,6 @@ class PerigeePagerView(
         return null
     }
 
-    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
-        super.onScrollChanged(l, t, oldl, oldt)
-        if (props.axis == PagerAxis.Horizontal && l != oldl && width > 0) {
-            findEnclosingLinkedTabs()?.onLinkedPagerScrolled(fractionalPage())
-        }
-    }
-
     private fun snapToPage(target: Int, animate: Boolean, notify: Boolean) {
         val count = contentGroup.childCount
         val clamped = if (count > 0) target.coerceIn(0, count - 1) else 0
@@ -2120,7 +2275,7 @@ class PerigeePagerView(
         val tx = if (props.axis == PagerAxis.Horizontal) offset else 0
         val ty = if (props.axis == PagerAxis.Vertical) offset else 0
         if (!scroller.isFinished) scroller.abortAnimation()
-        if (animate && isAttachedToWindow) {
+        if (animate && isAttachedToWindow && canRunViewAnimators()) {
             scroller.startScroll(scrollX, scrollY, tx - scrollX, ty - scrollY, 260)
             postInvalidateOnAnimation()
         } else {
@@ -2172,6 +2327,7 @@ class PerigeePagerView(
                 scrollTo(tx, ty)
             }
         }
+        publishPosition()
     }
 
     override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {

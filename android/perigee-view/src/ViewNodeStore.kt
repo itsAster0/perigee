@@ -7,11 +7,13 @@ import dev.perigee.api.EventPayload
 import dev.perigee.api.NodeRecord
 import dev.perigee.api.Op
 import dev.perigee.api.PackedPlaces
+import dev.perigee.api.PresenceEffect
 import dev.perigee.api.PropValue
 import dev.perigee.api.PxRect
 import dev.perigee.api.PxSize
 import dev.perigee.api.SchemaException
 import dev.perigee.api.SharedProps
+import dev.perigee.api.SwapDirection
 import dev.perigee.api.ToRenderer
 
 /** Sends user events from one node to the binding generation that was live when it happened. */
@@ -138,6 +140,12 @@ internal sealed class ViewRefusal(message: String) : Exception(message) {
     class Incompatible(message: String) : ViewRefusal(message)
 }
 
+/** A branch that leaves, and the direction of the swap that replaces it. */
+internal class ViewLeaving(val node: ViewNode, val direction: SwapDirection)
+
+/** The branches that come and go with motion in one message. */
+internal class ViewPresenceChanges(val entering: List<ViewNode>, val leaving: List<ViewLeaving>)
+
 /**
  * Bridge between [ViewNodeStore] and either a real Android [PerigeeViewSurface] or a headless
  * recording test adapter. Receives only incremental mutations for touched nodes.
@@ -165,6 +173,9 @@ internal interface ViewMountAdapter {
         revision: Long,
     )
     fun onPaletteOnlyUpdate(nodes: Collection<ViewNode>)
+
+    /** Branches that arrive or leave with motion. Comes before any of their Views change. */
+    fun onPresence(changes: ViewPresenceChanges) = Unit
     fun onNodeRemoved(node: ViewNode)
     fun onCleared(nodes: List<ViewNode>)
 }
@@ -588,6 +599,7 @@ internal class ViewNodeStore(
             return@viewTraceSection Changes(emptyList(), emptyList(), emptyList())
         }
 
+        var presence: ViewPresenceChanges? = null
         var created: HashMap<Long, ViewNode>? = null
         var connected: ArrayList<ViewNode>? = null
         var disconnected: ArrayList<ViewNode>? = null
@@ -627,6 +639,8 @@ internal class ViewNodeStore(
             }
         }
 
+        if (mountAdapter != null) presence = presenceChanges(staged, connected)
+
         fun resolveNode(id: Long): ViewNode = created?.get(id) ?: nodes.getValue(id)
 
         val touchedParents = HashSet<Long>()
@@ -660,7 +674,7 @@ internal class ViewNodeStore(
                 draft.place.measureRev != node.place.measureRev
             val emitterChanged = nextEmitter !== node.emitter
 
-            if (draft.shared.scopes.isNotEmpty() || node.shared.scopes.isNotEmpty()) {
+            if (!themesNothing(draft.shared) || !themesNothing(node.shared)) {
                 hasThemeScopes = true
                 needsThemePropagation = true
             }
@@ -851,6 +865,7 @@ internal class ViewNodeStore(
         }
 
         // Drive retained platform Views incrementally.
+        presence?.let { mountAdapter?.onPresence(it) }
         disconnected?.forEach { old -> mountAdapter?.onNodeRemoved(old) }
         connected?.forEach { added -> mountAdapter?.onNodeCreated(added) }
         if (geometryChanged && !staged.isSnapshot) {
@@ -911,6 +926,29 @@ internal class ViewNodeStore(
 
     private var hasThemeScopes: Boolean = false
 
+    private fun themesNothing(shared: SharedProps): Boolean =
+        shared.scopes.isEmpty() && shared.motion.springs.isEmpty()
+
+    /** The branches that come and go with motion in this message. A snapshot only restores. */
+    private fun presenceChanges(staged: Staged, connected: List<ViewNode>?): ViewPresenceChanges? {
+        if (staged.isSnapshot) return null
+        val entering = connected?.filter { it.shared.motion.enter != PresenceEffect.None }.orEmpty()
+        val leaving = if (!staged.hasRemoved) {
+            emptyList()
+        } else {
+            staged.removed.mapNotNull { id ->
+                val node = nodes[id] ?: return@mapNotNull null
+                // What was inside a branch leaves with its picture.
+                if (node.shared.motion.exit == PresenceEffect.None || node.parent in staged.removed) return@mapNotNull null
+                // A swap's new branch knows which way the change goes.
+                val direction = entering.firstOrNull { staged.drafts[it.id]?.parent == node.parent }
+                    ?.shared?.motion?.swapDirection ?: SwapDirection.None
+                ViewLeaving(node, direction)
+            }
+        }
+        return if (entering.isEmpty() && leaving.isEmpty()) null else ViewPresenceChanges(entering, leaving)
+    }
+
     private fun propagateThemes(
         list: List<ViewNode>,
         parentTheme: ViewTheme,
@@ -921,11 +959,11 @@ internal class ViewNodeStore(
     ) {
         for (i in list.indices) {
             val node = list[i]
-            val effective = if (node.shared.scopes.isEmpty()) {
+            val effective = if (themesNothing(node.shared)) {
                 parentTheme
             } else {
                 onScopeSeen()
-                parentTheme.nested(node.shared.scopes)
+                parentTheme.nested(node.shared)
             }
             node.theme = effective
             node.textEnvironment = textEnv

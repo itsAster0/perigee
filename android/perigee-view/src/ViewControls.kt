@@ -903,23 +903,7 @@ internal class PerigeeListContentGroup(context: Context) : PerigeeCanvasGroup(co
             val adjY = if (horiz) r.y else r.y + origin
             val left = if (rtl) parentWidth - adjX - cw else adjX
             val top = adjY
-            val right = left + cw
-            val bottom = top + ch
-            if (child.isLayoutRequested || child.width != cw || child.height != ch) {
-                if (child.isLayoutRequested ||
-                    child.left != left ||
-                    child.top != top ||
-                    child.right != right ||
-                    child.bottom != bottom
-                ) {
-                    child.layout(left, top, right, bottom)
-                }
-            } else {
-                val dx = left - child.left
-                val dy = top - child.top
-                if (dx != 0) child.offsetLeftAndRight(dx)
-                if (dy != 0) child.offsetTopAndBottom(dy)
-            }
+            placeChild(child, lp, left, top, cw, ch)
         }
     }
 }
@@ -977,6 +961,7 @@ class PerigeeListView(context: Context) : PerigeeScrollView(context, PerigeeList
             lastListScrollSeq = props.scrollSeq
             applyScrollCommand(props.scrollCommand, estimatedItemExtentDp = props.estimatedRowHeight)
         }
+        requestScroll(props.scrollToSeq, props.scrollToY, props.scrollToIndex, props.scrollAnimated)
     }
 
     override fun onScrollPositionChanged(moving: Boolean) {

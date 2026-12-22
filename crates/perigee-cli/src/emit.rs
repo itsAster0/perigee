@@ -297,13 +297,14 @@ fn rust_measure(measure: &Measure) -> String {
         Measure::Container => "Measure::Container".to_owned(),
         Measure::Overlay => "Measure::Overlay".to_owned(),
         Measure::FramedContainer(frame) => format!(
-            "Measure::FramedContainer(ContainerFrame {{ metric: {:?}.into(), when: {}, by: {}, edge_to_edge: {}, visible: {}, refine: {} }})",
+            "Measure::FramedContainer(ContainerFrame {{ metric: {:?}.into(), when: {}, by: {}, edge_to_edge: {}, visible: {}, refine: {}, over: {} }})",
             frame.metric,
             rust_frame_when(&frame.when),
             rust_id(frame.by),
             rust_id(frame.edge_to_edge),
             rust_id(frame.visible),
             rust_id(frame.refine),
+            rust_id(frame.over),
         ),
         Measure::Fixed(metric) => format!("Measure::Fixed({metric:?}.into())"),
         Measure::FixedBy { metric, by } => format!(

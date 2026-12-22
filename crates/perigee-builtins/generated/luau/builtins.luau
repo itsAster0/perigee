@@ -67,6 +67,10 @@ export type AppBarStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A top app bar: small, or a medium or large flexible bar with the title below its actions.
@@ -156,6 +160,10 @@ export type BadgeStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- Material 3 notification badge (dot or numeric/text pill).
@@ -224,6 +232,10 @@ export type BottomAppBarStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- Material 3 bottom app bar hosting leading icon actions and an optional trailing FAB.
@@ -366,6 +378,10 @@ export type ButtonGroupStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A row of buttons. Connected groups join their buttons; with overflow, buttons that don't fit move behind a menu button.
@@ -435,6 +451,10 @@ export type CanvasStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A vector drawing primitive rendering SVG paths with fill, linear gradients, dashed/trimmed strokes, and progress animation.
@@ -538,6 +558,10 @@ export type CardStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- Material 3 Expressive surface card (elevated, filled, or outlined) with optional press interaction.
@@ -619,6 +643,10 @@ export type CarouselStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- Material 3 Expressive horizontally snapping multi-browse carousel container.
@@ -685,6 +713,10 @@ export type CheckboxStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A native tri-state checkbox supporting off, on, and mixed (indeterminate) states.
@@ -755,6 +787,10 @@ export type ChipStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A compact assist, filter, input, or suggestion chip.
@@ -838,6 +874,10 @@ export type DialogStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A native modal dialog overlay.
@@ -905,6 +945,10 @@ export type DividerStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- Material 3 horizontal or vertical hairline separator.
@@ -971,6 +1015,10 @@ export type FabStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A floating action button in small, baseline (56), medium (80), large (96), or extended form.
@@ -1099,6 +1147,10 @@ export type FloatingToolbarStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A floating pill toolbar, or a docked bar, for contextual actions.
@@ -1168,6 +1220,10 @@ export type IconStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A native vector symbol icon drawn with zero external icon font dependencies.
@@ -1238,6 +1294,10 @@ export type IconButtonStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A 48dp touch-target native icon button in standard, filled, tonal, or outlined form.
@@ -1306,6 +1366,10 @@ export type ImageStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A native image from an app asset, a URI or a stored file.
@@ -1389,6 +1453,10 @@ export type ListStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A virtualized scrollable list. The platform owns scrolling.
@@ -1415,6 +1483,14 @@ export type ListProps = {
 	read scroll_command: component.Value<string?>?,
 	-- Monotonic sequence counter triggering scroll_command.
 	read scroll_seq: component.Value<number?>?,
+	-- Offset along the scroll axis that the next `scroll_to_seq` goes to.
+	read scroll_to_y: component.Value<number?>?,
+	-- 0-based mounted row that the next `scroll_to_seq` brings to the leading edge. Wins over `scroll_to_y`.
+	read scroll_to_index: component.Value<number?>?,
+	-- Advance to scroll once. A value above zero on mount places the content without animating.
+	read scroll_to_seq: component.Value<number?>?,
+	-- Whether a programmatic scroll glides or jumps.
+	read scroll_animated: component.Value<boolean?>?,
 	read on_viewport: (({ read top_px: (number), read height_px: (number), read velocity: (number), read density: (number)?, read overscan: (number)?, read scroll_revision: (number)?, read cross_px: (number)? }) -> ())?,
 	read on_refresh: (() -> ())?,
 	read on_scroll: (({ read offset: (number), read viewport_height: (number), read content_height: (number) }) -> ())?,
@@ -1476,6 +1552,10 @@ export type ListItemStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- Material 3 Expressive list row with headline, optional overline/supporting text, leading/trailing icons, and selection state.
@@ -1547,6 +1627,10 @@ export type LoadingIndicatorStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- An expressive morphing loading indicator with optional tonal container.
@@ -1613,6 +1697,10 @@ export type MenuStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A native modal action menu overlay.
@@ -1699,6 +1787,10 @@ export type NavRailStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- An adaptive side navigation rail container with collapsed and expanded modes.
@@ -1785,6 +1877,10 @@ export type NavigationDrawerStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- Material 3 modal navigation drawer overlay with destination items and scrim dismissal.
@@ -1871,6 +1967,10 @@ export type OverlayStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- An anchored or scrim-backed overlay/portal surface for popovers, tooltips, and custom modals.
@@ -1961,6 +2061,10 @@ export type PagerStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A native paged swipe container snapping between sibling pages.
@@ -1973,7 +2077,10 @@ export type PagerProps = {
 	read page_spacing: component.Value<number?>?,
 	-- Paging direction (horizontal by default).
 	read axis: component.Value<("vertical" | "horizontal")?>?,
+	-- Name that `follow` on Tabs or Segmented refers to, unique on the surface.
+	read pager_id: component.Value<string?>?,
 	read on_page: (({ read page: (number) }) -> ())?,
+	read on_scroll_progress: (({ read position: (number) }) -> ())?,
 	read style: component.Value<PagerStyle>?,
 	read a11y: component.Value<A11y>?,
 	read [number]: component.Node,
@@ -2032,6 +2139,10 @@ export type PdfStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A native vertically paged PDF viewer with pinch zoom (Android PdfRenderer / iOS PDFKit).
@@ -2104,6 +2215,10 @@ export type PickerStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A native date or time picker control.
@@ -2174,6 +2289,10 @@ export type ProgressStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A native determinate or indeterminate linear or circular progress indicator.
@@ -2253,6 +2372,10 @@ export type RadioStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A native single-selection radio button.
@@ -2333,6 +2456,10 @@ export type ScreenStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A navigation screen with native top bar chrome.
@@ -2418,6 +2545,10 @@ export type ScrollStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- Scrolls its children along one axis. The platform owns the offset.
@@ -2433,6 +2564,14 @@ export type ScrollProps = {
 	read scroll_command: component.Value<string?>?,
 	-- Monotonic sequence counter triggering scroll_command.
 	read scroll_seq: component.Value<number?>?,
+	-- Offset along the scroll axis that the next `scroll_to_seq` goes to.
+	read scroll_to_y: component.Value<number?>?,
+	-- 0-based child that the next `scroll_to_seq` brings to the leading edge. Wins over `scroll_to_y`.
+	read scroll_to_index: component.Value<number?>?,
+	-- Advance to scroll once. A value above zero on mount places the content without animating.
+	read scroll_to_seq: component.Value<number?>?,
+	-- Whether a programmatic scroll glides or jumps.
+	read scroll_animated: component.Value<boolean?>?,
 	read on_refresh: (() -> ())?,
 	read on_scroll: (({ read x: (number), read y: (number), read dx: (number), read dy: (number), read viewport_height: (number)?, read content_height: (number)? }) -> ())?,
 	read style: component.Value<ScrollStyle>?,
@@ -2493,6 +2632,10 @@ export type SearchBarStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A native pill search field with leading search icon and clear action.
@@ -2562,6 +2705,10 @@ export type SegmentedStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A native segmented or connected single-choice control.
@@ -2579,6 +2726,8 @@ export type SegmentedProps = {
 	read show_check: component.Value<boolean?>?,
 	-- Optional pipe-delimited inline SVG path data aligned with icons for pack-defined vector icons.
 	read icon_paths: component.Value<string?>?,
+	-- The `pager_id` of a Pager whose drag moves the selection indicator natively.
+	read follow: component.Value<string?>?,
 	read on_change: (({ read value: (string), read index: (number) }) -> ())?,
 	read style: component.Value<SegmentedStyle>?,
 	read a11y: component.Value<A11y>?,
@@ -2651,6 +2800,10 @@ export type SheetStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A native modal bottom sheet with detents.
@@ -2781,6 +2934,10 @@ export type SnackbarStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A transient floating status bar with an optional action.
@@ -2849,6 +3006,10 @@ export type SplitButtonStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A connected primary action button paired with a trailing menu toggle button.
@@ -2935,6 +3096,10 @@ export type StackStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A native navigation stack with predictive back support.
@@ -3062,6 +3227,10 @@ export type TabsStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A native bottom navigation tab container.
@@ -3085,6 +3254,10 @@ export type TabsProps = {
 	read link_pager: component.Value<boolean?>?,
 	-- Controls whether the tab bar stays fixed or tracks descendant vertical scroll 1:1 and snaps at 50%.
 	read bar_scroll: component.Value<("fixed" | "exit_always")?>?,
+	-- The `pager_id` of a Pager whose drag moves the selection indicator natively.
+	read follow: component.Value<string?>?,
+	-- `follow` slides the bar with the finger as the selected content scrolls, then settles shown or hidden. The bar then covers the content instead of reserving its height, so end the content with room for it.
+	read hide_on_scroll: component.Value<("none" | "follow")?>?,
 	-- Fires when any tab is tapped, including the already-selected tab (reselect).
 	read on_select: (({ read tab: (string) }) -> ())?,
 	-- Fires when a tab is long-pressed (cancelled by drag/slop, suppressing on_select).
@@ -3147,6 +3320,10 @@ export type TextStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A string, or spans with their own styles.
@@ -3172,6 +3349,8 @@ export type TextProps = {
 	read emphasized: component.Value<boolean?>?,
 	-- Uses fixed-width tabular numerals (`tnum`) for aligned counters and clocks.
 	read tabular_nums: component.Value<boolean?>?,
+	-- Rolls changed digits up or down by the direction the number moved.
+	read roll: component.Value<boolean?>?,
 	read style: component.Value<TextStyle>?,
 	read a11y: component.Value<A11y>?,
 }
@@ -3229,6 +3408,10 @@ export type TextInputStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A native text editor that owns composition, cursor and selection.
@@ -3323,6 +3506,10 @@ export type TooltipStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- Material 3 plain or rich tooltip overlay.
@@ -3406,6 +3593,10 @@ export type ViewStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A box that lays out its children in a row or a column.
@@ -3486,6 +3677,10 @@ export type WebStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- A native embedded web view with pre-load cookie injection, navigation events, and download handoff.
@@ -3575,6 +3770,10 @@ local _style_0: { [string]: { number } } = {
 	pressed_scale = { 33305 },
 	pressed_radius = { 33306 },
 	pressed_opacity = { 33307 },
+	transition_repeat = { 33328 },
+	transition_layout = { 33329 },
+	pulse_key = { 33330 },
+	pulse = { 33331 },
 }
 table.freeze(_style_0)
 local _style_1: { [string]: { number } } = {
@@ -3670,6 +3869,10 @@ local _style_2: { [string]: { number } } = {
 	pressed_scale = { 33305 },
 	pressed_radius = { 33306 },
 	pressed_opacity = { 33307 },
+	transition_repeat = { 33328 },
+	transition_layout = { 33329 },
+	pulse_key = { 33330 },
+	pulse = { 33331 },
 }
 table.freeze(_style_2)
 
@@ -3985,7 +4188,7 @@ return table.freeze({
 	}) :: (ImageProps) -> component.Node,
 	List = component.define({
 		name = "@perigee/list",
-		fingerprint = "7ff9c382c905f21a",
+		fingerprint = "3bbfa58e1e3692d4",
 		children = "many",
 		props = {
 			estimated_row_height = { 1 },
@@ -4000,6 +4203,10 @@ return table.freeze({
 			sticky_indices = { 10 },
 			scroll_command = { 11 },
 			scroll_seq = { 12 },
+			scroll_to_y = { 13 },
+			scroll_to_index = { 14 },
+			scroll_to_seq = { 15 },
+			scroll_animated = { 16 },
 		},
 		required = {  },
 		style = _style_2,
@@ -4107,18 +4314,19 @@ return table.freeze({
 	}) :: (OverlayProps) -> component.Node,
 	Pager = component.define({
 		name = "@perigee/pager",
-		fingerprint = "7fddca7555b7126d",
+		fingerprint = "4c5b59f3d64ef8e6",
 		children = "many",
 		props = {
 			page = { 1 },
 			user_scroll_enabled = { 2 },
 			page_spacing = { 3 },
 			axis = { 4 },
+			pager_id = { 5 },
 		},
 		required = {  },
 		style = _style_2,
 		a11y = _a11y,
-		events = { on_page = 1 },
+		events = { on_page = 1, on_scroll_progress = 2 },
 	}) :: (PagerProps) -> component.Node,
 	Pdf = component.define({
 		name = "@perigee/pdf",
@@ -4206,7 +4414,7 @@ return table.freeze({
 	}) :: (ScreenProps) -> component.Node,
 	Scroll = component.define({
 		name = "@perigee/scroll",
-		fingerprint = "1e43fd9c3799ab4a",
+		fingerprint = "7262d730189adfdb",
 		children = "many",
 		props = {
 			axis = { 1 },
@@ -4215,6 +4423,10 @@ return table.freeze({
 			sticky_indices = { 4 },
 			scroll_command = { 5 },
 			scroll_seq = { 6 },
+			scroll_to_y = { 7 },
+			scroll_to_index = { 8 },
+			scroll_to_seq = { 9 },
+			scroll_animated = { 10 },
 		},
 		required = {  },
 		style = _style_2,
@@ -4238,7 +4450,7 @@ return table.freeze({
 	}) :: (SearchBarProps) -> component.Node,
 	Segmented = component.define({
 		name = "@perigee/segmented",
-		fingerprint = "43aba1d72ee06e08",
+		fingerprint = "6b9776a1032ac150",
 		children = "none",
 		props = {
 			options = { 1 },
@@ -4248,6 +4460,7 @@ return table.freeze({
 			icons = { 5 },
 			show_check = { 6 },
 			icon_paths = { 7 },
+			follow = { 8 },
 		},
 		required = { "options" },
 		style = _style_0,
@@ -4361,7 +4574,7 @@ return table.freeze({
 	}) :: (SwitchProps) -> component.Node,
 	Tabs = component.define({
 		name = "@perigee/tabs",
-		fingerprint = "1ac1773df3422cb8",
+		fingerprint = "673b23480549c95c",
 		children = "many",
 		props = {
 			selected = { 1 },
@@ -4374,6 +4587,8 @@ return table.freeze({
 			icon_paths = { 8 },
 			link_pager = { 9 },
 			bar_scroll = { 10 },
+			follow = { 11 },
+			hide_on_scroll = { 12 },
 		},
 		required = {  },
 		style = _style_2,
@@ -4382,7 +4597,7 @@ return table.freeze({
 	}) :: (TabsProps) -> component.Node,
 	Text = component.define({
 		name = "@perigee/text",
-		fingerprint = "33ac9f1e502df1db",
+		fingerprint = "2eb7489ebde30847",
 		children = "none",
 		props = {
 			text = { 1 },
@@ -4398,6 +4613,7 @@ return table.freeze({
 			ellipsis = { 11 },
 			emphasized = { 12 },
 			tabular_nums = { 13 },
+			roll = { 14 },
 		},
 		required = { "text" },
 		style = _style_0,

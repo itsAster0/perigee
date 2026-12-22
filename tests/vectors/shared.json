@@ -342,6 +342,30 @@
     "name": "pressed_opacity"
   },
   {
+    "group": "decoration",
+    "id": 33328,
+    "kind": "one of its choices",
+    "name": "transition_repeat"
+  },
+  {
+    "group": "decoration",
+    "id": 33329,
+    "kind": "one of its choices",
+    "name": "transition_layout"
+  },
+  {
+    "group": "decoration",
+    "id": 33330,
+    "kind": "string",
+    "name": "pulse_key"
+  },
+  {
+    "group": "decoration",
+    "id": 33331,
+    "kind": "one of its choices",
+    "name": "pulse"
+  },
+  {
     "group": "a11y",
     "id": 36865,
     "kind": "string",
@@ -400,5 +424,101 @@
     "id": 40962,
     "kind": "number",
     "name": "display_scale"
+  },
+  {
+    "group": "theme",
+    "id": 40976,
+    "kind": "number",
+    "name": "motion_fast_spatial_damping"
+  },
+  {
+    "group": "theme",
+    "id": 40977,
+    "kind": "number",
+    "name": "motion_fast_spatial_stiffness"
+  },
+  {
+    "group": "theme",
+    "id": 40978,
+    "kind": "number",
+    "name": "motion_default_spatial_damping"
+  },
+  {
+    "group": "theme",
+    "id": 40979,
+    "kind": "number",
+    "name": "motion_default_spatial_stiffness"
+  },
+  {
+    "group": "theme",
+    "id": 40980,
+    "kind": "number",
+    "name": "motion_slow_spatial_damping"
+  },
+  {
+    "group": "theme",
+    "id": 40981,
+    "kind": "number",
+    "name": "motion_slow_spatial_stiffness"
+  },
+  {
+    "group": "theme",
+    "id": 40982,
+    "kind": "number",
+    "name": "motion_fast_effects_damping"
+  },
+  {
+    "group": "theme",
+    "id": 40983,
+    "kind": "number",
+    "name": "motion_fast_effects_stiffness"
+  },
+  {
+    "group": "theme",
+    "id": 40984,
+    "kind": "number",
+    "name": "motion_default_effects_damping"
+  },
+  {
+    "group": "theme",
+    "id": 40985,
+    "kind": "number",
+    "name": "motion_default_effects_stiffness"
+  },
+  {
+    "group": "theme",
+    "id": 40986,
+    "kind": "number",
+    "name": "motion_slow_effects_damping"
+  },
+  {
+    "group": "theme",
+    "id": 40987,
+    "kind": "number",
+    "name": "motion_slow_effects_stiffness"
+  },
+  {
+    "group": "theme",
+    "id": 40992,
+    "kind": "one of its choices",
+    "name": "enter"
+  },
+  {
+    "group": "theme",
+    "id": 40993,
+    "kind": "one of its choices",
+    "name": "exit"
+  },
+  {
+    "group": "theme",
+    "id": 40994,
+    "kind": "one of its choices",
+    "name": "presence_spec"
+  },
+  {
+    "group": "theme",
+    "id": 40995,
+    "kind": "one of its choices",
+    "name": "swap_direction"
   }
 ]

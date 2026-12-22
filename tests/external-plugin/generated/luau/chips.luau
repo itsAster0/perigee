@@ -140,6 +140,10 @@ export type PlayerViewStyle = {
 	read pressed_scale: number?,
 	read pressed_radius: number?,
 	read pressed_opacity: number?,
+	read transition_repeat: ("none" | "reverse" | "restart")?,
+	read transition_layout: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
+	read pulse_key: string?,
+	read pulse: ("pop" | "flash")?,
 }
 
 -- An external island surface bound to a @example/player controller handle.
@@ -240,6 +244,10 @@ local _style_1: { [string]: { number } } = {
 	pressed_scale = { 33305 },
 	pressed_radius = { 33306 },
 	pressed_opacity = { 33307 },
+	transition_repeat = { 33328 },
+	transition_layout = { 33329 },
+	pulse_key = { 33330 },
+	pulse = { 33331 },
 }
 table.freeze(_style_1)
 

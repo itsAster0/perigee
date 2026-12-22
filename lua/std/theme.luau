@@ -137,6 +137,9 @@ local function check_override(value: any, site: any?): { [string]: any }
 	return checked
 end
 
+-- Lowest and highest value, and the offset from the token's first prop.
+local SPRING_PARTS: { [string]: { number } } = { damping = { 0.1, 4, 0 }, stiffness = { 1, 100000, 1 } }
+
 type DisplayScaleEntry = {
 	value: number,
 }
@@ -162,8 +165,34 @@ local function set_display_scale(factor: number)
 	apply_host_display_scale(checked, nil)
 end
 
+-- Checks the springs a theme replaces. Returns them by shared prop.
+local function check_motion(value: any, site: any?): { [number]: number }
+	local fields = plain_table(value, "Theme · motion · expected a table of springs", site)
+	local springs: { [number]: number } = {}
+	for token, spring in fields do
+		local base = if type(token) == "string" then nodes.SPRINGS[token] else nil
+		if not base then
+			owner.raise("invalid_prop", `Theme · motion · no token is called \`{tostring(token)}\``, site)
+		end
+		local parts = plain_table(spring, `Theme · motion · {token} needs damping and stiffness`, site)
+		for name, part in parts do
+			local range: any = if type(name) == "string" then SPRING_PARTS[name] else nil
+			if not range then
+				owner.raise("invalid_prop", `Theme · motion · {token} · {tostring(name)} · no such field`, site)
+			end
+			if type(part) ~= "number" or not (part >= range[1] and part <= range[2]) then
+				local message = `Theme · motion · {token} · {name} · expected {range[1]} to {range[2]}`
+				owner.raise("invalid_prop", message, site)
+			end
+			springs[base + range[3]] = part
+		end
+	end
+	return springs
+end
+
 local function Theme(props: {
 	read override: any?,
+	read motion: any?,
 	read display_scale: any?,
 	read render: () -> nodes.Node,
 }): nodes.Node
@@ -172,15 +201,29 @@ local function Theme(props: {
 	end
 	nodes.check("Theme", { render = props.render }, { "render" })
 	for name in props :: any do
-		if name ~= "override" and name ~= "display_scale" and name ~= "render" then
+		if name ~= "override" and name ~= "motion" and name ~= "display_scale" and name ~= "render" then
 			owner.raise("invalid_prop", `Theme · {tostring(name)} · no such prop`)
 		end
 	end
 	local override = props.override
+	local motion = props.motion
 	local display_scale = props.display_scale
 	local node, region = nodes.new()
 
-	if override ~= nil or display_scale == nil then
+	if motion ~= nil then
+		local motion_site = if type(motion) == "function" then motion else nil
+		local function apply_motion(value: any)
+			region.motion = check_motion(value, motion_site)
+			nodes.retheme(region)
+		end
+		if type(motion) == "function" then
+			signals.bind(motion, apply_motion)
+		else
+			apply_motion(motion)
+		end
+	end
+
+	if override ~= nil or (display_scale == nil and motion == nil) then
 		local site = if type(override) == "function" then override else nil
 		local function apply(value: any)
 			region.override = check_override(value, site)
@@ -312,6 +355,7 @@ export type DesignTheme<T> = {
 	read Provider: (props: {
 		read tokens: T | () -> T,
 		read override: (any)?,
+		read motion: (any)?,
 		read display_scale: (number | () -> number)?,
 		read render: () -> any,
 	}) -> any,
@@ -334,6 +378,7 @@ local function create_design_theme<T>(defaults: T): DesignTheme<T>
 	local function Provider(props: {
 		read tokens: T | () -> T,
 		read override: (any)?,
+		read motion: (any)?,
 		read display_scale: (number | () -> number)?,
 		read render: () -> any,
 	}): any
@@ -353,9 +398,10 @@ local function create_design_theme<T>(defaults: T): DesignTheme<T>
 			return result
 		end
 
-		if props.override ~= nil or props.display_scale ~= nil then
+		if props.override ~= nil or props.motion ~= nil or props.display_scale ~= nil then
 			return Theme({
 				override = props.override,
+				motion = props.motion,
 				display_scale = props.display_scale,
 				render = build_inner,
 			})

@@ -4,6 +4,53 @@ local theme = require("./theme")
 
 local card: ui.ViewStyle = { padding = ui.md, background = ui.accent.fill }
 
+-- Motion: a theme's springs, presence, a keyed swap, a loop and controls that follow a pager.
+local function Motion()
+	local day, setDay = ui.signal(1)
+	local loading = ui.signal(true)
+	local seq, setSeq = ui.signal(0)
+	local skeleton: ui.ViewStyle = {
+		opacity = 0.4,
+		transition = "slow_effects",
+		transition_repeat = "reverse",
+	}
+	return ui.Theme({
+		motion = { fast_spatial = { damping = 0.7, stiffness = 900 } },
+		render = function()
+			return ui.Scroll({
+				scroll_to_index = 2,
+				scroll_to_seq = seq,
+				ui.Show({
+					when = loading,
+					enter = "fade",
+					exit = "expand",
+					spec = "default_effects",
+					render = function() return ui.View({ style = skeleton }) end,
+				}),
+				ui.Swap({
+					key = day,
+					transition = "slide_x",
+					render = function(key)
+						return ui.Text({ text = tostring(key), roll = true })
+					end,
+				}),
+				ui.View({
+					style = function(): ui.ViewStyle
+						return { transition_layout = "default_spatial", pulse_key = tostring(day()), pulse = "flash" }
+					end,
+					on_press = function() setSeq(seq() + 1) end,
+				}),
+				ui.Segmented({ options = "1|2", selected = "1", follow = "days" }),
+				ui.Pager({
+					pager_id = "days",
+					on_page = function(event) setDay(event.page + 1) end,
+				}),
+				ui.Progress({ value = 0.5, animate = true }),
+			})
+		end,
+	})
+end
+
 local function Main()
 	local count, setCount = ui.signal(0)
 	local selected, setSelected = ui.signal(nil :: string?)
@@ -29,6 +76,7 @@ local function Main()
 		ui.Text({ text = function() return `Count {count()}` end, role = "title" }),
 		ui.Text({ text = { { text = "bold", weight = 700 }, { text = " plain" } } }),
 		ui.Button(add),
+		Motion(),
 		ui.View({ style = card, on_press = function() setCampus(not campus()) end }),
 		ui.Theme({
 			override = { accent = theme.campus },

@@ -483,6 +483,10 @@ export type ScrollProps = {
 	read sticky_indices: Value<string?>?,
 	read scroll_command: Value<string?>?,
 	read scroll_seq: Value<number?>?,
+	read scroll_to_y: Value<number?>?,
+	read scroll_to_index: Value<number?>?,
+	read scroll_to_seq: Value<number?>?,
+	read scroll_animated: Value<boolean?>?,
 	read controller: Scroller?,
 	read on_refresh: (() -> ())?,
 	read on_scroll: (({
@@ -511,6 +515,10 @@ export type ListProps = {
 	read sticky_indices: Value<string?>?,
 	read scroll_command: Value<string?>?,
 	read scroll_seq: Value<number?>?,
+	read scroll_to_y: Value<number?>?,
+	read scroll_to_index: Value<number?>?,
+	read scroll_to_seq: Value<number?>?,
+	read scroll_animated: Value<boolean?>?,
 	read controller: Scroller?,
 	read on_viewport: (({
 		read top_px: number,
@@ -561,16 +569,48 @@ export type WebProps = {
 	}) -> ())?,
 }
 
+-- A spring for one motion token. A missing half keeps the outer theme's.
+export type Spring = { read damping: number?, read stiffness: number? }
+export type MotionScheme = {
+	read fast_spatial: Spring?,
+	read default_spatial: Spring?,
+	read slow_spatial: Spring?,
+	read fast_effects: Spring?,
+	read default_effects: Spring?,
+	read slow_effects: Spring?,
+}
+export type MotionToken =
+	"fast_spatial"
+	| "default_spatial"
+	| "slow_spatial"
+	| "fast_effects"
+	| "default_effects"
+	| "slow_effects"
+export type Presence = "none" | "fade" | "scale" | "slide_y" | "expand"
+
 export type ThemeProps = {
 	read override: Value<Overrides>?,
+	-- Springs that replace the platform's for everything in the theme.
+	read motion: Value<MotionScheme>?,
 	read display_scale: Value<number>?,
 	read render: () -> Node,
 }
-export type ShowProps = { read when: () -> boolean, read render: () -> Node }
+export type ShowProps = {
+	read when: () -> boolean,
+	read render: () -> Node,
+	-- How the branch arrives and leaves after the first build.
+	read enter: Presence?,
+	read exit: Presence?,
+	read spec: MotionToken?,
+}
 export type ForProps<T> = {
 	read each: () -> { T },
 	read key: (T) -> string | number,
 	read render: (item: () -> T) -> Node,
+	-- How rows arrive and leave after the first build.
+	read enter: Presence?,
+	read exit: Presence?,
+	read spec: MotionToken?,
 }
 export type CatchProps = {
 	read render: () -> Node,
@@ -940,31 +980,23 @@ end
 
 export type SwapProps<T> = {
 	read key: () -> T,
-	read transition: ("none" | "fast_spatial" | "default_spatial" | "slow_spatial" | "fast_effects" | "default_effects" | "slow_effects")?,
 	read render: (T) -> Node,
+	-- "fade" unless set.
+	read transition: ("none" | "fade" | "slide_x" | "slide_y" | "scale")?,
+	-- Which way a slide goes. Number keys find it by themselves.
+	read direction: Value<"forward" | "backward">?,
+	read spec: MotionToken?,
+	read style: Value<builtins.ViewStyle>?,
 }
 
 local function Swap<T>(props: SwapProps<T>): Node
-	local key_fn = props.key
-	local render_fn = props.render
-	local transition = props.transition or "fast_effects"
-	return builtins.View({
-		style = { transition = transition },
-		flow.For({
-			each = function(): { T }
-				return { key_fn() }
-			end,
-			key = function(item: T): string | number
-				if type(item) == "number" or type(item) == "string" then
-					return item
-				end
-				return tostring(item)
-			end,
-			render = function(item: () -> T): Node
-				return render_fn(item())
-			end,
-		}),
-	})
+	local copy: any = if type(props) == "table" then table.clone(props :: any) else props
+	local style = nil
+	if type(copy) == "table" then
+		style = copy.style
+		copy.style = nil
+	end
+	return builtins.View({ style = style, flow.Swap(copy) })
 end
 
 local function create_web_controller(): WebController

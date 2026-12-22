@@ -35,6 +35,7 @@
     { "id": 10, "name": "max_lines", "type": { "int": { "min": 1, "max": 100000 } } },
     { "id": 11, "name": "ellipsis", "type": "bool", "default": true, "doc": "Ends cut text with an ellipsis." },
     { "id": 12, "name": "emphasized", "type": "bool", "default": false, "effect": "geometry", "doc": "Applies the Material 3 Expressive emphasized weight." },
-    { "id": 13, "name": "tabular_nums", "type": "bool", "default": false, "effect": "geometry", "doc": "Uses fixed-width tabular numerals (`tnum`) for aligned counters and clocks." }
+    { "id": 13, "name": "tabular_nums", "type": "bool", "default": false, "effect": "geometry", "doc": "Uses fixed-width tabular numerals (`tnum`) for aligned counters and clocks." },
+    { "id": 14, "name": "roll", "type": "bool", "default": false, "effect": "paint", "doc": "Rolls changed digits up or down by the direction the number moved." }
   ]
 }

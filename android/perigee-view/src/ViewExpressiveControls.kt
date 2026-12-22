@@ -12,7 +12,6 @@ import android.text.TextUtils
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
-import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import dev.perigee.api.ColorPart
 import dev.perigee.api.ColorRole
@@ -81,13 +80,14 @@ internal fun clampProgressFraction(value: Double): Float {
 internal fun defaultProgressLabel(props: ProgressProps): String =
     props.value?.let { "${(clampProgressFraction(it) * 100f).roundToInt()}%" } ?: "Loading"
 
+/** False off the main thread, and when the system asks for reduced motion. */
 internal fun canRunViewAnimators(): Boolean =
-    runCatching { Looper.myLooper() != null }.getOrDefault(false)
+    runCatching { Looper.myLooper() != null && ValueAnimator.areAnimatorsEnabled() }.getOrDefault(false)
 
 // --- Segmented Control (`@perigee/segmented`) ---
 
 /** Pure Android View segmented single-choice control with smooth sliding selection pill. */
-open class PerigeeSegmentedView(context: Context) : View(context) {
+open class PerigeeSegmentedView(context: Context) : View(context), ViewPagerFollower {
     protected var props: SegmentedProps = SegmentedCodec.initial
     protected var options: List<String> = emptyList()
     protected var themeScope: ViewTheme = ViewTheme.root { ViewPalette.Light }
@@ -96,8 +96,14 @@ open class PerigeeSegmentedView(context: Context) : View(context) {
     protected var rtlMirror: Boolean = false
     protected var onChangeCallback: ((String, Int) -> Unit)? = null
 
-    protected var animatedIndex: Float = -1f
-    private var slideAnimator: ValueAnimator? = null
+    private val slide = ViewSpringAnimation(-1f, 0.002f) { invalidate() }
+
+    /** Where the selection is on its way, or below -0.5 when nothing is selected. */
+    protected val animatedIndex: Float get() = slide.value
+
+    override val followedPager: String get() = props.follow
+
+    override fun onPagerPosition(position: Float) = slide.snapTo(position)
 
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
@@ -152,27 +158,22 @@ open class PerigeeSegmentedView(context: Context) : View(context) {
     }
 
     protected fun animateSelection(prevIndex: Int, targetIndex: Int) {
-        slideAnimator?.cancel()
-        slideAnimator = null
-        if (targetIndex < 0 || prevIndex < 0 || prevIndex == targetIndex || !isAttachedToWindow || !canRunViewAnimators()) {
-            animatedIndex = targetIndex.toFloat()
-            return
-        }
-        val start = if (animatedIndex >= 0f) animatedIndex else prevIndex.toFloat()
-        slideAnimator = ValueAnimator.ofFloat(start, targetIndex.toFloat()).apply {
-            duration = 220L
-            interpolator = DecelerateInterpolator(1.6f)
-            addUpdateListener { animator ->
-                animatedIndex = animator.animatedValue as Float
-                invalidate()
-            }
-            start()
+        val linked = ViewPagerLinks.position(this)
+        when {
+            linked != null -> slide.snapTo(linked)
+            targetIndex < 0 || prevIndex < 0 || !isAttachedToWindow -> slide.snapTo(targetIndex.toFloat())
+            else -> slide.animateTo(targetIndex.toFloat(), themeScope.motion.fastSpatial)
         }
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        ViewPagerLinks.attach(this)
+    }
+
     override fun onDetachedFromWindow() {
-        slideAnimator?.cancel()
-        slideAnimator = null
+        ViewPagerLinks.detach(this)
+        slide.finish()
         super.onDetachedFromWindow()
     }
 
@@ -260,7 +261,7 @@ open class PerigeeSegmentedView(context: Context) : View(context) {
 
         // Animated active selection pill.
         if (selectedIndex in 0 until count) {
-            val logicalPos = if (animatedIndex >= 0f) animatedIndex.coerceIn(0f, (count - 1).toFloat()) else selectedIndex.toFloat()
+            val logicalPos = if (animatedIndex > -0.5f) animatedIndex.coerceIn(0f, (count - 1).toFloat()) else selectedIndex.toFloat()
             val visualPos = if (rtlMirror) (count - 1).toFloat() - logicalPos else logicalPos
             val inset = 2f * hostDensity
             val pillLeft = visualPos * cellW + inset
@@ -319,6 +320,20 @@ open class PerigeeProgressView(context: Context) : View(context) {
     protected var rtlMirror: Boolean = false
     protected var indeterminatePhase: Float = 0f
     private var indeterminateAnimator: ValueAnimator? = null
+    private val shown = ViewSpringAnimation(0f, 0.001f) { invalidate() }
+
+    /** The determinate fraction to draw now, on its way to the real one. */
+    protected val shownFraction: Float get() = shown.value.coerceIn(0f, 1f)
+
+    private fun syncFraction() {
+        val value = props.value
+        when {
+            // The next determinate value grows from nothing again.
+            value == null -> shown.snapTo(0f)
+            props.animate -> shown.animateTo(clampProgressFraction(value), themeScope.motion.slowEffects)
+            else -> shown.snapTo(clampProgressFraction(value))
+        }
+    }
 
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -348,6 +363,7 @@ open class PerigeeProgressView(context: Context) : View(context) {
             ),
         )
         syncIndeterminateAnimation()
+        syncFraction()
         invalidate()
     }
 
@@ -407,6 +423,7 @@ open class PerigeeProgressView(context: Context) : View(context) {
 
     override fun onDetachedFromWindow() {
         stopAnimation()
+        shown.finish()
         super.onDetachedFromWindow()
     }
 
@@ -435,7 +452,7 @@ open class PerigeeProgressView(context: Context) : View(context) {
         fillPaint.color = activeColor
         val value = props.value
         if (value != null) {
-            val fraction = clampProgressFraction(value)
+            val fraction = shownFraction
             val fillW = w * fraction
             if (fillW > 0f) {
                 if (rtlMirror) {
@@ -492,7 +509,7 @@ open class PerigeeProgressView(context: Context) : View(context) {
         strokePaint.color = activeColor
         val value = props.value
         if (value != null) {
-            val sweep = 360f * clampProgressFraction(value)
+            val sweep = 360f * shownFraction
             if (sweep > 0f) {
                 canvas.drawArc(rectF, -90f, sweep, false, strokePaint)
             }

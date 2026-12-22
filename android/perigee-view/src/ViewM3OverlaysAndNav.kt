@@ -17,7 +17,9 @@ import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
@@ -41,6 +43,7 @@ import dev.perigee.builtins.generated.SnackbarCodec
 import dev.perigee.builtins.generated.SnackbarProps
 import java.util.Calendar
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -355,6 +358,18 @@ open class PerigeeSnackbarView(context: Context) : View(context) {
     private val handler: Handler? = Looper.getMainLooper()?.let { Handler(it) }
     private var dismissRunnable: Runnable? = null
 
+    /** What the bar says. It keeps its last words on the way out. */
+    private var content: SnackbarProps = SnackbarCodec.initial
+    private val arrival = ViewSpringAnimation(0f, 0.004f) { value ->
+        if (value <= 0f && !props.open) visibility = GONE
+        invalidate()
+    }
+    private val swipe = ViewSpringAnimation(0f, 0.5f) { invalidate() }
+    private var downX = 0f
+    private var swiping = false
+    private var swipedAway = false
+    private var velocity: VelocityTracker? = null
+
     protected open val cornerDp: Float get() = 8f
 
     open fun bind(node: ViewNodeScope<SnackbarProps>) {
@@ -365,7 +380,20 @@ open class PerigeeSnackbarView(context: Context) : View(context) {
         props = node.props
         themeScope = node.theme
         hostDensity = node.density
-        visibility = if (props.open) VISIBLE else GONE
+        if (props.open) {
+            content = props
+            visibility = VISIBLE
+            if (!wasOpen || prevMsg != props.message) {
+                swipedAway = false
+                if (!swiping) swipe.snapTo(0f)
+            }
+            arrival.animateTo(1f, themeScope.motion.fastSpatial)
+        } else if (wasOpen && isAttachedToWindow && !swipedAway) {
+            arrival.animateTo(0f, themeScope.motion.fastEffects)
+        } else if (wasOpen || !arrival.isRunning) {
+            arrival.snapTo(0f)
+            visibility = GONE
+        }
         isClickable = props.open
         elevation = if (props.open) 6f * hostDensity else 0f
         updatePaints(node.textEnvironment)
@@ -413,7 +441,7 @@ open class PerigeeSnackbarView(context: Context) : View(context) {
         val delay = props.durationMs.toLong()
         if (delay <= 0L) return
         val r = Runnable {
-            if (props.open) {
+            if (props.open && !swipedAway) {
                 boundNode?.emitter?.emit(SnackbarCodec.onDismiss())
             }
         }
@@ -423,11 +451,69 @@ open class PerigeeSnackbarView(context: Context) : View(context) {
 
     override fun onDetachedFromWindow() {
         cancelTimer()
+        arrival.finish()
+        swipe.finish()
+        endSwipe()
         super.onDetachedFromWindow()
     }
 
+    private fun endSwipe() {
+        swiping = false
+        velocity?.recycle()
+        velocity = null
+    }
+
+    /** Follows a sideways swipe. Returns whether the event belongs to one. */
+    private fun trackSwipe(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                endSwipe()
+                downX = event.x - swipe.value
+                velocity = VelocityTracker.obtain().also { it.addMovement(event) }
+                return false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val tracker = velocity ?: return false
+                tracker.addMovement(event)
+                val dx = event.x - downX
+                if (!swiping && abs(dx) > ViewConfiguration.get(context).scaledTouchSlop) {
+                    swiping = true
+                    // The message must not time out under the finger.
+                    cancelTimer()
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                if (swiping) swipe.snapTo(dx)
+                return swiping
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (!swiping) {
+                    endSwipe()
+                    return false
+                }
+                velocity?.computeCurrentVelocity(1000)
+                val speed = velocity?.xVelocity ?: 0f
+                endSwipe()
+                val leaves = event.actionMasked == MotionEvent.ACTION_UP &&
+                    swipeDismisses(swipe.value, speed, barRect.width(), hostDensity)
+                if (leaves) {
+                    swipedAway = true
+                    val side = if (swipe.value < 0f) -1f else 1f
+                    swipe.animateTo(side * width, themeScope.motion.defaultEffects)
+                    boundNode?.emitter?.emit(SnackbarCodec.onDismiss())
+                } else {
+                    swipe.animateTo(0f, themeScope.motion.fastSpatial)
+                    scheduleTimer()
+                }
+                return true
+            }
+        }
+        return false
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!props.open) return false
+        if (!props.open || swipedAway) return false
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && !barRect.contains(event.x, event.y)) return false
+        if (trackSwipe(event)) return true
         if (event.actionMasked == MotionEvent.ACTION_UP) {
             if (props.actionLabel.isNotEmpty() && actionRect.contains(event.x, event.y)) {
                 cancelTimer()
@@ -444,7 +530,9 @@ open class PerigeeSnackbarView(context: Context) : View(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (!props.open) return
+        val arrived = arrival.value
+        if (arrived <= 0f) return
+        val props = content
         val w = width.toFloat()
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
@@ -463,6 +551,14 @@ open class PerigeeSnackbarView(context: Context) : View(context) {
         val bottom = (h - bottomInset - 16f * hostDensity).coerceAtLeast(barH)
         barRect.set(left, bottom - barH, left + barW, bottom)
         val radius = cornerDp * hostDensity
+        val moved = arrived != 1f || swipe.value != 0f
+        if (moved) {
+            val opacity = arrived.coerceIn(0f, 1f) * (1f - abs(swipe.value) / w).coerceIn(0f, 1f)
+            canvas.saveLayerAlpha(0f, 0f, w, h, (255f * opacity).toInt())
+            canvas.translate(swipe.value, (1f - arrived) * (barH + 16f * hostDensity) * 0.5f)
+            val scale = 0.9f + 0.1f * arrived
+            canvas.scale(scale, scale, barRect.centerX(), barRect.bottom)
+        }
         canvas.drawRoundRect(barRect, radius, radius, bgPaint)
 
         val padX = 16f * hostDensity
@@ -479,7 +575,16 @@ open class PerigeeSnackbarView(context: Context) : View(context) {
         val maxMsgW = (barW - padX * 2f - actionW).coerceAtLeast(0f)
         val msg = ellipsizePaintText(props.message, textPaint, maxMsgW)
         canvas.drawText(msg, barRect.left + padX, baseline, textPaint)
+        if (moved) canvas.restore()
     }
+}
+
+/** Whether a swipe that ended at [offset] with [speed], in pixels, takes the message away. */
+internal fun swipeDismisses(offset: Float, speed: Float, width: Float, density: Float): Boolean {
+    if (width <= 0f || offset == 0f) return false
+    val flung = abs(speed) > 600f * density
+    if (flung) return speed * offset > 0f
+    return abs(offset) > width * 0.35f
 }
 
 /** Material 3 Expressive Snackbar (`SnackbarTokens.ContainerShape` = `CornerExtraSmall`, 4dp). */

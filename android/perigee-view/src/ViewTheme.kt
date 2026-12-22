@@ -13,6 +13,7 @@ import dev.perigee.api.Contrast
 import dev.perigee.api.ControlMetrics
 import dev.perigee.api.Edges
 import dev.perigee.api.Environment
+import dev.perigee.api.SharedProps
 
 /**
  * The host's resolved ARGB colours at one moment. Surfaces keep them until the engine has answered
@@ -236,6 +237,8 @@ class ViewTheme internal constructor(
     private val parent: ViewTheme?,
     private val overrides: ColorScope,
     private val host: () -> ViewPalette,
+    /** The springs that apply here, after every theme around the node. */
+    internal val motion: ViewMotionScheme = parent?.motion ?: ViewMotionScheme.Default,
 ) {
     /** Always reads the active palette so a palette switch only invalidates paint. */
     val palette: ViewPalette get() = host()
@@ -275,6 +278,13 @@ class ViewTheme internal constructor(
     /** Applies nested theme [scopes] outermost-first. */
     fun nested(scopes: List<ColorScope>): ViewTheme =
         scopes.fold(this) { outer, scope -> ViewTheme(outer, scope, host) }
+
+    /** The theme for a node with [shared]: its colour scopes and its springs. */
+    internal fun nested(shared: SharedProps): ViewTheme {
+        val colors = nested(shared.scopes)
+        val springs = shared.motion.springs
+        return if (springs.isEmpty()) colors else ViewTheme(colors, emptyMap(), host, colors.motion.with(springs))
+    }
 
     companion object {
         fun root(host: () -> ViewPalette): ViewTheme = ViewTheme(null, emptyMap(), host)

@@ -67,6 +67,108 @@ public enum TransitionPreset: UInt16, CaseIterable, Equatable, Hashable, Sendabl
     case slowEffects = 6
 }
 
+/// How a looping `transition` runs.
+public enum TransitionRepeat: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case none = 0
+    case reverse = 1
+    case restart = 2
+}
+
+/// The one-shot effect that plays when `pulse_key` changes.
+public enum PulseEffect: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case pop = 0
+    case flash = 1
+}
+
+/// How a branch arrives or leaves.
+public enum PresenceEffect: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case none = 0
+    case fade = 1
+    case scale = 2
+    case slideX = 3
+    case slideY = 4
+    case expand = 5
+}
+
+/// Which way a keyed swap moves. `.none` for branches that leave the way they came.
+public enum SwapDirection: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case none = 0
+    case forward = 1
+    case backward = 2
+}
+
+/// A theme's own spring for one motion token. A nil half keeps the outer theme's value.
+public struct SpringOverride: Equatable, Hashable, Sendable {
+    public var damping: Double?
+    public var stiffness: Double?
+
+    public init(damping: Double? = nil, stiffness: Double? = nil) {
+        self.damping = damping
+        self.stiffness = stiffness
+    }
+}
+
+/// The motion half of `SharedProps`: loops, pulses, presence and a theme's own springs.
+public struct MotionProps: Equatable, Hashable, Sendable {
+    public var transitionRepeat: TransitionRepeat = .none
+    public var layout: TransitionPreset = .none
+    public var pulseKey: String?
+    public var pulse: PulseEffect = .pop
+    public var enter: PresenceEffect = .none
+    public var exit: PresenceEffect = .none
+    public var presenceSpec: TransitionPreset = .none
+    public var swapDirection: SwapDirection = .none
+    /// What `Theme({ motion })` replaces, by token.
+    public var springs: [TransitionPreset: SpringOverride] = [:]
+
+    public init() {}
+
+    /// Damping and stiffness for each token, in the order of `TransitionPreset`.
+    private static let springIDs: ClosedRange<UInt16> = 0xA010...0xA01B
+
+    /// Sets one motion prop. Returns false when `id` isn't one.
+    mutating func set(_ id: UInt16, to value: PropValue) throws -> Bool {
+        switch id {
+        case 0x8230: transitionRepeat = try value.choiceValue(TransitionRepeat.allCases)
+        case 0x8231: layout = try value.choiceValue(TransitionPreset.allCases)
+        case 0x8232: pulseKey = try value.stringValue()
+        case 0x8233: pulse = try value.choiceValue(PulseEffect.allCases)
+        case Self.springIDs: setSpring(id, to: try value.numberValue())
+        case 0xA020: enter = try value.choiceValue(PresenceEffect.allCases)
+        case 0xA021: exit = try value.choiceValue(PresenceEffect.allCases)
+        case 0xA022: presenceSpec = try value.choiceValue(TransitionPreset.allCases)
+        case 0xA023: swapDirection = try value.choiceValue(SwapDirection.allCases)
+        default: return false
+        }
+        return true
+    }
+
+    /// Resets one motion prop. Returns false when `id` isn't one.
+    mutating func reset(_ id: UInt16) -> Bool {
+        switch id {
+        case 0x8230: transitionRepeat = .none
+        case 0x8231: layout = .none
+        case 0x8232: pulseKey = nil
+        case 0x8233: pulse = .pop
+        case Self.springIDs: setSpring(id, to: nil)
+        case 0xA020: enter = .none
+        case 0xA021: exit = .none
+        case 0xA022: presenceSpec = .none
+        case 0xA023: swapDirection = .none
+        default: return false
+        }
+        return true
+    }
+
+    private mutating func setSpring(_ id: UInt16, to value: Double?) {
+        let at = Int(id - Self.springIDs.lowerBound)
+        let token = TransitionPreset.allCases[at / 2 + 1]
+        var spring = springs[token] ?? SpringOverride()
+        if at % 2 == 0 { spring.damping = value } else { spring.stiffness = value }
+        springs[token] = spring == SpringOverride() ? nil : spring
+    }
+}
+
 /// Shared prop IDs matching `tests/vectors/shared.json`.
 public enum SharedPropID {
     /// Smaller IDs belong to the component itself.
@@ -160,6 +262,7 @@ public struct SharedProps: Equatable, Hashable, Sendable {
     public var live: Live
     public var scopes: [ScopeMap]
     public var displayScale: Double
+    public var motion: MotionProps
 
     public static let first: UInt16 = SharedPropID.first
 
@@ -200,7 +303,8 @@ public struct SharedProps: Equatable, Hashable, Sendable {
         group: Bool = false,
         live: Live = .off,
         scopes: [ScopeMap] = [],
-        displayScale: Double = 1.0
+        displayScale: Double = 1.0,
+        motion: MotionProps = MotionProps()
     ) {
         self.background = background
         self.borderWidth = borderWidth
@@ -239,6 +343,7 @@ public struct SharedProps: Equatable, Hashable, Sendable {
         self.live = live
         self.scopes = scopes
         self.displayScale = displayScale
+        self.motion = motion
     }
 
     public func setting(_ id: UInt16, to value: PropValue) throws -> SharedProps {
@@ -319,6 +424,9 @@ public struct SharedProps: Equatable, Hashable, Sendable {
         case SharedPropID.displayScale:
             copy.displayScale = try value.numberValue()
         default:
+            if try copy.motion.set(id, to: value) {
+                return copy
+            }
             if SharedPropID.isLayout(id) {
                 return self
             }
@@ -405,6 +513,9 @@ public struct SharedProps: Equatable, Hashable, Sendable {
         case SharedPropID.displayScale:
             copy.displayScale = 1.0
         default:
+            if copy.motion.reset(id) {
+                return copy
+            }
             if SharedPropID.isLayout(id) {
                 return self
             }

@@ -11,6 +11,14 @@ local owner = require("@perigee/owner")
 -- What scripts hold. It tells them nothing.
 export type Node = { read kind: "node" }
 
+-- How what a region renders arrives and leaves. The renderer runs it.
+export type Presence = {
+	read enter: string?,
+	read exit: string?,
+	read spec: string?,
+	read direction: string?,
+}
+
 export type Slot = {
 	-- The engine's number, or nil for a region.
 	id: number?,
@@ -22,6 +30,13 @@ export type Slot = {
 	-- What a `Theme` overrides for everything in it.
 	override: any,
 	themed: boolean,
+	-- The springs a `Theme` replaces for everything in it, by shared prop.
+	motion: { [number]: number }?,
+	presence: Presence?,
+	-- Came after its region was first filled, so it may animate in.
+	entering: boolean?,
+	-- The motion props the node has now.
+	animated: { [number]: any }?,
 	-- Something has it, or is about to.
 	taken: boolean,
 	-- Which row of a `For` it is.
@@ -30,6 +45,19 @@ export type Slot = {
 
 -- The shared prop that carries the overrides between a node and its parent, outermost first.
 local THEME = 0xA001
+-- Damping, then stiffness.
+local SPRINGS: { [string]: number } = {
+	fast_spatial = 0xA010,
+	default_spatial = 0xA012,
+	slow_spatial = 0xA014,
+	fast_effects = 0xA016,
+	default_effects = 0xA018,
+	slow_effects = 0xA01A,
+}
+local ENTER = 0xA020
+local EXIT = 0xA021
+local PRESENCE_SPEC = 0xA022
+local SWAP_DIRECTION = 0xA023
 
 local slots: { [any]: Slot } = setmetatable({}, { __mode = "k" }) :: any
 local EMPTY_ITEMS: { Slot } = table.freeze({}) :: any
@@ -119,7 +147,68 @@ local function following(slot: Slot): number?
 	return nil
 end
 
+-- The nearest region that made new content decides how it arrives. The nearest one that names an
+-- exit decides how it leaves.
+local function wanted_motion(slot: Slot): { [number]: any }?
+	local wanted: { [number]: any }? = nil
+	local decided = false
+	local from, up = slot, slot.up
+	while up and not up.id do
+		local springs, presence = up.motion, up.presence
+		if springs or presence then
+			local found: { [number]: any } = wanted or {}
+			wanted = found
+			if springs then
+				for prop, value in springs do
+					if found[prop] == nil then
+						found[prop] = value
+					end
+				end
+			end
+			if presence then
+				if not decided and from.entering and presence.enter then
+					found[ENTER] = presence.enter
+				end
+				if found[EXIT] == nil and presence.exit then
+					found[EXIT] = presence.exit
+				end
+				if (found[ENTER] or found[EXIT]) and found[PRESENCE_SPEC] == nil then
+					found[PRESENCE_SPEC] = presence.spec
+					found[SWAP_DIRECTION] = presence.direction
+				end
+			end
+		end
+		decided = decided or from.entering == true
+		from, up = up, up.up
+	end
+	return wanted
+end
+
+local function set_motion(slot: Slot)
+	local old, wanted = slot.animated, wanted_motion(slot)
+	if not old and not wanted then
+		return
+	end
+	local id = slot.id :: number
+	if old then
+		for prop in old do
+			if not wanted or wanted[prop] == nil then
+				owner.expect(host.reset(id, prop))
+			end
+		end
+	end
+	if wanted then
+		for prop, value in wanted do
+			if not old or old[prop] ~= value then
+				owner.expect(host.set(id, prop, value, "Theme", "motion"))
+			end
+		end
+	end
+	slot.animated = wanted
+end
+
 local function set_theme(slot: Slot)
+	set_motion(slot)
 	local up = slot.up
 	if not up or up.id then
 		if slot.themed then
@@ -334,13 +423,42 @@ local function build(scope: owner.Scope, what: string, render: (...any) -> Node,
 	return owner.run_in(scope, nil, nil, false, false, "setup", take, node, what, render)
 end
 
--- Every named field of a region must be a function.
-local function check(what: string, props: any, fields: { string })
+local PRESENCE_FIELDS = { "enter", "exit", "spec" }
+local EFFECTS: { [string]: true } =
+	{ none = true, fade = true, scale = true, slide_x = true, slide_y = true, expand = true }
+
+local function one_of(what: string, name: string, value: any, names: { [string]: any })
+	if type(value) ~= "string" or (value ~= "none" and not names[value]) then
+		local found = if type(value) == "string" then `\`{value}\`` else type(value)
+		owner.raise("invalid_prop", `{what} · {name} · no such motion: {found}`)
+	end
+end
+
+-- Reads `enter`, `exit` and `spec`. Nil when the region doesn't animate.
+local function read_presence(what: string, props: any): Presence?
+	local enter, exit, spec = props.enter, props.exit, props.spec
+	if spec ~= nil then
+		one_of(what, "spec", spec, SPRINGS)
+	end
+	if enter ~= nil then
+		one_of(what, "enter", enter, EFFECTS)
+	end
+	if exit ~= nil then
+		one_of(what, "exit", exit, EFFECTS)
+	end
+	if enter == nil and exit == nil then
+		return nil
+	end
+	return { enter = enter, exit = exit, spec = spec }
+end
+
+-- Every named field of a region must be a function. `optional` ones are checked by the region.
+local function check(what: string, props: any, fields: { string }, optional: { string }?)
 	if type(props) ~= "table" then
 		owner.raise("invalid_argument", `{what} expects a table, received {type(props)}`)
 	end
 	for name in props do
-		if not table.find(fields, name) then
+		if not table.find(fields, name) and not (optional and table.find(optional, name)) then
 			owner.raise("invalid_prop", `{what} · {tostring(name)} · no such prop`)
 		end
 	end
@@ -364,4 +482,9 @@ return {
 	retheme = retheme,
 	build = build,
 	check = check,
+	one_of = one_of,
+	read_presence = read_presence,
+	PRESENCE_FIELDS = PRESENCE_FIELDS,
+	EFFECTS = EFFECTS,
+	SPRINGS = SPRINGS,
 }

@@ -1569,7 +1569,7 @@ fn phase3b_m3e_controls_reactive_nil_progress_swap_and_design_theme() {
                     ui.NavigationDrawer({ open = false, items = "Home|Settings", selected = "Home" }),
                     ui.Swap({
                         key = tab,
-                        transition = t().motion.fast_effects,
+                        spec = t().motion.fast_effects,
                         render = function(k)
                             return ui.Text({ text = `tab:{k}:{t().accent_hex}` })
                         end,

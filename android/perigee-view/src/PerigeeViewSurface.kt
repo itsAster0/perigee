@@ -29,6 +29,7 @@ import dev.perigee.api.MountId
 import dev.perigee.api.MountListener
 import dev.perigee.api.PerigeeEngine
 import dev.perigee.api.PerigeeException
+import dev.perigee.api.PresenceEffect
 import dev.perigee.api.RoleOverride
 import dev.perigee.api.SharedProps
 
@@ -472,7 +473,8 @@ internal fun needsOwnView(s: SharedProps): Boolean =
         s.backdropBlur > 0.0 ||
         s.pressedScale != null ||
         s.pressedRadius != null ||
-        s.pressedOpacity != null
+        s.pressedOpacity != null ||
+        movesByMotionProps(s)
 
 /**
  * The drawing a container may use for [node] instead of a View, or null when the node needs a
@@ -546,6 +548,12 @@ internal class AndroidViewMountAdapter(
     private val inlineContainers = HashMap<Long, PerigeeCanvasGroup>()
     private val inlineScratch = ArrayList<ViewInlineDrawing>()
 
+    /** New nodes that animate in as soon as they have a View. */
+    private val entering = HashSet<Long>()
+
+    /** Containers with a branch that expands in, whose other children glide out of its way. */
+    private val expanding = HashMap<Long, Material3SpringSpec>()
+
     operator fun get(nodeId: Long): View? = views[nodeId]
 
     @Suppress("UNCHECKED_CAST")
@@ -555,6 +563,7 @@ internal class AndroidViewMountAdapter(
 
     private fun recycleOrDestroy(node: ViewNode, view: View) {
         (view.parent as? ViewGroup)?.removeView(view)
+        ViewMotion.clear(view)
         val binding = bindingOf(node)
         binding.destroyView(view, node.scope)
         pools.offer(binding, view, binding::recycleView)
@@ -566,7 +575,7 @@ internal class AndroidViewMountAdapter(
         node.inline = null
         val view = acquireView(node)
         views[node.id] = view
-        bindingOf(node).updateView(view, node.scope)
+        updateView(node, view)
         return view
     }
 
@@ -604,8 +613,38 @@ internal class AndroidViewMountAdapter(
             }
         }
         val view = views[node.id] ?: return
-        bindingOf(node).updateView(view, node.scope)
+        updateView(node, view)
     }
+
+    private fun updateView(node: ViewNode, view: View) {
+        bindingOf(node).updateView(view, node.scope)
+        // Canvas groups style themselves. A control only knows opacity.
+        if (view !is PerigeeCanvasGroup) ViewMotion.applyLeafStyle(view, node.shared, node.theme, node.density)
+        if (entering.isNotEmpty() && entering.remove(node.id)) {
+            ViewMotion.enter(view, node.shared, node.theme, node.density, node.rtl)
+        }
+    }
+
+    override fun onPresence(changes: ViewPresenceChanges) {
+        for (node in changes.entering) {
+            entering += node.id
+            if (node.shared.motion.enter == PresenceEffect.Expand) {
+                expanding[node.parent] = node.presenceSpec(node.shared.motion.enter)
+            }
+        }
+        for (leaving in changes.leaving) {
+            val node = leaving.node
+            val view = views[node.id] ?: continue
+            val container = view.parent as? PerigeeCanvasGroup
+            ViewExitSnapshot.start(view, node.shared, node.theme, node.density, node.rtl, leaving.direction)
+            if (node.shared.motion.exit == PresenceEffect.Expand) {
+                container?.glideNextLayout(node.presenceSpec(node.shared.motion.exit))
+            }
+        }
+    }
+
+    private fun ViewNode.presenceSpec(effect: PresenceEffect): Material3SpringSpec =
+        theme.motion.presenceSpec(effect, shared.motion.presenceSpec)
 
     override fun onNodeEmitterUpdated(node: ViewNode) {
         val view = views[node.id] ?: return
@@ -693,6 +732,7 @@ internal class AndroidViewMountAdapter(
                 val child = children[i]
                 if (child.binding.drawsInline) ensureView(child)
             }
+            expanding[parentId]?.let(container::glideNextLayout)
             container.syncChildNodes(children, views, rtl, revision)
         }
         // Portal all window modals (`@perigee/sheet`, `@perigee/dialog`) to the root overlay group
@@ -701,6 +741,8 @@ internal class AndroidViewMountAdapter(
         if (modals.isNotEmpty() || modalOverlayGroup.childCount > 0) {
             modalOverlayGroup.syncChildNodes(modals, views, rtl, revision)
         }
+        entering.clear()
+        expanding.clear()
     }
 
     override fun onPaletteOnlyUpdate(nodes: Collection<ViewNode>) {

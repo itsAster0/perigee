@@ -15,7 +15,8 @@
     { "id": 4, "name": "label", "type": "string", "effect": "paint", "doc": "Accessible name for the segmented control." },
     { "id": 5, "name": "icons", "type": "string", "default": "", "effect": "paint", "doc": "Optional pipe/comma-delimited icon names aligned with options." },
     { "id": 6, "name": "show_check", "type": "bool", "default": true, "effect": "paint", "doc": "Show a leading checkmark on the active segment when width permits." },
-    { "id": 7, "name": "icon_paths", "type": "string", "default": "", "effect": "paint", "doc": "Optional pipe-delimited inline SVG path data aligned with icons for pack-defined vector icons." }
+    { "id": 7, "name": "icon_paths", "type": "string", "default": "", "effect": "paint", "doc": "Optional pipe-delimited inline SVG path data aligned with icons for pack-defined vector icons." },
+    { "id": 8, "name": "follow", "type": "string", "default": "", "effect": "paint", "doc": "The `pager_id` of a Pager whose drag moves the selection indicator natively." }
   ],
   "events": [
     {

@@ -34,6 +34,7 @@ import dev.perigee.builtins.generated.StackCodec
 import dev.perigee.builtins.generated.StackOnTransitionPhase
 import dev.perigee.builtins.generated.StackProps
 import dev.perigee.builtins.generated.TabsCodec
+import dev.perigee.builtins.generated.TabsHideOnScroll
 import dev.perigee.builtins.generated.TabsProps
 import java.util.Collections
 import java.util.WeakHashMap
@@ -929,7 +930,8 @@ internal fun tabsContentClipBottomPx(viewHeightPx: Int, barReservePx: Float, has
     if (hasTabs) (viewHeightPx.toFloat() - barReservePx).coerceAtLeast(0f) else viewHeightPx.toFloat()
 
 /** Retained View for `@perigee/tabs` drawing a native bottom tab bar and emitting `onSelect`. */
-class PerigeeTabsView(context: Context) : PerigeeCanvasGroup(context) {
+class PerigeeTabsView(context: Context) :
+    PerigeeCanvasGroup(context), ViewPagerFollower, ViewScrollObserver {
     private var props: TabsProps = TabsCodec.initial
     private var tabs: List<String> = emptyList()
     private var onSelectCallback: ((String) -> Unit)? = null
@@ -962,7 +964,39 @@ class PerigeeTabsView(context: Context) : PerigeeCanvasGroup(context) {
 
     private fun isBarShown(): Boolean = tabsBarInteractive(props.barVisible, tabs.size)
 
+    private val tabsMotion = ViewTabsMotion(this)
+    private val springs: ViewMotionScheme get() = themeScope?.motion ?: ViewMotionScheme.Default
+
+    override val followedPager: String get() = props.follow
+
+    override fun onPagerPosition(position: Float) = tabsMotion.pagerMoved(position)
+
+    override fun onContentScrolled(dy: Int, offset: Int) {
+        if (props.hideOnScroll == TabsHideOnScroll.Follow) {
+            tabsMotion.scrolled(dy, offset, VIEW_TAB_BAR_HEIGHT_DP * hostDensity)
+        }
+    }
+
+    override fun onContentSettled(offset: Int) {
+        if (props.hideOnScroll == TabsHideOnScroll.Follow) {
+            tabsMotion.settled(offset, VIEW_TAB_BAR_HEIGHT_DP * hostDensity, springs)
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        ViewPagerLinks.attach(this)
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(longPressRunnable)
+        ViewPagerLinks.detach(this)
+        tabsMotion.finish()
+        super.onDetachedFromWindow()
+    }
+
     fun bindTabs(node: ViewNodeScope<TabsProps>) {
+        val selectionChanged = node.props.selected != props.selected
         props = node.props
         tabs = parseViewTabLabels(props.labels)
         onSelectCallback = { tab -> node.emit(TabsCodec.onSelect(tab)) }
@@ -973,12 +1007,10 @@ class PerigeeTabsView(context: Context) : PerigeeCanvasGroup(context) {
         }
         applySharedStyle(node.shared, node.theme, node.density)
         applyViewAccessibility(this, resolveAccessibilityMetadata(node.shared, density = node.density))
+        tabsMotion.setVisible(props.barVisible, springs)
+        if (selectionChanged || props.hideOnScroll == TabsHideOnScroll.None) tabsMotion.showAgain(springs)
+        tabsMotion.select(tabs.indexOf(props.selected), springs)
         invalidate()
-    }
-
-    override fun onDetachedFromWindow() {
-        removeCallbacks(longPressRunnable)
-        super.onDetachedFromWindow()
     }
 
     override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
@@ -1001,7 +1033,7 @@ class PerigeeTabsView(context: Context) : PerigeeCanvasGroup(context) {
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!isBarShown() || width <= 0 || height <= 0) return super.onTouchEvent(event)
         val barPx = VIEW_TAB_BAR_HEIGHT_DP * hostDensity
-        val barTop = height - barPx
+        val barTop = height - barPx * tabsMotion.shown
         if (event.y >= barTop || pressedTabIndex >= 0 || longPressTriggered) {
             val cellWidth = width.toFloat() / tabs.size.toFloat()
             val rawIndex = (event.x / cellWidth).toInt().coerceIn(0, tabs.lastIndex)
@@ -1052,7 +1084,7 @@ class PerigeeTabsView(context: Context) : PerigeeCanvasGroup(context) {
     override fun dispatchDraw(canvas: Canvas) {
         val barShown = isBarShown()
         val barPx = VIEW_TAB_BAR_HEIGHT_DP * hostDensity
-        val barTop = tabsContentClipBottomPx(height, barPx, barShown)
+        val barTop = tabsContentClipBottomPx(height, barPx * tabsMotion.shown, barShown)
         val save = if (barShown && width > 0 && height > 0) {
             canvas.save().also { canvas.clipRect(0f, 0f, width.toFloat(), barTop) }
         } else {
@@ -1077,19 +1109,22 @@ class PerigeeTabsView(context: Context) : PerigeeCanvasGroup(context) {
         labelPaint.textSize = 13f * hostDensity
         val fm = labelPaint.fontMetrics
 
+        if (tabsMotion.hasIndex) {
+            val at = tabsMotion.index.coerceIn(0f, tabs.lastIndex.toFloat())
+            val cx = cellW * ((if (rtlMirror) tabs.lastIndex - at else at) + 0.5f)
+            val cy = barTop + barPx / 2f
+            val pillW = (cellW * 0.7f).coerceAtMost(72f * hostDensity)
+            val pillH = 32f * hostDensity
+            indicatorRect.set(cx - pillW / 2f, cy - pillH / 2f, cx + pillW / 2f, cy + pillH / 2f)
+            indicatorPaint.color = argbWithAlpha(accent, 0.16f)
+            canvas.drawRoundRect(indicatorRect, pillH / 2f, pillH / 2f, indicatorPaint)
+        }
         for (i in tabs.indices) {
             val tab = tabs[i]
             val selected = tab == props.selected
             val visualIndex = if (rtlMirror) tabs.lastIndex - i else i
             val cx = cellW * (visualIndex + 0.5f)
             val cy = barTop + barPx / 2f
-            if (selected) {
-                val pillW = (cellW * 0.7f).coerceAtMost(72f * hostDensity)
-                val pillH = 32f * hostDensity
-                indicatorRect.set(cx - pillW / 2f, cy - pillH / 2f, cx + pillW / 2f, cy + pillH / 2f)
-                indicatorPaint.color = argbWithAlpha(accent, 0.16f)
-                canvas.drawRoundRect(indicatorRect, pillH / 2f, pillH / 2f, indicatorPaint)
-            }
             labelPaint.color = if (selected) accent else ink
             labelPaint.typeface = Typeface.create(Typeface.DEFAULT, if (selected) 600 else 400, false)
             val baseline = cy - (fm.ascent + fm.descent) / 2f

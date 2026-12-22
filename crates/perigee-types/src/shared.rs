@@ -22,7 +22,8 @@ pub enum Group {
     Decoration,
     /// Accepted by every component.
     A11y,
-    /// Accepted by every component. Written by `Theme`, never by an author.
+    /// Accepted by every component. Written by `Theme` and by the regions that come and go
+    /// (`Show`, `For`, `Swap`), never by an author.
     Theme,
 }
 
@@ -183,6 +184,30 @@ fn scopes(prop: PropSpec) -> PropSpec {
 
 const HUGE: f64 = 1_000_000.0;
 
+/// Names of the motion tokens, after "no preference".
+const MOTION: &[&str] = &[
+    "none",
+    "fast_spatial",
+    "default_spatial",
+    "slow_spatial",
+    "fast_effects",
+    "default_effects",
+    "slow_effects",
+];
+
+/// How a branch arrives or leaves.
+const PRESENCE: &[&str] = &["none", "fade", "scale", "slide_x", "slide_y", "expand"];
+
+/// A spring's damping ratio. Above zero, so it always settles.
+fn damping(prop: PropSpec) -> PropSpec {
+    paint(optional_number(0.1, 4.0))(prop)
+}
+
+/// A spring's stiffness for a mass of one.
+fn stiffness(prop: PropSpec) -> PropSpec {
+    paint(optional_number(1.0, 100_000.0))(prop)
+}
+
 fields! {
     Container {
         DIRECTION = 0x8001 "direction" choice(&["column", "row"]);
@@ -246,11 +271,15 @@ fields! {
         ROTATION = 0x8214 "rotation" paint(number(-36000.0, 36000.0, 0.0));
         RIPPLE = 0x8215 "ripple" paint(flag);
         RIPPLE_COLOR = 0x8216 "ripple_color" color;
-        TRANSITION = 0x8217 "transition" paint(choice(&["none", "fast_spatial", "default_spatial", "slow_spatial", "fast_effects", "default_effects", "slow_effects"]));
+        TRANSITION = 0x8217 "transition" paint(choice(MOTION));
         BACKDROP_BLUR = 0x8218 "backdrop_blur" paint(number(0.0, 100.0, 0.0));
         PRESSED_SCALE = 0x8219 "pressed_scale" paint(optional_number(0.5, 1.5));
         PRESSED_RADIUS = 0x821A "pressed_radius" paint(optional_number(0.0, HUGE));
         PRESSED_OPACITY = 0x821B "pressed_opacity" paint(optional_number(0.0, 1.0));
+        TRANSITION_REPEAT = 0x8230 "transition_repeat" paint(choice(&["none", "reverse", "restart"]));
+        TRANSITION_LAYOUT = 0x8231 "transition_layout" paint(choice(MOTION));
+        PULSE_KEY = 0x8232 "pulse_key" text;
+        PULSE = 0x8233 "pulse" paint(choice(&["pop", "flash"]));
     }
     A11y {
         A11Y_LABEL = 0x9001 "label" text;
@@ -265,6 +294,22 @@ fields! {
     Theme {
         THEME = 0xA001 "theme" scopes;
         DISPLAY_SCALE = 0xA002 "display_scale" number(0.5, 3.0, 1.0);
+        MOTION_FAST_SPATIAL_DAMPING = 0xA010 "motion_fast_spatial_damping" damping;
+        MOTION_FAST_SPATIAL_STIFFNESS = 0xA011 "motion_fast_spatial_stiffness" stiffness;
+        MOTION_DEFAULT_SPATIAL_DAMPING = 0xA012 "motion_default_spatial_damping" damping;
+        MOTION_DEFAULT_SPATIAL_STIFFNESS = 0xA013 "motion_default_spatial_stiffness" stiffness;
+        MOTION_SLOW_SPATIAL_DAMPING = 0xA014 "motion_slow_spatial_damping" damping;
+        MOTION_SLOW_SPATIAL_STIFFNESS = 0xA015 "motion_slow_spatial_stiffness" stiffness;
+        MOTION_FAST_EFFECTS_DAMPING = 0xA016 "motion_fast_effects_damping" damping;
+        MOTION_FAST_EFFECTS_STIFFNESS = 0xA017 "motion_fast_effects_stiffness" stiffness;
+        MOTION_DEFAULT_EFFECTS_DAMPING = 0xA018 "motion_default_effects_damping" damping;
+        MOTION_DEFAULT_EFFECTS_STIFFNESS = 0xA019 "motion_default_effects_stiffness" stiffness;
+        MOTION_SLOW_EFFECTS_DAMPING = 0xA01A "motion_slow_effects_damping" damping;
+        MOTION_SLOW_EFFECTS_STIFFNESS = 0xA01B "motion_slow_effects_stiffness" stiffness;
+        ENTER = 0xA020 "enter" paint(choice(PRESENCE));
+        EXIT = 0xA021 "exit" paint(choice(PRESENCE));
+        PRESENCE_SPEC = 0xA022 "presence_spec" paint(choice(MOTION));
+        SWAP_DIRECTION = 0xA023 "swap_direction" paint(choice(&["none", "forward", "backward"]));
     }
 }
 

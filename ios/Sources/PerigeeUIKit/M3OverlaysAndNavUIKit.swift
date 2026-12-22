@@ -193,6 +193,14 @@ public final class PerigeeSnackbarView: UIView {
     private var actionHandler: (() -> Void)?
     private var dismissHandler: (() -> Void)?
     private var dismissWork: DispatchWorkItem?
+    private var motion = MotionScheme()
+    private var swipedAway = false
+    private lazy var arrival = SpringAnimation(0, threshold: 0.004) { [weak self] value in
+        guard let self else { return }
+        if value <= 0 && !self.currentProps.open { self.isHidden = true }
+        self.placeBar()
+    }
+    private lazy var swipe = SpringAnimation(0, threshold: 0.5) { [weak self] _ in self?.placeBar() }
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -213,18 +221,76 @@ public final class PerigeeSnackbarView: UIView {
             self?.actionHandler?()
         }, for: .touchUpInside)
         barView.addSubview(actionButton)
+        barView.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handleSwipe(_:))))
+    }
+
+    /// Slides, scales and fades the bar with its way in and out and with the finger.
+    private func placeBar() {
+        let arrived = arrival.value
+        let width = max(1, Double(bounds.width))
+        let swiped = min(1, abs(swipe.value) / width)
+        barView.alpha = CGFloat(min(1, max(0, arrived)) * (1 - swiped))
+        let scale = 0.9 + 0.1 * arrived
+        barView.transform = .style(x: swipe.value, y: (1 - arrived) * 32, degrees: 0, scaleX: scale, scaleY: scale)
+    }
+
+    @objc private func handleSwipe(_ pan: UIPanGestureRecognizer) {
+        guard currentProps.open, !swipedAway else { return }
+        switch pan.state {
+        case .began, .changed:
+            // The message must not time out under the finger.
+            cancelTimer()
+            swipe.snap(to: Double(pan.translation(in: self).x))
+        case .ended, .cancelled, .failed:
+            let leaves = pan.state == .ended && swipeDismisses(
+                offset: swipe.value,
+                speed: Double(pan.velocity(in: self).x),
+                width: Double(barView.bounds.width)
+            )
+            if leaves {
+                swipedAway = true
+                swipe.animate(to: swipe.value < 0 ? -Double(bounds.width) : Double(bounds.width), motion.defaultEffects, in: motion)
+                dismissHandler?()
+            } else {
+                swipe.animate(to: 0, motion.fastSpatial, in: motion)
+                scheduleTimer(durationMs: currentProps.durationMs)
+            }
+        default: break
+        }
+    }
+
+    private func syncArrival(wasOpen: Bool, messageChanged: Bool) {
+        if currentProps.open {
+            isHidden = false
+            if !wasOpen || messageChanged {
+                swipedAway = false
+                swipe.snap(to: 0)
+            }
+            arrival.animate(to: 1, motion.fastSpatial, in: motion)
+        } else if wasOpen && window != nil && !swipedAway {
+            arrival.animate(to: 0, motion.fastEffects, in: motion)
+        } else if wasOpen || !arrival.isRunning {
+            arrival.snap(to: 0)
+            isHidden = true
+        }
+        placeBar()
     }
 
     required init?(coder: NSCoder) { nil }
 
     func configure(props: SnackbarProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
         let wasOpen = currentProps.open
-        let changed = currentProps.message != props.message || currentProps.durationMs != props.durationMs
+        let messageChanged = currentProps.message != props.message
+        let changed = messageChanged || currentProps.durationMs != props.durationMs
         currentProps = props
-        isHidden = !props.open
-        messageLabel.text = props.message
-        actionButton.setTitle(props.actionLabel, for: .normal)
-        actionButton.isHidden = props.actionLabel.isEmpty
+        motion = theme.motion
+        if props.open || !wasOpen {
+            // It keeps its last words on the way out.
+            messageLabel.text = props.message
+            actionButton.setTitle(props.actionLabel, for: .normal)
+            actionButton.isHidden = props.actionLabel.isEmpty
+        }
+        syncArrival(wasOpen: wasOpen, messageChanged: messageChanged)
         actionHandler = { emitter.emit(SnackbarCodec.onAction()) }
         dismissHandler = { emitter.emit(SnackbarCodec.onDismiss()) }
         applyTheme(theme)
@@ -262,7 +328,7 @@ public final class PerigeeSnackbarView: UIView {
         cancelTimer()
         guard durationMs > 0 else { return }
         let work = DispatchWorkItem { [weak self] in
-            guard let self, self.currentProps.open else { return }
+            guard let self, self.currentProps.open, !self.swipedAway else { return }
             self.dismissHandler?()
         }
         dismissWork = work
@@ -271,11 +337,15 @@ public final class PerigeeSnackbarView: UIView {
 
     public override func willMove(toWindow newWindow: UIWindow?) {
         super.willMove(toWindow: newWindow)
-        if newWindow == nil { cancelTimer() }
+        if newWindow == nil {
+            cancelTimer()
+            arrival.finish()
+            swipe.finish()
+        }
     }
 
     public override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard !isHidden else { return nil }
+        guard !isHidden, currentProps.open, !swipedAway else { return nil }
         let barPoint = convert(point, to: barView)
         if barView.bounds.contains(barPoint) {
             return super.hitTest(point, with: event)
@@ -291,11 +361,13 @@ public final class PerigeeSnackbarView: UIView {
         let bottomInset = safeAreaInsets.bottom
         let left = (bounds.width - barW) * 0.5
         let bottom = max(bounds.height - bottomInset - 16, barH)
-        barView.frame = CGRect(x: left, y: bottom - barH, width: barW, height: barH)
+        // Not the frame: the bar may be on its way with a transform.
+        barView.bounds = CGRect(x: 0, y: 0, width: barW, height: barH)
+        barView.center = CGPoint(x: left + barW / 2, y: bottom - barH / 2)
 
         let padX: CGFloat = 16
         var actionW: CGFloat = 0
-        if !currentProps.actionLabel.isEmpty {
+        if !actionButton.isHidden {
             actionW = max(actionButton.sizeThatFits(CGSize(width: barW * 0.45, height: barH)).width + 8, 44)
             actionButton.frame = CGRect(x: barW - padX - actionW, y: 0, width: actionW, height: barH)
         }
