@@ -91,6 +91,8 @@ pub struct ScriptSpan {
     pub started_us: u64,
     /// The part since then that it waited in `ui.await`.
     pub wait_us: u64,
+    /// CPU time of the rest, from [`Host::cpu_us`].
+    pub cpu_us: Option<u64>,
     pub fault: Option<FaultCode>,
 }
 
@@ -266,6 +268,11 @@ pub trait Host {
     /// The clock for [`Host::span`].
     fn clock_us(&self) -> u64 {
         0
+    }
+
+    /// CPU time of the engine thread for [`Host::span`], if somebody wants it.
+    fn cpu_us(&self) -> Option<u64> {
+        None
     }
 
     /// Notes a span that ends now. Only while spans are measured.

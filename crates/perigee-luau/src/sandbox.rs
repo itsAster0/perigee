@@ -15,6 +15,7 @@ use perigee_types::Clock;
 use perigee_types::error::FaultCode;
 
 use crate::sampler::Sampler;
+use crate::ui;
 
 /// Everything else that Luau or `mlua` defines is removed: the rest reads clocks, loads code,
 /// inspects other functions or writes to the process output.
@@ -144,6 +145,8 @@ struct Watch {
     in_gc: Cell<bool>,
     /// Only while somebody wants samples.
     sampler: RefCell<Option<Sampler>>,
+    /// The function of the pack that ran when the time was up.
+    stopped_in: RefCell<Option<String>>,
     clock: Arc<dyn Clock>,
 }
 
@@ -228,6 +231,7 @@ impl Watch {
             if self.is_out_of_time(now_us / 1_000) {
                 // The last chance to see what took so long.
                 self.sample(lua, now_us);
+                self.stopped_in.replace(running(lua));
                 self.fail(Breach::Time);
             } else {
                 self.maybe_collect(lua);
@@ -287,6 +291,29 @@ impl Gate {
     }
 }
 
+/// The innermost function of the pack, by where it was written.
+fn running(lua: &Lua) -> Option<String> {
+    for level in 0.. {
+        let found = lua.inspect_stack(level, |frame| {
+            let source = frame.source();
+            let file = source
+                .short_src
+                .as_deref()
+                .filter(|file| ui::in_pack(file))?;
+            let name = frame.names().name;
+            Some(ui::function_name(
+                file,
+                source.line_defined,
+                name.as_deref(),
+            ))
+        })?;
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
 fn is_heap(error: &Error) -> bool {
     match error {
         Error::MemoryError(_) => true,
@@ -339,6 +366,7 @@ impl Sandbox {
             last_gc_live_bytes: Cell::new(0),
             in_gc: Cell::new(false),
             sampler: RefCell::new(None),
+            stopped_in: RefCell::default(),
             clock,
         });
         let seen = watch.clone();
@@ -371,6 +399,10 @@ impl Sandbox {
     pub fn sample(&self, interval: Option<Duration>) {
         let sampler = interval.map(|it| Sampler::new(it.max(Interests::MIN_SAMPLE_INTERVAL)));
         self.watch.sampler.replace(sampler);
+    }
+
+    pub fn stopped_in(&self) -> Option<String> {
+        self.watch.stopped_in.borrow().clone()
     }
 
     pub fn take_samples(&self) -> Option<Samples> {

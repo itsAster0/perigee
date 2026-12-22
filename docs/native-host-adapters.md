@@ -569,7 +569,21 @@ local marks = ui.span("parse_marks", function() return parse(body) end)
 ```
 
 When a script runs too long or out of memory, the engine stops it and everything that was running
-counts as failed. So the report names the code next to the fault, also in runs without details.
+counts as failed. So the report names the code next to the fault, also in runs without details. If
+nothing had begun, a span such as `turn data main.luau:12 total` says why the turn ran and where it
+was.
+
+Time comes in three parts:
+
+| Part | Fields | What it means |
+|---|---|---|
+| CPU | `cpu_ms`, `cpu_p95_ms`, `cpu_max_ms` | The code computed. `limits.turn_ms` counts this |
+| Blocked | `blocked_ms` | It held its thread for a disk, a network, a lock or other threads |
+| Waiting | `wait_ms`, `wait_p95_ms` | It held no thread, such as in `ui.await` or a queue |
+
+`total_ms` is CPU and blocked time. Compare `cpu_max_ms` of the stage `perigee.vm` with
+`limits.turn_ms` to see how close turns come. Stages always have CPU time. Spans have it in runs with
+details only, because reading that clock is a call into the system.
 
 ### Settings
 
@@ -589,12 +603,13 @@ with `settings`, for one build with [`perigee build --tune`](#tuning), or on use
 
 ### Showing and sending
 
-Declare `@perigee/insights` 1.0. `insights.read` allows `status`, `summary` and `timeline`. The page
+Declare `@perigee/insights` 1.1. `insights.read` allows `status`, `summary` and `timeline`. The page
 that sends reports or has the user's switch also needs `insights.manage`.
 
 ```lua
 for _, span in insights.summary({ limit = 20 }).spans do
-    -- pack, kind, name, count, failed, slow, total_ms, p50_ms, p95_ms, max_ms, wait_p95_ms
+    -- pack, kind, name, count, failed, slow, total_ms, p50_ms, p95_ms, max_ms,
+    -- cpu_ms, cpu_p95_ms, cpu_max_ms, blocked_ms, wait_ms, wait_p95_ms
 end
 ```
 

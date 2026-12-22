@@ -67,6 +67,8 @@ pub enum LifecycleEvent {
 pub struct Interests {
     /// Builds, events, effects, tasks, subscriptions, module calls and `ui.span`.
     pub spans: bool,
+    /// The CPU time of spans as well. Reading it is a call into the system, twice for a span.
+    pub cpu: bool,
     /// How often to note the running Lua functions, while Lua runs. Of several observers, the
     /// shortest interval counts for all.
     pub samples: Option<Duration>,
@@ -75,6 +77,7 @@ pub struct Interests {
 impl Interests {
     pub const NONE: Self = Self {
         spans: false,
+        cpu: false,
         samples: None,
     };
 
@@ -86,6 +89,7 @@ impl Interests {
     pub fn or(self, other: Self) -> Self {
         Self {
             spans: self.spans || other.spans,
+            cpu: self.cpu || other.cpu,
             samples: match (self.samples, other.samples) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
@@ -113,6 +117,9 @@ pub enum SpanKind {
     Task,
     /// A callback of a subscription.
     Subscription,
+    /// A turn that was stopped before any of the others began, named after its reason, such as
+    /// `data` or `env`, and the function that ran.
+    Turn,
     /// One call of a module operation.
     Module,
     /// `ui.span` in a script.
@@ -127,6 +134,7 @@ impl SpanKind {
             Self::Effect => "effect",
             Self::Task => "task",
             Self::Subscription => "subscription",
+            Self::Turn => "turn",
             Self::Module => "module",
             Self::Custom => "custom",
         }
@@ -139,6 +147,7 @@ impl SpanKind {
             Self::Effect,
             Self::Task,
             Self::Subscription,
+            Self::Turn,
             Self::Module,
             Self::Custom,
         ]
@@ -159,6 +168,10 @@ pub struct Span {
     pub started_us: u64,
     /// Time spent running, on the engine thread or on a worker.
     pub run_us: u64,
+    /// The CPU time in `run_us`, which is what the limits of a turn count. The rest went to a disk,
+    /// a network, a lock or other threads. Absent if no observer asked. A job that still ran when
+    /// nobody waited any more is left out.
+    pub cpu_us: Option<u64>,
     /// Time spent waiting: for a worker, a deferred reply, a turn to deliver it, or in `ui.await`.
     pub wait_us: u64,
     /// Why it failed.
@@ -206,8 +219,9 @@ pub trait Observer: Send + Sync {
 
     fn on_fault(&self, _fault: Fault) {}
     fn on_lifecycle(&self, _event: LifecycleEvent) {}
-    /// A stage of a turn: `perigee.vm`, `perigee.layout`, `perigee.encode` or `perigee.deliver`.
-    fn on_trace(&self, _span: &str, _duration_us: u64) {}
+    /// A stage of a turn: `perigee.vm`, `perigee.layout`, `perigee.encode` or `perigee.deliver`,
+    /// with the CPU time in it.
+    fn on_trace(&self, _span: &str, _duration_us: u64, _cpu_us: u64) {}
 
     /// Asked on the engine thread before every turn, so it can change at any time and must return
     /// at once.

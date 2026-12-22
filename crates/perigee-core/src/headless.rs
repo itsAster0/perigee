@@ -26,6 +26,7 @@ use crate::observer::Observers;
 use crate::queue::weight;
 use crate::streams::{ReadyStreamEvent, StreamHub, StreamTable};
 use crate::tick::Wakeup;
+use crate::trace::Stage;
 use crate::workers::{SubmitRequest, TaskCompletion, TaskKey, TaskTable, WorkerPool, next_call};
 
 /// Unique identifier for a headless execution context.
@@ -713,7 +714,9 @@ impl HeadlessContext {
             deadline_ms: self.deadline_ms,
             again: &mut again,
         };
+        let timer = ports.observers.time(Stage::Vm);
         let result = run(&mut *self.vm, &mut host);
+        drop(timer);
         if let Some(samples) = self.vm.take_samples() {
             ports.observers.emit_samples(self.modules.origin(), samples);
         }
@@ -1023,6 +1026,10 @@ impl Host for HeadlessHost<'_> {
 
     fn clock_us(&self) -> u64 {
         self.observers.now_us()
+    }
+
+    fn cpu_us(&self) -> Option<u64> {
+        self.observers.cpu_us()
     }
 
     fn span(&mut self, span: ScriptSpan) {

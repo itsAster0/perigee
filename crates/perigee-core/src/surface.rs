@@ -2213,6 +2213,10 @@ impl Host for Turn<'_, '_> {
         self.observers.now_us()
     }
 
+    fn cpu_us(&self) -> Option<u64> {
+        self.observers.cpu_us()
+    }
+
     fn span(&mut self, span: ScriptSpan) {
         script_span(self.observers, self.modules.origin(), span);
     }

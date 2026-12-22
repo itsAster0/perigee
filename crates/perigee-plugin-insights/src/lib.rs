@@ -317,6 +317,7 @@ impl Observer for Insights {
         }
         Interests {
             spans: self.0.spans.load(Ordering::Relaxed),
+            cpu: self.is_detailed(),
             samples: (self.is_detailed())
                 .then(|| Duration::from_micros(self.0.interval_us.load(Ordering::Relaxed))),
         }
@@ -330,8 +331,8 @@ impl Observer for Insights {
             self.save_or_warn();
         }
     }
-    fn on_trace(&self, stage: &str, duration_us: u64) {
-        self.observe(|live| live.stage(stage, duration_us));
+    fn on_trace(&self, stage: &str, duration_us: u64, cpu_us: u64) {
+        self.observe(|live| live.stage(stage, duration_us, cpu_us));
     }
     fn on_span(&self, span: &Span) {
         let detailed = self.is_detailed();
@@ -460,6 +461,10 @@ impl InsightsModule for Instance {
                     p50_ms: ms(timing.time.percentile_us(0.5)),
                     p95_ms: ms(timing.time.percentile_us(0.95)),
                     max_ms: ms(timing.time.max_us),
+                    cpu_ms: ms(timing.cpu.total_us),
+                    cpu_p95_ms: ms(timing.cpu.percentile_us(0.95)),
+                    cpu_max_ms: ms(timing.cpu.max_us),
+                    blocked_ms: ms(timing.blocked_us),
                 })
                 .collect(),
             spans: (report.spans.iter().take(limit))
@@ -471,6 +476,7 @@ impl InsightsModule for Instance {
                         Some(SpanKind::Effect) => SummaryResultSpansKind::Effect,
                         Some(SpanKind::Task) => SummaryResultSpansKind::Task,
                         Some(SpanKind::Subscription) => SummaryResultSpansKind::Subscription,
+                        Some(SpanKind::Turn) => SummaryResultSpansKind::Turn,
                         Some(SpanKind::Module) => SummaryResultSpansKind::Module,
                         Some(SpanKind::Custom) | None => SummaryResultSpansKind::Custom,
                     },
@@ -482,6 +488,11 @@ impl InsightsModule for Instance {
                     p50_ms: ms(span.run.time.percentile_us(0.5)),
                     p95_ms: ms(span.run.time.percentile_us(0.95)),
                     max_ms: ms(span.run.time.max_us),
+                    cpu_ms: ms(span.run.cpu.total_us),
+                    cpu_p95_ms: ms(span.run.cpu.percentile_us(0.95)),
+                    cpu_max_ms: ms(span.run.cpu.max_us),
+                    blocked_ms: ms(span.run.blocked_us),
+                    wait_ms: ms(span.wait.total_us),
                     wait_p95_ms: ms(span.wait.percentile_us(0.95)),
                 })
                 .collect(),
@@ -520,12 +531,14 @@ impl InsightsModule for Instance {
                 SpanKind::Effect => TimelineResultItemKind::Effect,
                 SpanKind::Task => TimelineResultItemKind::Task,
                 SpanKind::Subscription => TimelineResultItemKind::Subscription,
+                SpanKind::Turn => TimelineResultItemKind::Turn,
                 SpanKind::Module => TimelineResultItemKind::Module,
                 SpanKind::Custom => TimelineResultItemKind::Custom,
             },
             name: span.name.to_string(),
             at_ms: ms(span.started_us),
             run_ms: ms(span.run_us),
+            cpu_ms: span.cpu_us.map(ms),
             wait_ms: ms(span.wait_us),
             fault: span.fault.map(|code| code.name().to_owned()),
         });

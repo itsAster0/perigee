@@ -133,11 +133,14 @@ impl Store {
         self.dir.join(format!("{id}.{state}"))
     }
 
-    /// All or nothing, so a crash never leaves half a report.
+    /// All or nothing, so neither a crash nor an empty battery leaves half a report.
     fn write(&self, target: &Path, bytes: &[u8]) -> io::Result<()> {
         let temporary = self.path("0", "tmp");
         let written = File::create(&temporary)
-            .and_then(|mut file| file.write_all(bytes))
+            .and_then(|mut file| {
+                file.write_all(bytes)?;
+                file.sync_all()
+            })
             .and_then(|()| fs::rename(&temporary, target));
         if written.is_err() {
             let _ = fs::remove_file(&temporary);

@@ -168,6 +168,7 @@ impl Screen {
     pub fn measure(&mut self, spans: bool) {
         self.vm.measure(Interests {
             spans,
+            cpu: false,
             samples: None,
         });
     }

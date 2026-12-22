@@ -33,17 +33,31 @@ pub struct Report {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Timing {
     pub time: Histogram,
+    /// The CPU time in it, which is what the limits of a turn count. The rest of `time` went to a
+    /// disk, a network, a lock or other threads. Spans have it only in runs with details, so there
+    /// may be fewer entries than in `time`.
+    #[serde(default)]
+    pub cpu: Histogram,
+    /// That rest, summed over the entries that have a CPU time.
+    #[serde(default)]
+    pub blocked_us: u64,
     pub slow: u64,
 }
 
 impl Timing {
-    pub(crate) fn add(&mut self, us: u64, slow_us: u64) {
+    pub(crate) fn add(&mut self, us: u64, cpu_us: Option<u64>, slow_us: u64) {
         self.time.add(us);
+        if let Some(cpu_us) = cpu_us {
+            self.cpu.add(cpu_us);
+            self.blocked_us = (self.blocked_us).saturating_add(us.saturating_sub(cpu_us));
+        }
         self.slow += u64::from(us > slow_us);
     }
 
     pub(crate) fn merge(&mut self, other: &Self) {
         self.time.merge(&other.time);
+        self.cpu.merge(&other.cpu);
+        self.blocked_us = self.blocked_us.saturating_add(other.blocked_us);
         self.slow = self.slow.saturating_add(other.slow);
     }
 }

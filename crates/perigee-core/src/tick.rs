@@ -200,10 +200,14 @@ impl Clock for SystemClock {
     }
 
     fn thread_cpu_ms(&self) -> u64 {
+        self.thread_cpu_us() / 1_000
+    }
+
+    fn thread_cpu_us(&self) -> u64 {
         let used = clock_gettime(ClockId::ThreadCPUTime);
         let secs = u64::try_from(used.tv_sec).unwrap_or(0);
         let nanos = u64::try_from(used.tv_nsec).unwrap_or(0);
-        secs.saturating_mul(1_000).saturating_add(nanos / 1_000_000)
+        secs.saturating_mul(1_000_000).saturating_add(nanos / 1_000)
     }
 
     fn wall_ms(&self) -> i64 {

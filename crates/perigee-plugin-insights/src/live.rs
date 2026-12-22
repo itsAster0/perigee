@@ -63,12 +63,12 @@ impl Live {
     }
 
     /// The engine has a handful of stages with fixed names.
-    pub fn stage(&mut self, name: &str, us: u64) {
+    pub fn stage(&mut self, name: &str, us: u64, cpu_us: u64) {
         if let Some(timing) = self.stages.get_mut(name) {
-            timing.add(us, self.slow_us);
+            timing.add(us, Some(cpu_us), self.slow_us);
         } else {
             let mut timing = Timing::default();
-            timing.add(us, self.slow_us);
+            timing.add(us, Some(cpu_us), self.slow_us);
             self.stages.insert(name.to_owned(), timing);
         }
     }
@@ -83,7 +83,7 @@ impl Live {
             key.2 = OTHER.into();
         }
         let stats = self.spans.entry(key).or_default();
-        stats.run.add(span.run_us, self.slow_us);
+        stats.run.add(span.run_us, span.cpu_us, self.slow_us);
         stats.wait.add(span.wait_us);
         stats.failed += u64::from(span.fault.is_some());
         if detailed {

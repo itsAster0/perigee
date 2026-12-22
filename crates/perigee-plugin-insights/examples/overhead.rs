@@ -80,6 +80,9 @@ impl Clock for CheapClock {
     fn thread_cpu_ms(&self) -> u64 {
         self.real.thread_cpu_ms()
     }
+    fn thread_cpu_us(&self) -> u64 {
+        self.real.thread_cpu_us()
+    }
     fn wall_ms(&self) -> i64 {
         self.real.wall_ms()
     }

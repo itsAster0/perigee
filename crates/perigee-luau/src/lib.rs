@@ -128,6 +128,7 @@ impl LuauFactory {
             functions,
             declared,
             debug,
+            spans: false,
             first_turn_ms,
             first_turn_elapsed_ms,
             loader,
@@ -160,6 +161,8 @@ pub struct LuauVm {
     functions: ui::HostTable,
     declared: Rc<RefCell<BTreeSet<String>>>,
     debug: bool,
+    /// Somebody measures spans.
+    spans: bool,
     first_turn_ms: u64,
     first_turn_elapsed_ms: u64,
     loader: Rc<Loader>,
@@ -226,6 +229,7 @@ impl LuauVm {
             return Err(fault.clone());
         }
         let mut ended = None;
+        let started = (self.spans).then(|| (host.clock_us(), host.cpu_us()));
         let work = |lua: &Lua| {
             let gate = self.sandbox.gate();
             ui::with_host(
@@ -254,8 +258,14 @@ impl LuauVm {
             }
             None => self.sandbox.enter(work),
         };
-        self.functions
-            .end_spans(result.as_ref().err().map(Stop::code), host);
+        let failed = (result.as_ref().err()).zip(started).map(|(stop, started)| {
+            let mut name = turn_name(entry).to_owned();
+            if let Some(function) = self.sandbox.stopped_in() {
+                name = format!("{name} {function}");
+            }
+            (stop.code(), ui::TurnSpan { name, started })
+        });
+        self.functions.end_spans(failed, host);
         // A breach wins over whatever the script reported.
         let fault = match result {
             Ok(()) => ended,
@@ -278,6 +288,16 @@ impl LuauVm {
                 Err(fault)
             }
         }
+    }
+}
+
+/// What a measurement calls the turn of an entry.
+fn turn_name(entry: &str) -> &str {
+    match entry {
+        "input" => "data",
+        "on_task_resolved" => "task",
+        "on_stream_update" => "subscription",
+        other => other,
     }
 }
 
@@ -397,6 +417,7 @@ impl ScriptVm for LuauVm {
     }
 
     fn measure(&mut self, interests: Interests) {
+        self.spans = interests.spans;
         self.sandbox.sample(interests.samples);
         // If this fails the context is out of memory, and the mount says so.
         let _ = self.sandbox.enter(|_| {

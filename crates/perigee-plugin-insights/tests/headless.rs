@@ -100,6 +100,10 @@ impl Module for Work {
                 clock.advance(ms as u64);
                 Ok(Reply::Ready(Value::Null))
             }
+            (7, Value::Number(ms)) => {
+                clock.work(ms as u64);
+                Ok(Reply::Ready(Value::Null))
+            }
             (2, Value::Number(ms)) => Ok(Reply::Pending(PendingWork::worker(move |_| {
                 clock.advance(ms as u64);
                 Ok(Value::Null)
@@ -145,6 +149,7 @@ fn run(
 local ui = require("@perigee/std")
 local insights = require("@perigee/insights")
 local function busy(ms) ui.call_sync("@test/work", 1, ms) end
+local function compute(ms) ui.call_sync("@test/work", 7, ms) end
 local function start(op, ms) return ui.call_async("@test/work", op, ms) end
 local function tune(text) ui.call_sync("@test/work", 5, text) ui.await(start(2, 0)) end
 local function report(text) ui.call_sync("@test/work", 4, tostring(text)) end
@@ -175,6 +180,7 @@ end"#
                 op(4, "report", OpMode::Sync),
                 op(5, "tune", OpMode::Sync),
                 op(6, "never", OpMode::Async),
+                op(7, "compute", OpMode::Sync),
             ],
         },
         clock: clock.clone(),
@@ -533,10 +539,10 @@ fn a_long_run_saves_itself() {
     let folder = Folder::new();
     let clock = Arc::new(ManualClock::new());
     let insights = builder(&folder, clock.clone()).open();
-    insights.on_trace("perigee.vm", 5);
+    insights.on_trace("perigee.vm", 5, 4);
     assert!(folder.names().is_empty());
     clock.advance(30_000);
-    insights.on_trace("perigee.vm", 5);
+    insights.on_trace("perigee.vm", 5, 4);
     assert_eq!(folder.names().len(), 1);
     assert!(clock.monotonic_ms() >= 30_000);
 }
@@ -548,7 +554,7 @@ fn a_new_kind_of_fault_is_saved_at_once() {
     let insights = builder(&folder, clock.clone()).open();
     let fault = |code| Fault::new(code, Phase::Effect, "private words").0;
     let saved = || folder.current();
-    insights.on_trace("perigee.vm", 5);
+    insights.on_trace("perigee.vm", 5, 4);
     insights.on_fault(fault(FaultCode::Deadline));
     let report = saved();
     assert_eq!(report.faults["deadline/effect"], 1);
@@ -605,4 +611,82 @@ fn a_stopped_script_leaves_a_report_that_names_it() {
     let (busy, parse) = (function(" busy"), function(" parse"));
     assert_eq!((busy.own, parse.own), (120_000, 0));
     assert_eq!(parse.total, 120_000);
+}
+
+#[test]
+fn cpu_time_is_told_apart_from_blocking_and_waiting() {
+    let folder = Folder::new();
+    let (insights, reports) = run(
+        |clock| builder(&folder, clock).open(),
+        r#"
+        ui.span("alone", function()
+            compute(5)
+            busy(7)
+        end)
+        ui.spawn(function()
+            ui.await(start(2, 1))
+            compute(100)
+        end)
+        ui.span("mixed", function()
+            compute(5)
+            busy(7)
+            ui.await(start(2, 40))
+            ui.await(start(2, 40))
+            compute(3)
+        end)
+        local cpu_ms
+        while not cpu_ms do
+            for _, found in insights.summary().spans do
+                if found.name == "mixed" then cpu_ms = found.cpu_ms end
+            end
+            ui.await(start(2, 0))
+        end
+        report(cpu_ms)
+        "#,
+        &GRANTS,
+    )
+    .unwrap();
+    let report = insights.report();
+    let alone = span(&report, "custom", "alone");
+    assert_eq!(
+        (alone.run.cpu.total_us, alone.run.blocked_us),
+        (5_000, 7_000)
+    );
+    // The other task ran while this one waited.
+    let mixed = span(&report, "custom", "mixed");
+    assert_eq!(mixed.run.cpu.total_us, 8_000);
+    // Workers move the same clock at any moment, so their time can count as blocked too.
+    assert!(mixed.run.blocked_us >= 7_000);
+    assert_eq!(reports[0], "8");
+    let compute = span(&report, "module", "@test/work.compute");
+    assert_eq!(compute.run.cpu.max_us, 100_000);
+    assert!(report.stages["perigee.vm"].cpu.total_us >= 108_000);
+
+    // Reports of older versions have no CPU time, and still add up.
+    let mut old = serde_json::to_value(&report).unwrap();
+    for span in old["spans"].as_array_mut().unwrap() {
+        let run = span["run"].as_object_mut().unwrap();
+        run.remove("cpu").and(run.remove("blocked_us")).unwrap();
+    }
+    let mut sum = Report::from_json(&old.to_string()).unwrap();
+    sum.merge(&report);
+    let alone = span(&sum, "custom", "alone");
+    assert_eq!((alone.run.time.count, alone.run.cpu.count), (2, 1));
+    assert_eq!(alone.run.blocked_us, 7_000);
+}
+
+#[test]
+fn without_details_only_whole_turns_have_cpu_time() {
+    let folder = Folder::new();
+    let body = "compute(5)";
+    let (insights, _) = run(
+        |clock| builder(&folder, clock).detailed(false).open(),
+        body,
+        &GRANTS,
+    )
+    .unwrap();
+    let report = insights.report();
+    let compute = span(&report, "module", "@test/work.compute");
+    assert_eq!((compute.run.time.count, compute.run.cpu.count), (1, 0));
+    assert_eq!(report.stages["perigee.vm"].cpu.max_us, 5_000);
 }

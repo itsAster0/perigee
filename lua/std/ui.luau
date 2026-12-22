@@ -93,20 +93,22 @@ export type Host = {
 		pause_when_detached: boolean?
 	) -> (number?, string?, string?),
 	read wall_ms: () -> number,
-	-- While spans are measured: the clock, a span that starts now and one that ends now. `site` is
-	-- its function or its name, and `code` says why it failed. If the turn is stopped, the engine
-	-- ends what is open.
-	read clock_us: () -> number,
+	-- While spans are measured: the clock, a span that starts now and one that ends now. Both clocks
+	-- come together: time that passed, and CPU time of the engine. `site` is the span's function or
+	-- its name, and `code` says why it failed. Without details there is no CPU time. `cpu_us` is needed only if it began in an earlier
+	-- turn. If the turn is stopped, the engine ends what is open.
+	read clock_us: () -> (number, number?),
 	read start_span: (
 		kind: "build" | "event" | "effect" | "task" | "subscription" | "custom",
 		site: any
-	) -> number,
+	) -> (number, number?),
 	read span: (
 		kind: "build" | "event" | "effect" | "task" | "subscription" | "custom",
 		site: any,
 		started_us: number,
 		wait_us: number,
-		code: string?
+		code: string?,
+		cpu_us: number?
 	) -> (),
 	-- Sets the reactive surface-root display density scale multiplier (default 1.0).
 	read set_display_scale: (factor: number) -> (string?, string?),

@@ -101,7 +101,7 @@ impl Observer for TestObserver {
         self.events.lock().unwrap().push(event);
     }
 
-    fn on_trace(&self, span: &str, duration_us: u64) {
+    fn on_trace(&self, span: &str, duration_us: u64, _: u64) {
         self.traces
             .lock()
             .unwrap()
@@ -609,7 +609,7 @@ fn observer_receives_safe_faults_lifecycle_events_and_traces() {
     };
     obs.on_fault(fault);
     obs.on_lifecycle(event);
-    obs.on_trace("turn.commit", 420);
+    obs.on_trace("turn.commit", 420, 400);
 
     assert_eq!(obs.faults.lock().unwrap().as_slice(), &[fault]);
     assert_eq!(obs.events.lock().unwrap().as_slice(), &[event]);

@@ -17,13 +17,17 @@ use crate::observer::Observers;
 pub(crate) struct JobTiming {
     began_us: AtomicU64,
     ended_us: AtomicU64,
+    cpu_us: AtomicU64,
 }
 
 impl JobTiming {
     pub fn run<T>(&self, clock: &dyn Clock, job: impl FnOnce() -> T) -> T {
         self.began_us
             .store(clock.monotonic_us().max(1), Ordering::Relaxed);
+        let cpu = clock.thread_cpu_us();
         let result = job();
+        let cpu = clock.thread_cpu_us().saturating_sub(cpu);
+        self.cpu_us.store(cpu, Ordering::Relaxed);
         self.ended_us
             .store(clock.monotonic_us().max(1), Ordering::Relaxed);
         result
@@ -47,8 +51,10 @@ pub(crate) struct CallSpan {
     origin: Origin,
     name: Arc<str>,
     started_us: u64,
-    /// How long the engine thread was in the call, once it has returned with a pending result.
-    engine_us: Option<u64>,
+    started_cpu: Option<u64>,
+    /// How long the engine thread was in the call and how much CPU time it used, once it has
+    /// returned with a pending result.
+    engine: Option<(u64, Option<u64>)>,
     job: Arc<JobTiming>,
     reported: bool,
 }
@@ -70,7 +76,8 @@ impl CallSpan {
             origin: modules.origin().clone(),
             name: name.into(),
             started_us: observers.now_us(),
-            engine_us: None,
+            started_cpu: observers.cpu_us(),
+            engine: None,
             job: Arc::default(),
             reported: false,
         })
@@ -82,9 +89,15 @@ impl CallSpan {
 
     /// The engine thread goes on while the call is pending.
     pub fn pending(mut self) -> Self {
-        let now = self.observers.now_us();
-        self.engine_us = Some(now.saturating_sub(self.started_us));
+        self.engine = Some(self.passed());
         self
+    }
+
+    /// Since the start, on the engine thread.
+    fn passed(&self) -> (u64, Option<u64>) {
+        let cpu = (self.started_cpu.zip(self.observers.cpu_us())).map(|(a, b)| b.saturating_sub(a));
+        let us = self.observers.now_us().saturating_sub(self.started_us);
+        (us, cpu)
     }
 
     pub fn finish(mut self, fault: Option<FaultCode>) {
@@ -97,9 +110,12 @@ impl CallSpan {
         }
         let now = self.observers.now_us();
         let total = now.saturating_sub(self.started_us);
-        let run_us = match self.engine_us {
-            None => total,
-            Some(engine) => engine.saturating_add(self.job.run_us(now)).min(total),
+        let (run_us, cpu_us) = match self.engine {
+            None => (total, self.passed().1),
+            Some((us, cpu)) => (
+                us.saturating_add(self.job.run_us(now)).min(total),
+                cpu.map(|cpu| cpu.saturating_add(self.job.cpu_us.load(Ordering::Relaxed))),
+            ),
         };
         self.observers.emit_span(Span {
             origin: self.origin.clone(),
@@ -107,6 +123,7 @@ impl CallSpan {
             name: self.name.clone(),
             started_us: self.started_us,
             run_us,
+            cpu_us: cpu_us.map(|cpu| cpu.min(run_us)),
             wait_us: total - run_us,
             fault,
         });
@@ -157,12 +174,14 @@ impl Settings {
 pub(crate) fn script_span(observers: &Observers, origin: &Origin, span: ScriptSpan) {
     let total = observers.now_us().saturating_sub(span.started_us);
     let wait_us = span.wait_us.min(total);
+    let run_us = total - wait_us;
     observers.emit_span(Span {
         origin: origin.clone(),
         kind: span.kind,
         name: span.name.into(),
         started_us: span.started_us,
-        run_us: total - wait_us,
+        run_us,
+        cpu_us: span.cpu_us.map(|cpu| cpu.min(run_us)),
         wait_us,
         fault: span.fault,
     });

@@ -212,3 +212,28 @@ fn a_script_without_memory_is_named_and_nothing_is_without_measuring() {
     assert!(screen.try_press("go").is_err());
     assert!(screen.spans().is_empty());
 }
+
+#[test]
+fn a_turn_that_is_stopped_early_says_why_it_ran_and_where() {
+    let mut screen = rushed(
+        r#"
+        local on, set_on = ui.signal(false)
+        local function total()
+            while on() do end
+            return "0"
+        end
+        return ui.View({
+            ui.Button({ label = "go", on_press = function() set_on(true) end }),
+            ui.Text({ text = total }),
+        })"#,
+    );
+    let fault = screen.try_press("go").expect_err("it never ends");
+    assert_eq!(fault.fault.code, FaultCode::Deadline);
+    assert_eq!(
+        screen.spans(),
+        [
+            "event main.luau:8 on_press",
+            "turn event main.luau:3 total deadline"
+        ]
+    );
+}

@@ -15,9 +15,9 @@ export type SummaryArgs = {
 	read limit: number?,
 }
 
-export type SummaryResult = { read faults: { [string]: number }, read frames: { read count: number, read frozen: number, read max_ms: number, read missed: number, read p95_ms: number }, read functions: { { read name: string, read pack: string, read self_percent: number, read total_percent: number } }, read spans: { { read count: number, read failed: number, read kind: "build" | "event" | "effect" | "task" | "subscription" | "module" | "custom", read max_ms: number, read name: string, read p50_ms: number, read p95_ms: number, read pack: string, read slow: number, read total_ms: number, read wait_p95_ms: number } }, read stages: { { read count: number, read max_ms: number, read name: string, read p50_ms: number, read p95_ms: number, read slow: number, read total_ms: number } } }
+export type SummaryResult = { read faults: { [string]: number }, read frames: { read count: number, read frozen: number, read max_ms: number, read missed: number, read p95_ms: number }, read functions: { { read name: string, read pack: string, read self_percent: number, read total_percent: number } }, read spans: { { read blocked_ms: number, read count: number, read cpu_max_ms: number, read cpu_ms: number, read cpu_p95_ms: number, read failed: number, read kind: "build" | "event" | "effect" | "task" | "subscription" | "turn" | "module" | "custom", read max_ms: number, read name: string, read p50_ms: number, read p95_ms: number, read pack: string, read slow: number, read total_ms: number, read wait_ms: number, read wait_p95_ms: number } }, read stages: { { read blocked_ms: number, read count: number, read cpu_max_ms: number, read cpu_ms: number, read cpu_p95_ms: number, read max_ms: number, read name: string, read p50_ms: number, read p95_ms: number, read slow: number, read total_ms: number } } }
 
-export type TimelineResult = { { read at_ms: number, read fault: string?, read kind: "build" | "event" | "effect" | "task" | "subscription" | "module" | "custom", read name: string, read pack: string, read run_ms: number, read wait_ms: number } }
+export type TimelineResult = { { read at_ms: number, read cpu_ms: number?, read fault: string?, read kind: "build" | "event" | "effect" | "task" | "subscription" | "turn" | "module" | "custom", read name: string, read pack: string, read run_ms: number, read wait_ms: number } }
 
 export type SetEnabledArgs = {
 	read enabled: boolean,
@@ -43,7 +43,7 @@ export type DiscardResult = nil
 export type Insights = {
 	-- Whether anything is measured, and whether this run was picked for details.
 	read status: () -> StatusResult,
-	-- What this run took so far, the most expensive first. `limit` caps each list, 50 by default. Times nest: an event includes the module calls it made, so don't add them up. Percentiles are up to a quarter too high. A function's own time includes the engine calls it made.
+	-- What this run took so far, the most expensive first. `limit` caps each list, 50 by default. Times nest: an event includes the module calls it made, so don't add them up. `cpu_ms` is the CPU time in `total_ms`, which is what the limits of a turn count, and `blocked_ms` the rest. Stages always have them, spans only in a detailed run. Blocked means: a disk, a network, a lock or other threads. `wait_ms` comes on top: nothing ran then. Percentiles are up to a quarter too high. A function's own time includes the engine calls it made.
 	read summary: (args: SummaryArgs?) -> SummaryResult,
 	-- The last spans of a detailed run, oldest first. `at_ms` counts from the start of the engine's clock.
 	read timeline: () -> TimelineResult,

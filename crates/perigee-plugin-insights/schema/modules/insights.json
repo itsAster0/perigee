@@ -1,6 +1,6 @@
 {
   "module": "@perigee/insights",
-  "version": "1.0",
+  "version": "1.1",
   "doc": "How long the app's code takes",
   "grants": [
     "insights.read"
@@ -24,7 +24,7 @@
       "name": "summary",
       "mode": "sync",
       "grants": [],
-      "doc": "What this run took so far, the most expensive first. `limit` caps each list, 50 by default. Times nest: an event includes the module calls it made, so don't add them up. Percentiles are up to a quarter too high. A function's own time includes the engine calls it made.",
+      "doc": "What this run took so far, the most expensive first. `limit` caps each list, 50 by default. Times nest: an event includes the module calls it made, so don't add them up. `cpu_ms` is the CPU time in `total_ms`, which is what the limits of a turn count, and `blocked_ms` the rest. Stages always have them, spans only in a detailed run. Blocked means: a disk, a network, a lock or other threads. `wait_ms` comes on top: nothing ran then. Percentiles are up to a quarter too high. A function's own time includes the engine calls it made.",
       "args": { "limit": { "optional": "int" } },
       "result": {
         "record": {
@@ -37,7 +37,11 @@
                 "total_ms": "number",
                 "p50_ms": "number",
                 "p95_ms": "number",
-                "max_ms": "number"
+                "max_ms": "number",
+                "cpu_ms": "number",
+                "cpu_p95_ms": "number",
+                "cpu_max_ms": "number",
+                "blocked_ms": "number"
               }
             }
           },
@@ -45,7 +49,7 @@
             "list": {
               "record": {
                 "pack": "string",
-                "kind": { "choice": ["build", "event", "effect", "task", "subscription", "module", "custom"] },
+                "kind": { "choice": ["build", "event", "effect", "task", "subscription", "turn", "module", "custom"] },
                 "name": "string",
                 "count": "int",
                 "failed": "int",
@@ -54,6 +58,11 @@
                 "p50_ms": "number",
                 "p95_ms": "number",
                 "max_ms": "number",
+                "cpu_ms": "number",
+                "cpu_p95_ms": "number",
+                "cpu_max_ms": "number",
+                "blocked_ms": "number",
+                "wait_ms": "number",
                 "wait_p95_ms": "number"
               }
             }
@@ -92,10 +101,11 @@
         "list": {
           "record": {
             "pack": "string",
-            "kind": { "choice": ["build", "event", "effect", "task", "subscription", "module", "custom"] },
+            "kind": { "choice": ["build", "event", "effect", "task", "subscription", "turn", "module", "custom"] },
             "name": "string",
             "at_ms": "number",
             "run_ms": "number",
+            "cpu_ms": { "optional": "number" },
             "wait_ms": "number",
             "fault": { "optional": "string" }
           }

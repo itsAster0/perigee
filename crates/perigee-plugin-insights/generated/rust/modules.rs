@@ -442,6 +442,7 @@ pub mod insights {
         Effect,
         Task,
         Subscription,
+        Turn,
         Module,
         Custom,
     }
@@ -453,6 +454,7 @@ pub mod insights {
                 "effect" => Ok(Self::Effect),
                 "task" => Ok(Self::Task),
                 "subscription" => Ok(Self::Subscription),
+                "turn" => Ok(Self::Turn),
                 "module" => Ok(Self::Module),
                 "custom" => Ok(Self::Custom),
                 _ => Err(invalid()),
@@ -465,6 +467,7 @@ pub mod insights {
                 Self::Effect => "effect",
                 Self::Task => "task",
                 Self::Subscription => "subscription",
+                Self::Turn => "turn",
                 Self::Module => "module",
                 Self::Custom => "custom",
             }.to_owned()))
@@ -472,7 +475,11 @@ pub mod insights {
     }
     #[derive(Clone, Debug, PartialEq)]
     pub struct SummaryResultSpans {
+        pub blocked_ms: f64,
         pub count: i64,
+        pub cpu_max_ms: f64,
+        pub cpu_ms: f64,
+        pub cpu_p95_ms: f64,
         pub failed: i64,
         pub kind: SummaryResultSpansKind,
         pub max_ms: f64,
@@ -482,13 +489,18 @@ pub mod insights {
         pub pack: String,
         pub slow: i64,
         pub total_ms: f64,
+        pub wait_ms: f64,
         pub wait_p95_ms: f64,
     }
     impl ModuleValue for SummaryResultSpans {
         fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
             let Value::Record(mut fields) = value else { return Err(invalid()) };
             let result = Self {
+                blocked_ms: ModuleValue::from_module_value(fields.remove("blocked_ms").ok_or_else(invalid)?)?,
                 count: ModuleValue::from_module_value(fields.remove("count").ok_or_else(invalid)?)?,
+                cpu_max_ms: ModuleValue::from_module_value(fields.remove("cpu_max_ms").ok_or_else(invalid)?)?,
+                cpu_ms: ModuleValue::from_module_value(fields.remove("cpu_ms").ok_or_else(invalid)?)?,
+                cpu_p95_ms: ModuleValue::from_module_value(fields.remove("cpu_p95_ms").ok_or_else(invalid)?)?,
                 failed: ModuleValue::from_module_value(fields.remove("failed").ok_or_else(invalid)?)?,
                 kind: ModuleValue::from_module_value(fields.remove("kind").ok_or_else(invalid)?)?,
                 max_ms: ModuleValue::from_module_value(fields.remove("max_ms").ok_or_else(invalid)?)?,
@@ -498,6 +510,7 @@ pub mod insights {
                 pack: ModuleValue::from_module_value(fields.remove("pack").ok_or_else(invalid)?)?,
                 slow: ModuleValue::from_module_value(fields.remove("slow").ok_or_else(invalid)?)?,
                 total_ms: ModuleValue::from_module_value(fields.remove("total_ms").ok_or_else(invalid)?)?,
+                wait_ms: ModuleValue::from_module_value(fields.remove("wait_ms").ok_or_else(invalid)?)?,
                 wait_p95_ms: ModuleValue::from_module_value(fields.remove("wait_p95_ms").ok_or_else(invalid)?)?,
             };
             if !fields.is_empty() { return Err(invalid()) }
@@ -505,7 +518,11 @@ pub mod insights {
         }
         fn into_module_value(self) -> Result<Value, ModuleFault> {
             let mut fields = BTreeMap::new();
+            fields.insert("blocked_ms".to_owned(), self.blocked_ms.into_module_value()?);
             fields.insert("count".to_owned(), self.count.into_module_value()?);
+            fields.insert("cpu_max_ms".to_owned(), self.cpu_max_ms.into_module_value()?);
+            fields.insert("cpu_ms".to_owned(), self.cpu_ms.into_module_value()?);
+            fields.insert("cpu_p95_ms".to_owned(), self.cpu_p95_ms.into_module_value()?);
             fields.insert("failed".to_owned(), self.failed.into_module_value()?);
             fields.insert("kind".to_owned(), self.kind.into_module_value()?);
             fields.insert("max_ms".to_owned(), self.max_ms.into_module_value()?);
@@ -515,13 +532,18 @@ pub mod insights {
             fields.insert("pack".to_owned(), self.pack.into_module_value()?);
             fields.insert("slow".to_owned(), self.slow.into_module_value()?);
             fields.insert("total_ms".to_owned(), self.total_ms.into_module_value()?);
+            fields.insert("wait_ms".to_owned(), self.wait_ms.into_module_value()?);
             fields.insert("wait_p95_ms".to_owned(), self.wait_p95_ms.into_module_value()?);
             Ok(Value::Record(fields))
         }
     }
     #[derive(Clone, Debug, PartialEq)]
     pub struct SummaryResultStages {
+        pub blocked_ms: f64,
         pub count: i64,
+        pub cpu_max_ms: f64,
+        pub cpu_ms: f64,
+        pub cpu_p95_ms: f64,
         pub max_ms: f64,
         pub name: String,
         pub p50_ms: f64,
@@ -533,7 +555,11 @@ pub mod insights {
         fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
             let Value::Record(mut fields) = value else { return Err(invalid()) };
             let result = Self {
+                blocked_ms: ModuleValue::from_module_value(fields.remove("blocked_ms").ok_or_else(invalid)?)?,
                 count: ModuleValue::from_module_value(fields.remove("count").ok_or_else(invalid)?)?,
+                cpu_max_ms: ModuleValue::from_module_value(fields.remove("cpu_max_ms").ok_or_else(invalid)?)?,
+                cpu_ms: ModuleValue::from_module_value(fields.remove("cpu_ms").ok_or_else(invalid)?)?,
+                cpu_p95_ms: ModuleValue::from_module_value(fields.remove("cpu_p95_ms").ok_or_else(invalid)?)?,
                 max_ms: ModuleValue::from_module_value(fields.remove("max_ms").ok_or_else(invalid)?)?,
                 name: ModuleValue::from_module_value(fields.remove("name").ok_or_else(invalid)?)?,
                 p50_ms: ModuleValue::from_module_value(fields.remove("p50_ms").ok_or_else(invalid)?)?,
@@ -546,7 +572,11 @@ pub mod insights {
         }
         fn into_module_value(self) -> Result<Value, ModuleFault> {
             let mut fields = BTreeMap::new();
+            fields.insert("blocked_ms".to_owned(), self.blocked_ms.into_module_value()?);
             fields.insert("count".to_owned(), self.count.into_module_value()?);
+            fields.insert("cpu_max_ms".to_owned(), self.cpu_max_ms.into_module_value()?);
+            fields.insert("cpu_ms".to_owned(), self.cpu_ms.into_module_value()?);
+            fields.insert("cpu_p95_ms".to_owned(), self.cpu_p95_ms.into_module_value()?);
             fields.insert("max_ms".to_owned(), self.max_ms.into_module_value()?);
             fields.insert("name".to_owned(), self.name.into_module_value()?);
             fields.insert("p50_ms".to_owned(), self.p50_ms.into_module_value()?);
@@ -595,6 +625,7 @@ pub mod insights {
         Effect,
         Task,
         Subscription,
+        Turn,
         Module,
         Custom,
     }
@@ -606,6 +637,7 @@ pub mod insights {
                 "effect" => Ok(Self::Effect),
                 "task" => Ok(Self::Task),
                 "subscription" => Ok(Self::Subscription),
+                "turn" => Ok(Self::Turn),
                 "module" => Ok(Self::Module),
                 "custom" => Ok(Self::Custom),
                 _ => Err(invalid()),
@@ -618,6 +650,7 @@ pub mod insights {
                 Self::Effect => "effect",
                 Self::Task => "task",
                 Self::Subscription => "subscription",
+                Self::Turn => "turn",
                 Self::Module => "module",
                 Self::Custom => "custom",
             }.to_owned()))
@@ -626,6 +659,7 @@ pub mod insights {
     #[derive(Clone, Debug, PartialEq)]
     pub struct TimelineResultItem {
         pub at_ms: f64,
+        pub cpu_ms: Option<f64>,
         pub fault: Option<String>,
         pub kind: TimelineResultItemKind,
         pub name: String,
@@ -638,6 +672,7 @@ pub mod insights {
             let Value::Record(mut fields) = value else { return Err(invalid()) };
             let result = Self {
                 at_ms: ModuleValue::from_module_value(fields.remove("at_ms").ok_or_else(invalid)?)?,
+                cpu_ms: ModuleValue::from_module_value(fields.remove("cpu_ms").unwrap_or(Value::Null))?,
                 fault: ModuleValue::from_module_value(fields.remove("fault").unwrap_or(Value::Null))?,
                 kind: ModuleValue::from_module_value(fields.remove("kind").ok_or_else(invalid)?)?,
                 name: ModuleValue::from_module_value(fields.remove("name").ok_or_else(invalid)?)?,
@@ -651,6 +686,7 @@ pub mod insights {
         fn into_module_value(self) -> Result<Value, ModuleFault> {
             let mut fields = BTreeMap::new();
             fields.insert("at_ms".to_owned(), self.at_ms.into_module_value()?);
+            if let Some(value) = self.cpu_ms { fields.insert("cpu_ms".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.fault { fields.insert("fault".to_owned(), value.into_module_value()?); }
             fields.insert("kind".to_owned(), self.kind.into_module_value()?);
             fields.insert("name".to_owned(), self.name.into_module_value()?);
@@ -727,13 +763,13 @@ pub mod insights {
     pub fn spec() -> ModuleSpec {
         ModuleSpec {
             name: NAME.into(),
-            version: Version::new(1, 0),
+            version: Version::new(1, 1),
             doc: "How long the app's code takes".into(),
             platforms: vec![],
             grants: vec!["insights.read".into()],
             ops: vec![
                 ModuleOpSpec::new(1, "status", OpMode::Sync).doc("Whether anything is measured, and whether this run was picked for details."),
-                ModuleOpSpec::new(2, "summary", OpMode::Sync).doc("What this run took so far, the most expensive first. `limit` caps each list, 50 by default. Times nest: an event includes the module calls it made, so don't add them up. Percentiles are up to a quarter too high. A function's own time includes the engine calls it made."),
+                ModuleOpSpec::new(2, "summary", OpMode::Sync).doc("What this run took so far, the most expensive first. `limit` caps each list, 50 by default. Times nest: an event includes the module calls it made, so don't add them up. `cpu_ms` is the CPU time in `total_ms`, which is what the limits of a turn count, and `blocked_ms` the rest. Stages always have them, spans only in a detailed run. Blocked means: a disk, a network, a lock or other threads. `wait_ms` comes on top: nothing ran then. Percentiles are up to a quarter too high. A function's own time includes the engine calls it made."),
                 ModuleOpSpec::new(3, "timeline", OpMode::Sync).doc("The last spans of a detailed run, oldest first. `at_ms` counts from the start of the engine's clock."),
                 ModuleOpSpec::new(4, "set_enabled", OpMode::Async).doc("The user's choice, kept across starts. `false` also deletes everything collected. It counts from the next turn on.").grant("insights.manage"),
                 ModuleOpSpec::new(5, "collect", OpMode::Async).doc("Closes the current report and lists all that wait to be sent, oldest first.").grant("insights.manage"),
@@ -755,7 +791,7 @@ pub mod insights {
 pub trait InsightsModule {
     /// Whether anything is measured, and whether this run was picked for details.
     fn status(&mut self, cx: &mut Call<'_>, args: insights::StatusArgs) -> Result<insights::StatusResult, ModuleFault>;
-    /// What this run took so far, the most expensive first. `limit` caps each list, 50 by default. Times nest: an event includes the module calls it made, so don't add them up. Percentiles are up to a quarter too high. A function's own time includes the engine calls it made.
+    /// What this run took so far, the most expensive first. `limit` caps each list, 50 by default. Times nest: an event includes the module calls it made, so don't add them up. `cpu_ms` is the CPU time in `total_ms`, which is what the limits of a turn count, and `blocked_ms` the rest. Stages always have them, spans only in a detailed run. Blocked means: a disk, a network, a lock or other threads. `wait_ms` comes on top: nothing ran then. Percentiles are up to a quarter too high. A function's own time includes the engine calls it made.
     fn summary(&mut self, cx: &mut Call<'_>, args: insights::SummaryArgs) -> Result<insights::SummaryResult, ModuleFault>;
     /// The last spans of a detailed run, oldest first. `at_ms` counts from the start of the engine's clock.
     fn timeline(&mut self, cx: &mut Call<'_>, args: insights::TimelineArgs) -> Result<insights::TimelineResult, ModuleFault>;

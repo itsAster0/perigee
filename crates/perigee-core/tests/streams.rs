@@ -1832,7 +1832,7 @@ fn observers_receive_stage_timings_from_the_injected_clock() {
         fn id(&self) -> &str {
             "@test/spans"
         }
-        fn on_trace(&self, span: &str, duration_us: u64) {
+        fn on_trace(&self, span: &str, duration_us: u64, _: u64) {
             self.0.lock().unwrap().push((span.to_owned(), duration_us));
         }
     }

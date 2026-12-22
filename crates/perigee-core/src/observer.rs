@@ -72,6 +72,7 @@ enum Notice {
     Trace {
         span: &'static str,
         duration_us: u64,
+        cpu_us: u64,
     },
     Span(Arc<Span>),
     Samples(Arc<(Origin, Samples)>),
@@ -161,7 +162,11 @@ impl Channel {
                 Notice::Lifecycle(event) => observer.on_lifecycle(event),
                 Notice::Span(span) => observer.on_span(&span),
                 Notice::Samples(found) => observer.on_samples(&found.0, &found.1),
-                Notice::Trace { span, duration_us } => observer.on_trace(span, duration_us),
+                Notice::Trace {
+                    span,
+                    duration_us,
+                    cpu_us,
+                } => observer.on_trace(span, duration_us, cpu_us),
             });
             if catch_unwind(call).is_err() {
                 panics.fetch_add(1, Ordering::Relaxed);
@@ -177,6 +182,7 @@ struct Lane {
     channel: Arc<Channel>,
     /// What it wanted when it was last asked.
     spans: AtomicBool,
+    cpu: AtomicBool,
     samples: AtomicBool,
 }
 
@@ -197,6 +203,7 @@ impl Observers {
             observer,
             channel: Arc::default(),
             spans: AtomicBool::new(false),
+            cpu: AtomicBool::new(false),
             samples: AtomicBool::new(false),
         };
         Self {
@@ -233,6 +240,7 @@ impl Observers {
                 Interests::NONE
             });
             lane.spans.store(wants.spans, Ordering::Relaxed);
+            lane.cpu.store(wants.cpu, Ordering::Relaxed);
             (lane.samples).store(wants.samples.is_some(), Ordering::Relaxed);
             all.or(wants)
         })
@@ -244,6 +252,12 @@ impl Observers {
 
     pub fn now_us(&self) -> u64 {
         self.clock.monotonic_us()
+    }
+
+    /// CPU time of the calling thread, if somebody wants it for spans.
+    pub fn cpu_us(&self) -> Option<u64> {
+        let wanted = (self.lanes.iter()).any(|lane| lane.cpu.load(Ordering::Relaxed));
+        wanted.then(|| self.clock.thread_cpu_us())
     }
 
     pub fn emit_span(&self, span: Span) {
@@ -274,6 +288,7 @@ impl Observers {
                 Stage::Deliver => "perigee.deliver",
             },
             began: self.now_us(),
+            began_cpu: self.clock.thread_cpu_us(),
         })
     }
 
@@ -337,13 +352,17 @@ pub(crate) struct StageTimer<'a> {
     observers: &'a Observers,
     span: &'static str,
     began: u64,
+    began_cpu: u64,
 }
 
 impl Drop for StageTimer<'_> {
     fn drop(&mut self) {
+        let cpu_us = (self.observers.clock.thread_cpu_us()).saturating_sub(self.began_cpu);
+        let duration_us = self.observers.now_us().saturating_sub(self.began);
         self.observers.post(Notice::Trace {
             span: self.span,
-            duration_us: self.observers.now_us().saturating_sub(self.began),
+            duration_us,
+            cpu_us: cpu_us.min(duration_us),
         });
     }
 }
@@ -369,6 +388,7 @@ mod tests {
         let trace = Notice::Trace {
             span: "turn",
             duration_us: 1,
+            cpu_us: 1,
         };
         let event = Notice::Lifecycle(LifecycleEvent::SessionRetired {
             session: SessionGen(1),
@@ -417,6 +437,7 @@ mod tests {
             fn interests(&self) -> Interests {
                 Interests {
                     spans: true,
+                    cpu: false,
                     samples: None,
                 }
             }
@@ -451,6 +472,7 @@ mod tests {
                 name: "press".into(),
                 started_us: 0,
                 run_us,
+                cpu_us: None,
                 wait_us: 0,
                 fault: None,
             });

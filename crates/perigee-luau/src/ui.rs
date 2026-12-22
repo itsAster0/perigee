@@ -77,7 +77,7 @@ t.set_display_scale = function(factor) return slot[1](21, factor) end
 t.has_component = function(name) return slot[1](22, name) end
 t.clock_us = function() return slot[1](23) end
 t.start_span = function(kind, site) return slot[1](25, kind, site) end
-t.span = function(kind, site, started_us, wait_us, code) return slot[1](24, kind, site, started_us, wait_us, code) end
+t.span = function(kind, site, started_us, wait_us, code, cpu_us) return slot[1](24, kind, site, started_us, wait_us, code, cpu_us) end
 "#;
 
 const SLOT_COUNT: usize = 9;
@@ -102,19 +102,40 @@ impl HostTable {
 
     /// Ends a turn. If it `failed`, whatever still ran fails with it, the innermost first: a
     /// stopped script can't report that itself.
-    pub fn end_spans(&self, failed: Option<FaultCode>, host: &mut dyn Host) {
-        let mut open = self.open_spans.0.take();
-        let Some(code) = failed else { return };
-        while let Some(span) = open.pop() {
+    /// `turn` stands in for them if none had begun.
+    pub fn end_spans(&self, failed: Option<(FaultCode, TurnSpan)>, host: &mut dyn Host) {
+        let open = self.open_spans.0.take();
+        let Some((code, turn)) = failed else { return };
+        let cpu_us = host.cpu_us();
+        let mut end = |kind, name, (started_us, started_cpu): (u64, Option<u64>)| {
             host.span(ScriptSpan {
-                kind: span.kind,
-                name: site_name(&span.site),
-                started_us: span.started_us,
+                kind,
+                name,
+                started_us,
                 wait_us: 0,
+                cpu_us: used(started_cpu, cpu_us),
                 fault: Some(code),
             });
+        };
+        if open.is_empty() {
+            end(SpanKind::Turn, turn.name, turn.started);
+        }
+        for span in open.into_iter().rev() {
+            let started = (span.started_us, span.started_cpu);
+            end(span.kind, site_name(&span.site), started);
         }
     }
+}
+
+fn used(since: Option<u64>, now: Option<u64>) -> Option<u64> {
+    since.zip(now).map(|(since, now)| now.saturating_sub(since))
+}
+
+/// Why a turn ran and what it was in when it was stopped.
+pub struct TurnSpan {
+    pub name: String,
+    /// By [`Host::clock_us`] and [`Host::cpu_us`].
+    pub started: (u64, Option<u64>),
 }
 
 /// The measured work that runs right now, from the outermost.
@@ -125,16 +146,16 @@ struct OpenSpan {
     kind: SpanKind,
     site: LuaValue,
     started_us: u64,
+    started_cpu: Option<u64>,
 }
 
 impl OpenSpans {
     /// What a span contains is over as well: a task that waits leaves its own behind. One that
     /// began in an earlier turn isn't here.
-    fn close(&self, kind: SpanKind, site: &LuaValue) {
+    fn close(&self, kind: SpanKind, site: &LuaValue) -> Option<OpenSpan> {
         let mut open = self.0.borrow_mut();
-        if let Some(at) = (open.iter()).rposition(|it| it.kind == kind && it.site == *site) {
-            open.truncate(at);
-        }
+        let at = (open.iter()).rposition(|it| it.kind == kind && it.site == *site)?;
+        open.drain(at..).next()
     }
 }
 
@@ -206,10 +227,13 @@ pub fn table(
     })
 }
 
+/// Files of a pack never start with these.
+pub(crate) fn in_pack(source: &str) -> bool {
+    !source.starts_with(['@', '[', '=']) && !source.is_empty()
+}
+
 /// A line in the pack: where a function starts, or what is running.
 fn location(lua: &Lua, function: Option<Function>) -> mlua::Result<Option<String>> {
-    // Files of a pack never start with these.
-    let in_pack = |source: &str| !source.starts_with(['@', '[', '=']) && !source.is_empty();
     if let Some(function) = function {
         let info = function.info();
         let line = info.line_defined.unwrap_or(0);
@@ -231,6 +255,14 @@ fn location(lua: &Lua, function: Option<Function>) -> mlua::Result<Option<String
     Ok(None)
 }
 
+pub(crate) fn function_name(source: &str, line: Option<usize>, name: Option<&str>) -> String {
+    let line = line.unwrap_or(0);
+    match name {
+        Some(name) => format!("{source}:{line} {name}"),
+        None => format!("{source}:{line}"),
+    }
+}
+
 fn span_kind(lua: &Lua, args: &mut MultiValue) -> mlua::Result<SpanKind> {
     let kind = next_arg::<mlua::String>(lua, args)?;
     SpanKind::named(&kind.to_str()?).ok_or_else(|| Error::runtime("no such kind of span"))
@@ -243,11 +275,7 @@ fn site_name(site: &LuaValue) -> String {
         LuaValue::Function(function) => {
             let info = function.info();
             let source = info.short_src.unwrap_or_default();
-            let line = info.line_defined.unwrap_or(0);
-            match info.name {
-                Some(name) => format!("{source}:{line} {name}"),
-                None => format!("{source}:{line}"),
-            }
+            function_name(&source, info.line_defined, info.name.as_deref())
         }
         _ => "?".to_owned(),
     }
@@ -506,17 +534,21 @@ fn dispatch_host(
             }
         }
         OP_WALL_MS => (host.borrow().wall_ms() as f64).into_lua_multi(lua),
-        OP_CLOCK_US => (host.borrow().clock_us() as f64).into_lua_multi(lua),
+        OP_CLOCK_US => {
+            let host = host.borrow();
+            (host.clock_us() as f64, host.cpu_us().map(|us| us as f64)).into_lua_multi(lua)
+        }
         OP_START_SPAN => {
             let kind = span_kind(lua, &mut args)?;
             let site = args.pop_front().unwrap_or(LuaValue::Nil);
-            let started_us = host.borrow().clock_us();
+            let (started_us, started_cpu) = (host.borrow().clock_us(), host.borrow().cpu_us());
             host_table.open_spans.0.borrow_mut().push(OpenSpan {
                 kind,
                 site,
                 started_us,
+                started_cpu,
             });
-            (started_us as f64).into_lua_multi(lua)
+            (started_us as f64, started_cpu.map(|us| us as f64)).into_lua_multi(lua)
         }
         OP_SPAN => {
             let kind = span_kind(lua, &mut args)?;
@@ -528,12 +560,17 @@ fn dispatch_host(
                 Some(code) => FaultCode::named(&code.to_str()?),
                 None => None,
             };
-            host_table.open_spans.close(kind, &site);
-            host.borrow_mut().span(ScriptSpan {
+            let since = next_arg::<Option<f64>>(lua, &mut args)?.map(|cpu| cpu as u64);
+            let open = host_table.open_spans.close(kind, &site);
+            let since = since.or(open.and_then(|open| open.started_cpu));
+            let mut host = host.borrow_mut();
+            let cpu_us = used(since, host.cpu_us());
+            host.span(ScriptSpan {
                 kind,
                 name: site_name(&site),
                 started_us: started as u64,
                 wait_us: wait as u64,
+                cpu_us,
                 fault,
             });
             Ok(MultiValue::new())

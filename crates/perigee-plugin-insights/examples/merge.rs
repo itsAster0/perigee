@@ -5,7 +5,7 @@
 //! With `--stacks` it prints only stacks, in the format that flame graph tools read.
 #![forbid(unsafe_code)]
 
-use perigee_plugin_insights::Report;
+use perigee_plugin_insights::{Report, Timing};
 
 fn main() -> Result<(), String> {
     let (options, files): (Vec<_>, Vec<_>) =
@@ -28,17 +28,23 @@ fn main() -> Result<(), String> {
     }
 
     let ms = |us: u64| us as f64 / 1_000.0;
+    let blocked = |run: &Timing| {
+        let known = run.cpu.total_us.saturating_add(run.blocked_us).max(1);
+        run.blocked_us as f64 * 100.0 / known as f64
+    };
     println!("{} reports, {} with details\n", all.reports, all.detailed);
     println!(
-        "{:>9} {:>9} {:>9} {:>8}  span",
-        "p95 ms", "max ms", "count", "failed"
+        "{:>9} {:>9} {:>9} {:>10} {:>9} {:>8}  span",
+        "p95 ms", "max ms", "cpu p95", "blocked %", "count", "failed"
     );
     for span in all.spans.iter().take(30) {
         let time = &span.run.time;
         println!(
-            "{:>9.1} {:>9.1} {:>9} {:>8}  {} {} ({})",
+            "{:>9.1} {:>9.1} {:>9.1} {:>10.0} {:>9} {:>8}  {} {} ({})",
             ms(time.percentile_us(0.95)),
             ms(time.max_us),
+            ms(span.run.cpu.percentile_us(0.95)),
+            blocked(&span.run),
             time.count,
             span.failed,
             span.kind,

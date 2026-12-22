@@ -45,6 +45,11 @@ pub trait Clock: Send + Sync {
     /// CPU time that the calling thread has used, for script budgets. Compare only values read on
     /// one thread. Slower to read than `monotonic_ms`.
     fn thread_cpu_ms(&self) -> u64;
+    /// The same clock with a finer step, for measurements. Whole milliseconds unless the clock
+    /// can do better.
+    fn thread_cpu_us(&self) -> u64 {
+        self.thread_cpu_ms().saturating_mul(1_000)
+    }
     /// For timestamps that an app shows or stores. The user can change it at any moment.
     fn wall_ms(&self) -> i64;
 }
