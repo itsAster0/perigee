@@ -14,19 +14,19 @@ private const val FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPD
 
 internal fun Context.manager() = getSystemService(NotificationManager::class.java)!!
 
-private fun link(id: String, action: String?) = Uri.fromParts("perigee-notification", id, action)
+private fun link(key: String, action: String?) = Uri.fromParts("perigee-notification", key, action)
 
 /** Creating it again also hands the token of [row] to the notification that is already on screen. */
 private fun Context.openIntent(row: Row, action: String?): PendingIntent {
-    val tap = Intent().setClassName(this, row.target).setAction(PREFIX + "tap").setData(link(row.notice.id, action))
+    val tap = Intent().setClassName(this, row.target).setAction(PREFIX + "tap").setData(link(row.key, action))
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         .putExtra("token", row.token)
     return PendingIntent.getActivity(this, 0, tap, FLAGS)
 }
 
-private fun Context.eventIntent(id: String, action: NoticeAction): PendingIntent {
+private fun Context.eventIntent(key: String, action: NoticeAction): PendingIntent {
     val press = Intent(this, PerigeeNotificationActionReceiver::class.java).setAction(PREFIX + "event")
-        .setData(link(id, action.id)).putExtra("params", action.params.toBundle())
+        .setData(link(key, action.id)).putExtra("params", action.params.toBundle())
     return PendingIntent.getBroadcast(this, 0, press, FLAGS)
 }
 
@@ -63,7 +63,7 @@ internal fun Context.render(row: Row, nowMs: Long): Notification {
     }
     if (notice.route.isNotEmpty()) builder.setContentIntent(openIntent(row, null))
     for (action in notice.actions) {
-        val intent = if (action.route != null) openIntent(row, action.id) else eventIntent(notice.id, action)
+        val intent = if (action.route != null) openIntent(row, action.id) else eventIntent(row.key, action)
         builder.addAction(Notification.Action.Builder(null as Icon?, action.title, intent).build())
     }
     return builder.build()

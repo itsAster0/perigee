@@ -57,6 +57,20 @@ export type WatchEventsResult = { read pending: number }
 
 export type PromotedStatusResult = { read allowed: boolean, read supported: boolean }
 
+export type ScheduleFramesArgs = {
+	read frames: { { read content: { read actions: ({ { read id: string, read kind: "route" | "event", read params: { [string]: string }?, read route: string?, read title: string } })?, read auto_cancel: boolean?, read big_text: string?, read body: string, read channel: string, read countdown_to_ms: number?, read lines: { string }?, read ongoing: boolean?, read only_alert_once: boolean?, read params: { [string]: string }?, read progress: { read from_ms: number?, read indeterminate: boolean?, read max: number?, read points: { number }?, read promoted: boolean?, read segments: { number }?, read to_ms: number?, read value: number? }?, read route: string?, read short_text: string?, read sub_text: string?, read timeout_ms: number?, read title: string }, read expires_ms: number?, read from_ms: number, read id: string, read to_ms: number } },
+	read group: string,
+	read redraw_every_ms: number?,
+}
+
+export type ScheduleFramesResult = boolean
+
+export type ClearFramesArgs = {
+	read group: string,
+}
+
+export type ClearFramesResult = boolean
+
 -- Local notifications
 export type Notifications = {
 	-- Reads notification authorization.
@@ -75,6 +89,10 @@ export type Notifications = {
 	read watch_events: (on_item: (item: WatchEventsResult) -> (), options: OrderedOptions?) -> OrderedStream,
 	-- Tells whether the device has promoted ongoing notifications and lets this app post them.
 	read promoted_status: () -> Pending<PromotedStatusResult>,
+	-- Replaces every frame of a group. The host shows each one from from_ms until expires_ms, or else to_ms, without the app. Unsupported on iOS.
+	read schedule_frames: (args: ScheduleFramesArgs) -> Pending<ScheduleFramesResult>,
+	-- Forgets the frames of a group and takes down the ones on screen. Unsupported on iOS.
+	read clear_frames: (args: ClearFramesArgs) -> Pending<ClearFramesResult>,
 }
 
 local client: Notifications = {
@@ -101,6 +119,12 @@ local client: Notifications = {
 	end,
 	promoted_status = function(): Pending<PromotedStatusResult>
 		return std.call_async("@perigee/notifications", 8, nil) :: any
+	end,
+	schedule_frames = function(args: ScheduleFramesArgs): Pending<ScheduleFramesResult>
+		return std.call_async("@perigee/notifications", 9, args) :: any
+	end,
+	clear_frames = function(args: ClearFramesArgs): Pending<ClearFramesResult>
+		return std.call_async("@perigee/notifications", 10, args) :: any
 	end,
 }
 

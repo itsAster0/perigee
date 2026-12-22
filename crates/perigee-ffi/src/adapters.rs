@@ -516,7 +516,7 @@ macro_rules! platform_notifications {
         pub mod platform_notifications {
             use perigee_ffi::{PerigeeHostError, export};
             use perigee_plugin_notifications::{
-                EventSignal, Notifications,
+                EventSignal, Frame, FrameSet, Notifications,
                 modules::notifications::{
                     ChannelArgs, DrainEventsResult, DrainEventsResultItem, PostArgs,
                     PostArgsActions, PostArgsActionsKind, PostArgsProgress, PromotedStatusResult,
@@ -588,6 +588,14 @@ macro_rules! platform_notifications {
                 pub supported: bool,
                 pub allowed: bool,
             }
+            /// One look of a notification, on screen from `from_ms` until just before `end_ms`.
+            #[boltffi::data]
+            #[derive(Clone)]
+            pub struct NotificationFrame {
+                pub from_ms: i64,
+                pub end_ms: i64,
+                pub notice: LocalNotification,
+            }
             #[export]
             pub trait PlatformNotifications: Send + Sync {
                 fn permission(&self, prompt: bool) -> Result<String, PerigeeHostError>;
@@ -600,6 +608,14 @@ macro_rules! platform_notifications {
                 ) -> Result<bool, PerigeeHostError>;
                 fn post(&self, notice: LocalNotification) -> Result<bool, PerigeeHostError>;
                 fn cancel(&self, id: String) -> Result<bool, PerigeeHostError>;
+                /// Replaces the whole group. A redraw interval of 0 means never.
+                fn schedule_frames(
+                    &self,
+                    group: String,
+                    frames: Vec<NotificationFrame>,
+                    redraw_every_ms: i64,
+                ) -> Result<bool, PerigeeHostError>;
+                fn clear_frames(&self, group: String) -> Result<bool, PerigeeHostError>;
                 /// Clears the stored presses before returning them.
                 fn drain_events(&self) -> Result<Vec<NotificationPress>, PerigeeHostError>;
                 /// Calls `notification_pressed` with the stored count, soon and after each press.
@@ -620,8 +636,13 @@ macro_rules! platform_notifications {
             }
 
             pub struct HostNotifications(pub Arc<dyn PlatformNotifications>);
-            fn unavailable(_: PerigeeHostError) -> ModuleFault {
-                ModuleFault::unavailable("notifications unavailable")
+            fn host_fault(error: PerigeeHostError) -> ModuleFault {
+                match error {
+                    PerigeeHostError::Unsupported => {
+                        ModuleFault::unsupported("this platform lacks the notification feature")
+                    }
+                    _ => ModuleFault::unavailable("notifications unavailable"),
+                }
             }
             fn progress(p: PostArgsProgress) -> LocalNotificationProgress {
                 let whole = |list: Option<Vec<f64>>| {
@@ -651,46 +672,64 @@ macro_rules! platform_notifications {
                     values,
                 }
             }
+            fn local(a: PostArgs) -> LocalNotification {
+                let (keys, values) = a.params.unwrap_or_default().into_iter().unzip();
+                LocalNotification {
+                    id: a.id,
+                    channel: a.channel,
+                    title: a.title,
+                    body: a.body,
+                    at_ms: a.at_ms.unwrap_or_default() as i64,
+                    route: a.route.unwrap_or_default(),
+                    keys,
+                    values,
+                    big_text: a.big_text,
+                    lines: a.lines.unwrap_or_default(),
+                    sub_text: a.sub_text,
+                    short_text: a.short_text,
+                    countdown_to_ms: a.countdown_to_ms.map(|n| n as i64),
+                    ongoing: a.ongoing.unwrap_or_default(),
+                    only_alert_once: a.only_alert_once.unwrap_or_default(),
+                    auto_cancel: a.auto_cancel.unwrap_or(true),
+                    timeout_ms: a.timeout_ms.unwrap_or_default() as i64,
+                    progress: a.progress.map(progress),
+                    actions: a.actions.into_iter().flatten().map(action).collect(),
+                }
+            }
             impl Notifications for HostNotifications {
                 fn permission(&self, prompt: bool) -> Result<String, ModuleFault> {
-                    self.0.permission(prompt).map_err(unavailable)
+                    self.0.permission(prompt).map_err(host_fault)
                 }
                 fn channel(&self, a: ChannelArgs) -> Result<bool, ModuleFault> {
                     self.0
                         .channel(a.id, a.name, a.description, a.silent.unwrap_or_default())
-                        .map_err(unavailable)
+                        .map_err(host_fault)
                 }
                 fn post(&self, a: PostArgs) -> Result<bool, ModuleFault> {
-                    let (keys, values) = a.params.unwrap_or_default().into_iter().unzip();
-                    self.0
-                        .post(LocalNotification {
-                            id: a.id,
-                            channel: a.channel,
-                            title: a.title,
-                            body: a.body,
-                            at_ms: a.at_ms.unwrap_or_default() as i64,
-                            route: a.route.unwrap_or_default(),
-                            keys,
-                            values,
-                            big_text: a.big_text,
-                            lines: a.lines.unwrap_or_default(),
-                            sub_text: a.sub_text,
-                            short_text: a.short_text,
-                            countdown_to_ms: a.countdown_to_ms.map(|n| n as i64),
-                            ongoing: a.ongoing.unwrap_or_default(),
-                            only_alert_once: a.only_alert_once.unwrap_or_default(),
-                            auto_cancel: a.auto_cancel.unwrap_or(true),
-                            timeout_ms: a.timeout_ms.unwrap_or_default() as i64,
-                            progress: a.progress.map(progress),
-                            actions: a.actions.into_iter().flatten().map(action).collect(),
-                        })
-                        .map_err(unavailable)
+                    self.0.post(local(a)).map_err(host_fault)
                 }
                 fn cancel(&self, id: String) -> Result<bool, ModuleFault> {
-                    self.0.cancel(id).map_err(unavailable)
+                    self.0.cancel(id).map_err(host_fault)
+                }
+                fn schedule_frames(&self, set: FrameSet) -> Result<bool, ModuleFault> {
+                    let frames = set
+                        .frames
+                        .into_iter()
+                        .map(|frame: Frame| NotificationFrame {
+                            from_ms: frame.from_ms as i64,
+                            end_ms: frame.end_ms as i64,
+                            notice: local(frame.notice),
+                        });
+                    let redraw_every_ms = set.redraw_every_ms.unwrap_or_default() as i64;
+                    self.0
+                        .schedule_frames(set.group, frames.collect(), redraw_every_ms)
+                        .map_err(host_fault)
+                }
+                fn clear_frames(&self, group: String) -> Result<bool, ModuleFault> {
+                    self.0.clear_frames(group).map_err(host_fault)
                 }
                 fn drain_events(&self) -> Result<DrainEventsResult, ModuleFault> {
-                    let presses = self.0.drain_events().map_err(unavailable)?;
+                    let presses = self.0.drain_events().map_err(host_fault)?;
                     Ok(presses
                         .into_iter()
                         .map(|p| DrainEventsResultItem {
@@ -702,7 +741,7 @@ macro_rules! platform_notifications {
                         .collect())
                 }
                 fn promoted_status(&self) -> Result<PromotedStatusResult, ModuleFault> {
-                    let status = self.0.promoted_status().map_err(unavailable)?;
+                    let status = self.0.promoted_status().map_err(host_fault)?;
                     Ok(PromotedStatusResult {
                         supported: status.supported,
                         allowed: status.allowed,
@@ -712,7 +751,7 @@ macro_rules! platform_notifications {
                     signal().clone()
                 }
                 fn watch_events(&self) -> Result<(), ModuleFault> {
-                    self.0.watch_events().map_err(unavailable)
+                    self.0.watch_events().map_err(host_fault)
                 }
             }
         }

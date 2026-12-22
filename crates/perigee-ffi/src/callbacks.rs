@@ -20,6 +20,8 @@ pub enum PerigeeHostError {
     Failed {
         reason: String,
     },
+    /// This platform can't do it.
+    Unsupported,
 }
 
 impl From<UnexpectedFfiCallbackError> for PerigeeHostError {
@@ -76,7 +78,7 @@ impl TextPort for Text {
                 MeasureError::Failed
             }),
             Err(PerigeeHostError::Unavailable) => Err(MeasureError::Unavailable),
-            Err(PerigeeHostError::Failed { .. }) => Err(MeasureError::Failed),
+            Err(_) => Err(MeasureError::Failed),
         }
     }
 
@@ -99,7 +101,7 @@ impl TextPort for Text {
                 Ok(metrics)
             }
             Err(PerigeeHostError::Unavailable) => Err(MeasureError::Unavailable),
-            Err(PerigeeHostError::Failed { .. }) => Err(MeasureError::Failed),
+            Err(_) => Err(MeasureError::Failed),
         }
     }
 }

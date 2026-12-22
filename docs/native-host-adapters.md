@@ -123,6 +123,20 @@ intended pack only. Use one app-owned namespace for IDs.
   <receiver android:name="dev.perigee.notifications.PerigeeNotificationActionReceiver" android:exported="false"/>
   ```
 
+  For timed notifications add `android.permission.RECEIVE_BOOT_COMPLETED` and
+  this receiver. The system reaches it although it isn't exported:
+
+  ```xml
+  <receiver android:name="dev.perigee.notifications.PerigeeNotificationFramesReceiver" android:exported="false">
+      <intent-filter>
+          <action android:name="android.intent.action.BOOT_COMPLETED"/>
+          <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+          <action android:name="android.intent.action.TIME_SET"/>
+          <action android:name="android.intent.action.TIMEZONE_CHANGED"/>
+      </intent-filter>
+  </receiver>
+  ```
+
   Create one `AndroidNotifications(application, MainActivity::class.java, R.drawable.ic_stat)`
   with a trailing lambda returning the resumed Activity or null. Pass it to
   `HostNotifications`. Forward `onRequestPermissionsResult` to
@@ -130,7 +144,8 @@ intended pack only. Use one app-owned namespace for IDs.
   and call `notifications.tap(intent, host)` in both `onCreate` and
   `onNewIntent`. Set up the process host in Application.onCreate, register
   `AndroidNativeBridge(host).activityCallbacks()` with the application and use
-  `BackgroundEventDispatcher` from `perigee-view`. Inexact alarms end at reboot.
+  `BackgroundEventDispatcher` from `perigee-view`. A post with `at_ms` is lost at
+  reboot. Timed notifications aren't.
 - iOS apps link `PerigeeNotifications` and include `HostNotifications.swift`.
   Retain one `HostNotifications`. Install a UNUserNotificationCenter delegate
   before launch finishes, forward every response to
@@ -204,7 +219,46 @@ end)
 `drain_events` removes them before it returns, so each press arrives at most
 once. A crash after that loses it. The host keeps the newest 64. Jobs can
 drain them too. Tests can use `testing::FakeNotifications` from the plugin,
-which acts out taps and presses.
+which acts out taps, presses and the alarms of timed notifications.
+
+### Timed notifications
+
+`schedule_frames` hands Android a timetable of notifications. It shows them at
+their times without the app or an engine, also after a reboot, an app update
+or a new clock. iOS raises an `unsupported` fault for both calls.
+
+```lua
+local stored = ui.await(notifications.schedule_frames({
+    group = "today",
+    redraw_every_ms = 300000,
+    frames = {
+        { id = "class", from_ms = start, to_ms = stop, content = {
+            channel = "classes", title = "Physics", body = "Room 204", route = "timetable",
+            progress = { from_ms = start, to_ms = stop },
+        } },
+    },
+}))
+ui.await(notifications.clear_frames({ group = "today" }))
+```
+
+- A call replaces the whole group, up to 256 frames. Other groups and posts
+  stay as they are, even with the same IDs. `cancel` retires posts only. An app
+  can use 16 groups. One call carries at most 256 KiB of text and 10,000 values.
+- A frame shows from `from_ms` until just before `expires_ms`, or `to_ms`
+  without one. `content` takes the fields of `post` except `id` and `at_ms`.
+- Frames with different IDs show together. One with the ID of a notification on
+  screen replaces it without a sound. If two with one ID overlap, the later
+  start wins.
+- `redraw_every_ms`, at least 60000, moves a bar with `from_ms` and `to_ms`
+  while it is on screen. There are no wakeups between frames.
+- A frame that the user dismissed or tapped away stays away until the next frame
+  or the next `schedule_frames`.
+- Alarms are inexact and can be late while the device idles. They are exact if
+  the app already holds the exact alarm permission.
+- The result is false for a channel that doesn't exist, which changes nothing.
+  It is also false while notifications are off. That set is stored, and its
+  later frames show once the user turns them on.
+- Schedule again when the app starts. A force stop ends all alarms.
 
 ## Timed Do Not Disturb
 

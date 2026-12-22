@@ -3,8 +3,35 @@ local ui = require("@perigee/std")
 local bg = require("@perigee/background")
 local notices = require("@perigee/notifications")
 
-local handlers: { [string]: (string) -> string } = {
-    refresh = function(input: string): string
+-- Follows the clock after this job ended. iOS has no such notifications.
+local function schedule_session(now: number): boolean
+    local minute = 60000
+    local ok, result = pcall(function(): any
+        return ui.await(notices.schedule_frames({
+            group = "today",
+            redraw_every_ms = minute,
+            frames = {
+                {
+                    id = "session", from_ms = now, to_ms = now + 3 * minute,
+                    content = {
+                        channel = "news", title = "Session", body = "Now", route = "inbox",
+                        ongoing = true, auto_cancel = false, countdown_to_ms = now + 3 * minute,
+                        progress = { from_ms = now, to_ms = now + 3 * minute },
+                        actions = { { id = "read", title = "Done", kind = "event" } },
+                    },
+                },
+                {
+                    id = "session", from_ms = now + 3 * minute, to_ms = now + 5 * minute,
+                    content = { channel = "news", title = "Break", body = "Two minutes", route = "inbox" },
+                },
+            },
+        }))
+    end)
+    return if ok then result else result.code == "unsupported"
+end
+
+local handlers: { [string]: (string, number) -> string } = {
+    refresh = function(input: string, now: number): string
         local created = ui.await(notices.channel({
             id = "news", name = "News", description = "Course news", silent = true,
         }))
@@ -30,15 +57,16 @@ local handlers: { [string]: (string) -> string } = {
                 { id = "settings", title = "Settings", kind = "route", route = "settings" },
             },
         }))
-        return if posted then "success" else "failure"
+        return if posted and schedule_session(now) then "success" else "failure"
     end,
 }
 
 return function(input: () -> any)
     local job = input()
+    local now = ui.clock(60000)
     ui.spawn(function()
         local handler = handlers[job.handler]
-        local ok, result = pcall(handler, job.input)
+        local ok, result = pcall(handler, job.input, now())
         bg.finish({ result = if ok then result else "failure" })
     end)
     -- An empty region satisfies the entry contract without creating native nodes.

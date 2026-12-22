@@ -1,6 +1,9 @@
 //! A notification host in memory for tests. It outlives an engine, as the native stores do.
+mod frames;
+
 use crate::modules::notifications::*;
-use crate::{EventSignal, MAX_EVENTS, Notifications};
+use crate::{EventSignal, FrameSet, MAX_EVENTS, Notifications};
+pub use frames::Draw;
 use perigee_types::ModuleFault;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -20,9 +23,13 @@ struct State {
     shown: BTreeMap<String, PostArgs>,
     events: VecDeque<DrainEventsResultItem>,
     clock_ms: f64,
+    groups: BTreeMap<String, frames::Group>,
+    draws: Vec<Draw>,
+    wakeups: Vec<f64>,
 }
 
-/// Records channels and posts, and acts out button presses.
+/// Records channels and posts, and acts out button presses and timed frames. A frame on screen has
+/// the key `group/id` where a post has its ID.
 pub struct FakeNotifications {
     state: Mutex<State>,
     signal: Arc<EventSignal>,
@@ -42,6 +49,9 @@ impl Default for FakeNotifications {
                 shown: BTreeMap::new(),
                 events: VecDeque::new(),
                 clock_ms: 0.0,
+                groups: BTreeMap::new(),
+                draws: Vec::new(),
+                wakeups: Vec::new(),
             }),
             signal: Arc::default(),
         }
@@ -66,7 +76,7 @@ impl FakeNotifications {
         self.state().promoted = PromotedStatusResult { supported, allowed };
     }
 
-    /// The time that later presses carry.
+    /// The time that later presses and schedules see. It runs no alarm: see `advance_to_ms`.
     pub fn set_clock_ms(&self, now: f64) {
         self.state().clock_ms = now;
     }
@@ -103,13 +113,18 @@ impl FakeNotifications {
         }
         let at_ms = state.clock_ms;
         state.events.push_back(DrainEventsResultItem {
-            id: id.into(),
+            id: id.rsplit('/').next().unwrap_or(id).into(),
             action: action.into(),
             params,
             at_ms,
         });
         self.signal.notify(state.events.len() as u32);
         true
+    }
+
+    /// Swipes a notification away.
+    pub fn dismiss(&self, id: &str) {
+        self.state().shown.remove(id);
     }
 
     /// Taps the body.
@@ -172,6 +187,13 @@ impl Notifications for FakeNotifications {
     }
     fn cancel(&self, id: String) -> Result<bool, ModuleFault> {
         self.state().shown.remove(&id);
+        Ok(true)
+    }
+    fn schedule_frames(&self, set: FrameSet) -> Result<bool, ModuleFault> {
+        Ok(self.state().schedule(set))
+    }
+    fn clear_frames(&self, group: String) -> Result<bool, ModuleFault> {
+        self.state().clear(&group);
         Ok(true)
     }
     fn drain_events(&self) -> Result<DrainEventsResult, ModuleFault> {

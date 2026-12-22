@@ -410,7 +410,7 @@ pub enum Reply {
   names separately from pack files. Scripts use `@perigee/std`. Keep `@perigee/ui` private to
   the bundled runtime. Editor aliases confer no runtime access.
 - **Errors** use stable codes (`Denied`, `InvalidArgument`, `StaleHandle`, `Cancelled`, `Deadline`,
-  `Limit`) with safe metadata. They never include arguments or field values.
+  `Limit`, `Unsupported`) with safe metadata. They never include arguments or field values.
 
 **An HTML parser, done this way:** a crate `myapp-html` outside Perigee depends on `perigee-sdk` and an
 HTML library. It ships its descriptor, generated Luau types, fixtures and tests. Its factory exports

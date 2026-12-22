@@ -35,7 +35,11 @@ final class TapLedger {
     }
 }
 
-private enum NotificationError: Error { case unavailable }
+public enum NotificationError: Error {
+    case unavailable
+    /// iOS can't do it.
+    case unsupported
+}
 
 /// Platform calls wait on a Perigee worker only. Delegate callbacks never wait for that worker.
 public final class LocalNotifications: @unchecked Sendable {
@@ -118,6 +122,10 @@ public final class LocalNotifications: @unchecked Sendable {
     public func watchEvents(_ listener: @escaping @Sendable (Int) -> Void) {
         DispatchQueue.global().async { EventLog.shared.watch(listener) }
     }
+
+    /// iOS lets no app change a notification at a set time while it is closed.
+    public func scheduleFrames(group: String) throws -> Bool { throw NotificationError.unsupported }
+    public func clearFrames(group: String) throws -> Bool { throw NotificationError.unsupported }
 
     public func cancel(id: String) -> Bool {
         writes.withLock {

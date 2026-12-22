@@ -69,7 +69,8 @@ internal fun Map<String, String>.toBundle() = Bundle().also { forEach(it::putStr
 class PerigeeNotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != PREFIX + "event") return
-        val id = intent.data?.schemeSpecificPart ?: return
+        // A press on a frame names the frame, not its group.
+        val id = intent.data?.schemeSpecificPart?.substringAfterLast('/') ?: return
         val action = intent.data?.fragment ?: return
         val extras = intent.getBundleExtra("params") ?: Bundle()
         val params = extras.keySet().associateWith { extras.getString(it).orEmpty() }

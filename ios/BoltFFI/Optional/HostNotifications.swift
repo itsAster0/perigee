@@ -20,6 +20,10 @@ final class HostNotifications: PlatformNotifications, Sendable {
         return try host.post(local)
     }
     func cancel(id: String) -> Bool { host.cancel(id: id) }
+    func scheduleFrames(group: String, frames: [NotificationFrame], redrawEveryMs: Int64) throws -> Bool {
+        try supported { try host.scheduleFrames(group: group) }
+    }
+    func clearFrames(group: String) throws -> Bool { try supported { try host.clearFrames(group: group) } }
     func drainEvents() -> [NotificationPress] {
         host.drainEvents().map {
             NotificationPress(id: $0.id, action: $0.action, keys: Array($0.params.keys),
@@ -28,6 +32,11 @@ final class HostNotifications: PlatformNotifications, Sendable {
     }
     func watchEvents() { host.watchEvents { notificationPressed(pending: Int32($0)) } }
     func promotedStatus() -> PromotedNotifications { PromotedNotifications(supported: false, allowed: false) }
+
+    /// Scripts see this error as `unsupported`. Any other one means `unavailable`.
+    private func supported<T>(_ work: () throws -> T) throws -> T {
+        do { return try work() } catch NotificationError.unsupported { throw PerigeeHostError.unsupported }
+    }
 
     private func pairs(_ keys: [String], _ values: [String]) -> [String: String] {
         Dictionary(uniqueKeysWithValues: zip(keys, values))

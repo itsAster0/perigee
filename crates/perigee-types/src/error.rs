@@ -16,6 +16,7 @@ pub enum FaultCode {
     Cancelled,
     Deadline,
     Unavailable,
+    /// This platform can't do it, so trying again won't help.
     Unsupported,
     Internal,
 }

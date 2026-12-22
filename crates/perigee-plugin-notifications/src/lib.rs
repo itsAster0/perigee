@@ -1,6 +1,7 @@
 //! Local notifications. The selected host owns authorization, delivery and stored button presses.
 #![forbid(unsafe_code)]
 mod events;
+mod frames;
 #[rustfmt::skip]
 #[path = "../generated/rust/modules.rs"]
 pub mod modules;
@@ -8,6 +9,7 @@ pub mod testing;
 mod validate;
 
 pub use events::EventSignal;
+pub use frames::{Frame, FrameSet, MAX_FRAMES};
 use modules::{
     ModuleValue, NotificationsAdapter, NotificationsModule, Pending, Stream, notifications::*,
 };
@@ -26,6 +28,15 @@ pub trait Notifications: Send + Sync {
     fn channel(&self, args: ChannelArgs) -> Result<bool, ModuleFault>;
     fn post(&self, args: PostArgs) -> Result<bool, ModuleFault>;
     fn cancel(&self, id: String) -> Result<bool, ModuleFault>;
+    /// Replaces a whole group and shows its frames at their times, even after the app has closed.
+    /// Returns false when it can't show any now or later, for lack of permission or a channel.
+    fn schedule_frames(&self, _: FrameSet) -> Result<bool, ModuleFault> {
+        Err(ModuleFault::unsupported("no timed notifications here"))
+    }
+    /// Forgets a group and takes down what it shows. Posts and other groups stay.
+    fn clear_frames(&self, _group: String) -> Result<bool, ModuleFault> {
+        Err(ModuleFault::unsupported("no timed notifications here"))
+    }
     /// Clears the stored presses before returning them, so none is returned twice.
     fn drain_events(&self) -> Result<DrainEventsResult, ModuleFault>;
     fn promoted_status(&self) -> Result<PromotedStatusResult, ModuleFault>;
@@ -112,6 +123,22 @@ impl NotificationsModule for Instance {
     fn cancel(&mut self, _: &mut Call<'_>, args: CancelArgs) -> Result<Pending<bool>, ModuleFault> {
         check(valid_id(&args.id), "invalid notification ID")?;
         Ok(self.run(move |h| h.cancel(args.id)))
+    }
+    fn schedule_frames(
+        &mut self,
+        _: &mut Call<'_>,
+        args: ScheduleFramesArgs,
+    ) -> Result<Pending<bool>, ModuleFault> {
+        let set = FrameSet::try_from(args)?;
+        Ok(self.run(move |h| h.schedule_frames(set)))
+    }
+    fn clear_frames(
+        &mut self,
+        _: &mut Call<'_>,
+        args: ClearFramesArgs,
+    ) -> Result<Pending<bool>, ModuleFault> {
+        check(valid_id(&args.group), "invalid frame group")?;
+        Ok(self.run(move |h| h.clear_frames(args.group)))
     }
     fn drain_events(
         &mut self,

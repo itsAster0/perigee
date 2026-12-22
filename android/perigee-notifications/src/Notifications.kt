@@ -15,6 +15,7 @@ import dev.perigee.api.EventDispatchResult
 import dev.perigee.api.NativeEvent
 import dev.perigee.api.NativeIntegrationHost
 import dev.perigee.api.Value
+import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -27,11 +28,12 @@ private const val FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPD
 
 private fun Context.ledger() = getSharedPreferences(PREFIX + "notices", Context.MODE_PRIVATE)
 /** A row that another version of the app wrote may not decode. */
-private fun Context.row(id: String) = ledger().getString(id, null)?.let { runCatching { decodeRow(it) }.getOrNull() }
-private fun Context.alarms() = getSystemService(AlarmManager::class.java)!!
+private fun Context.row(id: String) = ledger().getString(id, null)?.let { runCatching { JSONObject(it).toRow() }.getOrNull() }
+internal fun Context.alarms() = getSystemService(AlarmManager::class.java)!!
 private fun Context.alarm(id: String) = Intent(this, NotificationAlarm::class.java).setAction(PREFIX + id)
-private fun fresh() = UUID.randomUUID().toString()
-private val lock = Any()
+internal fun fresh() = UUID.randomUUID().toString()
+/** Guards the stored notices and frames of this process. */
+internal val lock = Any()
 
 data class PromotedStatus(val supported: Boolean, val allowed: Boolean)
 
@@ -93,7 +95,7 @@ class AndroidNotifications(
         val ledger = app.ledger()
         if (!ledger.contains(id) && ledger.all.size >= LIMIT) return false
         val row = Row(tokenFor(app.row(id), notice, ::fresh), notice, target.name, icon)
-        if (!ledger.edit().putString(id, row.encode()).commit()) return false
+        if (!ledger.edit().putString(id, row.toJson().toString()).commit()) return false
         try {
             cancelAlarm(id)
             val now = System.currentTimeMillis()
@@ -134,14 +136,32 @@ class AndroidNotifications(
     }
 
     /**
+     * Replaces every frame of [group] and shows them at their times, even after this process ended.
+     * Returns false for an unknown channel, or while notifications are off. In the latter case the
+     * set is stored, so its later frames show once they are on. A [redrawEveryMs] of 0 never redraws.
+     */
+    fun scheduleFrames(group: String, frames: List<NoticeFrame>, redrawEveryMs: Long = 0): Boolean = synchronized(lock) {
+        val channels = frames.mapTo(mutableSetOf()) { it.notice.channel }
+        if (channels.any { app.manager().getNotificationChannel(it) == null }) return false
+        val set = FrameGroup(frames, redrawEveryMs, target.name, app.resourceName(icon))
+        app.frames().schedule(group, set, System.currentTimeMillis())
+    }
+
+    /** Forgets the frames of [group] and takes down the ones on screen. */
+    fun clearFrames(group: String): Boolean = synchronized(lock) {
+        app.frames().clear(group, System.currentTimeMillis())
+    }
+
+    /**
      * Forward from onCreate and onNewIntent. Covers the body and the route buttons. Only local state
      * supplies route data, and a repeated intent does nothing.
      */
     fun tap(intent: Intent, enqueue: (String, Map<String, String>) -> Unit): Boolean {
         if (intent.action != PREFIX + "tap") return false
-        val id = intent.data?.schemeSpecificPart?.takeIf { it.length <= 64 } ?: return false
+        val id = intent.data?.schemeSpecificPart?.takeIf { it.length <= 129 } ?: return false
         val token = intent.getStringExtra("token") ?: return false
         val opened = synchronized(lock) {
+            if ('/' in id) return@synchronized app.frames().open(id, token, intent.data?.fragment) ?: return false
             val opened = app.row(id)?.open(token, intent.data?.fragment, ::fresh) ?: return false
             val next = opened.next
             if (next == null) {
@@ -149,7 +169,7 @@ class AndroidNotifications(
                 // Android retires a notification after a tap on its body, but not on a button.
                 app.manager().cancel(PREFIX + id, 0)
             } else {
-                app.ledger().edit().putString(id, next.encode()).commit()
+                app.ledger().edit().putString(id, next.toJson().toString()).commit()
                 app.refreshTaps(next)
             }
             opened

@@ -22,7 +22,7 @@ data class NoticeProgress(
     val points: List<Int> = emptyList(),
     val promoted: Boolean = false,
 ) {
-    private val timed get() = toMs > fromMs
+    internal val timed get() = toMs > fromMs
     internal val hasBar get() = timed || indeterminate || value != null
 
     fun valueAt(nowMs: Long): Int {
@@ -68,7 +68,14 @@ internal fun Notice.style(sdk: Int): NoticeStyle {
 }
 
 /** What the app keeps about a notification: enough to draw it later and to trust a tap on it. */
-internal data class Row(val token: String, val notice: Notice, val target: String, val icon: Int)
+internal data class Row(
+    val token: String, val notice: Notice, val target: String, val icon: Int,
+    /** Set for a timed notification only. */
+    val group: String = "",
+) {
+    /** Tells it apart on screen and in intents. An ID never contains a slash. */
+    val key get() = if (group.isEmpty()) notice.id else "$group/${notice.id}"
+}
 
 internal class Opened(val route: String, val params: Map<String, String>, val next: Row?)
 
@@ -96,7 +103,7 @@ internal fun JSONObject.params() = getJSONObject("params").let { all ->
 }
 
 /** `put` skips a null value. */
-internal fun Row.encode(): String = with(notice) {
+internal fun Notice.toJson(): JSONObject {
     val bar = progress?.run {
         JSONObject().put("value", value).put("max", max).put("indeterminate", indeterminate)
             .put("from_ms", fromMs).put("to_ms", toMs).put("promoted", promoted)
@@ -105,15 +112,15 @@ internal fun Row.encode(): String = with(notice) {
     val buttons = actions.map {
         JSONObject().put("id", it.id).put("title", it.title).put("route", it.route).put("params", JSONObject(it.params))
     }
-    JSONObject().put("token", token).put("target", target).put("icon", icon)
+    return JSONObject()
         .put("id", id).put("channel", channel).put("title", title).put("body", body).put("at_ms", atMs)
         .put("route", route).put("params", JSONObject(params)).put("big_text", bigText).put("lines", JSONArray(lines))
         .put("sub_text", subText).put("short_text", shortText).put("countdown_to_ms", countdownToMs)
         .put("ongoing", ongoing).put("only_alert_once", onlyAlertOnce).put("auto_cancel", autoCancel)
-        .put("timeout_ms", timeoutMs).put("progress", bar).put("actions", JSONArray(buttons)).toString()
+        .put("timeout_ms", timeoutMs).put("progress", bar).put("actions", JSONArray(buttons))
 }
 
-internal fun decodeRow(text: String): Row = with(JSONObject(text)) {
+internal fun JSONObject.toNotice(): Notice {
     val bar = optJSONObject("progress")?.run {
         NoticeProgress(if (has("value")) getInt("value") else null, getInt("max"), getBoolean("indeterminate"),
             getLong("from_ms"), getLong("to_ms"), getJSONArray("segments").ints(), getJSONArray("points").ints(),
@@ -122,10 +129,42 @@ internal fun decodeRow(text: String): Row = with(JSONObject(text)) {
     val buttons = getJSONArray("actions").objects().map {
         NoticeAction(it.getString("id"), it.getString("title"), it.text("route"), it.params())
     }
-    val notice = Notice(getString("id"), getString("channel"), getString("title"), getString("body"), getLong("at_ms"),
+    return Notice(getString("id"), getString("channel"), getString("title"), getString("body"), getLong("at_ms"),
         getString("route"), params(), text("big_text"), getJSONArray("lines").strings(), text("sub_text"),
         text("short_text"), if (has("countdown_to_ms")) getLong("countdown_to_ms") else null,
         getBoolean("ongoing"), getBoolean("only_alert_once"), getBoolean("auto_cancel"), getLong("timeout_ms"),
         bar, buttons)
-    Row(getString("token"), notice, getString("target"), getInt("icon"))
+}
+
+internal fun Row.toJson(): JSONObject = notice.toJson().put("token", token).put("target", target).put("icon", icon)
+
+internal fun JSONObject.toRow(group: String = "") =
+    Row(getString("token"), toNotice(), getString("target"), getInt("icon"), group)
+
+private fun FrameGroup.toJson(): JSONObject {
+    val looks = frames.map {
+        JSONObject().put("from_ms", it.fromMs).put("end_ms", it.endMs).put("notice", it.notice.toJson())
+    }
+    val last = drawn.values.map {
+        JSONObject().put("from_ms", it.fromMs).put("since_ms", it.sinceMs).put("row", it.row.toJson())
+    }
+    return JSONObject().put("frames", JSONArray(looks)).put("redraw_every_ms", redrawEveryMs)
+        .put("target", target).put("icon", icon).put("drawn", JSONArray(last))
+}
+
+private fun JSONObject.toGroup(name: String) = FrameGroup(
+    getJSONArray("frames").objects().map {
+        NoticeFrame(it.getLong("from_ms"), it.getLong("end_ms"), it.getJSONObject("notice").toNotice())
+    },
+    getLong("redraw_every_ms"), getString("target"), getString("icon"),
+    getJSONArray("drawn").objects().map {
+        Drawn(it.getLong("from_ms"), it.getLong("since_ms"), it.getJSONObject("row").toRow(name))
+    }.associateBy { it.row.notice.id },
+)
+
+internal fun encodeGroups(groups: Map<String, FrameGroup>): String =
+    JSONObject(groups.mapValues { it.value.toJson() }).toString()
+
+internal fun decodeGroups(text: String): Map<String, FrameGroup> = with(JSONObject(text)) {
+    keys().asSequence().associateWith { getJSONObject(it).toGroup(it) }
 }

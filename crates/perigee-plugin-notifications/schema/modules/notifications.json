@@ -6,7 +6,7 @@
     "notifications.use"
   ],
   "limits": {
-    "max_arg_bytes": 32768,
+    "max_arg_bytes": 262144,
     "max_result_bytes": 131072,
     "default_timeout_ms": 35000
   },
@@ -216,6 +216,145 @@
           "allowed": "bool"
         }
       }
+    },
+    {
+      "id": 9,
+      "name": "schedule_frames",
+      "mode": "async",
+      "grants": [],
+      "doc": "Replaces every frame of a group. The host shows each one from from_ms until expires_ms, or else to_ms, without the app. Unsupported on iOS.",
+      "args": {
+        "group": "string",
+        "frames": {
+          "list": {
+            "record": {
+              "id": "string",
+              "from_ms": "number",
+              "to_ms": "number",
+              "expires_ms": {
+                "optional": "number"
+              },
+              "content": {
+                "record": {
+                  "channel": "string",
+                  "title": "string",
+                  "body": "string",
+                  "route": {
+                    "optional": "string"
+                  },
+                  "params": {
+                    "optional": {
+                      "map": "string"
+                    }
+                  },
+                  "big_text": {
+                    "optional": "string"
+                  },
+                  "lines": {
+                    "optional": {
+                      "list": "string"
+                    }
+                  },
+                  "sub_text": {
+                    "optional": "string"
+                  },
+                  "short_text": {
+                    "optional": "string"
+                  },
+                  "countdown_to_ms": {
+                    "optional": "number"
+                  },
+                  "ongoing": {
+                    "optional": "bool"
+                  },
+                  "only_alert_once": {
+                    "optional": "bool"
+                  },
+                  "auto_cancel": {
+                    "optional": "bool"
+                  },
+                  "timeout_ms": {
+                    "optional": "number"
+                  },
+                  "progress": {
+                    "optional": {
+                      "record": {
+                        "value": {
+                          "optional": "number"
+                        },
+                        "max": {
+                          "optional": "number"
+                        },
+                        "indeterminate": {
+                          "optional": "bool"
+                        },
+                        "from_ms": {
+                          "optional": "number"
+                        },
+                        "to_ms": {
+                          "optional": "number"
+                        },
+                        "segments": {
+                          "optional": {
+                            "list": "number"
+                          }
+                        },
+                        "points": {
+                          "optional": {
+                            "list": "number"
+                          }
+                        },
+                        "promoted": {
+                          "optional": "bool"
+                        }
+                      }
+                    }
+                  },
+                  "actions": {
+                    "optional": {
+                      "list": {
+                        "record": {
+                          "id": "string",
+                          "title": "string",
+                          "kind": {
+                            "choice": [
+                              "route",
+                              "event"
+                            ]
+                          },
+                          "route": {
+                            "optional": "string"
+                          },
+                          "params": {
+                            "optional": {
+                              "map": "string"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "redraw_every_ms": {
+          "optional": "number"
+        }
+      },
+      "result": "bool"
+    },
+    {
+      "id": 10,
+      "name": "clear_frames",
+      "mode": "async",
+      "grants": [],
+      "doc": "Forgets the frames of a group and takes down the ones on screen. Unsupported on iOS.",
+      "args": {
+        "group": "string"
+      },
+      "result": "bool"
     }
   ]
 }

@@ -104,6 +104,82 @@ fn a_clipboard_read_reaches_the_host_unless_it_was_cancelled() {
 
 perigee_ffi::platform_notifications!();
 
+#[test]
+fn frames_cross_with_their_end_or_as_unsupported() {
+    use perigee_ffi::PerigeeHostError;
+    use perigee_plugin_notifications::{
+        FrameSet, Notifications,
+        modules::{ModuleValue, notifications::ScheduleFramesArgs},
+    };
+    use perigee_types::{Value, error::FaultCode};
+    use platform_notifications::{
+        HostNotifications, LocalNotification, NotificationFrame, NotificationPress,
+        PlatformNotifications, PromotedNotifications,
+    };
+    use std::sync::Arc;
+
+    struct Host;
+    #[rustfmt::skip]
+    impl PlatformNotifications for Host {
+        fn schedule_frames(&self, group: String, frames: Vec<NotificationFrame>, redraw_every_ms: i64) -> Result<bool, PerigeeHostError> {
+            assert_eq!((group.as_str(), redraw_every_ms), ("day", 0));
+            let seen: Vec<_> = frames.iter().map(|f| (f.notice.id.as_str(), f.from_ms, f.end_ms)).collect();
+            assert_eq!(seen, [("a", 10, 20), ("b", 10, 15)]);
+            assert!(frames.iter().all(|f| f.notice.title == "Class" && f.notice.auto_cancel && f.notice.at_ms == 0));
+            Ok(true)
+        }
+        fn clear_frames(&self, _: String) -> Result<bool, PerigeeHostError> { Err(PerigeeHostError::Unsupported) }
+        fn permission(&self, _: bool) -> Result<String, PerigeeHostError> { Err(PerigeeHostError::Unavailable) }
+        fn channel(&self, _: String, _: String, _: Option<String>, _: bool) -> Result<bool, PerigeeHostError> { unreachable!() }
+        fn post(&self, _: LocalNotification) -> Result<bool, PerigeeHostError> { unreachable!() }
+        fn cancel(&self, _: String) -> Result<bool, PerigeeHostError> { unreachable!() }
+        fn drain_events(&self) -> Result<Vec<NotificationPress>, PerigeeHostError> { unreachable!() }
+        fn watch_events(&self) -> Result<(), PerigeeHostError> { unreachable!() }
+        fn promoted_status(&self) -> Result<PromotedNotifications, PerigeeHostError> { unreachable!() }
+    }
+
+    let record = |fields: Vec<(&str, Value)>| {
+        Value::Record(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    };
+    let text = |s: &str| Value::Str(s.to_owned());
+    let frame = |id: &str, expires: Option<f64>| {
+        let mut fields = vec![
+            ("id", text(id)),
+            ("from_ms", Value::Number(10.0)),
+            ("to_ms", Value::Number(20.0)),
+            (
+                "content",
+                record(vec![
+                    ("channel", text("news")),
+                    ("title", text("Class")),
+                    ("body", text("")),
+                ]),
+            ),
+        ];
+        fields.extend(expires.map(|ms| ("expires_ms", Value::Number(ms))));
+        record(fields)
+    };
+    let args = record(vec![
+        ("group", text("day")),
+        (
+            "frames",
+            Value::List(vec![frame("a", None), frame("b", Some(15.0))]),
+        ),
+    ]);
+    let set = FrameSet::try_from(ScheduleFramesArgs::from_module_value(args).unwrap()).unwrap();
+    let host = HostNotifications(Arc::new(Host));
+    assert_eq!(host.schedule_frames(set), Ok(true));
+    let code = |fault: perigee_types::ModuleFault| fault.code;
+    assert_eq!(
+        host.clear_frames("day".into()).map_err(code),
+        Err(FaultCode::Unsupported)
+    );
+    assert_eq!(
+        host.permission(false).map_err(code),
+        Err(FaultCode::Unavailable)
+    );
+}
+
 perigee_ffi::platform_background!();
 
 perigee_ffi::platform_dnd!();

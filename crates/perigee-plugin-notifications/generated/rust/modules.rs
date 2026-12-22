@@ -331,6 +331,8 @@ pub mod notifications {
     pub const OP_DRAIN_EVENTS: OpId = OpId(6);
     pub const OP_WATCH_EVENTS: OpId = OpId(7);
     pub const OP_PROMOTED_STATUS: OpId = OpId(8);
+    pub const OP_SCHEDULE_FRAMES: OpId = OpId(9);
+    pub const OP_CLEAR_FRAMES: OpId = OpId(10);
     pub type StatusArgs = ();
     pub type StatusResult = String;
     pub type RequestArgs = ();
@@ -623,6 +625,242 @@ pub mod notifications {
             Ok(Value::Record(fields))
         }
     }
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum ScheduleFramesArgsFramesContentActionsKind {
+        Route,
+        Event,
+    }
+    impl ModuleValue for ScheduleFramesArgsFramesContentActionsKind {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            match String::from_module_value(value)?.as_str() {
+                "route" => Ok(Self::Route),
+                "event" => Ok(Self::Event),
+                _ => Err(invalid()),
+            }
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            Ok(Value::Str(match self {
+                Self::Route => "route",
+                Self::Event => "event",
+            }.to_owned()))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ScheduleFramesArgsFramesContentActions {
+        pub id: String,
+        pub kind: ScheduleFramesArgsFramesContentActionsKind,
+        pub params: Option<BTreeMap<String, String>>,
+        pub route: Option<String>,
+        pub title: String,
+    }
+    impl ModuleValue for ScheduleFramesArgsFramesContentActions {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
+                kind: ModuleValue::from_module_value(fields.remove("kind").ok_or_else(invalid)?)?,
+                params: ModuleValue::from_module_value(fields.remove("params").unwrap_or(Value::Null))?,
+                route: ModuleValue::from_module_value(fields.remove("route").unwrap_or(Value::Null))?,
+                title: ModuleValue::from_module_value(fields.remove("title").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("id".to_owned(), self.id.into_module_value()?);
+            fields.insert("kind".to_owned(), self.kind.into_module_value()?);
+            if let Some(value) = self.params { fields.insert("params".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.route { fields.insert("route".to_owned(), value.into_module_value()?); }
+            fields.insert("title".to_owned(), self.title.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ScheduleFramesArgsFramesContentProgress {
+        pub from_ms: Option<f64>,
+        pub indeterminate: Option<bool>,
+        pub max: Option<f64>,
+        pub points: Option<Vec<f64>>,
+        pub promoted: Option<bool>,
+        pub segments: Option<Vec<f64>>,
+        pub to_ms: Option<f64>,
+        pub value: Option<f64>,
+    }
+    impl ModuleValue for ScheduleFramesArgsFramesContentProgress {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let mut fields = match value {
+                Value::Record(fields) => fields,
+                Value::Null => BTreeMap::new(),
+                _ => return Err(invalid()),
+            };
+            let result = Self {
+                from_ms: ModuleValue::from_module_value(fields.remove("from_ms").unwrap_or(Value::Null))?,
+                indeterminate: ModuleValue::from_module_value(fields.remove("indeterminate").unwrap_or(Value::Null))?,
+                max: ModuleValue::from_module_value(fields.remove("max").unwrap_or(Value::Null))?,
+                points: ModuleValue::from_module_value(fields.remove("points").unwrap_or(Value::Null))?,
+                promoted: ModuleValue::from_module_value(fields.remove("promoted").unwrap_or(Value::Null))?,
+                segments: ModuleValue::from_module_value(fields.remove("segments").unwrap_or(Value::Null))?,
+                to_ms: ModuleValue::from_module_value(fields.remove("to_ms").unwrap_or(Value::Null))?,
+                value: ModuleValue::from_module_value(fields.remove("value").unwrap_or(Value::Null))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.from_ms { fields.insert("from_ms".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.indeterminate { fields.insert("indeterminate".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.max { fields.insert("max".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.points { fields.insert("points".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.promoted { fields.insert("promoted".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.segments { fields.insert("segments".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.to_ms { fields.insert("to_ms".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.value { fields.insert("value".to_owned(), value.into_module_value()?); }
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ScheduleFramesArgsFramesContent {
+        pub actions: Option<Vec<ScheduleFramesArgsFramesContentActions>>,
+        pub auto_cancel: Option<bool>,
+        pub big_text: Option<String>,
+        pub body: String,
+        pub channel: String,
+        pub countdown_to_ms: Option<f64>,
+        pub lines: Option<Vec<String>>,
+        pub ongoing: Option<bool>,
+        pub only_alert_once: Option<bool>,
+        pub params: Option<BTreeMap<String, String>>,
+        pub progress: Option<ScheduleFramesArgsFramesContentProgress>,
+        pub route: Option<String>,
+        pub short_text: Option<String>,
+        pub sub_text: Option<String>,
+        pub timeout_ms: Option<f64>,
+        pub title: String,
+    }
+    impl ModuleValue for ScheduleFramesArgsFramesContent {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                actions: ModuleValue::from_module_value(fields.remove("actions").unwrap_or(Value::Null))?,
+                auto_cancel: ModuleValue::from_module_value(fields.remove("auto_cancel").unwrap_or(Value::Null))?,
+                big_text: ModuleValue::from_module_value(fields.remove("big_text").unwrap_or(Value::Null))?,
+                body: ModuleValue::from_module_value(fields.remove("body").ok_or_else(invalid)?)?,
+                channel: ModuleValue::from_module_value(fields.remove("channel").ok_or_else(invalid)?)?,
+                countdown_to_ms: ModuleValue::from_module_value(fields.remove("countdown_to_ms").unwrap_or(Value::Null))?,
+                lines: ModuleValue::from_module_value(fields.remove("lines").unwrap_or(Value::Null))?,
+                ongoing: ModuleValue::from_module_value(fields.remove("ongoing").unwrap_or(Value::Null))?,
+                only_alert_once: ModuleValue::from_module_value(fields.remove("only_alert_once").unwrap_or(Value::Null))?,
+                params: ModuleValue::from_module_value(fields.remove("params").unwrap_or(Value::Null))?,
+                progress: ModuleValue::from_module_value(fields.remove("progress").unwrap_or(Value::Null))?,
+                route: ModuleValue::from_module_value(fields.remove("route").unwrap_or(Value::Null))?,
+                short_text: ModuleValue::from_module_value(fields.remove("short_text").unwrap_or(Value::Null))?,
+                sub_text: ModuleValue::from_module_value(fields.remove("sub_text").unwrap_or(Value::Null))?,
+                timeout_ms: ModuleValue::from_module_value(fields.remove("timeout_ms").unwrap_or(Value::Null))?,
+                title: ModuleValue::from_module_value(fields.remove("title").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.actions { fields.insert("actions".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.auto_cancel { fields.insert("auto_cancel".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.big_text { fields.insert("big_text".to_owned(), value.into_module_value()?); }
+            fields.insert("body".to_owned(), self.body.into_module_value()?);
+            fields.insert("channel".to_owned(), self.channel.into_module_value()?);
+            if let Some(value) = self.countdown_to_ms { fields.insert("countdown_to_ms".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.lines { fields.insert("lines".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.ongoing { fields.insert("ongoing".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.only_alert_once { fields.insert("only_alert_once".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.params { fields.insert("params".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.progress { fields.insert("progress".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.route { fields.insert("route".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.short_text { fields.insert("short_text".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.sub_text { fields.insert("sub_text".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.timeout_ms { fields.insert("timeout_ms".to_owned(), value.into_module_value()?); }
+            fields.insert("title".to_owned(), self.title.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ScheduleFramesArgsFrames {
+        pub content: ScheduleFramesArgsFramesContent,
+        pub expires_ms: Option<f64>,
+        pub from_ms: f64,
+        pub id: String,
+        pub to_ms: f64,
+    }
+    impl ModuleValue for ScheduleFramesArgsFrames {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                content: ModuleValue::from_module_value(fields.remove("content").ok_or_else(invalid)?)?,
+                expires_ms: ModuleValue::from_module_value(fields.remove("expires_ms").unwrap_or(Value::Null))?,
+                from_ms: ModuleValue::from_module_value(fields.remove("from_ms").ok_or_else(invalid)?)?,
+                id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
+                to_ms: ModuleValue::from_module_value(fields.remove("to_ms").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("content".to_owned(), self.content.into_module_value()?);
+            if let Some(value) = self.expires_ms { fields.insert("expires_ms".to_owned(), value.into_module_value()?); }
+            fields.insert("from_ms".to_owned(), self.from_ms.into_module_value()?);
+            fields.insert("id".to_owned(), self.id.into_module_value()?);
+            fields.insert("to_ms".to_owned(), self.to_ms.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ScheduleFramesArgs {
+        pub frames: Vec<ScheduleFramesArgsFrames>,
+        pub group: String,
+        pub redraw_every_ms: Option<f64>,
+    }
+    impl ModuleValue for ScheduleFramesArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                frames: ModuleValue::from_module_value(fields.remove("frames").ok_or_else(invalid)?)?,
+                group: ModuleValue::from_module_value(fields.remove("group").ok_or_else(invalid)?)?,
+                redraw_every_ms: ModuleValue::from_module_value(fields.remove("redraw_every_ms").unwrap_or(Value::Null))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("frames".to_owned(), self.frames.into_module_value()?);
+            fields.insert("group".to_owned(), self.group.into_module_value()?);
+            if let Some(value) = self.redraw_every_ms { fields.insert("redraw_every_ms".to_owned(), value.into_module_value()?); }
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type ScheduleFramesResult = bool;
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ClearFramesArgs {
+        pub group: String,
+    }
+    impl ModuleValue for ClearFramesArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                group: ModuleValue::from_module_value(fields.remove("group").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("group".to_owned(), self.group.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type ClearFramesResult = bool;
 
     pub fn spec() -> ModuleSpec {
         ModuleSpec {
@@ -640,9 +878,11 @@ pub mod notifications {
                 ModuleOpSpec::new(6, "drain_events", OpMode::Async).doc("Takes the stored presses of event buttons, oldest first. Each one is returned at most once."),
                 ModuleOpSpec::new(7, "watch_events", OpMode::Stream(StreamMode::Ordered)).doc("Reports the stored presses when some wait already and after each new press. Call drain_events to take them."),
                 ModuleOpSpec::new(8, "promoted_status", OpMode::Async).doc("Tells whether the device has promoted ongoing notifications and lets this app post them."),
+                ModuleOpSpec::new(9, "schedule_frames", OpMode::Async).doc("Replaces every frame of a group. The host shows each one from from_ms until expires_ms, or else to_ms, without the app. Unsupported on iOS."),
+                ModuleOpSpec::new(10, "clear_frames", OpMode::Async).doc("Forgets the frames of a group and takes down the ones on screen. Unsupported on iOS."),
             ],
             limits: ModuleLimits {
-                max_arg_bytes: 32768,
+                max_arg_bytes: 262144,
                 max_result_bytes: 131072,
                 max_queue_items: 64,
                 max_queue_bytes: 262144,
@@ -670,6 +910,10 @@ pub trait NotificationsModule {
     fn watch_events(&mut self, cx: &mut Call<'_>, args: notifications::WatchEventsArgs) -> Result<Stream<notifications::WatchEventsResult>, ModuleFault>;
     /// Tells whether the device has promoted ongoing notifications and lets this app post them.
     fn promoted_status(&mut self, cx: &mut Call<'_>, args: notifications::PromotedStatusArgs) -> Result<Pending<notifications::PromotedStatusResult>, ModuleFault>;
+    /// Replaces every frame of a group. The host shows each one from from_ms until expires_ms, or else to_ms, without the app. Unsupported on iOS.
+    fn schedule_frames(&mut self, cx: &mut Call<'_>, args: notifications::ScheduleFramesArgs) -> Result<Pending<notifications::ScheduleFramesResult>, ModuleFault>;
+    /// Forgets the frames of a group and takes down the ones on screen. Unsupported on iOS.
+    fn clear_frames(&mut self, cx: &mut Call<'_>, args: notifications::ClearFramesArgs) -> Result<Pending<notifications::ClearFramesResult>, ModuleFault>;
 
     fn on_session_change(&mut self, _session: SessionGen) {}
 }
@@ -687,6 +931,8 @@ impl<T: NotificationsModule> Module for NotificationsAdapter<T> {
             notifications::OP_DRAIN_EVENTS => (OpMode::Async, Reply::Pending(self.0.drain_events(cx, ModuleValue::from_module_value(args)?)?.0)),
             notifications::OP_WATCH_EVENTS => (OpMode::Stream(StreamMode::Ordered), Reply::Stream(self.0.watch_events(cx, ModuleValue::from_module_value(args)?)?.0)),
             notifications::OP_PROMOTED_STATUS => (OpMode::Async, Reply::Pending(self.0.promoted_status(cx, ModuleValue::from_module_value(args)?)?.0)),
+            notifications::OP_SCHEDULE_FRAMES => (OpMode::Async, Reply::Pending(self.0.schedule_frames(cx, ModuleValue::from_module_value(args)?)?.0)),
+            notifications::OP_CLEAR_FRAMES => (OpMode::Async, Reply::Pending(self.0.clear_frames(cx, ModuleValue::from_module_value(args)?)?.0)),
             _ => return Err(ModuleFault::invalid_argument("unknown op")),
         };
         if !reply.matches_mode(expected) {

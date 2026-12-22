@@ -3,7 +3,7 @@ use perigee_types::ModuleFault;
 use std::collections::BTreeMap;
 
 const LAST_MS: f64 = 253402300799999.0;
-const YEAR_MS: f64 = 31_536_000_000.0;
+pub const YEAR_MS: f64 = 31_536_000_000.0;
 /// Android counts progress in 32 bits.
 const MAX_PROGRESS: f64 = i32::MAX as f64;
 const DEFAULT_MAX: f64 = 100.0;
@@ -19,11 +19,11 @@ pub fn valid_id(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-fn whole(n: f64, min: f64, max: f64) -> bool {
+pub fn whole(n: f64, min: f64, max: f64) -> bool {
     (min..=max).contains(&n) && n.fract() == 0.0
 }
 
-fn time(n: Option<f64>) -> bool {
+pub fn time(n: Option<f64>) -> bool {
     n.is_none_or(|n| whole(n, 0.0, LAST_MS))
 }
 

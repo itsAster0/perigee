@@ -43,6 +43,30 @@ impl PlatformNotifications for Host {
         self.0.store(true, Ordering::Release);
         Ok(true)
     }
+    fn schedule_frames(
+        &self,
+        group: String,
+        frames: Vec<NotificationFrame>,
+        redraw_every_ms: i64,
+    ) -> Result<bool, PerigeeHostError> {
+        assert_eq!((group.as_str(), redraw_every_ms), ("today", 60_000));
+        let [session, pause] = &frames[..] else {
+            panic!("two frames")
+        };
+        let progress = session.notice.progress.as_ref().unwrap();
+        assert_eq!(
+            (progress.from_ms, progress.to_ms),
+            (session.from_ms, session.end_ms)
+        );
+        assert_eq!(session.end_ms, pause.from_ms);
+        assert_eq!(session.notice.id, pause.notice.id);
+        assert!(!session.notice.auto_cancel && pause.notice.auto_cancel);
+        // What iOS answers. The job carries on.
+        Err(PerigeeHostError::Unsupported)
+    }
+    fn clear_frames(&self, _: String) -> Result<bool, PerigeeHostError> {
+        unreachable!()
+    }
     fn drain_events(&self) -> Result<Vec<NotificationPress>, PerigeeHostError> {
         Ok(vec![NotificationPress {
             id: "latest".into(),
