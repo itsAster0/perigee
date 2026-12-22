@@ -50,12 +50,26 @@ pub fn channel(a: &ChannelArgs) -> Result<(), ModuleFault> {
     )
 }
 
+/// `from` and `to` are the positions of the first and last byte, as `string.find` returns them.
+fn valid_tone_span(text: &str, from: i64, to: i64) -> bool {
+    let (Ok(from), Ok(to)) = (usize::try_from(from), usize::try_from(to)) else {
+        return false;
+    };
+    (1..=to).contains(&from) && text.is_char_boundary(from - 1) && text.is_char_boundary(to)
+}
+
 pub fn post(a: &PostArgs) -> Result<(), ModuleFault> {
     check(
         valid_id(&a.id)
             && valid_id(&a.channel)
             && (1..=256).contains(&a.title.len())
             && a.body.len() <= 2048
+            && a.title_tone
+                .as_ref()
+                .is_none_or(|t| valid_tone_span(&a.title, t.from, t.to))
+            && a.body_tone
+                .as_ref()
+                .is_none_or(|t| valid_tone_span(&a.body, t.from, t.to))
             && time(a.at_ms)
             && a.route.as_deref().is_none_or(valid_route)
             && (a.params.is_none() || a.route.is_some())
@@ -110,7 +124,14 @@ impl PostArgsProgress {
 fn progress(p: &PostArgsProgress) -> Result<(), ModuleFault> {
     let max = p.bar_max();
     let segments = p.segments.as_deref().unwrap_or_default();
+    let segment_tones = p.segment_tones.as_deref().unwrap_or_default();
     let points = p.points.as_deref().unwrap_or_default();
+    let point_tones = p.point_tones.as_deref().unwrap_or_default();
+    let segment_count = if segments.is_empty() {
+        1
+    } else {
+        segments.len()
+    };
     let timed = match (p.from_ms, p.to_ms) {
         (None, None) => false,
         (Some(from), Some(to)) if from < to => true,
@@ -128,8 +149,10 @@ fn progress(p: &PostArgsProgress) -> Result<(), ModuleFault> {
             && segments.len() <= 16
             && segments.iter().all(|s| whole(*s, 1.0, MAX_PROGRESS))
             && (segments.is_empty() || segments.iter().sum::<f64>() == max)
+            && (segment_tones.is_empty() || segment_tones.len() == segment_count)
             && points.len() <= 16
-            && points.iter().all(|at| whole(*at, 0.0, max)),
+            && points.iter().all(|at| whole(*at, 0.0, max))
+            && (point_tones.is_empty() || point_tones.len() == points.len()),
         "invalid notification progress",
     )
 }
@@ -144,6 +167,8 @@ mod tests {
             channel: "news".into(),
             title: "News".into(),
             body: String::new(),
+            title_tone: None,
+            body_tone: None,
             at_ms: None,
             route: None,
             params: None,
@@ -207,7 +232,9 @@ mod tests {
                 from_ms: None,
                 to_ms: None,
                 segments: None,
+                segment_tones: None,
                 points: None,
+                point_tones: None,
                 promoted: None,
             };
             change(&mut p);
@@ -280,5 +307,78 @@ mod tests {
         assert!(!with(|a| a.actions = Some(vec![route(None)])));
         let mixed = action("a", PostArgsActionsKind::Event, Some("inbox"));
         assert!(!with(|a| a.actions = Some(vec![mixed])));
+    }
+
+    #[test]
+    fn semantic_tone_bounds() {
+        let title = |from, to| {
+            with(|a| {
+                // "·" takes bytes 7 and 8, so "Lab" is 10 to 12.
+                a.title = "CS101 · Lab".into();
+                a.title_tone = Some(PostArgsTitleTone {
+                    from,
+                    to,
+                    tone: PostArgsTitleToneTone::Caution,
+                });
+            })
+        };
+        assert!(title(10, 12) && title(1, 12) && title(7, 8) && title(1, 1));
+        for (from, to) in [
+            (7, 7),
+            (8, 12),
+            (0, 3),
+            (-1, 3),
+            (4, 3),
+            (10, 13),
+            (1, i64::MAX),
+        ] {
+            assert!(!title(from, to), "{from} to {to}");
+        }
+        let body = |body: &str| {
+            with(|a| {
+                a.body = body.into();
+                a.body_tone = Some(PostArgsBodyTone {
+                    from: 1,
+                    to: 4,
+                    tone: PostArgsBodyToneTone::Info,
+                });
+            })
+        };
+        assert!(body("Room 302") && !body(""));
+    }
+
+    #[test]
+    fn progress_tones_match_their_marks() {
+        use PostArgsProgressPointTones as Point;
+        use PostArgsProgressSegmentTones as Segment;
+        let bar = |segments: &[f64], tones: Vec<Segment>, points: &[f64], marks: Vec<Point>| {
+            with(|a| {
+                a.progress = Some(PostArgsProgress {
+                    value: Some(4.0),
+                    max: Some(10.0),
+                    indeterminate: None,
+                    from_ms: None,
+                    to_ms: None,
+                    segments: (!segments.is_empty()).then(|| segments.to_vec()),
+                    segment_tones: Some(tones),
+                    points: Some(points.to_vec()),
+                    point_tones: Some(marks),
+                    promoted: None,
+                });
+            })
+        };
+        assert!(bar(&[], vec![], &[], vec![]));
+        // A bar without segments is one segment.
+        assert!(bar(&[], vec![Segment::Safe], &[], vec![]));
+        assert!(!bar(&[], vec![Segment::Safe, Segment::None], &[], vec![]));
+        assert!(bar(
+            &[4.0, 6.0],
+            vec![Segment::None, Segment::Danger],
+            &[4.0],
+            vec![Point::Info]
+        ));
+        assert!(!bar(&[4.0, 6.0], vec![Segment::Safe], &[], vec![]));
+        assert!(!bar(&[], vec![], &[4.0], vec![Point::Info, Point::None]));
+        assert!(!bar(&[], vec![], &[], vec![Point::Info]));
     }
 }

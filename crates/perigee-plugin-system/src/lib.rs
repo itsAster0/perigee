@@ -23,7 +23,7 @@ use perigee_types::{ModuleFault, ModuleSpec, VersionRange};
 use crate::modules::{Pending, SystemAdapter, SystemModule, system};
 
 pub use crate::actions::{
-    CallbackSystemActions, DeviceOwnerAuthStatus, HapticKind, MockSystemActions,
+    AppSettingsPage, CallbackSystemActions, DeviceOwnerAuthStatus, HapticKind, MockSystemActions,
     RecordedSystemCall, SavedCredential, ShareRequest, SystemActionError, SystemActions,
     UnavailableSystemActions,
 };
@@ -128,15 +128,17 @@ impl ModuleFactory for SystemFactory {
         &self.spec
     }
 
-    fn open(&self, _scope: ContextScope) -> Result<Box<dyn Module>, ModuleFault> {
+    fn open(&self, scope: ContextScope) -> Result<Box<dyn Module>, ModuleFault> {
         Ok(Box::new(SystemAdapter(SystemInstance {
             shared: Arc::clone(&self.shared),
+            headless: scope.is_headless(),
         })))
     }
 }
 
 struct SystemInstance {
     shared: Arc<SystemShared>,
+    headless: bool,
 }
 
 fn map_action_error(err: SystemActionError) -> ModuleFault {
@@ -495,6 +497,32 @@ impl SystemModule for SystemInstance {
                 Err(SystemActionError::Unavailable(_)) => Ok(false),
                 Err(err) => Err(map_action_error(err)),
             }
+        }))
+    }
+
+    fn open_app_settings(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: system::OpenAppSettingsArgs,
+    ) -> Result<Pending<system::OpenAppSettingsResult>, ModuleFault> {
+        if self.headless {
+            return Err(ModuleFault::unavailable("open_app_settings requires UI"));
+        }
+        let page = match args.page {
+            None | Some(system::OpenAppSettingsArgsPage::Details) => AppSettingsPage::Details,
+            Some(system::OpenAppSettingsArgsPage::Notifications) => AppSettingsPage::Notifications,
+            Some(system::OpenAppSettingsArgsPage::PromotedNotifications) => {
+                AppSettingsPage::PromotedNotifications
+            }
+        };
+        let actions = Arc::clone(&self.shared.actions);
+        Ok(Pending::worker(move |cancel| {
+            if cancel.is_cancelled() {
+                return Err(ModuleFault::cancelled("open_app_settings cancelled"));
+            }
+            actions
+                .open_app_settings(page, &cancel)
+                .map_err(map_action_error)
         }))
     }
 }

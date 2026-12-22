@@ -286,6 +286,44 @@ public final class PerigeeSystemActions: NSObject, UIDocumentInteractionControll
         }
     }
 
+    /// Ordered candidate Settings URLs for `openAppSettings(page:)`, falling back to the app's
+    /// general settings page (`UIApplication.openSettingsURLString`).
+    internal static func appSettingsURLs(for page: String) -> [URL] {
+        let details = URL(string: UIApplication.openSettingsURLString)
+        let primary: URL?
+        switch page {
+        case "notifications", "promoted_notifications":
+            primary = URL(string: UIApplication.openNotificationSettingsURLString)
+        default:
+            primary = nil
+        }
+        var urls: [URL] = []
+        if let primary { urls.append(primary) }
+        if let details, !urls.contains(details) { urls.append(details) }
+        return urls
+    }
+
+    /// Opens one of this app's own iOS Settings pages (`"details"`, `"notifications"`, or
+    /// `"promoted_notifications"`), falling back to the app's settings page.
+    @MainActor
+    public func openAppSettings(page: String = "details", completion: @escaping (Bool) -> Void) {
+        let urls = Self.appSettingsURLs(for: page)
+        func tryNext(_ index: Int) {
+            guard index < urls.count else {
+                completion(false)
+                return
+            }
+            UIApplication.shared.open(urls[index], options: [:]) { success in
+                if success {
+                    completion(true)
+                } else {
+                    tryNext(index + 1)
+                }
+            }
+        }
+        tryNext(0)
+    }
+
     /// Triggers a platform haptic feedback event (`tick`, `toggle_on`, `toggle_off`, `confirm`,
     /// `reject`, `threshold`, `long_press`, `open`) via UIKit feedback generators.
     @MainActor

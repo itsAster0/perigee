@@ -50,7 +50,11 @@ local handlers: { [string]: (string, number) -> string } = {
             big_text = "Open the inbox to read the latest course updates.", sub_text = "Courses",
             route = "inbox", params = { section = input },
             auto_cancel = false, only_alert_once = true,
-            progress = { value = 3, segments = { 4, 5 }, points = { 4 }, promoted = true },
+            title_tone = { from = 1, to = #"Updates", tone = "info" },
+            progress = {
+                value = 3, segments = { 4, 5 }, segment_tones = { "safe", "none" },
+                points = { 4 }, point_tones = { "caution" }, promoted = true,
+            },
             short_text = "3/9",
             actions = {
                 { id = "read", title = "Mark read", kind = "event", params = { section = input } },

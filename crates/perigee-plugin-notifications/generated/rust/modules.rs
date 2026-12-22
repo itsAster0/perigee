@@ -418,12 +418,123 @@ pub mod notifications {
         }
     }
     #[derive(Clone, Debug, PartialEq)]
+    pub enum PostArgsBodyToneTone {
+        Info,
+        Safe,
+        Caution,
+        Danger,
+    }
+    impl ModuleValue for PostArgsBodyToneTone {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            match String::from_module_value(value)?.as_str() {
+                "info" => Ok(Self::Info),
+                "safe" => Ok(Self::Safe),
+                "caution" => Ok(Self::Caution),
+                "danger" => Ok(Self::Danger),
+                _ => Err(invalid()),
+            }
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            Ok(Value::Str(match self {
+                Self::Info => "info",
+                Self::Safe => "safe",
+                Self::Caution => "caution",
+                Self::Danger => "danger",
+            }.to_owned()))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct PostArgsBodyTone {
+        pub from: i64,
+        pub to: i64,
+        pub tone: PostArgsBodyToneTone,
+    }
+    impl ModuleValue for PostArgsBodyTone {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                from: ModuleValue::from_module_value(fields.remove("from").ok_or_else(invalid)?)?,
+                to: ModuleValue::from_module_value(fields.remove("to").ok_or_else(invalid)?)?,
+                tone: ModuleValue::from_module_value(fields.remove("tone").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("from".to_owned(), self.from.into_module_value()?);
+            fields.insert("to".to_owned(), self.to.into_module_value()?);
+            fields.insert("tone".to_owned(), self.tone.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum PostArgsProgressPointTones {
+        None,
+        Info,
+        Safe,
+        Caution,
+        Danger,
+    }
+    impl ModuleValue for PostArgsProgressPointTones {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            match String::from_module_value(value)?.as_str() {
+                "none" => Ok(Self::None),
+                "info" => Ok(Self::Info),
+                "safe" => Ok(Self::Safe),
+                "caution" => Ok(Self::Caution),
+                "danger" => Ok(Self::Danger),
+                _ => Err(invalid()),
+            }
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            Ok(Value::Str(match self {
+                Self::None => "none",
+                Self::Info => "info",
+                Self::Safe => "safe",
+                Self::Caution => "caution",
+                Self::Danger => "danger",
+            }.to_owned()))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum PostArgsProgressSegmentTones {
+        None,
+        Info,
+        Safe,
+        Caution,
+        Danger,
+    }
+    impl ModuleValue for PostArgsProgressSegmentTones {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            match String::from_module_value(value)?.as_str() {
+                "none" => Ok(Self::None),
+                "info" => Ok(Self::Info),
+                "safe" => Ok(Self::Safe),
+                "caution" => Ok(Self::Caution),
+                "danger" => Ok(Self::Danger),
+                _ => Err(invalid()),
+            }
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            Ok(Value::Str(match self {
+                Self::None => "none",
+                Self::Info => "info",
+                Self::Safe => "safe",
+                Self::Caution => "caution",
+                Self::Danger => "danger",
+            }.to_owned()))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
     pub struct PostArgsProgress {
         pub from_ms: Option<f64>,
         pub indeterminate: Option<bool>,
         pub max: Option<f64>,
+        pub point_tones: Option<Vec<PostArgsProgressPointTones>>,
         pub points: Option<Vec<f64>>,
         pub promoted: Option<bool>,
+        pub segment_tones: Option<Vec<PostArgsProgressSegmentTones>>,
         pub segments: Option<Vec<f64>>,
         pub to_ms: Option<f64>,
         pub value: Option<f64>,
@@ -439,8 +550,10 @@ pub mod notifications {
                 from_ms: ModuleValue::from_module_value(fields.remove("from_ms").unwrap_or(Value::Null))?,
                 indeterminate: ModuleValue::from_module_value(fields.remove("indeterminate").unwrap_or(Value::Null))?,
                 max: ModuleValue::from_module_value(fields.remove("max").unwrap_or(Value::Null))?,
+                point_tones: ModuleValue::from_module_value(fields.remove("point_tones").unwrap_or(Value::Null))?,
                 points: ModuleValue::from_module_value(fields.remove("points").unwrap_or(Value::Null))?,
                 promoted: ModuleValue::from_module_value(fields.remove("promoted").unwrap_or(Value::Null))?,
+                segment_tones: ModuleValue::from_module_value(fields.remove("segment_tones").unwrap_or(Value::Null))?,
                 segments: ModuleValue::from_module_value(fields.remove("segments").unwrap_or(Value::Null))?,
                 to_ms: ModuleValue::from_module_value(fields.remove("to_ms").unwrap_or(Value::Null))?,
                 value: ModuleValue::from_module_value(fields.remove("value").unwrap_or(Value::Null))?,
@@ -453,11 +566,64 @@ pub mod notifications {
             if let Some(value) = self.from_ms { fields.insert("from_ms".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.indeterminate { fields.insert("indeterminate".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.max { fields.insert("max".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.point_tones { fields.insert("point_tones".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.points { fields.insert("points".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.promoted { fields.insert("promoted".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.segment_tones { fields.insert("segment_tones".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.segments { fields.insert("segments".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.to_ms { fields.insert("to_ms".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.value { fields.insert("value".to_owned(), value.into_module_value()?); }
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum PostArgsTitleToneTone {
+        Info,
+        Safe,
+        Caution,
+        Danger,
+    }
+    impl ModuleValue for PostArgsTitleToneTone {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            match String::from_module_value(value)?.as_str() {
+                "info" => Ok(Self::Info),
+                "safe" => Ok(Self::Safe),
+                "caution" => Ok(Self::Caution),
+                "danger" => Ok(Self::Danger),
+                _ => Err(invalid()),
+            }
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            Ok(Value::Str(match self {
+                Self::Info => "info",
+                Self::Safe => "safe",
+                Self::Caution => "caution",
+                Self::Danger => "danger",
+            }.to_owned()))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct PostArgsTitleTone {
+        pub from: i64,
+        pub to: i64,
+        pub tone: PostArgsTitleToneTone,
+    }
+    impl ModuleValue for PostArgsTitleTone {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                from: ModuleValue::from_module_value(fields.remove("from").ok_or_else(invalid)?)?,
+                to: ModuleValue::from_module_value(fields.remove("to").ok_or_else(invalid)?)?,
+                tone: ModuleValue::from_module_value(fields.remove("tone").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("from".to_owned(), self.from.into_module_value()?);
+            fields.insert("to".to_owned(), self.to.into_module_value()?);
+            fields.insert("tone".to_owned(), self.tone.into_module_value()?);
             Ok(Value::Record(fields))
         }
     }
@@ -468,6 +634,7 @@ pub mod notifications {
         pub auto_cancel: Option<bool>,
         pub big_text: Option<String>,
         pub body: String,
+        pub body_tone: Option<PostArgsBodyTone>,
         pub channel: String,
         pub countdown_to_ms: Option<f64>,
         pub id: String,
@@ -481,6 +648,7 @@ pub mod notifications {
         pub sub_text: Option<String>,
         pub timeout_ms: Option<f64>,
         pub title: String,
+        pub title_tone: Option<PostArgsTitleTone>,
     }
     impl ModuleValue for PostArgs {
         fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
@@ -491,6 +659,7 @@ pub mod notifications {
                 auto_cancel: ModuleValue::from_module_value(fields.remove("auto_cancel").unwrap_or(Value::Null))?,
                 big_text: ModuleValue::from_module_value(fields.remove("big_text").unwrap_or(Value::Null))?,
                 body: ModuleValue::from_module_value(fields.remove("body").ok_or_else(invalid)?)?,
+                body_tone: ModuleValue::from_module_value(fields.remove("body_tone").unwrap_or(Value::Null))?,
                 channel: ModuleValue::from_module_value(fields.remove("channel").ok_or_else(invalid)?)?,
                 countdown_to_ms: ModuleValue::from_module_value(fields.remove("countdown_to_ms").unwrap_or(Value::Null))?,
                 id: ModuleValue::from_module_value(fields.remove("id").ok_or_else(invalid)?)?,
@@ -504,6 +673,7 @@ pub mod notifications {
                 sub_text: ModuleValue::from_module_value(fields.remove("sub_text").unwrap_or(Value::Null))?,
                 timeout_ms: ModuleValue::from_module_value(fields.remove("timeout_ms").unwrap_or(Value::Null))?,
                 title: ModuleValue::from_module_value(fields.remove("title").ok_or_else(invalid)?)?,
+                title_tone: ModuleValue::from_module_value(fields.remove("title_tone").unwrap_or(Value::Null))?,
             };
             if !fields.is_empty() { return Err(invalid()) }
             Ok(result)
@@ -515,6 +685,7 @@ pub mod notifications {
             if let Some(value) = self.auto_cancel { fields.insert("auto_cancel".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.big_text { fields.insert("big_text".to_owned(), value.into_module_value()?); }
             fields.insert("body".to_owned(), self.body.into_module_value()?);
+            if let Some(value) = self.body_tone { fields.insert("body_tone".to_owned(), value.into_module_value()?); }
             fields.insert("channel".to_owned(), self.channel.into_module_value()?);
             if let Some(value) = self.countdown_to_ms { fields.insert("countdown_to_ms".to_owned(), value.into_module_value()?); }
             fields.insert("id".to_owned(), self.id.into_module_value()?);
@@ -528,6 +699,7 @@ pub mod notifications {
             if let Some(value) = self.sub_text { fields.insert("sub_text".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.timeout_ms { fields.insert("timeout_ms".to_owned(), value.into_module_value()?); }
             fields.insert("title".to_owned(), self.title.into_module_value()?);
+            if let Some(value) = self.title_tone { fields.insert("title_tone".to_owned(), value.into_module_value()?); }
             Ok(Value::Record(fields))
         }
     }
@@ -677,12 +849,123 @@ pub mod notifications {
         }
     }
     #[derive(Clone, Debug, PartialEq)]
+    pub enum ScheduleFramesArgsFramesContentBodyToneTone {
+        Info,
+        Safe,
+        Caution,
+        Danger,
+    }
+    impl ModuleValue for ScheduleFramesArgsFramesContentBodyToneTone {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            match String::from_module_value(value)?.as_str() {
+                "info" => Ok(Self::Info),
+                "safe" => Ok(Self::Safe),
+                "caution" => Ok(Self::Caution),
+                "danger" => Ok(Self::Danger),
+                _ => Err(invalid()),
+            }
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            Ok(Value::Str(match self {
+                Self::Info => "info",
+                Self::Safe => "safe",
+                Self::Caution => "caution",
+                Self::Danger => "danger",
+            }.to_owned()))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ScheduleFramesArgsFramesContentBodyTone {
+        pub from: i64,
+        pub to: i64,
+        pub tone: ScheduleFramesArgsFramesContentBodyToneTone,
+    }
+    impl ModuleValue for ScheduleFramesArgsFramesContentBodyTone {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                from: ModuleValue::from_module_value(fields.remove("from").ok_or_else(invalid)?)?,
+                to: ModuleValue::from_module_value(fields.remove("to").ok_or_else(invalid)?)?,
+                tone: ModuleValue::from_module_value(fields.remove("tone").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("from".to_owned(), self.from.into_module_value()?);
+            fields.insert("to".to_owned(), self.to.into_module_value()?);
+            fields.insert("tone".to_owned(), self.tone.into_module_value()?);
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum ScheduleFramesArgsFramesContentProgressPointTones {
+        None,
+        Info,
+        Safe,
+        Caution,
+        Danger,
+    }
+    impl ModuleValue for ScheduleFramesArgsFramesContentProgressPointTones {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            match String::from_module_value(value)?.as_str() {
+                "none" => Ok(Self::None),
+                "info" => Ok(Self::Info),
+                "safe" => Ok(Self::Safe),
+                "caution" => Ok(Self::Caution),
+                "danger" => Ok(Self::Danger),
+                _ => Err(invalid()),
+            }
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            Ok(Value::Str(match self {
+                Self::None => "none",
+                Self::Info => "info",
+                Self::Safe => "safe",
+                Self::Caution => "caution",
+                Self::Danger => "danger",
+            }.to_owned()))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum ScheduleFramesArgsFramesContentProgressSegmentTones {
+        None,
+        Info,
+        Safe,
+        Caution,
+        Danger,
+    }
+    impl ModuleValue for ScheduleFramesArgsFramesContentProgressSegmentTones {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            match String::from_module_value(value)?.as_str() {
+                "none" => Ok(Self::None),
+                "info" => Ok(Self::Info),
+                "safe" => Ok(Self::Safe),
+                "caution" => Ok(Self::Caution),
+                "danger" => Ok(Self::Danger),
+                _ => Err(invalid()),
+            }
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            Ok(Value::Str(match self {
+                Self::None => "none",
+                Self::Info => "info",
+                Self::Safe => "safe",
+                Self::Caution => "caution",
+                Self::Danger => "danger",
+            }.to_owned()))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
     pub struct ScheduleFramesArgsFramesContentProgress {
         pub from_ms: Option<f64>,
         pub indeterminate: Option<bool>,
         pub max: Option<f64>,
+        pub point_tones: Option<Vec<ScheduleFramesArgsFramesContentProgressPointTones>>,
         pub points: Option<Vec<f64>>,
         pub promoted: Option<bool>,
+        pub segment_tones: Option<Vec<ScheduleFramesArgsFramesContentProgressSegmentTones>>,
         pub segments: Option<Vec<f64>>,
         pub to_ms: Option<f64>,
         pub value: Option<f64>,
@@ -698,8 +981,10 @@ pub mod notifications {
                 from_ms: ModuleValue::from_module_value(fields.remove("from_ms").unwrap_or(Value::Null))?,
                 indeterminate: ModuleValue::from_module_value(fields.remove("indeterminate").unwrap_or(Value::Null))?,
                 max: ModuleValue::from_module_value(fields.remove("max").unwrap_or(Value::Null))?,
+                point_tones: ModuleValue::from_module_value(fields.remove("point_tones").unwrap_or(Value::Null))?,
                 points: ModuleValue::from_module_value(fields.remove("points").unwrap_or(Value::Null))?,
                 promoted: ModuleValue::from_module_value(fields.remove("promoted").unwrap_or(Value::Null))?,
+                segment_tones: ModuleValue::from_module_value(fields.remove("segment_tones").unwrap_or(Value::Null))?,
                 segments: ModuleValue::from_module_value(fields.remove("segments").unwrap_or(Value::Null))?,
                 to_ms: ModuleValue::from_module_value(fields.remove("to_ms").unwrap_or(Value::Null))?,
                 value: ModuleValue::from_module_value(fields.remove("value").unwrap_or(Value::Null))?,
@@ -712,11 +997,64 @@ pub mod notifications {
             if let Some(value) = self.from_ms { fields.insert("from_ms".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.indeterminate { fields.insert("indeterminate".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.max { fields.insert("max".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.point_tones { fields.insert("point_tones".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.points { fields.insert("points".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.promoted { fields.insert("promoted".to_owned(), value.into_module_value()?); }
+            if let Some(value) = self.segment_tones { fields.insert("segment_tones".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.segments { fields.insert("segments".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.to_ms { fields.insert("to_ms".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.value { fields.insert("value".to_owned(), value.into_module_value()?); }
+            Ok(Value::Record(fields))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum ScheduleFramesArgsFramesContentTitleToneTone {
+        Info,
+        Safe,
+        Caution,
+        Danger,
+    }
+    impl ModuleValue for ScheduleFramesArgsFramesContentTitleToneTone {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            match String::from_module_value(value)?.as_str() {
+                "info" => Ok(Self::Info),
+                "safe" => Ok(Self::Safe),
+                "caution" => Ok(Self::Caution),
+                "danger" => Ok(Self::Danger),
+                _ => Err(invalid()),
+            }
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            Ok(Value::Str(match self {
+                Self::Info => "info",
+                Self::Safe => "safe",
+                Self::Caution => "caution",
+                Self::Danger => "danger",
+            }.to_owned()))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct ScheduleFramesArgsFramesContentTitleTone {
+        pub from: i64,
+        pub to: i64,
+        pub tone: ScheduleFramesArgsFramesContentTitleToneTone,
+    }
+    impl ModuleValue for ScheduleFramesArgsFramesContentTitleTone {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let Value::Record(mut fields) = value else { return Err(invalid()) };
+            let result = Self {
+                from: ModuleValue::from_module_value(fields.remove("from").ok_or_else(invalid)?)?,
+                to: ModuleValue::from_module_value(fields.remove("to").ok_or_else(invalid)?)?,
+                tone: ModuleValue::from_module_value(fields.remove("tone").ok_or_else(invalid)?)?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            fields.insert("from".to_owned(), self.from.into_module_value()?);
+            fields.insert("to".to_owned(), self.to.into_module_value()?);
+            fields.insert("tone".to_owned(), self.tone.into_module_value()?);
             Ok(Value::Record(fields))
         }
     }
@@ -726,6 +1064,7 @@ pub mod notifications {
         pub auto_cancel: Option<bool>,
         pub big_text: Option<String>,
         pub body: String,
+        pub body_tone: Option<ScheduleFramesArgsFramesContentBodyTone>,
         pub channel: String,
         pub countdown_to_ms: Option<f64>,
         pub lines: Option<Vec<String>>,
@@ -738,6 +1077,7 @@ pub mod notifications {
         pub sub_text: Option<String>,
         pub timeout_ms: Option<f64>,
         pub title: String,
+        pub title_tone: Option<ScheduleFramesArgsFramesContentTitleTone>,
     }
     impl ModuleValue for ScheduleFramesArgsFramesContent {
         fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
@@ -747,6 +1087,7 @@ pub mod notifications {
                 auto_cancel: ModuleValue::from_module_value(fields.remove("auto_cancel").unwrap_or(Value::Null))?,
                 big_text: ModuleValue::from_module_value(fields.remove("big_text").unwrap_or(Value::Null))?,
                 body: ModuleValue::from_module_value(fields.remove("body").ok_or_else(invalid)?)?,
+                body_tone: ModuleValue::from_module_value(fields.remove("body_tone").unwrap_or(Value::Null))?,
                 channel: ModuleValue::from_module_value(fields.remove("channel").ok_or_else(invalid)?)?,
                 countdown_to_ms: ModuleValue::from_module_value(fields.remove("countdown_to_ms").unwrap_or(Value::Null))?,
                 lines: ModuleValue::from_module_value(fields.remove("lines").unwrap_or(Value::Null))?,
@@ -759,6 +1100,7 @@ pub mod notifications {
                 sub_text: ModuleValue::from_module_value(fields.remove("sub_text").unwrap_or(Value::Null))?,
                 timeout_ms: ModuleValue::from_module_value(fields.remove("timeout_ms").unwrap_or(Value::Null))?,
                 title: ModuleValue::from_module_value(fields.remove("title").ok_or_else(invalid)?)?,
+                title_tone: ModuleValue::from_module_value(fields.remove("title_tone").unwrap_or(Value::Null))?,
             };
             if !fields.is_empty() { return Err(invalid()) }
             Ok(result)
@@ -769,6 +1111,7 @@ pub mod notifications {
             if let Some(value) = self.auto_cancel { fields.insert("auto_cancel".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.big_text { fields.insert("big_text".to_owned(), value.into_module_value()?); }
             fields.insert("body".to_owned(), self.body.into_module_value()?);
+            if let Some(value) = self.body_tone { fields.insert("body_tone".to_owned(), value.into_module_value()?); }
             fields.insert("channel".to_owned(), self.channel.into_module_value()?);
             if let Some(value) = self.countdown_to_ms { fields.insert("countdown_to_ms".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.lines { fields.insert("lines".to_owned(), value.into_module_value()?); }
@@ -781,6 +1124,7 @@ pub mod notifications {
             if let Some(value) = self.sub_text { fields.insert("sub_text".to_owned(), value.into_module_value()?); }
             if let Some(value) = self.timeout_ms { fields.insert("timeout_ms".to_owned(), value.into_module_value()?); }
             fields.insert("title".to_owned(), self.title.into_module_value()?);
+            if let Some(value) = self.title_tone { fields.insert("title_tone".to_owned(), value.into_module_value()?); }
             Ok(Value::Record(fields))
         }
     }
@@ -873,7 +1217,7 @@ pub mod notifications {
                 ModuleOpSpec::new(1, "status", OpMode::Async).doc("Reads notification authorization."),
                 ModuleOpSpec::new(2, "request", OpMode::Async).doc("Requests authorization in a UI context."),
                 ModuleOpSpec::new(3, "channel", OpMode::Async).doc("Creates an Android channel. A silent one has low importance, no sound and no vibration. Harmless on iOS."),
-                ModuleOpSpec::new(4, "post", OpMode::Async).doc("Replaces the same ID. Clock times are Unix milliseconds and timeout_ms is a duration. Styling a platform lacks is ignored."),
+                ModuleOpSpec::new(4, "post", OpMode::Async).doc("Replaces the same ID. Clock times are Unix milliseconds and timeout_ms is a duration. A tone's from and to are the positions of its first and last byte, as string.find returns them. Styling a platform lacks is ignored."),
                 ModuleOpSpec::new(5, "cancel", OpMode::Async).doc("Cancels both pending and displayed notifications."),
                 ModuleOpSpec::new(6, "drain_events", OpMode::Async).doc("Takes the stored presses of event buttons, oldest first. Each one is returned at most once."),
                 ModuleOpSpec::new(7, "watch_events", OpMode::Stream(StreamMode::Ordered)).doc("Reports the stored presses when some wait already and after each new press. Call drain_events to take them."),
@@ -900,7 +1244,7 @@ pub trait NotificationsModule {
     fn request(&mut self, cx: &mut Call<'_>, args: notifications::RequestArgs) -> Result<Pending<notifications::RequestResult>, ModuleFault>;
     /// Creates an Android channel. A silent one has low importance, no sound and no vibration. Harmless on iOS.
     fn channel(&mut self, cx: &mut Call<'_>, args: notifications::ChannelArgs) -> Result<Pending<notifications::ChannelResult>, ModuleFault>;
-    /// Replaces the same ID. Clock times are Unix milliseconds and timeout_ms is a duration. Styling a platform lacks is ignored.
+    /// Replaces the same ID. Clock times are Unix milliseconds and timeout_ms is a duration. A tone's from and to are the positions of its first and last byte, as string.find returns them. Styling a platform lacks is ignored.
     fn post(&mut self, cx: &mut Call<'_>, args: notifications::PostArgs) -> Result<Pending<notifications::PostResult>, ModuleFault>;
     /// Cancels both pending and displayed notifications.
     fn cancel(&mut self, cx: &mut Call<'_>, args: notifications::CancelArgs) -> Result<Pending<notifications::CancelResult>, ModuleFault>;

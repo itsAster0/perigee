@@ -87,6 +87,26 @@ read. Text above 64 KiB raises a `limit` fault.
   another app. `RecordedSystemCall::ReadText` counts the reads. Send an `Env` with another
   `app_state` or `is_24_hour` to test how a pack reacts.
 
+## App settings
+
+Once the user has refused a permission for good, a request returns `denied` without a prompt.
+Offer a button that opens the app's own settings. It needs the `system.open` grant.
+
+```lua
+ui.await(system.open_app_settings({ page = "notifications" })) -- boolean
+```
+
+| `page` | Android | iOS |
+|---|---|---|
+| `details` (default) | App info, with all permissions | The app's settings |
+| `notifications` | Notification settings | Notification settings |
+| `promoted_notifications` | Promoted notifications, from Android 16 | Notification settings |
+
+A page that the device lacks opens the default one. The result is false if nothing opened. Jobs
+without UI get an `unavailable` fault. The call returns before the user changes anything, so read
+the status again when `app_state()` becomes `"active"`. Custom hosts add `openAppSettings(page)`.
+`MockSystemActions` records `RecordedSystemCall::OpenAppSettings`.
+
 ## Device keys
 
 Wrap `AndroidDeviceKeyProvider(context.noBackupFilesDir, alias)` or
@@ -186,6 +206,7 @@ Reuse up to 48 IDs and channels. Params allow 16 string pairs, 1 KiB total.
 | `ongoing` | "Clear all" keeps it | Ignored |
 | `timeout_ms` | Removed after this duration | Ignored |
 | `auto_cancel` | A tap retires it. On unless set to false | Always retired |
+| `title_tone`, `body_tone` | Meaning of a part of the text, coloured by Android 17 | Ignored |
 | `progress` | Progress bar | Ignored |
 | `actions` (up to 3) | Buttons | Buttons |
 
@@ -199,6 +220,29 @@ plain bar.
 `progress.promoted` asks Android 16 to promote the notification, which also
 makes it ongoing. Elsewhere, or when the user turned this off, it posts as a
 standard one. `promoted_status()` returns `supported` and `allowed`.
+
+Android 17 can colour text and marks by their meaning: `info`, `safe`, `caution` or `danger`. The
+system picks the colour. Older versions ignore tones, so the words must say the same.
+
+```lua
+local title = "Physics · 72%"
+local from, to = string.find(title, "72%", 1, true)
+if from and to then
+    ui.await(notifications.post({
+        id = "class", channel = "updates", title = title, body = "Room 204",
+        title_tone = { from = from, to = to, tone = "danger" },
+        progress = {
+            value = 40, segments = { 40, 60 }, segment_tones = { "safe", "none" },
+            points = { 75 }, point_tones = { "caution" },
+        },
+    }))
+end
+```
+
+`from` and `to` are the positions of the first and last byte, as `string.find` returns them, and
+must not split a character. `segment_tones` and `point_tones` have one entry for each segment or
+point, with `none` for no tone. A bar without `segments` takes one entry. Android colours the
+expanded text only where it shows `title` or `body`, not in `big_text` or `lines`.
 
 A button of kind `route` opens the app with its own `route` and `params`,
 through the same tap channel as the body. A button of kind `event` never opens

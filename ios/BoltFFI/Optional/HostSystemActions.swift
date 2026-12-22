@@ -63,6 +63,10 @@ final class HostSystemActions: PlatformSystemActions, @unchecked Sendable {
         return wait { actions, done in actions.openURL(link, inApp: inApp, completion: done) }
     }
 
+    func openAppSettings(page: String) throws -> Bool {
+        wait { actions, done in actions.openAppSettings(page: page, completion: done) }
+    }
+
     func exportFile(file: PlatformFile) throws -> Bool {
         let url = URL(fileURLWithPath: file.path)
         let name = file.name

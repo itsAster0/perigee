@@ -25,4 +25,17 @@ class NoticeTest {
         assertEquals(NoticeStyle.Lines, countdown.copy(lines = listOf("a")).style(36))
         assertEquals(NoticeStyle.Plain, plain.style(36))
     }
+
+    @Test fun semanticTonesResolveAndSelectProgressStyle() {
+        val tonedBar = plain.copy(progress = NoticeProgress(value = 50, segmentTones = listOf("safe")))
+        assertEquals(NoticeStyle.Progress, tonedBar.style(36))
+        assertEquals(NoticeStyle.Plain, tonedBar.style(35))
+        assertEquals(android.app.Notification.SEMANTIC_STYLE_INFO, semanticStyleCode("info"))
+        assertEquals(android.app.Notification.SEMANTIC_STYLE_SAFE, semanticStyleCode("safe"))
+        assertEquals(android.app.Notification.SEMANTIC_STYLE_CAUTION, semanticStyleCode("caution"))
+        assertEquals(android.app.Notification.SEMANTIC_STYLE_DANGER, semanticStyleCode("danger"))
+        assertNull(semanticStyleCode(""))
+        assertNull(semanticStyleCode("none"))
+        assertNull(semanticStyleCode(null))
+    }
 }

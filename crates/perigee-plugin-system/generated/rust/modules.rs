@@ -334,6 +334,7 @@ pub mod system {
     pub const OP_COPY_TEXT: OpId = OpId(9);
     pub const OP_PRINT_FILE: OpId = OpId(10);
     pub const OP_READ_TEXT: OpId = OpId(11);
+    pub const OP_OPEN_APP_SETTINGS: OpId = OpId(12);
     #[derive(Clone, Debug, PartialEq)]
     pub struct OpenFileArgs {
         pub id: String,
@@ -650,6 +651,53 @@ pub mod system {
     pub type PrintFileResult = bool;
     pub type ReadTextArgs = ();
     pub type ReadTextResult = Option<String>;
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum OpenAppSettingsArgsPage {
+        Details,
+        Notifications,
+        PromotedNotifications,
+    }
+    impl ModuleValue for OpenAppSettingsArgsPage {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            match String::from_module_value(value)?.as_str() {
+                "details" => Ok(Self::Details),
+                "notifications" => Ok(Self::Notifications),
+                "promoted_notifications" => Ok(Self::PromotedNotifications),
+                _ => Err(invalid()),
+            }
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            Ok(Value::Str(match self {
+                Self::Details => "details",
+                Self::Notifications => "notifications",
+                Self::PromotedNotifications => "promoted_notifications",
+            }.to_owned()))
+        }
+    }
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct OpenAppSettingsArgs {
+        pub page: Option<OpenAppSettingsArgsPage>,
+    }
+    impl ModuleValue for OpenAppSettingsArgs {
+        fn from_module_value(value: Value) -> Result<Self, ModuleFault> {
+            let mut fields = match value {
+                Value::Record(fields) => fields,
+                Value::Null => BTreeMap::new(),
+                _ => return Err(invalid()),
+            };
+            let result = Self {
+                page: ModuleValue::from_module_value(fields.remove("page").unwrap_or(Value::Null))?,
+            };
+            if !fields.is_empty() { return Err(invalid()) }
+            Ok(result)
+        }
+        fn into_module_value(self) -> Result<Value, ModuleFault> {
+            let mut fields = BTreeMap::new();
+            if let Some(value) = self.page { fields.insert("page".to_owned(), value.into_module_value()?); }
+            Ok(Value::Record(fields))
+        }
+    }
+    pub type OpenAppSettingsResult = bool;
 
     pub fn spec() -> ModuleSpec {
         ModuleSpec {
@@ -670,6 +718,7 @@ pub mod system {
                 ModuleOpSpec::new(9, "copy_text", OpMode::Async).doc("Copies plain UTF-8 text to the OS clipboard (never reads the clipboard). Pass sensitive = true for passwords or tokens so the OS hides clipboard previews.").grant("system.clipboard.write"),
                 ModuleOpSpec::new(10, "print_file", OpMode::Async).doc("Opens the OS print dialog for a saved app-owned file (by opaque ID) using Android PrintManager or iOS UIPrintInteractionController. Returns false when printing is unavailable.").grant("system.print").grant("files.read"),
                 ModuleOpSpec::new(11, "read_text", OpMode::Async).doc("Reads plain UTF-8 text from the OS clipboard, up to 64 KiB. Returns nil when the clipboard is empty, holds no text or can't be read. Every call reads it again, and the OS may tell the user, so call it only for something the user did, such as tapping Paste.").grant("system.clipboard.read"),
+                ModuleOpSpec::new(12, "open_app_settings", OpMode::Async).doc("Opens one of this app's own OS settings pages (details, notifications, or promoted_notifications; defaults to details). Falls back to details when a narrower page isn't available. Requires a UI context.").grant("system.open"),
             ],
             limits: ModuleLimits {
                 max_arg_bytes: 65536,
@@ -706,6 +755,8 @@ pub trait SystemModule {
     fn print_file(&mut self, cx: &mut Call<'_>, args: system::PrintFileArgs) -> Result<Pending<system::PrintFileResult>, ModuleFault>;
     /// Reads plain UTF-8 text from the OS clipboard, up to 64 KiB. Returns nil when the clipboard is empty, holds no text or can't be read. Every call reads it again, and the OS may tell the user, so call it only for something the user did, such as tapping Paste.
     fn read_text(&mut self, cx: &mut Call<'_>, args: system::ReadTextArgs) -> Result<Pending<system::ReadTextResult>, ModuleFault>;
+    /// Opens one of this app's own OS settings pages (details, notifications, or promoted_notifications; defaults to details). Falls back to details when a narrower page isn't available. Requires a UI context.
+    fn open_app_settings(&mut self, cx: &mut Call<'_>, args: system::OpenAppSettingsArgs) -> Result<Pending<system::OpenAppSettingsResult>, ModuleFault>;
 
     fn on_session_change(&mut self, _session: SessionGen) {}
 }
@@ -726,6 +777,7 @@ impl<T: SystemModule> Module for SystemAdapter<T> {
             system::OP_COPY_TEXT => (OpMode::Async, Reply::Pending(self.0.copy_text(cx, ModuleValue::from_module_value(args)?)?.0)),
             system::OP_PRINT_FILE => (OpMode::Async, Reply::Pending(self.0.print_file(cx, ModuleValue::from_module_value(args)?)?.0)),
             system::OP_READ_TEXT => (OpMode::Async, Reply::Pending(self.0.read_text(cx, ModuleValue::from_module_value(args)?)?.0)),
+            system::OP_OPEN_APP_SETTINGS => (OpMode::Async, Reply::Pending(self.0.open_app_settings(cx, ModuleValue::from_module_value(args)?)?.0)),
             _ => return Err(ModuleFault::invalid_argument("unknown op")),
         };
         if !reply.matches_mode(expected) {

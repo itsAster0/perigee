@@ -11,6 +11,13 @@ data class NoticeAction(
     val params: Map<String, String> = emptyMap(),
 )
 
+/** Semantic colour span over [Notice.title] or [Notice.body] (`start`/`end` in UTF-16 code units). */
+data class NoticeTone(
+    val start: Int,
+    val end: Int,
+    val tone: String,
+)
+
 /** A bar from 0 to [max]. With [toMs] set, its position follows the clock whenever it is drawn. */
 data class NoticeProgress(
     val value: Int? = null,
@@ -19,7 +26,9 @@ data class NoticeProgress(
     val fromMs: Long = 0,
     val toMs: Long = 0,
     val segments: List<Int> = emptyList(),
+    val segmentTones: List<String> = emptyList(),
     val points: List<Int> = emptyList(),
+    val pointTones: List<String> = emptyList(),
     val promoted: Boolean = false,
 ) {
     internal val timed get() = toMs > fromMs
@@ -37,6 +46,8 @@ data class Notice(
     val channel: String,
     val title: String,
     val body: String,
+    val titleTone: NoticeTone? = null,
+    val bodyTone: NoticeTone? = null,
     val atMs: Long = 0,
     val route: String = "",
     val params: Map<String, String> = emptyMap(),
@@ -58,7 +69,8 @@ internal enum class NoticeStyle { Plain, BigText, Lines, Progress }
 /** Android draws one style. Marks on the bar need the progress one, and promotion prefers it. */
 internal fun Notice.style(sdk: Int): NoticeStyle {
     val marked = progress != null && progress.hasBar &&
-        (progress.promoted || progress.segments.isNotEmpty() || progress.points.isNotEmpty())
+        (progress.promoted || progress.segments.isNotEmpty() || progress.points.isNotEmpty() ||
+            progress.segmentTones.any { it.isNotEmpty() })
     return when {
         sdk >= 36 && marked -> NoticeStyle.Progress
         lines.isNotEmpty() -> NoticeStyle.Lines
@@ -102,18 +114,23 @@ internal fun JSONObject.params() = getJSONObject("params").let { all ->
     all.keys().asSequence().associateWith(all::getString)
 }
 
+private fun NoticeTone.toJson() = JSONObject().put("start", start).put("end", end).put("tone", tone)
+private fun JSONObject.toTone() = NoticeTone(getInt("start"), getInt("end"), getString("tone"))
+
 /** `put` skips a null value. */
 internal fun Notice.toJson(): JSONObject {
     val bar = progress?.run {
         JSONObject().put("value", value).put("max", max).put("indeterminate", indeterminate)
             .put("from_ms", fromMs).put("to_ms", toMs).put("promoted", promoted)
-            .put("segments", JSONArray(segments)).put("points", JSONArray(points))
+            .put("segments", JSONArray(segments)).put("segment_tones", JSONArray(segmentTones))
+            .put("points", JSONArray(points)).put("point_tones", JSONArray(pointTones))
     }
     val buttons = actions.map {
         JSONObject().put("id", it.id).put("title", it.title).put("route", it.route).put("params", JSONObject(it.params))
     }
     return JSONObject()
-        .put("id", id).put("channel", channel).put("title", title).put("body", body).put("at_ms", atMs)
+        .put("id", id).put("channel", channel).put("title", title).put("body", body)
+        .put("title_tone", titleTone?.toJson()).put("body_tone", bodyTone?.toJson()).put("at_ms", atMs)
         .put("route", route).put("params", JSONObject(params)).put("big_text", bigText).put("lines", JSONArray(lines))
         .put("sub_text", subText).put("short_text", shortText).put("countdown_to_ms", countdownToMs)
         .put("ongoing", ongoing).put("only_alert_once", onlyAlertOnce).put("auto_cancel", autoCancel)
@@ -122,18 +139,44 @@ internal fun Notice.toJson(): JSONObject {
 
 internal fun JSONObject.toNotice(): Notice {
     val bar = optJSONObject("progress")?.run {
-        NoticeProgress(if (has("value")) getInt("value") else null, getInt("max"), getBoolean("indeterminate"),
-            getLong("from_ms"), getLong("to_ms"), getJSONArray("segments").ints(), getJSONArray("points").ints(),
-            getBoolean("promoted"))
+        NoticeProgress(
+            value = if (has("value")) getInt("value") else null,
+            max = getInt("max"),
+            indeterminate = getBoolean("indeterminate"),
+            fromMs = getLong("from_ms"),
+            toMs = getLong("to_ms"),
+            segments = getJSONArray("segments").ints(),
+            segmentTones = optJSONArray("segment_tones")?.strings().orEmpty(),
+            points = getJSONArray("points").ints(),
+            pointTones = optJSONArray("point_tones")?.strings().orEmpty(),
+            promoted = getBoolean("promoted"),
+        )
     }
     val buttons = getJSONArray("actions").objects().map {
         NoticeAction(it.getString("id"), it.getString("title"), it.text("route"), it.params())
     }
-    return Notice(getString("id"), getString("channel"), getString("title"), getString("body"), getLong("at_ms"),
-        getString("route"), params(), text("big_text"), getJSONArray("lines").strings(), text("sub_text"),
-        text("short_text"), if (has("countdown_to_ms")) getLong("countdown_to_ms") else null,
-        getBoolean("ongoing"), getBoolean("only_alert_once"), getBoolean("auto_cancel"), getLong("timeout_ms"),
-        bar, buttons)
+    return Notice(
+        id = getString("id"),
+        channel = getString("channel"),
+        title = getString("title"),
+        body = getString("body"),
+        titleTone = optJSONObject("title_tone")?.toTone(),
+        bodyTone = optJSONObject("body_tone")?.toTone(),
+        atMs = getLong("at_ms"),
+        route = getString("route"),
+        params = params(),
+        bigText = text("big_text"),
+        lines = getJSONArray("lines").strings(),
+        subText = text("sub_text"),
+        shortText = text("short_text"),
+        countdownToMs = if (has("countdown_to_ms")) getLong("countdown_to_ms") else null,
+        ongoing = getBoolean("ongoing"),
+        onlyAlertOnce = getBoolean("only_alert_once"),
+        autoCancel = getBoolean("auto_cancel"),
+        timeoutMs = getLong("timeout_ms"),
+        progress = bar,
+        actions = buttons,
+    )
 }
 
 internal fun Row.toJson(): JSONObject = notice.toJson().put("token", token).put("target", target).put("icon", icon)

@@ -52,12 +52,44 @@
       "name": "post",
       "mode": "async",
       "grants": [],
-      "doc": "Replaces the same ID. Clock times are Unix milliseconds and timeout_ms is a duration. Styling a platform lacks is ignored.",
+      "doc": "Replaces the same ID. Clock times are Unix milliseconds and timeout_ms is a duration. A tone's from and to are the positions of its first and last byte, as string.find returns them. Styling a platform lacks is ignored.",
       "args": {
         "id": "string",
         "channel": "string",
         "title": "string",
         "body": "string",
+        "title_tone": {
+          "optional": {
+            "record": {
+              "from": "int",
+              "to": "int",
+              "tone": {
+                "choice": [
+                  "info",
+                  "safe",
+                  "caution",
+                  "danger"
+                ]
+              }
+            }
+          }
+        },
+        "body_tone": {
+          "optional": {
+            "record": {
+              "from": "int",
+              "to": "int",
+              "tone": {
+                "choice": [
+                  "info",
+                  "safe",
+                  "caution",
+                  "danger"
+                ]
+              }
+            }
+          }
+        },
         "route": {
           "optional": "string"
         },
@@ -121,9 +153,35 @@
                   "list": "number"
                 }
               },
+              "segment_tones": {
+                "optional": {
+                  "list": {
+                    "choice": [
+                      "none",
+                      "info",
+                      "safe",
+                      "caution",
+                      "danger"
+                    ]
+                  }
+                }
+              },
               "points": {
                 "optional": {
                   "list": "number"
+                }
+              },
+              "point_tones": {
+                "optional": {
+                  "list": {
+                    "choice": [
+                      "none",
+                      "info",
+                      "safe",
+                      "caution",
+                      "danger"
+                    ]
+                  }
                 }
               },
               "promoted": {
@@ -239,6 +297,38 @@
                   "channel": "string",
                   "title": "string",
                   "body": "string",
+                  "title_tone": {
+                    "optional": {
+                      "record": {
+                        "from": "int",
+                        "to": "int",
+                        "tone": {
+                          "choice": [
+                            "info",
+                            "safe",
+                            "caution",
+                            "danger"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "body_tone": {
+                    "optional": {
+                      "record": {
+                        "from": "int",
+                        "to": "int",
+                        "tone": {
+                          "choice": [
+                            "info",
+                            "safe",
+                            "caution",
+                            "danger"
+                          ]
+                        }
+                      }
+                    }
+                  },
                   "route": {
                     "optional": "string"
                   },
@@ -299,9 +389,35 @@
                             "list": "number"
                           }
                         },
+                        "segment_tones": {
+                          "optional": {
+                            "list": {
+                              "choice": [
+                                "none",
+                                "info",
+                                "safe",
+                                "caution",
+                                "danger"
+                              ]
+                            }
+                          }
+                        },
                         "points": {
                           "optional": {
                             "list": "number"
+                          }
+                        },
+                        "point_tones": {
+                          "optional": {
+                            "list": {
+                              "choice": [
+                                "none",
+                                "info",
+                                "safe",
+                                "caution",
+                                "danger"
+                              ]
+                            }
                           }
                         },
                         "promoted": {

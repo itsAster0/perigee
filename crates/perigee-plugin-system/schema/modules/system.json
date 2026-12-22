@@ -154,6 +154,21 @@
       "doc": "Reads plain UTF-8 text from the OS clipboard, up to 64 KiB. Returns nil when the clipboard is empty, holds no text or can't be read. Every call reads it again, and the OS may tell the user, so call it only for something the user did, such as tapping Paste.",
       "args": {},
       "result": { "optional": "string" }
+    },
+    {
+      "id": 12,
+      "name": "open_app_settings",
+      "mode": "async",
+      "grants": ["system.open"],
+      "doc": "Opens one of this app's own OS settings pages (details, notifications, or promoted_notifications; defaults to details). Falls back to details when a narrower page isn't available. Requires a UI context.",
+      "args": {
+        "page": {
+          "optional": {
+            "choice": ["details", "notifications", "promoted_notifications"]
+          }
+        }
+      },
+      "result": "bool"
     }
   ]
 }

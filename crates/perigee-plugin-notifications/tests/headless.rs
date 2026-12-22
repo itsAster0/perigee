@@ -238,6 +238,35 @@ fn a_full_store_keeps_the_newest_presses_and_fits_one_drain() {
     assert_eq!(said(&fake, "count"), Some(format!("{MAX_EVENTS} from 5")));
 }
 
+#[test]
+fn a_tone_takes_the_range_that_string_find_returns() {
+    let fake = Arc::new(FakeNotifications::new());
+    run(
+        &fake,
+        r#"local title = "CS101 · Lab"
+        local from, to = string.find(title, "Lab", 1, true)
+        assert(from and to)
+        assert(ui.await(n.post({
+            id = "lab", channel = "news", title = title, body = "",
+            title_tone = { from = from, to = to, tone = "danger" },
+            progress = { value = 4, segments = { 4, 5 }, segment_tones = { "safe", "none" } },
+        })))
+        local ok, err = pcall(function()
+            ui.await(n.post({
+                id = "bad", channel = "news", title = title, body = "",
+                title_tone = { from = 8, to = to, tone = "danger" },
+            }))
+        end)
+        assert(not ok and err.code == "invalid_argument")"#,
+    );
+    let notice = fake.shown("lab").unwrap();
+    let tone = notice.title_tone.unwrap();
+    assert_eq!(
+        &notice.title[tone.from as usize - 1..tone.to as usize],
+        "Lab"
+    );
+}
+
 /// Runs a script to its end. `frame` is a frame with a route, for tests that care about times only.
 fn run(fake: &Arc<FakeNotifications>, script: &str) {
     let body = format!(

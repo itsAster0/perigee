@@ -79,6 +79,9 @@ fn a_clipboard_read_reaches_the_host_unless_it_was_cancelled() {
         fn print_file(&self, _: PlatformFile) -> Result<bool, PerigeeHostError> { unreachable!() }
         fn share(&self, _: Vec<PlatformFile>, _: Option<String>, _: Option<String>) -> Result<bool, PerigeeHostError> { unreachable!() }
         fn open_url(&self, _: String, _: bool) -> Result<bool, PerigeeHostError> { unreachable!() }
+        fn open_app_settings(&self, page: String) -> Result<bool, PerigeeHostError> {
+            Ok(page == "notifications")
+        }
         fn export_file(&self, _: PlatformFile) -> Result<bool, PerigeeHostError> { unreachable!() }
         fn haptic(&self, _: String) -> Result<bool, PerigeeHostError> { unreachable!() }
         fn confirm_device_owner(&self, _: String) -> Result<bool, PerigeeHostError> { unreachable!() }
@@ -100,6 +103,14 @@ fn a_clipboard_read_reaches_the_host_unless_it_was_cancelled() {
     let live = CancelFlag::new();
     assert_eq!(actions.read_text(&live), Ok(Some("48213".to_owned())));
     assert_eq!(actions.read_text(&live), Ok(None), "and nothing was kept");
+    assert_eq!(
+        actions.open_app_settings(perigee_plugin_system::AppSettingsPage::Notifications, &live),
+        Ok(true)
+    );
+    assert_eq!(
+        actions.open_app_settings(perigee_plugin_system::AppSettingsPage::Details, &cancelled),
+        Err(SystemActionError::Cancelled)
+    );
 }
 
 perigee_ffi::platform_notifications!();
@@ -125,7 +136,16 @@ fn frames_cross_with_their_end_or_as_unsupported() {
             assert_eq!((group.as_str(), redraw_every_ms), ("day", 0));
             let seen: Vec<_> = frames.iter().map(|f| (f.notice.id.as_str(), f.from_ms, f.end_ms)).collect();
             assert_eq!(seen, [("a", 10, 20), ("b", 10, 15)]);
-            assert!(frames.iter().all(|f| f.notice.title == "Class" && f.notice.auto_cancel && f.notice.at_ms == 0));
+            assert!(frames.iter().all(|f| f.notice.title == "🧪 Lab" && f.notice.auto_cancel && f.notice.at_ms == 0));
+            for frame in &frames {
+                // The emoji takes four bytes and two UTF-16 units.
+                let title = frame.notice.title_tone.as_ref().unwrap();
+                assert_eq!((title.start, title.end, title.tone.as_str()), (3, 6, "danger"));
+                assert_eq!(frame.notice.body_tone, None);
+                let bar = frame.notice.progress.as_ref().unwrap();
+                assert_eq!(bar.segment_tones, ["", "safe"]);
+                assert_eq!(bar.point_tones, ["info"]);
+            }
             Ok(true)
         }
         fn clear_frames(&self, _: String) -> Result<bool, PerigeeHostError> { Err(PerigeeHostError::Unsupported) }
@@ -151,8 +171,33 @@ fn frames_cross_with_their_end_or_as_unsupported() {
                 "content",
                 record(vec![
                     ("channel", text("news")),
-                    ("title", text("Class")),
+                    ("title", text("🧪 Lab")),
+                    (
+                        "title_tone",
+                        record(vec![
+                            ("from", Value::Number(6.0)),
+                            ("to", Value::Number(8.0)),
+                            ("tone", text("danger")),
+                        ]),
+                    ),
                     ("body", text("")),
+                    (
+                        "progress",
+                        record(vec![
+                            ("value", Value::Number(1.0)),
+                            ("max", Value::Number(9.0)),
+                            (
+                                "segments",
+                                Value::List(vec![Value::Number(4.0), Value::Number(5.0)]),
+                            ),
+                            (
+                                "segment_tones",
+                                Value::List(vec![text("none"), text("safe")]),
+                            ),
+                            ("points", Value::List(vec![Value::Number(4.0)])),
+                            ("point_tones", Value::List(vec![text("info")])),
+                        ]),
+                    ),
                 ]),
             ),
         ];

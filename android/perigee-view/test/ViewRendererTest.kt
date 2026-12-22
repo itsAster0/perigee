@@ -3428,4 +3428,39 @@ class ViewRendererTest {
         assertTrue(plain.applyProgrammatic("REPLACED", editSeq = 1))
         assertEquals("REPLACED", plain.text)
     }
+
+    @Test
+    fun appSettingsTargetsResolvePagesAndFallbackToDetails() {
+        val pkg = "dev.example.app"
+        val details = AndroidSystemActions.AppSettingsTarget(
+            action = android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            packageUri = "package:$pkg",
+        )
+        assertEquals(listOf(details), AndroidSystemActions.resolveAppSettingsTargets(pkg, "details", sdkInt = 36))
+        assertEquals(
+            listOf(
+                AndroidSystemActions.AppSettingsTarget(
+                    action = android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS,
+                    packageExtra = pkg,
+                ),
+                details,
+            ),
+            AndroidSystemActions.resolveAppSettingsTargets(pkg, "notifications", sdkInt = 35),
+        )
+        assertEquals(
+            listOf(
+                AndroidSystemActions.AppSettingsTarget(
+                    action = android.provider.Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS,
+                    packageExtra = pkg,
+                ),
+                details,
+            ),
+            AndroidSystemActions.resolveAppSettingsTargets(pkg, "promoted_notifications", sdkInt = 36),
+        )
+        // Below Android 16 (API 36), promoted_notifications falls straight back to details.
+        assertEquals(
+            listOf(details),
+            AndroidSystemActions.resolveAppSettingsTargets(pkg, "promoted_notifications", sdkInt = 35),
+        )
+    }
 }

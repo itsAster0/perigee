@@ -19,6 +19,8 @@ class HostSystemActions(private val actions: AndroidSystemActions) : PlatformSys
 
     override fun openUrl(url: String, inApp: Boolean): Boolean = actions.openUrl(url, inApp)
 
+    override fun openAppSettings(page: String): Boolean = actions.openAppSettings(page)
+
     override fun exportFile(file: PlatformFile): Boolean =
         actions.exportToDownloads(File(file.path), file.name, file.mimeType)
 

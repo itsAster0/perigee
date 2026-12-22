@@ -1,6 +1,7 @@
 package dev.perigee.boltffi
 
 import dev.perigee.boltffi.generated.LocalNotification
+import dev.perigee.boltffi.generated.LocalNotificationTone
 import dev.perigee.boltffi.generated.NotificationFrame
 import dev.perigee.boltffi.generated.NotificationPress
 import dev.perigee.boltffi.generated.PlatformNotifications
@@ -11,6 +12,7 @@ import dev.perigee.notifications.Notice
 import dev.perigee.notifications.NoticeAction
 import dev.perigee.notifications.NoticeFrame
 import dev.perigee.notifications.NoticeProgress
+import dev.perigee.notifications.NoticeTone
 
 class HostNotifications(private val host: AndroidNotifications) : PlatformNotifications {
     override fun permission(prompt: Boolean) = host.permission(prompt)
@@ -28,10 +30,41 @@ class HostNotifications(private val host: AndroidNotifications) : PlatformNotifi
     override fun promotedStatus() = host.promotedStatus().run { PromotedNotifications(supported, allowed) }
 }
 
+private fun LocalNotificationTone.local() = NoticeTone(start, end, tone)
+
 private fun LocalNotification.local() =
-    Notice(id, channel, title, body, atMs, route, keys.zip(values).toMap(), bigText, lines, subText, shortText,
-        countdownToMs, ongoing, onlyAlertOnce, autoCancel, timeoutMs,
-        progress?.run {
-            NoticeProgress(value, max, indeterminate, fromMs, toMs, segments.toList(), points.toList(), promoted)
+    Notice(
+        id = id,
+        channel = channel,
+        title = title,
+        body = body,
+        titleTone = titleTone?.local(),
+        bodyTone = bodyTone?.local(),
+        atMs = atMs,
+        route = route,
+        params = keys.zip(values).toMap(),
+        bigText = bigText,
+        lines = lines,
+        subText = subText,
+        shortText = shortText,
+        countdownToMs = countdownToMs,
+        ongoing = ongoing,
+        onlyAlertOnce = onlyAlertOnce,
+        autoCancel = autoCancel,
+        timeoutMs = timeoutMs,
+        progress = progress?.run {
+            NoticeProgress(
+                value = value,
+                max = max,
+                indeterminate = indeterminate,
+                fromMs = fromMs,
+                toMs = toMs,
+                segments = segments.toList(),
+                segmentTones = segmentTones,
+                points = points.toList(),
+                pointTones = pointTones,
+                promoted = promoted,
+            )
         },
-        actions.map { NoticeAction(it.id, it.title, it.route, it.keys.zip(it.values).toMap()) })
+        actions = actions.map { NoticeAction(it.id, it.title, it.route, it.keys.zip(it.values).toMap()) },
+    )

@@ -19,6 +19,25 @@ pub enum HapticKind {
     Open,
 }
 
+/// App-owned OS settings page opened by `@perigee/system` `open_app_settings`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AppSettingsPage {
+    #[default]
+    Details,
+    Notifications,
+    PromotedNotifications,
+}
+
+impl AppSettingsPage {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Details => "details",
+            Self::Notifications => "notifications",
+            Self::PromotedNotifications => "promoted_notifications",
+        }
+    }
+}
+
 /// Structured outcome of a device-owner authentication prompt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DeviceOwnerAuthStatus {
@@ -177,6 +196,18 @@ pub trait SystemActions: Send + Sync {
         _cancel: &CancelFlag,
     ) -> Result<bool, SystemActionError> {
         Ok(false)
+    }
+
+    /// Opens one of this app's own OS settings pages (`details`, `notifications`, or
+    /// `promoted_notifications`), falling back to `details` when a narrower page isn't available.
+    fn open_app_settings(
+        &self,
+        _page: AppSettingsPage,
+        _cancel: &CancelFlag,
+    ) -> Result<bool, SystemActionError> {
+        Err(SystemActionError::Unavailable(
+            "system open_app_settings handler not configured".to_owned(),
+        ))
     }
 }
 
@@ -341,6 +372,9 @@ pub enum RecordedSystemCall {
         name: String,
         mime_type: String,
     },
+    OpenAppSettings {
+        page: AppSettingsPage,
+    },
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -352,6 +386,7 @@ pub struct MockSystemActions {
     open_file_result: Mutex<bool>,
     share_result: Mutex<bool>,
     open_url_result: Mutex<bool>,
+    open_app_settings_result: Mutex<bool>,
     print_file_result: Mutex<bool>,
     auth_status: Mutex<DeviceOwnerAuthStatus>,
     saved_credential: Mutex<Option<SavedCredential>>,
@@ -373,6 +408,7 @@ impl MockSystemActions {
             open_file_result: Mutex::new(true),
             share_result: Mutex::new(true),
             open_url_result: Mutex::new(true),
+            open_app_settings_result: Mutex::new(true),
             print_file_result: Mutex::new(true),
             auth_status: Mutex::new(DeviceOwnerAuthStatus::Passed),
             saved_credential: Mutex::new(None),
@@ -393,6 +429,10 @@ impl MockSystemActions {
 
     pub fn set_open_url_result(&self, opened: bool) {
         *lock(&self.open_url_result) = opened;
+    }
+
+    pub fn set_open_app_settings_result(&self, opened: bool) {
+        *lock(&self.open_app_settings_result) = opened;
     }
 
     pub fn set_print_file_result(&self, printed: bool) {
@@ -588,5 +628,17 @@ impl SystemActions for MockSystemActions {
             mime_type: file.info.mime_type.clone(),
         });
         Ok(*lock(&self.print_file_result))
+    }
+
+    fn open_app_settings(
+        &self,
+        page: AppSettingsPage,
+        cancel: &CancelFlag,
+    ) -> Result<bool, SystemActionError> {
+        if cancel.is_cancelled() {
+            return Err(SystemActionError::Cancelled);
+        }
+        lock(&self.recorded).push(RecordedSystemCall::OpenAppSettings { page });
+        Ok(*lock(&self.open_app_settings_result))
     }
 }

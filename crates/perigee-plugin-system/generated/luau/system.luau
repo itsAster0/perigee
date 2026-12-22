@@ -78,6 +78,12 @@ export type PrintFileResult = boolean
 
 export type ReadTextResult = string?
 
+export type OpenAppSettingsArgs = {
+	read page: ("details" | "notifications" | "promoted_notifications")?,
+}
+
+export type OpenAppSettingsResult = boolean
+
 -- Pluggable OS system actions for sandboxed Luau packs: opening stored files via native viewers, OS share sheets (text and/or multiple stored files), and opening safe URLs in the browser or in-app browser.
 export type System = {
 	-- Opens a saved app-owned file (by opaque ID) in an external viewer or native preview (Android ACTION_VIEW via FileProvider / iOS UIDocumentInteractionController). Returns false when no app can handle the file.
@@ -102,6 +108,8 @@ export type System = {
 	read print_file: (args: PrintFileArgs) -> Pending<PrintFileResult>,
 	-- Reads plain UTF-8 text from the OS clipboard, up to 64 KiB. Returns nil when the clipboard is empty, holds no text or can't be read. Every call reads it again, and the OS may tell the user, so call it only for something the user did, such as tapping Paste.
 	read read_text: () -> Pending<ReadTextResult>,
+	-- Opens one of this app's own OS settings pages (details, notifications, or promoted_notifications; defaults to details). Falls back to details when a narrower page isn't available. Requires a UI context.
+	read open_app_settings: (args: OpenAppSettingsArgs?) -> Pending<OpenAppSettingsResult>,
 }
 
 local client: System = {
@@ -137,6 +145,9 @@ local client: System = {
 	end,
 	read_text = function(): Pending<ReadTextResult>
 		return std.call_async("@perigee/system", 11, nil) :: any
+	end,
+	open_app_settings = function(args: OpenAppSettingsArgs?): Pending<OpenAppSettingsResult>
+		return std.call_async("@perigee/system", 12, args or {}) :: any
 	end,
 }
 

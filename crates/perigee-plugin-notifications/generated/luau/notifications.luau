@@ -28,6 +28,7 @@ export type PostArgs = {
 	read auto_cancel: boolean?,
 	read big_text: string?,
 	read body: string,
+	read body_tone: { read from: number, read to: number, read tone: "info" | "safe" | "caution" | "danger" }?,
 	read channel: string,
 	read countdown_to_ms: number?,
 	read id: string,
@@ -35,12 +36,13 @@ export type PostArgs = {
 	read ongoing: boolean?,
 	read only_alert_once: boolean?,
 	read params: { [string]: string }?,
-	read progress: { read from_ms: number?, read indeterminate: boolean?, read max: number?, read points: { number }?, read promoted: boolean?, read segments: { number }?, read to_ms: number?, read value: number? }?,
+	read progress: { read from_ms: number?, read indeterminate: boolean?, read max: number?, read point_tones: ({ "none" | "info" | "safe" | "caution" | "danger" })?, read points: { number }?, read promoted: boolean?, read segment_tones: ({ "none" | "info" | "safe" | "caution" | "danger" })?, read segments: { number }?, read to_ms: number?, read value: number? }?,
 	read route: string?,
 	read short_text: string?,
 	read sub_text: string?,
 	read timeout_ms: number?,
 	read title: string,
+	read title_tone: { read from: number, read to: number, read tone: "info" | "safe" | "caution" | "danger" }?,
 }
 
 export type PostResult = boolean
@@ -58,7 +60,7 @@ export type WatchEventsResult = { read pending: number }
 export type PromotedStatusResult = { read allowed: boolean, read supported: boolean }
 
 export type ScheduleFramesArgs = {
-	read frames: { { read content: { read actions: ({ { read id: string, read kind: "route" | "event", read params: { [string]: string }?, read route: string?, read title: string } })?, read auto_cancel: boolean?, read big_text: string?, read body: string, read channel: string, read countdown_to_ms: number?, read lines: { string }?, read ongoing: boolean?, read only_alert_once: boolean?, read params: { [string]: string }?, read progress: { read from_ms: number?, read indeterminate: boolean?, read max: number?, read points: { number }?, read promoted: boolean?, read segments: { number }?, read to_ms: number?, read value: number? }?, read route: string?, read short_text: string?, read sub_text: string?, read timeout_ms: number?, read title: string }, read expires_ms: number?, read from_ms: number, read id: string, read to_ms: number } },
+	read frames: { { read content: { read actions: ({ { read id: string, read kind: "route" | "event", read params: { [string]: string }?, read route: string?, read title: string } })?, read auto_cancel: boolean?, read big_text: string?, read body: string, read body_tone: ({ read from: number, read to: number, read tone: "info" | "safe" | "caution" | "danger" })?, read channel: string, read countdown_to_ms: number?, read lines: { string }?, read ongoing: boolean?, read only_alert_once: boolean?, read params: { [string]: string }?, read progress: ({ read from_ms: number?, read indeterminate: boolean?, read max: number?, read point_tones: ({ "none" | "info" | "safe" | "caution" | "danger" })?, read points: { number }?, read promoted: boolean?, read segment_tones: ({ "none" | "info" | "safe" | "caution" | "danger" })?, read segments: { number }?, read to_ms: number?, read value: number? })?, read route: string?, read short_text: string?, read sub_text: string?, read timeout_ms: number?, read title: string, read title_tone: ({ read from: number, read to: number, read tone: "info" | "safe" | "caution" | "danger" })? }, read expires_ms: number?, read from_ms: number, read id: string, read to_ms: number } },
 	read group: string,
 	read redraw_every_ms: number?,
 }
@@ -79,7 +81,7 @@ export type Notifications = {
 	read request: () -> Pending<RequestResult>,
 	-- Creates an Android channel. A silent one has low importance, no sound and no vibration. Harmless on iOS.
 	read channel: (args: ChannelArgs) -> Pending<ChannelResult>,
-	-- Replaces the same ID. Clock times are Unix milliseconds and timeout_ms is a duration. Styling a platform lacks is ignored.
+	-- Replaces the same ID. Clock times are Unix milliseconds and timeout_ms is a duration. A tone's from and to are the positions of its first and last byte, as string.find returns them. Styling a platform lacks is ignored.
 	read post: (args: PostArgs) -> Pending<PostResult>,
 	-- Cancels both pending and displayed notifications.
 	read cancel: (args: CancelArgs) -> Pending<CancelResult>,

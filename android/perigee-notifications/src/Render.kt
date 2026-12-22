@@ -9,6 +9,8 @@ import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.text.SpannableString
+import android.text.Spanned
 
 private const val FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
 
@@ -43,7 +45,8 @@ internal fun Context.render(row: Row, nowMs: Long): Notification {
     val progress = notice.progress
     val promote = progress?.promoted == true && canPromote()
     val builder = Notification.Builder(this, notice.channel).setSmallIcon(row.icon)
-        .setContentTitle(notice.title).setContentText(notice.body).setSubText(notice.subText)
+        .setContentTitle(styledText(notice.title, notice.titleTone))
+        .setContentText(styledText(notice.body, notice.bodyTone)).setSubText(notice.subText)
         .setAutoCancel(notice.autoCancel).setOnlyAlertOnce(notice.onlyAlertOnce)
         // Android promotes ongoing notifications only.
         .setOngoing(notice.ongoing || promote)
@@ -81,10 +84,71 @@ private object Promoted {
 
     fun style(progress: NoticeProgress, nowMs: Long): Notification.Style {
         val lengths = progress.segments.ifEmpty { listOf(progress.max) }
+        val segments = lengths.mapIndexed { index, length ->
+            Notification.ProgressStyle.Segment(length).also { segment ->
+                if (Build.VERSION.SDK_INT >= 37) {
+                    Semantic.styleSegment(segment, progress.segmentTones.getOrNull(index))
+                }
+            }
+        }
+        val points = progress.points.mapIndexed { index, position ->
+            Notification.ProgressStyle.Point(position).also { point ->
+                if (Build.VERSION.SDK_INT >= 37) {
+                    Semantic.stylePoint(point, progress.pointTones.getOrNull(index))
+                }
+            }
+        }
         return Notification.ProgressStyle()
-            .setProgressSegments(lengths.map { Notification.ProgressStyle.Segment(it) })
-            .setProgressPoints(progress.points.map { Notification.ProgressStyle.Point(it) })
+            .setProgressSegments(segments)
+            .setProgressPoints(points)
             .setProgress(progress.valueAt(nowMs))
             .setProgressIndeterminate(progress.indeterminate)
+    }
+}
+
+private fun styledText(text: String, tone: NoticeTone?): CharSequence {
+    if (tone == null || Build.VERSION.SDK_INT < 37) return text
+    return Semantic.annotate(text, tone)
+}
+
+internal fun semanticStyleCode(tone: String?): Int? = when (tone) {
+    "info" -> Notification.SEMANTIC_STYLE_INFO
+    "safe" -> Notification.SEMANTIC_STYLE_SAFE
+    "caution" -> Notification.SEMANTIC_STYLE_CAUTION
+    "danger" -> Notification.SEMANTIC_STYLE_DANGER
+    else -> null
+}
+
+/** Android 17 only. Guarded for [LinkageError] so previews or OEM builds lacking the API stay quiet. */
+private object Semantic {
+    fun annotate(text: String, tone: NoticeTone): CharSequence {
+        val code = semanticStyleCode(tone.tone) ?: return text
+        val start = tone.start.coerceIn(0, text.length)
+        val end = tone.end.coerceIn(start, text.length)
+        if (start >= end) return text
+        return try {
+            val annotation = Notification.createSemanticStyleAnnotation(code)
+            SpannableString(text).apply {
+                setSpan(annotation, start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        } catch (_: LinkageError) {
+            text
+        }
+    }
+
+    fun styleSegment(segment: Notification.ProgressStyle.Segment, tone: String?) {
+        val code = semanticStyleCode(tone) ?: return
+        try {
+            segment.setSemanticStyle(code)
+        } catch (_: LinkageError) {
+        }
+    }
+
+    fun stylePoint(point: Notification.ProgressStyle.Point, tone: String?) {
+        val code = semanticStyleCode(tone) ?: return
+        try {
+            point.setSemanticStyle(code)
+        } catch (_: LinkageError) {
+        }
     }
 }

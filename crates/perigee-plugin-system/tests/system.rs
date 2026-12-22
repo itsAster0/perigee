@@ -12,7 +12,7 @@ use perigee_core::{
 };
 use perigee_luau::LuauFactory;
 use perigee_pack::{PackSource, bundle};
-use perigee_plugin_system::{MockSystemActions, RecordedSystemCall, SystemPlugin};
+use perigee_plugin_system::{AppSettingsPage, MockSystemActions, RecordedSystemCall, SystemPlugin};
 use perigee_sdk::{FileStore, MemoryFileStore, SDK_VERSION};
 use perigee_test::{FakeMeasurer, ManualClock};
 use perigee_types::env::{AppState, ControlMetrics, Metrics};
@@ -884,4 +884,106 @@ end
         run_system_luau(plugin, &denied_script, &["system.print"], "DENY:"),
         "DENY:false"
     );
+}
+
+#[test]
+fn open_app_settings_passes_the_page_and_needs_its_grant() {
+    let mock = Arc::new(MockSystemActions::new());
+    let plugin = SystemPlugin::builder(mock.clone()).build();
+
+    let script = r#"
+local ui = require("@perigee/std")
+local system = require("@perigee/system")
+
+return function()
+    local out, set_out = ui.signal("pending")
+    ui.spawn(function()
+        local a = ui.await(system.open_app_settings({}))
+        local b = ui.await(system.open_app_settings({ page = "notifications" }))
+        local c = ui.await(system.open_app_settings({ page = "promoted_notifications" }))
+        local bad_ok = pcall(function()
+            return ui.await(system.open_app_settings({ page = "unknown" :: any }))
+        end)
+        set_out("SETTINGS:" .. tostring(a) .. ":" .. tostring(b) .. ":" .. tostring(c) .. ":" .. tostring(bad_ok))
+    end)
+    return ui.View({ ui.Text({ text = out }) })
+end
+"#;
+
+    let res = run_system_luau(plugin.clone(), script, &["system.open"], "SETTINGS:");
+    assert_eq!(res, "SETTINGS:true:true:true:false");
+    assert_eq!(
+        mock.recorded_calls(),
+        vec![
+            RecordedSystemCall::OpenAppSettings {
+                page: AppSettingsPage::Details,
+            },
+            RecordedSystemCall::OpenAppSettings {
+                page: AppSettingsPage::Notifications,
+            },
+            RecordedSystemCall::OpenAppSettings {
+                page: AppSettingsPage::PromotedNotifications,
+            },
+        ]
+    );
+
+    // Denied without `system.open`.
+    let denied_script = r#"
+local ui = require("@perigee/std")
+local system = require("@perigee/system")
+
+return function()
+    local out, set_out = ui.signal("pending")
+    ui.spawn(function()
+        local ok, err = pcall(function()
+            return ui.await(system.open_app_settings({ page = "details" }))
+        end)
+        set_out("DENY:" .. tostring(ok) .. ":" .. tostring(err and err.code))
+    end)
+    return ui.View({ ui.Text({ text = out }) })
+end
+"#;
+    assert_eq!(
+        run_system_luau(plugin.clone(), denied_script, &[], "DENY:"),
+        "DENY:false:denied"
+    );
+}
+
+#[path = "../../../tests/native-host/headless.rs"]
+mod host;
+
+#[test]
+fn open_app_settings_requires_ui() {
+    let mock = Arc::new(MockSystemActions::new());
+    let source = r#"--!strict
+local ui = require("@perigee/std")
+local system = require("@perigee/system")
+
+return function()
+    ui.spawn(function()
+        local ok, err = pcall(function()
+            return ui.await(system.open_app_settings({ page = "notifications" }))
+        end)
+        ui.await(system.copy_text({ text = `{ok} {err.code}` }))
+    end)
+    return ui.Show({ when = function() return false end, render = function() error("unreachable") end })
+end
+"#;
+    let grants = ["system.open", "system.clipboard.write"];
+    let plugin = SystemPlugin::builder(mock.clone()).build();
+    let (mut engine, _, _) = host::start(plugin, source, &grants, true);
+    for _ in 0..200_000 {
+        engine.settle();
+        if mock.last_copied_text().is_some() {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        mock.last_copied_text().as_deref(),
+        Some("false unavailable")
+    );
+    let opened =
+        |call: &RecordedSystemCall| matches!(call, RecordedSystemCall::OpenAppSettings { .. });
+    assert!(!mock.recorded_calls().iter().any(opened));
 }

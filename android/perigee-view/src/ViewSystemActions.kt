@@ -31,6 +31,7 @@ import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
 import android.provider.MediaStore
+import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.autofill.AutofillManager
 import java.io.File
@@ -182,6 +183,25 @@ class AndroidSystemActions(
                 activity.startActivity(intent)
                 true
             }.getOrDefault(false)
+        }
+    }
+
+    /**
+     * Opens one of this app's own OS settings pages (`"details"`, `"notifications"`, or
+     * `"promoted_notifications"`), falling back to `"details"` when a narrower page isn't
+     * available.
+     */
+    @JvmOverloads
+    fun openAppSettings(page: String = "details"): Boolean {
+        val intents = buildAppSettingsIntents(activity.packageName, page)
+        return runOnUiAndWait {
+            if (activity.isFinishing || activity.isDestroyed) return@runOnUiAndWait false
+            for (intent in intents) {
+                if (runCatching { activity.startActivity(intent); true }.getOrDefault(false)) {
+                    return@runOnUiAndWait true
+                }
+            }
+            false
         }
     }
 
@@ -541,6 +561,12 @@ class AndroidSystemActions(
         }
     }
 
+    internal data class AppSettingsTarget(
+        val action: String,
+        val packageUri: String? = null,
+        val packageExtra: String? = null,
+    )
+
     companion object {
         private val printIoExecutor = Executors.newSingleThreadExecutor { runnable ->
             Thread(runnable, "perigee-print-io").apply { isDaemon = true }
@@ -684,6 +710,60 @@ class AndroidSystemActions(
                 if (inApp) {
                     val extras = Bundle().apply { putBinder(EXTRA_CUSTOM_TABS_SESSION, null) }
                     putExtras(extras)
+                }
+            }
+        }
+
+        /**
+         * Pure target descriptor list for [page] (`"details"`, `"notifications"`, or
+         * `"promoted_notifications"`), ending in `ACTION_APPLICATION_DETAILS_SETTINGS`.
+         */
+        internal fun resolveAppSettingsTargets(
+            packageName: String,
+            page: String,
+            sdkInt: Int = Build.VERSION.SDK_INT,
+        ): List<AppSettingsTarget> {
+            val details = AppSettingsTarget(
+                action = Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                packageUri = "package:$packageName",
+            )
+            return when (page) {
+                "notifications" -> listOf(
+                    AppSettingsTarget(
+                        action = Settings.ACTION_APP_NOTIFICATION_SETTINGS,
+                        packageExtra = packageName,
+                    ),
+                    details,
+                )
+                "promoted_notifications" -> if (sdkInt >= 36) {
+                    listOf(
+                        AppSettingsTarget(
+                            action = Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS,
+                            packageExtra = packageName,
+                        ),
+                        details,
+                    )
+                } else {
+                    listOf(details)
+                }
+                else -> listOf(details)
+            }
+        }
+
+        /**
+         * Ordered settings intents for [page] (`"details"`, `"notifications"`, or
+         * `"promoted_notifications"`), ending in `ACTION_APPLICATION_DETAILS_SETTINGS` as fallback.
+         */
+        internal fun buildAppSettingsIntents(
+            packageName: String,
+            page: String,
+            sdkInt: Int = Build.VERSION.SDK_INT,
+        ): List<Intent> = resolveAppSettingsTargets(packageName, page, sdkInt).map { target ->
+            if (target.packageUri != null) {
+                Intent(target.action, Uri.fromParts("package", packageName, null))
+            } else {
+                Intent(target.action).apply {
+                    target.packageExtra?.let { putExtra(Settings.EXTRA_APP_PACKAGE, it) }
                 }
             }
         }

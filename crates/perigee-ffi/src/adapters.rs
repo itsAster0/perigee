@@ -8,8 +8,8 @@ macro_rules! platform_system {
         pub mod platform_system {
             use perigee_ffi::{PerigeeHostError, export};
             use perigee_plugin_system::{
-                DeviceOwnerAuthStatus, HapticKind, SavedCredential, SystemActionError,
-                SystemActions,
+                AppSettingsPage, DeviceOwnerAuthStatus, HapticKind, SavedCredential,
+                SystemActionError, SystemActions,
             };
             use perigee_sdk::{CancelFlag, FileExporter, FileStoreError, ResolvedFile};
             use std::sync::Arc;
@@ -38,6 +38,10 @@ macro_rules! platform_system {
                 ) -> Result<bool, PerigeeHostError>;
 
                 fn open_url(&self, url: String, in_app: bool) -> Result<bool, PerigeeHostError>;
+
+                /// Opens one of this app's own OS settings pages (`details`, `notifications`, or
+                /// `promoted_notifications`), falling back to `details`.
+                fn open_app_settings(&self, page: String) -> Result<bool, PerigeeHostError>;
 
                 fn export_file(&self, file: PlatformFile) -> Result<bool, PerigeeHostError>;
 
@@ -158,6 +162,19 @@ macro_rules! platform_system {
                         return Err(SystemActionError::Cancelled);
                     }
                     self.0.open_url(url.to_owned(), in_app).map_err(host_failed)
+                }
+
+                fn open_app_settings(
+                    &self,
+                    page: AppSettingsPage,
+                    cancel: &CancelFlag,
+                ) -> Result<bool, SystemActionError> {
+                    if cancel.is_cancelled() {
+                        return Err(SystemActionError::Cancelled);
+                    }
+                    self.0
+                        .open_app_settings(page.as_str().to_owned())
+                        .map_err(host_failed)
                 }
 
                 fn haptic(&self, kind: HapticKind) -> bool {
@@ -519,7 +536,9 @@ macro_rules! platform_notifications {
                 EventSignal, Frame, FrameSet, Notifications,
                 modules::notifications::{
                     ChannelArgs, DrainEventsResult, DrainEventsResultItem, PostArgs,
-                    PostArgsActions, PostArgsActionsKind, PostArgsProgress, PromotedStatusResult,
+                    PostArgsActions, PostArgsActionsKind, PostArgsBodyToneTone, PostArgsProgress,
+                    PostArgsProgressPointTones, PostArgsProgressSegmentTones,
+                    PostArgsTitleToneTone, PromotedStatusResult,
                 },
             };
             use perigee_types::ModuleFault;
@@ -533,6 +552,8 @@ macro_rules! platform_notifications {
                 pub channel: String,
                 pub title: String,
                 pub body: String,
+                pub title_tone: Option<LocalNotificationTone>,
+                pub body_tone: Option<LocalNotificationTone>,
                 pub at_ms: i64,
                 pub route: String,
                 pub keys: Vec<String>,
@@ -549,6 +570,15 @@ macro_rules! platform_notifications {
                 pub progress: Option<LocalNotificationProgress>,
                 pub actions: Vec<LocalNotificationAction>,
             }
+            /// Semantic colour span over `title` or `body`. `start` and `end` are 0-based UTF-16
+            /// code unit offsets ready for platform text spans.
+            #[boltffi::data]
+            #[derive(Clone, Debug, PartialEq, Eq)]
+            pub struct LocalNotificationTone {
+                pub start: i32,
+                pub end: i32,
+                pub tone: String,
+            }
             /// A bar from 0 to `max`. With `to_ms` set, the host derives `value` from the time.
             /// Without a value, a time or `indeterminate` there is no bar.
             #[boltffi::data]
@@ -560,7 +590,9 @@ macro_rules! platform_notifications {
                 pub from_ms: i64,
                 pub to_ms: i64,
                 pub segments: Vec<i32>,
+                pub segment_tones: Vec<String>,
                 pub points: Vec<i32>,
+                pub point_tones: Vec<String>,
                 pub promoted: bool,
             }
             /// An event button has no route. Its press is stored, and the app stays closed.
@@ -644,6 +676,36 @@ macro_rules! platform_notifications {
                     _ => ModuleFault::unavailable("notifications unavailable"),
                 }
             }
+            /// Turns the byte positions of a span into UTF-16 offsets. `to` is inclusive.
+            fn tone(text: &str, from: i64, to: i64, tone: &str) -> LocalNotificationTone {
+                let units = |bytes: i64| {
+                    let end = usize::try_from(bytes).unwrap_or_default();
+                    text.get(..end).unwrap_or(text).encode_utf16().count() as i32
+                };
+                LocalNotificationTone {
+                    start: units(from - 1),
+                    end: units(to),
+                    tone: tone.into(),
+                }
+            }
+            fn segment_tone_name(t: PostArgsProgressSegmentTones) -> String {
+                match t {
+                    PostArgsProgressSegmentTones::None => String::new(),
+                    PostArgsProgressSegmentTones::Info => "info".into(),
+                    PostArgsProgressSegmentTones::Safe => "safe".into(),
+                    PostArgsProgressSegmentTones::Caution => "caution".into(),
+                    PostArgsProgressSegmentTones::Danger => "danger".into(),
+                }
+            }
+            fn point_tone_name(t: PostArgsProgressPointTones) -> String {
+                match t {
+                    PostArgsProgressPointTones::None => String::new(),
+                    PostArgsProgressPointTones::Info => "info".into(),
+                    PostArgsProgressPointTones::Safe => "safe".into(),
+                    PostArgsProgressPointTones::Caution => "caution".into(),
+                    PostArgsProgressPointTones::Danger => "danger".into(),
+                }
+            }
             fn progress(p: PostArgsProgress) -> LocalNotificationProgress {
                 let whole = |list: Option<Vec<f64>>| {
                     list.unwrap_or_default()
@@ -658,7 +720,19 @@ macro_rules! platform_notifications {
                     from_ms: p.from_ms.unwrap_or_default() as i64,
                     to_ms: p.to_ms.unwrap_or_default() as i64,
                     segments: whole(p.segments),
+                    segment_tones: p
+                        .segment_tones
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(segment_tone_name)
+                        .collect(),
                     points: whole(p.points),
+                    point_tones: p
+                        .point_tones
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(point_tone_name)
+                        .collect(),
                     promoted: p.promoted.unwrap_or_default(),
                 }
             }
@@ -673,12 +747,32 @@ macro_rules! platform_notifications {
                 }
             }
             fn local(a: PostArgs) -> LocalNotification {
+                let title_tone = a.title_tone.map(|t| {
+                    let name = match t.tone {
+                        PostArgsTitleToneTone::Info => "info",
+                        PostArgsTitleToneTone::Safe => "safe",
+                        PostArgsTitleToneTone::Caution => "caution",
+                        PostArgsTitleToneTone::Danger => "danger",
+                    };
+                    tone(&a.title, t.from, t.to, name)
+                });
+                let body_tone = a.body_tone.map(|t| {
+                    let name = match t.tone {
+                        PostArgsBodyToneTone::Info => "info",
+                        PostArgsBodyToneTone::Safe => "safe",
+                        PostArgsBodyToneTone::Caution => "caution",
+                        PostArgsBodyToneTone::Danger => "danger",
+                    };
+                    tone(&a.body, t.from, t.to, name)
+                });
                 let (keys, values) = a.params.unwrap_or_default().into_iter().unzip();
                 LocalNotification {
                     id: a.id,
                     channel: a.channel,
                     title: a.title,
                     body: a.body,
+                    title_tone,
+                    body_tone,
                     at_ms: a.at_ms.unwrap_or_default() as i64,
                     route: a.route.unwrap_or_default(),
                     keys,
