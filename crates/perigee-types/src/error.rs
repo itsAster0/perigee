@@ -16,11 +16,12 @@ pub enum FaultCode {
     Cancelled,
     Deadline,
     Unavailable,
+    Unsupported,
     Internal,
 }
 
 impl FaultCode {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 13] = [
         Self::Script,
         Self::InvalidProp,
         Self::InvalidChild,
@@ -32,6 +33,7 @@ impl FaultCode {
         Self::Cancelled,
         Self::Deadline,
         Self::Unavailable,
+        Self::Unsupported,
         Self::Internal,
     ];
 
@@ -53,6 +55,7 @@ impl FaultCode {
             Self::Cancelled => "cancelled",
             Self::Deadline => "deadline",
             Self::Unavailable => "unavailable",
+            Self::Unsupported => "unsupported",
             Self::Internal => "internal",
         }
     }
@@ -199,6 +202,11 @@ impl ModuleFault {
 
     pub const fn unavailable(detail: &'static str) -> Self {
         Self::new(FaultCode::Unavailable, detail)
+    }
+
+    /// This platform or OS version never offers it, so asking again is pointless.
+    pub const fn unsupported(detail: &'static str) -> Self {
+        Self::new(FaultCode::Unsupported, detail)
     }
 
     pub const fn internal(detail: &'static str) -> Self {

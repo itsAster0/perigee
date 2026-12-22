@@ -206,6 +206,74 @@ once. A crash after that loses it. The host keeps the newest 64. Jobs can
 drain them too. Tests can use `testing::FakeNotifications` from the plugin,
 which acts out taps and presses.
 
+## Timed Do Not Disturb
+
+Select `crates/perigee-plugin-dnd`, add it and `perigee-types` to the bridge,
+invoke `perigee_ffi::platform_dnd!()` and accept
+`Arc<dyn platform_dnd::PlatformDnd>` as `dnd`. Register
+`DndPlugin::new(Arc::new(platform_dnd::HostDnd(dnd)))`. Declare `@perigee/dnd`
+1.0 and grant `dnd.use` to the intended pack only.
+
+```lua
+local status = ui.await(dnd.status())
+if status.supported and not status.granted then
+    ui.await(dnd.open_access_settings())
+end
+local saved = ui.await(dnd.set_rule({
+    name = "Classes",
+    trigger_description = "During classes",
+    windows = { { from_ms = starts, to_ms = ends, label = "Maths" } },
+}))
+```
+
+- Times are Unix milliseconds and `to_ms` is excluded. A schedule holds up to
+  256 windows. The name allows 128 bytes, the description 256 and each label 128.
+- `set_rule` replaces the whole schedule. It returns false and keeps the old one
+  without access. Windows that overlap or touch act as one, so Do Not Disturb
+  stays on until the last of them ends. Android shows the label of the window
+  that was open when it last checked.
+- A rule that the user turned off stays off, and `set_rule` still returns true.
+  If the user turns it back on, it resumes at the next start or end.
+- `open_access_settings` needs a UI context. Read `status()` again when
+  `app_state()` returns to `"active"`.
+- Withdrawing access in the settings deletes the rule. Call `set_rule` again once
+  `granted` returns. Also call it on launch, because Android drops alarms after a
+  force stop or when the user withdraws exact alarms.
+- iOS and Android 9 report `supported = false`. Every other call then raises an
+  `unsupported` fault.
+
+Android apps include `perigee-dnd` and the optional `HostDnd.kt`. Pass
+`HostDnd(AndroidDnd(application, MainActivity::class.java))`. Android opens that
+activity from the rule's settings. Add these to the manifest:
+
+```xml
+<uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY"/>
+<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+```
+
+Under application add the receiver. It handles its own alarm and re-arms after
+the listed events, without starting an engine:
+
+```xml
+<receiver android:name="dev.perigee.dnd.PerigeeDndReceiver" android:exported="false">
+    <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED"/>
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+        <action android:name="android.intent.action.TIME_SET"/>
+        <action android:name="android.intent.action.TIMEZONE_CHANGED"/>
+    </intent-filter>
+</receiver>
+```
+
+One alarm waits for the next start or end, and none after the last. It is inexact,
+so a change can come some minutes late. It is exact if the app already holds an
+exact alarm permission. The adapter never asks for one.
+
+iOS apps link `PerigeeDnd` and include `HostDnd.swift`. No app can switch a Focus.
+
+In tests, `testing::FakeDndActions` acts out access and the user's switch. Ask it
+`is_active_at(ms)`, `active_label_at(ms)` or `next_transition_after(ms)`.
+
 ## Background jobs
 
 Select `crates/perigee-plugin-background`, add it, `perigee-types` and

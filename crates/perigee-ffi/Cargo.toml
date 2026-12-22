@@ -30,3 +30,4 @@ perigee-plugin-system = { path = "../perigee-plugin-system" }
 perigee-plugin-documents = { path = "../perigee-plugin-documents" }
 perigee-plugin-notifications = { path = "../perigee-plugin-notifications" }
 perigee-plugin-background = { path = "../perigee-plugin-background" }
+perigee-plugin-dnd = { path = "../perigee-plugin-dnd" }

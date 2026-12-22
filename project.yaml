@@ -4,6 +4,7 @@ modules:
   - android/perigee-background
   - android/perigee-boltffi
   - android/perigee-compose
+  - android/perigee-dnd
   - android/perigee-notifications
   - android/perigee-view
   - samples/cards/android

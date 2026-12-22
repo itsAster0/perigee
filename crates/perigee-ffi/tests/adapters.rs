@@ -105,3 +105,48 @@ fn a_clipboard_read_reaches_the_host_unless_it_was_cancelled() {
 perigee_ffi::platform_notifications!();
 
 perigee_ffi::platform_background!();
+
+perigee_ffi::platform_dnd!();
+
+#[test]
+fn a_dnd_schedule_reaches_the_host_and_a_failure_is_unavailable() {
+    use perigee_ffi::PerigeeHostError;
+    use perigee_plugin_dnd::{
+        DndActions,
+        modules::dnd::{SetRuleArgs, SetRuleArgsWindows},
+    };
+    use perigee_types::ModuleFault;
+    use platform_dnd::{HostDnd, PlatformDnd, PlatformDndStatus, PlatformDndWindow};
+
+    struct Host;
+    #[rustfmt::skip]
+    impl PlatformDnd for Host {
+        fn status(&self) -> Result<PlatformDndStatus, PerigeeHostError> {
+            Ok(PlatformDndStatus { supported: true, granted: false })
+        }
+        fn open_access_settings(&self) -> Result<bool, PerigeeHostError> { Ok(true) }
+        fn set_rule(&self, name: String, trigger: String, windows: Vec<PlatformDndWindow>) -> Result<bool, PerigeeHostError> {
+            assert_eq!((&*name, &*trigger), ("Classes", "In class"));
+            let [only] = &windows[..] else { panic!("one window") };
+            assert_eq!((only.from_ms, only.to_ms, &*only.label), (1_800_000_000_000, 1_800_000_000_001, "Maths"));
+            Ok(true)
+        }
+        fn remove_rule(&self) -> Result<bool, PerigeeHostError> { Err(PerigeeHostError::Unavailable) }
+    }
+    let host = HostDnd(std::sync::Arc::new(Host));
+    let status = host.status().unwrap();
+    assert!(status.supported && !status.granted);
+    assert_eq!(host.open_access_settings(), Ok(true));
+    let args = SetRuleArgs {
+        name: "Classes".into(),
+        trigger_description: "In class".into(),
+        windows: vec![SetRuleArgsWindows {
+            from_ms: 1_800_000_000_000.0,
+            to_ms: 1_800_000_000_001.0,
+            label: "Maths".into(),
+        }],
+    };
+    assert_eq!(host.set_rule(args), Ok(true));
+    let fault = ModuleFault::unavailable("Do Not Disturb unavailable");
+    assert_eq!(host.remove_rule(), Err(fault));
+}

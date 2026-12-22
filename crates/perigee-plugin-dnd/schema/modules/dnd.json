@@ -1,0 +1,68 @@
+{
+  "module": "@perigee/dnd",
+  "version": "1.0",
+  "doc": "Timed Do Not Disturb",
+  "grants": [
+    "dnd.use"
+  ],
+  "limits": {
+    "max_arg_bytes": 65536,
+    "max_result_bytes": 1024,
+    "default_timeout_ms": 35000
+  },
+  "ops": [
+    {
+      "id": 1,
+      "name": "status",
+      "mode": "async",
+      "grants": [],
+      "doc": "Tells whether the device has app-owned rules and the user gave this app access to them.",
+      "args": {},
+      "result": {
+        "record": {
+          "supported": "bool",
+          "granted": "bool"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "open_access_settings",
+      "mode": "async",
+      "grants": [],
+      "doc": "Opens the system screen that gives access. False if there is none. Needs a UI context.",
+      "args": {},
+      "result": "bool"
+    },
+    {
+      "id": 3,
+      "name": "set_rule",
+      "mode": "async",
+      "grants": [],
+      "doc": "Replaces the whole schedule. Times are Unix milliseconds, and to_ms is excluded. False without access. A rule that the user turned off stays off.",
+      "args": {
+        "name": "string",
+        "trigger_description": "string",
+        "windows": {
+          "list": {
+            "record": {
+              "from_ms": "number",
+              "to_ms": "number",
+              "label": "string"
+            }
+          }
+        }
+      },
+      "result": "bool"
+    },
+    {
+      "id": 4,
+      "name": "remove_rule",
+      "mode": "async",
+      "grants": [],
+      "doc": "Removes this app's rule and its schedule.",
+      "args": {},
+      "result": "bool"
+    }
+  ]
+}

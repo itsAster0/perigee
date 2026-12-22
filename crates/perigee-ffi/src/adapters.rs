@@ -931,3 +931,81 @@ macro_rules! platform_background {
         }
     };
 }
+
+/// Select one app-owned Do Not Disturb rule in the app bridge.
+#[macro_export]
+macro_rules! platform_dnd {
+    () => {
+        pub mod platform_dnd {
+            use perigee_ffi::{PerigeeHostError, export};
+            use perigee_plugin_dnd::{
+                DndActions,
+                modules::dnd::{SetRuleArgs, StatusResult},
+            };
+            use perigee_types::ModuleFault;
+            use std::sync::Arc;
+
+            #[boltffi::data]
+            #[derive(Clone, Copy)]
+            pub struct PlatformDndStatus {
+                pub supported: bool,
+                pub granted: bool,
+            }
+            /// `to_ms` is excluded. Windows may overlap and come in any order.
+            #[boltffi::data]
+            #[derive(Clone)]
+            pub struct PlatformDndWindow {
+                pub from_ms: i64,
+                pub to_ms: i64,
+                pub label: String,
+            }
+            /// A host without support only needs a working `status`.
+            #[export]
+            pub trait PlatformDnd: Send + Sync {
+                fn status(&self) -> Result<PlatformDndStatus, PerigeeHostError>;
+                fn open_access_settings(&self) -> Result<bool, PerigeeHostError>;
+                fn set_rule(
+                    &self,
+                    name: String,
+                    trigger_description: String,
+                    windows: Vec<PlatformDndWindow>,
+                ) -> Result<bool, PerigeeHostError>;
+                fn remove_rule(&self) -> Result<bool, PerigeeHostError>;
+            }
+
+            pub struct HostDnd(pub Arc<dyn PlatformDnd>);
+            fn unavailable(_: PerigeeHostError) -> ModuleFault {
+                ModuleFault::unavailable("Do Not Disturb unavailable")
+            }
+            impl DndActions for HostDnd {
+                fn status(&self) -> Result<StatusResult, ModuleFault> {
+                    let status = self.0.status().map_err(unavailable)?;
+                    Ok(StatusResult {
+                        supported: status.supported,
+                        granted: status.granted,
+                    })
+                }
+                fn open_access_settings(&self) -> Result<bool, ModuleFault> {
+                    self.0.open_access_settings().map_err(unavailable)
+                }
+                fn set_rule(&self, a: SetRuleArgs) -> Result<bool, ModuleFault> {
+                    let windows = a
+                        .windows
+                        .into_iter()
+                        .map(|w| PlatformDndWindow {
+                            from_ms: w.from_ms as i64,
+                            to_ms: w.to_ms as i64,
+                            label: w.label,
+                        })
+                        .collect();
+                    self.0
+                        .set_rule(a.name, a.trigger_description, windows)
+                        .map_err(unavailable)
+                }
+                fn remove_rule(&self) -> Result<bool, ModuleFault> {
+                    self.0.remove_rule().map_err(unavailable)
+                }
+            }
+        }
+    };
+}

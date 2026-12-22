@@ -643,6 +643,7 @@ dependencies = [
  "perigee-ffi",
  "perigee-pack",
  "perigee-plugin-background",
+ "perigee-plugin-dnd",
  "perigee-plugin-documents",
  "perigee-plugin-http",
  "perigee-plugin-notifications",
@@ -693,6 +694,19 @@ dependencies = [
 
 [[package]]
 name = "perigee-plugin-background"
+version = "0.0.0"
+dependencies = [
+ "perigee-builtins",
+ "perigee-core",
+ "perigee-luau",
+ "perigee-pack",
+ "perigee-sdk",
+ "perigee-test",
+ "perigee-types",
+]
+
+[[package]]
+name = "perigee-plugin-dnd"
 version = "0.0.0"
 dependencies = [
  "perigee-builtins",
