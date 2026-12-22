@@ -308,10 +308,12 @@ pub enum ColorRole {
     AccentContainer = 12,
     SecondaryContainer = 13,
     TertiaryContainer = 14,
+    SurfaceVariant = 15,
+    OutlineVariant = 16,
 }
 
 impl ColorRole {
-    pub const ALL: [(&'static str, Self); 14] = [
+    pub const ALL: [(&'static str, Self); 16] = [
         ("surface", Self::Surface),
         ("accent", Self::Accent),
         ("critical", Self::Critical),
@@ -326,6 +328,8 @@ impl ColorRole {
         ("accent_container", Self::AccentContainer),
         ("secondary_container", Self::SecondaryContainer),
         ("tertiary_container", Self::TertiaryContainer),
+        ("surface_variant", Self::SurfaceVariant),
+        ("outline_variant", Self::OutlineVariant),
     ];
 }
 

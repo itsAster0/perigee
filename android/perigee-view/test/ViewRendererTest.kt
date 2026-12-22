@@ -1753,8 +1753,15 @@ class ViewRendererTest {
             val xs = outline.points.filterIndexed { i, _ -> i % 2 == 0 }
             val ys = outline.points.filterIndexed { i, _ -> i % 2 == 1 }
             assertTrue(xs.min() >= -1e-3f && ys.min() >= -1e-3f && xs.max() <= 1.001f && ys.max() <= 1.001f, "normalized to the unit square")
-            assertEquals(1f, maxOf(xs.max() - xs.min(), ys.max() - ys.min()), 0.01f)
+            // RoundedPolygon.normalized() uses the cubic control-point box (`calculateBounds(approximate = true)`),
+            // so rounded curves sit slightly inside [0, 1] rather than touching 1.000.
+            val span = maxOf(xs.max() - xs.min(), ys.max() - ys.min())
+            assertTrue(span in 0.85f..1.001f, "control-point normalized span=$span out of expected range")
         }
+        val cookie9Xs = shapes.Cookie9Sided.points.filterIndexed { i, _ -> i % 2 == 0 }
+        val cookie9Ys = shapes.Cookie9Sided.points.filterIndexed { i, _ -> i % 2 == 1 }
+        val cookie9Span = maxOf(cookie9Xs.max() - cookie9Xs.min(), cookie9Ys.max() - cookie9Ys.min())
+        assertTrue(cookie9Span in 0.955f..0.980f, "Cookie9Sided curve should sit ~2.5-4% inside control-point box, got $cookie9Span")
         assertEquals(9, lobes(shapes.Cookie9Sided))
         assertEquals(7, lobes(shapes.Cookie7Sided))
         assertEquals(8, lobes(shapes.Sunny))
@@ -2511,6 +2518,42 @@ class ViewRendererTest {
             bottomInsetPx = 24,
         )
         assertEquals(PxRect(0, 60, 400, 816), fitOverflowScroll)
+
+        // M3 Expressive pull-to-refresh fraction: linear 0..1 up to 80dp threshold, damped overshoot above.
+        assertEquals(0f, computePullToRefreshFraction(0f, 80f), 0.001f)
+        assertEquals(0.5f, computePullToRefreshFraction(40f, 80f), 0.001f)
+        assertEquals(1f, computePullToRefreshFraction(80f, 80f), 0.001f)
+        val overshoot = computePullToRefreshFraction(160f, 80f)
+        assertTrue(overshoot > 1f && overshoot < 1.5f, "expected damped overshoot, got $overshoot")
+        assertEquals(56f, computePullToRefreshIndicatorCenterY(0f, 1f, 80f, 24f), 0.001f)
+
+        // Explicit `surface_variant` and `outline_variant` overrides flow into Material3ColorTokens
+        // without hijacking `outline.ink`.
+        val svTheme = ViewTheme.root { ViewPalette.Light }.nested(
+            listOf(
+                mapOf(
+                    ColorRole.Outline to ColorPair(fill = lit(0xFF79747E.toInt()), ink = lit(0xFF111111.toInt())),
+                    ColorRole.OutlineVariant to ColorPair(fill = lit(0xFFCAC4D0.toInt()), ink = lit(0xFF1D1B20.toInt())),
+                    ColorRole.SurfaceVariant to ColorPair(fill = lit(0xFFE7E0EC.toInt()), ink = lit(0xFF49454F.toInt())),
+                ),
+            ),
+        )
+        val svTokens = Material3ColorTokens.resolve(svTheme)
+        assertEquals(0xFFCAC4D0.toInt(), svTokens.outlineVariant)
+        assertEquals(0xFF49454F.toInt(), svTokens.onSurfaceVariant)
+
+        // Inline filled icon path variant splitting (`outline::filled` and `outline::fill::filled`).
+        assertTrue(ViewVectorIcons.hasInlineFilledVariant("M0 0L10 10::M0 0L10 10Z"))
+        assertFalse(ViewVectorIcons.hasInlineFilledVariant("M0 0L10 10"))
+        assertEquals("M0 0L10 10" to false, ViewVectorIcons.splitInlineSvgPath("M0 0L10 10::M0 0L10 10Z", filled = false))
+        assertEquals("M0 0L10 10Z" to false, ViewVectorIcons.splitInlineSvgPath("M0 0L10 10::M0 0L10 10Z", filled = true))
+        assertEquals("M0 0L10 10Z" to true, ViewVectorIcons.splitInlineSvgPath("M0 0L10 10::fill::M0 0L10 10Z", filled = true))
+
+        // Every verbatim Lucide built-in icon parses into non-empty vector commands.
+        for ((iconName, pathData) in ViewVectorIcons.builtinLucideSvgPathsForTest) {
+            val cmds = parseSvgPathCommands(pathData)
+            assertTrue(cmds.isNotEmpty(), "empty Lucide path for $iconName")
+        }
 
         // Back dispatcher LIFO + single active-state bridge dismisses ONLY the topmost sheet
         // (whether nested or two open siblings), leaving earlier open sheets untouched.

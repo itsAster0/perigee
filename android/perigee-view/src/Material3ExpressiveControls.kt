@@ -543,15 +543,22 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
         pillRect.set(capsule.left, capsule.top, capsule.right, capsule.bottom)
         val pillR = capsule.height / 2f
 
-        // Blurred 10dp elevation shadow + translucent elevated tonal container floating capsule.
+        // Two-layer Android RenderNode 10dp elevation shadow (ambient halo + lower spot/key shadow)
+        // beneath the translucent elevated tonal floating capsule.
         val effectiveDark = theme.isEffectiveDark()
-        val shadowAlpha = if (effectiveDark) 0.42f else 0.18f
         barPaint.color = argbWithAlpha(tokens.surfaceContainerHigh, 0.96f)
         barPaint.setShadowLayer(
-            10f * hostDensity,
+            18f * hostDensity,
             0f,
-            3f * hostDensity,
-            argbWithAlpha(0xFF000000.toInt(), shadowAlpha),
+            2f * hostDensity,
+            argbWithAlpha(0xFF000000.toInt(), if (effectiveDark) 0.28f else 0.10f),
+        )
+        canvas.drawRoundRect(pillRect, pillR, pillR, barPaint)
+        barPaint.setShadowLayer(
+            14f * hostDensity,
+            0f,
+            8f * hostDensity,
+            argbWithAlpha(0xFF000000.toInt(), if (effectiveDark) 0.42f else 0.20f),
         )
         canvas.drawRoundRect(pillRect, pillR, pillR, barPaint)
         barPaint.clearShadowLayer()
@@ -646,6 +653,7 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
                 val iconCy = stackTop + baseIconBox * 0.5f
                 val drawIconSize = if (selected) baseIconBox * 1.07f else baseIconBox
                 if (iconPathData.isNotEmpty()) {
+                    val hasCustomFilled = ViewVectorIcons.hasInlineFilledVariant(iconPathData)
                     ViewVectorIcons.drawSvgPath(
                         canvas = canvas,
                         svgPathData = iconPathData,
@@ -653,7 +661,7 @@ class Material3TabsView(context: Context) : PerigeeCanvasGroup(context) {
                         cy = iconCy,
                         sizePx = drawIconSize,
                         color = ink,
-                        filled = false,
+                        filled = selected && hasCustomFilled,
                         paint = iconPaint,
                         path = iconPath,
                     )
@@ -1277,7 +1285,7 @@ class Material3SegmentedView(context: Context) : PerigeeSegmentedView(context) {
             rectF.set(left, top, left + segW, bottom)
             segmentPath.reset()
             segmentPath.addRoundRect(rectF, radii, Path.Direction.CW)
-            segmentPaint.color = argbWithAlpha(tokens.surfaceContainerHigh, fade)
+            segmentPaint.color = argbWithAlpha(tokens.surfaceContainer, fade)
             canvas.drawPath(segmentPath, segmentPaint)
         }
 
@@ -1317,7 +1325,7 @@ class Material3SegmentedView(context: Context) : PerigeeSegmentedView(context) {
             val left = lefts[visualIdx]
             val segW = widths[visualIdx]
             val cx = left + segW / 2f
-            val ink = argbWithAlpha(if (isSelected) tokens.onPrimary else tokens.onSurface, fade)
+            val ink = argbWithAlpha(if (isSelected) tokens.onPrimary else tokens.onSurfaceVariant, fade)
             val customIcon = segIcons.getOrNull(i).orEmpty()
             val customIconPath = segIconPaths.getOrNull(i).orEmpty()
             val showCustomIcon = (customIcon.isNotEmpty() || customIconPath.isNotEmpty()) && segW >= 56f * hostDensity

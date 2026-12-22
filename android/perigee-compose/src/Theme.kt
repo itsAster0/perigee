@@ -76,6 +76,12 @@ data class HostPalette(
         } else {
             if (dark) Color(0xFFFFD8E4) else Color(0xFF633B48)
         }
+        ColorRole.SurfaceVariant -> if (part == ColorPart.Fill) {
+            if (dark) Color(0xFF49454F) else Color(0xFFE7E0EC)
+        } else {
+            surfaceInk.copy(alpha = 0.72f)
+        }
+        ColorRole.OutlineVariant -> if (part == ColorPart.Fill) outline.copy(alpha = 0.42f) else surfaceInk
     }
 }
 

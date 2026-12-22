@@ -515,6 +515,25 @@ internal object ViewVectorIcons {
         return key in FILLED_VARIANT_NAMES
     }
 
+    fun hasInlineFilledVariant(svgPathData: String): Boolean =
+        svgPathData.contains("::")
+
+    internal fun splitInlineSvgPath(svgPathData: String, filled: Boolean): Pair<String, Boolean> {
+        val fillMarker = svgPathData.indexOf("::fill::")
+        if (fillMarker >= 0) {
+            val outline = svgPathData.substring(0, fillMarker).trim()
+            val solid = svgPathData.substring(fillMarker + 8).trim()
+            return if (filled && solid.isNotEmpty()) solid to true else outline to false
+        }
+        val sep = svgPathData.indexOf("::")
+        if (sep >= 0) {
+            val outline = svgPathData.substring(0, sep).trim()
+            val variant = svgPathData.substring(sep + 2).trim()
+            return (if (filled && variant.isNotEmpty()) variant else outline) to false
+        }
+        return svgPathData.trim() to false
+    }
+
     fun drawSvgPath(
         canvas: Canvas,
         svgPathData: String,
@@ -528,13 +547,15 @@ internal object ViewVectorIcons {
         viewBoxSize: Float = 24f,
     ) {
         if (sizePx <= 0f || svgPathData.isBlank()) return
+        val (chosenData, fillOnly) = splitInlineSvgPath(svgPathData, filled)
+        if (chosenData.isBlank()) return
         if (inlinePathCache.size > 256) inlinePathCache.clear()
-        val cmds = inlinePathCache.getOrPut(svgPathData) { parseSvgPathCommands(svgPathData) }
+        val cmds = inlinePathCache.getOrPut(chosenData) { parseSvgPathCommands(chosenData) }
         if (cmds.isEmpty()) return
         val s = sizePx / viewBoxSize.coerceAtLeast(1f)
         val ox = cx - sizePx * 0.5f
         val oy = cy - sizePx * 0.5f
-        val strokeW = (1.9f * (sizePx / 24f)).coerceAtLeast(1.4f)
+        val strokeW = (2.0f * (sizePx / 24f)).coerceAtLeast(1.4f)
         paint.color = color
         paint.strokeWidth = strokeW
         paint.strokeCap = Paint.Cap.ROUND
@@ -555,7 +576,11 @@ internal object ViewVectorIcons {
                 SvgPathCommand.Close -> path.close()
             }
         }
-        paint.style = if (filled) Paint.Style.FILL_AND_STROKE else Paint.Style.STROKE
+        paint.style = when {
+            fillOnly -> Paint.Style.FILL
+            filled -> Paint.Style.FILL_AND_STROKE
+            else -> Paint.Style.STROKE
+        }
         canvas.drawPath(path, paint)
         paint.style = Paint.Style.STROKE
     }
@@ -570,6 +595,98 @@ internal object ViewVectorIcons {
     )
 
     private val BUILTIN_LUCIDE_SVG_PATHS: Map<String, String> = mapOf(
+        "home" to "M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8 M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+        "calendar" to "M8 2v4 M16 2v4 M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M3 10h18",
+        "calendar-days" to "M8 2v4 M16 2v4 M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M3 10h18 M8 14h.01 M12 14h.01 M16 14h.01 M8 18h.01 M12 18h.01 M16 18h.01",
+        "calendar-clock" to "M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5 M16 2v4 M8 2v4 M3 10h5 M17.5 17.5 16 16.3V14 M22 16a6 6 0 1 1-12 0 6 6 0 0 1 12 0Z",
+        "calendar-minus" to "M16 19h6 M16 2v4 M21 15V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h8.5 M3 10h18 M8 2v4",
+        "calendar-off" to "M4.2 4.2A2 2 0 0 0 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 1.82-1.18 M21 15.5V6a2 2 0 0 0-2-2H9.5 M16 2v4 M3 10h7 M21 10h-5.5 M2 2l20 20",
+        "clock" to "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z M12 6v6l4 2",
+        "book-open" to "M12 7v14 M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z",
+        "book-open-text" to "M12 7v14 M16 12h2 M16 8h2 M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z M6 12h2 M6 8h2",
+        "bar-chart" to "M12 20V10 M18 20V4 M6 20v-4",
+        "chart-column" to "M3 3v16a2 2 0 0 0 2 2h16 M18 17V9 M13 17V5 M8 17v-3",
+        "columns-3" to "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z M9 3v18 M15 3v18",
+        "graduation-cap" to "M21.42 10.922a1 1 0 0 0-.019-1.838L12.83 5.18a2 2 0 0 0-1.66 0L2.6 9.08a1 1 0 0 0 0 1.832l8.57 3.908a2 2 0 0 0 1.66 0z M22 10v6 M6 12.5V16a6 3 0 0 0 12 0v-3.5",
+        "user" to "M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2 M16 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z",
+        "user-check" to "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z M16 11l2 2 4-4",
+        "users" to "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z M22 21v-2a4 4 0 0 0-3-3.87 M16 3.13a4 4 0 0 1 0 7.75",
+        "layout-grid" to "M4 3h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z M15 3h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Z M15 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1h-5a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1Z M4 14h5a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1Z",
+        "bell" to "M10.268 21a2 2 0 0 0 3.464 0 M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326",
+        "settings" to "M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z",
+        "search" to "M19 11a8 8 0 1 1-16 0 8 8 0 0 1 16 0Z M21 21l-4.3-4.3",
+        "filter" to "M22 3H2l8 9.46V19l4 2v-8.54L22 3z",
+        "sparkles" to "M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z M20 3v4 M22 5h-4 M4 17v2 M5 18H3",
+        "file-text" to "M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z M14 2v4a2 2 0 0 0 2 2h4 M10 9H8 M16 13H8 M16 17H8",
+        "files" to "M20 7h-3a2 2 0 0 1-2-2V2 M9 18a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h7l4 4v10a2 2 0 0 1-2 2Z M3 7.6v12.8A1.6 1.6 0 0 0 4.6 22h9.8",
+        "folder" to "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z",
+        "globe" to "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20 M2 12h20",
+        "mail" to "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M22 7l-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7",
+        "phone" to "M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z",
+        "lock" to "M5 11h14a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z M7 11V7a5 5 0 0 1 10 0v4",
+        "eye" to "M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0 M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z",
+        "eye-off" to "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49 M14.084 14.158a3 3 0 0 1-4.242-4.242 M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143 M2 2l20 20",
+        "check" to "M20 6 9 17l-5-5",
+        "x" to "M18 6 6 18 M6 6l12 12",
+        "plus" to "M5 12h14 M12 5v14",
+        "minus" to "M5 12h14",
+        "chevron-left" to "M15 18l-6-6 6-6",
+        "chevron-right" to "M9 18l6-6-6-6",
+        "chevron-down" to "M6 9l6 6 6-6",
+        "chevron-up" to "M18 15l-6-6-6 6",
+        "arrow-left" to "M12 19l-7-7 7-7 M19 12H5",
+        "arrow-right" to "M5 12h14 M12 5l7 7-7 7",
+        "undo-2" to "M9 14 4 9l5-5 M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11",
+        "refresh" to "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8 M3 3v5h5",
+        "rotate-ccw" to "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8 M3 3v5h5",
+        "history" to "M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8 M3 3v5h5 M12 7v5l4 2",
+        "sun" to "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z M12 2v2 M12 20v2 M4.93 4.93l1.41 1.41 M17.66 17.66l1.41 1.41 M2 12h2 M20 12h2 M6.34 17.66l-1.41 1.41 M19.07 4.93l-1.41 1.41",
+        "sun-medium" to "M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z M12 3v1 M12 20v1 M3 12h1 M20 12h1 M18.364 5.636l-.707.707 M6.343 17.657l-.707.707 M5.636 5.636l.707.707 M17.657 17.657l.707.707",
+        "moon" to "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z",
+        "coffee" to "M10 2v2 M14 2v2 M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1 M6 2v2",
+        "door-open" to "M13 4h3a2 2 0 0 1 2 2v14 M2 20h3 M13 20h9 M10 12v.01 M13 4.562v16.157a1 1 0 0 1-1.242.97L5 20V5.562a2 2 0 0 1 1.515-1.94l4-1A2 2 0 0 1 13 4.561Z",
+        "fingerprint" to "M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4 M14 13.12c0 2.38 0 6.38-1 8.88 M17.29 21.02c.12-.6.43-2.3.5-3.02 M2 12a10 10 0 0 1 18-6 M2 16h.01 M21.8 16c.2-2 .131-5.354 0-6 M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2 M8.65 22c.21-.66.45-1.32.57-2 M9 6.8a6 6 0 0 1 9 5.2v2",
+        "fingerprint-pattern" to "M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4 M14 13.12c0 2.38 0 6.38-1 8.88 M17.29 21.02c.12-.6.43-2.3.5-3.02 M2 12a10 10 0 0 1 18-6 M2 16h.01 M21.8 16c.2-2 .131-5.354 0-6 M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2 M8.65 22c.21-.66.45-1.32.57-2 M9 6.8a6 6 0 0 1 9 5.2v2",
+        "utensils" to "M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2 M7 2v20 M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7",
+        "calculator" to "M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z M8 6h8 M16 14v4 M16 10h.01 M12 10h.01 M8 10h.01 M12 14h.01 M8 14h.01 M12 18h.01 M8 18h.01",
+        "info" to "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z M12 16v-4 M12 8h.01",
+        "alert-circle" to "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z M12 8v4 M12 16h.01",
+        "triangle-alert" to "M21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3 M12 9v4 M12 17h.01",
+        "shield" to "M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z",
+        "palette" to "M14 6.5a.5.5 0 1 1-1 0 .5.5 0 0 1 1 0Z M18 10.5a.5.5 0 1 1-1 0 .5.5 0 0 1 1 0Z M9 7.5a.5.5 0 1 1-1 0 .5.5 0 0 1 1 0Z M7 12.5a.5.5 0 1 1-1 0 .5.5 0 0 1 1 0Z M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z",
+        "sliders" to "M4 21v-7 M4 10V3 M12 21v-9 M12 8V3 M20 21v-5 M20 12V3 M2 14h4 M10 8h4 M18 16h4",
+        "log-out" to "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4 M16 17l5-5-5-5 M21 12H9",
+        "external-link" to "M15 3h6v6 M10 14 21 3 M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6",
+        "download" to "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3",
+        "upload" to "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M17 8l-5-5-5 5 M12 3v12",
+        "share" to "M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8 M16 6l-4-4-4 4 M12 2v13",
+        "star" to "M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z",
+        "heart" to "M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z",
+        "message-square" to "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z",
+        "plug" to "M12 22v-5 M9 8V2 M15 8V2 M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z",
+        "unplug" to "M19 5l3-3 M2 22l3-3 M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z M7.5 13.5 10 11 M10.5 16.5 13 14 M12 6l6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z",
+        "square-activity" to "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z M17 12h-2l-2 5-2-10-2 5H7",
+        "edit" to "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z",
+        "pen-line" to "M12 20h9 M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z",
+        "menu" to "M4 12h16 M4 6h16 M4 18h16",
+        "more" to "M13 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z M20 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z M6 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z",
+        "ellipsis" to "M13 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z M20 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z M6 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0Z",
+        "trash" to "M3 6h18 M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6 M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2 M10 11v6 M14 11v6",
+        "copy" to "M10 8h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H10a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2Z M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2",
+        "send" to "M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z M21.854 2.147l-10.94 10.939",
+        "bookmark" to "M19 21l-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z",
+        "map-pin" to "M20 10c0 4.993-5.539 10.193-7.399 11.799a1 1 0 0 1-1.202 0C9.539 20.193 4 14.993 4 10a8 8 0 0 1 16 0 M15 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z",
+        "briefcase" to "M16 20V4a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16 M4 6h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z",
+        "flask" to "M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2 M6.453 15h11.094 M8.5 2h7",
+        "flask-conical" to "M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2 M6.453 15h11.094 M8.5 2h7",
+        "flame" to "M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z",
+        "camera" to "M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z M15 13a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z",
+        "list" to "M3 12h.01 M3 18h.01 M3 6h.01 M8 12h13 M8 18h13 M8 6h13",
+        "list-todo" to "M5 5h4a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z M3 17l2 2 4-4 M13 6h8 M13 12h8 M13 18h8",
+        "bed" to "M2 4v16 M2 8h18a2 2 0 0 1 2 2v10 M2 17h20 M6 8v9",
+        "party-popper" to "M5.8 11.3 2 22l10.7-3.79 M4 3h.01 M22 8h.01 M15 2h.01 M22 20h.01 M22 2l-2.24.75a2.9 2.9 0 0 0-1.96 3.12c.1.86-.57 1.63-1.45 1.63h-.38c-.86 0-1.6.6-1.76 1.44L14 10 M22 13l-.82-.33c-.86-.34-1.82.2-1.98 1.11c-.11.7-.72 1.22-1.43 1.22H17 M11 2l.33.82c.34.86-.2 1.82-1.11 1.98-.7.11-1.22.72-1.22 1.43V7 M11 13c1.93 1.93 2.83 4.17 2 5-.83.83-3.07-.07-5-2-1.93-1.93-2.83-4.17-2-5 .83-.83 3.07.07 5 2Z",
+        "flag" to "M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z M4 22v-7",
+        "cloud-off" to "M22 2 2 22 M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3 M16 16h2a5 5 0 0 0 2.39-.61",
         "circle-user" to "M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z M15 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z M7 20.662V19a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v1.662",
         "calendar-range" to "M8 2v4 M16 2v4 M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z M3 10h18 M17 14h-6 M13 18H7 M7 14h.01 M17 18h.01",
         "bell-ring" to "M10.268 21a2 2 0 0 0 3.464 0 M22 8c0-2.3-.8-4.3-2-6 M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326 M4 2C2.8 3.7 2 5.7 2 8",
@@ -593,6 +710,8 @@ internal object ViewVectorIcons {
         "inbox" to "M22 12h-6l-2 3h-4l-2-3H2 M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z",
         "rotate-cw" to "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8 M21 3v5h-5",
     )
+
+    internal val builtinLucideSvgPathsForTest: Map<String, String> get() = BUILTIN_LUCIDE_SVG_PATHS
 
     private val BUILTIN_LUCIDE_COMMANDS: Map<String, List<SvgPathCommand>> by lazy {
         BUILTIN_LUCIDE_SVG_PATHS.mapValues { (_, d) -> parseSvgPathCommands(d) }
@@ -639,7 +758,7 @@ internal object ViewVectorIcons {
         fun px(v: Float) = ox + v * scale
         fun py(v: Float) = oy + v * scale
 
-        val strokeW = (1.9f * scale).coerceAtLeast(1.4f)
+        val strokeW = (2.0f * scale).coerceAtLeast(1.4f)
         paint.color = color
         paint.strokeWidth = strokeW
         paint.strokeCap = Paint.Cap.ROUND
@@ -699,28 +818,33 @@ internal object ViewVectorIcons {
             return
         }
 
-        // Exact Lucide 24x24 SVG-backed built-in icons.
-        BUILTIN_LUCIDE_COMMANDS[key]?.let { cmds ->
-            val s = sizePx / 24f
-            path.reset()
-            for (cmd in cmds) {
-                when (cmd) {
-                    is SvgPathCommand.MoveTo -> path.moveTo(ox + cmd.x * s, oy + cmd.y * s)
-                    is SvgPathCommand.LineTo -> path.lineTo(ox + cmd.x * s, oy + cmd.y * s)
-                    is SvgPathCommand.QuadTo -> path.quadTo(
-                        ox + cmd.cx * s, oy + cmd.cy * s, ox + cmd.x * s, oy + cmd.y * s,
-                    )
-                    is SvgPathCommand.CubicTo -> path.cubicTo(
-                        ox + cmd.cx1 * s, oy + cmd.cy1 * s,
-                        ox + cmd.cx2 * s, oy + cmd.cy2 * s,
-                        ox + cmd.x * s, oy + cmd.y * s,
-                    )
-                    SvgPathCommand.Close -> path.close()
+        // Exact Lucide 24x24 SVG-backed built-in icons (used verbatim for all outline icons;
+        // compound filled tab silhouettes fall through only when `filled == true` and key is in
+        // `FILLED_VARIANT_NAMES`).
+        val useVerbatimLucide = !filled || key !in FILLED_VARIANT_NAMES
+        if (useVerbatimLucide) {
+            BUILTIN_LUCIDE_COMMANDS[key]?.let { cmds ->
+                val s = sizePx / 24f
+                path.reset()
+                for (cmd in cmds) {
+                    when (cmd) {
+                        is SvgPathCommand.MoveTo -> path.moveTo(ox + cmd.x * s, oy + cmd.y * s)
+                        is SvgPathCommand.LineTo -> path.lineTo(ox + cmd.x * s, oy + cmd.y * s)
+                        is SvgPathCommand.QuadTo -> path.quadTo(
+                            ox + cmd.cx * s, oy + cmd.cy * s, ox + cmd.x * s, oy + cmd.y * s,
+                        )
+                        is SvgPathCommand.CubicTo -> path.cubicTo(
+                            ox + cmd.cx1 * s, oy + cmd.cy1 * s,
+                            ox + cmd.cx2 * s, oy + cmd.cy2 * s,
+                            ox + cmd.x * s, oy + cmd.y * s,
+                        )
+                        SvgPathCommand.Close -> path.close()
+                    }
                 }
+                paint.style = Paint.Style.STROKE
+                canvas.drawPath(path, paint)
+                return
             }
-            paint.style = Paint.Style.STROKE
-            canvas.drawPath(path, paint)
-            return
         }
 
         when (key) {

@@ -879,7 +879,13 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
             let iconName = idx < parsedIcons.count ? parsedIcons[idx] : ""
             if !iconPath.isEmpty, let svgImg = PerigeeIcons.uiImage(svgPathData: iconPath, filled: false, pointSize: 18) {
                 item.image = svgImg
-                item.selectedImage = svgImg
+                if PerigeeIcons.hasInlineFilledVariant(iconPath),
+                   let filledImg = PerigeeIcons.uiImage(svgPathData: iconPath, filled: true, pointSize: 18)
+                {
+                    item.selectedImage = filledImg
+                } else {
+                    item.selectedImage = svgImg
+                }
             } else if !iconName.isEmpty {
                 item.image = PerigeeIcons.uiImage(named: iconName, filled: false, pointSize: 18)
                 item.selectedImage = PerigeeIcons.uiImage(named: iconName, filled: true, pointSize: 18)

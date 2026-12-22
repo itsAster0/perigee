@@ -10,6 +10,7 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import android.text.TextUtils
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
@@ -1142,19 +1143,26 @@ open class PerigeeScrollView(
     private val activeStickyViews: MutableSet<View> = LinkedHashSet()
     private var onScrollCallback: ((Double, Double, Double, Double) -> Unit)? = null
 
-    // Pull-to-refresh state (vertical axis only when `on_refresh` is bound or `refreshing = true`).
+    // Pull-to-refresh state (M3 Expressive PullToRefreshDefaults.LoadingIndicator: 48dp contained
+    // morphing LoadingIndicator, 80dp threshold, 0.5 drag multiplier, overshoot tension, threshold
+    // haptic, programmatic refreshing support, and spring scale-out).
     private var isRefreshing: Boolean = false
     private var onRefreshCallback: (() -> Unit)? = null
-    private var pullOffsetPx: Float = 0f
+    private var rawPullPx: Float = 0f
     private var pullingToRefresh: Boolean = false
-    private var refreshSpinnerAngle: Float = 0f
-    private var refreshAnimator: ValueAnimator? = null
-    private val refreshBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val refreshArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-    }
-    private val refreshArcRect = RectF()
+    private var crossedRefreshThreshold: Boolean = false
+    private var refreshDisplayFraction: Float = 0f
+    private var refreshScale: Float = 0f
+    private var refreshMorphStep: Int = 0
+    private var refreshMorphProgress: Float = 0f
+    private var refreshMorphRotationDeg: Float = 0f
+    private var refreshGlobalRotationDeg: Float = 0f
+    private var refreshMorphAnimator: ValueAnimator? = null
+    private var refreshRotationAnimator: ValueAnimator? = null
+    private var refreshTransitionAnimator: ValueAnimator? = null
+    private val refreshContainerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val refreshShapePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val refreshShapePath = Path()
 
     init {
         setWillNotDraw(true)
@@ -1215,40 +1223,138 @@ open class PerigeeScrollView(
         isRefreshing = refreshing
         onRefreshCallback = onRefresh
         if (refreshing && !wasRefreshing) {
-            startRefreshSpinner()
+            startRefreshMorph()
+            animateRefreshTransition(
+                fromFraction = refreshDisplayFraction.coerceAtLeast(0f),
+                toFraction = 1f,
+                fromScale = refreshScale.coerceAtLeast(0f),
+                toScale = 1f,
+                spring = Material3MotionScheme.ExpressiveDefaultSpatial,
+                onEnd = null,
+            )
         } else if (!refreshing && wasRefreshing) {
-            stopRefreshSpinner()
-            pullOffsetPx = 0f
-            invalidate()
+            rawPullPx = 0f
+            pullingToRefresh = false
+            crossedRefreshThreshold = false
+            animateRefreshTransition(
+                fromFraction = refreshDisplayFraction.coerceAtLeast(1f),
+                toFraction = 1f,
+                fromScale = refreshScale.coerceAtLeast(0.01f),
+                toScale = 0f,
+                spring = Material3MotionScheme.ExpressiveDefaultSpatial,
+                onEnd = {
+                    stopRefreshMorph()
+                    refreshDisplayFraction = 0f
+                    refreshScale = 0f
+                    invalidate()
+                },
+            )
         }
     }
 
-    private fun startRefreshSpinner() {
-        if (refreshAnimator != null || !isAttachedToWindow || !canRunViewAnimators()) return
-        refreshAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
-            duration = 950L
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = LinearInterpolator()
+    private fun animateRefreshTransition(
+        fromFraction: Float,
+        toFraction: Float,
+        fromScale: Float,
+        toScale: Float,
+        spring: Material3SpringSpec,
+        onEnd: (() -> Unit)?,
+    ) {
+        refreshTransitionAnimator?.cancel()
+        refreshTransitionAnimator = null
+        if (!isAttachedToWindow || !canRunViewAnimators()) {
+            refreshDisplayFraction = toFraction
+            refreshScale = toScale
+            onEnd?.invoke()
+            invalidate()
+            return
+        }
+        refreshTransitionAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = spring.settledDurationMs().coerceIn(180L, 420L)
+            interpolator = spring.toInterpolator()
             addUpdateListener { anim ->
-                refreshSpinnerAngle = anim.animatedValue as Float
+                val t = anim.animatedValue as Float
+                refreshDisplayFraction = (fromFraction + (toFraction - fromFraction) * t).coerceAtLeast(0f)
+                refreshScale = (fromScale + (toScale - fromScale) * t).coerceIn(0f, 1.15f)
                 invalidate()
             }
+            addListener(
+                object : android.animation.AnimatorListenerAdapter() {
+                    private var cancelled = false
+                    override fun onAnimationCancel(animation: android.animation.Animator) {
+                        cancelled = true
+                    }
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        if (refreshTransitionAnimator === animation) refreshTransitionAnimator = null
+                        if (!cancelled) {
+                            refreshDisplayFraction = toFraction
+                            refreshScale = toScale
+                            onEnd?.invoke()
+                            invalidate()
+                        }
+                    }
+                },
+            )
             start()
         }
     }
 
-    private fun stopRefreshSpinner() {
-        refreshAnimator?.cancel()
-        refreshAnimator = null
+    private fun startRefreshMorph() {
+        if (!isAttachedToWindow || !canRunViewAnimators()) return
+        if (refreshMorphAnimator == null) {
+            refreshMorphAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = Material3ExpressiveShapes.MORPH_INTERVAL_MS
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.RESTART
+                interpolator = Material3ExpressiveShapes.MorphInterpolator
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationRepeat(animation: android.animation.Animator) {
+                        refreshMorphStep = (refreshMorphStep + 1) % Material3ExpressiveShapes.IndeterminateSequence.size
+                        refreshMorphRotationDeg = (refreshMorphRotationDeg + 90f) % 360f
+                    }
+                })
+                addUpdateListener { anim ->
+                    refreshMorphProgress = anim.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+        }
+        if (refreshRotationAnimator == null) {
+            refreshRotationAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
+                duration = Material3ExpressiveShapes.GLOBAL_ROTATION_DURATION_MS
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.RESTART
+                interpolator = LinearInterpolator()
+                addUpdateListener { anim ->
+                    refreshGlobalRotationDeg = anim.animatedValue as Float
+                }
+                start()
+            }
+        }
+    }
+
+    private fun stopRefreshMorph() {
+        refreshMorphAnimator?.cancel()
+        refreshMorphAnimator = null
+        refreshRotationAnimator?.cancel()
+        refreshRotationAnimator = null
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (isRefreshing) startRefreshSpinner()
+        if (isRefreshing) {
+            refreshDisplayFraction = 1f
+            refreshScale = 1f
+            startRefreshMorph()
+            invalidate()
+        }
     }
 
     override fun onDetachedFromWindow() {
-        stopRefreshSpinner()
+        refreshTransitionAnimator?.cancel()
+        refreshTransitionAnimator = null
+        stopRefreshMorph()
         super.onDetachedFromWindow()
     }
 
@@ -1457,9 +1563,25 @@ open class PerigeeScrollView(
                 lastTouchX = event.x
                 lastTouchY = event.y
                 if (scrollAxis == ScrollAxis.Vertical && onRefreshCallback != null && scrollY == 0 && (rawDy < 0f || pullingToRefresh)) {
-                    val maxPull = 88f * hostDensity
-                    pullOffsetPx = (pullOffsetPx - rawDy * 0.5f).coerceIn(0f, maxPull)
-                    pullingToRefresh = pullOffsetPx > 0f
+                    val thresholdPx = PULL_TO_REFRESH_THRESHOLD_DP * hostDensity
+                    rawPullPx = (rawPullPx - rawDy * PULL_TO_REFRESH_DRAG_MULTIPLIER).coerceIn(0f, thresholdPx * 3f)
+                    pullingToRefresh = rawPullPx > 0f
+                    refreshTransitionAnimator?.cancel()
+                    refreshTransitionAnimator = null
+                    val fraction = computePullToRefreshFraction(rawPullPx, thresholdPx)
+                    refreshDisplayFraction = fraction
+                    refreshScale = (fraction / 0.35f).coerceIn(0f, 1f)
+                    if (fraction >= 1f && !crossedRefreshThreshold) {
+                        crossedRefreshThreshold = true
+                        val haptic = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                            HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE
+                        } else {
+                            HapticFeedbackConstants.CLOCK_TICK
+                        }
+                        runCatching { performHapticFeedback(haptic) }
+                    } else if (fraction < 0.92f) {
+                        crossedRefreshThreshold = false
+                    }
                     invalidate()
                     if (pullingToRefresh) return true
                 }
@@ -1473,10 +1595,32 @@ open class PerigeeScrollView(
             }
             MotionEvent.ACTION_UP -> {
                 if (pullingToRefresh) {
-                    val trigger = pullOffsetPx >= 60f * hostDensity && !isRefreshing
+                    val thresholdPx = PULL_TO_REFRESH_THRESHOLD_DP * hostDensity
+                    val fraction = computePullToRefreshFraction(rawPullPx, thresholdPx)
+                    val trigger = fraction >= 1f && !isRefreshing
                     pullingToRefresh = false
-                    pullOffsetPx = 0f
-                    if (trigger) onRefreshCallback?.invoke()
+                    rawPullPx = 0f
+                    crossedRefreshThreshold = false
+                    if (trigger) {
+                        animateRefreshTransition(
+                            fromFraction = fraction,
+                            toFraction = 1f,
+                            fromScale = refreshScale.coerceAtLeast(0.8f),
+                            toScale = 1f,
+                            spring = Material3MotionScheme.ExpressiveDefaultSpatial,
+                            onEnd = null,
+                        )
+                        onRefreshCallback?.invoke()
+                    } else if (!isRefreshing) {
+                        animateRefreshTransition(
+                            fromFraction = fraction,
+                            toFraction = 0f,
+                            fromScale = refreshScale,
+                            toScale = 0f,
+                            spring = Material3MotionScheme.ExpressiveDefaultSpatial,
+                            onEnd = null,
+                        )
+                    }
                     recycleVelocityTracker()
                     dragging = false
                     invalidate()
@@ -1497,7 +1641,12 @@ open class PerigeeScrollView(
             }
             MotionEvent.ACTION_CANCEL -> {
                 pullingToRefresh = false
-                pullOffsetPx = 0f
+                rawPullPx = 0f
+                crossedRefreshThreshold = false
+                if (!isRefreshing) {
+                    refreshDisplayFraction = 0f
+                    refreshScale = 0f
+                }
                 recycleVelocityTracker()
                 dragging = false
                 onScrollPositionChanged(moving = false)
@@ -1560,7 +1709,7 @@ open class PerigeeScrollView(
             canvas.clipRect(sx, sy, sx + wf, sy + hf)
         }
         super.dispatchDraw(canvas)
-        if ((isRefreshing || pullOffsetPx > 2f * hostDensity) && scrollAxis == ScrollAxis.Vertical) {
+        if ((isRefreshing || refreshDisplayFraction > 0.01f || refreshScale > 0.01f) && scrollAxis == ScrollAxis.Vertical) {
             drawRefreshIndicator(canvas, sx, sy, wf)
         }
         canvas.restoreToCount(save)
@@ -1576,21 +1725,92 @@ open class PerigeeScrollView(
     private fun drawRefreshIndicator(canvas: Canvas, sx: Float, sy: Float, viewportW: Float) {
         val theme = themeScope ?: return
         val tokens = Material3ColorTokens.resolve(theme)
-        val radius = 20f * hostDensity
-        val progress = if (isRefreshing) 1f else (pullOffsetPx / (60f * hostDensity)).coerceIn(0f, 1f)
+        val scale = refreshScale.coerceIn(0f, 1.15f)
+        if (scale <= 0.01f) return
+
+        val thresholdPx = PULL_TO_REFRESH_THRESHOLD_DP * hostDensity
+        val containerDiameter = PULL_TO_REFRESH_CONTAINER_DP * hostDensity * scale
+        val radius = containerDiameter * 0.5f
+        val fraction = if (isRefreshing && !pullingToRefresh && refreshTransitionAnimator == null) {
+            1f
+        } else {
+            refreshDisplayFraction
+        }
         val cx = sx + viewportW * 0.5f
-        val cy = sy + if (isRefreshing) 30f * hostDensity else min(pullOffsetPx * 0.65f, 44f * hostDensity)
-        refreshBgPaint.color = tokens.surfaceContainerHigh
-        canvas.drawCircle(cx, cy, radius, refreshBgPaint)
-        refreshArcPaint.color = tokens.primary
-        refreshArcPaint.strokeWidth = 2.6f * hostDensity
-        val arcR = 9f * hostDensity
-        refreshArcRect.set(cx - arcR, cy - arcR, cx + arcR, cy + arcR)
-        val startAngle = if (isRefreshing) refreshSpinnerAngle else -90f + progress * 120f
-        val sweepAngle = if (isRefreshing) 240f else (30f + progress * 240f)
-        canvas.drawArc(refreshArcRect, startAngle, sweepAngle, false, refreshArcPaint)
+        val cy = computePullToRefreshIndicatorCenterY(
+            scrollTopPx = sy,
+            distanceFraction = fraction,
+            thresholdPx = thresholdPx,
+            containerRadiusPx = PULL_TO_REFRESH_CONTAINER_DP * hostDensity * 0.5f,
+        )
+
+        // Elevated 48dp circular `primaryContainer` badge (M3E PullToRefreshDefaults.LoadingIndicator).
+        val effectiveDark = theme.isEffectiveDark()
+        refreshContainerPaint.color = tokens.primaryContainer
+        refreshContainerPaint.setShadowLayer(
+            6f * hostDensity * scale,
+            0f,
+            2.5f * hostDensity * scale,
+            argbWithAlpha(0xFF000000.toInt(), if (effectiveDark) 0.44f else 0.22f),
+        )
+        canvas.drawCircle(cx, cy, radius, refreshContainerPaint)
+        refreshContainerPaint.clearShadowLayer()
+
+        val activeDiameter = containerDiameter * Material3ExpressiveShapes.ACTIVE_INDICATOR_SCALE
+        val seqSize = Material3ExpressiveShapes.IndeterminateSequence.size
+        val fromIndex: Int
+        val morphProgress: Float
+        val rotationDeg: Float
+        if (isRefreshing || refreshMorphAnimator != null) {
+            fromIndex = refreshMorphStep
+            morphProgress = refreshMorphProgress
+            rotationDeg = refreshMorphProgress * 90f + refreshMorphRotationDeg + refreshGlobalRotationDeg
+        } else {
+            // Pull distance drives both polygon morph and smooth rotation before release.
+            val pullMorph = fraction.coerceIn(0f, 1.5f)
+            val stepIdx = pullMorph.toInt().coerceIn(0, seqSize - 1)
+            fromIndex = stepIdx
+            morphProgress = (pullMorph - stepIdx).coerceIn(0f, 1f)
+            rotationDeg = fraction * 180f
+        }
+        Material3ExpressiveShapes.buildMorphedPath(
+            fromIndex = fromIndex,
+            progress = morphProgress,
+            centerX = cx,
+            centerY = cy,
+            diameter = activeDiameter,
+            rotationDeg = rotationDeg,
+            outPath = refreshShapePath,
+        )
+        refreshShapePaint.color = tokens.onPrimaryContainer
+        canvas.drawPath(refreshShapePath, refreshShapePaint)
     }
 }
+
+internal const val PULL_TO_REFRESH_THRESHOLD_DP: Float = 80f
+internal const val PULL_TO_REFRESH_CONTAINER_DP: Float = 48f
+internal const val PULL_TO_REFRESH_DRAG_MULTIPLIER: Float = 0.5f
+
+/**
+ * Maps raw post-multiplier pull pixels to Compose M3E `PullToRefreshState.distanceFraction`:
+ * linear `0..1` up to [thresholdPx], then smooth quadratic overshoot tension beyond `1`.
+ */
+internal fun computePullToRefreshFraction(rawPullPx: Float, thresholdPx: Float): Float {
+    if (thresholdPx <= 0f || rawPullPx <= 0f) return 0f
+    val rawFraction = rawPullPx / thresholdPx
+    if (rawFraction <= 1f) return rawFraction
+    val tensionPercent = (rawFraction - 1f).coerceIn(0f, 2f)
+    val extra = tensionPercent - (tensionPercent * tensionPercent) / 4f
+    return 1f + extra * 0.5f
+}
+
+/** Computes the vertical center of the 48dp pull-to-refresh container relative to [scrollTopPx]. */
+internal fun computePullToRefreshIndicatorCenterY(
+    scrollTopPx: Float,
+    distanceFraction: Float,
+    thresholdPx: Float,
+    containerRadiusPx: Float,
+): Float = scrollTopPx + distanceFraction.coerceAtLeast(0f) * thresholdPx - containerRadiusPx
 
 internal fun parseStickyIndices(raw: String): Set<Int> {
     if (raw.isBlank()) return emptySet()

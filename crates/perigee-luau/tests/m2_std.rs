@@ -1046,7 +1046,10 @@ fn register_icons_resolves_pack_svg_paths_for_icon_tabs_and_segmented() {
         r#"
         ui.register_icons({
             ["custom-star"] = "M12 2 L15 9 L22 9 L16 14 L18 21 L12 17 L6 21 L8 14 L2 9 L9 9 Z",
-            ["custom-dot"] = "M12 8 A4 4 0 1 0 12 16 A4 4 0 1 0 12 8 Z",
+            ["custom-dot"] = {
+                d = "M12 8 A4 4 0 1 0 12 16 A4 4 0 1 0 12 8 Z",
+                filled = "M12 6 A6 6 0 1 0 12 18 A6 6 0 1 0 12 6 Z",
+            },
         })
         local icon_name, set_icon_name = ui.signal("custom-star")
         local seg_icons, set_seg_icons = ui.signal("custom-star|home")
@@ -1095,7 +1098,7 @@ fn register_icons_resolves_pack_svg_paths_for_icon_tabs_and_segmented() {
     assert_eq!(
         find_str(&screen, tabs_id, tabs::ICON_PATHS).as_deref(),
         Some(
-            "M12 2 L15 9 L22 9 L16 14 L18 21 L12 17 L6 21 L8 14 L2 9 L9 9 Z|M12 8 A4 4 0 1 0 12 16 A4 4 0 1 0 12 8 Z"
+            "M12 2 L15 9 L22 9 L16 14 L18 21 L12 17 L6 21 L8 14 L2 9 L9 9 Z|M12 8 A4 4 0 1 0 12 16 A4 4 0 1 0 12 8 Z::M12 6 A6 6 0 1 0 12 18 A6 6 0 1 0 12 6 Z"
         )
     );
     assert_eq!(
@@ -1107,11 +1110,11 @@ fn register_icons_resolves_pack_svg_paths_for_icon_tabs_and_segmented() {
 
     assert_eq!(
         find_str(&screen, icon_id, icon::PATH).as_deref(),
-        Some("M12 8 A4 4 0 1 0 12 16 A4 4 0 1 0 12 8 Z")
+        Some("M12 8 A4 4 0 1 0 12 16 A4 4 0 1 0 12 8 Z::M12 6 A6 6 0 1 0 12 18 A6 6 0 1 0 12 6 Z")
     );
     assert_eq!(
         find_str(&screen, segmented_id, segmented::ICON_PATHS).as_deref(),
-        Some("|M12 8 A4 4 0 1 0 12 16 A4 4 0 1 0 12 8 Z")
+        Some("|M12 8 A4 4 0 1 0 12 16 A4 4 0 1 0 12 8 Z::M12 6 A6 6 0 1 0 12 18 A6 6 0 1 0 12 6 Z")
     );
     assert!(screen.warnings().is_empty());
 }
@@ -1128,12 +1131,23 @@ fn a11y_role_accepts_radio_in_strict_luau_and_runtime() {
                     fill = { kind = "color", light = "#3B3B42", dark = "#D5D3DC" },
                     ink = { kind = "color", light = "#FFFFFF", dark = "#000000" },
                 },
+                surface_variant = {
+                    fill = { kind = "color", light = "#E7E0EC", dark = "#49454F" },
+                    ink = { kind = "color", light = "#49454F", dark = "#CAC4D0" },
+                },
+                outline_variant = {
+                    fill = { kind = "color", light = "#CAC4D0", dark = "#49454F" },
+                    ink = { kind = "color", light = "#1D1B20", dark = "#E6E0E9" },
+                },
             },
             render = function()
                 return ui.View {
                     a11y = { role = "radio", checked = "on", label = "Option A" },
-                    style = { background = ui.accent_container.fill },
-                    ui.Text { text = "Option A", color = ui.accent_container.ink },
+                    style = {
+                        background = ui.accent_container.fill,
+                        border_color = ui.outline_variant.fill,
+                    },
+                    ui.Text { text = "Option A", color = ui.surface_variant.ink },
                 }
             end,
         }

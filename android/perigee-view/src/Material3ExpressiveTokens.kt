@@ -213,7 +213,9 @@ data class Material3ColorTokens(
                 theme.overrides(dev.perigee.api.ColorRole.SurfaceContainer) ||
                 theme.overrides(dev.perigee.api.ColorRole.SurfaceHigh) ||
                 theme.overrides(dev.perigee.api.ColorRole.SurfaceHighest) ||
-                theme.overrides(dev.perigee.api.ColorRole.Outline)
+                theme.overrides(dev.perigee.api.ColorRole.Outline) ||
+                theme.overrides(dev.perigee.api.ColorRole.SurfaceVariant) ||
+                theme.overrides(dev.perigee.api.ColorRole.OutlineVariant)
             if (!hasRoleOverride && !polarityFlipped && surface == defaults.surface && primary == defaults.primary) {
                 return defaults
             }
@@ -307,14 +309,21 @@ data class Material3ColorTokens(
                 else -> theme.palette.outline
             }
             val outlineVariant = when {
+                theme.overrides(dev.perigee.api.ColorRole.OutlineVariant) ->
+                    theme.resolve(dev.perigee.api.ColorRole.OutlineVariant, dev.perigee.api.ColorPart.Fill)
                 theme.overrides(dev.perigee.api.ColorRole.Outline) ->
                     theme.resolve(dev.perigee.api.ColorRole.Outline, dev.perigee.api.ColorPart.Ink)
                 else -> argbWithAlpha(outline, 0.42f)
             }
+            val onSurfaceVariant = when {
+                theme.overrides(dev.perigee.api.ColorRole.SurfaceVariant) ->
+                    theme.resolve(dev.perigee.api.ColorRole.SurfaceVariant, dev.perigee.api.ColorPart.Ink)
+                else -> argbWithAlpha(onSurface, 0.72f)
+            }
             return Material3ColorTokens(
                 surface = surface,
                 onSurface = onSurface,
-                onSurfaceVariant = argbWithAlpha(onSurface, 0.72f),
+                onSurfaceVariant = onSurfaceVariant,
                 surfaceContainerLowest = surfaceContainerLowest,
                 surfaceContainerLow = surfaceContainerLow,
                 surfaceContainer = surfaceContainer,

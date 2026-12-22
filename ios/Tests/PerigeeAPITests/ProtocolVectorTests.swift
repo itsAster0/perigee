@@ -524,6 +524,8 @@ final class ProtocolVectorTests: XCTestCase {
         case .accentContainer: return "accent_container"
         case .secondaryContainer: return "secondary_container"
         case .tertiaryContainer: return "tertiary_container"
+        case .surfaceVariant: return "surface_variant"
+        case .outlineVariant: return "outline_variant"
         }
     }
 

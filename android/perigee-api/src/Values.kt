@@ -78,6 +78,8 @@ public enum class ColorRole {
     AccentContainer,
     SecondaryContainer,
     TertiaryContainer,
+    SurfaceVariant,
+    OutlineVariant,
 }
 
 /** A background, or what is readable on it. */

@@ -197,6 +197,10 @@ public enum PerigeeIcons {
         "rotate-cw": "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8 M21 3v5h-5",
     ]
 
+    public static func hasInlineFilledVariant(_ svgPathData: String) -> Bool {
+        svgPathData.contains("::")
+    }
+
     @MainActor
     public static func uiImage(
         svgPathData: String,
@@ -206,12 +210,32 @@ public enum PerigeeIcons {
     ) -> UIImage? {
         let trimmed = svgPathData.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        let outlinePath: String
+        let filledPath: String?
+        let fillOnly: Bool
+        if let range = trimmed.range(of: "::fill::") {
+            outlinePath = String(trimmed[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let rhs = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            filledPath = rhs.isEmpty ? nil : rhs
+            fillOnly = filled && filledPath != nil
+        } else if let range = trimmed.range(of: "::") {
+            outlinePath = String(trimmed[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let rhs = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            filledPath = rhs.isEmpty ? nil : rhs
+            fillOnly = false
+        } else {
+            outlinePath = trimmed
+            filledPath = nil
+            fillOnly = false
+        }
+        let chosen = (filled ? filledPath : nil) ?? outlinePath
+        guard !chosen.isEmpty else { return nil }
         return renderSvgIcon(
-            pathData: trimmed,
+            pathData: chosen,
             viewBoxSize: viewBoxSize,
             pointSize: pointSize,
-            filled: filled,
-            fillOnly: false
+            filled: filled && !fillOnly,
+            fillOnly: fillOnly
         )
     }
 
@@ -260,7 +284,7 @@ public enum PerigeeIcons {
             cg.setFillColor(UIColor.black.cgColor)
             cg.setLineCap(.round)
             cg.setLineJoin(.round)
-            cg.setLineWidth(max(1.4, 1.9 * scale))
+            cg.setLineWidth(max(1.4, 2.0 * scale))
             cg.addPath(cgPath)
             if fillOnly {
                 cg.fillPath()

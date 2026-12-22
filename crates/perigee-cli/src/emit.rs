@@ -1173,6 +1173,8 @@ fn swift_color(color: &Color) -> String {
                 ColorRole::AccentContainer => "accent_container",
                 ColorRole::SecondaryContainer => "secondary_container",
                 ColorRole::TertiaryContainer => "tertiary_container",
+                ColorRole::SurfaceVariant => "surface_variant",
+                ColorRole::OutlineVariant => "outline_variant",
             };
             let part = match part {
                 ColorPart::Fill => "fill",

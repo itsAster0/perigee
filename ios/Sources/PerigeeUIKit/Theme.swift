@@ -91,6 +91,13 @@ public struct UIKitPalette: Equatable {
                 ? UIColor(red: 0xFF / 255.0, green: 0xD8 / 255.0, blue: 0xE4 / 255.0, alpha: 1)
                 : UIColor(red: 0x63 / 255.0, green: 0x3B / 255.0, blue: 0x48 / 255.0, alpha: 1)
             return part == .fill ? fill : ink
+        case .surfaceVariant:
+            if part == .fill {
+                return dark ? UIColor(white: 0.16, alpha: 1) : UIColor(white: 0.93, alpha: 1)
+            }
+            return surfaceInk.withAlphaComponent(0.72)
+        case .outlineVariant:
+            return part == .fill ? outline.withAlphaComponent(0.42) : surfaceInk
         }
     }
 

@@ -74,6 +74,12 @@ data class ViewPalette(
             val defaults = if (dark) Material3ColorTokens.ExpressiveDark else Material3ColorTokens.ExpressiveLight
             if (part == ColorPart.Fill) defaults.tertiaryContainer else defaults.onTertiaryContainer
         }
+        ColorRole.SurfaceVariant -> if (part == ColorPart.Fill) {
+            blendArgb(surface, if (dark) 0xFFFFFFFF.toInt() else accent, if (dark) 0.07f else 0.05f)
+        } else {
+            argbWithAlpha(surfaceInk, 0.72f)
+        }
+        ColorRole.OutlineVariant -> if (part == ColorPart.Fill) argbWithAlpha(outline, 0.42f) else surfaceInk
     }
 
     companion object {

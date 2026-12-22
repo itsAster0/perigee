@@ -11,6 +11,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.tan
 
 /**
  * The Material 3 Expressive shapes (`MaterialShapes`), drawn from the same vertices and corner
@@ -358,20 +359,59 @@ object Material3ExpressiveShapes {
 
     private const val ARC_STEP_RAD = PI / 72.0
 
+    private class DenseWithBounds(
+        val dense: DoubleArray,
+        val minX: Double,
+        val minY: Double,
+        val maxX: Double,
+        val maxY: Double,
+    )
+
     /** The dense outline of [polygon] as `(x, y)` pairs, with rounded corners. */
-    internal fun denseOutline(polygon: Polygon): DoubleArray {
+    internal fun denseOutline(polygon: Polygon): DoubleArray = denseOutlineWithControlBounds(polygon).dense
+
+    /**
+     * Evaluates both the dense sampled curve and the cubic Bézier anchor+control-point bounding
+     * box matching `androidx.graphics.shapes.RoundedPolygon.calculateBounds(approximate = true)`.
+     */
+    private fun denseOutlineWithControlBounds(polygon: Polygon): DenseWithBounds {
         val v = polygon.vertices
         val n = v.size
         val out = ArrayList<Double>(n * 24)
+        var minX = Double.MAX_VALUE
+        var minY = Double.MAX_VALUE
+        var maxX = -Double.MAX_VALUE
+        var maxY = -Double.MAX_VALUE
+        fun include(x: Double, y: Double) {
+            if (x < minX) minX = x
+            if (x > maxX) maxX = x
+            if (y < minY) minY = y
+            if (y > maxY) maxY = y
+        }
         if (polygon.circle) {
             // `RoundedPolygon.circle` is fully rounded: an exact circle, carried through the same
-            // scale and rotation as its vertices.
+            // scale and rotation as its vertices, with `n`-arc cubic control-point bounds.
             val m = circleTransform(polygon)
             for (p in circle(360).vertices) {
-                out += m[0] * p.x + m[1] * p.y + polygon.centerX
-                out += m[2] * p.x + m[3] * p.y + polygon.centerY
+                val x = m[0] * p.x + m[1] * p.y + polygon.centerX
+                val y = m[2] * p.x + m[3] * p.y + polygon.centerY
+                out += x
+                out += y
+                include(x, y)
             }
-            return out.toDoubleArray()
+            val sweep = 2.0 * PI / n.coerceAtLeast(3)
+            val k = (4.0 / 3.0) * tan(sweep / 4.0)
+            for (i in 0 until n) {
+                val a0 = (i - 0.5) * sweep
+                val a1 = (i + 0.5) * sweep
+                val c0ux = cos(a0) - sin(a0) * k
+                val c0uy = sin(a0) + cos(a0) * k
+                val c1ux = cos(a1) + sin(a1) * k
+                val c1uy = sin(a1) - cos(a1) * k
+                include(m[0] * c0ux + m[1] * c0uy + polygon.centerX, m[2] * c0ux + m[3] * c0uy + polygon.centerY)
+                include(m[0] * c1ux + m[1] * c1uy + polygon.centerX, m[2] * c1ux + m[3] * c1uy + polygon.centerY)
+            }
+            return DenseWithBounds(out.toDoubleArray(), minX, minY, maxX, maxY)
         }
         val cut = DoubleArray(n)
         val cosA = DoubleArray(n)
@@ -406,6 +446,7 @@ object Material3ExpressiveShapes {
             if (actual <= 1e-9) {
                 out += p.x
                 out += p.y
+                include(p.x, p.y)
                 continue
             }
             val t1x = p.x + d1x * actual
@@ -421,14 +462,23 @@ object Material3ExpressiveShapes {
             var sweep = atan2(t2y - ccy, t2x - ccx) - start
             while (sweep > PI) sweep -= 2 * PI
             while (sweep < -PI) sweep += 2 * PI
+            // Circular-arc cubic Bézier anchors & control points (matches Cubic.circularArc).
+            val k = radius * (4.0 / 3.0) * tan(abs(sweep) / 4.0)
+            include(t1x, t1y)
+            include(t2x, t2y)
+            include(t1x - d1x * k, t1y - d1y * k)
+            include(t2x - d2x * k, t2y - d2y * k)
             val steps = max(2, (abs(sweep) / ARC_STEP_RAD).toInt() + 1)
-            for (k in 0..steps) {
-                val a = start + sweep * k / steps
-                out += ccx + radius * cos(a)
-                out += ccy + radius * sin(a)
+            for (kStep in 0..steps) {
+                val a = start + sweep * kStep / steps
+                val x = ccx + radius * cos(a)
+                val y = ccy + radius * sin(a)
+                out += x
+                out += y
+                include(x, y)
             }
         }
-        return out.toDoubleArray()
+        return DenseWithBounds(out.toDoubleArray(), minX, minY, maxX, maxY)
     }
 
     /** The linear map that took the unit circle's first two vertices to the polygon's. */
@@ -452,18 +502,15 @@ object Material3ExpressiveShapes {
         return if (len < 1e-12) 0.0 to 0.0 else (x / len) to (y / len)
     }
 
-    /** Normalizes [polygon] as `RoundedPolygon.normalized()` and resamples it by arc length. */
+    /** Normalizes [polygon] as `RoundedPolygon.normalized()` (control-point bounds) and resamples it by arc length. */
     internal fun outline(polygon: Polygon): Outline {
-        val dense = denseOutline(polygon)
+        val result = denseOutlineWithControlBounds(polygon)
+        val dense = result.dense
         val count = dense.size / 2
-        var minX = Double.MAX_VALUE
-        var minY = Double.MAX_VALUE
-        var maxX = -Double.MAX_VALUE
-        var maxY = -Double.MAX_VALUE
-        for (i in 0 until count) {
-            minX = min(minX, dense[i * 2]); maxX = max(maxX, dense[i * 2])
-            minY = min(minY, dense[i * 2 + 1]); maxY = max(maxY, dense[i * 2 + 1])
-        }
+        val minX = result.minX
+        val minY = result.minY
+        val maxX = result.maxX
+        val maxY = result.maxY
         val w = maxX - minX
         val h = maxY - minY
         val side = max(w, h)

@@ -31,6 +31,8 @@ local ROLES: { [string]: true } = {
 	accent_container = true,
 	secondary_container = true,
 	tertiary_container = true,
+	surface_variant = true,
+	outline_variant = true,
 }
 local PARTS: { [string]: true } = { fill = true, ink = true }
 local PAIR_KEYS: { [string]: true } = { fill = true, ink = true }

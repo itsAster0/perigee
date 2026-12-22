@@ -1463,15 +1463,18 @@ public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate, Perige
         }
     }
 
-    func configureRefresh(enabled: Bool, refreshing: Bool, onRefresh: @escaping () -> Void) {
+    func configureRefresh(enabled: Bool, refreshing: Bool, tintColor: UIColor? = nil, onRefresh: @escaping () -> Void) {
         refreshHandler = enabled ? onRefresh : nil
-        if enabled {
+        if enabled || refreshing {
             if refreshControl == nil {
                 let control = UIRefreshControl()
                 control.addAction(UIAction { [weak self] _ in
                     self?.refreshHandler?()
                 }, for: .valueChanged)
                 refreshControl = control
+            }
+            if let tintColor {
+                refreshControl?.tintColor = tintColor
             }
             if refreshing {
                 if refreshControl?.isRefreshing == false {
@@ -1626,12 +1629,14 @@ public final class ScrollUIKitBinding: UIKitComponentBinding {
         scroll.configureRefresh(
             enabled: scope.props.axis == .vertical && scope.emitter.handles(ScrollEvents.onRefresh),
             refreshing: scope.props.refreshing,
+            tintColor: scope.theme.resolve(.accent, .fill),
             onRefresh: { scope.emitter.emit(ScrollCodec.onRefresh()) }
         )
         SharedViewStyle.applyAccessibility(to: scroll, shared: scope.shared, node: scope.node)
     }
 
     public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<ScrollProps>) {
+        (view as? UIScrollView)?.refreshControl?.tintColor = scope.theme.resolve(.accent, .fill)
         view.setNeedsDisplay()
     }
 }
@@ -2506,7 +2511,7 @@ public final class PerigeeListView: UIScrollView, UIScrollViewDelegate {
         self.scale = scope.surroundings?.scale ?? 1.0
         alwaysBounceVertical = props.axis == .vertical
         alwaysBounceHorizontal = props.axis == .horizontal
-        let refreshEnabled = props.axis == .vertical && scope.emitter.handles(ListEvents.onRefresh)
+        let refreshEnabled = props.axis == .vertical && (scope.emitter.handles(ListEvents.onRefresh) || props.refreshing)
         if refreshEnabled {
             if refreshControl == nil {
                 let control = UIRefreshControl()
@@ -2515,6 +2520,7 @@ public final class PerigeeListView: UIScrollView, UIScrollViewDelegate {
                 }, for: .valueChanged)
                 refreshControl = control
             }
+            refreshControl?.tintColor = scope.theme.resolve(.accent, .fill)
             if props.refreshing {
                 if refreshControl?.isRefreshing == false { refreshControl?.beginRefreshing() }
             } else if refreshControl?.isRefreshing == true {

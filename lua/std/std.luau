@@ -433,6 +433,14 @@ export type Overrides = {
 	read accent_container: Pair?,
 	read secondary_container: Pair?,
 	read tertiary_container: Pair?,
+	read surface_variant: Pair?,
+	read outline_variant: Pair?,
+}
+
+export type IconSpec = string | {
+	read d: string,
+	read filled: string?,
+	read fill_only: boolean?,
 }
 
 export type PdfProps = builtins.PdfProps
@@ -713,12 +721,33 @@ local function normalize_icon_name(raw: string): string
 	return normalized
 end
 
-local function register_icons(icons: { [string]: string }): ()
-	for name, path_data in icons do
-		if type(name) == "string" and type(path_data) == "string" then
+local function encode_icon_spec(spec: IconSpec): string?
+	if type(spec) == "string" then
+		return if spec ~= "" then spec else nil
+	elseif type(spec) == "table" then
+		local outline = spec.d
+		if type(outline) ~= "string" or outline == "" then
+			return nil
+		end
+		local filled = spec.filled
+		if type(filled) == "string" and filled ~= "" then
+			if spec.fill_only == true then
+				return outline .. "::fill::" .. filled
+			end
+			return outline .. "::" .. filled
+		end
+		return outline
+	end
+	return nil
+end
+
+local function register_icons(icons: { [string]: IconSpec }): ()
+	for name, spec in icons do
+		if type(name) == "string" then
 			local key = normalize_icon_name(name)
-			if key ~= "" and path_data ~= "" then
-				custom_icons[key] = path_data
+			local encoded = encode_icon_spec(spec)
+			if key ~= "" and encoded ~= nil then
+				custom_icons[key] = encoded
 			end
 		end
 	end
@@ -1082,6 +1111,8 @@ return table.freeze({
 	accent_container = pair("accent_container"),
 	secondary_container = pair("secondary_container"),
 	tertiary_container = pair("tertiary_container"),
+	surface_variant = pair("surface_variant"),
+	outline_variant = pair("outline_variant"),
 	xs = space("xs"),
 	sm = space("sm"),
 	md = space("md"),
