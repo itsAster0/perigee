@@ -1001,14 +1001,28 @@ local http = require("@perigee/http")
 
 return function()
     local status, set_status = ui.signal("pending")
-    local progress_events = 0
-    local saw_done = false
+    local file = nil
+    local progress = nil
+
+    -- The worker reply and progress stream can be delivered in either order.
+    local function publish()
+        if file == nil or progress == nil then return end
+        set_status(
+            "DL:"
+                .. file.name
+                .. ":" .. file.mime_type
+                .. ":" .. tostring(file.size_bytes)
+                .. ":" .. tostring(file.status)
+                .. ":" .. tostring(progress.download_id == "dl-pdf"
+                    and progress.bytes_received > 0
+                    and progress.bytes_received <= file.size_bytes
+                    and progress.total_bytes == file.size_bytes)
+        )
+    end
 
     local _sub = http.download_progress({ download_id = "dl-pdf" }, function(ev)
-        progress_events = progress_events + 1
-        if ev.done then
-            saw_done = true
-        end
+        progress = ev
+        publish()
     end)
 
     ui.spawn(function()
@@ -1018,21 +1032,14 @@ return function()
             method = "get",
             url = "https://files.example.com/login",
         }))
-        local file = ui.await(http.download({
+        file = ui.await(http.download({
             session = s,
             url = "https://files.example.com/archive/123",
             folder = "downloads",
             download_id = "dl-pdf",
         }))
         http.close_session({ session = s })
-        set_status(
-            "DL:"
-                .. file.name
-                .. ":" .. file.mime_type
-                .. ":" .. tostring(file.size_bytes)
-                .. ":" .. tostring(file.status)
-                .. ":" .. tostring(progress_events >= 1)
-        )
+        publish()
     end)
 
     return ui.View({ ui.Text({ text = status }) })

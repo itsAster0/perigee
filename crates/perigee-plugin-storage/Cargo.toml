@@ -7,6 +7,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+blake3.workspace = true
 perigee-sdk.workspace = true
 perigee-types.workspace = true
 serde.workspace = true

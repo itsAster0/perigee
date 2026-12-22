@@ -13,7 +13,9 @@
 pub mod modules;
 
 mod cookies;
+mod platform_transport;
 mod policy;
+pub use platform_transport::{PlatformHttpClient, PlatformHttpHead, PlatformHttpTransport};
 mod transport;
 mod url;
 
@@ -278,6 +280,7 @@ impl ModuleFactory for HttpFactory {
 }
 
 struct SessionState {
+    bound: Option<Arc<dyn HttpTransport>>,
     default_headers: Vec<(String, String)>,
     cookies: Arc<dyn CookieStore>,
 }
@@ -407,9 +410,14 @@ impl HttpModule for HttpInstance {
             .into_iter()
             .collect();
         let handle = cx.register_handle("session", &["http.request"])?;
+        let cookies = (self.shared.cookie_store_factory)();
         let state = Arc::new(SessionState {
+            bound: self
+                .shared
+                .transport
+                .bind_session(self.shared.policy.clone(), cookies.clone()),
             default_headers,
-            cookies: (self.shared.cookie_store_factory)(),
+            cookies,
         });
         lock(&self.sessions).insert(handle, state);
         Ok(handle)
@@ -480,7 +488,7 @@ impl HttpModule for HttpInstance {
             .map_err(|_| ModuleFault::denied("HTTP request rejected by policy"))?;
 
         // Attach matching cookies from the session's CookieStore unless caller provided Cookie explicitly.
-        if !has_header(&headers, "cookie") {
+        if session.bound.is_none() && !has_header(&headers, "cookie") {
             let matching = session.cookies.cookies_for_url(&parsed_url);
             if let Some(cookie_header) = format_cookie_header(&matching) {
                 headers.push(("Cookie".to_owned(), cookie_header));
@@ -503,7 +511,7 @@ impl HttpModule for HttpInstance {
             max_redirects,
             max_response_bytes,
         };
-        let transport = Arc::clone(&self.shared.transport);
+        let transport = Arc::clone(session.bound.as_ref().unwrap_or(&self.shared.transport));
 
         Ok(Pending::worker(move |cancel| {
             if cancel.is_cancelled() {
@@ -549,7 +557,7 @@ impl HttpModule for HttpInstance {
                 }
             }
 
-            if !set_cookies.is_empty() {
+            if session.bound.is_none() && !set_cookies.is_empty() {
                 let cookie_url = ParsedUrl::parse(&response.final_url).unwrap_or(parsed_url);
                 session.cookies.store_set_cookies(&cookie_url, &set_cookies);
             }
@@ -685,7 +693,7 @@ impl HttpModule for HttpInstance {
             .validate_request(&policy_req)
             .map_err(|_| ModuleFault::denied("HTTP download rejected by policy"))?;
 
-        if !has_header(&headers, "cookie") {
+        if session.bound.is_none() && !has_header(&headers, "cookie") {
             let matching = session.cookies.cookies_for_url(&parsed_url);
             if let Some(cookie_header) = format_cookie_header(&matching) {
                 headers.push(("Cookie".to_owned(), cookie_header));
@@ -728,7 +736,7 @@ impl HttpModule for HttpInstance {
             max_redirects,
             max_response_bytes: max_download_bytes,
         };
-        let transport = Arc::clone(&self.shared.transport);
+        let transport = Arc::clone(session.bound.as_ref().unwrap_or(&self.shared.transport));
         let progress_subs = Arc::clone(&self.progress_subs);
 
         Ok(Pending::worker(move |cancel| {
@@ -814,7 +822,7 @@ impl HttpModule for HttpInstance {
                 }
             }
 
-            if !set_cookies.is_empty() {
+            if session.bound.is_none() && !set_cookies.is_empty() {
                 let cookie_url = ParsedUrl::parse(&response.final_url).unwrap_or(parsed_url);
                 session.cookies.store_set_cookies(&cookie_url, &set_cookies);
             }

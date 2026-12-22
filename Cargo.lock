@@ -642,6 +642,10 @@ dependencies = [
  "perigee-core",
  "perigee-ffi",
  "perigee-pack",
+ "perigee-plugin-documents",
+ "perigee-plugin-http",
+ "perigee-plugin-storage",
+ "perigee-plugin-system",
  "perigee-sdk",
  "perigee-test",
  "perigee-types",
@@ -733,6 +737,7 @@ dependencies = [
 name = "perigee-plugin-storage"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "perigee-builtins",
  "perigee-core",
  "perigee-luau",

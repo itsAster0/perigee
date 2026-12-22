@@ -24,3 +24,7 @@ perigee-sdk.workspace = true
 perigee-test.workspace = true
 perigee-vm.workspace = true
 serde_json.workspace = true
+perigee-plugin-http = { path = "../perigee-plugin-http" }
+perigee-plugin-storage = { path = "../perigee-plugin-storage" }
+perigee-plugin-system = { path = "../perigee-plugin-system" }
+perigee-plugin-documents = { path = "../perigee-plugin-documents" }

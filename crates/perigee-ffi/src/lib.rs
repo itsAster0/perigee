@@ -5,6 +5,7 @@
 //! `extern crate perigee_ffi as boltffi;`. The native adapters wrap these exports. No app calls
 //! them, and neither `close()` nor any error class may leave the adapter.
 
+mod adapters;
 mod callbacks;
 mod convert;
 

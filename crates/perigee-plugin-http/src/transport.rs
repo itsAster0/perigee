@@ -92,6 +92,16 @@ pub type DownloadProgressFn<'a> = &'a mut dyn FnMut(u64, Option<u64>);
 /// Host apps implement this trait once to connect Perigee to `reqwest`, `ureq`, Android
 /// `HttpURLConnection`/OkHttp over FFI, iOS `URLSession`, or [`MockHttpTransport`] in tests.
 pub trait HttpTransport: Send + Sync {
+    /// Opt into managing cookies per hop. A bound transport owns cookie injection
+    /// and storage for this session and must validate redirects against policy.
+    fn bind_session(
+        &self,
+        _policy: Arc<dyn crate::HttpPolicy>,
+        _cookies: Arc<dyn crate::CookieStore>,
+    ) -> Option<Arc<dyn HttpTransport>> {
+        None
+    }
+
     fn execute(
         &self,
         request: &TransportRequest,

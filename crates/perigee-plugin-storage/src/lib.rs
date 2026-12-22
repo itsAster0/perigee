@@ -13,6 +13,8 @@ pub mod modules;
 
 mod backend;
 mod cipher;
+mod device_cipher;
+pub use device_cipher::{DeviceKeyCipher, DeviceKeyProvider};
 
 use std::collections::BTreeMap;
 use std::fmt;
