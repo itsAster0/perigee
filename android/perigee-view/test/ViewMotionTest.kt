@@ -158,12 +158,12 @@ class ViewMotionTest {
     }
 
     @Test
-    fun a_bar_follows_the_content_and_settles_on_one_side() {
-        assertEquals(0.75f, barCoverage(0.25f, 0.5f, 0.75f))
-        assertEquals(1f, barCoverage(0.75f, 0.5f, 2f))
-        assertEquals(0f, barCoverage(0.75f, -0.1f, 0f))
-        assertEquals(0f, barRest(0.49f, 1f))
-        assertEquals(1f, barRest(0.5f, 0.5f))
+    fun a_bar_follows_the_finger_and_settles_on_the_nearer_side() {
+        assertEquals(0.75f, barCoverage(0.25f, 0.5f))
+        assertEquals(1f, barCoverage(0.75f, 0.5f))
+        assertEquals(0f, barCoverage(0.25f, -0.5f))
+        assertEquals(0f, barRest(0.49f))
+        assertEquals(1f, barRest(0.5f))
     }
 
     @Test

@@ -779,13 +779,19 @@ internal object ViewPagerLinks {
     }
 }
 
-/** An ancestor that wants to know how the content in it scrolls vertically. */
+/** An ancestor that moves along when the user drags or flings a scroll in it. */
 internal interface ViewScrollObserver {
-    /** A drag or fling moved the content by [dy] pixels to [offset]. Scrolls by the pack don't count. */
-    fun onContentScrolled(dy: Int, offset: Int)
+    /** Whether a drag also matters when the content can't move, as on a page that fits. */
+    val followsDrags: Boolean
 
-    /** The content came to rest at [offset]. */
-    fun onContentSettled(offset: Int)
+    /**
+     * The finger or a fling went on by [dy] pixels, where positive scrolls towards the end. It counts
+     * even if the content can't move. Scrolls by the pack don't.
+     */
+    fun onUserScrolled(dy: Int)
+
+    /** The drag and the fling after it are over. */
+    fun onUserScrollEnded()
 }
 
 internal inline fun forEachScrollObserver(view: View, action: (ViewScrollObserver) -> Unit) {
@@ -794,6 +800,20 @@ internal inline fun forEachScrollObserver(view: View, action: (ViewScrollObserve
         if (at is ViewScrollObserver) action(at)
         at = at.parent
     }
+}
+
+/** Whether something below [root] at this place can scroll in [direction] by itself. */
+internal fun hasScrollableChildAt(root: ViewGroup, x: Float, y: Float, direction: Int): Boolean {
+    for (i in root.childCount - 1 downTo 0) {
+        val child = root.getChildAt(i)
+        if (child.visibility != View.VISIBLE) continue
+        val cx = x - child.left - child.translationX + root.scrollX
+        val cy = y - child.top - child.translationY + root.scrollY
+        if (cx < 0f || cx >= child.width || cy < 0f || cy >= child.height) continue
+        if (child.canScrollVertically(direction)) return true
+        if (child is ViewGroup && hasScrollableChildAt(child, cx, cy, direction)) return true
+    }
+    return false
 }
 
 /** What moves in a tab bar: the indicator, and the bar itself. */
@@ -856,12 +876,12 @@ internal class ViewTabsMotion<T>(private val host: T) where T : View, T : ViewPa
 
     fun pagerMoved(position: Float) = indicator.snapTo(position)
 
-    fun scrolled(dy: Int, offset: Int, barHeight: Float) {
-        if (barHeight > 0f) covered.snapTo(barCoverage(covered.value, dy / barHeight, offset.toFloat()))
+    fun scrolled(dy: Int, barHeight: Float) {
+        if (barHeight > 0f) covered.snapTo(barCoverage(covered.value, dy / barHeight))
     }
 
-    fun settled(offset: Int, motion: ViewMotionScheme) {
-        moveTo(covered, barRest(covered.value, offset.toFloat()), motion.fastSpatial)
+    fun settled(motion: ViewMotionScheme) {
+        moveTo(covered, barRest(covered.value), motion.fastSpatial)
     }
 
     fun showAgain(motion: ViewMotionScheme) {
@@ -882,11 +902,10 @@ internal class ViewTabsMotion<T>(private val host: T) where T : View, T : ViewPa
 }
 
 /** Continue from the displayed fraction when a scroll interrupts a spring. */
-internal fun barCoverage(current: Float, delta: Float, offset: Float): Float =
-    if (offset <= 0f) 0f else (current.coerceIn(0f, 1f) + delta).coerceIn(0f, 1f)
+internal fun barCoverage(current: Float, delta: Float): Float =
+    (current.coerceIn(0f, 1f) + delta).coerceIn(0f, 1f)
 
-internal fun barRest(current: Float, offset: Float): Float =
-    if (offset <= 0f || current < 0.5f) 0f else 1f
+internal fun barRest(current: Float): Float = if (current < 0.5f) 0f else 1f
 
 /** One character on its way between two texts. */
 internal data class RollGlyph(

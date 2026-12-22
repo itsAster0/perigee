@@ -1201,28 +1201,22 @@ internal class ViewScrollDragTracker {
 }
 
 internal data class ScrollChangeDispatch(
-    val notifyObservers: Boolean,
-    val observerDyPx: Int,
     val emitOnScroll: Boolean,
     val dxDp: Double,
     val dyDp: Double,
 )
 
 internal fun resolveScrollChangeDispatch(
-    axis: ScrollAxis,
     l: Int,
     t: Int,
     oldl: Int,
     oldt: Int,
     density: Float,
     clamping: Boolean,
-    byUser: Boolean,
 ): ScrollChangeDispatch {
     val moved = l != oldl || t != oldt
     if (clamping) {
         return ScrollChangeDispatch(
-            notifyObservers = false,
-            observerDyPx = 0,
             emitOnScroll = moved,
             dxDp = 0.0,
             dyDp = 0.0,
@@ -1230,8 +1224,6 @@ internal fun resolveScrollChangeDispatch(
     }
     val scale = density.coerceAtLeast(0.01f).toDouble()
     return ScrollChangeDispatch(
-        notifyObservers = byUser && axis == ScrollAxis.Vertical && t != oldt,
-        observerDyPx = t - oldt,
         emitOnScroll = moved,
         dxDp = (l - oldl) / scale,
         dyDp = (t - oldt) / scale,
@@ -1283,13 +1275,10 @@ open class PerigeeScrollView(
     private var dragging: Boolean = false
     private var clampingScrollOffset: Boolean = false
 
-    /** While a drag or fling moves the content. Bars follow only that. */
-    private var userScrolling: Boolean = false
-
     /** The header above this content, if one folds. It takes part in every drag and fling. */
     private var header: PerigeeFoldingHeaderView? = null
 
-    /** Where the last frame of a fling was that also moves [header]; null for a plain fling. */
+    /** Where the last frame of a fling was that also moves [header] or a bar; null for a plain fling. */
     private var sharedFlingAt: Int? = null
 
     private var sharedProps: SharedProps = SharedProps()
@@ -1761,18 +1750,13 @@ open class PerigeeScrollView(
         super.onScrollChanged(l, t, oldl, oldt)
         applyStickyOffsets()
         val dispatch = resolveScrollChangeDispatch(
-            axis = scrollAxis,
             l = l,
             t = t,
             oldl = oldl,
             oldt = oldt,
             density = hostDensity,
             clamping = clampingScrollOffset,
-            byUser = userScrolling,
         )
-        if (dispatch.notifyObservers) {
-            forEachScrollObserver(this) { it.onContentScrolled(dispatch.observerDyPx, t + foldedPx()) }
-        }
         val cb = onScrollCallback
         if (cb != null && dispatch.emitOnScroll) {
             val scale = hostDensity.coerceAtLeast(0.01f).toDouble()
@@ -1901,7 +1885,11 @@ open class PerigeeScrollView(
                 val shouldScroll = if (scrollAxis == ScrollAxis.Horizontal) {
                     dx > touchSlop && dx > dy && maxScrollX() > 0
                 } else {
-                    dy > touchSlop && dy > dx && canDragVertically(sy - dragTracker.lastScreenY)
+                    val pulled = sy - dragTracker.lastScreenY
+                    dy > touchSlop && dy > dx && (
+                        canDragContent(pulled) || canDragBars(pulled) &&
+                            !hasScrollableChildAt(this, ev.getX(pointerIndex), ev.getY(pointerIndex), if (pulled > 0f) -1 else 1)
+                        )
                 }
                 if (shouldScroll) {
                     dragging = true
@@ -1971,7 +1959,8 @@ open class PerigeeScrollView(
                     val shouldStart = if (scrollAxis == ScrollAxis.Horizontal) {
                         dx > touchSlop && dx > dy && maxScrollX() > 0
                     } else {
-                        dy > touchSlop && dy > dx && canDragVertically(sy - dragTracker.lastScreenY)
+                        val pulled = sy - dragTracker.lastScreenY
+                        dy > touchSlop && dy > dx && (canDragContent(pulled) || canDragBars(pulled))
                     }
                     if (!shouldStart) return true
                     dragging = true
@@ -1980,6 +1969,8 @@ open class PerigeeScrollView(
                     return true
                 }
                 val (rawDx, rawDy) = dragTracker.rawDelta(sx, sy)
+                val (dx, dy) = dragTracker.consumeIntDelta(rawDx, rawDy)
+                if (scrollAxis == ScrollAxis.Vertical) moveBars(dy)
                 if (scrollAxis == ScrollAxis.Vertical && onRefreshCallback != null && scrollY == 0 && foldedPx() == 0 && (rawDy < 0f || pullingToRefresh)) {
                     val thresholdPx = PULL_TO_REFRESH_THRESHOLD_DP * hostDensity
                     rawPullPx = (rawPullPx - rawDy * PULL_TO_REFRESH_DRAG_MULTIPLIER).coerceIn(0f, thresholdPx * 3f)
@@ -2003,9 +1994,8 @@ open class PerigeeScrollView(
                     invalidate()
                     if (pullingToRefresh) return true
                 }
-                val (dx, dy) = dragTracker.consumeIntDelta(rawDx, rawDy)
                 if (scrollAxis == ScrollAxis.Horizontal) {
-                    userScrollTo((scrollX + dx).coerceIn(0, maxScrollX()), 0)
+                    scrollTo((scrollX + dx).coerceIn(0, maxScrollX()), 0)
                 } else {
                     userScrollBy(dy)
                 }
@@ -2049,6 +2039,7 @@ open class PerigeeScrollView(
                     recycleVelocityTracker()
                     dragTracker.reset()
                     dragging = false
+                    endUserScroll()
                     invalidate()
                     return true
                 }
@@ -2060,7 +2051,7 @@ open class PerigeeScrollView(
                     val vx = if (scrollAxis == ScrollAxis.Horizontal) (-xVel).roundToInt() else 0
                     val vy = if (scrollAxis == ScrollAxis.Vertical) (-yVel).roundToInt() else 0
                     if (abs(vx) >= minFlingVelocity || abs(vy) >= minFlingVelocity) {
-                        if (vy != 0 && header != null) {
+                        if (vy != 0 && (header != null || barFollowsDrags())) {
                             sharedFlingAt = 0
                             scroller.fling(0, 0, 0, vy, 0, 0, -MAX_FLING_PX, MAX_FLING_PX)
                         } else {
@@ -2069,10 +2060,10 @@ open class PerigeeScrollView(
                         }
                         postInvalidateOnAnimation()
                     } else {
-                        onScrollPositionChanged(moving = false)
+                        endUserScroll()
                     }
                 } else {
-                    onScrollPositionChanged(moving = false)
+                    endUserScroll()
                 }
                 recycleVelocityTracker()
                 dragTracker.reset()
@@ -2090,7 +2081,7 @@ open class PerigeeScrollView(
                 recycleVelocityTracker()
                 dragTracker.reset()
                 dragging = false
-                onScrollPositionChanged(moving = false)
+                endUserScroll()
                 invalidate()
                 return true
             }
@@ -2102,14 +2093,15 @@ open class PerigeeScrollView(
         if (scroller.computeScrollOffset()) {
             val from = sharedFlingAt
             if (from == null) {
-                userScrollTo(scroller.currX, scroller.currY)
+                scrollTo(scroller.currX, scroller.currY)
             } else {
                 val dy = scroller.currY - from
                 sharedFlingAt = scroller.currY
+                moveBars(dy)
                 // Neither the header nor the content can go on.
                 if (dy != 0 && userScrollBy(dy) == 0) scroller.abortAnimation()
             }
-            onScrollPositionChanged(moving = !scroller.isFinished)
+            if (scroller.isFinished) endUserScroll() else onScrollPositionChanged(moving = true)
             postInvalidateOnAnimation()
         }
     }
@@ -2117,40 +2109,38 @@ open class PerigeeScrollView(
     private fun foldedPx(): Int = header?.foldedPx ?: 0
 
     /** [pulled] is how far the finger moved down. */
-    private fun canDragVertically(pulled: Float): Boolean =
-        maxScrollY() > 0 ||
-            (onRefreshCallback != null && scrollY == 0 && pulled > touchSlop) ||
-            header?.canFoldBy(-pulled) == true
+    private fun canDragContent(pulled: Float): Boolean =
+        maxScrollY() > 0 || (onRefreshCallback != null && scrollY == 0 && pulled > touchSlop)
+
+    /** Whether a drag matters although the content fits. */
+    private fun canDragBars(pulled: Float): Boolean = header?.canFoldBy(-pulled) == true || barFollowsDrags()
+
+    private fun barFollowsDrags(): Boolean {
+        forEachScrollObserver(this) { if (it.followsDrags) return true }
+        return false
+    }
+
+    /** Before the content takes its part, so a bar can come back where the content can't move. */
+    private fun moveBars(dy: Int) {
+        if (dy != 0) forEachScrollObserver(this) { it.onUserScrolled(dy) }
+    }
+
+    private fun endUserScroll() {
+        onScrollPositionChanged(moving = false)
+        if (scrollAxis == ScrollAxis.Vertical) forEachScrollObserver(this) { it.onUserScrollEnded() }
+    }
 
     /** Shares a drag or fling between the header and the content. Returns how far both moved. */
     private fun userScrollBy(dy: Int): Int {
-        val first = foldHeader(dy, contentAtTop = false)
+        val first = header?.foldBy(dy, contentAtTop = false) ?: 0
         val from = scrollY
-        userScrollTo(0, (from + dy - first).coerceIn(0, maxScrollY()))
+        scrollTo(0, (from + dy - first).coerceIn(0, maxScrollY()))
         val moved = first + scrollY - from
-        return moved + foldHeader(dy - moved, contentAtTop = scrollY == 0)
-    }
-
-    private fun foldHeader(dy: Int, contentAtTop: Boolean): Int {
-        val moved = header?.foldBy(dy, contentAtTop) ?: 0
-        if (moved != 0) forEachScrollObserver(this) { it.onContentScrolled(moved, scrollY + foldedPx()) }
-        return moved
-    }
-
-    private fun userScrollTo(x: Int, y: Int) {
-        userScrolling = true
-        try {
-            scrollTo(x, y)
-        } finally {
-            userScrolling = false
-        }
+        return moved + (header?.foldBy(dy - moved, contentAtTop = scrollY == 0) ?: 0)
     }
 
     protected open fun onScrollPositionChanged(moving: Boolean) {
         flushDeferredTextViewsIfNeeded()
-        if (!moving && scrollAxis == ScrollAxis.Vertical) {
-            forEachScrollObserver(this) { it.onContentSettled(scrollY + foldedPx()) }
-        }
     }
 
     private fun recycleVelocityTracker() {
@@ -2389,9 +2379,12 @@ class PerigeeFoldingHeaderView(context: Context) : PerigeeCanvasGroup(context), 
         return step
     }
 
-    override fun onContentScrolled(dy: Int, offset: Int) = Unit
+    /** The scroll asks [canFoldBy] and [foldBy] instead. */
+    override val followsDrags: Boolean get() = false
 
-    override fun onContentSettled(offset: Int) {
+    override fun onUserScrolled(dy: Int) = Unit
+
+    override fun onUserScrollEnded() {
         val range = rangePx()
         if (!props.snap || foldedPx == 0 || foldedPx == range) return
         fold.snapQuietly(foldedPx.toFloat())
@@ -2625,6 +2618,11 @@ class PerigeePagerView(
     private fun pageStridePx(): Int = when (props.axis) {
         PagerAxis.Horizontal -> (width + pageSpacingPx()).coerceAtLeast(1)
         PagerAxis.Vertical -> (height + pageSpacingPx()).coerceAtLeast(1)
+    }
+
+    override fun canScrollVertically(direction: Int): Boolean {
+        if (props.axis != PagerAxis.Vertical || !props.userScrollEnabled) return false
+        return if (direction < 0) scrollY > 0 else scrollY < maxScrollOffsetPx()
     }
 
     private fun maxScrollOffsetPx(): Int {

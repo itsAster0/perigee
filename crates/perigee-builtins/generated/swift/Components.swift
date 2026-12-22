@@ -3561,7 +3561,7 @@ public struct TabsProps: Equatable, Hashable, Sendable {
     public var barStyle: TabsBarStyle
     /// Optional pipe-delimited inline SVG path data aligned with icons for pack-defined vector icons.
     public var iconPaths: String
-    /// A fixed bar reserves its height. With `exit_always`, content runs under the bar. It follows vertical drags and flings 1:1 and snaps at halfway. Scrolls by the pack leave it alone. Leave room at the end of the content for the bar.
+    /// A fixed bar reserves its height. With `exit_always`, content runs under the bar. It follows vertical drags and flings on a scroll 1:1, even where the content fits, and snaps at halfway. Scrolls by the pack leave it alone. Leave room at the end of the content for the bar.
     public var barScroll: TabsBarScroll
     /// The `pager_id` of the Pager to track and scrub on this surface.
     public var follow: String

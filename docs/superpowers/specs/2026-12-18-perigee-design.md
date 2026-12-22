@@ -409,8 +409,10 @@ per frame. Under reduced motion everything goes straight to its end state.
   with that `pager_id` on the same surface. Dragging the tab pill scrubs that pager.
   `Tabs` reserves the bar height by default (`bar_scroll = "fixed"`). With `"exit_always"`,
   content runs under the bar. The bar follows the user's vertical drags and flings one
-  for one, snaps hidden at halfway and returns on selection change. A scroll that the pack
-  starts leaves it alone. Leave room for it at the end of the content.
+  for one, snaps hidden at halfway and returns on selection change. The drag has to start on a
+  scroll, but counts even where the content fits or is at its end. On iOS a page that fits only
+  brings the bar back when the finger lifts. A scroll that the pack starts leaves it alone.
+  Leave room for it at the end of the content.
   A `Snackbar` can be swiped away.
 - **Folding header.** `ui.FoldingHeader({ header, body, returns, snap })` folds the header away while
   the user drags or flings the `Scroll`, `List` or `Pager` in `body`. The header moves first, then

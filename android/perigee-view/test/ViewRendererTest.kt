@@ -3018,52 +3018,29 @@ class ViewRendererTest {
         assertEquals(0f, handoffDx)
         assertEquals(10f, handoffDy)
 
-        // Layout-clamp scroll changes must not notify observers or emit a non-zero user dy.
+        // Layout-clamp scroll changes must not emit a non-zero user dy.
         val clampedDispatch = resolveScrollChangeDispatch(
-            axis = dev.perigee.builtins.generated.ScrollAxis.Vertical,
             l = 0,
             t = 400,
             oldl = 0,
             oldt = 464,
             density = 2f,
             clamping = true,
-            byUser = true,
         )
-        assertFalse(clampedDispatch.notifyObservers)
-        assertEquals(0, clampedDispatch.observerDyPx)
         assertTrue(clampedDispatch.emitOnScroll)
         assertEquals(0.0, clampedDispatch.dxDp)
         assertEquals(0.0, clampedDispatch.dyDp)
 
         val userDispatch = resolveScrollChangeDispatch(
-            axis = dev.perigee.builtins.generated.ScrollAxis.Vertical,
             l = 0,
             t = 464,
             oldl = 0,
             oldt = 400,
             density = 2f,
             clamping = false,
-            byUser = true,
         )
-        assertTrue(userDispatch.notifyObservers)
-        assertEquals(64, userDispatch.observerDyPx)
         assertTrue(userDispatch.emitOnScroll)
         assertEquals(32.0, userDispatch.dyDp)
-
-        // A scroll by the pack is reported, but no bar follows it.
-        val packDispatch = resolveScrollChangeDispatch(
-            axis = dev.perigee.builtins.generated.ScrollAxis.Vertical,
-            l = 0,
-            t = 464,
-            oldl = 0,
-            oldt = 400,
-            density = 2f,
-            clamping = false,
-            byUser = false,
-        )
-        assertFalse(packDispatch.notifyObservers)
-        assertTrue(packDispatch.emitOnScroll)
-        assertEquals(32.0, packDispatch.dyDp)
 
         // Organic shapes on leaf PerigeeCanvasGroup (childCount == 0) must skip dispatchDraw child clip.
         val organicShared = SharedProps(shape = dev.perigee.api.ShapeKind.Cookie9)

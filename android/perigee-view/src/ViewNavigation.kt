@@ -1193,16 +1193,15 @@ abstract class BaseTabsView internal constructor(context: Context) :
         if (!scrubbing) tabsMotion.pagerMoved(position)
     }
 
-    override fun onContentScrolled(dy: Int, offset: Int) {
-        if (props.barVisible && props.barScroll == TabsBarScroll.ExitAlways) {
-            tabsMotion.scrolled(dy, offset, height - floatingCapsule().top)
-        }
+    override val followsDrags: Boolean
+        get() = props.barVisible && props.barScroll == TabsBarScroll.ExitAlways
+
+    override fun onUserScrolled(dy: Int) {
+        if (followsDrags) tabsMotion.scrolled(dy, height - floatingCapsule().top)
     }
 
-    override fun onContentSettled(offset: Int) {
-        if (props.barVisible && props.barScroll == TabsBarScroll.ExitAlways) {
-            tabsMotion.settled(offset, springs)
-        }
+    override fun onUserScrollEnded() {
+        if (followsDrags) tabsMotion.settled(springs)
     }
 
     override fun onAttachedToWindow() {
@@ -1933,22 +1932,6 @@ open class PerigeeSheetView(context: Context) : PerigeeCanvasGroup(context) {
 
     protected fun sheetTopPx(): Float =
         (baseSheetTopPx() + sheetVerticalOffsetPx()).coerceIn(0f, height.toFloat())
-
-    private fun hasScrollableChildAt(view: View, x: Float, y: Float, direction: Int): Boolean {
-        if (view.visibility != View.VISIBLE) return false
-        if (view !== this && view.canScrollVertically(direction)) return true
-        if (view is ViewGroup) {
-            for (i in view.childCount - 1 downTo 0) {
-                val child = view.getChildAt(i)
-                val cx = x - child.left - child.translationX + view.scrollX
-                val cy = y - child.top - child.translationY + view.scrollY
-                if (cx >= 0f && cx < child.width && cy >= 0f && cy < child.height) {
-                    if (hasScrollableChildAt(child, cx, cy, direction)) return true
-                }
-            }
-        }
-        return false
-    }
 
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
         if (!props.open) return false

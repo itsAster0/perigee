@@ -3330,7 +3330,7 @@ export type TabsProps = {
 	read bar_style: component.Value<("floating" | "docked")?>?,
 	-- Optional pipe-delimited inline SVG path data aligned with icons for pack-defined vector icons.
 	read icon_paths: component.Value<string?>?,
-	-- A fixed bar reserves its height. With `exit_always`, content runs under the bar. It follows vertical drags and flings 1:1 and snaps at halfway. Scrolls by the pack leave it alone. Leave room at the end of the content for the bar.
+	-- A fixed bar reserves its height. With `exit_always`, content runs under the bar. It follows vertical drags and flings on a scroll 1:1, even where the content fits, and snaps at halfway. Scrolls by the pack leave it alone. Leave room at the end of the content for the bar.
 	read bar_scroll: component.Value<("fixed" | "exit_always")?>?,
 	-- The `pager_id` of the Pager to track and scrub on this surface.
 	read follow: component.Value<string?>?,
