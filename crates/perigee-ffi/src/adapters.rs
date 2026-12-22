@@ -28,6 +28,8 @@ macro_rules! platform_system {
             pub trait PlatformSystemActions: Send + Sync {
                 fn open_file(&self, file: PlatformFile) -> Result<bool, PerigeeHostError>;
 
+                fn print_file(&self, file: PlatformFile) -> Result<bool, PerigeeHostError>;
+
                 fn share(
                     &self,
                     files: Vec<PlatformFile>,
@@ -109,6 +111,18 @@ macro_rules! platform_system {
                     }
                     let file = platform_file(file).ok_or_else(not_on_disk)?;
                     self.0.open_file(file).map_err(host_failed)
+                }
+
+                fn print_file(
+                    &self,
+                    file: &ResolvedFile,
+                    cancel: &CancelFlag,
+                ) -> Result<bool, SystemActionError> {
+                    if cancel.is_cancelled() {
+                        return Err(SystemActionError::Cancelled);
+                    }
+                    let file = platform_file(file).ok_or_else(not_on_disk)?;
+                    self.0.print_file(file).map_err(host_failed)
                 }
 
                 fn share(

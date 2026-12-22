@@ -920,19 +920,20 @@ public object LoadingIndicatorCodec : ComponentCodec<LoadingIndicatorProps> {
     }
 }
 
-/** A native modal action menu overlay. */
+/** A native dropdown action menu anchored to its enclosing view. */
 public data class MenuProps(
     val open: Boolean = false,
     val items: String = "",
     val icons: String = "",
     val selected: String = "",
     val vibrant: Boolean = false,
+    val destructive: String = "",
 )
 
 public object MenuCodec : ComponentCodec<MenuProps> {
     override val name: String = "@perigee/menu"
     override val version: String = "1.0"
-    override val fingerprint: Long = 2491054214613903008L
+    override val fingerprint: Long = 1922294503802533504L
     override val initial: MenuProps = MenuProps()
     public const val ON_SELECT: Int = 1
     public const val ON_DISMISS: Int = 2
@@ -943,6 +944,7 @@ public object MenuCodec : ComponentCodec<MenuProps> {
         3 -> props.copy(icons = value.string())
         4 -> props.copy(selected = value.string())
         5 -> props.copy(vibrant = value.bool())
+        6 -> props.copy(destructive = value.string())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -952,6 +954,7 @@ public object MenuCodec : ComponentCodec<MenuProps> {
         3 -> props.copy(icons = initial.icons)
         4 -> props.copy(selected = initial.selected)
         5 -> props.copy(vibrant = initial.vibrant)
+        6 -> props.copy(destructive = initial.destructive)
         else -> throw UnknownPropException(name, id)
     }
 

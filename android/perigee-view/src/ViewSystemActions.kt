@@ -23,13 +23,22 @@ import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.OutcomeReceiver
+import android.os.ParcelFileDescriptor
 import android.os.PersistableBundle
+import android.print.PageRange
+import android.print.PrintAttributes
+import android.print.PrintDocumentAdapter
+import android.print.PrintDocumentInfo
+import android.print.PrintManager
 import android.provider.MediaStore
 import android.view.HapticFeedbackConstants
 import android.view.autofill.AutofillManager
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.OutputStream
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
@@ -47,6 +56,8 @@ data class ShareFile(
  * - `openFile`: launches `Intent.ACTION_VIEW` with a `content://` URI from [PerigeeFileProvider]
  *   (or a custom [uriProvider]) and read grant, returning `false` when no installed app can handle
  *   the file.
+ * - `printFile`: opens Android's system print sheet via [PrintManager] on the host [Activity],
+ *   streaming the stored file off the main thread in [PrintDocumentAdapter.onWrite].
  * - `share` / `shareFiles`: launches the OS share chooser for text, a single file, or multiple files.
  * - `openUrl`: launches the browser, or Chrome Custom Tabs (`android.support.customtabs.extra.SESSION`)
  *   with automatic browser fallback when `inApp == true`.
@@ -82,6 +93,27 @@ class AndroidSystemActions(
                     true
                 }.getOrDefault(false)
             }
+        }
+    }
+
+    /**
+     * Opens Android's system print dialog for [file] using `PrintManager` on the host [Activity].
+     * Streams [file] off the main thread in `PrintDocumentAdapter.onWrite` and reports failures via
+     * the adapter callback. Returns `false` when the file is missing or printing is unavailable.
+     */
+    fun printFile(file: File, mimeType: String, displayName: String? = null): Boolean {
+        if (!file.exists() || !file.isFile) return false
+        val jobName = sanitizePrintDocumentName(displayName, file.name)
+        val contentType = resolvePrintContentType(mimeType)
+        val adapter = FilePrintDocumentAdapter(file, jobName, contentType)
+        return runOnUiAndWait {
+            if (activity.isFinishing || activity.isDestroyed) return@runOnUiAndWait false
+            val printManager = activity.getSystemService(Context.PRINT_SERVICE) as? PrintManager
+                ?: return@runOnUiAndWait false
+            runCatching {
+                val job: android.print.PrintJob? = printManager.print(jobName, adapter, null)
+                job != null
+            }.getOrDefault(false)
         }
     }
 
@@ -427,12 +459,119 @@ class AndroidSystemActions(
         return result.get()
     }
 
+    private class FilePrintDocumentAdapter(
+        private val file: File,
+        private val documentName: String,
+        private val contentType: Int,
+    ) : PrintDocumentAdapter() {
+        private var hasLaidOut = false
+
+        override fun onLayout(
+            oldAttributes: PrintAttributes?,
+            newAttributes: PrintAttributes?,
+            cancellationSignal: CancellationSignal?,
+            callback: LayoutResultCallback,
+            extras: Bundle?,
+        ) {
+            if (cancellationSignal?.isCanceled == true) {
+                callback.onLayoutCancelled()
+                return
+            }
+            if (!file.exists() || !file.isFile) {
+                callback.onLayoutFailed("File is no longer available for printing")
+                return
+            }
+            val info = PrintDocumentInfo.Builder(documentName)
+                .setContentType(contentType)
+                .setPageCount(PrintDocumentInfo.PAGE_COUNT_UNKNOWN)
+                .build()
+            val changed = !hasLaidOut || newAttributes != oldAttributes
+            hasLaidOut = true
+            callback.onLayoutFinished(info, changed)
+        }
+
+        override fun onWrite(
+            pages: Array<out PageRange>?,
+            destination: ParcelFileDescriptor,
+            cancellationSignal: CancellationSignal?,
+            callback: WriteResultCallback,
+        ) {
+            if (cancellationSignal?.isCanceled == true) {
+                callback.onWriteCancelled()
+                return
+            }
+            printIoExecutor.execute {
+                try {
+                    val completed = FileOutputStream(destination.fileDescriptor).use { output ->
+                        copyFileForPrint(file, output) { cancellationSignal?.isCanceled == true }
+                    }
+                    runCatching {
+                        if (completed) {
+                            callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+                        } else {
+                            callback.onWriteCancelled()
+                        }
+                    }
+                } catch (err: Throwable) {
+                    runCatching {
+                        if (cancellationSignal?.isCanceled == true) {
+                            callback.onWriteCancelled()
+                        } else {
+                            callback.onWriteFailed(err.message ?: "Failed to write print document")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     companion object {
+        private val printIoExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "perigee-print-io").apply { isDaemon = true }
+        }
         private const val EXTRA_CUSTOM_TABS_SESSION = "android.support.customtabs.extra.SESSION"
         private const val TYPE_PASSWORD_CREDENTIAL = "android.credentials.TYPE_PASSWORD_CREDENTIAL"
         private const val CREDENTIAL_KEY_ID = "androidx.credentials.BUNDLE_KEY_ID"
         private const val CREDENTIAL_KEY_PASSWORD = "androidx.credentials.BUNDLE_KEY_PASSWORD"
         private const val CREDENTIAL_KEY_DOMAIN = "dev.perigee.credential.DOMAIN"
+
+        internal fun sanitizePrintDocumentName(displayName: String?, fallbackName: String): String {
+            val raw = displayName?.takeIf { it.isNotBlank() } ?: fallbackName
+            val tail = raw.substringAfterLast('/').substringAfterLast('\\')
+            val cleaned = buildString(tail.length) {
+                for (ch in tail) {
+                    if (!ch.isISOControl() && ch != '/' && ch != '\\') append(ch)
+                }
+            }.trim()
+            return if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") "Document" else cleaned.take(180)
+        }
+
+        internal fun resolvePrintContentType(mimeType: String): Int =
+            if (mimeType.trim().startsWith("image/", ignoreCase = true)) {
+                PrintDocumentInfo.CONTENT_TYPE_PHOTO
+            } else {
+                PrintDocumentInfo.CONTENT_TYPE_DOCUMENT
+            }
+
+        internal fun copyFileForPrint(
+            source: File,
+            output: OutputStream,
+            isCancelled: () -> Boolean,
+        ): Boolean {
+            if (isCancelled()) return false
+            FileInputStream(source).use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    if (isCancelled()) return false
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    if (isCancelled()) return false
+                    output.write(buf, 0, read)
+                }
+                output.flush()
+            }
+            return !isCancelled()
+        }
 
         internal fun classifyBiometricError(errorCode: Int): String = when (errorCode) {
             BiometricPrompt.BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL -> "no_lock"

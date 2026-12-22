@@ -47,6 +47,12 @@ final class HostSystemActions: PlatformSystemActions, @unchecked Sendable {
         return wait { actions, done in actions.openFile(url: url, displayName: name, completion: done) }
     }
 
+    func printFile(file: PlatformFile) throws -> Bool {
+        let url = URL(fileURLWithPath: file.path)
+        let name = file.name
+        return wait { actions, done in actions.printFile(url: url, displayName: name, completion: done) }
+    }
+
     func share(files: [PlatformFile], text: String?, title: String?) throws -> Bool {
         let shared = files.map { PerigeeSharedFile(url: URL(fileURLWithPath: $0.path), displayName: $0.name) }
         return wait { actions, done in actions.share(files: shared, text: text, title: title, completion: done) }

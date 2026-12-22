@@ -134,6 +134,17 @@
         "sensitive": { "optional": "bool" }
       },
       "result": "bool"
+    },
+    {
+      "id": 10,
+      "name": "print_file",
+      "mode": "async",
+      "grants": ["system.print", "files.read"],
+      "doc": "Opens the OS print dialog for a saved app-owned file (by opaque ID) using Android PrintManager or iOS UIPrintInteractionController. Returns false when printing is unavailable.",
+      "args": {
+        "id": "string"
+      },
+      "result": "bool"
     }
   ]
 }

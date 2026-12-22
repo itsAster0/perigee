@@ -1697,7 +1697,7 @@ export type MenuStyle = {
 	read pulse: ("pop" | "flash")?,
 }
 
--- A native modal action menu overlay.
+-- A native dropdown action menu anchored to its enclosing view.
 export type MenuProps = {
 	read open: component.Value<boolean?>?,
 	-- Pipe-delimited (`|`) or comma-delimited menu item labels. An item that is only `-` starts a new group.
@@ -1708,6 +1708,8 @@ export type MenuProps = {
 	read selected: component.Value<string?>?,
 	-- Use the vibrant tertiary container colors.
 	read vibrant: component.Value<boolean?>?,
+	-- Optional pipe/comma-delimited item labels drawn in the error/critical color.
+	read destructive: component.Value<string?>?,
 	read on_select: (({ read value: (string), read index: (number) }) -> ())?,
 	read on_dismiss: (() -> ())?,
 	read style: component.Value<MenuStyle>?,
@@ -4231,7 +4233,7 @@ return table.freeze({
 	}) :: (LoadingIndicatorProps) -> component.Node,
 	Menu = component.define({
 		name = "@perigee/menu",
-		fingerprint = "2292009c2a4d26a0",
+		fingerprint = "1aad5caa9cd5f680",
 		children = "none",
 		props = {
 			open = { 1 },
@@ -4239,6 +4241,7 @@ return table.freeze({
 			icons = { 3 },
 			selected = { 4 },
 			vibrant = { 5 },
+			destructive = { 6 },
 		},
 		required = {  },
 		style = _style_0,

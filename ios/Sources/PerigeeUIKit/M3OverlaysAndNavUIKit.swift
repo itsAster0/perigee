@@ -528,134 +528,459 @@ public final class SearchBarUIKitBinding: UIKitComponentBinding {
 
 // MARK: - 28. Menu
 
+public struct DropdownMenuPlacement: Equatable {
+    public let frame: CGRect
+    public let opensAbove: Bool
+    public let scrolls: Bool
+    public let pivotXFraction: CGFloat
+    public let pivotYFraction: CGFloat
+}
+
+internal func parseMenuGroups(_ entries: [String]) -> [[Int]] {
+    var groups: [[Int]] = []
+    var current: [Int] = []
+    for (idx, entry) in entries.enumerated() {
+        if entry == "-" {
+            if !current.isEmpty { groups.append(current) }
+            current = []
+        } else {
+            current.append(idx)
+        }
+    }
+    if !current.isEmpty { groups.append(current) }
+    return groups
+}
+
+internal func computeDropdownMenuPlacement(
+    anchorFrame: CGRect,
+    windowFrame: CGRect,
+    contentSize: CGSize,
+    margin: CGFloat = 8,
+    rtl: Bool = false
+) -> DropdownMenuPlacement {
+    let maxWindowW = max(windowFrame.width - 2 * margin, 1)
+    let menuW = max(min(contentSize.width, maxWindowW), 1)
+    let minX = windowFrame.minX + margin
+    let maxX = max(windowFrame.maxX - margin - menuW, minX)
+    let preferredX = rtl ? (anchorFrame.maxX - menuW) : anchorFrame.minX
+    let x = min(max(preferredX, minX), maxX)
+
+    let minY = windowFrame.minY + margin
+    let maxBottom = windowFrame.maxY - margin
+    let maxWindowH = max(maxBottom - minY, 1)
+    let spaceBelow = max(maxBottom - anchorFrame.maxY, 0)
+    let spaceAbove = max(anchorFrame.minY - minY, 0)
+
+    let opensAbove: Bool
+    let menuH: CGFloat
+    let rawY: CGFloat
+    if contentSize.height <= spaceBelow {
+        opensAbove = false
+        menuH = min(contentSize.height, maxWindowH)
+        rawY = anchorFrame.maxY
+    } else if contentSize.height <= spaceAbove {
+        opensAbove = true
+        menuH = min(contentSize.height, maxWindowH)
+        rawY = anchorFrame.minY - menuH
+    } else if spaceBelow >= spaceAbove && spaceBelow > 0 {
+        opensAbove = false
+        menuH = min(min(spaceBelow, contentSize.height), maxWindowH)
+        rawY = anchorFrame.maxY
+    } else if spaceAbove > 0 {
+        opensAbove = true
+        menuH = min(min(spaceAbove, contentSize.height), maxWindowH)
+        rawY = anchorFrame.minY - menuH
+    } else {
+        opensAbove = false
+        menuH = min(contentSize.height, maxWindowH)
+        rawY = minY
+    }
+    let maxY = max(maxBottom - menuH, minY)
+    let y = min(max(rawY, minY), maxY)
+    let scrolls = contentSize.height > menuH + 0.5
+
+    let menuRect = CGRect(x: x, y: y, width: menuW, height: menuH)
+    let pivotX: CGFloat
+    if menuRect.minX >= anchorFrame.maxX {
+        pivotX = 0
+    } else if menuRect.maxX <= anchorFrame.minX {
+        pivotX = 1
+    } else if menuW <= 0 {
+        pivotX = rtl ? 1 : 0
+    } else {
+        let mid = (max(anchorFrame.minX, menuRect.minX) + min(anchorFrame.maxX, menuRect.maxX)) * 0.5
+        pivotX = min(max((mid - menuRect.minX) / menuW, 0), 1)
+    }
+
+    let pivotY: CGFloat
+    if menuRect.minY >= anchorFrame.maxY {
+        pivotY = 0
+    } else if menuRect.maxY <= anchorFrame.minY {
+        pivotY = 1
+    } else if menuH <= 0 {
+        pivotY = 0
+    } else {
+        let mid = (max(anchorFrame.minY, menuRect.minY) + min(anchorFrame.maxY, menuRect.maxY)) * 0.5
+        pivotY = min(max((mid - menuRect.minY) / menuH, 0), 1)
+    }
+
+    return DropdownMenuPlacement(
+        frame: menuRect,
+        opensAbove: opensAbove,
+        scrolls: scrolls,
+        pivotXFraction: pivotX,
+        pivotYFraction: pivotY
+    )
+}
+
+private final class PerigeeMenuOverlayView: UIView {
+    var onEscape: (() -> Void)?
+
+    override var canBecomeFirstResponder: Bool { true }
+
+    override var keyCommands: [UIKeyCommand]? {
+        [UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [], action: #selector(handleEscape))]
+    }
+
+    @objc private func handleEscape() {
+        onEscape?()
+    }
+}
+
 public final class PerigeeMenuView: UIView {
     public let scrimButton = UIButton(type: .custom)
     public let cardView = UIView()
-    private let cardBackdrop = UIVisualEffectView(effect: nil)
+    private let scrollView = UIScrollView()
+    private let overlayView = PerigeeMenuOverlayView()
+    private var dividerViews: [UIView] = []
     public private(set) var rowButtons: [UIButton] = []
     private var currentProps: MenuProps = MenuCodec.shared.initial
+    private var currentTheme: UIKitTheme = .root { .defaultLight }
+    private var currentShared: SharedProps = SharedProps()
+    private var currentFont: UIFont = UIFont.systemFont(ofSize: 14, weight: .medium)
     private var items: [String] = []
     private var icons: [String] = []
+    private var groups: [[Int]] = []
+    private var destructiveSet: Set<String> = []
     private var dismissHandler: (() -> Void)?
     private var selectHandler: ((String, Int32) -> Void)?
+    private var pendingOpenAnimation: Bool = false
+
+    private static let minWidthPt: CGFloat = 112
+    private static let maxWidthPt: CGFloat = 280
+    private static let itemHeightPt: CGFloat = 48
+    private static let verticalPaddingPt: CGFloat = 8
+    private static let horizontalPaddingPt: CGFloat = 12
+    private static let iconSizePt: CGFloat = 24
+    private static let iconGapPt: CGFloat = 12
+    private static let dividerMarginPt: CGFloat = 8
+    private static let dividerHeightPt: CGFloat = 1
+    private static let windowMarginPt: CGFloat = 8
+    private static let defaultCornerPt: CGFloat = 4
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
-        scrimButton.backgroundColor = UIColor.black.withAlphaComponent(0.32)
-        scrimButton.addAction(UIAction { [weak self] _ in self?.dismissHandler?() }, for: .touchUpInside)
-        addSubview(scrimButton)
+        isUserInteractionEnabled = false
+        backgroundColor = .clear
+        isAccessibilityElement = false
 
-        cardView.layer.cornerRadius = 16
+        scrimButton.backgroundColor = .clear
+        scrimButton.accessibilityLabel = "Dismiss menu"
+        scrimButton.addAction(UIAction { [weak self] _ in self?.dismissHandler?() }, for: .touchUpInside)
+        overlayView.backgroundColor = .clear
+        overlayView.onEscape = { [weak self] in self?.dismissHandler?() }
+        overlayView.addSubview(scrimButton)
+
+        cardView.layer.cornerRadius = Self.defaultCornerPt
         cardView.layer.shadowColor = UIColor.black.cgColor
-        cardView.layer.shadowOpacity = 0.18
-        cardView.layer.shadowRadius = 12
-        cardView.layer.shadowOffset = CGSize(width: 0, height: 6)
-        cardBackdrop.isUserInteractionEnabled = false
-        cardView.addSubview(cardBackdrop)
-        addSubview(cardView)
+        cardView.layer.shadowOpacity = 0.14
+        cardView.layer.shadowRadius = 4
+        cardView.layer.shadowOffset = CGSize(width: 0, height: 2)
+        cardView.accessibilityViewIsModal = true
+        cardView.accessibilityContainerType = .list
+
+        scrollView.clipsToBounds = true
+        scrollView.layer.cornerRadius = Self.defaultCornerPt
+        scrollView.showsVerticalScrollIndicator = true
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.alwaysBounceVertical = false
+        cardView.addSubview(scrollView)
+        overlayView.addSubview(cardView)
     }
 
     required init?(coder: NSCoder) { nil }
 
-    func configure(props: MenuProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
-        let wasOpen = currentProps.open
+    deinit {
+        overlayView.removeFromSuperview()
+    }
+
+    public override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil {
+            detachOverlay()
+        }
+    }
+
+    public override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil && currentProps.open && !groups.isEmpty {
+            syncOverlayPresentation(animateOpen: pendingOpenAnimation)
+        }
+    }
+
+    func configure(
+        props: MenuProps,
+        theme: UIKitTheme,
+        emitter: UIKitEmitter,
+        shared: SharedProps,
+        node: UIKitNode,
+        surroundings: UIKitSurroundings? = nil
+    ) {
+        let wasShown = currentProps.open && !groups.isEmpty
         currentProps = props
+        currentTheme = theme
+        currentShared = shared
         items = parseDelimitedItems(props.items)
         icons = parseDelimitedPreserveEmpty(props.icons)
-        isHidden = !props.open || items.isEmpty
+        groups = parseMenuGroups(items)
+        destructiveSet = Set(parseDelimitedItems(props.destructive))
+        let fontScale = Double(surroundings?.environment.fontScale ?? 1.0)
+            * Double(surroundings?.displayScale ?? 1.0)
+        currentFont = surroundings?.textPort?.resolvedControlFont(
+            role: .label,
+            size: 14,
+            weight: 500,
+            fontScale: fontScale
+        ) ?? UIFont.systemFont(ofSize: max(1, CGFloat(14.0 * max(0.1, fontScale))), weight: .medium)
         dismissHandler = { emitter.emit(MenuCodec.onDismiss()) }
         selectHandler = { value, idx in emitter.emit(MenuCodec.onSelect(value: value, index: idx)) }
+
+        let corner = shared.radius > 0 ? CGFloat(shared.radius) : Self.defaultCornerPt
+        cardView.layer.cornerRadius = corner
+        scrollView.layer.cornerRadius = corner
+
         rebuildRows(theme: theme)
         applyTheme(theme)
-        SharedViewStyle.applyAccessibility(to: self, shared: shared, node: node, defaultLabel: nil, defaultTraits: [])
-        setNeedsLayout()
-        if props.open && !wasOpen && !items.isEmpty && window != nil && !UIAccessibility.isReduceMotionEnabled {
-            cardView.alpha = 0
-            cardView.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
-            UIView.animate(
-                withDuration: 0.2,
-                delay: 0,
-                usingSpringWithDamping: 0.86,
-                initialSpringVelocity: 0.4,
-                options: [.allowUserInteraction]
-            ) {
-                self.cardView.alpha = 1
-                self.cardView.transform = .identity
-            }
+        SharedViewStyle.applyAccessibility(to: cardView, shared: shared, node: node, defaultLabel: "Menu", defaultTraits: [])
+        cardView.accessibilityViewIsModal = true
+        cardView.accessibilityContainerType = .list
+
+        let shouldShow = props.open && !groups.isEmpty
+        isHidden = !shouldShow
+        if shouldShow {
+            syncOverlayPresentation(animateOpen: !wasShown)
+        } else {
+            pendingOpenAnimation = false
+            detachOverlay()
         }
     }
 
     func updateAppearanceOnly(theme: UIKitTheme) {
+        currentTheme = theme
         applyTheme(theme)
+    }
+
+    private func detachOverlay() {
+        overlayView.removeFromSuperview()
     }
 
     private func rebuildRows(theme: UIKitTheme) {
         for btn in rowButtons { btn.removeFromSuperview() }
         rowButtons.removeAll()
-        for (idx, label) in items.enumerated() {
-            let btn = UIButton(type: .system)
-            btn.contentHorizontalAlignment = .leading
-            btn.titleLabel?.font = UIFont.systemFont(ofSize: 15, weight: .regular)
-            btn.layer.cornerRadius = 10
-            var config = UIButton.Configuration.plain()
-            config.title = label
-            config.imagePadding = 10
-            config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
-            let isSelected = !currentProps.selected.isEmpty && label == currentProps.selected
-            if idx < icons.count && !icons[idx].isEmpty {
-                config.image = PerigeeIcons.uiImage(named: icons[idx], filled: isSelected, pointSize: 20)
+        for div in dividerViews { div.removeFromSuperview() }
+        dividerViews.removeAll()
+
+        let hasSelection = !currentProps.selected.isEmpty
+        for (gIdx, group) in groups.enumerated() {
+            if gIdx > 0 {
+                let divider = UIView()
+                divider.isUserInteractionEnabled = false
+                divider.isAccessibilityElement = false
+                scrollView.addSubview(divider)
+                dividerViews.append(divider)
             }
-            btn.configuration = config
-            btn.addAction(UIAction { [weak self] _ in
-                self?.selectHandler?(label, Int32(idx))
-            }, for: .touchUpInside)
-            cardView.addSubview(btn)
-            rowButtons.append(btn)
+            for entryIndex in group {
+                let label = items[entryIndex]
+                let btn = UIButton(type: .custom)
+                btn.contentHorizontalAlignment = .leading
+                let isSelected = hasSelection && label == currentProps.selected
+                var config = UIButton.Configuration.plain()
+                var titleAttr = AttributedString(label)
+                titleAttr.font = currentFont
+                config.attributedTitle = titleAttr
+                config.titleLineBreakMode = .byTruncatingTail
+                config.imagePadding = Self.iconGapPt
+                config.contentInsets = NSDirectionalEdgeInsets(
+                    top: 0,
+                    leading: Self.horizontalPaddingPt,
+                    bottom: 0,
+                    trailing: Self.horizontalPaddingPt
+                )
+                if entryIndex < icons.count && !icons[entryIndex].isEmpty {
+                    config.image = PerigeeIcons.uiImage(
+                        named: icons[entryIndex],
+                        filled: isSelected,
+                        pointSize: Self.iconSizePt
+                    )?.withRenderingMode(.alwaysTemplate)
+                }
+                btn.configuration = config
+                btn.tag = entryIndex
+                btn.accessibilityLabel = label
+                btn.accessibilityTraits = isSelected ? [.button, .selected] : [.button]
+                btn.addAction(UIAction { [weak self] _ in
+                    self?.selectHandler?(label, Int32(entryIndex))
+                }, for: .touchUpInside)
+                scrollView.addSubview(btn)
+                rowButtons.append(btn)
+            }
         }
     }
 
     private func applyTheme(_ theme: UIKitTheme) {
-        if PerigeeGlass.isLiquidGlassAvailable {
-            cardBackdrop.isHidden = false
-            PerigeeGlass.applyBackdrop(
-                to: cardBackdrop,
-                style: .regular,
-                interactive: true,
-                tintColor: theme.resolve(.surfaceContainer, .fill).withAlphaComponent(0.72),
-                cornerRadius: 16
-            )
-            cardView.backgroundColor = .clear
-        } else {
-            cardBackdrop.isHidden = true
-            cardView.backgroundColor = theme.resolve(.surfaceContainer, .fill)
+        let containerBg = currentProps.vibrant
+            ? theme.resolve(.tertiaryContainer, .fill)
+            : theme.resolve(.surfaceContainer, .fill)
+        let normalInk = currentProps.vibrant
+            ? theme.resolve(.tertiaryContainer, .ink)
+            : theme.resolve(.surface, .ink)
+        let selFill = currentProps.vibrant
+            ? theme.resolve(.tertiary, .fill)
+            : theme.resolve(.secondaryContainer, .fill)
+        let selInk = currentProps.vibrant
+            ? theme.resolve(.tertiary, .ink)
+            : theme.resolve(.secondaryContainer, .ink)
+        let errorInk = theme.resolve(.critical, .fill)
+        let dividerColor = theme.resolve(.outlineVariant, .fill)
+
+        cardView.backgroundColor = containerBg
+        for div in dividerViews {
+            div.backgroundColor = dividerColor
         }
-        let normalInk = theme.resolve(.surface, .ink)
-        let selFill = theme.overrides(.accent) ? theme.resolve(.accent, .fill) : theme.resolve(.secondary, .fill)
-        let selInk = theme.overrides(.accent) ? theme.resolve(.accent, .ink) : theme.resolve(.secondary, .ink)
-        for (idx, btn) in rowButtons.enumerated() {
-            let isSelected = idx < items.count && !currentProps.selected.isEmpty && items[idx] == currentProps.selected
-            btn.backgroundColor = isSelected ? selFill : .clear
-            btn.tintColor = isSelected ? selInk : normalInk
+        let hasSelection = !currentProps.selected.isEmpty
+        for btn in rowButtons {
+            let entryIndex = btn.tag
+            guard entryIndex >= 0 && entryIndex < items.count else { continue }
+            let label = items[entryIndex]
+            let isSelected = hasSelection && label == currentProps.selected
+            let isDestructive = destructiveSet.contains(label)
+            let fg = isDestructive ? errorInk : (isSelected ? selInk : normalInk)
+            let baseBg = isSelected ? selFill : .clear
+            let highlightBg = (isDestructive ? errorInk : normalInk).withAlphaComponent(0.12)
+            btn.tintColor = fg
+            btn.configuration?.baseForegroundColor = fg
+            btn.backgroundColor = baseBg
+            btn.configurationUpdateHandler = { button in
+                button.backgroundColor = button.isHighlighted ? highlightBg : baseBg
+            }
+        }
+    }
+
+    private func measureContentSize() -> CGSize {
+        var maxRowW = Self.minWidthPt
+        var totalH = Self.verticalPaddingPt * 2
+        let attrs: [NSAttributedString.Key: Any] = [.font: currentFont]
+        for (gIdx, group) in groups.enumerated() {
+            if gIdx > 0 {
+                totalH += Self.dividerMarginPt * 2 + Self.dividerHeightPt
+            }
+            for entryIndex in group {
+                let label = items[entryIndex]
+                let hasIcon = entryIndex < icons.count && !icons[entryIndex].isEmpty
+                let iconBlock = hasIcon ? (Self.iconSizePt + Self.iconGapPt) : 0
+                let textW = ceil((label as NSString).size(withAttributes: attrs).width)
+                maxRowW = max(maxRowW, Self.horizontalPaddingPt * 2 + iconBlock + textW)
+                totalH += Self.itemHeightPt
+            }
+        }
+        return CGSize(width: min(max(maxRowW, Self.minWidthPt), Self.maxWidthPt), height: totalH)
+    }
+
+    private func layoutScrollContents(width: CGFloat) {
+        var y = Self.verticalPaddingPt
+        var btnCursor = 0
+        var divCursor = 0
+        for (gIdx, group) in groups.enumerated() {
+            if gIdx > 0, divCursor < dividerViews.count {
+                y += Self.dividerMarginPt
+                dividerViews[divCursor].frame = CGRect(x: 0, y: y, width: width, height: Self.dividerHeightPt)
+                divCursor += 1
+                y += Self.dividerHeightPt + Self.dividerMarginPt
+            }
+            for _ in group {
+                guard btnCursor < rowButtons.count else { break }
+                rowButtons[btnCursor].frame = CGRect(x: 0, y: y, width: width, height: Self.itemHeightPt)
+                btnCursor += 1
+                y += Self.itemHeightPt
+            }
+        }
+        scrollView.contentSize = CGSize(width: width, height: y + Self.verticalPaddingPt)
+    }
+
+    private func syncOverlayPresentation(animateOpen: Bool) {
+        guard let hostWindow = window else {
+            pendingOpenAnimation = animateOpen
+            return
+        }
+        pendingOpenAnimation = false
+        if overlayView.superview !== hostWindow {
+            hostWindow.addSubview(overlayView)
+        }
+        hostWindow.bringSubviewToFront(overlayView)
+        overlayView.frame = hostWindow.bounds
+        scrimButton.frame = overlayView.bounds
+
+        let anchorView = superview ?? self
+        let anchorFrame = anchorView.convert(anchorView.bounds, to: hostWindow)
+        let safeInsets = hostWindow.safeAreaInsets
+        let windowFrame = hostWindow.bounds.inset(by: safeInsets)
+        let effectiveWindowFrame = (windowFrame.width > 1 && windowFrame.height > 1) ? windowFrame : hostWindow.bounds
+        let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let contentSize = measureContentSize()
+        let placement = computeDropdownMenuPlacement(
+            anchorFrame: anchorFrame,
+            windowFrame: effectiveWindowFrame,
+            contentSize: contentSize,
+            margin: Self.windowMarginPt,
+            rtl: rtl
+        )
+
+        cardView.layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+        cardView.transform = .identity
+        cardView.frame = placement.frame
+        scrollView.frame = cardView.bounds
+        scrollView.isScrollEnabled = placement.scrolls
+        layoutScrollContents(width: placement.frame.width)
+        let corner = cardView.layer.cornerRadius
+        cardView.layer.shadowPath = UIBezierPath(roundedRect: cardView.bounds, cornerRadius: corner).cgPath
+
+        if animateOpen {
+            overlayView.becomeFirstResponder()
+            if !UIAccessibility.isReduceMotionEnabled {
+                let anchorPt = CGPoint(x: placement.pivotXFraction, y: placement.pivotYFraction)
+                cardView.layer.anchorPoint = anchorPt
+                cardView.layer.position = CGPoint(
+                    x: placement.frame.minX + placement.frame.width * anchorPt.x,
+                    y: placement.frame.minY + placement.frame.height * anchorPt.y
+                )
+                cardView.alpha = 0
+                cardView.transform = CGAffineTransform(scaleX: 0.8, y: 0.8)
+                UIView.animate(withDuration: 0.03, delay: 0, options: [.curveLinear, .allowUserInteraction]) {
+                    self.cardView.alpha = 1
+                }
+                UIView.animate(withDuration: 0.12, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+                    self.cardView.transform = .identity
+                }
+            }
+            if let firstFocus = rowButtons.first(where: { $0.accessibilityTraits.contains(.selected) }) ?? rowButtons.first {
+                UIAccessibility.post(notification: .screenChanged, argument: firstFocus)
+            }
         }
     }
 
     public override func layoutSubviews() {
         super.layoutSubviews()
-        scrimButton.frame = bounds
-        let rowH: CGFloat = 46
-        let vPad: CGFloat = 8
-        let cardW = min(max(bounds.width - 48, 180), 280)
-        let cardH = min(CGFloat(rowButtons.count) * rowH + vPad * 2, max(bounds.height - 64, rowH))
-        cardView.frame = CGRect(
-            x: (bounds.width - cardW) * 0.5,
-            y: (bounds.height - cardH) * 0.5,
-            width: cardW,
-            height: cardH
-        )
-        cardBackdrop.frame = cardView.bounds
-        cardView.layer.shadowPath = UIBezierPath(roundedRect: cardView.bounds, cornerRadius: 16).cgPath
-        for (idx, btn) in rowButtons.enumerated() {
-            btn.frame = CGRect(x: 8, y: vPad + CGFloat(idx) * rowH, width: max(cardW - 16, 0), height: rowH - 2)
+        if currentProps.open && !groups.isEmpty && window != nil {
+            syncOverlayPresentation(animateOpen: false)
         }
     }
 }
@@ -673,7 +998,14 @@ public final class MenuUIKitBinding: UIKitComponentBinding {
 
     public func makeView(scope: UIKitNodeScope<MenuProps>) -> UIView { PerigeeMenuView() }
     public func updateView(_ view: UIView, scope: UIKitNodeScope<MenuProps>) {
-        (view as? PerigeeMenuView)?.configure(props: scope.props, theme: scope.theme, emitter: scope.emitter, shared: scope.shared, node: scope.node)
+        (view as? PerigeeMenuView)?.configure(
+            props: scope.props,
+            theme: scope.theme,
+            emitter: scope.emitter,
+            shared: scope.shared,
+            node: scope.node,
+            surroundings: scope.surroundings
+        )
     }
     public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<MenuProps>) {
         (view as? PerigeeMenuView)?.updateAppearanceOnly(theme: scope.theme)

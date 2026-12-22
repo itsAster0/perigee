@@ -894,7 +894,7 @@ pub mod loading_indicator {
     }
 }
 
-/// A native modal action menu overlay.
+/// A native dropdown action menu anchored to its enclosing view.
 pub mod menu {
     use super::*;
 
@@ -904,6 +904,7 @@ pub mod menu {
     pub const ICONS: PropId = PropId(3);
     pub const SELECTED: PropId = PropId(4);
     pub const VIBRANT: PropId = PropId(5);
+    pub const DESTRUCTIVE: PropId = PropId(6);
     pub const ON_SELECT: EventId = EventId(1);
     pub const ON_DISMISS: EventId = EventId(2);
 
@@ -911,7 +912,7 @@ pub mod menu {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x2292009c2a4d26a0,
+            fingerprint: 0x1aad5caa9cd5f680,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "open", Kind::Bool).paint().default(PropValue::Bool(false)),
@@ -919,6 +920,7 @@ pub mod menu {
                 PropSpec::new(3, "icons", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(4, "selected", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(5, "vibrant", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(6, "destructive", Kind::Str).paint().default(PropValue::Str("".into())),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_select".into(), payload: vec![PropSpec::new(1, "value", Kind::Str).required(), PropSpec::new(2, "index", Kind::Int { min: 0, max: i32::MAX }).required()], positional: false },

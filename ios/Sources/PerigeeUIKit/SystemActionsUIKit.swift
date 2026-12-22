@@ -23,6 +23,8 @@ public struct PerigeeSharedFile: Equatable, Sendable {
 /// - `openFile`: presents `UIDocumentInteractionController` preview (falling back to Open In menu,
 ///   returning `false` when no handler can present the file), materializing a hard-linked named
 ///   alias when `displayName` differs from the blob filename on disk.
+/// - `printFile`: presents `UIPrintInteractionController` with `printingItem = fileURL` (using a
+///   named alias when `displayName` is set), returning `false` when printing is unavailable.
 /// - `share`: presents `UIActivityViewController` supporting multiple files + optional text/subject
 ///   with named aliases and automatic temporary alias cleanup.
 /// - `openURL`: presents `SFSafariViewController` when `inApp == true` (for `http`/`https`), or
@@ -141,6 +143,52 @@ public final class PerigeeSystemActions: NSObject, UIDocumentInteractionControll
                 Self.removeCleanupDirs([dir])
                 activeDocAliasDir = nil
             }
+        }
+        completion(presented)
+    }
+
+    /// Presents the iOS print sheet (`UIPrintInteractionController`) with `printingItem = fileURL`
+    /// (materializing a named alias when `displayName` differs from the blob filename on disk).
+    /// Calls `completion(false)` when printing is unavailable or the file cannot be printed.
+    @MainActor
+    public func printFile(url: URL, displayName: String? = nil, completion: @escaping (Bool) -> Void) {
+        guard UIPrintInteractionController.isPrintingAvailable,
+              FileManager.default.fileExists(atPath: url.path)
+        else {
+            completion(false)
+            return
+        }
+        let materialized = Self.materializeNamedAlias(for: url, displayName: displayName)
+        guard UIPrintInteractionController.canPrint(materialized.url) else {
+            if let cleanupDir = materialized.cleanupDir {
+                Self.removeCleanupDirs([cleanupDir])
+            }
+            completion(false)
+            return
+        }
+        let controller = UIPrintInteractionController.shared
+        let printInfo = UIPrintInfo(dictionary: nil)
+        printInfo.outputType = .general
+        let safeJobName = displayName.map(Self.sanitizeDisplayName).flatMap { $0.isEmpty ? nil : $0 }
+        printInfo.jobName = safeJobName ?? materialized.url.lastPathComponent
+        controller.printInfo = printInfo
+        controller.printingItem = materialized.url
+
+        let cleanupDir = materialized.cleanupDir
+        let handler: UIPrintInteractionController.CompletionHandler = { _, _, _ in
+            if let cleanupDir {
+                Self.removeCleanupDirs([cleanupDir])
+            }
+        }
+        let presented: Bool
+        if UIDevice.current.userInterfaceIdiom == .pad, let view = presenter?.view {
+            let rect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+            presented = controller.present(from: rect, in: view, animated: true, completionHandler: handler)
+        } else {
+            presented = controller.present(animated: true, completionHandler: handler)
+        }
+        if !presented, let cleanupDir {
+            Self.removeCleanupDirs([cleanupDir])
         }
         completion(presented)
     }

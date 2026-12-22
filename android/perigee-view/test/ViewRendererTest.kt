@@ -3002,4 +3002,239 @@ class ViewRendererTest {
         assertTrue(needsCanvasChildClip(childCount = 1, sharedProps = SharedProps(clip = true), outlineClipActive = false, shapeMorphActive = false))
         assertFalse(needsCanvasChildClip(childCount = 1, sharedProps = SharedProps(clip = true), outlineClipActive = true, shapeMorphActive = false))
     }
+
+    @Test
+    fun material3SwitchUsesOnPrimaryContainerIconAndHonorsThumbIcons() {
+        val white = 0xFFFFFFFF.toInt()
+        val darkThumb = 0xFF1B1B21.toInt()
+        val containerFill = 0xFFD5D3DC.toInt()
+        val black = 0xFF000000.toInt()
+        fun literal(argb: Int) = dev.perigee.api.ColorValue.Literal(argb, argb, argb, argb)
+
+        val customTheme = ViewTheme.root { ViewPalette.Material3Dark }.nested(
+            listOf(
+                mapOf(
+                    ColorRole.Accent to ColorPair(fill = literal(white), ink = literal(darkThumb)),
+                    ColorRole.AccentContainer to ColorPair(fill = literal(containerFill), ink = literal(black)),
+                ),
+            ),
+        )
+        val tokens = Material3ColorTokens.resolve(customTheme)
+        val checkedColors = resolveMaterial3SwitchColors(checked = true, theme = customTheme)
+        assertEquals(white, checkedColors.track)
+        assertEquals(darkThumb, checkedColors.thumb)
+        assertEquals(black, checkedColors.icon, "Switch checked icon must use onPrimaryContainer, not primary")
+        assertNull(checkedColors.border)
+
+        val uncheckedColors = resolveMaterial3SwitchColors(checked = false, theme = customTheme)
+        assertEquals(tokens.surfaceContainerHighest, uncheckedColors.track)
+        assertEquals(tokens.outline, uncheckedColors.border)
+        assertEquals(tokens.outline, uncheckedColors.thumb)
+        assertEquals(tokens.surfaceContainerHighest, uncheckedColors.icon)
+
+        val lightChecked = resolveMaterial3SwitchColors(
+            checked = true,
+            theme = ViewTheme.root { ViewPalette.Material3Light },
+        )
+        assertEquals(Material3ColorTokens.ExpressiveLight.onPrimaryContainer, lightChecked.icon)
+        val darkChecked = resolveMaterial3SwitchColors(
+            checked = true,
+            theme = ViewTheme.root { ViewPalette.Material3Dark },
+        )
+        assertEquals(Material3ColorTokens.ExpressiveDark.onPrimaryContainer, darkChecked.icon)
+
+        assertEquals(
+            Material3SwitchThumbIcon.Vector("star", 16f),
+            resolveMaterial3SwitchThumbIcon(dev.perigee.builtins.generated.SwitchProps(checked = true, checkedIcon = "star")),
+        )
+        assertEquals(
+            Material3SwitchThumbIcon.DefaultCheck,
+            resolveMaterial3SwitchThumbIcon(dev.perigee.builtins.generated.SwitchProps(checked = true)),
+        )
+        assertEquals(
+            Material3SwitchThumbIcon.DefaultCheck,
+            resolveMaterial3SwitchThumbIcon(dev.perigee.builtins.generated.SwitchProps(checked = true, checkedIcon = "   ")),
+        )
+        assertEquals(
+            Material3SwitchThumbIcon.Vector("x", 16f),
+            resolveMaterial3SwitchThumbIcon(dev.perigee.builtins.generated.SwitchProps(checked = false, uncheckedIcon = "x")),
+        )
+        assertEquals(
+            Material3SwitchThumbIcon.None,
+            resolveMaterial3SwitchThumbIcon(dev.perigee.builtins.generated.SwitchProps(checked = false)),
+        )
+        assertEquals(
+            Material3SwitchThumbIcon.None,
+            resolveMaterial3SwitchThumbIcon(dev.perigee.builtins.generated.SwitchProps(checked = false, checkedIcon = "star")),
+        )
+
+        assertEquals(16f, resolveMaterial3SwitchThumbRestDiameterDp(thumbProgress = 0f, hasUncheckedIcon = false))
+        assertEquals(24f, resolveMaterial3SwitchThumbRestDiameterDp(thumbProgress = 1f, hasUncheckedIcon = false))
+        assertEquals(24f, resolveMaterial3SwitchThumbRestDiameterDp(thumbProgress = 0f, hasUncheckedIcon = true))
+        assertEquals(24f, resolveMaterial3SwitchThumbRestDiameterDp(thumbProgress = 1f, hasUncheckedIcon = true))
+    }
+
+    @Test
+    fun androidSystemActionsPrintFileHelpersSanitizeCopyAndCancel() {
+        assertEquals("report.pdf", AndroidSystemActions.sanitizePrintDocumentName("../dir/report.pdf", "f_01.pdf"))
+        assertEquals("f_01.pdf", AndroidSystemActions.sanitizePrintDocumentName("   ", "f_01.pdf"))
+        assertEquals("Document", AndroidSystemActions.sanitizePrintDocumentName("..", "/"))
+        assertEquals(
+            android.print.PrintDocumentInfo.CONTENT_TYPE_PHOTO,
+            AndroidSystemActions.resolvePrintContentType("image/png"),
+        )
+        assertEquals(
+            android.print.PrintDocumentInfo.CONTENT_TYPE_DOCUMENT,
+            AndroidSystemActions.resolvePrintContentType("application/pdf"),
+        )
+
+        val tmpFile = java.io.File.createTempFile("perigee-print-test", ".pdf")
+        try {
+            val payload = "%PDF-1.7\nprint-body-payload".toByteArray()
+            tmpFile.writeBytes(payload)
+
+            val out = java.io.ByteArrayOutputStream()
+            val ok = AndroidSystemActions.copyFileForPrint(tmpFile, out) { false }
+            assertTrue(ok)
+            assertEquals(payload.toList(), out.toByteArray().toList())
+
+            val cancelledOut = java.io.ByteArrayOutputStream()
+            val cancelledOk = AndroidSystemActions.copyFileForPrint(tmpFile, cancelledOut) { true }
+            assertFalse(cancelledOk)
+            assertEquals(0, cancelledOut.size())
+        } finally {
+            tmpFile.delete()
+        }
+
+        val missing = java.io.File(tmpFile.parentFile, "perigee-missing-${System.nanoTime()}.pdf")
+        assertFailsWith<java.io.IOException> {
+            AndroidSystemActions.copyFileForPrint(missing, java.io.ByteArrayOutputStream()) { false }
+        }
+    }
+
+    @Test
+    fun dropdownMenuPlacementSizingColorsAndDestructiveParsing() {
+        val entries = listOf("Rename", "Duplicate", "-", "Delete")
+        val icons = listOf("edit", "", "", "trash")
+        val groups = menuGroups(entries)
+        assertEquals(listOf(listOf(0, 1), listOf(3)), groups)
+
+        // Content width respects 112..280dp bounds and 24dp icon + 12dp gap + 12dp horizontal padding.
+        val (narrowW, totalH) = computeDropdownMenuContentSizeDp(entries, listOf("", "", "", ""), groups) { 20f }
+        assertEquals(112f, narrowW)
+        assertEquals(8f * 2f + 48f * 3f + 17f, totalH)
+
+        val (iconW, _) = computeDropdownMenuContentSizeDp(entries, icons, groups) { label -> label.length * 10f }
+        // "Duplicate" = 90 + 24 = 114; "Rename" with icon = 60 + 36 + 24 = 120.
+        assertEquals(120f, iconW)
+
+        val (wideW, _) = computeDropdownMenuContentSizeDp(entries, icons, groups) { 400f }
+        assertEquals(280f, wideW)
+
+        // End-aligned 48x48 header button at right edge of 412x800 window: opens below, shifted left to 8dp margin.
+        val rightEdge = computeDropdownMenuPlacement(
+            anchorLeft = 364f,
+            anchorTop = 8f,
+            anchorRight = 412f,
+            anchorBottom = 56f,
+            windowLeft = 0f,
+            windowTop = 0f,
+            windowRight = 412f,
+            windowBottom = 800f,
+            contentWidth = 140f,
+            contentHeight = 160f,
+            margin = 8f,
+            rtl = false,
+        )
+        assertEquals(264f, rightEdge.x) // 412 - 8 - 140
+        assertEquals(56f, rightEdge.y) // right below anchor
+        assertFalse(rightEdge.opensAbove)
+        assertFalse(rightEdge.scrolls)
+        assertEquals(0f, rightEdge.pivotYFraction)
+        assertTrue(rightEdge.pivotXFraction > 0.7f, "transform origin should stay near the right-edge anchor")
+
+        // Anchor near bottom of window: flips above anchor with pivotY == 1f.
+        val bottomAnchor = computeDropdownMenuPlacement(
+            anchorLeft = 16f,
+            anchorTop = 720f,
+            anchorRight = 64f,
+            anchorBottom = 768f,
+            windowLeft = 0f,
+            windowTop = 0f,
+            windowRight = 412f,
+            windowBottom = 800f,
+            contentWidth = 140f,
+            contentHeight = 160f,
+            margin = 8f,
+            rtl = false,
+        )
+        assertEquals(16f, bottomAnchor.x)
+        assertEquals(560f, bottomAnchor.y) // 720 - 160
+        assertTrue(bottomAnchor.opensAbove)
+        assertFalse(bottomAnchor.scrolls)
+        assertEquals(1f, bottomAnchor.pivotYFraction)
+
+        // RTL mirrors start alignment to anchorRight - menuWidth and clamps at 8dp left margin.
+        val rtlLeftEdge = computeDropdownMenuPlacement(
+            anchorLeft = 0f,
+            anchorTop = 8f,
+            anchorRight = 48f,
+            anchorBottom = 56f,
+            windowLeft = 0f,
+            windowTop = 0f,
+            windowRight = 412f,
+            windowBottom = 800f,
+            contentWidth = 140f,
+            contentHeight = 160f,
+            margin = 8f,
+            rtl = true,
+        )
+        assertEquals(8f, rtlLeftEdge.x)
+        assertEquals(56f, rtlLeftEdge.y)
+
+        val rtlRight = computeDropdownMenuPlacement(
+            anchorLeft = 356f,
+            anchorTop = 8f,
+            anchorRight = 404f,
+            anchorBottom = 56f,
+            windowLeft = 0f,
+            windowTop = 0f,
+            windowRight = 412f,
+            windowBottom = 800f,
+            contentWidth = 140f,
+            contentHeight = 160f,
+            margin = 8f,
+            rtl = true,
+        )
+        assertEquals(264f, rtlRight.x) // 404 - 140
+
+        // Tall menu exceeding both sides picks the larger side and enables scrolling.
+        val tall = computeDropdownMenuPlacement(
+            anchorLeft = 16f,
+            anchorTop = 100f,
+            anchorRight = 64f,
+            anchorBottom = 148f,
+            windowLeft = 0f,
+            windowTop = 0f,
+            windowRight = 412f,
+            windowBottom = 400f,
+            contentWidth = 160f,
+            contentHeight = 500f,
+            margin = 8f,
+            rtl = false,
+        )
+        assertFalse(tall.opensAbove)
+        assertTrue(tall.scrolls)
+        assertEquals(148f, tall.y)
+        assertEquals(244f, tall.height) // 400 - 8 - 148
+
+        // Colors use surfaceContainer, elevation level 2 (3dp), extraSmall (4dp) corner, and error for destructive items.
+        val lightTheme = ViewTheme.root { ViewPalette.Material3Light }
+        val colors = resolveDropdownMenuColors(vibrant = false, theme = lightTheme)
+        assertEquals(Material3ColorTokens.ExpressiveLight.surfaceContainer, colors.container)
+        assertEquals(lightTheme.resolve(ColorRole.Critical, ColorPart.Fill), colors.destructiveInk)
+        assertEquals(3f, M3_MENU_ELEVATION_DP)
+        assertEquals(4f, M3_MENU_CORNER_DP)
+        assertEquals(setOf("Delete", "Remove"), parseMenuDestructiveSet("Delete|Remove"))
+    }
 }

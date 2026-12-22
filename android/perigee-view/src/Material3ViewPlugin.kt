@@ -810,6 +810,7 @@ class Material3SwitchView(context: Context) : View(context) {
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
+    private val iconTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
     private val trackRect = RectF()
     private val checkPath = Path()
 
@@ -923,8 +924,11 @@ class Material3SwitchView(context: Context) : View(context) {
             )
         }
 
-        // Material 3 thumb diameters: 28dp pressed, 24dp checked, 16dp unchecked.
-        val restDiameter = (16f + 8f * thumbProgress) * hostDensity
+        // Material 3 thumb diameters: 28dp pressed, 24dp checked (or unchecked with icon), 16dp unchecked without icon.
+        val restDiameter = resolveMaterial3SwitchThumbRestDiameterDp(
+            thumbProgress = thumbProgress,
+            hasUncheckedIcon = props.uncheckedIcon.isNotBlank(),
+        ) * hostDensity
         val thumbDiameter = (if (pressedVisual && !props.disabled) 28f * hostDensity else restDiameter)
             .coerceAtMost(trackH - 2f * hostDensity)
         val thumbRadius = thumbDiameter / 2f
@@ -934,17 +938,66 @@ class Material3SwitchView(context: Context) : View(context) {
         thumbPaint.color = argbWithAlpha(colors.thumb, fade)
         canvas.drawCircle(thumbCx, thumbCy, thumbRadius, thumbPaint)
 
-        if (props.checked) {
-            val s = thumbRadius * 0.55f
-            checkPath.reset()
-            checkPath.moveTo(thumbCx - s * 0.75f, thumbCy + s * 0.05f)
-            checkPath.lineTo(thumbCx - s * 0.15f, thumbCy + s * 0.65f)
-            checkPath.lineTo(thumbCx + s * 0.8f, thumbCy - s * 0.55f)
-            iconPaint.color = argbWithAlpha(colors.icon, fade)
-            iconPaint.strokeWidth = (2f * hostDensity).coerceAtLeast(1.5f)
-            canvas.drawPath(checkPath, iconPaint)
+        val iconColor = argbWithAlpha(colors.icon, fade)
+        when (val thumbIcon = resolveMaterial3SwitchThumbIcon(props)) {
+            Material3SwitchThumbIcon.None -> Unit
+            Material3SwitchThumbIcon.DefaultCheck -> {
+                val s = thumbRadius * 0.55f
+                checkPath.reset()
+                checkPath.moveTo(thumbCx - s * 0.75f, thumbCy + s * 0.05f)
+                checkPath.lineTo(thumbCx - s * 0.15f, thumbCy + s * 0.65f)
+                checkPath.lineTo(thumbCx + s * 0.8f, thumbCy - s * 0.55f)
+                iconPaint.style = Paint.Style.STROKE
+                iconPaint.strokeCap = Paint.Cap.ROUND
+                iconPaint.strokeJoin = Paint.Join.ROUND
+                iconPaint.color = iconColor
+                iconPaint.strokeWidth = (2f * hostDensity).coerceAtLeast(1.5f)
+                canvas.drawPath(checkPath, iconPaint)
+            }
+            is Material3SwitchThumbIcon.Vector -> {
+                val iconSizePx = (thumbIcon.sizeDp * hostDensity).coerceAtMost(thumbDiameter * 0.85f)
+                ViewVectorIcons.draw(
+                    canvas = canvas,
+                    name = thumbIcon.name,
+                    cx = thumbCx,
+                    cy = thumbCy,
+                    sizePx = iconSizePx,
+                    color = iconColor,
+                    filled = false,
+                    paint = iconPaint,
+                    textPaint = iconTextPaint,
+                    path = checkPath,
+                )
+            }
         }
     }
+}
+
+internal const val M3_SWITCH_ICON_DP: Float = 16f
+
+internal sealed interface Material3SwitchThumbIcon {
+    data object None : Material3SwitchThumbIcon
+    data object DefaultCheck : Material3SwitchThumbIcon
+    data class Vector(val name: String, val sizeDp: Float) : Material3SwitchThumbIcon
+}
+
+internal fun resolveMaterial3SwitchThumbIcon(props: SwitchProps): Material3SwitchThumbIcon =
+    if (props.checked) {
+        val icon = props.checkedIcon.trim()
+        if (icon.isNotEmpty()) Material3SwitchThumbIcon.Vector(icon, M3_SWITCH_ICON_DP)
+        else Material3SwitchThumbIcon.DefaultCheck
+    } else {
+        val icon = props.uncheckedIcon.trim()
+        if (icon.isNotEmpty()) Material3SwitchThumbIcon.Vector(icon, M3_SWITCH_ICON_DP)
+        else Material3SwitchThumbIcon.None
+    }
+
+internal fun resolveMaterial3SwitchThumbRestDiameterDp(
+    thumbProgress: Float,
+    hasUncheckedIcon: Boolean,
+): Float {
+    val uncheckedDiameter = if (hasUncheckedIcon) 24f else 16f
+    return uncheckedDiameter + (24f - uncheckedDiameter) * thumbProgress.coerceIn(0f, 1f)
 }
 
 internal data class Material3SwitchColors(
@@ -955,8 +1008,9 @@ internal data class Material3SwitchColors(
 )
 
 /**
- * Material 3 Expressive switch colors (`SwitchTokens`): checked track uses `primary`, unchecked
- * track uses `surfaceContainerHighest` with `outline` border & thumb.
+ * Material 3 Expressive switch colors (`SwitchTokens`): checked track uses `primary` with
+ * `onPrimary` thumb and `onPrimaryContainer` icon; unchecked track uses `surfaceContainerHighest`
+ * with `outline` border & thumb and `surfaceContainerHighest` icon.
  */
 internal fun resolveMaterial3SwitchColors(checked: Boolean, theme: ViewTheme): Material3SwitchColors {
     val tokens = Material3ColorTokens.resolve(theme)
@@ -965,14 +1019,14 @@ internal fun resolveMaterial3SwitchColors(checked: Boolean, theme: ViewTheme): M
             track = tokens.primary,
             border = null,
             thumb = tokens.onPrimary,
-            icon = tokens.primary,
+            icon = tokens.onPrimaryContainer,
         )
     } else {
         Material3SwitchColors(
             track = tokens.surfaceContainerHighest,
             border = tokens.outline,
             thumb = tokens.outline,
-            icon = tokens.primary,
+            icon = tokens.surfaceContainerHighest,
         )
     }
 }

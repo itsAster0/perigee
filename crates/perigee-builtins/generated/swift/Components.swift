@@ -1789,7 +1789,7 @@ public enum MenuEvents {
     public static let onDismiss: UInt8 = 2
 }
 
-/// A native modal action menu overlay.
+/// A native dropdown action menu anchored to its enclosing view.
 public struct MenuProps: Equatable, Hashable, Sendable {
     public var `open`: Bool
     /// Pipe-delimited (`|`) or comma-delimited menu item labels. An item that is only `-` starts a new group.
@@ -1800,19 +1800,23 @@ public struct MenuProps: Equatable, Hashable, Sendable {
     public var selected: String
     /// Use the vibrant tertiary container colors.
     public var vibrant: Bool
+    /// Optional pipe/comma-delimited item labels drawn in the error/critical color.
+    public var destructive: String
 
     public init(
         `open`: Bool = false,
         items: String = "",
         icons: String = "",
         selected: String = "",
-        vibrant: Bool = false
+        vibrant: Bool = false,
+        destructive: String = ""
     ) {
         self.`open` = `open`
         self.items = items
         self.icons = icons
         self.selected = selected
         self.vibrant = vibrant
+        self.destructive = destructive
     }
 }
 
@@ -1821,7 +1825,7 @@ public struct MenuCodec: ComponentCodec {
 
     public let name: String = "@perigee/menu"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 2491054214613903008
+    public let fingerprint: UInt64 = 1922294503802533504
     public let initial: MenuProps = MenuProps()
 
     public init() {}
@@ -1834,6 +1838,7 @@ public struct MenuCodec: ComponentCodec {
         case 3: copy.icons = try value.stringValue()
         case 4: copy.selected = try value.stringValue()
         case 5: copy.vibrant = try value.boolValue()
+        case 6: copy.destructive = try value.stringValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1847,6 +1852,7 @@ public struct MenuCodec: ComponentCodec {
         case 3: copy.icons = initial.icons
         case 4: copy.selected = initial.selected
         case 5: copy.vibrant = initial.vibrant
+        case 6: copy.destructive = initial.destructive
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy

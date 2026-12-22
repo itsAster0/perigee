@@ -1,12 +1,18 @@
 package dev.perigee.view
 
+import android.animation.ObjectAnimator
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -16,18 +22,29 @@ import android.text.TextUtils
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import android.view.animation.LinearInterpolator
+import android.view.animation.PathInterpolator
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.PopupWindow
+import android.widget.ScrollView
 import dev.perigee.api.ColorPart
 import dev.perigee.api.ColorRole
 import dev.perigee.api.ControlMetrics
 import dev.perigee.api.Edges
+import dev.perigee.api.SharedProps
+import dev.perigee.api.TypeRole
 import dev.perigee.builtins.generated.DialogCodec
 import dev.perigee.builtins.generated.DialogProps
 import dev.perigee.builtins.generated.MenuCodec
@@ -44,6 +61,7 @@ import dev.perigee.builtins.generated.SnackbarProps
 import java.util.Calendar
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -814,214 +832,738 @@ internal class ViewSearchBarBinding(
 
 // --- 4. Menu (@perigee/menu) ---
 
-/** Colors of one menu: container, label and icon inks, and the selected row. */
+internal const val M3_MENU_MIN_WIDTH_DP: Float = 112f
+internal const val M3_MENU_MAX_WIDTH_DP: Float = 280f
+internal const val M3_MENU_ITEM_HEIGHT_DP: Float = 48f
+internal const val M3_MENU_VERTICAL_PADDING_DP: Float = 8f
+internal const val M3_MENU_HORIZONTAL_PADDING_DP: Float = 12f
+internal const val M3_MENU_ICON_SIZE_DP: Float = 24f
+internal const val M3_MENU_ICON_GAP_DP: Float = 12f
+internal const val M3_MENU_DIVIDER_MARGIN_DP: Float = 8f
+internal const val M3_MENU_DIVIDER_HEIGHT_DP: Float = 1f
+internal const val M3_MENU_GROUP_GAP_DP: Float = M3_MENU_DIVIDER_MARGIN_DP * 2f + M3_MENU_DIVIDER_HEIGHT_DP
+internal const val M3_MENU_WINDOW_MARGIN_DP: Float = 8f
+internal const val M3_MENU_ELEVATION_DP: Float = 3f
+internal const val M3_MENU_SHADOW_PAD_DP: Float = 12f
+internal const val M3_MENU_CORNER_DP: Float = Material3ShapeScale.EXTRA_SMALL_DP
+
+/** Colors of one menu: container, label and icon inks, selected row, and destructive ink. */
 data class ViewMenuColors(
     val container: Int,
     val ink: Int,
     val iconInk: Int,
     val selectedFill: Int,
     val selectedInk: Int,
+    val destructiveInk: Int,
 )
 
+internal fun resolveDropdownMenuColors(vibrant: Boolean, theme: ViewTheme): ViewMenuColors {
+    val tokens = Material3ColorTokens.resolve(theme)
+    val errorColor = theme.resolve(ColorRole.Critical, ColorPart.Fill)
+    return if (vibrant) {
+        ViewMenuColors(
+            container = tokens.tertiaryContainer,
+            ink = tokens.onTertiaryContainer,
+            iconInk = tokens.onTertiaryContainer,
+            selectedFill = tokens.tertiary,
+            selectedInk = tokens.onTertiary,
+            destructiveInk = errorColor,
+        )
+    } else {
+        ViewMenuColors(
+            container = tokens.surfaceContainer,
+            ink = tokens.onSurface,
+            iconInk = tokens.onSurfaceVariant,
+            selectedFill = tokens.secondaryContainer,
+            selectedInk = tokens.onSecondaryContainer,
+            destructiveInk = errorColor,
+        )
+    }
+}
+
+internal fun parseMenuDestructiveSet(raw: String): Set<String> = parseDelimitedList(raw).toSet()
+
+internal data class DropdownMenuPlacement(
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    val opensAbove: Boolean,
+    val scrolls: Boolean,
+    val pivotXFraction: Float,
+    val pivotYFraction: Float,
+)
+
+internal fun computeDropdownMenuContentSizeDp(
+    entries: List<String>,
+    icons: List<String>,
+    groups: List<List<Int>>,
+    measureLabelDp: (String) -> Float,
+): Pair<Float, Float> {
+    var maxRowWidth = M3_MENU_MIN_WIDTH_DP
+    var totalHeight = M3_MENU_VERTICAL_PADDING_DP * 2f
+    groups.forEachIndexed { g, rows ->
+        if (g > 0) totalHeight += M3_MENU_GROUP_GAP_DP
+        for (index in rows) {
+            val label = entries[index]
+            val hasIcon = !icons.getOrNull(index).isNullOrEmpty()
+            val iconBlock = if (hasIcon) M3_MENU_ICON_SIZE_DP + M3_MENU_ICON_GAP_DP else 0f
+            val rowWidth = M3_MENU_HORIZONTAL_PADDING_DP * 2f + iconBlock + ceil(measureLabelDp(label).coerceAtLeast(0f))
+            if (rowWidth > maxRowWidth) maxRowWidth = rowWidth
+            totalHeight += M3_MENU_ITEM_HEIGHT_DP
+        }
+    }
+    return maxRowWidth.coerceIn(M3_MENU_MIN_WIDTH_DP, M3_MENU_MAX_WIDTH_DP) to totalHeight
+}
+
+internal fun computeDropdownMenuPlacement(
+    anchorLeft: Float,
+    anchorTop: Float,
+    anchorRight: Float,
+    anchorBottom: Float,
+    windowLeft: Float,
+    windowTop: Float,
+    windowRight: Float,
+    windowBottom: Float,
+    contentWidth: Float,
+    contentHeight: Float,
+    margin: Float,
+    rtl: Boolean,
+): DropdownMenuPlacement {
+    val maxWindowW = (windowRight - windowLeft - 2f * margin).coerceAtLeast(1f)
+    val menuW = contentWidth.coerceAtMost(maxWindowW).coerceAtLeast(1f)
+    val minX = windowLeft + margin
+    val maxX = (windowRight - margin - menuW).coerceAtLeast(minX)
+    val preferredX = if (rtl) anchorRight - menuW else anchorLeft
+    val x = preferredX.coerceIn(minX, maxX)
+
+    val minY = windowTop + margin
+    val maxBottom = windowBottom - margin
+    val maxWindowH = (maxBottom - minY).coerceAtLeast(1f)
+    val spaceBelow = (maxBottom - anchorBottom).coerceAtLeast(0f)
+    val spaceAbove = (anchorTop - minY).coerceAtLeast(0f)
+
+    val opensAbove: Boolean
+    val menuH: Float
+    val rawY: Float
+    when {
+        contentHeight <= spaceBelow -> {
+            opensAbove = false
+            menuH = contentHeight.coerceAtMost(maxWindowH)
+            rawY = anchorBottom
+        }
+        contentHeight <= spaceAbove -> {
+            opensAbove = true
+            menuH = contentHeight.coerceAtMost(maxWindowH)
+            rawY = anchorTop - menuH
+        }
+        spaceBelow >= spaceAbove && spaceBelow > 0f -> {
+            opensAbove = false
+            menuH = spaceBelow.coerceAtMost(contentHeight).coerceAtMost(maxWindowH)
+            rawY = anchorBottom
+        }
+        spaceAbove > 0f -> {
+            opensAbove = true
+            menuH = spaceAbove.coerceAtMost(contentHeight).coerceAtMost(maxWindowH)
+            rawY = anchorTop - menuH
+        }
+        else -> {
+            opensAbove = false
+            menuH = contentHeight.coerceAtMost(maxWindowH)
+            rawY = minY
+        }
+    }
+    val maxY = (maxBottom - menuH).coerceAtLeast(minY)
+    val y = rawY.coerceIn(minY, maxY)
+    val scrolls = contentHeight > menuH + 0.5f
+
+    val menuRight = x + menuW
+    val menuBottom = y + menuH
+    val pivotX = when {
+        x >= anchorRight -> 0f
+        menuRight <= anchorLeft -> 1f
+        menuW <= 0f -> if (rtl) 1f else 0f
+        else -> (((max(anchorLeft, x) + min(anchorRight, menuRight)) * 0.5f - x) / menuW).coerceIn(0f, 1f)
+    }
+    val pivotY = when {
+        y >= anchorBottom -> 0f
+        menuBottom <= anchorTop -> 1f
+        menuH <= 0f -> 0f
+        else -> (((max(anchorTop, y) + min(anchorBottom, menuBottom)) * 0.5f - y) / menuH).coerceIn(0f, 1f)
+    }
+    return DropdownMenuPlacement(
+        x = x,
+        y = y,
+        width = menuW,
+        height = menuH,
+        opensAbove = opensAbove,
+        scrolls = scrolls,
+        pivotXFraction = pivotX,
+        pivotYFraction = pivotY,
+    )
+}
+
 /**
- * Retained View for `@perigee/menu` rendering a modal overlay menu list. An item that is only `-`
- * starts a new group: this design separates groups with a divider inside one card.
+ * Retained View for `@perigee/menu` rendering a Material 3 dropdown menu in a window-layer
+ * [PopupWindow] anchored to its enclosing view (never clipped by ancestors and never participating
+ * in parent layout). An item that is only `-` starts a new group separated by a divider.
  */
 open class PerigeeMenuView(context: Context) : View(context) {
     protected var props: MenuProps = MenuCodec.initial
     protected var themeScope: ViewTheme = ViewTheme.root { ViewPalette.Light }
+    protected var sharedProps: SharedProps = SharedProps()
+    protected var textEnv: ViewTextEnvironment? = null
     protected var hostDensity: Float = 1f
+    protected var rtlMirror: Boolean = false
     private var boundNode: ViewNodeScope<MenuProps>? = null
     private var entries: List<String> = emptyList()
     private var icons: List<String> = emptyList()
+    private var destructiveSet: Set<String> = emptySet()
 
     /** Indices into the entries for each group, in order. Separators are not in any group. */
     protected var groups: List<List<Int>> = emptyList()
-    private val backDispatcher = AndroidViewBackDispatcher(this)
-    private val backHandler = ViewOverlayBackHandler(
-        isOpen = { props.open },
-        onBack = { boundNode?.emitter?.emit(MenuCodec.onDismiss()) },
-    )
-    private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = 0x52000000
-    }
-    protected val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val selectedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.LEFT }
-    private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val iconPath = Path()
-    protected val cardRect = RectF()
-    private val rowRect = RectF()
-    protected val groupPath = Path()
 
-    /** Top of each entry's row in px, relative to the card; separators keep `NaN`. */
-    private var rowTops: FloatArray = FloatArray(0)
-
-    protected open val cardCornerDp: Float get() = 12f
-
-    /** Space between two groups: the divider and the space around it. */
-    protected open val groupGapDp: Float get() = 17f
-
-    /** Space above and below the rows of one group. */
-    protected open val groupPaddingDp: Float get() = 8f
-
-    protected open fun resolveMenuColors(tokens: Material3ColorTokens): ViewMenuColors =
-        if (props.vibrant) {
-            ViewMenuColors(tokens.tertiaryContainer, tokens.onTertiaryContainer, tokens.onTertiaryContainer, tokens.tertiary, tokens.onTertiary)
-        } else {
-            ViewMenuColors(tokens.surfaceContainer, tokens.onSurface, tokens.onSurface, tokens.secondaryContainer, tokens.onSecondaryContainer)
+    private var popup: PopupWindow? = null
+    private var popupCard: FrameLayout? = null
+    private var popupScroll: ScrollView? = null
+    private var popupList: LinearLayout? = null
+    private var dismissingProgrammatically: Boolean = false
+    private var pendingPopupSync: Boolean = false
+    private val measurePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val anchorLayoutListener = OnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+        if ((l != ol || t != ot || r != or || b != ob) && props.open && groups.isNotEmpty()) {
+            schedulePopupSync(animateOpen = false)
         }
+    }
+    private var observedAnchor: View? = null
+
+    init {
+        setWillNotDraw(true)
+        isClickable = false
+        isFocusable = false
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        visibility = INVISIBLE
+    }
+
+    protected open val cardCornerDp: Float
+        get() = if (sharedProps.radius > 0.0) sharedProps.radius.toFloat() else M3_MENU_CORNER_DP
+
+    protected open fun resolveMenuColors(theme: ViewTheme): ViewMenuColors =
+        resolveDropdownMenuColors(props.vibrant, theme)
 
     open fun bind(node: ViewNodeScope<MenuProps>) {
+        val wasShown = props.open && groups.isNotEmpty()
         boundNode = node
         props = node.props
         themeScope = node.theme
+        sharedProps = node.shared
+        textEnv = node.textEnvironment
         hostDensity = node.density
+        rtlMirror = node.rtl
         entries = parseDelimitedList(props.items)
         icons = parseDelimitedListPreserveEmpty(props.icons)
+        destructiveSet = parseMenuDestructiveSet(props.destructive)
         groups = menuGroups(entries)
-        val shown = props.open && groups.isNotEmpty()
-        visibility = if (shown) VISIBLE else GONE
-        isClickable = props.open
-        elevation = if (props.open) 12f * hostDensity else 0f
-        textPaint.textSize = 15f * hostDensity
-        textPaint.typeface = resolvedLabelTypeface(node.textEnvironment, 400)
-        backHandler.sync(shown, backDispatcher, isAttachedToWindow)
-        invalidate()
+        val shouldShow = props.open && groups.isNotEmpty()
+        if (!shouldShow) {
+            detachAnchorObserver()
+            dismissPopup()
+        } else {
+            attachAnchorObserver()
+            syncPopup(animateOpen = !wasShown)
+        }
     }
 
     fun refreshPalette(theme: ViewTheme) {
         themeScope = theme
-        invalidate()
+        if (popup?.isShowing == true && props.open && groups.isNotEmpty()) {
+            syncPopup(animateOpen = false)
+        }
     }
 
     fun unbindBack() {
-        backHandler.detach()
+        detachAnchorObserver()
+        dismissPopup()
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        backHandler.sync(props.open && groups.isNotEmpty(), backDispatcher, true)
+        if (props.open && groups.isNotEmpty()) {
+            attachAnchorObserver()
+            schedulePopupSync(animateOpen = true)
+        }
     }
 
     override fun onDetachedFromWindow() {
-        backHandler.detach()
+        detachAnchorObserver()
+        dismissPopup()
         super.onDetachedFromWindow()
     }
 
-    private fun computeCardBounds(w: Float, h: Float) {
-        val rowH = 48f * hostDensity
-        val pad = groupPaddingDp * hostDensity
-        val gap = groupGapDp * hostDensity
-        rowTops = FloatArray(entries.size) { Float.NaN }
-        var y = 0f
-        groups.forEachIndexed { g, rows ->
-            if (g > 0) y += gap
-            y += pad
-            for (index in rows) {
-                rowTops[index] = y
-                y += rowH
-            }
-            y += pad
-        }
-        val cardW = (w - 48f * hostDensity).coerceIn(180f * hostDensity, 280f * hostDensity)
-        val cardH = y.coerceAtMost((h - 64f * hostDensity).coerceAtLeast(rowH))
-        val left = (w - cardW) * 0.5f
-        val top = (h - cardH) * 0.5f
-        cardRect.set(left, top, left + cardW, top + cardH)
+    private fun resolveAnchorView(): View = (parent as? View) ?: this
+
+    private fun attachAnchorObserver() {
+        val anchor = resolveAnchorView()
+        if (observedAnchor === anchor) return
+        detachAnchorObserver()
+        observedAnchor = anchor
+        anchor.addOnLayoutChangeListener(anchorLayoutListener)
     }
 
-    /** The bounds of group [g] relative to the window, in px. */
-    protected fun groupBounds(g: Int, out: RectF) {
-        val rows = groups[g]
-        val pad = groupPaddingDp * hostDensity
-        val rowH = 48f * hostDensity
-        val top = cardRect.top + rowTops[rows.first()] - pad
-        val bottom = cardRect.top + rowTops[rows.last()] + rowH + pad
-        out.set(cardRect.left, top, cardRect.right, bottom.coerceAtMost(cardRect.bottom))
+    private fun detachAnchorObserver() {
+        observedAnchor?.removeOnLayoutChangeListener(anchorLayoutListener)
+        observedAnchor = null
     }
 
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!props.open || groups.isEmpty()) return false
-        if (event.actionMasked == MotionEvent.ACTION_UP) {
-            if (!cardRect.contains(event.x, event.y)) {
-                boundNode?.emitter?.emit(MenuCodec.onDismiss())
-                return true
-            }
-            val rowH = 48f * hostDensity
-            val y = event.y - cardRect.top
-            val idx = rowTops.indices.firstOrNull { i ->
-                val top = rowTops[i]
-                !top.isNaN() && y >= top && y < top + rowH
-            }
-            if (idx != null) {
-                boundNode?.emitter?.emit(MenuCodec.onSelect(entries[idx], idx))
-            }
-        }
-        return true
-    }
-
-    /** Draws the containers. This design draws one card with dividers between the groups. */
-    protected open fun drawContainers(canvas: Canvas, colors: ViewMenuColors, tokens: Material3ColorTokens) {
-        cardPaint.color = colors.container
-        val radius = cardCornerDp * hostDensity
-        canvas.drawRoundRect(cardRect, radius, radius, cardPaint)
-        dividerPaint.color = tokens.outlineVariant
-        val gap = groupGapDp * hostDensity
-        for (g in 1 until groups.size) {
-            groupBounds(g, rowRect)
-            val y = rowRect.top - gap * 0.5f
-            canvas.drawRect(cardRect.left, y - 0.5f * hostDensity, cardRect.right, y + 0.5f * hostDensity, dividerPaint)
+    private fun schedulePopupSync(animateOpen: Boolean) {
+        if (pendingPopupSync) return
+        pendingPopupSync = true
+        post {
+            pendingPopupSync = false
+            syncPopup(animateOpen = animateOpen)
         }
     }
 
-    override fun onDraw(canvas: Canvas) {
-        if (!props.open || groups.isEmpty()) return
-        val w = width.toFloat()
-        val h = height.toFloat()
-        if (w <= 0f || h <= 0f) return
-        computeCardBounds(w, h)
+    private fun dismissPopup() {
+        val current = popup ?: return
+        dismissingProgrammatically = true
+        try {
+            current.dismiss()
+        } finally {
+            dismissingProgrammatically = false
+            popup = null
+            popupCard = null
+            popupScroll = null
+            popupList = null
+        }
+    }
+
+    private fun resolveLabelStyle(): Triple<Float, android.graphics.Typeface, Float> {
+        val env = textEnv
+        val sizePx = spToPx(14f, hostDensity, env?.fontScale ?: 1f, env?.displayMetrics)
+        val typeface = resolvedLabelTypeface(env, 500)
+        val letterSpacingEm = 0.1f / 14f
+        return Triple(sizePx, typeface, letterSpacingEm)
+    }
+
+    private fun syncPopup(animateOpen: Boolean) {
+        val shouldShow = props.open && groups.isNotEmpty() && isAttachedToWindow && windowToken != null
+        if (!shouldShow) {
+            dismissPopup()
+            return
+        }
+        val anchor = resolveAnchorView()
+        if (anchor.width <= 0 && anchor.height <= 0) {
+            schedulePopupSync(animateOpen = animateOpen)
+            return
+        }
+
+        val (fontSizePx, typeface, letterSpacingEm) = resolveLabelStyle()
+        measurePaint.textSize = fontSizePx
+        measurePaint.typeface = typeface
+        measurePaint.letterSpacing = letterSpacingEm
+
+        val density = hostDensity.coerceAtLeast(0.5f)
+        val (contentWidthDp, contentHeightDp) = computeDropdownMenuContentSizeDp(
+            entries = entries,
+            icons = icons,
+            groups = groups,
+            measureLabelDp = { label -> measurePaint.measureText(label) / density },
+        )
+        val contentWidthPx = contentWidthDp * density
+        val contentHeightPx = contentHeightDp * density
+
+        val anchorLoc = IntArray(2)
+        anchor.getLocationInWindow(anchorLoc)
+        val anchorLeft = anchorLoc[0].toFloat()
+        val anchorTop = anchorLoc[1].toFloat()
+        val anchorRight = anchorLeft + anchor.width.toFloat()
+        val anchorBottom = anchorTop + anchor.height.toFloat()
+
+        val root = anchor.rootView
+        val rootOnScreen = IntArray(2)
+        root.getLocationOnScreen(rootOnScreen)
+        val visibleScreen = Rect()
+        root.getWindowVisibleDisplayFrame(visibleScreen)
+        val rootW = root.width.toFloat().coerceAtLeast(1f)
+        val rootH = root.height.toFloat().coerceAtLeast(1f)
+        var winLeft = (visibleScreen.left - rootOnScreen[0]).toFloat().coerceIn(0f, rootW)
+        var winTop = (visibleScreen.top - rootOnScreen[1]).toFloat().coerceIn(0f, rootH)
+        var winRight = (visibleScreen.right - rootOnScreen[0]).toFloat().coerceIn(0f, rootW)
+        var winBottom = (visibleScreen.bottom - rootOnScreen[1]).toFloat().coerceIn(0f, rootH)
+        if (Build.VERSION.SDK_INT >= 30) {
+            val sysInsets = root.rootWindowInsets?.getInsets(
+                WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime(),
+            )
+            if (sysInsets != null) {
+                winLeft = max(winLeft, sysInsets.left.toFloat())
+                winTop = max(winTop, sysInsets.top.toFloat())
+                winRight = min(winRight, rootW - sysInsets.right.toFloat())
+                winBottom = min(winBottom, rootH - sysInsets.bottom.toFloat())
+            }
+        }
+        if (winRight <= winLeft || winBottom <= winTop) {
+            winLeft = 0f
+            winTop = 0f
+            winRight = rootW
+            winBottom = rootH
+        }
+
+        val placement = computeDropdownMenuPlacement(
+            anchorLeft = anchorLeft,
+            anchorTop = anchorTop,
+            anchorRight = anchorRight,
+            anchorBottom = anchorBottom,
+            windowLeft = winLeft,
+            windowTop = winTop,
+            windowRight = winRight,
+            windowBottom = winBottom,
+            contentWidth = contentWidthPx,
+            contentHeight = contentHeightPx,
+            margin = M3_MENU_WINDOW_MARGIN_DP * density,
+            rtl = rtlMirror,
+        )
+
+        val colors = resolveMenuColors(themeScope)
         val tokens = Material3ColorTokens.resolve(themeScope)
-        val colors = resolveMenuColors(tokens)
-        canvas.drawRect(0f, 0f, w, h, scrimPaint)
-        canvas.save()
-        canvas.clipRect(cardRect)
-        drawContainers(canvas, colors, tokens)
+        val shadowPadPx = (M3_MENU_SHADOW_PAD_DP * density).roundToInt()
+        val menuWPx = placement.width.roundToInt().coerceAtLeast(1)
+        val menuHPx = placement.height.roundToInt().coerceAtLeast(1)
+        val popupWPx = menuWPx + shadowPadPx * 2
+        val popupHPx = menuHPx + shadowPadPx * 2
 
-        val rowH = 48f * hostDensity
-        val hInset = 8f * hostDensity
-        val fm = textPaint.fontMetrics
-        for (i in entries.indices) {
-            val rowTop = rowTops[i]
-            if (rowTop.isNaN()) continue
-            val label = entries[i]
-            val selected = label == props.selected && props.selected.isNotEmpty()
-            val top = cardRect.top + rowTop
-            val cy = top + rowH * 0.5f
-            if (selected) {
-                selectedPaint.color = colors.selectedFill
-                rowRect.set(cardRect.left + hInset, top + 2f * hostDensity, cardRect.right - hInset, top + rowH - 2f * hostDensity)
-                canvas.drawRoundRect(rowRect, 12f * hostDensity, 12f * hostDensity, selectedPaint)
+        val existing = popup
+        val card: FrameLayout
+        val list: LinearLayout
+        val wrapper: FrameLayout
+        if (existing == null || popupCard == null || popupList == null) {
+            val newCard = FrameLayout(context).apply {
+                clipToOutline = true
+                layoutDirection = if (rtlMirror) LAYOUT_DIRECTION_RTL else LAYOUT_DIRECTION_LTR
             }
-            val ink = if (selected) colors.selectedInk else colors.ink
-            val iconName = icons.getOrNull(i)?.takeIf { it.isNotEmpty() }
-            var textX = cardRect.left + 16f * hostDensity
-            if (iconName != null) {
-                ViewVectorIcons.draw(
-                    canvas, iconName, cardRect.left + 26f * hostDensity, cy, 20f * hostDensity,
-                    if (selected) colors.selectedInk else colors.iconInk, selected,
-                    iconPaint, textPaint, iconPath,
+            val newList = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutDirection = if (rtlMirror) LAYOUT_DIRECTION_RTL else LAYOUT_DIRECTION_LTR
+            }
+            val newScroll = ScrollView(context).apply {
+                isVerticalScrollBarEnabled = true
+                isFillViewport = false
+                overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
+                addView(
+                    newList,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ),
                 )
-                textX = cardRect.left + 48f * hostDensity
             }
-            textPaint.color = ink
-            val baseline = cy - (fm.ascent + fm.descent) * 0.5f
-            val maxW = (cardRect.right - textX - 16f * hostDensity).coerceAtLeast(0f)
-            canvas.drawText(ellipsizePaintText(label, textPaint, maxW), textX, baseline, textPaint)
+            newCard.addView(
+                newScroll,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                ),
+            )
+            wrapper = object : FrameLayout(context) {
+                override fun onTouchEvent(event: MotionEvent): Boolean {
+                    if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                        val hit = event.x >= newCard.left && event.x <= newCard.right &&
+                            event.y >= newCard.top && event.y <= newCard.bottom
+                        if (!hit) {
+                            popup?.dismiss()
+                            return true
+                        }
+                    }
+                    return super.onTouchEvent(event)
+                }
+
+                override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                    if (event.action == KeyEvent.ACTION_UP &&
+                        (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_ESCAPE)
+                    ) {
+                        popup?.dismiss()
+                        return true
+                    }
+                    return super.dispatchKeyEvent(event)
+                }
+            }.apply {
+                clipChildren = false
+                clipToPadding = false
+                setPadding(shadowPadPx, shadowPadPx, shadowPadPx, shadowPadPx)
+                addView(newCard, FrameLayout.LayoutParams(menuWPx, menuHPx))
+            }
+            card = newCard
+            list = newList
+            popupCard = newCard
+            popupScroll = newScroll
+            popupList = newList
+            val newPopup = PopupWindow(wrapper, popupWPx, popupHPx, true).apply {
+                isTouchable = true
+                isFocusable = true
+                isOutsideTouchable = true
+                isClippingEnabled = false
+                setBackgroundDrawable(ColorDrawable(0))
+                animationStyle = 0
+                setOnDismissListener {
+                    val wasProgrammatic = dismissingProgrammatically
+                    popup = null
+                    popupCard = null
+                    popupScroll = null
+                    popupList = null
+                    if (!wasProgrammatic && props.open) {
+                        boundNode?.emitter?.emit(MenuCodec.onDismiss())
+                    }
+                }
+            }
+            popup = newPopup
+            populatePopupCard(card, list, colors, tokens, fontSizePx, typeface, letterSpacingEm, menuWPx, menuHPx)
+            val popupX = (placement.x - shadowPadPx).roundToInt()
+            val popupY = (placement.y - shadowPadPx).roundToInt()
+            newPopup.showAtLocation(anchor, Gravity.NO_GRAVITY, popupX, popupY)
+            if (animateOpen && canRunViewAnimators()) {
+                card.pivotX = placement.pivotXFraction * menuWPx
+                card.pivotY = placement.pivotYFraction * menuHPx
+                card.scaleX = 0.8f
+                card.scaleY = 0.8f
+                card.alpha = 0f
+                card.animate().cancel()
+                card.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(120L)
+                    .setInterpolator(PathInterpolator(0f, 0f, 0.2f, 1f))
+                    .start()
+                ObjectAnimator.ofFloat(card, ALPHA, 0f, 1f).apply {
+                    duration = 30L
+                    interpolator = LinearInterpolator()
+                    start()
+                }
+            } else {
+                card.scaleX = 1f
+                card.scaleY = 1f
+                card.alpha = 1f
+            }
+            focusInitialMenuItem(card, list)
+        } else {
+            card = popupCard!!
+            list = popupList!!
+            card.layoutDirection = if (rtlMirror) LAYOUT_DIRECTION_RTL else LAYOUT_DIRECTION_LTR
+            list.layoutDirection = if (rtlMirror) LAYOUT_DIRECTION_RTL else LAYOUT_DIRECTION_LTR
+            populatePopupCard(card, list, colors, tokens, fontSizePx, typeface, letterSpacingEm, menuWPx, menuHPx)
+            val popupX = (placement.x - shadowPadPx).roundToInt()
+            val popupY = (placement.y - shadowPadPx).roundToInt()
+            existing.update(popupX, popupY, popupWPx, popupHPx)
         }
-        canvas.restore()
+    }
+
+    private fun populatePopupCard(
+        card: FrameLayout,
+        list: LinearLayout,
+        colors: ViewMenuColors,
+        tokens: Material3ColorTokens,
+        fontSizePx: Float,
+        typeface: android.graphics.Typeface,
+        letterSpacingEm: Float,
+        menuWPx: Int,
+        menuHPx: Int,
+    ) {
+        val density = hostDensity.coerceAtLeast(0.5f)
+        val cornerPx = cardCornerDp * density
+        card.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = cornerPx
+            setColor(colors.container)
+        }
+        card.elevation = M3_MENU_ELEVATION_DP * density
+        card.layoutParams = FrameLayout.LayoutParams(menuWPx, menuHPx)
+
+        val itemCount = groups.sumOf { it.size }
+        card.accessibilityDelegate = object : AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = "android.widget.PopupMenu"
+                if (info.contentDescription.isNullOrEmpty()) {
+                    info.contentDescription = sharedProps.label ?: "Menu"
+                }
+                @Suppress("DEPRECATION")
+                info.collectionInfo = AccessibilityNodeInfo.CollectionInfo.obtain(itemCount, 1, false)
+            }
+        }
+
+        val vPadPx = (M3_MENU_VERTICAL_PADDING_DP * density).roundToInt()
+        list.setPadding(0, vPadPx, 0, vPadPx)
+        list.removeAllViews()
+
+        val rowHeightPx = (M3_MENU_ITEM_HEIGHT_DP * density).roundToInt()
+        val dividerHeightPx = (M3_MENU_DIVIDER_HEIGHT_DP * density).roundToInt().coerceAtLeast(1)
+        val dividerMarginPx = (M3_MENU_DIVIDER_MARGIN_DP * density).roundToInt()
+        val hasSelection = props.selected.isNotEmpty()
+        var flatRowPosition = 0
+
+        groups.forEachIndexed { g, rows ->
+            if (g > 0) {
+                val divider = View(context).apply {
+                    setBackgroundColor(tokens.outlineVariant)
+                    importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+                }
+                val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dividerHeightPx).apply {
+                    topMargin = dividerMarginPx
+                    bottomMargin = dividerMarginPx
+                }
+                list.addView(divider, lp)
+            }
+            for (entryIndex in rows) {
+                val label = entries[entryIndex]
+                val iconName = icons.getOrNull(entryIndex)?.takeIf { it.isNotEmpty() }
+                val isSelected = hasSelection && label == props.selected
+                val isDestructive = label in destructiveSet
+                val textColor = when {
+                    isDestructive -> colors.destructiveInk
+                    isSelected -> colors.selectedInk
+                    else -> colors.ink
+                }
+                val iconColor = when {
+                    isDestructive -> colors.destructiveInk
+                    isSelected -> colors.selectedInk
+                    else -> colors.iconInk
+                }
+                val rippleColor = argbWithAlpha(
+                    if (isDestructive) colors.destructiveInk else colors.ink,
+                    0.12f,
+                )
+                val rowPos = flatRowPosition++
+                val rowView = MenuDropdownItemView(
+                    context = context,
+                    label = label,
+                    iconName = iconName,
+                    isItemSelected = isSelected,
+                    textColor = textColor,
+                    iconColor = iconColor,
+                    fontSizePx = fontSizePx,
+                    typeface = typeface,
+                    letterSpacingEm = letterSpacingEm,
+                    density = density,
+                    rtl = rtlMirror,
+                ).apply {
+                    isClickable = true
+                    isFocusable = true
+                    layoutDirection = if (rtlMirror) LAYOUT_DIRECTION_RTL else LAYOUT_DIRECTION_LTR
+                    val baseBg = if (isSelected) ColorDrawable(colors.selectedFill) else null
+                    background = RippleDrawable(
+                        ColorStateList.valueOf(rippleColor),
+                        baseBg,
+                        ColorDrawable(0xFFFFFFFF.toInt()),
+                    )
+                    accessibilityDelegate = object : AccessibilityDelegate() {
+                        override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                            super.onInitializeAccessibilityNodeInfo(host, info)
+                            info.className = "android.widget.Button"
+                            info.text = label
+                            info.isClickable = true
+                            info.isSelected = isSelected
+                            if (hasSelection) {
+                                info.isCheckable = true
+                                @Suppress("DEPRECATION")
+                                info.isChecked = isSelected
+                            }
+                            @Suppress("DEPRECATION")
+                            info.collectionItemInfo = AccessibilityNodeInfo.CollectionItemInfo.obtain(
+                                rowPos,
+                                1,
+                                0,
+                                1,
+                                false,
+                                isSelected,
+                            )
+                        }
+                    }
+                    setOnClickListener {
+                        boundNode?.emitter?.emit(MenuCodec.onSelect(label, entryIndex))
+                    }
+                }
+                list.addView(rowView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, rowHeightPx))
+            }
+        }
+    }
+
+    private fun focusInitialMenuItem(card: FrameLayout, list: LinearLayout) {
+        var firstItem: View? = null
+        var selectedItem: View? = null
+        for (i in 0 until list.childCount) {
+            val child = list.getChildAt(i) as? MenuDropdownItemView ?: continue
+            if (firstItem == null) firstItem = child
+            if (child.isItemSelected) {
+                selectedItem = child
+                break
+            }
+        }
+        val target = selectedItem ?: firstItem ?: return
+        target.post {
+            target.requestFocus()
+            card.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)
+        }
+    }
+
+    private class MenuDropdownItemView(
+        context: Context,
+        private val label: String,
+        private val iconName: String?,
+        val isItemSelected: Boolean,
+        private val textColor: Int,
+        private val iconColor: Int,
+        fontSizePx: Float,
+        typeface: android.graphics.Typeface,
+        letterSpacingEm: Float,
+        private val density: Float,
+        private val rtl: Boolean,
+    ) : View(context) {
+        private val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = fontSizePx
+            this.typeface = typeface
+            letterSpacing = letterSpacingEm
+            color = textColor
+            textAlign = if (rtl) Paint.Align.RIGHT else Paint.Align.LEFT
+        }
+        private val iconPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val iconPath = Path()
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            val hPad = M3_MENU_HORIZONTAL_PADDING_DP * density
+            val iconSize = M3_MENU_ICON_SIZE_DP * density
+            val iconGap = M3_MENU_ICON_GAP_DP * density
+            val cy = h * 0.5f
+
+            val textStartOffset = if (iconName != null) {
+                val iconCx = if (rtl) w - hPad - iconSize * 0.5f else hPad + iconSize * 0.5f
+                ViewVectorIcons.draw(
+                    canvas = canvas,
+                    name = iconName,
+                    cx = iconCx,
+                    cy = cy,
+                    sizePx = iconSize,
+                    color = iconColor,
+                    filled = isItemSelected,
+                    paint = iconPaint,
+                    textPaint = textPaint,
+                    path = iconPath,
+                )
+                hPad + iconSize + iconGap
+            } else {
+                hPad
+            }
+
+            textPaint.color = textColor
+            textPaint.textAlign = if (rtl) Paint.Align.RIGHT else Paint.Align.LEFT
+            val maxW = (w - textStartOffset - hPad).coerceAtLeast(0f)
+            val drawn = ellipsizePaintText(label, textPaint, maxW)
+            val fm = textPaint.fontMetrics
+            val baseline = cy - (fm.ascent + fm.descent) * 0.5f
+            val textX = if (rtl) w - textStartOffset else textStartOffset
+            canvas.drawText(drawn, textX, baseline, textPaint)
+        }
     }
 }
 
@@ -1042,43 +1584,10 @@ internal fun menuGroups(entries: List<String>): List<List<Int>> {
 }
 
 /**
- * Material 3 Expressive menu (`StandardMenuTokens`, `VibrantMenuTokens`, `SegmentedMenuTokens`):
- * a `surfaceContainerLow` (or vibrant `tertiaryContainer`) container with `tertiaryContainer`
- * selection. Groups are separate containers 2dp apart: the first has large top and small bottom
- * corners, middle ones small corners and the last small top and large bottom corners.
+ * Material 3 dropdown menu (`MenuTokens`): `surfaceContainer` (or vibrant `tertiaryContainer`),
+ * elevation level 2 (3dp), `extraSmall` (4dp) corner, anchored in a window-layer [PopupWindow].
  */
-class Material3MenuView(context: Context) : PerigeeMenuView(context) {
-    override val cardCornerDp: Float get() = Material3ShapeScale.LARGE_DP
-    override val groupGapDp: Float get() = 2f
-
-    override fun resolveMenuColors(tokens: Material3ColorTokens): ViewMenuColors =
-        if (props.vibrant) {
-            ViewMenuColors(tokens.tertiaryContainer, tokens.onTertiaryContainer, tokens.onTertiaryContainer, tokens.tertiary, tokens.onTertiary)
-        } else {
-            ViewMenuColors(tokens.surfaceContainerLow, tokens.onSurface, tokens.onSurfaceVariant, tokens.tertiaryContainer, tokens.onTertiaryContainer)
-        }
-
-    private val groupRect = RectF()
-
-    override fun drawContainers(canvas: Canvas, colors: ViewMenuColors, tokens: Material3ColorTokens) {
-        cardPaint.color = colors.container
-        val large = Material3ShapeScale.LARGE_DP * hostDensity
-        val small = Material3ShapeScale.SMALL_DP * hostDensity
-        val count = groups.size
-        for (g in 0 until count) {
-            groupBounds(g, groupRect)
-            val topR = if (g == 0) large else small
-            val bottomR = if (g == count - 1) large else small
-            groupPath.reset()
-            groupPath.addRoundRect(
-                groupRect,
-                floatArrayOf(topR, topR, topR, topR, bottomR, bottomR, bottomR, bottomR),
-                Path.Direction.CW,
-            )
-            canvas.drawPath(groupPath, cardPaint)
-        }
-    }
-}
+class Material3MenuView(context: Context) : PerigeeMenuView(context)
 
 internal class ViewMenuBinding(
     override val id: String = ViewBuiltinsPlugin.MENU,

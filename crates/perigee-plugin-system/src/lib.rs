@@ -49,7 +49,7 @@ impl SystemPluginBuilder {
     }
 
     /// Attaches the shared app-owned [`FileStore`] used to resolve opaque file IDs for
-    /// `system.open_file` and `system.share`.
+    /// `system.open_file`, `system.share`, and `system.print_file`.
     pub fn file_store(mut self, store: Arc<dyn FileStore>) -> Self {
         self.file_store = Some(store);
         self
@@ -445,6 +445,33 @@ impl SystemModule for SystemInstance {
             actions
                 .copy_text(&text, label.as_deref(), sensitive, &cancel)
                 .map_err(map_action_error)
+        }))
+    }
+
+    fn print_file(
+        &mut self,
+        _cx: &mut Call<'_>,
+        args: system::PrintFileArgs,
+    ) -> Result<Pending<system::PrintFileResult>, ModuleFault> {
+        let Some(store) = self.shared.file_store.clone() else {
+            return Err(ModuleFault::unavailable(
+                "system.print_file requires a configured FileStore",
+            ));
+        };
+        let resolved = store
+            .resolve(&args.id)
+            .map_err(map_file_error)?
+            .ok_or_else(|| ModuleFault::invalid_argument("file id not found"))?;
+        let actions = Arc::clone(&self.shared.actions);
+        Ok(Pending::worker(move |cancel| {
+            if cancel.is_cancelled() {
+                return Err(ModuleFault::cancelled("print_file cancelled"));
+            }
+            match actions.print_file(&resolved, &cancel) {
+                Ok(printed) => Ok(printed),
+                Err(SystemActionError::Unavailable(_)) => Ok(false),
+                Err(err) => Err(map_action_error(err)),
+            }
         }))
     }
 }

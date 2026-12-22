@@ -582,3 +582,116 @@ end
     let denied = run_system_luau(plugin, denied_script, &[], "DENY:");
     assert_eq!(denied, "DENY:false");
 }
+
+#[test]
+fn print_file_enforces_grants_resolves_stored_file_and_returns_false_when_unavailable() {
+    let store = Arc::new(MemoryFileStore::default());
+    let file = store
+        .write_bytes("docs", "report.pdf", "application/pdf", b"%PDF-1.7")
+        .expect("report.pdf");
+    let id = file.id;
+    let mock = Arc::new(MockSystemActions::new());
+    let plugin = SystemPlugin::builder(mock.clone())
+        .file_store(store.clone())
+        .build();
+
+    let script = format!(
+        r#"
+local ui = require("@perigee/std")
+local system = require("@perigee/system")
+
+return function()
+    local out, set_out = ui.signal("pending")
+    ui.spawn(function()
+        local ok = ui.await(system.print_file({{ id = "{id}" }}))
+        local missing_ok = pcall(function()
+            return ui.await(system.print_file({{ id = "missing_id" }}))
+        end)
+        set_out("PRINT:" .. tostring(ok) .. ":" .. tostring(missing_ok))
+    end)
+    return ui.View({{ ui.Text({{ text = out }}) }})
+end
+"#
+    );
+
+    let res = run_system_luau(
+        plugin.clone(),
+        &script,
+        &["system.print", "files.read"],
+        "PRINT:",
+    );
+    assert_eq!(res, "PRINT:true:false");
+    assert_eq!(
+        mock.recorded_calls(),
+        vec![RecordedSystemCall::PrintFile {
+            id: id.clone(),
+            name: "report.pdf".to_owned(),
+            mime_type: "application/pdf".to_owned(),
+        }]
+    );
+
+    // Returns false cleanly when printing is unavailable on the host.
+    mock.set_print_file_result(false);
+    let unavailable_script = format!(
+        r#"
+local ui = require("@perigee/std")
+local system = require("@perigee/system")
+
+return function()
+    local out, set_out = ui.signal("pending")
+    ui.spawn(function()
+        local ok = ui.await(system.print_file({{ id = "{id}" }}))
+        set_out("UNAVAIL:" .. tostring(ok))
+    end)
+    return ui.View({{ ui.Text({{ text = out }}) }})
+end
+"#
+    );
+    let unavail = run_system_luau(
+        plugin.clone(),
+        &unavailable_script,
+        &["system.print", "files.read"],
+        "UNAVAIL:",
+    );
+    assert_eq!(unavail, "UNAVAIL:false");
+
+    // Default SystemActions / UnavailableSystemActions also resolves to false when printing is unavailable.
+    let unconfigured =
+        SystemPlugin::builder(Arc::new(perigee_plugin_system::UnavailableSystemActions))
+            .file_store(store)
+            .build();
+    let default_unavail = run_system_luau(
+        unconfigured,
+        &unavailable_script,
+        &["system.print", "files.read"],
+        "UNAVAIL:",
+    );
+    assert_eq!(default_unavail, "UNAVAIL:false");
+
+    // Denied if either `system.print` or `files.read` is missing.
+    let denied_script = format!(
+        r#"
+local ui = require("@perigee/std")
+local system = require("@perigee/system")
+
+return function()
+    local out, set_out = ui.signal("pending")
+    ui.spawn(function()
+        local ok = pcall(function()
+            return ui.await(system.print_file({{ id = "{id}" }}))
+        end)
+        set_out("DENY:" .. tostring(ok))
+    end)
+    return ui.View({{ ui.Text({{ text = out }}) }})
+end
+"#
+    );
+    assert_eq!(
+        run_system_luau(plugin.clone(), &denied_script, &["files.read"], "DENY:"),
+        "DENY:false"
+    );
+    assert_eq!(
+        run_system_luau(plugin, &denied_script, &["system.print"], "DENY:"),
+        "DENY:false"
+    );
+}

@@ -11,6 +11,9 @@ class HostSystemActions(private val actions: AndroidSystemActions) : PlatformSys
     override fun openFile(file: PlatformFile): Boolean =
         actions.openFile(File(file.path), file.mimeType, file.name)
 
+    override fun printFile(file: PlatformFile): Boolean =
+        actions.printFile(File(file.path), file.mimeType, file.name)
+
     override fun share(files: List<PlatformFile>, text: String?, title: String?): Boolean =
         actions.shareFiles(files.map { ShareFile(File(it.path), it.mimeType, it.name) }, text, title)
 

@@ -2614,5 +2614,69 @@ final class ControlsIntegrationTests: XCTestCase {
         wait(for: [hitDone], timeout: 2.0)
         XCTAssertEqual(view.image?.size, CGSize(width: 4, height: 2))
     }
+
+    @MainActor
+    func testPrintFileReturnsFalseForMissingFile() {
+        let presenter = UIViewController()
+        let actions = PerigeeSystemActions(presenter: presenter)
+        let missing = FileManager.default.temporaryDirectory
+            .appendingPathComponent("perigee-missing-\(UUID().uuidString).pdf")
+        var result: Bool?
+        actions.printFile(url: missing, displayName: "report.pdf") { ok in
+            result = ok
+        }
+        XCTAssertEqual(result, false)
+    }
+
+    @MainActor
+    func testDropdownMenuPlacementAndDestructiveStyling() {
+        let rightEdge = computeDropdownMenuPlacement(
+            anchorFrame: CGRect(x: 364, y: 8, width: 48, height: 48),
+            windowFrame: CGRect(x: 0, y: 0, width: 412, height: 800),
+            contentSize: CGSize(width: 140, height: 160),
+            margin: 8,
+            rtl: false
+        )
+        XCTAssertEqual(rightEdge.frame.minX, 264, accuracy: 0.01)
+        XCTAssertEqual(rightEdge.frame.minY, 56, accuracy: 0.01)
+        XCTAssertFalse(rightEdge.opensAbove)
+        XCTAssertFalse(rightEdge.scrolls)
+        XCTAssertEqual(rightEdge.pivotYFraction, 0, accuracy: 0.01)
+
+        let flipAbove = computeDropdownMenuPlacement(
+            anchorFrame: CGRect(x: 16, y: 720, width: 48, height: 48),
+            windowFrame: CGRect(x: 0, y: 0, width: 412, height: 800),
+            contentSize: CGSize(width: 140, height: 160),
+            margin: 8,
+            rtl: false
+        )
+        XCTAssertTrue(flipAbove.opensAbove)
+        XCTAssertEqual(flipAbove.frame.minY, 560, accuracy: 0.01)
+        XCTAssertEqual(flipAbove.pivotYFraction, 1, accuracy: 0.01)
+
+        let rtl = computeDropdownMenuPlacement(
+            anchorFrame: CGRect(x: 356, y: 8, width: 48, height: 48),
+            windowFrame: CGRect(x: 0, y: 0, width: 412, height: 800),
+            contentSize: CGSize(width: 140, height: 160),
+            margin: 8,
+            rtl: true
+        )
+        XCTAssertEqual(rtl.frame.minX, 264, accuracy: 0.01)
+
+        let theme = UIKitTheme.root { .defaultLight }
+        let menu = PerigeeMenuView()
+        let emitter = UIKitEmitter { _ in }
+        menu.configure(
+            props: MenuProps(open: true, items: "Rename|Delete", icons: "", selected: "", vibrant: false, destructive: "Delete"),
+            theme: theme,
+            emitter: emitter,
+            shared: SharedProps(),
+            node: UIKitNode(id: 1, kind: 1, parent: nil)
+        )
+        XCTAssertEqual(menu.rowButtons.count, 2)
+        XCTAssertEqual(menu.scrimButton.backgroundColor, .clear)
+        XCTAssertEqual(menu.cardView.layer.cornerRadius, 4, accuracy: 0.01)
+        XCTAssertEqual(menu.rowButtons[1].tintColor, theme.resolve(.critical, .fill))
+    }
 }
 #endif

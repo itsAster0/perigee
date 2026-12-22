@@ -159,6 +159,16 @@ pub trait SystemActions: Send + Sync {
             "system clipboard write handler not configured".to_owned(),
         ))
     }
+
+    /// Sends a stored file to the OS print dialog. Default returns `Ok(false)` when printing is
+    /// unavailable.
+    fn print_file(
+        &self,
+        _file: &ResolvedFile,
+        _cancel: &CancelFlag,
+    ) -> Result<bool, SystemActionError> {
+        Ok(false)
+    }
 }
 
 /// Default fallback returning [`SystemActionError::Unavailable`] when no host handler is attached.
@@ -208,6 +218,7 @@ pub struct CallbackSystemActions {
     open_file: Arc<OpenFileFn>,
     share: Arc<ShareFn>,
     open_url: Arc<OpenUrlFn>,
+    print_file: Option<Arc<OpenFileFn>>,
 }
 
 impl CallbackSystemActions {
@@ -227,7 +238,19 @@ impl CallbackSystemActions {
             open_file: Arc::new(open_file),
             share: Arc::new(share),
             open_url: Arc::new(open_url),
+            print_file: None,
         }
+    }
+
+    pub fn with_print_file<FP>(mut self, print_file: FP) -> Self
+    where
+        FP: Fn(&ResolvedFile, &CancelFlag) -> Result<bool, SystemActionError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.print_file = Some(Arc::new(print_file));
+        self
     }
 }
 
@@ -255,6 +278,17 @@ impl SystemActions for CallbackSystemActions {
         cancel: &CancelFlag,
     ) -> Result<bool, SystemActionError> {
         (self.open_url)(url, in_app, cancel)
+    }
+
+    fn print_file(
+        &self,
+        file: &ResolvedFile,
+        cancel: &CancelFlag,
+    ) -> Result<bool, SystemActionError> {
+        match &self.print_file {
+            Some(handler) => handler(file, cancel),
+            None => Ok(false),
+        }
     }
 }
 
@@ -292,6 +326,11 @@ pub enum RecordedSystemCall {
         byte_len: usize,
         sensitive: bool,
     },
+    PrintFile {
+        id: String,
+        name: String,
+        mime_type: String,
+    },
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -303,6 +342,7 @@ pub struct MockSystemActions {
     open_file_result: Mutex<bool>,
     share_result: Mutex<bool>,
     open_url_result: Mutex<bool>,
+    print_file_result: Mutex<bool>,
     auth_status: Mutex<DeviceOwnerAuthStatus>,
     saved_credential: Mutex<Option<SavedCredential>>,
     clipboard_result: Mutex<bool>,
@@ -322,6 +362,7 @@ impl MockSystemActions {
             open_file_result: Mutex::new(true),
             share_result: Mutex::new(true),
             open_url_result: Mutex::new(true),
+            print_file_result: Mutex::new(true),
             auth_status: Mutex::new(DeviceOwnerAuthStatus::Passed),
             saved_credential: Mutex::new(None),
             clipboard_result: Mutex::new(true),
@@ -340,6 +381,10 @@ impl MockSystemActions {
 
     pub fn set_open_url_result(&self, opened: bool) {
         *lock(&self.open_url_result) = opened;
+    }
+
+    pub fn set_print_file_result(&self, printed: bool) {
+        *lock(&self.print_file_result) = printed;
     }
 
     pub fn set_auth_result(&self, authenticated: bool) {
@@ -493,5 +538,21 @@ impl SystemActions for MockSystemActions {
             sensitive,
         });
         Ok(*lock(&self.clipboard_result))
+    }
+
+    fn print_file(
+        &self,
+        file: &ResolvedFile,
+        cancel: &CancelFlag,
+    ) -> Result<bool, SystemActionError> {
+        if cancel.is_cancelled() {
+            return Err(SystemActionError::Cancelled);
+        }
+        lock(&self.recorded).push(RecordedSystemCall::PrintFile {
+            id: file.info.id.clone(),
+            name: file.info.name.clone(),
+            mime_type: file.info.mime_type.clone(),
+        });
+        Ok(*lock(&self.print_file_result))
     }
 }
