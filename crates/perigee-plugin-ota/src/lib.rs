@@ -15,6 +15,7 @@
 pub mod modules;
 
 mod cache;
+mod read_only;
 mod sha256;
 mod source;
 mod storage;
@@ -22,6 +23,7 @@ mod verify;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -41,6 +43,7 @@ use crate::modules::{OtaAdapter, OtaModule, Pending, ota};
 use crate::storage::{BundleSlot, OtaDiskState, OtaStorage, TrialSlot};
 
 pub use crate::cache::{BytecodeCacheStats, BytecodeCompiler};
+pub use crate::read_only::{ReadOnlyBundleSource, ReadOnlyOtaProvider, ReadOnlyResolution};
 pub use crate::source::{
     DefaultOtaPolicy, FetchedUpdate, ManifestSource, OtaContext, OtaManifest, OtaManifestCandidate,
     OtaPolicy, OtaSource, OtaTransport, TransportError, UpdateCheck, default_validate_https_url,
@@ -1034,19 +1037,16 @@ impl OtaShared {
         expected_hash: &str,
         installed: &Installed,
     ) -> Result<Candidate, SlotFailure> {
-        let bytes = storage
-            .read_bundle(expected_hash, self.config.max_bundle_bytes)
-            .map_err(|_| SlotFailure::Corrupt)?;
-        let (candidate, actual_hash) =
-            verify::decode_and_verify_bundle(&bytes, self.config.max_bundle_bytes, Some(installed))
-                .map_err(|err| match err {
-                    VerifyError::Incompatible(_) => SlotFailure::Incompatible,
-                    _ => SlotFailure::Corrupt,
-                })?;
-        if actual_hash.to_string() != expected_hash {
-            return Err(SlotFailure::Corrupt);
+        match read_verified_bundle(
+            storage,
+            expected_hash,
+            self.config.max_bundle_bytes,
+            installed,
+        ) {
+            Ok(Some(candidate)) => Ok(candidate),
+            Err(VerifyError::Incompatible(_)) => Err(SlotFailure::Incompatible),
+            Ok(None) | Err(_) => Err(SlotFailure::Corrupt),
         }
-        Ok(candidate)
     }
 
     fn on_lifecycle(&self, event: LifecycleEvent) {
@@ -1227,6 +1227,25 @@ fn splice_pack_into_bundle(
         manifest: base_manifest.encode(),
         packs: next_packs,
     })
+}
+
+/// Reads the bundle stored under `hash` and checks it. `None` means there is no such file.
+fn read_verified_bundle(
+    storage: &OtaStorage,
+    hash: &str,
+    max_bytes: usize,
+    installed: &Installed,
+) -> Result<Option<Candidate>, VerifyError> {
+    let bytes = match storage.read_bundle(hash, max_bytes) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(VerifyError::Corrupt(err.to_string())),
+    };
+    let (candidate, actual) = verify::decode_and_verify_bundle(&bytes, max_bytes, Some(installed))?;
+    if actual.to_string() != hash {
+        return Err(VerifyError::Corrupt("hash mismatch".to_owned()));
+    }
+    Ok(Some(candidate))
 }
 
 enum SlotFailure {
@@ -1525,6 +1544,17 @@ impl OtaPlugin {
         OtaController {
             shared: self.shared.clone(),
         }
+    }
+
+    /// Returns a provider over the same storage and fallback for engines without a UI, such as
+    /// background jobs. It never changes OTA state. See [`ReadOnlyOtaProvider::new`].
+    pub fn read_only_provider(&self, pinned_hash: Option<String>) -> ReadOnlyOtaProvider {
+        ReadOnlyOtaProvider::from_parts(
+            self.shared.storage.clone(),
+            self.shared.fallback.clone(),
+            pinned_hash,
+            self.shared.config.max_bundle_bytes,
+        )
     }
 }
 

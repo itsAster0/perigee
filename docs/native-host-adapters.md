@@ -154,6 +154,25 @@ Register again after validating the new handler. Allow only the grants
 needed by the handler, including `background.use` to finish. Recheck user
 authorization on wake. Stop active jobs and cancel schedules on logout.
 
+With `perigee-plugin-ota`, don't choose `OtaPlugin` as the job engine's bundle
+provider. Resolving there spends a trial attempt that a job can't confirm as
+healthy, so the next UI launch would roll the update back. Use the read-only
+provider, which never changes OTA state:
+
+```rust
+let bundles = ReadOnlyOtaProvider::with_bundled_bytes(Some(ota_dir), bundled, Some(hash.clone()));
+let builder = builder.plugin(bundles.clone()).provider(ReadOnlyOtaProvider::PROVIDER);
+let outcome = platform_background::run(builder, job, &hash, grants, 20_000, &*control);
+let ran = bundles.last_resolution();
+```
+
+In the UI process, `ota.read_only_provider(Some(hash))` does the same. A pinned
+bundle loads even while it is a staged trial. If it is missing, broken or
+incompatible, the bundled pack loads instead, `fell_back_to_bundled` is true and
+`run` returns `incompatible`. To accept the bundled pack, check that it has the
+handler and call `run` again with `resolved_hash`. Without a pin the provider
+loads the promoted bundle and ignores a staged trial.
+
 The [strict entry](../tests/native-host/lua/job.luau) dispatches
 `input().handler` through a fixed table, awaits service calls, then calls
 `bg.finish({result="success"})`, `retry` or `failure` once. The empty

@@ -18,13 +18,14 @@ use perigee_luau::LuauFactory;
 use perigee_pack::{PackSource, bundle};
 use perigee_plugin_ota::{
     BootSource, FetchedUpdate, OtaContext, OtaError, OtaManifest, OtaManifestCandidate, OtaPlugin,
-    OtaPolicy, OtaSource, OtaTransport, StageOutcome, TransportError, UpdateCheck, VerifyError,
-    blake3_hex, sha256_hex,
+    OtaPolicy, OtaSource, OtaTransport, ReadOnlyBundleSource, ReadOnlyOtaProvider,
+    ReadOnlyResolution, StageOutcome, TransportError, UpdateCheck, VerifyError, blake3_hex,
+    sha256_hex,
 };
-use perigee_sdk::SDK_VERSION;
+use perigee_sdk::{BundleProvider, BundleRequest, ProviderError, SDK_VERSION};
 use perigee_test::{FakeMeasurer, ManualClock};
 use perigee_types::env::{ControlMetrics, Metrics};
-use perigee_types::pack::{Hash, PackKind, PackManifest};
+use perigee_types::pack::{Candidate, Hash, Installed, PackKind, PackManifest};
 use perigee_types::schema::{ComponentSpec, Kind, Platform, ProviderSpec};
 use perigee_types::wire::{Ack, Control, ControlKind, EnvUpdate, Target, ToEngine, ToRenderer};
 use perigee_types::{AttachmentId, Env, EnvRev, PropValue, Rev, SurfaceId, Version, VersionRange};
@@ -1432,4 +1433,348 @@ fn local_bytecode_cache_precompiles_hydrates_invalidates_corrupt_and_prunes() {
     // Rollback prunes the unreferenced bytecode cache directory cleanly.
     assert!(ctrl.rollback().expect("rollback"));
     assert_eq!(ctrl.bytecode_cache_stats().entries, 0);
+}
+
+fn installed() -> Installed {
+    Installed {
+        api: Version::new(0, 1),
+        sdk: SDK_VERSION,
+        std: Version::new(0, 1),
+        platform: Platform::Android,
+        components: BTreeMap::from([
+            (components::view::NAME.to_owned(), Version::new(1, 0)),
+            (components::text::NAME.to_owned(), Version::new(1, 0)),
+        ]),
+        modules: BTreeMap::new(),
+    }
+}
+
+fn bundle_hash(bytes: &[u8]) -> String {
+    blake3_hex(&Candidate::decode(bytes).expect("decode").manifest)
+}
+
+/// Resolves once and checks that the report names the returned bundle.
+fn resolve(provider: &ReadOnlyOtaProvider) -> (String, ReadOnlyResolution) {
+    let candidate = provider
+        .resolve(&BundleRequest {
+            installed: &installed(),
+            targeting: &BTreeMap::new(),
+            current: None,
+        })
+        .expect("resolve");
+    let hash = blake3_hex(&candidate.manifest);
+    let report = provider.last_resolution().expect("report");
+    assert_eq!(report.resolved_hash.as_deref(), Some(hash.as_str()));
+    (hash, report)
+}
+
+/// Every file under `dir`, to prove that a read changed nothing.
+fn disk(dir: &TempDir) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut dirs = vec![dir.path()];
+    while let Some(next) = dirs.pop() {
+        for entry in fs::read_dir(next).expect("read dir") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else {
+                let bytes = fs::read(&path).expect("read file");
+                files.insert(path, bytes);
+            }
+        }
+    }
+    files
+}
+
+fn plugin(dir: &TempDir, bundled: &[u8]) -> OtaPlugin {
+    OtaPlugin::from_bundled(dir.path(), bundled)
+        .build()
+        .expect("ota")
+}
+
+fn stage(ota: &OtaPlugin, bytes: &[u8]) -> String {
+    match ota.controller().stage_bytes("test", bytes.to_vec(), None) {
+        Ok(StageOutcome::Staged { hash, .. }) => hash,
+        other => panic!("expected staged, got {other:?}"),
+    }
+}
+
+/// Boots the UI from what is on disk and confirms its first frame.
+fn boot_healthy(ota: OtaPlugin) -> Vec<String> {
+    let (mut manual, sink, _) = build_manual_engine(ota, GrantPolicy::deny_all());
+    mount_and_extract_texts(&mut manual, &sink, &[], true).1
+}
+
+#[test]
+fn read_only_pin_runs_a_staged_trial_without_spending_its_attempt() {
+    let dir = TempDir::new("ro-trial");
+    let v1 = make_bundle("v1", "", &[], false);
+    let v2 = make_bundle("v2", "", &[], false);
+    let ota = plugin(&dir, &v1);
+    let v2_hash = stage(&ota, &v2);
+    let before = disk(&dir);
+
+    let provider = ota.read_only_provider(Some(v2_hash.clone()));
+    assert_eq!(provider.last_resolution(), None);
+    // More reads than the single trial attempt allows.
+    for _ in 0..3 {
+        let (hash, report) = resolve(&provider);
+        assert_eq!(hash, v2_hash);
+        assert_eq!(
+            report,
+            ReadOnlyResolution {
+                source: ReadOnlyBundleSource::Ota,
+                requested_hash: Some(v2_hash.clone()),
+                resolved_hash: Some(v2_hash.clone()),
+                fell_back_to_bundled: false,
+                fallback_reason: None,
+            }
+        );
+    }
+    assert_eq!(disk(&dir), before);
+
+    // The next UI launch still has the whole trial and promotes it.
+    let ui = plugin(&dir, &v1);
+    let ctrl = ui.controller();
+    assert_eq!(ctrl.status().staged_attempts, 0);
+    assert_eq!(boot_healthy(ui), vec!["v2"]);
+    assert_eq!(ctrl.status().source, BootSource::Active);
+    assert_eq!(ctrl.status().active_hash, Some(v2_hash));
+    assert_eq!(ctrl.status().staged_hash, None);
+}
+
+#[test]
+fn read_only_provider_loads_the_active_bundle_and_skips_a_staged_trial() {
+    let dir = TempDir::new("ro-active");
+    let v1 = make_bundle("v1", "", &[], false);
+    let v2 = make_bundle("v2", "", &[], false);
+    let v3 = make_bundle("v3", "", &[], false);
+
+    // Nothing promoted yet: the bundled pack is the right answer, not a fallback.
+    let first = plugin(&dir, &v1);
+    let v2_hash = stage(&first, &v2);
+    let before = disk(&dir);
+    let (hash, report) = resolve(&first.read_only_provider(None));
+    assert_eq!(hash, bundle_hash(&v1));
+    assert_eq!(report.source, ReadOnlyBundleSource::Bundled);
+    assert!(!report.fell_back_to_bundled);
+    assert_eq!(disk(&dir), before);
+
+    let ui = plugin(&dir, &v1);
+    assert_eq!(boot_healthy(ui.clone()), vec!["v2"]);
+    stage(&ui, &v3);
+    let before = disk(&dir);
+    for pin in [None, Some(v2_hash.clone())] {
+        let (hash, report) = resolve(&ui.read_only_provider(pin.clone()));
+        assert_eq!(hash, v2_hash);
+        assert_eq!(report.source, ReadOnlyBundleSource::Ota);
+        assert_eq!(report.requested_hash, pin);
+        assert!(!report.fell_back_to_bundled);
+        assert_eq!(report.fallback_reason, None);
+    }
+    assert_eq!(disk(&dir), before);
+    assert_eq!(plugin(&dir, &v1).controller().status().staged_attempts, 0);
+}
+
+#[test]
+fn read_only_provider_falls_back_and_says_why() {
+    let dir = TempDir::new("ro-fallback");
+    let v1 = make_bundle("v1", "", &[], false);
+    let v1_hash = bundle_hash(&v1);
+    let v2 = make_bundle("v2", "", &[], false);
+    let ota = plugin(&dir, &v1);
+    let v2_hash = stage(&ota, &v2);
+    let file = dir.path().join("bundles").join(format!("{v2_hash}.bundle"));
+    // Needs a module that `installed()` lacks.
+    let newer = make_bundle("newer", "", &[], true);
+    let newer_hash = bundle_hash(&newer);
+    fs::write(
+        dir.path()
+            .join("bundles")
+            .join(format!("{newer_hash}.bundle")),
+        &newer,
+    )
+    .expect("write incompatible");
+
+    let falls_back = |pin: &str, why: &str| {
+        let before = disk(&dir);
+        let (hash, report) = resolve(&ota.read_only_provider(Some(pin.to_owned())));
+        assert_eq!(hash, v1_hash);
+        assert_eq!(report.source, ReadOnlyBundleSource::Bundled);
+        assert_eq!(report.requested_hash.as_deref(), Some(pin));
+        assert!(report.fell_back_to_bundled);
+        let reason = report.fallback_reason.expect("reason");
+        assert!(reason.contains(why), "{reason}");
+        assert_eq!(disk(&dir), before);
+    };
+    falls_back(&"0".repeat(64), "not in OTA storage");
+    falls_back("../state", "invalid bundle hash");
+    falls_back(&newer_hash, "incompatible");
+    // Valid bytes under the wrong name.
+    fs::write(&file, &v1).expect("swap");
+    falls_back(&v2_hash, "hash mismatch");
+    fs::write(&file, b"corrupted").expect("corrupt");
+    falls_back(&v2_hash, "malformed");
+    fs::remove_file(&file).expect("remove");
+    falls_back(&v2_hash, "not in OTA storage");
+
+    // Pinning the bundled pack itself is an exact match.
+    let (hash, report) = resolve(&ota.read_only_provider(Some(v1_hash.clone())));
+    assert_eq!(hash, v1_hash);
+    assert_eq!(report.source, ReadOnlyBundleSource::Bundled);
+    assert!(!report.fell_back_to_bundled);
+    assert_eq!(report.fallback_reason, None);
+}
+
+#[test]
+fn read_only_provider_refuses_a_quarantined_pin_and_a_broken_active_bundle() {
+    let dir = TempDir::new("ro-broken");
+    let v1 = make_bundle("v1", "", &[], false);
+    let v2 = make_bundle("v2", "", &[], false);
+    let ui = plugin(&dir, &v1);
+    let v2_hash = stage(&ui, &v2);
+    assert_eq!(boot_healthy(plugin(&dir, &v1)), vec!["v2"]);
+    let file = dir.path().join("bundles").join(format!("{v2_hash}.bundle"));
+    let state = dir.path().join("state.json");
+
+    fs::write(&file, b"corrupted").expect("corrupt");
+    let before = disk(&dir);
+    let (hash, report) = resolve(&ui.read_only_provider(None));
+    assert_eq!(hash, bundle_hash(&v1));
+    assert_eq!(report.source, ReadOnlyBundleSource::Bundled);
+    assert!(report.fell_back_to_bundled);
+    assert_eq!(disk(&dir), before);
+
+    // The file can outlive its quarantine entry if the process dies between the two writes.
+    fs::write(&file, &v2).expect("restore");
+    fs::write(
+        &state,
+        format!(r#"{{"schema_version":1,"quarantined":["{v2_hash}"]}}"#),
+    )
+    .expect("quarantine");
+    let (_, report) = resolve(&ui.read_only_provider(Some(v2_hash)));
+    assert!(report.fell_back_to_bundled);
+    assert!(
+        report
+            .fallback_reason
+            .is_some_and(|why| why.contains("quarantined"))
+    );
+}
+
+#[test]
+fn read_only_provider_matches_the_ui_when_packs_were_promoted_separately() {
+    let dir = TempDir::new("ro-packs");
+    let base = make_multi_pack_bundle(r#""app:" .. lib.label"#, "lib-v1");
+    let lib_v2 = make_multi_pack_bundle(r#""unused""#, "lib-v2");
+    let lib_v3 = make_multi_pack_bundle(r#""unused""#, "lib-v3");
+    let stage_lib = |ota: &OtaPlugin, bytes: &[u8]| {
+        ota.controller()
+            .stage_pack_bytes("@acme/lib", "test", bytes.to_vec(), None)
+            .expect("stage lib")
+    };
+    stage_lib(&plugin(&dir, &base), &lib_v2);
+    assert_eq!(boot_healthy(plugin(&dir, &base)), vec!["app:lib-v2"]);
+
+    // What the UI runs now has no bundle file of its own.
+    let ui = plugin(&dir, &base);
+    let ctrl = ui.controller();
+    assert_eq!(boot_healthy(ui.clone()), vec!["app:lib-v2"]);
+    let running = ctrl.status().running_hash.expect("running");
+    stage_lib(&ui, &lib_v3);
+
+    let before = disk(&dir);
+    for pin in [None, Some(running.clone())] {
+        let (hash, report) = resolve(&ui.read_only_provider(pin));
+        assert_eq!(hash, running);
+        assert_eq!(report.source, ReadOnlyBundleSource::Ota);
+        assert_eq!(report.fallback_reason, None);
+    }
+    assert_eq!(disk(&dir), before);
+    assert_eq!(
+        plugin(&dir, &base).controller().pack_slots()["@acme/lib"].staged_attempts,
+        0
+    );
+}
+
+#[test]
+fn standalone_read_only_provider_serves_a_renderer_free_engine() {
+    let dir = TempDir::new("ro-standalone");
+    let v1 = make_bundle("v1", "", &[], false);
+    let v2 = make_bundle("v2", "", &[], false);
+    let v2_hash = stage(&plugin(&dir, &v1), &v2);
+    let before = disk(&dir);
+
+    let provider = ReadOnlyOtaProvider::with_bundled_bytes(
+        Some(dir.path()),
+        v1.clone(),
+        Some(v2_hash.clone()),
+    );
+    let engine = EngineBuilder::new(EngineConfig {
+        admission: Admission::new(Limits::default()).expect("limits"),
+        platform: Platform::Android,
+        renderer: None,
+        debug: false,
+    })
+    .vm_factory(LuauFactory::new())
+    .text_port(Arc::new(FakeMeasurer::default()))
+    .batch_sink(Arc::new(Sink::default()))
+    .observer(Arc::new(MountEvents::default()))
+    .clock(Arc::new(ManualClock::new()))
+    .plugin(Components)
+    .plugin(provider.clone())
+    .provider(ReadOnlyOtaProvider::PROVIDER)
+    .build()
+    .expect("build engine");
+    let loaded = engine
+        .handle()
+        .load_bundle(&BTreeMap::new())
+        .expect("load bundle");
+    assert_eq!(loaded.hash().to_string(), v2_hash);
+    // The clone given to the engine reports through the one the host kept.
+    let report = provider.last_resolution().expect("report");
+    assert_eq!(report.source, ReadOnlyBundleSource::Ota);
+    assert_eq!(disk(&dir), before);
+
+    // Any fallback provider works, and a missing directory is neither required nor created.
+    let absent = dir.path().join("absent");
+    for storage in [None, Some(absent.clone())] {
+        let provider = ReadOnlyOtaProvider::new(
+            storage,
+            BundledAssets::new(v1.clone()),
+            Some(v2_hash.clone()),
+        );
+        let (hash, report) = resolve(&provider);
+        assert_eq!(hash, bundle_hash(&v1));
+        assert!(report.fell_back_to_bundled);
+    }
+    assert!(!absent.exists());
+}
+
+#[test]
+fn read_only_provider_reports_nothing_after_a_failed_resolution() {
+    struct Once(AtomicUsize, Vec<u8>);
+    impl BundleProvider for Once {
+        fn id(&self) -> &str {
+            "@test/once"
+        }
+        fn resolve(&self, _: &BundleRequest<'_>) -> Result<Candidate, ProviderError> {
+            if self.0.fetch_add(1, Ordering::Relaxed) > 0 {
+                return Err(ProviderError::Unavailable("gone".to_owned()));
+            }
+            Candidate::decode(&self.1).map_err(|err| ProviderError::Failed(err.to_string()))
+        }
+    }
+    let v1 = make_bundle("v1", "", &[], false);
+    let provider = ReadOnlyOtaProvider::new(None, Once(AtomicUsize::new(0), v1), None);
+    resolve(&provider);
+    let again = provider.resolve(&BundleRequest {
+        installed: &installed(),
+        targeting: &BTreeMap::new(),
+        current: None,
+    });
+    assert_eq!(
+        again.err(),
+        Some(ProviderError::Unavailable("gone".to_owned()))
+    );
+    assert_eq!(provider.last_resolution(), None);
 }
