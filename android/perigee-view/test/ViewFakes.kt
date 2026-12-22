@@ -94,6 +94,8 @@ internal class FakeViewEngine(
     val mountListeners = ArrayList<MountListener>()
     val disposedMounts = ArrayList<MountId>()
     val memoryPressures = ArrayList<MemoryPressure>()
+    val revokedGrants = ArrayList<String>()
+    override fun revokeGrant(grant: String) { revokedGrants += grant }
 
     val replies: List<ToEngine>
         get() = sent.filter {
