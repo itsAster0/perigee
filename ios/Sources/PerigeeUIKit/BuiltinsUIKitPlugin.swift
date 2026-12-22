@@ -2583,7 +2583,7 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
     }
 
     @discardableResult
-    private func applyProgrammatic(value: String, editSeq: Int32) -> Bool {
+    internal func applyProgrammatic(value: String, editSeq: Int32) -> Bool {
         // Untracked controlled inputs (`edit_seq == 0` when the pack only binds `value = v`):
         // ignore stale echoes of the user's own earlier keystrokes while still honoring genuine
         // external replacements (e.g. a Clear button setting `value = ""`).
@@ -2615,15 +2615,22 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
         guard editSeq >= localEditSeq && editSeq >= lastAppliedSeq else {
             return false
         }
+        // Acknowledgement of the text already displayed: advance lastAppliedSeq and drop any
+        // older deferred replacement without rewriting UITextField.text or disturbing IME marked text.
+        if (text ?? "") == value {
+            lastAppliedSeq = max(lastAppliedSeq, editSeq)
+            localEditSeq = max(localEditSeq, editSeq)
+            lastProgrammaticValue = value
+            pendingUserEdits.removeAll(keepingCapacity: true)
+            if let existing = pendingReplacement, editSeq >= existing.seq {
+                pendingReplacement = nil
+            }
+            return false
+        }
         if isEffectivelyComposing {
             if pendingReplacement == nil || editSeq >= pendingReplacement!.seq {
                 pendingReplacement = (value, editSeq)
             }
-            return false
-        }
-        if (text ?? "") == value && editSeq == lastAppliedSeq {
-            lastProgrammaticValue = value
-            pendingUserEdits.removeAll(keepingCapacity: true)
             return false
         }
         lastProgrammaticValue = value
@@ -2747,8 +2754,15 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
         guard !isEffectivelyComposing, let pending = pendingReplacement else { return }
         pendingReplacement = nil
         if pending.seq == 0 || (pending.seq >= localEditSeq && pending.seq >= lastAppliedSeq) {
-            applyProgrammaticImmediately(value: pending.value, editSeq: pending.seq)
-            reportIntrinsicSizeIfNeeded()
+            if pending.value == (text ?? "") {
+                lastAppliedSeq = max(lastAppliedSeq, pending.seq)
+                localEditSeq = max(localEditSeq, pending.seq)
+                lastProgrammaticValue = pending.value
+                pendingUserEdits.removeAll(keepingCapacity: true)
+            } else {
+                applyProgrammaticImmediately(value: pending.value, editSeq: pending.seq)
+                reportIntrinsicSizeIfNeeded()
+            }
         }
     }
 

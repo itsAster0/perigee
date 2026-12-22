@@ -3383,4 +3383,49 @@ class ViewRendererTest {
             resolveStackTransitionSpring("spring:,620", customMotion),
         )
     }
+
+    @Test
+    fun textInputAckWithEqualTextNeverTriggersSetTextOrDefersDuringComposition() {
+        // Non-composing edit -> acknowledge same text with matching edit_seq: returns false, advances lastAppliedSeq.
+        val plain = ViewTextInputEditorState(initialText = "", initialSeq = 0)
+        val e1 = plain.onUserEdit("D", rawSelStart = 1, rawSelEnd = 1, composing = false)
+        assertNotNull(e1)
+        assertEquals(1, e1.seq)
+        assertFalse(plain.applyProgrammatic("D", editSeq = e1.seq), "acknowledgement must not trigger setText")
+        assertEquals(1, plain.lastAppliedSeq)
+        assertEquals("D", plain.text)
+
+        // Rapid character-by-character typing with per-edit acknowledgements (Gboard composition active).
+        val composing = ViewTextInputEditorState(initialText = "", initialSeq = 0)
+        var typed = ""
+        for (ch in "DEMO2026") {
+            typed += ch
+            val ev = composing.onUserEdit(typed, rawSelStart = typed.length, rawSelEnd = typed.length, composing = true)
+            assertNotNull(ev)
+            assertFalse(
+                composing.applyProgrammatic(ev.text, editSeq = ev.seq),
+                "acknowledging composing text must return false and must not queue deferred replacement",
+            )
+            assertEquals(ev.seq, composing.lastAppliedSeq)
+            assertNull(composing.deferredReplacement)
+        }
+        // Ending composition does not apply any stale deferred replacement.
+        composing.onUserEdit("DEMO2026", rawSelStart = 8, rawSelEnd = 8, composing = false)
+        assertEquals("DEMO2026", composing.text)
+        assertEquals(8, composing.lastAppliedSeq)
+
+        // An acknowledgement with a newer edit_seq drops an older deferred replacement while composing.
+        val dropDeferred = ViewTextInputEditorState(initialText = "a", initialSeq = 1)
+        val c1 = dropDeferred.onUserEdit("ab", rawSelStart = 2, rawSelEnd = 2, composing = true)!!
+        assertFalse(dropDeferred.applyProgrammatic("OVERRIDE", editSeq = c1.seq))
+        assertEquals("OVERRIDE" to c1.seq, dropDeferred.deferredReplacement)
+        val c2 = dropDeferred.onUserEdit("abc", rawSelStart = 3, rawSelEnd = 3, composing = true)!!
+        assertFalse(dropDeferred.applyProgrammatic("abc", editSeq = c2.seq))
+        assertNull(dropDeferred.deferredReplacement)
+        assertEquals(c2.seq, dropDeferred.lastAppliedSeq)
+
+        // Genuine replacement with different text still applies cleanly.
+        assertTrue(plain.applyProgrammatic("REPLACED", editSeq = 1))
+        assertEquals("REPLACED", plain.text)
+    }
 }

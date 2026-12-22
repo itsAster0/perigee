@@ -547,7 +547,14 @@ class ViewTextInputEditorState(initialText: String = "", initialSeq: Int = 0) {
             if (pending != null) {
                 val (pendingText, pendingSeq) = pending
                 if (pendingSeq == 0 || (pendingSeq >= localSeq && pendingSeq >= lastAppliedSeq)) {
-                    applyImmediate(pendingText, pendingSeq)
+                    if (pendingText == text) {
+                        lastAppliedSeq = maxOf(lastAppliedSeq, pendingSeq)
+                        localSeq = maxOf(localSeq, pendingSeq)
+                        lastProgrammaticValue = pendingText
+                        pendingUserEdits.clear()
+                    } else {
+                        applyImmediate(pendingText, pendingSeq)
+                    }
                 }
             }
         }
@@ -586,16 +593,25 @@ class ViewTextInputEditorState(initialText: String = "", initialSeq: Int = 0) {
         if (editSeq < localSeq || editSeq < lastAppliedSeq) {
             return false
         }
+        // Acknowledgement of the text already displayed: advance lastAppliedSeq and drop any
+        // older deferred replacement, but never ask the view to call setText() with equal text
+        // (which breaks Android IME composition and drops/duplicates typed characters).
+        if (nextText == text) {
+            lastAppliedSeq = maxOf(lastAppliedSeq, editSeq)
+            localSeq = maxOf(localSeq, editSeq)
+            lastProgrammaticValue = nextText
+            pendingUserEdits.clear()
+            val existing = deferredReplacement
+            if (existing != null && editSeq >= existing.second) {
+                deferredReplacement = null
+            }
+            return false
+        }
         if (isComposing) {
             val existing = deferredReplacement
             if (existing == null || editSeq >= existing.second) {
                 deferredReplacement = nextText to editSeq
             }
-            return false
-        }
-        if (nextText == text && editSeq == lastAppliedSeq) {
-            lastProgrammaticValue = nextText
-            pendingUserEdits.clear()
             return false
         }
         lastProgrammaticValue = nextText
@@ -927,7 +943,9 @@ open class PerigeeTextInputView(context: Context) : EditText(context) {
 
     private fun syncTextFromEditorState() {
         controller.withSyncing {
-            setText(editorState.text)
+            if (text?.toString() != editorState.text) {
+                setText(editorState.text)
+            }
             setSelection(
                 editorState.selectionStart.coerceIn(0, editorState.text.length),
                 editorState.selectionEnd.coerceIn(0, editorState.text.length),

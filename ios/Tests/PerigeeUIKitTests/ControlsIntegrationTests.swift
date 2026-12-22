@@ -500,6 +500,22 @@ final class ControlsIntegrationTests: XCTestCase {
         )))
         XCTAssertEqual(input.text, "fresh")
         XCTAssertEqual(input.localEditSeq, 0)
+
+        // Acknowledging an edit with equal text must advance lastAppliedSeq and return false
+        // without rewriting UITextField.text or queueing a deferred replacement while composing.
+        input.text = "DEMO"
+        input.sendActions(for: .editingChanged)
+        let ackSeq = input.localEditSeq
+        XCTAssertFalse(input.applyProgrammatic(value: "DEMO", editSeq: ackSeq))
+        XCTAssertEqual(input.lastAppliedSeq, ackSeq)
+
+        input.setMarkedText("2026", selectedRange: NSRange(location: 4, length: 0))
+        let composingSeq = input.localEditSeq
+        let currentMarked = input.text ?? ""
+        XCTAssertFalse(input.applyProgrammatic(value: currentMarked, editSeq: composingSeq))
+        XCTAssertEqual(input.lastAppliedSeq, composingSeq)
+        input.insertText("2026")
+        XCTAssertEqual(input.text, "DEMO2026")
     }
 
     // MARK: - 3. Paint-only updates across controls (especially Button)
