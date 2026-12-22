@@ -678,17 +678,105 @@ internal class ViewTextInputSizeReporter {
     }
 }
 
+/**
+ * Platform-independent input-config and `syncing` guard shared by [PerigeeTextInputView] and JVM tests.
+ * Keeps `TextView.setInputType()` / `setSingleLine()` internal text and selection resets from firing
+ * spurious [ViewTextInputEditorState.onUserEdit] emissions and jumping the cursor to index 0.
+ */
+internal class ViewTextInputController(
+    val editorState: ViewTextInputEditorState = ViewTextInputEditorState(),
+) {
+    var syncing: Boolean = false
+        private set
+    var hasAppliedInputConfig: Boolean = false
+        private set
+    private var lastAppliedInputType: Int? = null
+
+    fun <T> withSyncing(block: () -> T): T {
+        val wasSyncing = syncing
+        syncing = true
+        return try {
+            block()
+        } finally {
+            syncing = wasSyncing
+        }
+    }
+
+    fun onAfterTextChanged(
+        text: String,
+        rawSelStart: Int,
+        rawSelEnd: Int,
+        composing: Boolean,
+    ): ViewEditEmission? {
+        if (syncing) return null
+        return editorState.onUserEdit(
+            nextText = text,
+            rawSelStart = rawSelStart.coerceAtLeast(0),
+            rawSelEnd = rawSelEnd.coerceAtLeast(0),
+            composing = composing,
+        )
+    }
+
+    fun applyInputConfigIfNeeded(
+        prev: TextInputProps,
+        next: TextInputProps,
+        readSelection: () -> Pair<Int, Int>,
+        readTextLength: () -> Int,
+        applySingleLine: (Boolean) -> Unit,
+        applyInputType: (Int) -> Unit,
+        applySelection: (Int, Int) -> Unit,
+    ): Boolean {
+        val hadApplied = hasAppliedInputConfig
+        val multilineChanged = !hadApplied || prev.multiline != next.multiline
+        val nextInputType = resolveTextInputType(next)
+        val inputTypeChanged = !hadApplied || lastAppliedInputType != nextInputType
+        val inputChanged = multilineChanged ||
+            inputTypeChanged ||
+            prev.secure != next.secure ||
+            prev.contentType != next.contentType ||
+            prev.keyboardType != next.keyboardType ||
+            prev.capitalization != next.capitalization ||
+            prev.autocorrect != next.autocorrect ||
+            prev.imeAction != next.imeAction
+        if (!inputChanged) return false
+
+        hasAppliedInputConfig = true
+        if (multilineChanged || inputTypeChanged) {
+            val (savedSelStart, savedSelEnd) = readSelection()
+            withSyncing {
+                if (multilineChanged) {
+                    applySingleLine(!next.multiline)
+                }
+                if (inputTypeChanged) {
+                    lastAppliedInputType = nextInputType
+                    applyInputType(nextInputType)
+                }
+                val len = readTextLength()
+                if (savedSelStart >= 0 && savedSelEnd >= 0) {
+                    val restoredStart = savedSelStart.coerceIn(0, len)
+                    val restoredEnd = savedSelEnd.coerceIn(0, len)
+                    val (curStart, curEnd) = readSelection()
+                    if (curStart != restoredStart || curEnd != restoredEnd) {
+                        applySelection(restoredStart, restoredEnd)
+                    }
+                }
+            }
+        }
+        return true
+    }
+}
+
 /** Native Android [EditText] with composing-span IME guard, `editSeq` guard, and island `reportSize`. */
 open class PerigeeTextInputView(context: Context) : EditText(context) {
-    val editorState: ViewTextInputEditorState = ViewTextInputEditorState()
+    internal val controller: ViewTextInputController = ViewTextInputController()
+    val editorState: ViewTextInputEditorState
+        get() = controller.editorState
     private val sizeReporter = ViewTextInputSizeReporter()
     private var boundNode: ViewNodeScope<TextInputProps>? = null
     protected var props: TextInputProps = TextInputCodec.initial
     protected var themeScope: ViewTheme = ViewTheme.root { ViewPalette.Light }
     protected var hostDensity: Float = 1f
-    private var syncing: Boolean = false
     private var lastLineCount: Int = 1
-    private var hasAppliedInputConfig: Boolean = false
 
     init {
         isSingleLine = true
@@ -696,14 +784,14 @@ open class PerigeeTextInputView(context: Context) : EditText(context) {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(editable: Editable?) {
-                if (syncing || editable == null) return
+                if (controller.syncing || editable == null) return
                 val composingStart = BaseInputConnection.getComposingSpanStart(editable)
                 val composingEnd = BaseInputConnection.getComposingSpanEnd(editable)
                 val composing = composingStart >= 0 && composingEnd > composingStart
-                val emission = editorState.onUserEdit(
-                    nextText = editable.toString(),
-                    rawSelStart = selectionStart.coerceAtLeast(0),
-                    rawSelEnd = selectionEnd.coerceAtLeast(0),
+                val emission = controller.onAfterTextChanged(
+                    text = editable.toString(),
+                    rawSelStart = selectionStart,
+                    rawSelEnd = selectionEnd,
                     composing = composing,
                 )
                 if (emission != null) {
@@ -756,33 +844,16 @@ open class PerigeeTextInputView(context: Context) : EditText(context) {
         if (hint?.toString() != props.placeholder) {
             hint = props.placeholder
         }
-        val inputChanged = !hasAppliedInputConfig ||
-            prev.multiline != props.multiline ||
-            prev.secure != props.secure ||
-            prev.contentType != props.contentType ||
-            prev.keyboardType != props.keyboardType ||
-            prev.capitalization != props.capitalization ||
-            prev.autocorrect != props.autocorrect ||
-            prev.imeAction != props.imeAction
+        val inputChanged = controller.applyInputConfigIfNeeded(
+            prev = prev,
+            next = props,
+            readSelection = { selectionStart to selectionEnd },
+            readTextLength = { text?.length ?: 0 },
+            applySingleLine = { isSingleLine = it },
+            applyInputType = { inputType = it },
+            applySelection = { start, end -> setSelection(start, end) },
+        )
         if (inputChanged) {
-            val savedSelStart = selectionStart
-            val savedSelEnd = selectionEnd
-            hasAppliedInputConfig = true
-            isSingleLine = !props.multiline
-            inputType = resolveTextInputType(props)
-            val len = text?.length ?: 0
-            if (savedSelStart >= 0 && savedSelEnd >= 0) {
-                val restoredStart = savedSelStart.coerceIn(0, len)
-                val restoredEnd = savedSelEnd.coerceIn(0, len)
-                if (selectionStart != restoredStart || selectionEnd != restoredEnd) {
-                    syncing = true
-                    try {
-                        setSelection(restoredStart, restoredEnd)
-                    } finally {
-                        syncing = false
-                    }
-                }
-            }
             imeOptions = when (props.imeAction) {
                 dev.perigee.builtins.generated.TextInputImeAction.Done -> EditorInfo.IME_ACTION_DONE
                 dev.perigee.builtins.generated.TextInputImeAction.Next -> EditorInfo.IME_ACTION_NEXT
@@ -855,15 +926,12 @@ open class PerigeeTextInputView(context: Context) : EditText(context) {
     }
 
     private fun syncTextFromEditorState() {
-        syncing = true
-        try {
+        controller.withSyncing {
             setText(editorState.text)
             setSelection(
                 editorState.selectionStart.coerceIn(0, editorState.text.length),
                 editorState.selectionEnd.coerceIn(0, editorState.text.length),
             )
-        } finally {
-            syncing = false
         }
     }
 

@@ -2841,5 +2841,99 @@ class ViewRendererTest {
             android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
             visibleNewPw,
         )
+
+        // Toggling `secure` on a controlled TextInput must suppress Android's internal
+        // `setInputType()` selection-reset/afterTextChanged callback, avoid redundant
+        // `setSingleLine()`, emit no spurious `on_edit`, and preserve selection (4, 4) across echo.
+        val ctrl = ViewTextInputController()
+        var fakeText = ""
+        var fakeSelStart = 0
+        var fakeSelEnd = 0
+        var singleLineCalls = 0
+        var inputTypeCalls = 0
+        val emitted = mutableListOf<ViewEditEmission>()
+
+        fun simulateAndroidTextViewResetAndWatcher() {
+            fakeSelStart = 0
+            fakeSelEnd = 0
+            ctrl.onAfterTextChanged(fakeText, fakeSelStart, fakeSelEnd, composing = false)?.let {
+                emitted += it
+            }
+        }
+
+        fun bindProps(prev: dev.perigee.builtins.generated.TextInputProps, next: dev.perigee.builtins.generated.TextInputProps) {
+            ctrl.applyInputConfigIfNeeded(
+                prev = prev,
+                next = next,
+                readSelection = { fakeSelStart to fakeSelEnd },
+                readTextLength = { fakeText.length },
+                applySingleLine = {
+                    singleLineCalls += 1
+                    simulateAndroidTextViewResetAndWatcher()
+                },
+                applyInputType = {
+                    inputTypeCalls += 1
+                    simulateAndroidTextViewResetAndWatcher()
+                },
+                applySelection = { start, end ->
+                    fakeSelStart = start
+                    fakeSelEnd = end
+                },
+            )
+            if (ctrl.editorState.applyProgrammatic(next.value, next.editSeq)) {
+                ctrl.withSyncing {
+                    fakeText = ctrl.editorState.text
+                    fakeSelStart = ctrl.editorState.selectionStart
+                    fakeSelEnd = ctrl.editorState.selectionEnd
+                }
+            }
+        }
+
+        val initialProps = dev.perigee.builtins.generated.TextInputCodec.initial.copy(
+            contentType = dev.perigee.builtins.generated.TextInputContentType.Password,
+            secure = true,
+            value = "",
+            editSeq = 0,
+        )
+        bindProps(dev.perigee.builtins.generated.TextInputCodec.initial, initialProps)
+        assertEquals(1, singleLineCalls)
+        assertEquals(1, inputTypeCalls)
+        assertTrue(emitted.isEmpty())
+
+        // User types "abcd" with cursor at index 4.
+        fakeText = "abcd"
+        fakeSelStart = 4
+        fakeSelEnd = 4
+        ctrl.onAfterTextChanged(fakeText, fakeSelStart, fakeSelEnd, composing = false)?.let {
+            emitted += it
+        }
+        assertEquals(1, emitted.size)
+        val typedSeq = emitted.single().seq
+        assertEquals(4, ctrl.editorState.selectionStart)
+        assertEquals(4, ctrl.editorState.selectionEnd)
+
+        // Script echoes the typed value and edit_seq.
+        val echoedProps = initialProps.copy(value = "abcd", editSeq = typedSeq)
+        bindProps(initialProps, echoedProps)
+        assertEquals(4, fakeSelStart)
+        assertEquals(4, fakeSelEnd)
+
+        // User toggles password visibility (`secure = false`).
+        val revealedProps = echoedProps.copy(secure = false)
+        bindProps(echoedProps, revealedProps)
+        assertEquals(1, singleLineCalls, "secure toggle must not redundantly call setSingleLine")
+        assertEquals(2, inputTypeCalls)
+        assertEquals(1, emitted.size, "secure toggle must not emit a spurious on_edit")
+        assertEquals(4, fakeSelStart)
+        assertEquals(4, fakeSelEnd)
+        assertEquals(4, ctrl.editorState.selectionStart)
+        assertEquals(4, ctrl.editorState.selectionEnd)
+        assertEquals(typedSeq, ctrl.editorState.localSeq)
+
+        // Subsequent echo / re-bind keeps cursor at index 4.
+        bindProps(revealedProps, revealedProps.copy(editSeq = ctrl.editorState.localSeq))
+        assertEquals(4, fakeSelStart)
+        assertEquals(4, fakeSelEnd)
+        assertEquals(1, emitted.size)
     }
 }
