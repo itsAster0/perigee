@@ -796,6 +796,16 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
 
     private var emitter: UIKitEmitter?
     private var isRTL: Bool = false
+    private var barScrollOffsetPt: CGFloat = 0
+    private lazy var longPressRecognizer: UILongPressGestureRecognizer = {
+        let rec = UILongPressGestureRecognizer(target: self, action: #selector(handleTabBarLongPress(_:)))
+        rec.cancelsTouchesInView = true
+        return rec
+    }()
+
+    internal var isExitAlwaysBarScroll: Bool {
+        currentProps.barScroll == .exitAlways && isBarShown
+    }
 
     public static var defaultBarContentHeight: CGFloat {
         PerigeeGlass.isLiquidGlassAvailable ? 62 : 49
@@ -804,8 +814,36 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
     public override init(frame: CGRect) {
         super.init(frame: frame)
         tabBar.delegate = self
+        tabBar.addGestureRecognizer(longPressRecognizer)
+        longPressRecognizer.isEnabled = false
         addSubview(contentContainer)
         addSubview(tabBar)
+    }
+
+    @objc private func handleTabBarLongPress(_ recognizer: UILongPressGestureRecognizer) {
+        guard recognizer.state == .began, !tabKeys.isEmpty, tabBar.bounds.width > 0 else { return }
+        let loc = recognizer.location(in: tabBar)
+        let cellW = tabBar.bounds.width / CGFloat(tabKeys.count)
+        let raw = max(0, min(tabKeys.count - 1, Int(loc.x / max(1, cellW))))
+        let idx = isRTL ? (tabKeys.count - 1 - raw) : raw
+        emitter?.emit(TabsCodec.onLongPress(tab: tabKeys[idx]))
+    }
+
+    internal func onNestedScrollDelta(_ dyPt: CGFloat, scrollY: CGFloat) {
+        guard isExitAlwaysBarScroll else { return }
+        let maxHide = max(1, tabBar.bounds.height + 16)
+        barScrollOffsetPt = scrollY <= 0 ? 0 : min(maxHide, max(0, barScrollOffsetPt + dyPt))
+        tabBar.transform = CGAffineTransform(translationX: 0, y: barScrollOffsetPt)
+    }
+
+    internal func onNestedScrollSettled(scrollY: CGFloat) {
+        guard isExitAlwaysBarScroll else { return }
+        let maxHide = max(1, tabBar.bounds.height + 16)
+        let target: CGFloat = (scrollY <= 0 || barScrollOffsetPt < maxHide * 0.5) ? 0 : maxHide
+        barScrollOffsetPt = target
+        UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.9, initialSpringVelocity: 0.5) {
+            self.tabBar.transform = CGAffineTransform(translationX: 0, y: target)
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -906,6 +944,11 @@ public final class PerigeeTabsView: UIView, UITabBarDelegate, PerigeeChildSyncAw
 
         tabBar.semanticContentAttribute = isRTL ? .forceRightToLeft : .forceLeftToRight
         let showBar = !items.isEmpty && props.barVisible
+        longPressRecognizer.isEnabled = showBar && emitter.handles(TabsEvents.onLongPress)
+        if !showBar || props.barScroll != .exitAlways {
+            barScrollOffsetPt = 0
+            tabBar.transform = .identity
+        }
         tabBar.isHidden = !showBar
         tabBar.isUserInteractionEnabled = showBar
         tabBar.accessibilityElementsHidden = !showBar

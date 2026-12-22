@@ -53,7 +53,6 @@ export type IconButtonProps = builtins.IconButtonProps
 export type ImageStyle = builtins.ImageStyle
 export type ImageProps = builtins.ImageProps
 export type ListStyle = builtins.ListStyle
-export type ListProps = builtins.ListProps
 export type LoadingIndicatorStyle = builtins.LoadingIndicatorStyle
 export type LoadingIndicatorProps = builtins.LoadingIndicatorProps
 export type MenuStyle = builtins.MenuStyle
@@ -91,7 +90,6 @@ export type TabsProps = builtins.TabsProps
 export type TextInputStyle = builtins.TextInputStyle
 export type TextInputProps = builtins.TextInputProps
 export type ScrollStyle = builtins.ScrollStyle
-export type ScrollProps = builtins.ScrollProps
 
 -- What went wrong, without private details.
 export type Fault = { read code: string, read phase: string, read incident: string }
@@ -462,6 +460,76 @@ export type WebController = {
 	read load: (url: string) -> (),
 	read command: () -> string,
 	read command_seq: () -> number,
+}
+
+export type ScrollTarget = {
+	read x: number?,
+	read y: number?,
+	read index: number?,
+	read animated: boolean?,
+}
+
+export type Scroller = {
+	read to: (target: ScrollTarget) -> (),
+	read to_top: (animated: boolean?) -> (),
+	read scroll_command: () -> string,
+	read scroll_seq: () -> number,
+}
+
+export type ScrollProps = {
+	read axis: Value<("vertical" | "horizontal")?>?,
+	read refreshing: Value<boolean?>?,
+	read content_inset: Value<("none" | "safe_area")?>?,
+	read sticky_indices: Value<string?>?,
+	read scroll_command: Value<string?>?,
+	read scroll_seq: Value<number?>?,
+	read controller: Scroller?,
+	read on_refresh: (() -> ())?,
+	read on_scroll: (({
+		read x: number,
+		read y: number,
+		read dx: number,
+		read dy: number,
+		read viewport_height: number?,
+		read content_height: number?,
+	}) -> ())?,
+	read style: Value<builtins.ScrollStyle>?,
+	read a11y: A11y?,
+	read [number]: Node,
+}
+
+export type ListProps = {
+	read estimated_row_height: Value<number?>?,
+	read anchor_key: Value<string?>?,
+	read overscan: Value<number?>?,
+	read axis: Value<("vertical" | "horizontal")?>?,
+	read content_extent: Value<number?>?,
+	read window_offset: Value<number?>?,
+	read viewport_top: Value<number?>?,
+	read scroll_revision: Value<number?>?,
+	read refreshing: Value<boolean?>?,
+	read sticky_indices: Value<string?>?,
+	read scroll_command: Value<string?>?,
+	read scroll_seq: Value<number?>?,
+	read controller: Scroller?,
+	read on_viewport: (({
+		read top_px: number,
+		read height_px: number,
+		read velocity: number,
+		read density: number?,
+		read overscan: number?,
+		read scroll_revision: number?,
+		read cross_px: number?,
+	}) -> ())?,
+	read on_refresh: (() -> ())?,
+	read on_scroll: (({
+		read offset: number,
+		read viewport_height: number,
+		read content_height: number,
+	}) -> ())?,
+	read style: Value<builtins.ListStyle>?,
+	read a11y: A11y?,
+	read [number]: Node,
 }
 
 export type WebProps = {
@@ -929,6 +997,61 @@ local function create_web_controller(): WebController
 	})
 end
 
+local function create_scroller(): Scroller
+	local scroll_command, set_scroll_command = signals.signal("")
+	local scroll_seq, set_scroll_seq = signals.signal(0)
+	local function send(cmd: string): ()
+		signals.batch(function()
+			set_scroll_command(cmd)
+			set_scroll_seq(scroll_seq() + 1)
+		end)
+	end
+	return table.freeze({
+		to = function(target: ScrollTarget)
+			local anim = if target.animated == false then "0" else "1"
+			if target.index ~= nil then
+				send(`index:{math.floor(target.index)}:{anim}`)
+			elseif target.y ~= nil then
+				send(`y:{target.y}:{anim}`)
+			elseif target.x ~= nil then
+				send(`x:{target.x}:{anim}`)
+			else
+				send(`y:0:{anim}`)
+			end
+		end,
+		to_top = function(animated: boolean?)
+			local anim = if animated == false then "0" else "1"
+			send(`y:0:{anim}`)
+		end,
+		scroll_command = scroll_command,
+		scroll_seq = scroll_seq,
+	})
+end
+
+local function with_scroller(props: any): any
+	if props == nil or props.controller == nil then
+		return props
+	end
+	local copy: any = table.clone(props)
+	local ctrl = copy.controller :: Scroller
+	copy.controller = nil
+	if copy.scroll_command == nil then
+		copy.scroll_command = ctrl.scroll_command
+	end
+	if copy.scroll_seq == nil then
+		copy.scroll_seq = ctrl.scroll_seq
+	end
+	return copy
+end
+
+local function Scroll(props: ScrollProps?): Node
+	return builtins.Scroll(with_scroller(props))
+end
+
+local function List(props: ListProps?): Node
+	return builtins.List(with_scroller(props))
+end
+
 local function Web(props: WebProps?): Node
 	if props == nil then
 		return builtins.Web({})
@@ -1067,7 +1190,7 @@ return table.freeze({
 	Icon = Icon,
 	IconButton = builtins.IconButton,
 	Image = builtins.Image,
-	List = builtins.List,
+	List = List,
 	LoadingIndicator = builtins.LoadingIndicator,
 	Menu = builtins.Menu,
 	NavRail = builtins.NavRail,
@@ -1089,7 +1212,8 @@ return table.freeze({
 	TextInput = builtins.TextInput,
 	Web = Web,
 	web_controller = create_web_controller,
-	Scroll = builtins.Scroll,
+	Scroll = Scroll,
+	scroller = create_scroller,
 	Theme = theme.Theme :: (ThemeProps) -> Node,
 	Show = flow.Show :: (ShowProps) -> Node,
 	For = flow.For :: <T>(ForProps<T>) -> Node,

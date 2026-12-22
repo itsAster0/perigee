@@ -9,11 +9,13 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.Build
 import android.text.TextPaint
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.window.BackEvent
 import android.window.OnBackAnimationCallback
 import android.window.OnBackInvokedCallback
@@ -931,6 +933,22 @@ class PerigeeTabsView(context: Context) : PerigeeCanvasGroup(context) {
     private var props: TabsProps = TabsCodec.initial
     private var tabs: List<String> = emptyList()
     private var onSelectCallback: ((String) -> Unit)? = null
+    private var onLongPressCallback: ((String) -> Unit)? = null
+    private var pressedTabIndex: Int = -1
+    private var touchDownX: Float = 0f
+    private var touchDownY: Float = 0f
+    private var longPressTriggered: Boolean = false
+    private val touchSlop: Int = runCatching { ViewConfiguration.get(context).scaledTouchSlop }.getOrDefault(12)
+    private val longPressTimeoutMs: Long = runCatching { ViewConfiguration.getLongPressTimeout().toLong() }.getOrDefault(400L)
+    private val longPressRunnable = Runnable {
+        if (pressedTabIndex in tabs.indices && onLongPressCallback != null) {
+            longPressTriggered = true
+            val tab = tabs[pressedTabIndex]
+            pressedTabIndex = -1
+            runCatching { performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
+            onLongPressCallback?.invoke(tab)
+        }
+    }
 
     private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val dividerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -948,21 +966,83 @@ class PerigeeTabsView(context: Context) : PerigeeCanvasGroup(context) {
         props = node.props
         tabs = parseViewTabLabels(props.labels)
         onSelectCallback = { tab -> node.emit(TabsCodec.onSelect(tab)) }
+        onLongPressCallback = if (node.emitter.handles(TabsCodec.ON_LONG_PRESS)) {
+            { tab -> node.emit(TabsCodec.onLongPress(tab)) }
+        } else {
+            null
+        }
         applySharedStyle(node.shared, node.theme, node.density)
         applyViewAccessibility(this, resolveAccessibilityMetadata(node.shared, density = node.density))
         invalidate()
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(longPressRunnable)
+        super.onDetachedFromWindow()
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        if (onLongPressCallback != null && tabs.isNotEmpty()) {
+            info.isLongClickable = true
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK)
+        }
+    }
+
+    override fun performAccessibilityAction(action: Int, arguments: android.os.Bundle?): Boolean {
+        if (action == AccessibilityNodeInfo.ACTION_LONG_CLICK && onLongPressCallback != null && tabs.isNotEmpty()) {
+            val targetTab = props.selected.takeIf { it in tabs } ?: tabs.first()
+            onLongPressCallback?.invoke(targetTab)
+            return true
+        }
+        return super.performAccessibilityAction(action, arguments)
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!isBarShown() || width <= 0 || height <= 0) return super.onTouchEvent(event)
         val barPx = VIEW_TAB_BAR_HEIGHT_DP * hostDensity
         val barTop = height - barPx
-        if (event.y >= barTop) {
-            if (event.actionMasked == MotionEvent.ACTION_UP) {
-                val cellWidth = width.toFloat() / tabs.size.toFloat()
-                val rawIndex = (event.x / cellWidth).toInt().coerceIn(0, tabs.lastIndex)
-                val index = if (rtlMirror) tabs.lastIndex - rawIndex else rawIndex
-                onSelectCallback?.invoke(tabs[index])
+        if (event.y >= barTop || pressedTabIndex >= 0 || longPressTriggered) {
+            val cellWidth = width.toFloat() / tabs.size.toFloat()
+            val rawIndex = (event.x / cellWidth).toInt().coerceIn(0, tabs.lastIndex)
+            val index = if (rtlMirror) tabs.lastIndex - rawIndex else rawIndex
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (event.y >= barTop) {
+                        touchDownX = event.x
+                        touchDownY = event.y
+                        pressedTabIndex = index
+                        longPressTriggered = false
+                        removeCallbacks(longPressRunnable)
+                        if (onLongPressCallback != null) {
+                            postDelayed(longPressRunnable, longPressTimeoutMs)
+                        }
+                        return true
+                    }
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (kotlin.math.abs(event.x - touchDownX) > touchSlop || kotlin.math.abs(event.y - touchDownY) > touchSlop) {
+                        removeCallbacks(longPressRunnable)
+                        pressedTabIndex = -1
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    removeCallbacks(longPressRunnable)
+                    val wasLong = longPressTriggered
+                    longPressTriggered = false
+                    pressedTabIndex = -1
+                    if (!wasLong && event.y >= barTop) {
+                        onSelectCallback?.invoke(tabs[index])
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    removeCallbacks(longPressRunnable)
+                    longPressTriggered = false
+                    pressedTabIndex = -1
+                    return true
+                }
             }
             return true
         }

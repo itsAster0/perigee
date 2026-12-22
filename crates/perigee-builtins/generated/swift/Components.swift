@@ -1525,6 +1525,10 @@ public struct ListProps: Equatable, Hashable, Sendable {
     public var refreshing: Bool
     /// Pipe- or comma-delimited 0-based row indices pinned to the leading edge while scrolling.
     public var stickyIndices: String
+    /// Programmatic scroll command driven by ui.scroller() (e.g. y:0:1 or index:5:1).
+    public var scrollCommand: String
+    /// Monotonic sequence counter triggering scroll_command.
+    public var scrollSeq: Int32
 
     public init(
         estimatedRowHeight: Double = 64.0,
@@ -1536,7 +1540,9 @@ public struct ListProps: Equatable, Hashable, Sendable {
         viewportTop: Double = 0.0,
         scrollRevision: Int32 = 0,
         refreshing: Bool = false,
-        stickyIndices: String = ""
+        stickyIndices: String = "",
+        scrollCommand: String = "",
+        scrollSeq: Int32 = 0
     ) {
         self.estimatedRowHeight = estimatedRowHeight
         self.anchorKey = anchorKey
@@ -1548,6 +1554,8 @@ public struct ListProps: Equatable, Hashable, Sendable {
         self.scrollRevision = scrollRevision
         self.refreshing = refreshing
         self.stickyIndices = stickyIndices
+        self.scrollCommand = scrollCommand
+        self.scrollSeq = scrollSeq
     }
 }
 
@@ -1556,7 +1564,7 @@ public struct ListCodec: ComponentCodec {
 
     public let name: String = "@perigee/list"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 7022276474252115193
+    public let fingerprint: UInt64 = 9221616678503576090
     public let initial: ListProps = ListProps()
 
     public init() {}
@@ -1574,6 +1582,8 @@ public struct ListCodec: ComponentCodec {
         case 8: copy.scrollRevision = try value.intValue()
         case 9: copy.refreshing = try value.boolValue()
         case 10: copy.stickyIndices = try value.stringValue()
+        case 11: copy.scrollCommand = try value.stringValue()
+        case 12: copy.scrollSeq = try value.intValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1592,6 +1602,8 @@ public struct ListCodec: ComponentCodec {
         case 8: copy.scrollRevision = initial.scrollRevision
         case 9: copy.refreshing = initial.refreshing
         case 10: copy.stickyIndices = initial.stickyIndices
+        case 11: copy.scrollCommand = initial.scrollCommand
+        case 12: copy.scrollSeq = initial.scrollSeq
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2578,17 +2590,25 @@ public struct ScrollProps: Equatable, Hashable, Sendable {
     public var contentInset: ScrollContentInset
     /// Pipe- or comma-delimited 0-based child indices pinned to the leading edge while scrolling.
     public var stickyIndices: String
+    /// Programmatic scroll command driven by ui.scroller() (e.g. y:0:1, x:120:0, index:3:1).
+    public var scrollCommand: String
+    /// Monotonic sequence counter triggering scroll_command.
+    public var scrollSeq: Int32
 
     public init(
         axis: ScrollAxis = ScrollAxis.vertical,
         refreshing: Bool = false,
         contentInset: ScrollContentInset = ScrollContentInset.none,
-        stickyIndices: String = ""
+        stickyIndices: String = "",
+        scrollCommand: String = "",
+        scrollSeq: Int32 = 0
     ) {
         self.axis = axis
         self.refreshing = refreshing
         self.contentInset = contentInset
         self.stickyIndices = stickyIndices
+        self.scrollCommand = scrollCommand
+        self.scrollSeq = scrollSeq
     }
 }
 
@@ -2597,7 +2617,7 @@ public struct ScrollCodec: ComponentCodec {
 
     public let name: String = "@perigee/scroll"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 956245762090341850
+    public let fingerprint: UInt64 = 2180865491966995274
     public let initial: ScrollProps = ScrollProps()
 
     public init() {}
@@ -2609,6 +2629,8 @@ public struct ScrollCodec: ComponentCodec {
         case 2: copy.refreshing = try value.boolValue()
         case 3: copy.contentInset = try value.choiceValue(ScrollContentInset.allCases)
         case 4: copy.stickyIndices = try value.stringValue()
+        case 5: copy.scrollCommand = try value.stringValue()
+        case 6: copy.scrollSeq = try value.intValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2621,6 +2643,8 @@ public struct ScrollCodec: ComponentCodec {
         case 2: copy.refreshing = initial.refreshing
         case 3: copy.contentInset = initial.contentInset
         case 4: copy.stickyIndices = initial.stickyIndices
+        case 5: copy.scrollCommand = initial.scrollCommand
+        case 6: copy.scrollSeq = initial.scrollSeq
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -3367,8 +3391,16 @@ public enum TabsBarStyle: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case docked = 1
 }
 
+public enum TabsBarScroll: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case fixed = 0
+    case exitAlways = 1
+}
+
 public enum TabsEvents {
+    /// Fires when any tab is tapped, including the already-selected tab (reselect).
     public static let onSelect: UInt8 = 1
+    /// Fires when a tab is long-pressed (cancelled by drag/slop, suppressing on_select).
+    public static let onLongPress: UInt8 = 2
 }
 
 /// A native bottom navigation tab container.
@@ -3388,6 +3420,10 @@ public struct TabsProps: Equatable, Hashable, Sendable {
     public var barStyle: TabsBarStyle
     /// Optional pipe-delimited inline SVG path data aligned with icons for pack-defined vector icons.
     public var iconPaths: String
+    /// Automatically couples the tab indicator and drag scrubbing with a descendant ui.Pager.
+    public var linkPager: Bool
+    /// Controls whether the tab bar stays fixed or tracks descendant vertical scroll 1:1 and snaps at 50%.
+    public var barScroll: TabsBarScroll
 
     public init(
         selected: String = "",
@@ -3397,7 +3433,9 @@ public struct TabsProps: Equatable, Hashable, Sendable {
         barVisible: Bool = true,
         barBottomMargin: Double = 10.0,
         barStyle: TabsBarStyle = TabsBarStyle.floating,
-        iconPaths: String = ""
+        iconPaths: String = "",
+        linkPager: Bool = true,
+        barScroll: TabsBarScroll = TabsBarScroll.fixed
     ) {
         self.selected = selected
         self.labels = labels
@@ -3407,6 +3445,8 @@ public struct TabsProps: Equatable, Hashable, Sendable {
         self.barBottomMargin = barBottomMargin
         self.barStyle = barStyle
         self.iconPaths = iconPaths
+        self.linkPager = linkPager
+        self.barScroll = barScroll
     }
 }
 
@@ -3415,7 +3455,7 @@ public struct TabsCodec: ComponentCodec {
 
     public let name: String = "@perigee/tabs"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 1511040387633081598
+    public let fingerprint: UInt64 = 1927953223449193656
     public let initial: TabsProps = TabsProps()
 
     public init() {}
@@ -3431,6 +3471,8 @@ public struct TabsCodec: ComponentCodec {
         case 6: copy.barBottomMargin = try value.numberValue()
         case 7: copy.barStyle = try value.choiceValue(TabsBarStyle.allCases)
         case 8: copy.iconPaths = try value.stringValue()
+        case 9: copy.linkPager = try value.boolValue()
+        case 10: copy.barScroll = try value.choiceValue(TabsBarScroll.allCases)
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -3447,6 +3489,8 @@ public struct TabsCodec: ComponentCodec {
         case 6: copy.barBottomMargin = initial.barBottomMargin
         case 7: copy.barStyle = initial.barStyle
         case 8: copy.iconPaths = initial.iconPaths
+        case 9: copy.linkPager = initial.linkPager
+        case 10: copy.barScroll = initial.barScroll
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -3454,6 +3498,12 @@ public struct TabsCodec: ComponentCodec {
 
     public static func onSelect(tab: String) -> EventPayload {
         EventPayload.unchecked(event: TabsEvents.onSelect, fields: [
+            1: .string(tab),
+        ])
+    }
+
+    public static func onLongPress(tab: String) -> EventPayload {
+        EventPayload.unchecked(event: TabsEvents.onLongPress, fields: [
             1: .string(tab),
         ])
     }

@@ -1408,6 +1408,10 @@ export type ListProps = {
 	read refreshing: component.Value<boolean?>?,
 	-- Pipe- or comma-delimited 0-based row indices pinned to the leading edge while scrolling.
 	read sticky_indices: component.Value<string?>?,
+	-- Programmatic scroll command driven by ui.scroller() (e.g. y:0:1 or index:5:1).
+	read scroll_command: component.Value<string?>?,
+	-- Monotonic sequence counter triggering scroll_command.
+	read scroll_seq: component.Value<number?>?,
 	read on_viewport: (({ read top_px: (number), read height_px: (number), read velocity: (number), read density: (number)?, read overscan: (number)?, read scroll_revision: (number)?, read cross_px: (number)? }) -> ())?,
 	read on_refresh: (() -> ())?,
 	read on_scroll: (({ read offset: (number), read viewport_height: (number), read content_height: (number) }) -> ())?,
@@ -2422,6 +2426,10 @@ export type ScrollProps = {
 	read content_inset: component.Value<("none" | "safe_area")?>?,
 	-- Pipe- or comma-delimited 0-based child indices pinned to the leading edge while scrolling.
 	read sticky_indices: component.Value<string?>?,
+	-- Programmatic scroll command driven by ui.scroller() (e.g. y:0:1, x:120:0, index:3:1).
+	read scroll_command: component.Value<string?>?,
+	-- Monotonic sequence counter triggering scroll_command.
+	read scroll_seq: component.Value<number?>?,
 	read on_refresh: (() -> ())?,
 	read on_scroll: (({ read x: (number), read y: (number), read dx: (number), read dy: (number), read viewport_height: (number)?, read content_height: (number)? }) -> ())?,
 	read style: component.Value<ScrollStyle>?,
@@ -3070,7 +3078,14 @@ export type TabsProps = {
 	read bar_style: component.Value<("floating" | "docked")?>?,
 	-- Optional pipe-delimited inline SVG path data aligned with icons for pack-defined vector icons.
 	read icon_paths: component.Value<string?>?,
+	-- Automatically couples the tab indicator and drag scrubbing with a descendant ui.Pager.
+	read link_pager: component.Value<boolean?>?,
+	-- Controls whether the tab bar stays fixed or tracks descendant vertical scroll 1:1 and snaps at 50%.
+	read bar_scroll: component.Value<("fixed" | "exit_always")?>?,
+	-- Fires when any tab is tapped, including the already-selected tab (reselect).
 	read on_select: (({ read tab: (string) }) -> ())?,
+	-- Fires when a tab is long-pressed (cancelled by drag/slop, suppressing on_select).
+	read on_long_press: (({ read tab: (string) }) -> ())?,
 	read style: component.Value<TabsStyle>?,
 	read a11y: component.Value<A11y>?,
 	read [number]: component.Node,
@@ -3966,7 +3981,7 @@ return table.freeze({
 	}) :: (ImageProps) -> component.Node,
 	List = component.define({
 		name = "@perigee/list",
-		fingerprint = "6174233f6a613cf9",
+		fingerprint = "7ff9c382c905f21a",
 		children = "many",
 		props = {
 			estimated_row_height = { 1 },
@@ -3979,6 +3994,8 @@ return table.freeze({
 			scroll_revision = { 8 },
 			refreshing = { 9 },
 			sticky_indices = { 10 },
+			scroll_command = { 11 },
+			scroll_seq = { 12 },
 		},
 		required = {  },
 		style = _style_2,
@@ -4185,13 +4202,15 @@ return table.freeze({
 	}) :: (ScreenProps) -> component.Node,
 	Scroll = component.define({
 		name = "@perigee/scroll",
-		fingerprint = "0d454474475e15da",
+		fingerprint = "1e43fd9c3799ab4a",
 		children = "many",
 		props = {
 			axis = { 1 },
 			refreshing = { 2 },
 			content_inset = { 3 },
 			sticky_indices = { 4 },
+			scroll_command = { 5 },
+			scroll_seq = { 6 },
 		},
 		required = {  },
 		style = _style_2,
@@ -4338,7 +4357,7 @@ return table.freeze({
 	}) :: (SwitchProps) -> component.Node,
 	Tabs = component.define({
 		name = "@perigee/tabs",
-		fingerprint = "14f84b3a0a236cfe",
+		fingerprint = "1ac1773df3422cb8",
 		children = "many",
 		props = {
 			selected = { 1 },
@@ -4349,11 +4368,13 @@ return table.freeze({
 			bar_bottom_margin = { 6 },
 			bar_style = { 7 },
 			icon_paths = { 8 },
+			link_pager = { 9 },
+			bar_scroll = { 10 },
 		},
 		required = {  },
 		style = _style_2,
 		a11y = _a11y,
-		events = { on_select = 1 },
+		events = { on_select = 1, on_long_press = 2 },
 	}) :: (TabsProps) -> component.Node,
 	Text = component.define({
 		name = "@perigee/text",

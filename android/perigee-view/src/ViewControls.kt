@@ -851,6 +851,7 @@ class PerigeeListView(context: Context) : PerigeeScrollView(context, PerigeeList
     private var boundNode: ViewNodeScope<ListProps>? = null
     private var props: ListProps = ListCodec.initial
     private var appliedScrollRevision: Int = -1
+    private var lastListScrollSeq: Int = 0
     private val throttle = ViewViewportThrottle()
 
     fun bindList(node: ViewNodeScope<ListProps>) {
@@ -892,6 +893,10 @@ class PerigeeListView(context: Context) : PerigeeScrollView(context, PerigeeList
             appliedScrollRevision = props.scrollRevision
             if (horizontal) scrollTo(window.topPx.coerceIn(0, maxScrollX()), 0)
             else scrollTo(0, window.topPx.coerceIn(0, maxScrollY()))
+        }
+        if (props.scrollSeq > 0 && props.scrollSeq != lastListScrollSeq) {
+            lastListScrollSeq = props.scrollSeq
+            applyScrollCommand(props.scrollCommand, estimatedItemExtentDp = props.estimatedRowHeight)
         }
     }
 

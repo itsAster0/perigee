@@ -18,7 +18,9 @@
     { "id": 7, "name": "viewport_top", "type": { "number": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Logical offset to restore on mount or a new scroll revision." },
     { "id": 8, "name": "scroll_revision", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Advance for jumps and anchor corrections. Native scroll feedback keeps the revision." },
     { "id": 9, "name": "refreshing", "type": "bool", "default": false, "effect": "paint", "doc": "Shows a native pull-to-refresh indicator while true." },
-    { "id": 10, "name": "sticky_indices", "type": "string", "default": "", "effect": "paint", "doc": "Pipe- or comma-delimited 0-based row indices pinned to the leading edge while scrolling." }
+    { "id": 10, "name": "sticky_indices", "type": "string", "default": "", "effect": "paint", "doc": "Pipe- or comma-delimited 0-based row indices pinned to the leading edge while scrolling." },
+    { "id": 11, "name": "scroll_command", "type": "string", "default": "", "effect": "paint", "doc": "Programmatic scroll command driven by ui.scroller() (e.g. y:0:1 or index:5:1)." },
+    { "id": 12, "name": "scroll_seq", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Monotonic sequence counter triggering scroll_command." }
   ],
   "events": [
     {

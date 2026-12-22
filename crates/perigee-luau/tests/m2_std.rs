@@ -1165,6 +1165,92 @@ fn a11y_role_accepts_radio_in_strict_luau_and_runtime() {
 }
 
 #[test]
+fn scroller_and_tabs_batch2_props_typecheck_and_emit_commands() {
+    use perigee_builtins::components::{list, scroll, tabs};
+    use perigee_types::PropValue;
+
+    let table = ComponentTable::new(perigee_builtins::components::components()).expect("table");
+    let scroll_id = table.find(scroll::NAME).expect("scroll").0;
+    let list_id = table.find(list::NAME).expect("list").0;
+    let tabs_id = table.find(tabs::NAME).expect("tabs").0;
+
+    let mut screen = Screen::of(
+        r#"
+        local scroller = ui.scroller()
+        local list_scroller = ui.scroller()
+        local long_pressed, set_long_pressed = ui.signal("")
+
+        return ui.Tabs {
+            labels = "Home|Feed",
+            selected = "Home",
+            link_pager = true,
+            bar_scroll = "exit_always",
+            on_select = function(ev)
+                if ev.tab == "Home" then
+                    scroller.to_top(true)
+                end
+            end,
+            on_long_press = function(ev)
+                set_long_pressed(ev.tab)
+            end,
+            ui.Scroll {
+                controller = scroller,
+                ui.View { style = { height = 3000 } },
+                ui.Button {
+                    label = "Top",
+                    on_press = function()
+                        scroller.to({ y = 0, animated = true })
+                        list_scroller.to({ index = 4, animated = false })
+                    end,
+                },
+            },
+            ui.List {
+                controller = list_scroller,
+                estimated_row_height = 64,
+            },
+        }
+    "#,
+    );
+
+    let find_prop = |screen: &Screen, kind, prop| -> Option<PropValue> {
+        screen
+            .records()
+            .into_iter()
+            .find(|rec| rec.kind == kind)
+            .and_then(|rec| rec.props.get(&prop).cloned())
+    };
+
+    assert_eq!(
+        find_prop(&screen, tabs_id, tabs::BAR_SCROLL),
+        Some(PropValue::Choice(1))
+    );
+    assert_eq!(
+        find_prop(&screen, tabs_id, tabs::LINK_PAGER),
+        Some(PropValue::Bool(true))
+    );
+
+    screen.press("Top");
+
+    assert_eq!(
+        find_prop(&screen, scroll_id, scroll::SCROLL_COMMAND),
+        Some(PropValue::Str("y:0:1".into()))
+    );
+    assert_eq!(
+        find_prop(&screen, scroll_id, scroll::SCROLL_SEQ),
+        Some(PropValue::Int(1))
+    );
+    assert_eq!(
+        find_prop(&screen, list_id, list::SCROLL_COMMAND),
+        Some(PropValue::Str("index:4:0".into()))
+    );
+    assert_eq!(
+        find_prop(&screen, list_id, list::SCROLL_SEQ),
+        Some(PropValue::Int(1))
+    );
+    assert!(screen.warnings().is_empty());
+}
+
+#[test]
 fn pdf_and_web_views_serialize_cookies_and_drive_web_controller() {
     use perigee_builtins::components::{pdf, web};
     use perigee_types::PropValue;

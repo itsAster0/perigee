@@ -1489,15 +1489,81 @@ public final class PerigeeScrollView: UIScrollView, UIScrollViewDelegate, Perige
         }
     }
 
+    private var lastScrollSeq: Int32 = 0
+
+    func applyScrollCommand(_ raw: String, seq: Int32, estimatedItemExtentPt: CGFloat? = nil) {
+        guard seq > 0, seq != lastScrollSeq else { return }
+        lastScrollSeq = seq
+        let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":")
+        guard parts.count >= 2, let value = Double(parts[1]), value.isFinite, value >= 0 else { return }
+        let animated = parts.count < 3 || (parts[2] != "0" && parts[2].lowercased() != "false")
+        let kind = parts[0].lowercased()
+        let maxX = max(0, contentSize.width - bounds.width)
+        let maxY = max(0, contentSize.height - bounds.height)
+        var target = contentOffset
+        switch kind {
+        case "y":
+            target.y = min(maxY, max(0, CGFloat(value)))
+        case "x":
+            target.x = min(maxX, max(0, CGFloat(value)))
+        case "index":
+            let idx = max(0, Int(value.rounded()))
+            if let est = estimatedItemExtentPt, est > 0 {
+                let offset = CGFloat(idx) * est
+                if scrollAxis == .horizontal { target.x = min(maxX, offset) } else { target.y = min(maxY, offset) }
+            } else {
+                let kids = contentChildren()
+                let items: [UIView] = (kids.count == 1 && kids[0] is PerigeeContainerView) ? kids[0].subviews : kids
+                if !items.isEmpty {
+                    let child = items[min(idx, items.count - 1)]
+                    if scrollAxis == .horizontal {
+                        target.x = min(maxX, max(0, child.frame.minX))
+                    } else {
+                        target.y = min(maxY, max(0, child.frame.minY))
+                    }
+                }
+            }
+        default:
+            return
+        }
+        setContentOffset(target, animated: animated)
+    }
+
+    private func enclosingExitAlwaysTabs() -> PerigeeTabsView? {
+        var cur = superview
+        while let view = cur {
+            if let tabs = view as? PerigeeTabsView, tabs.isExitAlwaysBarScroll {
+                return tabs
+            }
+            cur = view.superview
+        }
+        return nil
+    }
+
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
         applyStickyOffsets()
         let current = scrollView.contentOffset
         let dx = Double(current.x - lastReportedOffset.x)
         let dy = Double(current.y - lastReportedOffset.y)
         lastReportedOffset = current
+        if scrollAxis == .vertical && dy != 0 {
+            enclosingExitAlwaysTabs()?.onNestedScrollDelta(CGFloat(dy), scrollY: current.y)
+        }
         if dx != 0 || dy != 0 {
             let ds = max(0.5, Double(displayScale))
             onScrollHandler?(Double(current.x) / ds, Double(current.y) / ds, dx / ds, dy / ds)
+        }
+    }
+
+    public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate && scrollAxis == .vertical {
+            enclosingExitAlwaysTabs()?.onNestedScrollSettled(scrollY: scrollView.contentOffset.y)
+        }
+    }
+
+    public func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        if scrollAxis == .vertical {
+            enclosingExitAlwaysTabs()?.onNestedScrollSettled(scrollY: scrollView.contentOffset.y)
         }
     }
 
@@ -1632,6 +1698,7 @@ public final class ScrollUIKitBinding: UIKitComponentBinding {
             tintColor: scope.theme.resolve(.accent, .fill),
             onRefresh: { scope.emitter.emit(ScrollCodec.onRefresh()) }
         )
+        scroll.applyScrollCommand(scope.props.scrollCommand, seq: scope.props.scrollSeq)
         SharedViewStyle.applyAccessibility(to: scroll, shared: scope.shared, node: scope.node)
     }
 
@@ -2601,6 +2668,11 @@ public final class PerigeeListView: UIScrollView, UIScrollViewDelegate {
             lastReportedTopPx = Int32(round(mainClamped * scale))
         }
 
+        if props.scrollSeq > 0 && props.scrollSeq != lastListScrollSeq {
+            lastListScrollSeq = props.scrollSeq
+            applyListScrollCommand(props.scrollCommand, estimatedRowHeight: CGFloat(props.estimatedRowHeight))
+        }
+
         SharedViewStyle.applyAccessibility(to: self, shared: scope.shared, node: scope.node)
 
         // Emit initial viewport on first valid non-zero size, or whenever viewport dimensions/axis change.
@@ -2609,8 +2681,50 @@ public final class PerigeeListView: UIScrollView, UIScrollViewDelegate {
         emitViewportIfDimensionsChanged(mainPx: mainPx, crossPx: crossPx)
     }
 
+    private var lastListScrollSeq: Int32 = 0
+    private var lastExitAlwaysY: CGFloat = 0
+
+    private func applyListScrollCommand(_ raw: String, estimatedRowHeight: CGFloat) {
+        let parts = raw.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ":")
+        guard parts.count >= 2, let value = Double(parts[1]), value.isFinite, value >= 0 else { return }
+        let animated = parts.count < 3 || (parts[2] != "0" && parts[2].lowercased() != "false")
+        let kind = parts[0].lowercased()
+        let maxX = max(0, contentSize.width - bounds.width)
+        let maxY = max(0, contentSize.height - bounds.height)
+        var target = contentOffset
+        switch kind {
+        case "y":
+            target.y = min(maxY, max(0, CGFloat(value)))
+        case "x":
+            target.x = min(maxX, max(0, CGFloat(value)))
+        case "index":
+            let offset = CGFloat(max(0, Int(value.rounded()))) * max(1, estimatedRowHeight)
+            if currentProps.axis == .horizontal {
+                target.x = min(maxX, offset)
+            } else {
+                target.y = min(maxY, offset)
+            }
+        default:
+            return
+        }
+        setContentOffset(target, animated: animated)
+    }
+
+    private func enclosingExitAlwaysTabs() -> PerigeeTabsView? {
+        var cur = superview
+        while let view = cur {
+            if let tabs = view as? PerigeeTabsView, tabs.isExitAlwaysBarScroll {
+                return tabs
+            }
+            cur = view.superview
+        }
+        return nil
+    }
+
     func resetListState() {
         appliedScrollRevision = nil
+        lastListScrollSeq = 0
+        lastExitAlwaysY = 0
         lastReportedDimensions = nil
         lastReportedTopPx = nil
         lastOffset = 0
@@ -2619,6 +2733,13 @@ public final class PerigeeListView: UIScrollView, UIScrollViewDelegate {
 
     public func scrollViewDidScroll(_ scrollView: UIScrollView) {
         guard !isApplyingProgrammaticOffset else { return }
+        if currentProps.axis == .vertical {
+            let dy = contentOffset.y - lastExitAlwaysY
+            lastExitAlwaysY = contentOffset.y
+            if dy != 0 {
+                enclosingExitAlwaysTabs()?.onNestedScrollDelta(dy, scrollY: contentOffset.y)
+            }
+        }
         if let emitter, emitter.handles(ListEvents.onScroll) {
             let isVert = currentProps.axis == .vertical
             let offset = Double(isVert ? contentOffset.y : contentOffset.x)
@@ -2630,6 +2751,9 @@ public final class PerigeeListView: UIScrollView, UIScrollViewDelegate {
     }
 
     public func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate && currentProps.axis == .vertical {
+            enclosingExitAlwaysTabs()?.onNestedScrollSettled(scrollY: scrollView.contentOffset.y)
+        }
         if !decelerate {
             emitViewport(moving: false)
         }

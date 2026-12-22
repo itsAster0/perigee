@@ -1142,6 +1142,7 @@ open class PerigeeScrollView(
     protected var stickyIndices: Set<Int> = emptySet()
     private val activeStickyViews: MutableSet<View> = LinkedHashSet()
     private var onScrollCallback: ((Double, Double, Double, Double) -> Unit)? = null
+    private var lastScrollSeq: Int = 0
 
     // Pull-to-refresh state (M3 Expressive PullToRefreshDefaults.LoadingIndicator: 48dp contained
     // morphing LoadingIndicator, 80dp threshold, 0.5 drag multiplier, overshoot tension, threshold
@@ -1216,6 +1217,72 @@ open class PerigeeScrollView(
         if (stickyChanged || stickyIndices.isNotEmpty()) {
             applyStickyOffsets()
         }
+        if (node.props.scrollSeq > 0 && node.props.scrollSeq != lastScrollSeq) {
+            lastScrollSeq = node.props.scrollSeq
+            applyScrollCommand(node.props.scrollCommand, estimatedItemExtentDp = null)
+        }
+    }
+
+    protected fun applyScrollCommand(raw: String, estimatedItemExtentDp: Double?) {
+        val cmd = parseScrollCommand(raw) ?: return
+        val density = hostDensity.coerceAtLeast(0.01f).toDouble()
+        var targetX = scrollX
+        var targetY = scrollY
+        when (cmd.kind) {
+            ScrollCommandKind.Y -> {
+                targetY = (cmd.value * density).roundToInt().coerceIn(0, maxScrollY())
+            }
+            ScrollCommandKind.X -> {
+                targetX = (cmd.value * density).roundToInt().coerceIn(0, maxScrollX())
+            }
+            ScrollCommandKind.Index -> {
+                val idx = cmd.value.roundToInt().coerceAtLeast(0)
+                if (estimatedItemExtentDp != null && estimatedItemExtentDp > 0.0) {
+                    val px = (idx * estimatedItemExtentDp * density).roundToInt()
+                    if (scrollAxis == ScrollAxis.Horizontal) targetX = px.coerceIn(0, maxScrollX())
+                    else targetY = px.coerceIn(0, maxScrollY())
+                } else {
+                    val container: ViewGroup = if (contentGroup.childCount == 1 && contentGroup.getChildAt(0) is ViewGroup) {
+                        contentGroup.getChildAt(0) as ViewGroup
+                    } else {
+                        contentGroup
+                    }
+                    val child = container.getChildAt(idx.coerceIn(0, (container.childCount - 1).coerceAtLeast(0)))
+                    if (child != null) {
+                        if (scrollAxis == ScrollAxis.Horizontal) {
+                            targetX = child.left.coerceIn(0, maxScrollX())
+                        } else {
+                            targetY = child.top.coerceIn(0, maxScrollY())
+                        }
+                    }
+                }
+            }
+        }
+        if (!scroller.isFinished) scroller.abortAnimation()
+        if (cmd.animated && isAttachedToWindow && canRunViewAnimators()) {
+            val dx = targetX - scrollX
+            val dy = targetY - scrollY
+            if (dx != 0 || dy != 0) {
+                val dist = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+                val durationMs = (240 + (dist / (6f * hostDensity)).roundToInt()).coerceIn(240, 460)
+                scroller.startScroll(scrollX, scrollY, dx, dy, durationMs)
+                postInvalidateOnAnimation()
+            } else {
+                onScrollPositionChanged(moving = false)
+            }
+        } else {
+            scrollTo(targetX, targetY)
+            onScrollPositionChanged(moving = false)
+        }
+    }
+
+    private fun findEnclosingExitAlwaysTabs(): Material3TabsView? {
+        var cur = parent
+        while (cur is View) {
+            if (cur is Material3TabsView && cur.isExitAlwaysBarScroll) return cur
+            cur = cur.parent
+        }
+        return null
     }
 
     protected fun configureRefresh(refreshing: Boolean, onRefresh: (() -> Unit)?) {
@@ -1449,6 +1516,9 @@ open class PerigeeScrollView(
     override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
         super.onScrollChanged(l, t, oldl, oldt)
         applyStickyOffsets()
+        if (scrollAxis == ScrollAxis.Vertical && t != oldt) {
+            findEnclosingExitAlwaysTabs()?.onNestedScrollDelta((t - oldt).toFloat(), t)
+        }
         val cb = onScrollCallback
         if (cb != null && (l != oldl || t != oldt)) {
             val scale = hostDensity.coerceAtLeast(0.01f).toDouble()
@@ -1667,6 +1737,9 @@ open class PerigeeScrollView(
 
     protected open fun onScrollPositionChanged(moving: Boolean) {
         flushDeferredTextViewsIfNeeded()
+        if (!moving && scrollAxis == ScrollAxis.Vertical) {
+            findEnclosingExitAlwaysTabs()?.onNestedScrollSettled(scrollY)
+        }
     }
 
     private fun recycleVelocityTracker() {
@@ -1811,6 +1884,31 @@ internal fun computePullToRefreshIndicatorCenterY(
     thresholdPx: Float,
     containerRadiusPx: Float,
 ): Float = scrollTopPx + distanceFraction.coerceAtLeast(0f) * thresholdPx - containerRadiusPx
+
+internal enum class ScrollCommandKind { X, Y, Index }
+
+internal data class ParsedScrollCommand(
+    val kind: ScrollCommandKind,
+    val value: Double,
+    val animated: Boolean,
+)
+
+/** Parses a programmatic scroll command emitted by `ui.scroller()` (e.g. `"y:0:1"`, `"index:5:0"`). */
+internal fun parseScrollCommand(raw: String): ParsedScrollCommand? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val parts = trimmed.split(':')
+    if (parts.size < 2) return null
+    val kind = when (parts[0].lowercase()) {
+        "x" -> ScrollCommandKind.X
+        "y" -> ScrollCommandKind.Y
+        "index" -> ScrollCommandKind.Index
+        else -> return null
+    }
+    val value = parts[1].toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 } ?: return null
+    val animated = parts.getOrNull(2)?.let { it != "0" && !it.equals("false", ignoreCase = true) } ?: true
+    return ParsedScrollCommand(kind, value, animated)
+}
 
 internal fun parseStickyIndices(raw: String): Set<Int> {
     if (raw.isBlank()) return emptySet()
@@ -1984,6 +2082,43 @@ class PerigeePagerView(
         val count = contentGroup.childCount
         if (count <= 1) return 0
         return (count - 1) * pageStridePx()
+    }
+
+    internal fun fractionalPage(): Float {
+        val count = contentGroup.childCount
+        if (count <= 1) return 0f
+        val stride = pageStridePx().toFloat()
+        val pos = if (props.axis == PagerAxis.Horizontal) scrollX.toFloat() else scrollY.toFloat()
+        return (pos / stride).coerceIn(0f, (count - 1).toFloat())
+    }
+
+    internal fun scrubToFractionalPage(slot: Float) {
+        val count = contentGroup.childCount
+        if (count <= 1) return
+        if (!scroller.isFinished) scroller.abortAnimation()
+        val clamped = slot.coerceIn(0f, (count - 1).toFloat())
+        val offset = (clamped * pageStridePx()).roundToInt().coerceIn(0, maxScrollOffsetPx())
+        if (props.axis == PagerAxis.Horizontal) scrollTo(offset, 0) else scrollTo(0, offset)
+    }
+
+    internal fun settleToPage(target: Int, animate: Boolean = true) {
+        snapToPage(target, animate = animate, notify = true)
+    }
+
+    private fun findEnclosingLinkedTabs(): Material3TabsView? {
+        var cur = parent
+        while (cur is View) {
+            if (cur is Material3TabsView && cur.isPagerLinked) return cur
+            cur = cur.parent
+        }
+        return null
+    }
+
+    override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+        super.onScrollChanged(l, t, oldl, oldt)
+        if (props.axis == PagerAxis.Horizontal && l != oldl && width > 0) {
+            findEnclosingLinkedTabs()?.onLinkedPagerScrolled(fractionalPage())
+        }
     }
 
     private fun snapToPage(target: Int, animate: Boolean, notify: Boolean) {
