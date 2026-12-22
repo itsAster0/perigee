@@ -328,6 +328,69 @@ iOS apps link `PerigeeDnd` and include `HostDnd.swift`. No app can switch a Focu
 In tests, `testing::FakeDndActions` acts out access and the user's switch. Ask it
 `is_active_at(ms)`, `active_label_at(ms)` or `next_transition_after(ms)`.
 
+## Device calendar
+
+Select `crates/perigee-plugin-calendar`, add it and `perigee-types` to the
+bridge, invoke `perigee_ffi::platform_calendar!()` and accept
+`Arc<dyn platform_calendar::PlatformCalendar>` as `calendar`. Register
+`CalendarPlugin::new(Arc::new(platform_calendar::HostCalendar(calendar)))`.
+Declare `@perigee/calendar` 1.0 and grant `calendar.use` to the intended pack only.
+
+The app owns one local calendar. The user can hide it but can't edit its events.
+No other calendar is ever read or changed.
+
+```lua
+if ui.await(calendar.status()) == "undetermined" then
+    ui.await(calendar.request())
+end
+local changes = ui.await(calendar.sync({
+    name = "Classes",
+    color = "#1A73E8",
+    time_zone = "Asia/Kolkata",
+    from_ms = today,
+    events = {
+        { key = "maths-1", title = "Maths", start_ms = starts, end_ms = ends, location = "Room 4" },
+        { key = "holiday", title = "Holiday", start_ms = day, end_ms = day + 86400000, all_day = true },
+    },
+}))
+```
+
+- `status` returns `granted`, `denied`, `undetermined` or `unsupported`. `request`
+  returns `granted` or `denied` and needs a UI context. Without access `sync` and
+  `remove` raise a `denied` fault.
+- Times are Unix milliseconds and `end_ms` is excluded. All-day events start and
+  end at midnight UTC, so one day is 86,400,000 ms.
+- `sync` creates the calendar if needed, then makes it hold exactly these events
+  from `from_ms` on. It matches them by `key`, writes only what differs and returns
+  the counts `inserted`, `updated`, `deleted` and `unchanged`.
+- Stored events that ended before `from_ms` always stay as they are. A given event
+  that ended before then is skipped and not counted, unless its key still belongs
+  to a stored event that ends at `from_ms` or later. That one moves.
+- `color` is `#RRGGBB` or `#AARRGGBB`. Without it the calendar keeps its color.
+- One call holds up to 1024 events and 256 KiB, field names included. Keys are
+  unique and allow 256 bytes, the name 128. `time_zone` is an IANA name.
+- If `sync` fails partway, call it again. It writes only the rest.
+- `remove` deletes the calendar with its history, and returns false if there was
+  none. Android keeps the calendar when the app is uninstalled or its data is
+  cleared, so call `remove` on logout.
+
+Android apps include `perigee-calendar` and the optional `HostCalendar.kt`. Create
+one `AndroidCalendar(application)` with a trailing lambda returning the resumed
+Activity or null. Pass it to `HostCalendar` and forward `onRequestPermissionsResult`
+to `permissionResult(requestCode)`. Add these to the manifest:
+
+```xml
+<uses-permission android:name="android.permission.READ_CALENDAR"/>
+<uses-permission android:name="android.permission.WRITE_CALENDAR"/>
+```
+
+iOS apps link `PerigeeCalendar` and include `HostCalendar.swift`. iOS has no
+read-only calendar that an app can own, so `status` returns `unsupported` and every
+other call raises an `unsupported` fault.
+
+In tests, `testing::FakeCalendarActions` acts out the permission and keeps the
+calendar in memory. Read it with `calendar()` or `event(key)`.
+
 ## Background jobs
 
 Select `crates/perigee-plugin-background`, add it, `perigee-types` and

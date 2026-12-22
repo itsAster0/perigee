@@ -1,0 +1,13 @@
+product:
+  type: kmp/lib
+  platforms: [android]
+
+settings:
+  android:
+    namespace: dev.perigee.calendar
+    minSdk: 28
+  kotlin:
+    allWarningsAsErrors: true
+  jvm:
+    jdk:
+      version: 26

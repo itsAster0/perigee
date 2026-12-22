@@ -1,0 +1,5 @@
+{
+  "id": "@perigee/calendar",
+  "version": "1.0",
+  "rust": "perigee_plugin_calendar::CalendarPlugin"
+}

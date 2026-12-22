@@ -226,3 +226,73 @@ fn a_dnd_schedule_reaches_the_host_and_a_failure_is_unavailable() {
     let fault = ModuleFault::unavailable("Do Not Disturb unavailable");
     assert_eq!(host.remove_rule(), Err(fault));
 }
+
+perigee_ffi::platform_calendar!();
+
+#[test]
+fn a_calendar_sync_reaches_the_host_and_a_failure_is_unavailable() {
+    use perigee_ffi::PerigeeHostError;
+    use perigee_plugin_calendar::{
+        CalendarActions,
+        modules::calendar::{RequestResult, StatusResult, SyncArgs, SyncArgsEvents, SyncResult},
+    };
+    use perigee_types::{ModuleFault, error::FaultCode};
+    use platform_calendar::{
+        HostCalendar, PlatformCalendar, PlatformCalendarChanges, PlatformCalendarEvent,
+    };
+
+    struct Host(&'static str);
+    #[rustfmt::skip]
+    impl PlatformCalendar for Host {
+        fn status(&self) -> Result<String, PerigeeHostError> { Ok(self.0.into()) }
+        fn request(&self) -> Result<String, PerigeeHostError> { Ok(self.0.into()) }
+        fn sync(&self, name: String, color: Option<String>, zone: String, from_ms: i64, events: Vec<PlatformCalendarEvent>) -> Result<PlatformCalendarChanges, PerigeeHostError> {
+            assert_eq!((&*name, color.as_deref(), &*zone, from_ms), ("Classes", Some("#1A73E8"), "Asia/Kolkata", 1_800_000_000_000));
+            let [only] = &events[..] else { panic!("one event") };
+            assert_eq!((&*only.key, &*only.title, only.all_day), ("maths", "Maths", false));
+            assert_eq!((only.start_ms, only.end_ms), (1_800_000_000_000, 1_800_000_000_001));
+            assert_eq!((only.location.as_deref(), only.description.as_deref()), (Some("Room 4"), None));
+            Ok(PlatformCalendarChanges { inserted: 1, updated: 2, deleted: 3, unchanged: 4 })
+        }
+        fn remove(&self) -> Result<bool, PerigeeHostError> { Err(PerigeeHostError::Unavailable) }
+    }
+    let host = |status| HostCalendar(std::sync::Arc::new(Host(status)));
+    for (name, status) in [
+        ("granted", StatusResult::Granted),
+        ("denied", StatusResult::Denied),
+        ("undetermined", StatusResult::Undetermined),
+        ("unsupported", StatusResult::Unsupported),
+    ] {
+        assert_eq!(host(name).status(), Ok(status));
+    }
+    assert_eq!(host("granted").request(), Ok(RequestResult::Granted));
+    assert_eq!(host("denied").request(), Ok(RequestResult::Denied));
+    let unknown = host("later");
+    assert_eq!(unknown.status().unwrap_err().code, FaultCode::Internal);
+    assert_eq!(unknown.request().unwrap_err().code, FaultCode::Internal);
+
+    let args = SyncArgs {
+        name: "Classes".into(),
+        color: Some("#1A73E8".into()),
+        time_zone: "Asia/Kolkata".into(),
+        from_ms: 1_800_000_000_000.0,
+        events: vec![SyncArgsEvents {
+            key: "maths".into(),
+            title: "Maths".into(),
+            start_ms: 1_800_000_000_000.0,
+            end_ms: 1_800_000_000_001.0,
+            all_day: None,
+            location: Some("Room 4".into()),
+            description: None,
+        }],
+    };
+    let counts = SyncResult {
+        inserted: 1.0,
+        updated: 2.0,
+        deleted: 3.0,
+        unchanged: 4.0,
+    };
+    assert_eq!(host("granted").sync(args), Ok(counts));
+    let fault = ModuleFault::unavailable("calendar unavailable");
+    assert_eq!(host("granted").remove(), Err(fault));
+}

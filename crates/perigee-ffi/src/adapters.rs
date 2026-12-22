@@ -1048,3 +1048,108 @@ macro_rules! platform_dnd {
         }
     };
 }
+
+/// Select one app-owned device calendar in the app bridge.
+#[macro_export]
+macro_rules! platform_calendar {
+    () => {
+        pub mod platform_calendar {
+            use perigee_ffi::{PerigeeHostError, export};
+            use perigee_plugin_calendar::{
+                CalendarActions,
+                modules::calendar::{RequestResult, StatusResult, SyncArgs, SyncResult},
+            };
+            use perigee_types::ModuleFault;
+            use std::sync::Arc;
+
+            /// `end_ms` is excluded. An all-day event starts and ends at midnight UTC.
+            #[boltffi::data]
+            #[derive(Clone)]
+            pub struct PlatformCalendarEvent {
+                pub key: String,
+                pub title: String,
+                pub start_ms: i64,
+                pub end_ms: i64,
+                pub all_day: bool,
+                pub location: Option<String>,
+                pub description: Option<String>,
+            }
+            #[boltffi::data]
+            #[derive(Clone, Copy)]
+            pub struct PlatformCalendarChanges {
+                pub inserted: i32,
+                pub updated: i32,
+                pub deleted: i32,
+                pub unchanged: i32,
+            }
+            /// A host without support only needs a `status` of `unsupported`.
+            #[export]
+            pub trait PlatformCalendar: Send + Sync {
+                /// `granted`, `denied`, `undetermined` or `unsupported`.
+                fn status(&self) -> Result<String, PerigeeHostError>;
+                /// `granted` or `denied`.
+                fn request(&self) -> Result<String, PerigeeHostError>;
+                fn sync(
+                    &self,
+                    name: String,
+                    color: Option<String>,
+                    time_zone: String,
+                    from_ms: i64,
+                    events: Vec<PlatformCalendarEvent>,
+                ) -> Result<PlatformCalendarChanges, PerigeeHostError>;
+                fn remove(&self) -> Result<bool, PerigeeHostError>;
+            }
+
+            pub struct HostCalendar(pub Arc<dyn PlatformCalendar>);
+            fn unavailable(_: PerigeeHostError) -> ModuleFault {
+                ModuleFault::unavailable("calendar unavailable")
+            }
+            impl CalendarActions for HostCalendar {
+                fn status(&self) -> Result<StatusResult, ModuleFault> {
+                    match &*self.0.status().map_err(unavailable)? {
+                        "granted" => Ok(StatusResult::Granted),
+                        "denied" => Ok(StatusResult::Denied),
+                        "undetermined" => Ok(StatusResult::Undetermined),
+                        "unsupported" => Ok(StatusResult::Unsupported),
+                        _ => Err(ModuleFault::internal("unknown calendar status")),
+                    }
+                }
+                fn request(&self) -> Result<RequestResult, ModuleFault> {
+                    match &*self.0.request().map_err(unavailable)? {
+                        "granted" => Ok(RequestResult::Granted),
+                        "denied" => Ok(RequestResult::Denied),
+                        _ => Err(ModuleFault::internal("unknown calendar answer")),
+                    }
+                }
+                fn sync(&self, a: SyncArgs) -> Result<SyncResult, ModuleFault> {
+                    let events = a
+                        .events
+                        .into_iter()
+                        .map(|e| PlatformCalendarEvent {
+                            key: e.key,
+                            title: e.title,
+                            start_ms: e.start_ms as i64,
+                            end_ms: e.end_ms as i64,
+                            all_day: e.all_day.unwrap_or_default(),
+                            location: e.location,
+                            description: e.description,
+                        })
+                        .collect();
+                    let changes = self
+                        .0
+                        .sync(a.name, a.color, a.time_zone, a.from_ms as i64, events)
+                        .map_err(unavailable)?;
+                    Ok(SyncResult {
+                        inserted: changes.inserted.into(),
+                        updated: changes.updated.into(),
+                        deleted: changes.deleted.into(),
+                        unchanged: changes.unchanged.into(),
+                    })
+                }
+                fn remove(&self) -> Result<bool, ModuleFault> {
+                    self.0.remove().map_err(unavailable)
+                }
+            }
+        }
+    };
+}

@@ -3,6 +3,7 @@ modules:
   - android/perigee-api
   - android/perigee-background
   - android/perigee-boltffi
+  - android/perigee-calendar
   - android/perigee-compose
   - android/perigee-dnd
   - android/perigee-notifications

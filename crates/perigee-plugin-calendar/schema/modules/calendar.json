@@ -1,0 +1,96 @@
+{
+  "module": "@perigee/calendar",
+  "version": "1.0",
+  "doc": "One app-owned device calendar",
+  "grants": [
+    "calendar.use"
+  ],
+  "limits": {
+    "max_arg_bytes": 262144,
+    "max_result_bytes": 1024,
+    "default_timeout_ms": 35000
+  },
+  "ops": [
+    {
+      "id": 1,
+      "name": "status",
+      "mode": "async",
+      "grants": [],
+      "doc": "Reads calendar authorization without asking for it.",
+      "args": {},
+      "result": {
+        "choice": [
+          "granted",
+          "denied",
+          "undetermined",
+          "unsupported"
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "name": "request",
+      "mode": "async",
+      "grants": [],
+      "doc": "Requests authorization in a UI context.",
+      "args": {},
+      "result": {
+        "choice": [
+          "granted",
+          "denied"
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "name": "sync",
+      "mode": "async",
+      "grants": [],
+      "doc": "Makes the calendar hold these events from from_ms on, and writes only what differs. Earlier events stay. Times are Unix milliseconds, and end_ms is excluded. All-day events start and end at midnight UTC.",
+      "args": {
+        "name": "string",
+        "color": {
+          "optional": "string"
+        },
+        "time_zone": "string",
+        "from_ms": "number",
+        "events": {
+          "list": {
+            "record": {
+              "key": "string",
+              "title": "string",
+              "start_ms": "number",
+              "end_ms": "number",
+              "all_day": {
+                "optional": "bool"
+              },
+              "location": {
+                "optional": "string"
+              },
+              "description": {
+                "optional": "string"
+              }
+            }
+          }
+        }
+      },
+      "result": {
+        "record": {
+          "inserted": "number",
+          "updated": "number",
+          "deleted": "number",
+          "unchanged": "number"
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "remove",
+      "mode": "async",
+      "grants": [],
+      "doc": "Deletes this app's calendar with all its events. False if there was none.",
+      "args": {},
+      "result": "bool"
+    }
+  ]
+}
