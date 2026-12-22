@@ -76,6 +76,8 @@ export type PrintFileArgs = {
 
 export type PrintFileResult = boolean
 
+export type ReadTextResult = string?
+
 -- Pluggable OS system actions for sandboxed Luau packs: opening stored files via native viewers, OS share sheets (text and/or multiple stored files), and opening safe URLs in the browser or in-app browser.
 export type System = {
 	-- Opens a saved app-owned file (by opaque ID) in an external viewer or native preview (Android ACTION_VIEW via FileProvider / iOS UIDocumentInteractionController). Returns false when no app can handle the file.
@@ -94,10 +96,12 @@ export type System = {
 	read confirm_device_owner_status: (args: ConfirmDeviceOwnerStatusArgs) -> Pending<ConfirmDeviceOwnerStatusResult>,
 	-- Prompts the platform password manager (Android Credential Manager / iOS Keychain) to pick a saved username/password pair for sign-in prefill. Returns nil if cancelled or none available.
 	read pick_credentials: (args: PickCredentialsArgs?) -> Pending<PickCredentialsResult>,
-	-- Copies plain UTF-8 text to the OS clipboard (write-only; never reads the clipboard). Pass sensitive = true for passwords or tokens so the OS hides clipboard previews.
+	-- Copies plain UTF-8 text to the OS clipboard (never reads the clipboard). Pass sensitive = true for passwords or tokens so the OS hides clipboard previews.
 	read copy_text: (args: CopyTextArgs) -> Pending<CopyTextResult>,
 	-- Opens the OS print dialog for a saved app-owned file (by opaque ID) using Android PrintManager or iOS UIPrintInteractionController. Returns false when printing is unavailable.
 	read print_file: (args: PrintFileArgs) -> Pending<PrintFileResult>,
+	-- Reads plain UTF-8 text from the OS clipboard, up to 64 KiB. Returns nil when the clipboard is empty, holds no text or can't be read. Every call reads it again, and the OS may tell the user, so call it only for something the user did, such as tapping Paste.
+	read read_text: () -> Pending<ReadTextResult>,
 }
 
 local client: System = {
@@ -130,6 +134,9 @@ local client: System = {
 	end,
 	print_file = function(args: PrintFileArgs): Pending<PrintFileResult>
 		return std.call_async("@perigee/system", 10, args) :: any
+	end,
+	read_text = function(): Pending<ReadTextResult>
+		return std.call_async("@perigee/system", 11, nil) :: any
 	end,
 }
 

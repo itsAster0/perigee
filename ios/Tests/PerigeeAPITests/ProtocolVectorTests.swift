@@ -58,7 +58,9 @@ final class ProtocolVectorTests: XCTestCase {
                     minHeight: 40
                 ),
             ]
-        )
+        ),
+        appState: .background,
+        is24Hour: true
     )
 
     func testToRendererVectorsDecodeToExactValues() throws {

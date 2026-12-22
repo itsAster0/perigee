@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use perigee_types::env::{Contrast, ControlMetrics, Metrics};
+use perigee_types::env::{AppState, Contrast, ControlMetrics, Metrics};
 use perigee_types::geometry::Edges;
 use perigee_types::schema::{
     A11yRole, A11ySpec, ChildRule, ComponentSpec, EventSpec, Kind, MAX_TEXT, Measure, Platform,
@@ -252,6 +252,8 @@ fn to_engine() -> Vec<ToEngine> {
                 contrast: Contrast::High,
                 reduced_motion: true,
                 metrics: Arc::new(metrics),
+                app_state: AppState::Background,
+                is_24_hour: true,
                 ..Env::default()
             },
         }),
@@ -398,7 +400,7 @@ fn bytes_are_pinned() {
         rev: Rev(9),
     });
     let expected = [
-        4, 0, // protocol
+        5, 0, // protocol
         2, // ack
         7, 0, 0, 0, // surface
         3, 0, 0, 0, // mount
@@ -416,7 +418,7 @@ fn bytes_are_pinned() {
         height_px: 180,
     });
     let expected_report = [
-        4, 0, // protocol
+        5, 0, // protocol
         5, // island report
         7, 0, 0, 0, // surface
         3, 0, 0, 0, // mount

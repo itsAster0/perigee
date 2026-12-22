@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.text.format.DateFormat
 import android.util.AttributeSet
 import android.view.View
 import android.view.ViewGroup
@@ -17,6 +18,7 @@ import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.FrameLayout
+import dev.perigee.api.AppState
 import dev.perigee.api.Checked
 import dev.perigee.api.ControlMetrics
 import dev.perigee.api.Edges
@@ -832,7 +834,16 @@ class PerigeeViewSurface @JvmOverloads constructor(
     private var motionObserver: ContentObserver? = null
     private var platformBackBridge: ViewBackRegistration? = null
 
+    private var appPresence: ViewAppPresence? = null
+    private var offeredAppState: AppState? = null
+    private var offered24Hour: Boolean? = null
+
     private val hostStateListener: () -> Unit = { syncFallback() }
+    private val appPresenceListener: () -> Unit = {
+        if (offeredAppState != appState() || offered24Hour != DateFormat.is24HourFormat(context)) {
+            offerCurrentSurroundings(width, height)
+        }
+    }
 
     init {
         addView(
@@ -881,6 +892,7 @@ class PerigeeViewSurface @JvmOverloads constructor(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         registerMotionObserver()
+        followAppPresence()
         syncPlatformBackBridge()
         if (host != null && lease == null) {
             startLease()
@@ -893,10 +905,24 @@ class PerigeeViewSurface @JvmOverloads constructor(
         platformBackBridge?.unregister()
         platformBackBridge = null
         unregisterMotionObserver()
+        appPresence?.removeListener(appPresenceListener)
+        appPresence = null
         lease?.end()
         lease = null
         super.onDetachedFromWindow()
     }
+
+    private fun followAppPresence() {
+        val activity = findActivity(context) ?: return
+        val presence = ViewAppPresence.of(activity.application)
+        // This activity may have started before anyone listened. A stopped one has no visible window.
+        if (windowVisibility == View.VISIBLE) presence.onStarted(activity)
+        presence.addListener(appPresenceListener)
+        appPresence = presence
+    }
+
+    /** Without an activity to follow, such as in an overlay window, the app counts as on screen. */
+    private fun appState(): AppState = appPresence?.state ?: AppState.Active
 
     private fun syncPlatformBackBridge() {
         val wantBridge = isAttachedToWindow && backDispatcher.hasActiveCallback
@@ -1002,6 +1028,10 @@ class PerigeeViewSurface @JvmOverloads constructor(
         val themeRevision = activeHost.themeClock.nextFor(palette)
         activeHost.themeClock.commit(palette, themeRevision)
         val locale = if (config.locales.isEmpty) "en" else config.locales[0].toLanguageTag()
+        val appState = appState()
+        val is24Hour = DateFormat.is24HourFormat(context)
+        offeredAppState = appState
+        offered24Hour = is24Hour
         val environment = Environment(
             width = w,
             height = h,
@@ -1020,6 +1050,8 @@ class PerigeeViewSurface @JvmOverloads constructor(
             dark = palette.dark,
             appVersionName = appVersion.first,
             appVersionBuild = appVersion.second,
+            appState = appState,
+            is24Hour = is24Hour,
         )
         activeLease.offer(ViewSurroundings(environment, palette, textEnv))
     }

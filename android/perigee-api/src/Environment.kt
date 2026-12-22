@@ -4,6 +4,9 @@ public data class Edges<T>(val start: T, val top: T, val end: T, val bottom: T)
 
 public enum class Contrast { Standard, Medium, High }
 
+/** Whether the app is on screen. A dialog or a system panel in front of it changes nothing. */
+public enum class AppState { Active, Background }
+
 /**
  * The type a control draws its label in, when it differs from the label role, such as the
  * 24sp label of a large Material button. Measuring and drawing both read it. Sizes are in sp.
@@ -46,4 +49,8 @@ public data class Environment(
     val dark: Boolean = false,
     val appVersionName: String = "",
     val appVersionBuild: String = "",
+    /** Layout ignores it. */
+    val appState: AppState = AppState.Active,
+    /** True when the device shows 24-hour time. Layout ignores it. */
+    val is24Hour: Boolean = false,
 )

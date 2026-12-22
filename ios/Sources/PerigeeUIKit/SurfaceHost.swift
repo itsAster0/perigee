@@ -26,6 +26,9 @@ public final class SurfaceHost {
     public private(set) var renderer: SurfaceRenderer?
 
     private var lastSurroundings: UIKitSurroundings?
+    private let status = AppStatus(
+        appState: UIApplication.shared.applicationState == .background ? .background : .active
+    )
     private let repairAllowance = RepairAllowance()
     private let initialGrants: () -> [String]
     private var input: PerigeeData?
@@ -76,6 +79,11 @@ public final class SurfaceHost {
                 self.onEvent(event)
             }
         }
+        status.onChange = { [weak self] in
+            // A detached surface hears of it with its next offer.
+            guard let self, self.renderer != nil, let last = self.lastSurroundings else { return }
+            self.offer(last)
+        }
     }
 
     deinit {
@@ -85,7 +93,9 @@ public final class SurfaceHost {
     }
 
     /// Offers updated surroundings and mounts/attaches the surface on first valid non-zero viewport.
+    /// The host itself fills in `appState` and `is24Hour`, and offers again when either changes.
     public func offer(_ surroundings: UIKitSurroundings) {
+        let surroundings = surroundings.replacing(status: status)
         guard surroundings.environment.width > 0 && surroundings.environment.height > 0 else { return }
         guard !disposed && !terminalFailure else { return }
         lastSurroundings = surroundings

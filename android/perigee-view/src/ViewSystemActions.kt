@@ -424,7 +424,7 @@ class AndroidSystemActions(
     }
 
     /**
-     * Copies plain UTF-8 text to Android's system clipboard (write-only). Marks the clip as
+     * Copies plain UTF-8 text to Android's system clipboard. Marks the clip as
      * sensitive (`ClipDescription.EXTRA_IS_SENSITIVE`) on API 33+ when [sensitive] is true so
      * clipboard previews hide passwords/tokens.
      */
@@ -445,8 +445,24 @@ class AndroidSystemActions(
         }
     }
 
-    private fun runOnUiAndWait(action: () -> Boolean): Boolean {
-        val result = AtomicBoolean(false)
+    /**
+     * Reads plain text from Android's system clipboard, or `null` when it is empty, holds something
+     * else or can't be read. Android shows the user every read and allows only the focused app one,
+     * so nothing else may read the clipboard, and nothing keeps the result.
+     */
+    fun readText(): String? = runOnUiAndWait(null) {
+        val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        runCatching {
+            // Looking at the description is no read, so a copied image causes no notice.
+            if (clipboard?.primaryClipDescription?.hasMimeType("text/*") != true) return@runCatching null
+            clipboard.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()?.ifEmpty { null }
+        }.getOrNull()
+    }
+
+    private fun runOnUiAndWait(action: () -> Boolean): Boolean = runOnUiAndWait(false, action)
+
+    private fun <T> runOnUiAndWait(fallback: T, action: () -> T): T {
+        val result = AtomicReference(fallback)
         val latch = CountDownLatch(1)
         activity.runOnUiThread {
             try {

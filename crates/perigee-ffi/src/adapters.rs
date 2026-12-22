@@ -61,6 +61,10 @@ macro_rules! platform_system {
                     sensitive: bool,
                 ) -> Result<bool, PerigeeHostError>;
 
+                /// Plain text on the clipboard, or `None`. Read it only here: the OS may show the
+                /// user every read.
+                fn read_text(&self) -> Result<Option<String>, PerigeeHostError>;
+
                 /// Offers the pair to the platform password manager.
                 fn save_credentials(
                     &self,
@@ -216,6 +220,16 @@ macro_rules! platform_system {
                     self.0
                         .copy_text(text.to_owned(), label.map(str::to_owned), sensitive)
                         .map_err(host_failed)
+                }
+
+                fn read_text(
+                    &self,
+                    cancel: &CancelFlag,
+                ) -> Result<Option<String>, SystemActionError> {
+                    if cancel.is_cancelled() {
+                        return Err(SystemActionError::Cancelled);
+                    }
+                    self.0.read_text().map_err(host_failed)
                 }
 
                 fn save_credentials(

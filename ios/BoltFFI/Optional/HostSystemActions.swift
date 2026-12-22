@@ -88,6 +88,11 @@ final class HostSystemActions: PlatformSystemActions, @unchecked Sendable {
         wait { actions, done in done(actions.copyText(text, sensitive: sensitive)) }
     }
 
+    /// iOS may ask the user first.
+    func readText() throws -> String? {
+        wait(timeout: 120, fallback: nil as String?) { actions, done in done(actions.readText()) }
+    }
+
     func saveCredentials(username: String, password: String) throws -> Bool {
         wait(timeout: 120) { actions, done in
             actions.saveCredentials(username: username, password: password, completion: done)

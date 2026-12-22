@@ -333,6 +333,7 @@ pub mod system {
     pub const OP_PICK_CREDENTIALS: OpId = OpId(8);
     pub const OP_COPY_TEXT: OpId = OpId(9);
     pub const OP_PRINT_FILE: OpId = OpId(10);
+    pub const OP_READ_TEXT: OpId = OpId(11);
     #[derive(Clone, Debug, PartialEq)]
     pub struct OpenFileArgs {
         pub id: String,
@@ -647,6 +648,8 @@ pub mod system {
         }
     }
     pub type PrintFileResult = bool;
+    pub type ReadTextArgs = ();
+    pub type ReadTextResult = Option<String>;
 
     pub fn spec() -> ModuleSpec {
         ModuleSpec {
@@ -664,12 +667,13 @@ pub mod system {
                 ModuleOpSpec::new(6, "save_credentials", OpMode::Async).doc("Offers to save a username/password pair into the platform password manager (Android Credential Manager / Autofill commit, iOS AutoFill). Returns true if accepted.").grant("system.auth"),
                 ModuleOpSpec::new(7, "confirm_device_owner_status", OpMode::Async).doc("Prompts the user to verify device ownership and returns a structured status distinguishing authentication success, user cancellation, missing screen lock/passcode, and unavailability.").grant("system.auth"),
                 ModuleOpSpec::new(8, "pick_credentials", OpMode::Async).doc("Prompts the platform password manager (Android Credential Manager / iOS Keychain) to pick a saved username/password pair for sign-in prefill. Returns nil if cancelled or none available.").grant("system.auth"),
-                ModuleOpSpec::new(9, "copy_text", OpMode::Async).doc("Copies plain UTF-8 text to the OS clipboard (write-only; never reads the clipboard). Pass sensitive = true for passwords or tokens so the OS hides clipboard previews.").grant("system.clipboard.write"),
+                ModuleOpSpec::new(9, "copy_text", OpMode::Async).doc("Copies plain UTF-8 text to the OS clipboard (never reads the clipboard). Pass sensitive = true for passwords or tokens so the OS hides clipboard previews.").grant("system.clipboard.write"),
                 ModuleOpSpec::new(10, "print_file", OpMode::Async).doc("Opens the OS print dialog for a saved app-owned file (by opaque ID) using Android PrintManager or iOS UIPrintInteractionController. Returns false when printing is unavailable.").grant("system.print").grant("files.read"),
+                ModuleOpSpec::new(11, "read_text", OpMode::Async).doc("Reads plain UTF-8 text from the OS clipboard, up to 64 KiB. Returns nil when the clipboard is empty, holds no text or can't be read. Every call reads it again, and the OS may tell the user, so call it only for something the user did, such as tapping Paste.").grant("system.clipboard.read"),
             ],
             limits: ModuleLimits {
                 max_arg_bytes: 65536,
-                max_result_bytes: 4096,
+                max_result_bytes: 65536,
                 max_queue_items: 64,
                 max_queue_bytes: 262144,
                 default_timeout_ms: 30000,
@@ -696,10 +700,12 @@ pub trait SystemModule {
     fn confirm_device_owner_status(&mut self, cx: &mut Call<'_>, args: system::ConfirmDeviceOwnerStatusArgs) -> Result<Pending<system::ConfirmDeviceOwnerStatusResult>, ModuleFault>;
     /// Prompts the platform password manager (Android Credential Manager / iOS Keychain) to pick a saved username/password pair for sign-in prefill. Returns nil if cancelled or none available.
     fn pick_credentials(&mut self, cx: &mut Call<'_>, args: system::PickCredentialsArgs) -> Result<Pending<system::PickCredentialsResult>, ModuleFault>;
-    /// Copies plain UTF-8 text to the OS clipboard (write-only; never reads the clipboard). Pass sensitive = true for passwords or tokens so the OS hides clipboard previews.
+    /// Copies plain UTF-8 text to the OS clipboard (never reads the clipboard). Pass sensitive = true for passwords or tokens so the OS hides clipboard previews.
     fn copy_text(&mut self, cx: &mut Call<'_>, args: system::CopyTextArgs) -> Result<Pending<system::CopyTextResult>, ModuleFault>;
     /// Opens the OS print dialog for a saved app-owned file (by opaque ID) using Android PrintManager or iOS UIPrintInteractionController. Returns false when printing is unavailable.
     fn print_file(&mut self, cx: &mut Call<'_>, args: system::PrintFileArgs) -> Result<Pending<system::PrintFileResult>, ModuleFault>;
+    /// Reads plain UTF-8 text from the OS clipboard, up to 64 KiB. Returns nil when the clipboard is empty, holds no text or can't be read. Every call reads it again, and the OS may tell the user, so call it only for something the user did, such as tapping Paste.
+    fn read_text(&mut self, cx: &mut Call<'_>, args: system::ReadTextArgs) -> Result<Pending<system::ReadTextResult>, ModuleFault>;
 
     fn on_session_change(&mut self, _session: SessionGen) {}
 }
@@ -719,6 +725,7 @@ impl<T: SystemModule> Module for SystemAdapter<T> {
             system::OP_PICK_CREDENTIALS => (OpMode::Async, Reply::Pending(self.0.pick_credentials(cx, ModuleValue::from_module_value(args)?)?.0)),
             system::OP_COPY_TEXT => (OpMode::Async, Reply::Pending(self.0.copy_text(cx, ModuleValue::from_module_value(args)?)?.0)),
             system::OP_PRINT_FILE => (OpMode::Async, Reply::Pending(self.0.print_file(cx, ModuleValue::from_module_value(args)?)?.0)),
+            system::OP_READ_TEXT => (OpMode::Async, Reply::Pending(self.0.read_text(cx, ModuleValue::from_module_value(args)?)?.0)),
             _ => return Err(ModuleFault::invalid_argument("unknown op")),
         };
         if !reply.matches_mode(expected) {

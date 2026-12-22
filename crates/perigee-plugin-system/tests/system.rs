@@ -15,10 +15,10 @@ use perigee_pack::{PackSource, bundle};
 use perigee_plugin_system::{MockSystemActions, RecordedSystemCall, SystemPlugin};
 use perigee_sdk::{FileStore, MemoryFileStore, SDK_VERSION};
 use perigee_test::{FakeMeasurer, ManualClock};
-use perigee_types::env::{ControlMetrics, Metrics};
+use perigee_types::env::{AppState, ControlMetrics, Metrics};
 use perigee_types::pack::{PackKind, PackManifest};
 use perigee_types::schema::{ComponentSpec, Kind, Platform, ProviderSpec};
-use perigee_types::wire::{Control, ControlKind, EnvUpdate, Op, Target, ToEngine, ToRenderer};
+use perigee_types::wire::{Ack, Control, ControlKind, EnvUpdate, Op, Target, ToEngine, ToRenderer};
 use perigee_types::{AttachmentId, Env, EnvRev, PropValue, Rev, SurfaceId, Version, VersionRange};
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -99,12 +99,83 @@ fn env() -> Env {
     }
 }
 
+/// One mounted pack that shows its state in a text.
+struct Screen {
+    engine: Manual,
+    sink: Arc<Sink>,
+    target: Target,
+    env_rev: EnvRev,
+    latest: String,
+}
+
+impl Screen {
+    fn set_env(&mut self, env: Env) {
+        self.env_rev.0 += 1;
+        self.engine
+            .handle
+            .send(ToEngine::Env(EnvUpdate {
+                target: self.target,
+                env_rev: self.env_rev,
+                env,
+            }))
+            .expect("env");
+    }
+
+    fn wait_for(&mut self, prefix: &str) -> String {
+        for _ in 0..50_000 {
+            self.engine.settle();
+            for message in self.sink.take(self.target) {
+                self.read(message);
+            }
+            if self.latest.starts_with(prefix) {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        self.latest.clone()
+    }
+
+    fn read(&mut self, message: ToRenderer) {
+        let rev = match message {
+            ToRenderer::Snapshot(snap) => {
+                for node in snap.nodes {
+                    if let Some(PropValue::Str(s)) = node.props.get(&components::text::TEXT) {
+                        self.latest = s.to_string();
+                    }
+                }
+                snap.rev
+            }
+            ToRenderer::Batch(batch) => {
+                for op in batch.ops {
+                    if let Op::SetText { prop, text, .. } = op
+                        && prop == components::text::TEXT
+                    {
+                        self.latest = text;
+                    }
+                }
+                batch.rev
+            }
+        };
+        self.engine
+            .handle
+            .send(ToEngine::Ack(Ack {
+                target: self.target,
+                rev,
+            }))
+            .expect("ack");
+    }
+}
+
 fn run_system_luau(
     plugin: SystemPlugin,
     source: &str,
     grants: &[&str],
     wait_prefix: &str,
 ) -> String {
+    start_system_luau(plugin, source, grants).wait_for(wait_prefix)
+}
+
+fn start_system_luau(plugin: SystemPlugin, source: &str, grants: &[&str]) -> Screen {
     let manifest = PackManifest {
         id: "@test/sys".to_owned(),
         version: Version::new(1, 0),
@@ -165,7 +236,7 @@ fn run_system_luau(
     .build()
     .expect("build engine");
 
-    let mut manual: Manual = engine.manual();
+    let manual: Manual = engine.manual();
     let loaded = manual
         .handle
         .load_bundle(&BTreeMap::new())
@@ -197,44 +268,15 @@ fn run_system_luau(
             seen: Rev(0),
         }))
         .expect("attach");
-    manual
-        .handle
-        .send(ToEngine::Env(EnvUpdate {
-            target,
-            env_rev: EnvRev(1),
-            env: env(),
-        }))
-        .expect("env");
-
-    let mut latest = String::new();
-    for _ in 0..50_000 {
-        manual.settle();
-        for msg in sink.take(target) {
-            match msg {
-                ToRenderer::Snapshot(snap) => {
-                    for node in snap.nodes {
-                        if let Some(PropValue::Str(s)) = node.props.get(&components::text::TEXT) {
-                            latest = s.to_string();
-                        }
-                    }
-                }
-                ToRenderer::Batch(batch) => {
-                    for op in batch.ops {
-                        if let Op::SetText { prop, text, .. } = op
-                            && prop == components::text::TEXT
-                        {
-                            latest = text;
-                        }
-                    }
-                }
-            }
-        }
-        if latest.starts_with(wait_prefix) {
-            break;
-        }
-        std::thread::yield_now();
-    }
-    latest
+    let mut screen = Screen {
+        engine: manual,
+        sink,
+        target,
+        env_rev: EnvRev(0),
+        latest: String::new(),
+    };
+    screen.set_env(env());
+    screen
 }
 
 #[test]
@@ -581,6 +623,154 @@ end
 "#;
     let denied = run_system_luau(plugin, denied_script, &[], "DENY:");
     assert_eq!(denied, "DENY:false");
+}
+
+/// Shows what one read gave, or that it was refused.
+const READ_ONCE: &str = r#"
+local ui = require("@perigee/std")
+local system = require("@perigee/system")
+
+return function()
+    local out, set_out = ui.signal("pending")
+    ui.spawn(function()
+        local ok, text = pcall(function()
+            return ui.await(system.read_text())
+        end)
+        set_out(if ok then "READ:" .. tostring(text) else "REFUSED")
+    end)
+    return ui.View({ ui.Text({ text = out }) })
+end
+"#;
+
+const READ: &[&str] = &["system.clipboard.read"];
+
+#[test]
+fn read_text_needs_its_own_grant() {
+    let mock = Arc::new(MockSystemActions::new());
+    mock.set_clipboard(Some("48213"));
+    let plugin = SystemPlugin::builder(mock.clone()).build();
+    for grants in [&[][..], &["system.clipboard.write"]] {
+        assert_eq!(
+            run_system_luau(plugin.clone(), READ_ONCE, grants, "REFUSED"),
+            "REFUSED"
+        );
+    }
+    assert_eq!(mock.recorded_calls(), [], "the clipboard was left alone");
+    assert_eq!(
+        run_system_luau(plugin, READ_ONCE, READ, "READ:"),
+        "READ:48213"
+    );
+    assert_eq!(mock.recorded_calls(), [RecordedSystemCall::ReadText]);
+}
+
+#[test]
+fn read_text_is_nil_without_readable_text() {
+    let mock = Arc::new(MockSystemActions::new());
+    let plugin = SystemPlugin::builder(mock.clone()).build();
+    for clipboard in [None, Some("")] {
+        mock.set_clipboard(clipboard);
+        assert_eq!(
+            run_system_luau(plugin.clone(), READ_ONCE, READ, "READ:"),
+            "READ:nil"
+        );
+    }
+    let bare = SystemPlugin::builder(Arc::new(perigee_plugin_system::UnavailableSystemActions));
+    assert_eq!(
+        run_system_luau(bare.build(), READ_ONCE, READ, "READ:"),
+        "READ:nil",
+        "a host without a clipboard"
+    );
+}
+
+#[test]
+fn read_text_returns_up_to_64_kib_and_refuses_more() {
+    let mock = Arc::new(MockSystemActions::new());
+    let plugin = SystemPlugin::builder(mock.clone()).build();
+    let full = "é".repeat(32 * 1024);
+    mock.set_clipboard(Some(&full));
+    let length = READ_ONCE.replace("tostring(text)", "tostring(#text)");
+    assert_eq!(
+        run_system_luau(plugin.clone(), &length, READ, "READ:"),
+        "READ:65536"
+    );
+    mock.set_clipboard(Some(&format!("{full}!")));
+    assert_eq!(
+        run_system_luau(plugin, READ_ONCE, READ, "REFUSED"),
+        "REFUSED"
+    );
+}
+
+#[test]
+fn copied_text_reads_back() {
+    let mock = Arc::new(MockSystemActions::new());
+    let plugin = SystemPlugin::builder(mock).build();
+    let script = r#"
+local ui = require("@perigee/std")
+local system = require("@perigee/system")
+
+return function()
+    local out, set_out = ui.signal("pending")
+    ui.spawn(function()
+        ui.await(system.copy_text({ text = "వార్త" }))
+        set_out("READ:" .. tostring(ui.await(system.read_text())))
+    end)
+    return ui.View({ ui.Text({ text = out }) })
+end
+"#;
+    let grants = ["system.clipboard.read", "system.clipboard.write"];
+    assert_eq!(
+        run_system_luau(plugin, script, &grants, "READ:"),
+        "READ:వార్త"
+    );
+}
+
+/// Android tells the user about every read, so only the script may cause one.
+#[test]
+fn returning_to_the_app_reads_nothing_unless_the_script_asks() {
+    let mock = Arc::new(MockSystemActions::new());
+    mock.set_clipboard(Some("first"));
+    let plugin = SystemPlugin::builder(mock.clone()).build();
+    let script = r#"
+local ui = require("@perigee/std")
+local system = require("@perigee/system")
+
+return function()
+    local out, set_out = ui.signal("pending")
+    ui.effect(function()
+        local state = ui.env.app_state()
+        if ui.env.is_24_hour() then
+            ui.spawn(function()
+                set_out("READ:" .. tostring(ui.await(system.read_text())))
+            end)
+        else
+            set_out("STATE:" .. state)
+        end
+    end)
+    return ui.View({ ui.Text({ text = out }) })
+end
+"#;
+    let mut screen = start_system_luau(plugin, script, READ);
+    assert_eq!(screen.wait_for("STATE:active"), "STATE:active");
+    for (app_state, expected) in [
+        (AppState::Background, "STATE:background"),
+        (AppState::Active, "STATE:active"),
+    ] {
+        screen.set_env(Env { app_state, ..env() });
+        assert_eq!(screen.wait_for(expected), expected);
+    }
+    assert_eq!(mock.recorded_calls(), []);
+
+    mock.set_clipboard(Some("second"));
+    screen.set_env(Env {
+        is_24_hour: true,
+        ..env()
+    });
+    assert_eq!(
+        screen.wait_for("READ:"),
+        "READ:second",
+        "never a cached one"
+    );
+    assert_eq!(mock.recorded_calls(), [RecordedSystemCall::ReadText]);
 }
 
 #[test]

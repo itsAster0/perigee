@@ -5,7 +5,7 @@
   "grants": [],
   "limits": {
     "max_arg_bytes": 65536,
-    "max_result_bytes": 4096,
+    "max_result_bytes": 65536,
     "default_timeout_ms": 30000
   },
   "ops": [
@@ -127,7 +127,7 @@
       "name": "copy_text",
       "mode": "async",
       "grants": ["system.clipboard.write"],
-      "doc": "Copies plain UTF-8 text to the OS clipboard (write-only; never reads the clipboard). Pass sensitive = true for passwords or tokens so the OS hides clipboard previews.",
+      "doc": "Copies plain UTF-8 text to the OS clipboard (never reads the clipboard). Pass sensitive = true for passwords or tokens so the OS hides clipboard previews.",
       "args": {
         "text": "string",
         "label": { "optional": "string" },
@@ -145,6 +145,15 @@
         "id": "string"
       },
       "result": "bool"
+    },
+    {
+      "id": 11,
+      "name": "read_text",
+      "mode": "async",
+      "grants": ["system.clipboard.read"],
+      "doc": "Reads plain UTF-8 text from the OS clipboard, up to 64 KiB. Returns nil when the clipboard is empty, holds no text or can't be read. Every call reads it again, and the OS may tell the user, so call it only for something the user did, such as tapping Paste.",
+      "args": {},
+      "result": { "optional": "string" }
     }
   ]
 }

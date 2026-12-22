@@ -6,6 +6,7 @@ local signals = require("@perigee/signals")
 
 export type Contrast = "standard" | "medium" | "high"
 export type ColorScheme = "light" | "dark"
+export type AppState = "active" | "background"
 export type Platform = "android" | "ios" | "web"
 
 export type AppVersion = {
@@ -66,6 +67,8 @@ local without_color, set_without_color = signals.signal(false)
 local dark, set_dark = signals.signal(false)
 local color_scheme, set_color_scheme = signals.signal("light" :: ColorScheme)
 local app_version, set_app_version = signals.signal(EMPTY_APP_VERSION)
+local app_state, set_app_state = signals.signal("active" :: AppState)
+local is_24_hour, set_is_24_hour = signals.signal(false)
 
 local current_insets: Insets = ZERO_INSETS
 local current_app_version: AppVersion = EMPTY_APP_VERSION
@@ -171,6 +174,8 @@ local function update(env: any)
 			set_app_version(next_ver)
 		end
 	end
+	set_app_state(env.app_state)
+	set_is_24_hour(env.is_24_hour)
 end
 
 return {
@@ -195,5 +200,7 @@ return {
 		dark = dark,
 		color_scheme = color_scheme,
 		app_version = app_version,
+		app_state = app_state,
+		is_24_hour = is_24_hour,
 	}),
 }

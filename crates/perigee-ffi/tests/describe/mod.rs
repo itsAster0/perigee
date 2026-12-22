@@ -2,7 +2,7 @@
 
 use std::fmt::Write;
 
-use perigee_types::env::Contrast;
+use perigee_types::env::{AppState, Contrast};
 use perigee_types::geometry::Edges;
 use perigee_types::schema::{PropSet, TextRole};
 use perigee_types::text::{Finite, TextDirection, TextMetrics, TextRequest, TextWidth};
@@ -294,6 +294,11 @@ pub fn environment(env: &Env) -> Json {
         "dark": env.dark,
         "app_version_name": env.app_version_name,
         "app_version_build": env.app_version_build,
+        "app_state": match env.app_state {
+            AppState::Active => "active",
+            AppState::Background => "background",
+        },
+        "is_24_hour": env.is_24_hour,
     })
 }
 

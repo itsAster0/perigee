@@ -77,7 +77,7 @@ Native renderers (android/perigee-view · ios/PerigeeUIKit)
 
 | Area | Status | Notes |
 |---|---|---|
-| **Core & Luau runtime** | Working | Sandboxed Luau VM, signals, owners, `Show`/`For`/`Catch`/`Theme`, navigation, 10k+ virtualized lists, Protocol v4 (`ShiftChildren`, `SetText`), grants, opaque handles, controller leases |
+| **Core & Luau runtime** | Working | Sandboxed Luau VM, signals, owners, `Show`/`For`/`Catch`/`Theme`, navigation, 10k+ virtualized lists, Protocol v5 (`ShiftChildren`, `SetText`), grants, opaque handles, controller leases |
 | **Built-in controls** | Working | 13 controls: `View`, `Text`, `Button`, `Scroll`, `Image`, `Switch`, `Slider`, `TextInput`, `List`, `Stack`, `Screen`, `Tabs`, `Sheet` |
 | **Android renderer** | Working | `perigee-view` (default, Material 3, and pluggable Retro designs with live switching) |
 | **iOS renderer** | Working | `PerigeeUIKit` (TextKit 2, direct `UIView.frame`, VoiceOver semantics, edge-swipe/sheet navigation, Liquid Glass on iOS 26+) |

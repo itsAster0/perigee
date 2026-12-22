@@ -118,6 +118,12 @@ public struct Metrics: Equatable, Hashable, Sendable {
     }
 }
 
+/// Whether the app is on screen. A dialog or a system panel in front of it changes nothing.
+public enum AppState: UInt8, Equatable, Hashable, Sendable {
+    case active = 0
+    case background = 1
+}
+
 /// Host surroundings sent to the engine for layout and accessibility adaptation.
 public struct Environment: Equatable, Hashable, Sendable {
     public let width: Int32
@@ -137,6 +143,10 @@ public struct Environment: Equatable, Hashable, Sendable {
     public let dark: Bool
     public let appVersionName: String
     public let appVersionBuild: String
+    /// Layout ignores it. `SurfaceHost` sets it on everything it is offered.
+    public let appState: AppState
+    /// True when the device shows 24-hour time. Layout ignores it, and `SurfaceHost` sets it.
+    public let is24Hour: Bool
 
     public init(
         width: Int32,
@@ -155,7 +165,9 @@ public struct Environment: Equatable, Hashable, Sendable {
         metrics: Metrics,
         dark: Bool = false,
         appVersionName: String = "",
-        appVersionBuild: String = ""
+        appVersionBuild: String = "",
+        appState: AppState = .active,
+        is24Hour: Bool = false
     ) {
         self.width = width
         self.height = height
@@ -174,5 +186,7 @@ public struct Environment: Equatable, Hashable, Sendable {
         self.dark = dark
         self.appVersionName = appVersionName
         self.appVersionBuild = appVersionBuild
+        self.appState = appState
+        self.is24Hour = is24Hour
     }
 }

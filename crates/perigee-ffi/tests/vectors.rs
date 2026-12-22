@@ -11,7 +11,7 @@ use std::sync::Arc;
 use describe::*;
 use engine::{Client, PAD, Rig, env};
 use perigee_builtins::components::button;
-use perigee_types::env::{Contrast, ControlMetrics, Metrics};
+use perigee_types::env::{AppState, Contrast, ControlMetrics, Metrics};
 use perigee_types::geometry::Edges;
 use perigee_types::schema::{PropSet, TextRole};
 use perigee_types::text::*;
@@ -134,6 +134,8 @@ fn full_env() -> Env {
         dark: false,
         app_version_name: String::new(),
         app_version_build: String::new(),
+        app_state: AppState::Background,
+        is_24_hour: true,
     }
 }
 

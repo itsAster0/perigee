@@ -31,6 +31,8 @@ class HostSystemActions(private val actions: AndroidSystemActions) : PlatformSys
     override fun copyText(text: String, label: String?, sensitive: Boolean): Boolean =
         actions.copyText(text, label, sensitive)
 
+    override fun readText(): String? = actions.readText()
+
     override fun saveCredentials(username: String, password: String): Boolean =
         actions.saveCredentials(username, password)
 

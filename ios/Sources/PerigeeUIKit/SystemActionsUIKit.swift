@@ -456,7 +456,7 @@ public final class PerigeeSystemActions: NSObject, UIDocumentInteractionControll
         completion((username: account, password: password))
     }
 
-    /// Copies plain UTF-8 text to the iOS pasteboard (write-only). When `sensitive` is true, marks
+    /// Copies plain UTF-8 text to the iOS pasteboard. When `sensitive` is true, marks
     /// the pasteboard item `.localOnly` so Handoff / Universal Clipboard does not sync secrets.
     @MainActor
     @discardableResult
@@ -471,6 +471,20 @@ public final class PerigeeSystemActions: NSObject, UIDocumentInteractionControll
             UIPasteboard.general.string = text
         }
         return true
+    }
+
+    /// Reads plain text from the clipboard, or `nil` when it is empty, holds something else or the
+    /// user refuses. iOS may ask the user on every read, so nothing else may read the clipboard,
+    /// and nothing keeps the result.
+    @MainActor
+    public func readText() -> String? {
+        Self.plainText(on: .general)
+    }
+
+    static func plainText(on pasteboard: UIPasteboard) -> String? {
+        // Looking at the kind is no read, so a copied image causes no question.
+        guard pasteboard.hasStrings, let text = pasteboard.string, !text.isEmpty else { return nil }
+        return text
     }
 
     private static func credentialServiceName(domain: String?) -> String {

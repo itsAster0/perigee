@@ -2615,6 +2615,21 @@ final class ControlsIntegrationTests: XCTestCase {
         XCTAssertEqual(view.image?.size, CGSize(width: 4, height: 2))
     }
 
+    /// iOS refuses the general pasteboard to a test without an app, so this uses one of its own.
+    func testReadTextTakesOnlyTextThatIsThereNow() {
+        let pasteboard = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: pasteboard.name) }
+        XCTAssertNil(PerigeeSystemActions.plainText(on: pasteboard))
+        pasteboard.image = UIGraphicsImageRenderer(size: CGSize(width: 4, height: 4)).image { _ in }
+        XCTAssertNil(PerigeeSystemActions.plainText(on: pasteboard), "a copied image")
+        for code in ["48213", "77120"] {
+            pasteboard.string = code
+            XCTAssertEqual(PerigeeSystemActions.plainText(on: pasteboard), code)
+        }
+        pasteboard.string = ""
+        XCTAssertNil(PerigeeSystemActions.plainText(on: pasteboard))
+    }
+
     @MainActor
     func testPrintFileReturnsFalseForMissingFile() {
         let presenter = UIViewController()
@@ -2663,15 +2678,22 @@ final class ControlsIntegrationTests: XCTestCase {
         )
         XCTAssertEqual(rtl.frame.minX, 264, accuracy: 0.01)
 
-        let theme = UIKitTheme.root { .defaultLight }
+        let theme = UIKitTheme(palette: .defaultLight)
         let menu = PerigeeMenuView()
-        let emitter = UIKitEmitter { _ in }
+        let emitter = UIKitEmitter(link: nil, node: 1, binding: .none)
+        let props = MenuProps(
+            open: true, items: "Rename|Delete", icons: "", selected: "", vibrant: false, destructive: "Delete"
+        )
         menu.configure(
-            props: MenuProps(open: true, items: "Rename|Delete", icons: "", selected: "", vibrant: false, destructive: "Delete"),
+            props: props,
             theme: theme,
             emitter: emitter,
             shared: SharedProps(),
-            node: UIKitNode(id: 1, kind: 1, parent: nil)
+            node: UIKitNode(
+                id: 1, binding: AnyUIKitComponentBinding(MenuUIKitBinding()), props: props, shared: SharedProps(),
+                children: [], emitter: emitter, place: NodePlace(rect: PxRect(x: 0, y: 0, width: 48, height: 48)),
+                surroundings: nil, theme: theme
+            )
         )
         XCTAssertEqual(menu.rowButtons.count, 2)
         XCTAssertEqual(menu.scrimButton.backgroundColor, .clear)

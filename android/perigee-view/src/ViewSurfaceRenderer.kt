@@ -133,6 +133,8 @@ internal class ViewSurfaceRenderer(
                 surroundings.environment.copy(
                     themeRevision = base.environment.themeRevision,
                     dark = base.environment.dark,
+                    appState = base.environment.appState,
+                    is24Hour = base.environment.is24Hour,
                 ) == base.environment
             ) {
                 localPalette = surroundings.palette

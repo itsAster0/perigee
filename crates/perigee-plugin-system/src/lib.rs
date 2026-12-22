@@ -448,6 +448,29 @@ impl SystemModule for SystemInstance {
         }))
     }
 
+    fn read_text(
+        &mut self,
+        _cx: &mut Call<'_>,
+        _args: system::ReadTextArgs,
+    ) -> Result<Pending<system::ReadTextResult>, ModuleFault> {
+        let actions = Arc::clone(&self.shared.actions);
+        Ok(Pending::worker(move |cancel| {
+            if cancel.is_cancelled() {
+                return Err(ModuleFault::cancelled("read_text cancelled"));
+            }
+            match actions.read_text(&cancel) {
+                Ok(Some(text)) if text.len() > MAX_CLIPBOARD_BYTES => {
+                    Err(ModuleFault::limit("clipboard text exceeds 64 KiB"))
+                }
+                Ok(text) => Ok(text.filter(|text| !text.is_empty())),
+                Err(SystemActionError::Cancelled) => {
+                    Err(ModuleFault::cancelled("read_text cancelled"))
+                }
+                Err(SystemActionError::Unavailable(_) | SystemActionError::Failed(_)) => Ok(None),
+            }
+        }))
+    }
+
     fn print_file(
         &mut self,
         _cx: &mut Call<'_>,

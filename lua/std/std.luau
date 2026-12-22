@@ -19,6 +19,7 @@ export type Span = component.Span
 export type Insets = environment.Insets
 export type ColorScheme = environment.ColorScheme
 export type AppVersion = environment.AppVersion
+export type AppState = environment.AppState
 export type Platform = environment.Platform
 export type PlatformChoices<T> = environment.PlatformChoices<T>
 export type PlatformInfo = environment.PlatformInfo

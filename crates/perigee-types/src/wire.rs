@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use crate::env::{Contrast, ControlMetrics, Env, Metrics};
+use crate::env::{AppState, Contrast, ControlMetrics, Env, Metrics};
 use crate::geometry::{Edges, PxRect};
 use crate::ids::{
     AttachmentId, BindingGen, ComponentId, EnvRev, EventId, EventSet, LeaseId, MeasureRev,
@@ -26,7 +26,7 @@ use crate::value::{
 };
 
 /// Leads every message. Increase it with every change to the bytes. A renderer with another number is refused.
-pub const PROTOCOL_VERSION: u16 = 4;
+pub const PROTOCOL_VERSION: u16 = 5;
 
 /// One encoded message.
 pub const MAX_MESSAGE: usize = 8 * 1024 * 1024;
@@ -405,7 +405,7 @@ wire_structs! {
     Env {
         viewport_px, insets_px, density, font_scale, locale, rtl, contrast, reduced_motion,
         reduced_transparency, differentiate_without_color, font_rev, theme_rev, metrics,
-        dark, app_version_name, app_version_build
+        dark, app_version_name, app_version_build, app_state, is_24_hour
     }
     MetricSpan { text, size, weight, italic }
     TextStyle { role, control, size, weight, tracking, leading, direction, ellipsis, tabular_nums, emphasized }
@@ -417,6 +417,7 @@ wire_structs! {
 
 wire_enums! {
     Contrast, "contrast" { 0 => Standard, 1 => Medium, 2 => High, }
+    AppState, "app state" { 0 => Active, 1 => Background, }
     ColorRole, "color role" {
         1 => Surface,
         2 => Accent,

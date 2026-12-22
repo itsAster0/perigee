@@ -147,7 +147,7 @@ pub trait SystemActions: Send + Sync {
         Ok(None)
     }
 
-    /// Copies plain UTF-8 text to the OS clipboard (write-only). Default returns `Unavailable`.
+    /// Copies plain UTF-8 text to the OS clipboard. Default returns `Unavailable`.
     fn copy_text(
         &self,
         _text: &str,
@@ -157,6 +157,15 @@ pub trait SystemActions: Send + Sync {
     ) -> Result<bool, SystemActionError> {
         Err(SystemActionError::Unavailable(
             "system clipboard write handler not configured".to_owned(),
+        ))
+    }
+
+    /// Reads plain text from the OS clipboard, or `None` when it holds none. The OS may show the
+    /// user every read, so read only when called and never keep the result. Default returns
+    /// `Unavailable`, which scripts see as `nil`.
+    fn read_text(&self, _cancel: &CancelFlag) -> Result<Option<String>, SystemActionError> {
+        Err(SystemActionError::Unavailable(
+            "system clipboard read handler not configured".to_owned(),
         ))
     }
 
@@ -326,6 +335,7 @@ pub enum RecordedSystemCall {
         byte_len: usize,
         sensitive: bool,
     },
+    ReadText,
     PrintFile {
         id: String,
         name: String,
@@ -347,6 +357,7 @@ pub struct MockSystemActions {
     saved_credential: Mutex<Option<SavedCredential>>,
     clipboard_result: Mutex<bool>,
     last_copied: Mutex<Option<String>>,
+    clipboard: Mutex<Option<String>>,
     recorded: Mutex<Vec<RecordedSystemCall>>,
 }
 
@@ -367,6 +378,7 @@ impl MockSystemActions {
             saved_credential: Mutex::new(None),
             clipboard_result: Mutex::new(true),
             last_copied: Mutex::new(None),
+            clipboard: Mutex::new(None),
             recorded: Mutex::new(Vec::new()),
         }
     }
@@ -405,6 +417,16 @@ impl MockSystemActions {
 
     pub fn set_clipboard_result(&self, copied: bool) {
         *lock(&self.clipboard_result) = copied;
+    }
+
+    /// Puts text on the fake clipboard, as if another app had copied it. `None` empties it.
+    pub fn set_clipboard(&self, text: Option<&str>) {
+        *lock(&self.clipboard) = text.map(str::to_owned);
+    }
+
+    /// What the fake clipboard holds now.
+    pub fn clipboard(&self) -> Option<String> {
+        lock(&self.clipboard).clone()
     }
 
     pub fn last_copied_text(&self) -> Option<String> {
@@ -537,7 +559,19 @@ impl SystemActions for MockSystemActions {
             byte_len: text.len(),
             sensitive,
         });
-        Ok(*lock(&self.clipboard_result))
+        let copied = *lock(&self.clipboard_result);
+        if copied {
+            self.set_clipboard(Some(text));
+        }
+        Ok(copied)
+    }
+
+    fn read_text(&self, cancel: &CancelFlag) -> Result<Option<String>, SystemActionError> {
+        if cancel.is_cancelled() {
+            return Err(SystemActionError::Cancelled);
+        }
+        lock(&self.recorded).push(RecordedSystemCall::ReadText);
+        Ok(self.clipboard())
     }
 
     fn print_file(

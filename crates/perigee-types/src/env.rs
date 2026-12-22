@@ -13,6 +13,14 @@ pub enum Contrast {
     High,
 }
 
+/// Whether the app is on screen. A dialog or a system panel in front of it changes nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AppState {
+    #[default]
+    Active,
+    Background,
+}
+
 /// Sizes of one native control, in logical units.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ControlMetrics {
@@ -56,6 +64,10 @@ pub struct Env {
     pub app_version_name: String,
     /// Host application build number (Android `longVersionCode` / iOS `CFBundleVersion`).
     pub app_version_build: String,
+    /// Layout ignores it.
+    pub app_state: AppState,
+    /// True when the device shows 24-hour time. Layout ignores it.
+    pub is_24_hour: bool,
 }
 
 impl Default for Env {
@@ -77,6 +89,8 @@ impl Default for Env {
             dark: false,
             app_version_name: String::new(),
             app_version_build: String::new(),
+            app_state: AppState::default(),
+            is_24_hour: false,
         }
     }
 }

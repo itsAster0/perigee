@@ -62,7 +62,7 @@ public sealed interface CompactMessage {
  * `tests/vectors` pins them.
  */
 public object Protocol {
-    public const val VERSION: Int = 4
+    public const val VERSION: Int = 5
 
     public fun decode(bytes: ByteArray): ToRenderer = read(bytes) { toRenderer() }
     public fun decodeCompact(bytes: ByteArray): CompactMessage = read(bytes) { toRendererCompact() }
@@ -461,11 +461,13 @@ private class Reader(val input: ByteBuffer) {
         val dark = bool()
         val appVersionName = string()
         val appVersionBuild = string()
+        val appState = entry(AppState.entries, "app state", first = 0)
+        val is24Hour = bool()
         return Environment(
             width, height, insets, density, fontScale, locale, rtl, contrast,
             reducedMotion, reducedTransparency, differentiateWithoutColor,
             fontRevision, themeRevision, Metrics(generation, controls),
-            dark, appVersionName, appVersionBuild,
+            dark, appVersionName, appVersionBuild, appState, is24Hour,
         )
     }
 
@@ -777,6 +779,8 @@ private class Writer(initialCapacity: Int = 1024) {
         bool(env.dark)
         string(env.appVersionName)
         string(env.appVersionBuild)
+        u8(env.appState.ordinal)
+        bool(env.is24Hour)
     }
 
     fun metrics(metrics: TextMetrics) {

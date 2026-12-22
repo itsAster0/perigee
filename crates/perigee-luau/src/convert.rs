@@ -434,7 +434,7 @@ pub fn environment(
     display_scale: f32,
     platform: perigee_types::schema::Platform,
 ) -> Value {
-    use perigee_types::env::Contrast;
+    use perigee_types::env::{AppState, Contrast};
 
     let insets = &env.insets_px;
     let logical = |px: i32| Value::Number(f64::from(px.max(0)) / f64::from(env.density.max(0.1)));
@@ -444,6 +444,10 @@ pub fn environment(
         Contrast::Standard => "standard",
         Contrast::Medium => "medium",
         Contrast::High => "high",
+    };
+    let app_state = match env.app_state {
+        AppState::Active => "active",
+        AppState::Background => "background",
     };
     Value::record([
         (
@@ -503,6 +507,8 @@ pub fn environment(
                 ("build", env.app_version_build.as_str().into()),
             ]),
         ),
+        ("app_state", app_state.into()),
+        ("is_24_hour", Value::Bool(env.is_24_hour)),
     ])
 }
 

@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use common::{Screen, ending, setup};
 use perigee_builtins::components::text;
+use perigee_types::env::AppState;
 use perigee_types::shared::id;
 use perigee_types::value::{Color, ColorRole, Length};
 use perigee_types::wire::Op;
@@ -1111,6 +1112,46 @@ fn data_reaches_the_first_screen_and_later_ones() {
     env.theme_rev += 1;
     let changes = screen.dispatch(&ScriptInput::Env(Arc::new(env)));
     assert_eq!(changes.expect("nobody asked for it").ops, []);
+}
+
+#[test]
+fn a_screen_reacts_when_the_app_returns_and_when_the_clock_changes() {
+    let mut screen = Screen::of(
+        "local returns, set_returns = ui.signal(0)
+        local previous: ui.AppState, count = ui.env.app_state(), 0
+        ui.effect(function()
+            local state: ui.AppState = ui.env.app_state()
+            if state == 'active' and previous == 'background' then
+                count += 1
+                set_returns(count)
+            end
+            previous = state
+        end)
+        return ui.View({
+            ui.Text({ text = ui.env.app_state }),
+            ui.Text({ text = function() return if ui.env.is_24_hour() then '18:30' else '6:30 PM' end }),
+            ui.Text({ text = function() return 'returns ' .. tostring(returns()) end }),
+        })",
+    );
+    assert_eq!(screen.texts(), ["active", "6:30 PM", "returns 0"]);
+    let mut env = Env::default();
+    let mut show = |change: fn(&mut Env)| {
+        change(&mut env);
+        let changes = screen.dispatch(&ScriptInput::Env(Arc::new(env.clone())));
+        (changes.expect("fine").ops.len(), screen.texts())
+    };
+
+    let (ops, texts) = show(|env| env.app_state = AppState::Background);
+    assert_eq!(
+        (ops, &*texts[0], &*texts[2]),
+        (1, "background", "returns 0")
+    );
+    let (ops, texts) = show(|env| env.app_state = AppState::Active);
+    assert_eq!((ops, &*texts[0], &*texts[2]), (2, "active", "returns 1"));
+    let (ops, texts) = show(|env| env.is_24_hour = true);
+    assert_eq!((ops, &*texts[1]), (1, "18:30"));
+    let (ops, _) = show(|env| env.theme_rev += 1);
+    assert_eq!(ops, 0, "nobody asked for it");
 }
 
 #[test]

@@ -324,7 +324,10 @@ public struct UIKitSurroundings: Equatable {
         )
     }
 
-    func replacing(metrics: Metrics? = nil, paint: UIKitSurroundings? = nil) -> UIKitSurroundings {
+    /// `paint` replaces everything that layout ignores.
+    func replacing(
+        metrics: Metrics? = nil, paint: UIKitSurroundings? = nil, status: AppStatus? = nil
+    ) -> UIKitSurroundings {
         let e = environment
         return UIKitSurroundings(
             environment: Environment(
@@ -335,7 +338,9 @@ public struct UIKitSurroundings: Equatable {
                 themeRevision: paint?.environment.themeRevision ?? e.themeRevision, metrics: metrics ?? e.metrics,
                 dark: paint?.environment.dark ?? e.dark,
                 appVersionName: e.appVersionName,
-                appVersionBuild: e.appVersionBuild
+                appVersionBuild: e.appVersionBuild,
+                appState: status?.appState ?? paint?.environment.appState ?? e.appState,
+                is24Hour: status?.is24Hour ?? paint?.environment.is24Hour ?? e.is24Hour
             ),
             palette: paint?.palette ?? palette,
             traitCollection: paint?.traitCollection ?? traitCollection,

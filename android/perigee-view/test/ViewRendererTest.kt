@@ -1,5 +1,6 @@
 package dev.perigee.view
 
+import dev.perigee.api.AppState
 import dev.perigee.api.Binding
 import dev.perigee.api.Checked
 import dev.perigee.api.ColorPair
@@ -977,6 +978,59 @@ class ViewRendererTest {
         assertEquals(pRevBeforeDup, renderer.paletteRevision)
         assertEquals(pendingBeforeDup, pendingFrames)
 
+        renderer.stop()
+    }
+
+    @Test
+    fun app_state_and_clock_alone_never_relayout_and_never_hold_back_a_new_palette() {
+        val engine = FakeViewEngine()
+        val renderer = ViewSurfaceRenderer(
+            engine = engine,
+            mount = dev.perigee.api.MountId(1, 1),
+            components = vectorRegistry().select(engine.components),
+            post = { it() },
+            onProblem = {},
+        )
+        val day = testSurroundings()
+        renderer.offer(day)
+        renderer.start()
+        val target = engine.listeners.single().first
+        renderer.receiveForTest(
+            ToRenderer.Snapshot(
+                target = target,
+                revision = 1L,
+                environment = 1L,
+                nodes = listOf(
+                    NodeRecord(1L, kind = 4, parent = null, props = emptyMap(), binding = Binding.None, rect = PxRect(0, 0, 400, 800), content = null),
+                ),
+            ),
+        )
+        val relayouts = renderer.store.relayoutCount
+        engine.sent.clear()
+
+        val left = day.copy(environment = day.environment.copy(appState = AppState.Background))
+        renderer.offer(left)
+        assertEquals(0L, renderer.paletteRevision)
+
+        // The user changed the theme and the clock while they were away.
+        val back = left.copy(
+            environment = day.environment.copy(appState = AppState.Active, is24Hour = true, themeRevision = 1, dark = true),
+            palette = ViewPalette.Dark,
+        )
+        renderer.offer(back)
+        assertEquals(ViewPalette.Dark, renderer.store.palette, "no wait for the engine")
+        assertEquals(
+            listOf(AppState.Background to false, AppState.Active to true),
+            engine.sent.filterIsInstance<ToEngine.Surroundings>().map { it.environment.appState to it.environment.is24Hour },
+        )
+
+        for (environment in 2L..3L) {
+            renderer.receiveForTest(
+                ToRenderer.Batch(target, base = environment - 1, revision = environment, environment = environment, ops = emptyList()),
+            )
+        }
+        assertEquals(3L, renderer.store.revision)
+        assertEquals(relayouts, renderer.store.relayoutCount)
         renderer.stop()
     }
 

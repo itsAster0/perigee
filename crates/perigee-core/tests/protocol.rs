@@ -8,6 +8,7 @@ use common::*;
 use perigee_builtins::components::button;
 use perigee_core::*;
 use perigee_sdk::limits::Limits;
+use perigee_types::env::AppState;
 use perigee_types::wire::*;
 use perigee_types::{Env, EnvRev, Rev};
 
@@ -332,6 +333,42 @@ fn host_palette_only_commits_empty_ops() {
         "nothing moved"
     );
     assert_eq!(rig.engine.handle.usage().wire_bytes.used, 0);
+}
+
+#[test]
+fn app_state_and_clock_reach_the_script_without_layout() {
+    let mut rig = Rig::new();
+    let mut client = rig.show(1);
+    let changes = [
+        Env {
+            app_state: AppState::Background,
+            ..env()
+        },
+        Env {
+            app_state: AppState::Active,
+            is_24_hour: true,
+            ..env()
+        },
+    ];
+    for changed in changes {
+        rig.world.text.take();
+        rig.world.journal.take();
+        client.set_env(changed);
+        rig.settle();
+        let messages = client.take();
+        let [ToRenderer::Batch(batch)] = &messages[..] else {
+            panic!("one batch: {messages:?}")
+        };
+        assert!(batch.ops.is_empty(), "nothing moved: {:?}", batch.ops);
+        assert_eq!(batch.env_rev, client.env_rev);
+        assert!(rig.world.text.take().is_empty(), "nothing was measured");
+        assert_eq!(rig.world.journal.count("env"), 1);
+        messages
+            .into_iter()
+            .for_each(|message| client.apply(message));
+        client.ack(client.rev).expect("current");
+        rig.settle();
+    }
 }
 
 #[test]

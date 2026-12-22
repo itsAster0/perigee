@@ -235,7 +235,9 @@ return Counter
   an embedded surface receive fresh data without routing it through a UI event or remounting.
   The setup function receives its getter, as in `local Screen: ui.Screen<Input> = function(input)`.
 - `ui.env` has one getter for each fact that a screen can adapt to, such as `ui.env.width()` and
-  `ui.env.reduced_motion()`.
+  `ui.env.reduced_motion()`. `ui.env.app_state()` is `"active"` or `"background"`, so a screen can
+  react each time the app returns, and `ui.env.is_24_hour()` follows the device's clock. Like the
+  palette, neither one causes layout.
 - Apps provide modules (`require("@app/...")`) and native components. Async module calls return
   promises that Lua awaits inside owned tasks. State subscriptions expose the latest value.
   Ordered subscriptions deliver every item to a consumer, including consecutive identical items.

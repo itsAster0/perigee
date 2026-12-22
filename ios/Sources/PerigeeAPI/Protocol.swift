@@ -41,7 +41,7 @@ public enum PerigeeData: Equatable, Hashable, Sendable {
 
 /// Perigee Protocol v3 binary encoder and decoder, byte-for-byte compatible with Rust and Kotlin.
 public enum PerigeeProtocol {
-    public static let version: UInt16 = 4
+    public static let version: UInt16 = 5
 
     public static func decode(_ bytes: Data) throws -> ToRenderer {
         try read(bytes) { try $0.readToRenderer() }
@@ -584,6 +584,10 @@ private struct Reader {
         let dark = try bool()
         let appVersionName = try string()
         let appVersionBuild = try string()
+        guard let appState = AppState(rawValue: try u8()) else {
+            throw ProtocolError(.unknownTag, "unknown app state")
+        }
+        let is24Hour = try bool()
         return Environment(
             width: width,
             height: height,
@@ -601,7 +605,9 @@ private struct Reader {
             metrics: Metrics(generation: generation, controls: controls),
             dark: dark,
             appVersionName: appVersionName,
-            appVersionBuild: appVersionBuild
+            appVersionBuild: appVersionBuild,
+            appState: appState,
+            is24Hour: is24Hour
         )
     }
 
@@ -1105,6 +1111,8 @@ private struct Writer {
         try bool(env.dark)
         try string(env.appVersionName)
         try string(env.appVersionBuild)
+        try u8(env.appState.rawValue)
+        try bool(env.is24Hour)
     }
 
     mutating func writeTextMetrics(_ metrics: TextMetrics) throws {

@@ -123,6 +123,58 @@ final class UIKitRendererTests: XCTestCase {
         host.dispose()
     }
 
+    func testLeavingAndReturningReachesTheEngineWithoutAnotherOfferFromTheApp() throws {
+        let registry = try UIKitPlatformRegistry(plugins: [BuiltinsUIKitPlugin()])
+        let engine = FakeEngine(components: [ComponentChoice(name: "@perigee/view", control: "@perigee/uikit-view")])
+        let host = try SurfaceHost(engine: engine, textPort: TextKit2Port(), registry: registry)
+        defer { host.dispose() }
+        func states() -> [AppState] {
+            engine.sent.compactMap { message in
+                guard case let .surroundings(update) = message else { return nil }
+                return update.environment.appState
+            }
+        }
+        let center = NotificationCenter.default
+        host.offer(UIKitSurroundings(environment: sampleEnvironment(), palette: .defaultLight))
+        XCTAssertEqual(states(), [.active])
+        center.post(name: UIApplication.willResignActiveNotification, object: nil)
+        center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertEqual(states(), [.active], "a system panel is no trip to the background")
+
+        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        center.post(name: UIApplication.didBecomeActiveNotification, object: nil)
+        XCTAssertEqual(states(), [.active, .background, .active])
+
+        // Detached, the host neither sends nor attaches again. The next offer has the state.
+        host.detach()
+        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        XCTAssertNil(host.renderer)
+        XCTAssertEqual(states().count, 3)
+        host.offer(UIKitSurroundings(environment: sampleEnvironment(), palette: .defaultLight))
+        XCTAssertEqual(states().last, .background)
+    }
+
+    func testClockFollowsTheLocaleAndIsReadAgainOnReturn() {
+        XCTAssertFalse(AppStatus.uses24Hour(Locale(identifier: "en_US")))
+        XCTAssertTrue(AppStatus.uses24Hour(Locale(identifier: "de_DE")))
+        XCTAssertTrue(AppStatus.uses24Hour(Locale(identifier: "en_US@hours=h23")), "the user's own choice")
+
+        let center = NotificationCenter()
+        var clock = false
+        var changes = 0
+        let status = AppStatus(appState: .active, center: center, readClock: { clock })
+        status.onChange = { changes += 1 }
+        center.post(name: NSLocale.currentLocaleDidChangeNotification, object: nil)
+        XCTAssertEqual(changes, 0)
+        for name in [NSLocale.currentLocaleDidChangeNotification, UIApplication.didBecomeActiveNotification] {
+            clock.toggle()
+            center.post(name: name, object: nil)
+            XCTAssertEqual(status.is24Hour, clock)
+        }
+        XCTAssertEqual(changes, 2)
+        XCTAssertEqual(status.appState, .active)
+    }
+
     func testDesignAndFailureStayLocalToOneWindow() throws {
         let registry = try UIKitPlatformRegistry(
             plugins: [BuiltinsUIKitPlugin(), RetroUIKitPlugin()], design: BuiltinsUIKitPlugin.design

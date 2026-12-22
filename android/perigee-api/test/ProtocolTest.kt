@@ -440,5 +440,6 @@ class ProtocolTest {
         locale = "te-IN", rtl = true, contrast = Contrast.High, reducedMotion = true, reducedTransparency = false,
         differentiateWithoutColor = true, fontRevision = 2, themeRevision = 3,
         metrics = Metrics(4, mapOf("button.filled" to ControlMetrics(Edges(24f, 8f, 24f, 8f), 58f, 40f))),
+        appState = AppState.Background, is24Hour = true,
     )
 }

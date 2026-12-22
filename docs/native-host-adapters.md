@@ -58,6 +58,35 @@ CookieHandler unset. Use `with_extra_ca_pems` only for app-selected trust
 anchors. They apply to every host on that transport. The timeout applies
 per hop. Closing a request releases its native stream even after cancellation.
 
+## App state and clock
+
+`ui.env.app_state()` and `ui.env.is_24_hour()` need no host code. `PerigeeViewSurface` follows
+the app's activities, and `SurfaceHost` follows the `UIApplication` notifications and fills in
+both fields on every offer. A dialog, a system panel, rotation or another activity of the same
+app leaves the state `"active"`. So does a return before Android has stopped the activity, which
+can take a few seconds. The clock is read again on each return.
+
+## Clipboard
+
+`system.copy_text` needs the `system.clipboard.write` grant and `system.read_text` needs
+`system.clipboard.read`. Grant reading only to packs with a paste feature.
+
+```lua
+local code = ui.await(system.read_text()) -- string?
+```
+
+The result is `nil` when the clipboard is empty, holds something other than text or can't be
+read. Text above 64 KiB raises a `limit` fault.
+
+- Call `read_text` only for something the user did, such as tapping Paste. Android shows a notice
+  for every read, and iOS may ask for permission. Never read on a timer or because `app_state()`
+  became `"active"`. Android also refuses apps without window focus, which arrives after that.
+- Hosts read the clipboard only inside `readText()` and keep nothing. Custom `SystemActions`
+  must do the same.
+- In headless tests, `MockSystemActions::set_clipboard(Some("48213"))` stands for text copied in
+  another app. `RecordedSystemCall::ReadText` counts the reads. Send an `Env` with another
+  `app_state` or `is_24_hour` to test how a pack reacts.
+
 ## Device keys
 
 Wrap `AndroidDeviceKeyProvider(context.noBackupFilesDir, alias)` or
