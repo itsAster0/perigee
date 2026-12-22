@@ -312,15 +312,18 @@ fn evaluate(app: &std::path::Path, main: &str) -> ReloadOutcome {
     DevSession::new(app.join("pack")).evaluate()
 }
 
-/// The components that a pack with this entry asks for.
-fn components(app: &std::path::Path, main: &str) -> Vec<String> {
+fn manifest(app: &std::path::Path, main: &str) -> PackManifest {
     let build = match evaluate(app, main) {
         ReloadOutcome::Reload(build) => build,
         ReloadOutcome::Rejected(why) => panic!("{}", why.message),
     };
     let candidate = Candidate::decode(&build.bundle).expect("a bundle");
-    let manifest = PackManifest::decode(&candidate.packs[0].manifest).expect("a manifest");
-    manifest.components.into_keys().collect()
+    PackManifest::decode(&candidate.packs[0].manifest).expect("a manifest")
+}
+
+/// The components that a pack with this entry asks for.
+fn components(app: &std::path::Path, main: &str) -> Vec<String> {
+    manifest(app, main).components.into_keys().collect()
 }
 
 #[test]
@@ -356,6 +359,24 @@ end
         components(&app, list),
         ["@perigee/list", "@perigee/text", "@perigee/view"]
     );
+}
+
+/// iOS has no folding header, but the standard library keeps the header in place there.
+#[test]
+fn a_pack_for_every_target_can_use_a_folding_header() {
+    let app = kit_app("pack-folding-header");
+    let main = r#"--!strict
+local ui = require("@perigee/std")
+return function(): ui.Node
+	return ui.FoldingHeader({ header = ui.Text({ text = "Inbox" }), body = ui.Scroll({}) })
+end
+"#;
+    let manifest = manifest(&app, main);
+    let asked: Vec<_> = manifest.components.keys().collect();
+    assert_eq!(asked, ["@perigee/scroll", "@perigee/text", "@perigee/view"]);
+    let optional: Vec<_> = manifest.optional_components.keys().collect();
+    assert_eq!(optional, ["@perigee/folding-header"]);
+    assert!(manifest.platform_components.is_empty());
 }
 
 #[test]

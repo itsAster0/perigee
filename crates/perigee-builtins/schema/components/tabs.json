@@ -28,7 +28,7 @@
     { "id": 6, "name": "bar_bottom_margin", "type": { "number": { "min": 0, "max": 64 } }, "default": 10, "effect": "paint", "doc": "Extra bottom margin in logical units between the floating tab bar and the bottom safe-area inset." },
     { "id": 7, "name": "bar_style", "type": { "choice": ["floating", "docked"] }, "default": "floating", "effect": "geometry", "doc": "How the bar sits: a floating capsule or a docked bar along the bottom edge. A host without a docked bar draws its own." },
     { "id": 8, "name": "icon_paths", "type": "string", "default": "", "effect": "paint", "doc": "Optional pipe-delimited inline SVG path data aligned with icons for pack-defined vector icons." },
-    { "id": 10, "name": "bar_scroll", "type": { "choice": ["fixed", "exit_always"] }, "default": "fixed", "effect": "geometry", "doc": "A fixed bar reserves its height. With `exit_always`, content runs under the bar. It follows vertical scrolling 1:1 and snaps at halfway. Leave room at the end of the content for the bar." },
+    { "id": 10, "name": "bar_scroll", "type": { "choice": ["fixed", "exit_always"] }, "default": "fixed", "effect": "geometry", "doc": "A fixed bar reserves its height. With `exit_always`, content runs under the bar. It follows vertical drags and flings 1:1 and snaps at halfway. Scrolls by the pack leave it alone. Leave room at the end of the content for the bar." },
     { "id": 11, "name": "follow", "type": "string", "default": "", "effect": "paint", "doc": "The `pager_id` of the Pager to track and scrub on this surface." }
   ],
   "events": [

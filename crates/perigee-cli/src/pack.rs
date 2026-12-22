@@ -14,7 +14,7 @@ use perigee_types::pack::{
 use perigee_types::schema::Platform;
 
 use crate::Result;
-use crate::app::App;
+use crate::app::{App, BUILTINS};
 use crate::check::check;
 use crate::descriptor::{PlatformJson, validate_grants};
 
@@ -107,7 +107,10 @@ fn pack_source(app: &App, pack: &crate::app::Pack) -> Result<PackSource> {
             let spec = &component.spec;
             let name = spec.name.to_string();
             let range = VersionRange::compatible(spec.version);
-            if module_is_optional || optional_component_names.contains(name.as_str()) {
+            // The standard library draws something else where one of its own is missing.
+            let falls_back = plugin.id == BUILTINS && component.platforms != plugin.platforms;
+            if module_is_optional || falls_back || optional_component_names.contains(name.as_str())
+            {
                 optional_components.insert(name, range);
                 continue;
             }
@@ -200,7 +203,10 @@ fn pack_source(app: &App, pack: &crate::app::Pack) -> Result<PackSource> {
 }
 
 /// Components that a function of the standard library builds, by where a pack finds it.
-const BUILT_BY_STD: &[(&str, &[&str])] = &[("virtual_list", &["List", "View"])];
+const BUILT_BY_STD: &[(&str, &[&str])] = &[
+    ("virtual_list", &["List", "View"]),
+    ("FoldingHeader", &["View"]),
+];
 
 /// The names that a pack reads from a module, or `None` if it may read any of them.
 ///

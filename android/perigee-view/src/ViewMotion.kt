@@ -781,7 +781,7 @@ internal object ViewPagerLinks {
 
 /** An ancestor that wants to know how the content in it scrolls vertically. */
 internal interface ViewScrollObserver {
-    /** The content moved by [dy] pixels to [offset]. */
+    /** A drag or fling moved the content by [dy] pixels to [offset]. Scrolls by the pack don't count. */
     fun onContentScrolled(dy: Int, offset: Int)
 
     /** The content came to rest at [offset]. */

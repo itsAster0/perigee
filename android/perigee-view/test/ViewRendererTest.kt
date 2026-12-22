@@ -1438,7 +1438,7 @@ class ViewRendererTest {
         )
         assertEquals("tnum", resolved.fontFeatureSettings)
 
-        // Full 46-control registry swaps cleanly to Material 3 Expressive and back.
+        // Full 47-control registry swaps cleanly to Material 3 Expressive and back.
         val registry = ViewPlatformRegistry(
             plugins = listOf(ViewBuiltinsPlugin(), Material3ViewPlugin(), RetroViewPlugin()),
             design = ViewBuiltinsPlugin.DESIGN,
@@ -1447,7 +1447,7 @@ class ViewRendererTest {
             .filter { it.design == ViewBuiltinsPlugin.DESIGN }
             .sortedBy { it.component }
             .map { ComponentChoice(it.component, it.id) }
-        assertEquals(46, choices.size)
+        assertEquals(47, choices.size)
 
         val m3 = registry.resolve(choices, design = Material3ViewPlugin.DESIGN).associate { it.codec.name to it.id }
         assertEquals(Material3ViewPlugin.APP_BAR, m3["@perigee/app-bar"])
@@ -3027,6 +3027,7 @@ class ViewRendererTest {
             oldt = 464,
             density = 2f,
             clamping = true,
+            byUser = true,
         )
         assertFalse(clampedDispatch.notifyObservers)
         assertEquals(0, clampedDispatch.observerDyPx)
@@ -3042,11 +3043,27 @@ class ViewRendererTest {
             oldt = 400,
             density = 2f,
             clamping = false,
+            byUser = true,
         )
         assertTrue(userDispatch.notifyObservers)
         assertEquals(64, userDispatch.observerDyPx)
         assertTrue(userDispatch.emitOnScroll)
         assertEquals(32.0, userDispatch.dyDp)
+
+        // A scroll by the pack is reported, but no bar follows it.
+        val packDispatch = resolveScrollChangeDispatch(
+            axis = dev.perigee.builtins.generated.ScrollAxis.Vertical,
+            l = 0,
+            t = 464,
+            oldl = 0,
+            oldt = 400,
+            density = 2f,
+            clamping = false,
+            byUser = false,
+        )
+        assertFalse(packDispatch.notifyObservers)
+        assertTrue(packDispatch.emitOnScroll)
+        assertEquals(32.0, packDispatch.dyDp)
 
         // Organic shapes on leaf PerigeeCanvasGroup (childCount == 0) must skip dispatchDraw child clip.
         val organicShared = SharedProps(shape = dev.perigee.api.ShapeKind.Cookie9)

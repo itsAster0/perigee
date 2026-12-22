@@ -2061,3 +2061,23 @@ fn web_scripting_grant_gating_origins_eval_and_refresh() {
     );
     assert!(screen.warnings().is_empty());
 }
+
+#[test]
+fn a_folding_header_needs_both_parts_and_keeps_the_given_style() {
+    let screen = Screen::of(
+        r#"
+        return ui.FoldingHeader({
+            returns = "top",
+            style = function() return { grow = 2 } end,
+            header = ui.Text({ text = "head" }),
+            body = ui.Scroll({ ui.Text({ text = "rows" }) }),
+        })
+        "#,
+    );
+    assert_eq!(screen.texts(), ["head", "rows"]);
+    let fault = Screen::try_of("return ui.FoldingHeader({ header = ui.View({}) } :: any)")
+        .err()
+        .expect("no body");
+    let message = fault.diagnostic.message();
+    assert!(message.contains("needs a header and a body"), "{message}");
+}

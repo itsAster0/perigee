@@ -924,7 +924,8 @@ final class PagerLinks {
 
 /// An ancestor that wants to know how the content in it scrolls vertically.
 protocol ScrollObserver: AnyObject {
-    /// The content moved by `delta` points to `offset` from its top.
+    /// A drag or fling moved the content by `delta` points to `offset` from its top.
+    /// Scrolls by the pack don't count.
     func contentScrolled(by delta: Double, offset: Double)
     /// The content came to rest at `offset`.
     func contentSettled(offset: Double)
@@ -947,7 +948,7 @@ struct ScrollReporter {
         let offset = Self.offset(view)
         let delta = offset - last
         last = offset
-        guard delta != 0 else { return }
+        guard delta != 0, view.isTracking || view.isDragging || view.isDecelerating else { return }
         Self.visit(view) { $0.contentScrolled(by: delta, offset: offset) }
     }
 

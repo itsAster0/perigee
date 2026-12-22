@@ -17,7 +17,7 @@ use crate::outputs::{MARK, Mode, Outputs, apply_single, read};
 use crate::plugin::{Android, Plugin};
 use crate::{Result, emit};
 
-const BUILTINS: &str = "@perigee/builtins";
+pub(crate) const BUILTINS: &str = "@perigee/builtins";
 /// Android renderers that `Plugins.kt` can register with, and the interface their providers have.
 /// A host with another renderer registers its controls itself.
 const ANDROID_RENDERERS: &[(&str, &str)] = &[

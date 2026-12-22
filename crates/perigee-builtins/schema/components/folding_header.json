@@ -1,0 +1,17 @@
+{
+  "component": "@perigee/folding-header",
+  "luau": "FoldingHeader",
+  "version": "1.0",
+  "platforms": ["android"],
+  "doc": "Moves its first child out of the way while the content in its second child is dragged. The content keeps its size.",
+  "style": ["container", "item", "decoration"],
+  "children": "many",
+  "measure": "container",
+  "a11y": { "role": "none" },
+  "behaviors": ["scroll"],
+  "props": [
+    { "id": 1, "name": "returns", "type": { "choice": ["always", "top"] }, "default": "always", "effect": "paint", "doc": "When the header comes back: on any drag down, or only once the content is at its top." },
+    { "id": 2, "name": "snap", "type": "bool", "default": false, "effect": "paint", "doc": "Finishes folding or unfolding when the content comes to rest halfway." }
+  ],
+  "events": []
+}

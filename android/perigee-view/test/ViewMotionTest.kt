@@ -28,6 +28,18 @@ class ViewMotionTest {
     private val frame = 1f / 60f
 
     @Test
+    fun a_header_folds_first_and_returns_always_or_at_the_top() {
+        val always = dev.perigee.builtins.generated.FoldingHeaderReturns.Always
+        val top = dev.perigee.builtins.generated.FoldingHeaderReturns.Top
+        assertEquals(30, foldStep(0, 100, 30, always, contentAtTop = false))
+        assertEquals(10, foldStep(90, 100, 30, top, contentAtTop = false))
+        assertEquals(-30, foldStep(90, 100, -30, always, contentAtTop = false))
+        assertEquals(0, foldStep(90, 100, -30, top, contentAtTop = false))
+        assertEquals(-90, foldStep(90, 100, -300, top, contentAtTop = true))
+        assertEquals(0, foldStep(0, 0, 30, always, contentAtTop = true))
+    }
+
+    @Test
     fun spring_settles_exactly_on_its_target_at_any_damping() {
         for (damping in listOf(0.4f, 1f, 1.8f)) {
             val spring = ViewSpring(0f, 0.001f)

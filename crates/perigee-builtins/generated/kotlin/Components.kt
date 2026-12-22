@@ -665,6 +665,33 @@ public object FloatingToolbarCodec : ComponentCodec<FloatingToolbarProps> {
     }
 }
 
+public enum class FoldingHeaderReturns { Always, Top }
+
+/** Moves its first child out of the way while the content in its second child is dragged. The content keeps its size. */
+public data class FoldingHeaderProps(
+    val returns: FoldingHeaderReturns = FoldingHeaderReturns.Always,
+    val snap: Boolean = false,
+)
+
+public object FoldingHeaderCodec : ComponentCodec<FoldingHeaderProps> {
+    override val name: String = "@perigee/folding-header"
+    override val version: String = "1.0"
+    override val fingerprint: Long = 7490026981171559429L
+    override val initial: FoldingHeaderProps = FoldingHeaderProps()
+
+    override fun set(props: FoldingHeaderProps, id: Int, value: PropValue): FoldingHeaderProps = when (id) {
+        1 -> props.copy(returns = value.choice(FoldingHeaderReturns.entries))
+        2 -> props.copy(snap = value.bool())
+        else -> throw UnknownPropException(name, id)
+    }
+
+    override fun reset(props: FoldingHeaderProps, id: Int): FoldingHeaderProps = when (id) {
+        1 -> props.copy(returns = initial.returns)
+        2 -> props.copy(snap = initial.snap)
+        else -> throw UnknownPropException(name, id)
+    }
+}
+
 /** A native vector symbol icon drawn with zero external icon font dependencies. */
 public data class IconProps(
     val name: String = "",

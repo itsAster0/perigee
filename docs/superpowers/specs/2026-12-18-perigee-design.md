@@ -387,9 +387,16 @@ per frame. Under reduced motion everything goes straight to its end state.
 - **Gestures.** `Tabs` and `Segmented` with `follow` track the fractional position of the `Pager`
   with that `pager_id` on the same surface. Dragging the tab pill scrubs that pager.
   `Tabs` reserves the bar height by default (`bar_scroll = "fixed"`). With `"exit_always"`,
-  content runs under the bar. The bar follows vertical scrolling one for one, snaps hidden
-  at halfway and returns on selection change. Leave room for it at the end of the content.
+  content runs under the bar. The bar follows the user's vertical drags and flings one
+  for one, snaps hidden at halfway and returns on selection change. A scroll that the pack
+  starts leaves it alone. Leave room for it at the end of the content.
   A `Snackbar` can be swiped away.
+- **Folding header.** `ui.FoldingHeader({ header, body, returns, snap })` folds the header away while
+  the user drags or flings the `Scroll`, `List` or `Pager` in `body`. The header moves first, then
+  the content. `returns = "always"` brings it back on any drag down, `"top"` only once the content
+  is at its top. It rests where the finger leaves it unless `snap` is true. Folding never changes
+  the size of the content, so it also works on short pages. The drag has to start on the content.
+  Android only for now: elsewhere the header stays in place.
 - **Programmatic scrolling.** Create `local scroller = ui.scroller()` and pass it to `Scroll` or `List`
   as `controller = scroller`. Call `scroller.to({ y = 120 })` (or `x` for horizontal scrolling),
   `scroller.to({ index = 2 })` or `scroller.to_top()`. Indices start at zero and count only

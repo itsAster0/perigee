@@ -12,7 +12,7 @@ pub const SCRIPT: &str = include_str!("../luau/builtins.luau");
 
 /// Every component of this plugin.
 pub fn components() -> Vec<ComponentSpec> {
-    vec![app_bar::spec(), badge::spec(), bottom_app_bar::spec(), button::spec(), button_group::spec(), canvas::spec(), card::spec(), carousel::spec(), checkbox::spec(), chip::spec(), dialog::spec(), divider::spec(), fab::spec(), fab_menu::spec(), floating_toolbar::spec(), icon::spec(), icon_button::spec(), image::spec(), list::spec(), list_item::spec(), loading_indicator::spec(), menu::spec(), nav_rail::spec(), navigation_drawer::spec(), overlay::spec(), pager::spec(), pdf::spec(), picker::spec(), progress::spec(), radio::spec(), screen::spec(), scroll::spec(), search_bar::spec(), segmented::spec(), sheet::spec(), slider::spec(), snackbar::spec(), split_button::spec(), stack::spec(), switch::spec(), tabs::spec(), text::spec(), text_input::spec(), tooltip::spec(), view::spec(), web::spec()]
+    vec![app_bar::spec(), badge::spec(), bottom_app_bar::spec(), button::spec(), button_group::spec(), canvas::spec(), card::spec(), carousel::spec(), checkbox::spec(), chip::spec(), dialog::spec(), divider::spec(), fab::spec(), fab_menu::spec(), floating_toolbar::spec(), folding_header::spec(), icon::spec(), icon_button::spec(), image::spec(), list::spec(), list_item::spec(), loading_indicator::spec(), menu::spec(), nav_rail::spec(), navigation_drawer::spec(), overlay::spec(), pager::spec(), pdf::spec(), picker::spec(), progress::spec(), radio::spec(), screen::spec(), scroll::spec(), search_bar::spec(), segmented::spec(), sheet::spec(), slider::spec(), snackbar::spec(), split_button::spec(), stack::spec(), switch::spec(), tabs::spec(), text::spec(), text_input::spec(), tooltip::spec(), view::spec(), web::spec()]
 }
 
 /// A top app bar: small, or a medium or large flexible bar with the title below its actions.
@@ -636,6 +636,37 @@ pub mod floating_toolbar {
             a11y: A11ySpec { role: A11yRole::None, name_from: None },
             platforms: vec![Platform::Android, Platform::Ios],
             behaviors: vec!["accessible_name".into(), "toolbar".into()],
+            variants: None,
+            grants: vec![],
+        }
+    }
+}
+
+/// Moves its first child out of the way while the content in its second child is dragged. The content keeps its size.
+pub mod folding_header {
+    use super::*;
+
+    pub const NAME: &str = "@perigee/folding-header";
+    pub const RETURNS: PropId = PropId(1);
+    pub const SNAP: PropId = PropId(2);
+
+    pub fn spec() -> ComponentSpec {
+        ComponentSpec {
+            name: NAME.into(),
+            version: Version::new(1, 0),
+            fingerprint: 0x67f1ebdb02d27c05,
+            groups: vec![Group::Container, Group::Item, Group::Decoration],
+            props: vec![
+                PropSpec::new(1, "returns", Kind::Choice(vec!["always".into(), "top".into()])).paint().default(PropValue::Choice(0)),
+                PropSpec::new(2, "snap", Kind::Bool).paint().default(PropValue::Bool(false)),
+            ],
+            events: vec![
+            ],
+            children: ChildRule::Many,
+            measure: Measure::Container,
+            a11y: A11ySpec { role: A11yRole::None, name_from: None },
+            platforms: vec![Platform::Android],
+            behaviors: vec!["scroll".into()],
             variants: None,
             grants: vec![],
         }

@@ -1287,6 +1287,58 @@ public struct FloatingToolbarCodec: ComponentCodec {
     }
 }
 
+public enum FoldingHeaderReturns: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case always = 0
+    case top = 1
+}
+
+/// Moves its first child out of the way while the content in its second child is dragged. The content keeps its size.
+public struct FoldingHeaderProps: Equatable, Hashable, Sendable {
+    /// When the header comes back: on any drag down, or only once the content is at its top.
+    public var returns: FoldingHeaderReturns
+    /// Finishes folding or unfolding when the content comes to rest halfway.
+    public var snap: Bool
+
+    public init(
+        returns: FoldingHeaderReturns = FoldingHeaderReturns.always,
+        snap: Bool = false
+    ) {
+        self.returns = returns
+        self.snap = snap
+    }
+}
+
+public struct FoldingHeaderCodec: ComponentCodec {
+    public static let shared = FoldingHeaderCodec()
+
+    public let name: String = "@perigee/folding-header"
+    public let version: String = "1.0"
+    public let fingerprint: UInt64 = 7490026981171559429
+    public let initial: FoldingHeaderProps = FoldingHeaderProps()
+
+    public init() {}
+
+    public func set(_ props: FoldingHeaderProps, id: UInt16, value: PropValue) throws -> FoldingHeaderProps {
+        var copy = props
+        switch id {
+        case 1: copy.returns = try value.choiceValue(FoldingHeaderReturns.allCases)
+        case 2: copy.snap = try value.boolValue()
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+
+    public func reset(_ props: FoldingHeaderProps, id: UInt16) throws -> FoldingHeaderProps {
+        var copy = props
+        switch id {
+        case 1: copy.returns = initial.returns
+        case 2: copy.snap = initial.snap
+        default: throw SchemaError.unknownProp(component: name, id: id)
+        }
+        return copy
+    }
+}
+
 /// A native vector symbol icon drawn with zero external icon font dependencies.
 public struct IconProps: Equatable, Hashable, Sendable {
     /// Standard icon name (e.g. home, calendar, clock, settings, search, check).
@@ -3509,7 +3561,7 @@ public struct TabsProps: Equatable, Hashable, Sendable {
     public var barStyle: TabsBarStyle
     /// Optional pipe-delimited inline SVG path data aligned with icons for pack-defined vector icons.
     public var iconPaths: String
-    /// A fixed bar reserves its height. With `exit_always`, content runs under the bar. It follows vertical scrolling 1:1 and snaps at halfway. Leave room at the end of the content for the bar.
+    /// A fixed bar reserves its height. With `exit_always`, content runs under the bar. It follows vertical drags and flings 1:1 and snaps at halfway. Scrolls by the pack leave it alone. Leave room at the end of the content for the bar.
     public var barScroll: TabsBarScroll
     /// The `pager_id` of the Pager to track and scrub on this surface.
     public var follow: String
@@ -4340,6 +4392,7 @@ public enum BuiltinsComponents {
         FabCodec.shared,
         FabMenuCodec.shared,
         FloatingToolbarCodec.shared,
+        FoldingHeaderCodec.shared,
         IconCodec.shared,
         IconButtonCodec.shared,
         ImageCodec.shared,

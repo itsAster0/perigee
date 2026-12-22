@@ -332,7 +332,9 @@ fn provider_fixtures_match_the_rules() {
         serde_json::from_str(&generated["fixtures/providers.json"]).expect("JSON");
     let specs = perigee_builtins::components::components();
     let cases = fixtures["cases"].as_array().expect("cases");
-    assert_eq!(cases.len(), specs.len());
+    // The folding header is only on Android, so not every renderer has to fit it.
+    let shared = |spec: &&ComponentSpec| spec.name.as_ref() != "@perigee/folding-header";
+    assert_eq!(cases.len(), specs.iter().filter(shared).count());
     for case in cases {
         let spec: &ComponentSpec = specs
             .iter()

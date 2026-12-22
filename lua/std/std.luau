@@ -526,6 +526,17 @@ export type ScrollProps = {
 	read [number]: Node,
 }
 
+export type FoldingHeaderProps = {
+	-- Folds away while the content is dragged up.
+	read header: Node,
+	-- What scrolls: a `Scroll`, a `List`, or a `Pager` of them.
+	read body: Node,
+	read returns: Value<("always" | "top")?>?,
+	read snap: Value<boolean?>?,
+	read style: Value<ViewStyle>?,
+	read a11y: A11y?,
+}
+
 export type ListProps = {
 	read estimated_row_height: Value<number?>?,
 	read anchor_key: Value<string?>?,
@@ -1375,6 +1386,39 @@ local function List(props: ListProps?): Node
 	return builtins.List(with_scroller(props))
 end
 
+-- The content is as high as the whole component, so folding the header never resizes it.
+local function FoldingHeader(props: FoldingHeaderProps): Node
+	local given: any = props
+	local copy: any = table.clone(given)
+	copy.header, copy.body = nil, nil
+	if given.header == nil or given.body == nil then
+		owner.raise("invalid_prop", "FoldingHeader needs a header and a body")
+	end
+	local base = { grow = 1, basis = 0, min_height = 0 }
+	local style = given.style
+	if type(style) == "function" then
+		copy.style = function(): any
+			return theme.merge(base, (style :: any)())
+		end
+	else
+		copy.style = theme.merge(base, style)
+	end
+	local folds = has_component("@perigee/folding-header")
+	copy[1] = builtins.View({ style = { shrink = 0 }, given.header })
+	copy[2] = builtins.View({
+		style = if folds
+			then { height = "100%", shrink = 0 }
+			else { grow = 1, basis = 0, min_height = 0 },
+		given.body,
+	} :: any)
+	if folds then
+		return builtins.FoldingHeader(copy)
+	end
+	-- Here the header stays where it is.
+	copy.returns, copy.snap = nil, nil
+	return builtins.View(copy)
+end
+
 local VALID_STACK_SPECS: { [string]: boolean } = {
 	none = true,
 	fast_spatial = true,
@@ -1674,6 +1718,7 @@ return table.freeze({
 	Fab = builtins.Fab,
 	FabMenu = builtins.FabMenu,
 	FloatingToolbar = builtins.FloatingToolbar,
+	FoldingHeader = FoldingHeader,
 	Icon = Icon,
 	IconButton = builtins.IconButton,
 	Image = builtins.Image,

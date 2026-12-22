@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use common::{SURFACE, Stage, controls, env, n, node};
-use perigee_builtins::components::{button, dialog, screen, sheet, stack, tabs, text, view};
+use perigee_builtins::components::{
+    button, dialog, folding_header, screen, scroll, sheet, stack, tabs, text, view,
+};
 use perigee_layout::LayoutFault;
 use perigee_types::env::{ControlMetrics, Metrics};
 use perigee_types::geometry::Edges;
@@ -817,4 +819,32 @@ fn dialog_resolves_child_widths_against_card_content_width_and_caps_at_512dp() {
     assert_eq!(stage.rect(right_btn).0, 256);
     assert_eq!(stage.rect(right_btn).2, 256);
     assert!(stage.rect(body_text).2 <= 512);
+}
+
+/// As `ui.FoldingHeader` builds it: the content is as high as the whole component, whatever the
+/// header needs, so folding never resizes it.
+#[test]
+fn content_below_a_folding_header_is_as_high_as_the_component() {
+    let mut stage = Stage::new(nav_env(400, 800, 1.0));
+    let fills = [
+        (id::GROW, n(1.0)),
+        (id::BASIS, n(0.0)),
+        (id::MIN_HEIGHT, n(0.0)),
+    ];
+    let (folding, header, body, bottom) = stage.build(|txn| {
+        let column = node(txn, SURFACE, view::NAME, &[(id::GROW, n(1.0))]);
+        let folding = node(txn, column, folding_header::NAME, &fills);
+        let header = node(txn, folding, view::NAME, &[(id::SHRINK, n(0.0))]);
+        node(txn, header, view::NAME, &[(id::HEIGHT, n(120.0))]);
+        let full = [(id::HEIGHT, "100%".into()), (id::SHRINK, n(0.0))];
+        let body = node(txn, folding, view::NAME, &full);
+        let list = node(txn, body, scroll::NAME, &fills);
+        node(txn, list, view::NAME, &[(id::HEIGHT, n(3000.0))]);
+        let bottom = node(txn, column, view::NAME, &[(id::HEIGHT, n(100.0))]);
+        (folding, header, body, bottom)
+    });
+    assert_eq!(stage.rect(folding), (0, 0, 400, 700));
+    assert_eq!(stage.rect(header), (0, 0, 400, 120));
+    assert_eq!(stage.rect(body), (0, 120, 400, 700));
+    assert_eq!(stage.rect(bottom), (0, 700, 400, 100));
 }

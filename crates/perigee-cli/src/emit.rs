@@ -1491,7 +1491,11 @@ fn swift_event(out: &mut String, component: &str, event: &EventSpec) {
 
 /// One provider that fits each component, and one for each way that it can fail to fit.
 pub fn provider_fixtures(plugin: &Plugin) -> String {
-    let cases = plugin.components.iter().map(|component| {
+    // Every renderer of the plugin has these. A component can name fewer platforms.
+    let shared = |component: &&Component| {
+        component.platforms.is_empty() || component.platforms == plugin.platforms
+    };
+    let cases = plugin.components.iter().filter(shared).map(|component| {
         let spec = &component.spec;
         let variants = spec.variants.as_ref().and_then(|variants| {
             let Kind::Choice(names) = &spec.prop(variants.prop)?.kind else {
