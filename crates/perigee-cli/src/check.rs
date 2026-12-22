@@ -102,6 +102,8 @@ enum TokenKind {
     Symbol(char),
     /// A quoted string without escapes, as in `require("@perigee/std")`.
     Text(String),
+    /// `==`, `~=`, `<=` or `>=`.
+    Comparison,
     Other,
 }
 
@@ -156,29 +158,8 @@ fn tokenize_luau(source: &str) -> Vec<Token> {
         if b == b'"' || b == b'\'' || b == b'`' {
             let quote = b;
             let start_line = line;
-            i += 1;
-            let start = i;
-            while i < len {
-                let c = bytes[i];
-                if c == b'\\' {
-                    i += 1;
-                    if i < len {
-                        if bytes[i] == b'\n' {
-                            line += 1;
-                        }
-                        i += 1;
-                    }
-                    continue;
-                }
-                if c == b'\n' {
-                    line += 1;
-                }
-                if c == quote {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
+            let start = i + 1;
+            i = string_end(bytes, start, quote, &mut line);
             let text = source.get(start..i.saturating_sub(1)).unwrap_or_default();
             out.push(Token {
                 kind: if quote == b'`' || text.contains('\\') {
@@ -220,7 +201,7 @@ fn tokenize_luau(source: &str) -> Vec<Token> {
         // Multi-char comparison operators so `==`, `~=`, `<=`, `>=` are never mistaken for `=`.
         if matches!(b, b'=' | b'~' | b'<' | b'>') && i + 1 < len && bytes[i + 1] == b'=' {
             out.push(Token {
-                kind: TokenKind::Other,
+                kind: TokenKind::Comparison,
                 line,
             });
             i += 2;
@@ -233,6 +214,45 @@ fn tokenize_luau(source: &str) -> Vec<Token> {
         i += 1;
     }
     out
+}
+
+/// The index after the string whose text begins at `at`.
+fn string_end(bytes: &[u8], mut at: usize, quote: u8, line: &mut usize) -> usize {
+    while let Some(&byte) = bytes.get(at) {
+        at += 1;
+        match byte {
+            b'\\' => {
+                *line += usize::from(bytes.get(at) == Some(&b'\n'));
+                at += 1;
+            }
+            b'\n' => *line += 1,
+            b'{' if quote == b'`' => at = hole_end(bytes, at, line),
+            _ if byte == quote => return at,
+            _ => {}
+        }
+    }
+    bytes.len()
+}
+
+/// The index after the `}` of an expression inside `` `...` ``, which may hold strings itself.
+fn hole_end(bytes: &[u8], mut at: usize, line: &mut usize) -> usize {
+    let mut depth = 1usize;
+    while let Some(&byte) = bytes.get(at) {
+        at += 1;
+        match byte {
+            b'"' | b'\'' | b'`' => at = string_end(bytes, at, byte, line),
+            b'\n' => *line += 1,
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return at;
+                }
+            }
+            _ => {}
+        }
+    }
+    bytes.len()
 }
 
 fn skip_long_bracket(bytes: &[u8], start: usize, line: &mut usize) -> Option<usize> {
@@ -278,6 +298,87 @@ fn is_sym(tok: &Token, ch: char) -> bool {
     matches!(tok.kind, TokenKind::Symbol(c) if c == ch)
 }
 
+/// The open blocks of a piece of code, fed one token after the other.
+#[derive(Default)]
+struct Blocks {
+    open: Vec<Block>,
+    /// The last `then` or `else` was one of an `if` expression, so an expression follows.
+    in_expression: bool,
+}
+
+enum Block {
+    /// Closed by `end`, or `until` for a `repeat`.
+    Statement,
+    If,
+    /// `if a then b else c` as a value. It has no `end`, and its last branch opens nothing.
+    IfExpression,
+}
+
+impl Blocks {
+    fn take(&mut self, tokens: &[Token], at: usize) {
+        let TokenKind::Ident(word) = &tokens[at].kind else {
+            return;
+        };
+        match word.as_str() {
+            // `for` and `while` have a `do`.
+            "function" | "do" | "repeat" => self.open.push(Block::Statement),
+            "if" => self.open.push(if self.starts_expression(tokens, at) {
+                Block::IfExpression
+            } else {
+                Block::If
+            }),
+            "then" => self.in_expression = matches!(self.open.last(), Some(Block::IfExpression)),
+            "else" => {
+                self.in_expression = matches!(self.open.last(), Some(Block::IfExpression));
+                if self.in_expression {
+                    self.open.pop();
+                }
+            }
+            "end" | "until" => {
+                self.open.pop();
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether what stands before `at` still needs a value.
+    fn starts_expression(&self, tokens: &[Token], at: usize) -> bool {
+        let Some(before) = at.checked_sub(1).map(|before| &tokens[before]) else {
+            return false;
+        };
+        match &before.kind {
+            TokenKind::Ident(word) => match word.as_str() {
+                "then" | "else" => self.in_expression,
+                "return" | "and" | "or" | "not" | "in" | "if" | "elseif" | "while" | "until" => {
+                    true
+                }
+                _ => false,
+            },
+            TokenKind::Comparison => true,
+            // `x :: Array<T>` can end the statement before.
+            TokenKind::Symbol('>') => before.line == tokens[at].line,
+            // `...` is a value and `..` needs one.
+            TokenKind::Symbol('.') => {
+                !(at >= 3 && tokens[at - 3..at].iter().all(|t| is_sym(t, '.')))
+            }
+            TokenKind::Symbol(sign) => !matches!(sign, ')' | ']' | '}' | ';' | '?'),
+            TokenKind::Text(_) | TokenKind::Other => false,
+        }
+    }
+}
+
+/// The index after the `end` of the function whose keyword is at `function`.
+fn function_end(tokens: &[Token], function: usize) -> usize {
+    let mut blocks = Blocks::default();
+    for at in function..tokens.len() {
+        blocks.take(tokens, at);
+        if blocks.open.is_empty() {
+            return at + 1;
+        }
+    }
+    tokens.len()
+}
+
 /// Validates literal identifier keys inside `style = { ... }` and `style = function(...) ... return { ... } end`
 /// (plus functions explicitly returning a `*Style` type).
 fn check_style_keys(
@@ -311,7 +412,7 @@ fn check_style_keys(
         if is_ident(&tokens[i], "function")
             && let Some(body_start) = style_typed_function_body_start(&tokens, i)
         {
-            let end = check_style_function_body(file, &tokens, body_start, valid, errors);
+            let end = check_style_function_body(file, &tokens, i, body_start, valid, errors);
             i = end;
             continue;
         }
@@ -423,95 +524,59 @@ fn check_style_function(
             }
         }
     }
-    check_style_function_body(file, tokens, i, valid, errors)
+    check_style_function_body(file, tokens, func_idx, i, valid, errors)
 }
 
+/// Checks the tables that the function at `func_idx` returns itself, not those of functions in it.
 fn check_style_function_body(
     file: &Path,
     tokens: &[Token],
+    func_idx: usize,
     body_start: usize,
     valid: &HashSet<&'static str>,
     errors: &mut Vec<String>,
 ) -> usize {
-    let n = tokens.len();
+    let end = function_end(tokens, func_idx);
     let mut i = body_start;
-    let mut depth = 1usize; // enclosing `function ... end`
-    let mut nested_fn_depth = 0usize;
-    while i < n && depth > 0 {
+    while i < end {
         if is_ident(&tokens[i], "function") {
-            depth += 1;
-            nested_fn_depth += 1;
-            i += 1;
+            i = function_end(tokens, i);
             continue;
         }
-        if is_ident(&tokens[i], "do") {
-            depth += 1;
+        if !is_ident(&tokens[i], "return") {
             i += 1;
             continue;
-        }
-        if is_ident(&tokens[i], "if") {
-            // Only statement `if` opens a block closed by `end`; expression `if ... then ... else ...`
-            // does not have an `end`. Distinguish by checking the previous token: statement `if`
-            // is preceded by a block opener/newline-equivalent keyword or `;`, not `return`/`=`/`(`/`,`/`{`.
-            let is_expr_if = i > 0
-                && (is_ident(&tokens[i - 1], "return")
-                    || is_ident(&tokens[i - 1], "else")
-                    || is_ident(&tokens[i - 1], "elseif")
-                    || is_sym(&tokens[i - 1], '=')
-                    || is_sym(&tokens[i - 1], '(')
-                    || is_sym(&tokens[i - 1], ',')
-                    || is_sym(&tokens[i - 1], '{'));
-            if !is_expr_if {
-                depth += 1;
-            }
-            i += 1;
-            continue;
-        }
-        if is_ident(&tokens[i], "end") {
-            depth -= 1;
-            if nested_fn_depth > 0 && depth == 1 {
-                nested_fn_depth = 0;
-            }
-            i += 1;
-            continue;
-        }
-        if nested_fn_depth == 0 && is_ident(&tokens[i], "return") {
-            let mut j = i + 1;
-            if j < n && is_sym(&tokens[j], '{') {
-                i = check_style_table(file, tokens, j, valid, errors);
-                continue;
-            }
-            // Also support `return if cond then { ... } else { ... }`.
-            if j < n && is_ident(&tokens[j], "if") {
-                let mut parens = 0usize;
-                while j < n {
-                    if is_sym(&tokens[j], '(') {
-                        parens += 1;
-                    } else if is_sym(&tokens[j], ')') {
-                        parens = parens.saturating_sub(1);
-                    } else if parens == 0
-                        && (is_ident(&tokens[j], "then") || is_ident(&tokens[j], "else"))
-                        && j + 1 < n
-                        && is_sym(&tokens[j + 1], '{')
-                    {
-                        j = check_style_table(file, tokens, j + 1, valid, errors);
-                        continue;
-                    } else if parens == 0
-                        && (is_ident(&tokens[j], "end")
-                            || is_ident(&tokens[j], "local")
-                            || is_ident(&tokens[j], "return"))
-                    {
-                        break;
-                    }
-                    j += 1;
-                }
-                i = j;
-                continue;
-            }
         }
         i += 1;
+        if i < end && is_sym(&tokens[i], '{') {
+            i = check_style_table(file, tokens, i, valid, errors);
+        } else if i < end && is_ident(&tokens[i], "if") {
+            // `return if cond then { ... } else { ... }`.
+            let mut parens = 0usize;
+            while i < end {
+                if is_sym(&tokens[i], '(') {
+                    parens += 1;
+                } else if is_sym(&tokens[i], ')') {
+                    parens = parens.saturating_sub(1);
+                } else if parens == 0
+                    && (is_ident(&tokens[i], "then") || is_ident(&tokens[i], "else"))
+                    && i + 1 < end
+                    && is_sym(&tokens[i + 1], '{')
+                {
+                    i = check_style_table(file, tokens, i + 1, valid, errors);
+                    continue;
+                } else if parens == 0
+                    && ["end", "local", "return"]
+                        .iter()
+                        .any(|word| is_ident(&tokens[i], word))
+                {
+                    break;
+                }
+                i += 1;
+            }
+        }
     }
-    i
+    end
 }
 
 /// Checks top-level literal `ident = expr` keys inside the `{ ... }` table starting at `open_brace`.
@@ -554,12 +619,13 @@ fn literal_keys(tokens: &[Token], open_brace: usize) -> (Vec<(&str, usize)>, usi
 fn table_entries(tokens: &[Token], open_brace: usize, mut entry: impl FnMut(usize)) -> usize {
     let mut depth = 0usize;
     let mut starts = false;
-    for (at, token) in tokens.iter().enumerate().skip(open_brace) {
+    let mut at = open_brace;
+    while let Some(token) = tokens.get(at) {
         if starts && !is_sym(token, '}') {
             entry(at);
         }
         starts = false;
-        match token.kind {
+        match &token.kind {
             TokenKind::Symbol('{' | '(' | '[') => {
                 depth += 1;
                 starts = at == open_brace;
@@ -571,8 +637,14 @@ fn table_entries(tokens: &[Token], open_brace: usize, mut entry: impl FnMut(usiz
                 }
             }
             TokenKind::Symbol(',' | ';') => starts = depth == 1,
+            // The commas and semicolons of its statements separate no entries.
+            TokenKind::Ident(word) if word == "function" => {
+                at = function_end(tokens, at);
+                continue;
+            }
             _ => {}
         }
+        at += 1;
     }
     tokens.len()
 }
@@ -779,6 +851,90 @@ fn check_component_props(
                     file.display()
                 ));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys(source: &str) -> Vec<String> {
+        let tokens = tokenize_luau(source);
+        let (keys, end) = literal_keys(&tokens, 0);
+        assert_eq!(end, tokens.len(), "{source}");
+        keys.into_iter().map(|(key, _)| key.to_owned()).collect()
+    }
+
+    /// Each body once hid or invented an entry, or could.
+    #[test]
+    fn a_function_body_adds_no_keys_and_hides_none_after_it() {
+        let bodies = [
+            "local a, b = 1, 2",
+            "a, b = b, a",
+            "a = 1; b = 2; return a",
+            "do local a, b = 1, 2 end a, b = b, a",
+            "for i, v in t do a, b = b, a end a, b = 1, 2",
+            "for i = 1, 3 do a, b = b, a end",
+            "while x do a, b = b, a end a, b = 1, 2",
+            "repeat a, b = b, a until if x then y else z a, b = 1, 2",
+            "if x then a, b = b, a elseif y then a, b = 1, 2 else a, b = 3, 4 end a, b = 1, 2",
+            "if x then if y then a, b = b, a end end a, b = 1, 2",
+            "if x then else if y then a, b = b, a end end a, b = 1, 2",
+            "local a, b = if x then 1 else 2, 3 a, b = b, a",
+            "local a = if x then if y then 1 else 2 elseif z then 3 else if w then 4 else 5 a, b = 1, 2",
+            "if x then local a = if y then 1 else 2 else a, b = 1, 2 end a, b = 1, 2",
+            "if if x then y else z then a, b = 1, 2 end a, b = 1, 2",
+            "local a = x and if y then 1 else 2 local c = x == if y then 1 else 2 a, b = 1, 2",
+            "local a = `n` .. if y then 1 else 2 a, b = 1, 2",
+            "local a = 1 + if y then 1 else 2 a, b = 1, 2",
+            "local a = ... if y then a, b = 1, 2 end a, b = 1, 2",
+            "local a = x :: Array<T>\nif y then a, b = 1, 2 end a, b = 1, 2",
+            "local a = 'x' if y then a, b = 1, 2 end a, b = 1, 2",
+            "local function f() a, b = 1, 2 end a, b = 1, 2",
+            "g(function() a, b = 1, 2 end, function() end) a, b = 1, 2",
+            "return function() a, b = 1, 2 end",
+            "return { a = 1, b = 2 }",
+            "local a = `{f(`end {x}`)} end` a, b = 1, 2",
+            "local a = 'end' --[[ end ]] a, b = 1, 2 -- end\n",
+        ];
+        for body in bodies {
+            for (open, close) in [("", ""), ("(", ")()")] {
+                let source =
+                    format!("{{ first = {open}function(p, q) {body} end{close}, last = 1 }}");
+                assert_eq!(keys(&source), ["first", "last"], "{source}");
+            }
+        }
+    }
+
+    /// Real code has more forms than the test above.
+    #[test]
+    fn the_blocks_of_every_shipped_file_are_balanced() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        for folder in ["lua", "samples/cards/lua", "samples/tracker/lua"] {
+            sources(&root.join(folder), &mut files).expect("a folder");
+        }
+        assert!(files.len() > 20);
+        for file in files {
+            let tokens = tokenize_luau(&fs::read_to_string(&file).expect("a file"));
+            let mut blocks = Blocks::default();
+            for at in 0..tokens.len() {
+                let word = |name| is_ident(&tokens[at], name);
+                let closes = word("end") || word("until");
+                assert!(
+                    !closes || matches!(blocks.open.last(), Some(Block::Statement | Block::If)),
+                    "{}:{}: nothing to end",
+                    file.display(),
+                    tokens[at].line
+                );
+                blocks.take(&tokens, at);
+            }
+            assert!(
+                blocks.open.is_empty(),
+                "{}: a block is open",
+                file.display()
+            );
         }
     }
 }

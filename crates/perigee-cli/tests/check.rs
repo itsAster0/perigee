@@ -116,6 +116,21 @@ return {
 	ui.Web({ url = "https://example.com", load_timeout_ms = 0 }),
 	ui.Text({ text = "a", nope = 1 } :: any),
 	ui.Catch({ render = node, fallback = node }),
+	ui.Show({
+		when = yes,
+		render = function(): ui.Node
+			local a, b = 1, 2
+			a, b = b, a
+			return ui.Text({ text = tostring(a + b) })
+		end,
+		later = 1,
+	}),
+	ui.View({
+		style = function(): ui.ViewStyle
+			local a, b = 1, if yes() then 2 else 3
+			return { gap = a + b }
+		end,
+	}),
 }
 "#,
     );
@@ -127,8 +142,9 @@ return {
         ":19: Button has no prop `labl`",
         ":21: For has no prop `extra`",
         ":23: Badge has no prop `nope`",
+        ":34: Show has no prop `later`",
     ] {
         assert!(err.contains(expected), "expected {expected} in: {err}");
     }
-    assert_eq!(err.matches("has no prop").count(), 4, "{err}");
+    assert_eq!(err.matches("has no prop").count(), 5, "{err}");
 }
