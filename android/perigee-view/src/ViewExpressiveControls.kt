@@ -29,6 +29,7 @@ import dev.perigee.builtins.generated.LoadingIndicatorCodec
 import dev.perigee.builtins.generated.LoadingIndicatorProps
 import dev.perigee.builtins.generated.ProgressCodec
 import dev.perigee.builtins.generated.ProgressProps
+import dev.perigee.builtins.generated.ProgressShape
 import dev.perigee.builtins.generated.ProgressVariant
 import dev.perigee.builtins.generated.SegmentedCodec
 import dev.perigee.builtins.generated.SegmentedProps
@@ -36,6 +37,7 @@ import dev.perigee.builtins.generated.SplitButtonCodec
 import dev.perigee.builtins.generated.SplitButtonProps
 import dev.perigee.builtins.generated.SplitButtonVariant
 import android.graphics.Path
+import android.graphics.PathMeasure
 import kotlin.math.PI
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -339,8 +341,11 @@ open class PerigeeProgressView(context: Context) : View(context) {
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
     }
     private val rectF = RectF()
+    protected val progressShapePath = Path()
+    protected val progressSegmentPath = Path()
 
     open fun bindProgress(node: ViewNodeScope<ProgressProps>) {
         props = node.props
@@ -497,6 +502,25 @@ open class PerigeeProgressView(context: Context) : View(context) {
     protected open fun drawCircular(canvas: Canvas, w: Float, h: Float, activeColor: Int, trackColor: Int) {
         val minDim = min(w, h)
         val strokeW = resolvedCircularStrokePx(4f, minDim)
+        val shapeKind = progressShapeToShapeKind(props.shape)
+        if (shapeKind != null && drawShapedCircularProgress(
+                canvas = canvas,
+                w = w,
+                h = h,
+                strokeW = strokeW,
+                shapeKind = shapeKind,
+                activeColor = activeColor,
+                trackColor = trackColor,
+                value = props.value,
+                shownFraction = shownFraction,
+                indeterminatePhase = indeterminatePhase,
+                paint = strokePaint,
+                shapePath = progressShapePath,
+                segmentPath = progressSegmentPath,
+            )
+        ) {
+            return
+        }
         val diameter = (minDim - strokeW).coerceAtLeast(1f)
         val left = (w - diameter) / 2f
         val top = (h - diameter) / 2f
@@ -519,6 +543,85 @@ open class PerigeeProgressView(context: Context) : View(context) {
             canvas.drawArc(rectF, startAngle, sweepAngle, false, strokePaint)
         }
     }
+}
+
+internal fun progressShapeToShapeKind(shape: ProgressShape): dev.perigee.api.ShapeKind? = when (shape) {
+    ProgressShape.Circle -> null
+    ProgressShape.Pill -> dev.perigee.api.ShapeKind.Pill
+    ProgressShape.Cookie12 -> dev.perigee.api.ShapeKind.Cookie12
+    ProgressShape.Cookie9 -> dev.perigee.api.ShapeKind.Cookie9
+    ProgressShape.Cookie7 -> dev.perigee.api.ShapeKind.Cookie7
+    ProgressShape.Cookie6 -> dev.perigee.api.ShapeKind.Cookie6
+    ProgressShape.Cookie4 -> dev.perigee.api.ShapeKind.Cookie4
+    ProgressShape.Sunny -> dev.perigee.api.ShapeKind.Sunny
+    ProgressShape.Clover4 -> dev.perigee.api.ShapeKind.Clover4
+    ProgressShape.Clover8 -> dev.perigee.api.ShapeKind.Clover8
+    ProgressShape.SoftBurst -> dev.perigee.api.ShapeKind.SoftBurst
+    ProgressShape.Oval -> dev.perigee.api.ShapeKind.Oval
+    ProgressShape.Diamond -> dev.perigee.api.ShapeKind.Diamond
+    ProgressShape.Pentagon -> dev.perigee.api.ShapeKind.Pentagon
+    ProgressShape.Gem -> dev.perigee.api.ShapeKind.Gem
+    ProgressShape.Flower -> dev.perigee.api.ShapeKind.Flower
+    ProgressShape.Burst -> dev.perigee.api.ShapeKind.Burst
+    ProgressShape.Heart -> dev.perigee.api.ShapeKind.Heart
+}
+
+/**
+ * Draws a circular progress indicator following an organic M3 shape outline via [PathMeasure].
+ * Returns `false` if the shape path could not be built (caller falls back to a circle).
+ */
+internal fun drawShapedCircularProgress(
+    canvas: Canvas,
+    w: Float,
+    h: Float,
+    strokeW: Float,
+    shapeKind: dev.perigee.api.ShapeKind,
+    activeColor: Int,
+    trackColor: Int,
+    value: Double?,
+    shownFraction: Float,
+    indeterminatePhase: Float,
+    paint: Paint,
+    shapePath: Path,
+    segmentPath: Path,
+): Boolean {
+    val minDim = min(w, h)
+    val box = (minDim - strokeW).coerceAtLeast(1f)
+    val left = (w - box) * 0.5f
+    val top = (h - box) * 0.5f
+    if (!Material3ExpressiveShapes.buildOrganicShapePath(shapeKind, left, top, box, box, shapePath)) {
+        return false
+    }
+    val measure = PathMeasure(shapePath, false)
+    val totalLen = measure.length
+    if (totalLen <= 0.5f) return false
+
+    paint.strokeWidth = strokeW
+    paint.color = trackColor
+    canvas.drawPath(shapePath, paint)
+
+    val startDist: Float
+    val segLen: Float
+    if (value != null) {
+        startDist = 0f
+        segLen = totalLen * shownFraction.coerceIn(0f, 1f)
+    } else {
+        startDist = (indeterminatePhase % 1f).let { if (it < 0f) it + 1f else it } * totalLen
+        segLen = totalLen * (0.18f + 0.45f * sin(indeterminatePhase * PI).toFloat()).coerceIn(0.08f, 0.85f)
+    }
+    if (segLen <= 0.5f) return true
+
+    paint.color = activeColor
+    segmentPath.reset()
+    val endDist = startDist + segLen
+    if (endDist <= totalLen) {
+        measure.getSegment(startDist, endDist, segmentPath, true)
+    } else {
+        measure.getSegment(startDist, totalLen, segmentPath, true)
+        measure.getSegment(0f, endDist - totalLen, segmentPath, true)
+    }
+    canvas.drawPath(segmentPath, paint)
+    return true
 }
 
 internal object ViewProgressBinding : ViewComponentBinding<ProgressProps> {

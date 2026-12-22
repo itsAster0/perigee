@@ -212,7 +212,8 @@ public enum PerigeeIcons {
         svgPathData: String,
         filled: Bool = false,
         pointSize: CGFloat = 20,
-        viewBoxSize: CGFloat = 24
+        viewBoxSize: CGFloat = 24,
+        fillOpacity: CGFloat = 0
     ) -> UIImage? {
         let trimmed = svgPathData.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -241,12 +242,18 @@ public enum PerigeeIcons {
             viewBoxSize: viewBoxSize,
             pointSize: pointSize,
             filled: filled && !fillOnly,
-            fillOnly: fillOnly
+            fillOnly: fillOnly,
+            fillOpacity: fillOpacity
         )
     }
 
     @MainActor
-    public static func uiImage(named raw: String, filled: Bool = false, pointSize: CGFloat = 20) -> UIImage? {
+    public static func uiImage(
+        named raw: String,
+        filled: Bool = false,
+        pointSize: CGFloat = 20,
+        fillOpacity: CGFloat = 0
+    ) -> UIImage? {
         let key = canonicalName(raw)
         customLock.lock()
         let custom = customIcons[key]
@@ -258,12 +265,13 @@ public enum PerigeeIcons {
                 viewBoxSize: custom.viewBoxSize,
                 pointSize: pointSize,
                 filled: filled,
-                fillOnly: custom.fillOnly
+                fillOnly: custom.fillOnly,
+                fillOpacity: fillOpacity
             ) {
                 return img
             }
         }
-        if let img = builtinImage(key, filled: filled, pointSize: pointSize) { return img }
+        if let img = builtinImage(key, filled: filled, pointSize: pointSize, fillOpacity: fillOpacity) { return img }
         let config = UIImage.SymbolConfiguration(pointSize: pointSize, weight: filled ? .semibold : .regular)
         if let mapped = sfSymbolName(for: raw, filled: filled),
            let img = UIImage(systemName: mapped, withConfiguration: config)
@@ -276,13 +284,26 @@ public enum PerigeeIcons {
     @MainActor private static let builtinImages = NSCache<NSString, UIImage>()
 
     @MainActor
-    private static func builtinImage(_ key: String, filled: Bool, pointSize: CGFloat) -> UIImage? {
+    private static func builtinImage(
+        _ key: String,
+        filled: Bool,
+        pointSize: CGFloat,
+        fillOpacity: CGFloat = 0
+    ) -> UIImage? {
         guard let outline = LucideIcons.paths[key] else { return nil }
         // An icon without filled areas keeps its outline when selected.
         let fills = filled ? LucideIcons.fills[key] ?? [] : []
-        let cacheKey = "\(key)|\(!fills.isEmpty)|\(pointSize)" as NSString
+        let clampedOpacity = max(0, min(1, fillOpacity))
+        let opKey = Int((clampedOpacity * 1000).rounded())
+        let cacheKey = "\(key)|\(!fills.isEmpty)|\(pointSize)|\(opKey)" as NSString
         if let cached = builtinImages.object(forKey: cacheKey) { return cached }
-        let image = renderSvgIcon(outline: outline, fills: fills, viewBoxSize: 24, pointSize: pointSize)
+        let image = renderSvgIcon(
+            outline: outline,
+            fills: fills,
+            viewBoxSize: 24,
+            pointSize: pointSize,
+            fillOpacity: clampedOpacity
+        )
         if let image { builtinImages.setObject(image, forKey: cacheKey) }
         return image
     }
@@ -298,7 +319,8 @@ public enum PerigeeIcons {
         viewBoxSize: CGFloat,
         pointSize: CGFloat,
         filled: Bool = false,
-        fillOnly: Bool = false
+        fillOnly: Bool = false,
+        fillOpacity: CGFloat = 0
     ) -> UIImage? {
         let side = max(8, pointSize)
         func combined(_ elements: [String], scale: CGFloat) -> CGPath {
@@ -308,6 +330,7 @@ public enum PerigeeIcons {
         }
         let path = combined(outline, scale: side / max(1, viewBoxSize))
         if path.isEmpty { return nil }
+        let clampedFillOpacity = max(0, min(1, fillOpacity))
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side))
         let img = renderer.image { ctx in
             let cg = ctx.cgContext
@@ -315,6 +338,11 @@ public enum PerigeeIcons {
                 cg.setFillColor(UIColor.black.withAlphaComponent(CGFloat(fill.alpha)).cgColor)
                 cg.addPath(combined(fill.paths, scale: side / 24))
                 cg.fillPath(using: .evenOdd)
+            }
+            if clampedFillOpacity > 0 && !filled && !fillOnly {
+                cg.setFillColor(UIColor.black.withAlphaComponent(clampedFillOpacity).cgColor)
+                cg.addPath(path)
+                cg.fillPath()
             }
             cg.setStrokeColor(UIColor.black.cgColor)
             cg.setFillColor(UIColor.black.cgColor)
@@ -378,10 +406,11 @@ public final class PerigeeIconView: UIView {
         displayScale = node.surroundings?.displayScale ?? 1.0
         alpha = CGFloat(max(0, min(1, shared.opacity)))
         let size = CGFloat(max(8, min(256, props.size))) * displayScale
+        let fillOpacity = CGFloat(max(0, min(1, props.fillOpacity)))
         let inlineImage = !props.path.isEmpty
-            ? PerigeeIcons.uiImage(svgPathData: props.path, filled: props.filled, pointSize: size)
+            ? PerigeeIcons.uiImage(svgPathData: props.path, filled: props.filled, pointSize: size, fillOpacity: fillOpacity)
             : nil
-        if let img = inlineImage ?? PerigeeIcons.uiImage(named: props.name, filled: props.filled, pointSize: size) {
+        if let img = inlineImage ?? PerigeeIcons.uiImage(named: props.name, filled: props.filled, pointSize: size, fillOpacity: fillOpacity) {
             imageView.image = img
             imageView.isHidden = false
             fallbackLabel.isHidden = true

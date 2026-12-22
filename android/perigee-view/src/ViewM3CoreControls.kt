@@ -110,6 +110,7 @@ open class PerigeeIconView(context: Context) : View(context) {
         val color = props.color?.let(themeScope::resolve) ?: themeScope.resolve(ColorRole.Surface, ColorPart.Ink)
         val requestedPx = (props.size.toFloat() * hostDensity).coerceAtLeast(8f)
         val drawSize = min(requestedPx, min(w, h))
+        val fillOpacity = props.fillOpacity.toFloat().coerceIn(0f, 1f)
         if (props.path.isNotBlank()) {
             ViewVectorIcons.drawSvgPath(
                 canvas = canvas,
@@ -121,6 +122,7 @@ open class PerigeeIconView(context: Context) : View(context) {
                 filled = props.filled,
                 paint = paint,
                 path = path,
+                fillOpacity = fillOpacity,
             )
             return
         }
@@ -135,6 +137,7 @@ open class PerigeeIconView(context: Context) : View(context) {
             paint = paint,
             textPaint = textPaint,
             path = path,
+            fillOpacity = fillOpacity,
         )
     }
 }

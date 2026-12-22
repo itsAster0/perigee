@@ -465,6 +465,8 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
 
     private let lock = NSLock()
     private var traitCollection: UITraitCollection
+    /// Optional custom bundled font family name applied to all text roles and native text inputs.
+    public let fontFamily: String?
     private var baseDensity: Double? = nil
     private var hasRegisteredGeneration: Bool = false
     private var generationOrder: [Int32] = []
@@ -495,10 +497,34 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
 
     public init(
         traitCollection: UITraitCollection = UITraitCollection(preferredContentSizeCategory: .large),
-        cacheCapacity: Int = 512
+        cacheCapacity: Int = 512,
+        fontFamily: String? = nil
     ) {
         self.traitCollection = traitCollection
+        self.fontFamily = fontFamily
         self.cache = TextLayoutCache(capacity: cacheCapacity)
+    }
+
+    /// Resolves a UIKit `UIFont` for native controls (e.g. `TextInput`) matching the active theme
+    /// font family, role, weight, and font scale.
+    public func resolvedControlFont(
+        role: PerigeeAPI.TextRole = .body,
+        size: Double? = 16,
+        weight: UInt16? = 400,
+        fontScale: Double = 1.0
+    ) -> UIFont {
+        lock.lock()
+        let traits = traitCollection
+        lock.unlock()
+        return resolveFont(
+            role: role,
+            size: size,
+            weight: weight,
+            italic: false,
+            fontScale: fontScale,
+            traits: traits,
+            tabularNums: false
+        )
     }
 
     /// Number of currently retained metrics generations (bounded by `maxRetainedGenerations`).
@@ -1556,7 +1582,25 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         }
 
         var font: UIFont
-        if let weight {
+        if let family = fontFamily, !family.isEmpty {
+            let resolvedWeight = weight.map(uiFontWeight(from:))
+                ?? ((role == .title || role == .headline || role == .display) ? .semibold : .regular)
+            var attrs: [UIFontDescriptor.AttributeName: Any] = [.family: family]
+            attrs[.traits] = [UIFontDescriptor.TraitKey.weight: resolvedWeight]
+            let desc = UIFontDescriptor(fontAttributes: attrs)
+            let custom = UIFont(descriptor: desc, size: pointSize)
+            if custom.familyName.caseInsensitiveCompare(family) == .orderedSame
+                || UIFont.fontNames(forFamilyName: family).contains(custom.fontName)
+            {
+                font = custom
+            } else if let firstName = UIFont.fontNames(forFamilyName: family).first,
+                      let named = UIFont(name: firstName, size: pointSize)
+            {
+                font = named
+            } else {
+                font = UIFont.systemFont(ofSize: pointSize, weight: resolvedWeight)
+            }
+        } else if let weight {
             font = UIFont.systemFont(ofSize: pointSize, weight: uiFontWeight(from: weight))
         } else if size != nil {
             let defaultWeight: UIFont.Weight = (role == .title || role == .headline || role == .display) ? .semibold : .regular

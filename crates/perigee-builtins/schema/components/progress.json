@@ -19,6 +19,35 @@
     { "id": 7, "name": "threshold", "type": { "number": { "min": 0, "max": 1 } }, "effect": "paint", "doc": "Optional 0..1 target threshold marker drawn across linear progress bars." },
     { "id": 8, "name": "track_color", "type": "color", "effect": "paint", "doc": "Optional custom track background colour for linear and circular indicators." },
     { "id": 9, "name": "stroke_width", "type": { "number": { "min": 1, "max": 32 } }, "effect": "paint", "doc": "Optional stroke thickness in dp for circular and linear progress indicators." },
-    { "id": 10, "name": "animate", "type": "bool", "default": true, "effect": "paint", "doc": "Smoothly animate determinate progress changes with M3 Expressive motion." }
+    { "id": 10, "name": "animate", "type": "bool", "default": true, "effect": "paint", "doc": "Smoothly animate determinate progress changes with M3 Expressive motion." },
+    {
+      "id": 11,
+      "name": "shape",
+      "type": {
+        "choice": [
+          "circle",
+          "pill",
+          "cookie12",
+          "cookie9",
+          "cookie7",
+          "cookie6",
+          "cookie4",
+          "sunny",
+          "clover4",
+          "clover8",
+          "soft_burst",
+          "oval",
+          "diamond",
+          "pentagon",
+          "gem",
+          "flower",
+          "burst",
+          "heart"
+        ]
+      },
+      "default": "circle",
+      "effect": "paint",
+      "doc": "Optional organic shape outline followed by circular progress rings."
+    }
   ]
 }

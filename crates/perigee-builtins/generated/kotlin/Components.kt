@@ -673,12 +673,13 @@ public data class IconProps(
     val filled: Boolean = false,
     val label: String? = null,
     val path: String = "",
+    val fillOpacity: Double = 0.0,
 )
 
 public object IconCodec : ComponentCodec<IconProps> {
     override val name: String = "@perigee/icon"
     override val version: String = "1.0"
-    override val fingerprint: Long = 394442623368692580L
+    override val fingerprint: Long = 4337873783545680576L
     override val initial: IconProps = IconProps()
 
     override fun set(props: IconProps, id: Int, value: PropValue): IconProps = when (id) {
@@ -688,6 +689,7 @@ public object IconCodec : ComponentCodec<IconProps> {
         4 -> props.copy(filled = value.bool())
         5 -> props.copy(label = value.string())
         6 -> props.copy(path = value.string())
+        7 -> props.copy(fillOpacity = value.number())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -698,6 +700,7 @@ public object IconCodec : ComponentCodec<IconProps> {
         4 -> props.copy(filled = initial.filled)
         5 -> props.copy(label = initial.label)
         6 -> props.copy(path = initial.path)
+        7 -> props.copy(fillOpacity = initial.fillOpacity)
         else -> throw UnknownPropException(name, id)
     }
 }
@@ -1217,6 +1220,8 @@ public object PickerCodec : ComponentCodec<PickerProps> {
 
 public enum class ProgressVariant { Linear, Circular }
 
+public enum class ProgressShape { Circle, Pill, Cookie12, Cookie9, Cookie7, Cookie6, Cookie4, Sunny, Clover4, Clover8, SoftBurst, Oval, Diamond, Pentagon, Gem, Flower, Burst, Heart }
+
 /** A native determinate or indeterminate linear or circular progress indicator. */
 public data class ProgressProps(
     val value: Double? = null,
@@ -1229,12 +1234,13 @@ public data class ProgressProps(
     val trackColor: ColorValue? = null,
     val strokeWidth: Double? = null,
     val animate: Boolean = true,
+    val shape: ProgressShape = ProgressShape.Circle,
 )
 
 public object ProgressCodec : ComponentCodec<ProgressProps> {
     override val name: String = "@perigee/progress"
     override val version: String = "1.0"
-    override val fingerprint: Long = 5522409295926637757L
+    override val fingerprint: Long = 6524393277803094204L
     override val initial: ProgressProps = ProgressProps()
 
     override fun set(props: ProgressProps, id: Int, value: PropValue): ProgressProps = when (id) {
@@ -1248,6 +1254,7 @@ public object ProgressCodec : ComponentCodec<ProgressProps> {
         8 -> props.copy(trackColor = value.color())
         9 -> props.copy(strokeWidth = value.number())
         10 -> props.copy(animate = value.bool())
+        11 -> props.copy(shape = value.choice(ProgressShape.entries))
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1262,6 +1269,7 @@ public object ProgressCodec : ComponentCodec<ProgressProps> {
         8 -> props.copy(trackColor = initial.trackColor)
         9 -> props.copy(strokeWidth = initial.strokeWidth)
         10 -> props.copy(animate = initial.animate)
+        11 -> props.copy(shape = initial.shape)
         else -> throw UnknownPropException(name, id)
     }
 }

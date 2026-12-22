@@ -1237,6 +1237,8 @@ export type IconProps = {
 	read label: component.Value<string?>?,
 	-- Optional inline SVG path data (24x24 viewBox) for pack-defined vector icons.
 	read path: component.Value<string?>?,
+	-- Optional 0..1 translucent fill opacity painted beneath the icon stroke for two-tone line icons.
+	read fill_opacity: component.Value<number?>?,
 	read style: component.Value<IconStyle>?,
 	read a11y: component.Value<A11y>?,
 }
@@ -2315,6 +2317,8 @@ export type ProgressProps = {
 	read stroke_width: component.Value<number?>?,
 	-- Smoothly animate determinate progress changes with M3 Expressive motion.
 	read animate: component.Value<boolean?>?,
+	-- Optional organic shape outline followed by circular progress rings.
+	read shape: component.Value<("circle" | "pill" | "cookie12" | "cookie9" | "cookie7" | "cookie6" | "cookie4" | "sunny" | "clover4" | "clover8" | "soft_burst" | "oval" | "diamond" | "pentagon" | "gem" | "flower" | "burst" | "heart")?>?,
 	read style: component.Value<ProgressStyle>?,
 	read a11y: component.Value<A11y>?,
 }
@@ -4139,7 +4143,7 @@ return table.freeze({
 	}) :: (FloatingToolbarProps) -> component.Node,
 	Icon = component.define({
 		name = "@perigee/icon",
-		fingerprint = "05795779e22a0364",
+		fingerprint = "3c3339391cb852c0",
 		children = "none",
 		props = {
 			name = { 1 },
@@ -4148,6 +4152,7 @@ return table.freeze({
 			filled = { 4 },
 			label = { 5 },
 			path = { 6 },
+			fill_opacity = { 7 },
 		},
 		required = { "name" },
 		style = _style_0,
@@ -4362,7 +4367,7 @@ return table.freeze({
 	}) :: (PickerProps) -> component.Node,
 	Progress = component.define({
 		name = "@perigee/progress",
-		fingerprint = "4ca389fee405b4bd",
+		fingerprint = "5a8b4d1e526660bc",
 		children = "none",
 		props = {
 			value = { 1 },
@@ -4375,6 +4380,7 @@ return table.freeze({
 			track_color = { 8 },
 			stroke_width = { 9 },
 			animate = { 10 },
+			shape = { 11 },
 		},
 		required = {  },
 		style = _style_0,

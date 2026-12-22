@@ -1913,6 +1913,25 @@ class Material3ProgressView(context: Context) : PerigeeProgressView(context) {
     override fun drawCircular(canvas: Canvas, w: Float, h: Float, activeColor: Int, trackColor: Int) {
         val minDim = min(w, h)
         val strokeW = resolvedCircularStrokePx(Material3WavyPath.STROKE_WIDTH_DP, minDim).coerceAtLeast(2f)
+        val shapeKind = progressShapeToShapeKind(props.shape)
+        if (shapeKind != null && drawShapedCircularProgress(
+                canvas = canvas,
+                w = w,
+                h = h,
+                strokeW = strokeW,
+                shapeKind = shapeKind,
+                activeColor = activeColor,
+                trackColor = trackColor,
+                value = props.value,
+                shownFraction = shownFraction,
+                indeterminatePhase = indeterminatePhase,
+                paint = m3StrokePaint,
+                shapePath = progressShapePath,
+                segmentPath = progressSegmentPath,
+            )
+        ) {
+            return
+        }
         val waveAmp = if (props.wavy) (Material3WavyPath.CIRCULAR_AMPLITUDE_DP * hostDensity).coerceAtMost(minDim * 0.08f) else 0f
         val radius = ((minDim - strokeW) / 2f - waveAmp).coerceAtLeast(1f)
         val cx = w / 2f

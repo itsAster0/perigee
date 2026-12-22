@@ -653,12 +653,13 @@ pub mod icon {
     pub const FILLED: PropId = PropId(4);
     pub const LABEL: PropId = PropId(5);
     pub const PATH: PropId = PropId(6);
+    pub const FILL_OPACITY: PropId = PropId(7);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x05795779e22a0364,
+            fingerprint: 0x3c3339391cb852c0,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "name", Kind::Str).required().paint(),
@@ -667,6 +668,7 @@ pub mod icon {
                 PropSpec::new(4, "filled", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(5, "label", Kind::Str).paint(),
                 PropSpec::new(6, "path", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(7, "fill_opacity", Kind::Number { min: 0.0, max: 1.0 }).paint().default(PropValue::Number(0.0)),
             ],
             events: vec![
             ],
@@ -1202,12 +1204,13 @@ pub mod progress {
     pub const TRACK_COLOR: PropId = PropId(8);
     pub const STROKE_WIDTH: PropId = PropId(9);
     pub const ANIMATE: PropId = PropId(10);
+    pub const SHAPE: PropId = PropId(11);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x4ca389fee405b4bd,
+            fingerprint: 0x5a8b4d1e526660bc,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "value", Kind::Number { min: f64::MIN, max: f64::MAX }).paint(),
@@ -1220,6 +1223,7 @@ pub mod progress {
                 PropSpec::new(8, "track_color", Kind::Color).paint(),
                 PropSpec::new(9, "stroke_width", Kind::Number { min: 1.0, max: 32.0 }).paint(),
                 PropSpec::new(10, "animate", Kind::Bool).paint().default(PropValue::Bool(true)),
+                PropSpec::new(11, "shape", Kind::Choice(vec!["circle".into(), "pill".into(), "cookie12".into(), "cookie9".into(), "cookie7".into(), "cookie6".into(), "cookie4".into(), "sunny".into(), "clover4".into(), "clover8".into(), "soft_burst".into(), "oval".into(), "diamond".into(), "pentagon".into(), "gem".into(), "flower".into(), "burst".into(), "heart".into()])).paint().default(PropValue::Choice(0)),
             ],
             events: vec![
             ],

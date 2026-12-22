@@ -2782,5 +2782,11 @@ class ViewRendererTest {
         assertFalse(rapid.applyProgrammatic("ABCDEFGH", editSeq = 0))
         assertTrue(rapid.applyProgrammatic("", editSeq = 0))
         assertEquals("", rapid.text)
+
+        // Progress circular shape outline mapping covers all organic M3E shapes and returns null for plain Circle.
+        assertNull(progressShapeToShapeKind(dev.perigee.builtins.generated.ProgressShape.Circle))
+        assertEquals(dev.perigee.api.ShapeKind.Cookie9, progressShapeToShapeKind(dev.perigee.builtins.generated.ProgressShape.Cookie9))
+        assertEquals(dev.perigee.api.ShapeKind.Cookie12, progressShapeToShapeKind(dev.perigee.builtins.generated.ProgressShape.Cookie12))
+        assertEquals(dev.perigee.api.ShapeKind.Heart, progressShapeToShapeKind(dev.perigee.builtins.generated.ProgressShape.Heart))
     }
 }

@@ -621,6 +621,7 @@ internal object ViewVectorIcons {
         paint: Paint,
         path: Path,
         viewBoxSize: Float = 24f,
+        fillOpacity: Float = 0f,
     ) {
         if (sizePx <= 0f || svgPathData.isBlank()) return
         val (chosenData, fillOnly) = splitInlineSvgPath(svgPathData, filled)
@@ -628,8 +629,28 @@ internal object ViewVectorIcons {
         if (inlinePathCache.size > 256) inlinePathCache.clear()
         val cmds = inlinePathCache.getOrPut(chosenData) { parseSvgPathCommands(chosenData) }
         if (cmds.isEmpty()) return
+        val ox = cx - sizePx * 0.5f
+        val oy = cy - sizePx * 0.5f
         prepareStroke(paint, color, sizePx)
-        buildPath(path, cmds, cx - sizePx * 0.5f, cy - sizePx * 0.5f, sizePx / viewBoxSize.coerceAtLeast(1f))
+        buildPath(path, cmds, ox, oy, sizePx / viewBoxSize.coerceAtLeast(1f))
+        val clampedFillOpacity = fillOpacity.coerceIn(0f, 1f)
+        if (clampedFillOpacity > 0f && !filled && !fillOnly) {
+            val opaque = color or (0xFF shl 24)
+            val layer = if (color != opaque) {
+                canvas.saveLayerAlpha(ox, oy, ox + sizePx, oy + sizePx, color ushr 24)
+            } else {
+                null
+            }
+            val ink = if (layer != null) opaque else color
+            paint.style = Paint.Style.FILL
+            paint.color = argbWithAlpha(ink, clampedFillOpacity)
+            canvas.drawPath(path, paint)
+            paint.style = Paint.Style.STROKE
+            paint.color = ink
+            canvas.drawPath(path, paint)
+            layer?.let(canvas::restoreToCount)
+            return
+        }
         paint.style = when {
             fillOnly -> Paint.Style.FILL
             filled -> Paint.Style.FILL_AND_STROKE
@@ -650,17 +671,36 @@ internal object ViewVectorIcons {
         paint: Paint,
         textPaint: TextPaint,
         path: Path,
+        fillOpacity: Float = 0f,
     ) {
         if (sizePx <= 0f) return
         val key = canonicalName(name)
         val ox = cx - sizePx * 0.5f
         val oy = cy - sizePx * 0.5f
+        val clampedFillOpacity = fillOpacity.coerceIn(0f, 1f)
         prepareStroke(paint, color, sizePx)
 
         // App icons take precedence over built-ins.
         customIcons[key]?.let { custom ->
             val cmds = if (filled && custom.filledCommands != null) custom.filledCommands else custom.commands
             buildPath(path, cmds, ox, oy, sizePx / custom.viewBoxSize)
+            if (clampedFillOpacity > 0f && !filled && !custom.fillOnly) {
+                val opaque = color or (0xFF shl 24)
+                val layer = if (color != opaque) {
+                    canvas.saveLayerAlpha(ox, oy, ox + sizePx, oy + sizePx, color ushr 24)
+                } else {
+                    null
+                }
+                val ink = if (layer != null) opaque else color
+                paint.style = Paint.Style.FILL
+                paint.color = argbWithAlpha(ink, clampedFillOpacity)
+                canvas.drawPath(path, paint)
+                paint.style = Paint.Style.STROKE
+                paint.color = ink
+                canvas.drawPath(path, paint)
+                layer?.let(canvas::restoreToCount)
+                return
+            }
             paint.style = when {
                 custom.fillOnly -> Paint.Style.FILL
                 filled -> Paint.Style.FILL_AND_STROKE
@@ -674,9 +714,10 @@ internal object ViewVectorIcons {
         builtin(key)?.let { icon ->
             val scale = sizePx / 24f
             val fills = if (filled) icon.fills else emptyList()
+            val twoTone = clampedFillOpacity > 0f && !filled
             // The stroke overlaps the fill, so a translucent colour is blended once, as a layer.
             val opaque = color or (0xFF shl 24)
-            val layer = if (fills.isNotEmpty() && color != opaque) {
+            val layer = if ((fills.isNotEmpty() || twoTone) && color != opaque) {
                 canvas.saveLayerAlpha(ox, oy, ox + sizePx, oy + sizePx, color ushr 24)
             } else {
                 null
@@ -693,8 +734,14 @@ internal object ViewVectorIcons {
                 path.fillType = Path.FillType.WINDING
                 paint.style = Paint.Style.STROKE
             }
-            paint.color = ink
             buildPath(path, icon.outline, ox, oy, scale)
+            if (twoTone) {
+                paint.style = Paint.Style.FILL
+                paint.color = argbWithAlpha(ink, clampedFillOpacity)
+                canvas.drawPath(path, paint)
+                paint.style = Paint.Style.STROKE
+            }
+            paint.color = ink
             canvas.drawPath(path, paint)
             layer?.let(canvas::restoreToCount)
             return

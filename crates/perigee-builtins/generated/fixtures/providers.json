@@ -1558,7 +1558,7 @@
           ],
           "component": "@perigee/icon",
           "design": "@fixture/design",
-          "fingerprint": "05795779e22a0364",
+          "fingerprint": "3c3339391cb852c0",
           "id": "@perigee/icon-fixture",
           "variants": []
         }
@@ -1572,7 +1572,7 @@
             ],
             "component": "@perigee/icon",
             "design": "@fixture/design",
-            "fingerprint": "05795779e22a0365",
+            "fingerprint": "3c3339391cb852c1",
             "id": "@perigee/icon-fixture",
             "variants": []
           },
@@ -1583,7 +1583,7 @@
             "behaviors": [],
             "component": "@perigee/icon",
             "design": "@fixture/design",
-            "fingerprint": "05795779e22a0364",
+            "fingerprint": "3c3339391cb852c0",
             "id": "@perigee/icon-fixture",
             "variants": []
           },
@@ -2482,7 +2482,7 @@
           ],
           "component": "@perigee/progress",
           "design": "@fixture/design",
-          "fingerprint": "4ca389fee405b4bd",
+          "fingerprint": "5a8b4d1e526660bc",
           "id": "@perigee/progress-fixture",
           "variants": [
             "linear",
@@ -2500,7 +2500,7 @@
             ],
             "component": "@perigee/progress",
             "design": "@fixture/design",
-            "fingerprint": "4ca389fee405b4bc",
+            "fingerprint": "5a8b4d1e526660bd",
             "id": "@perigee/progress-fixture",
             "variants": [
               "linear",
@@ -2516,7 +2516,7 @@
             ],
             "component": "@perigee/progress",
             "design": "@fixture/design",
-            "fingerprint": "4ca389fee405b4bd",
+            "fingerprint": "5a8b4d1e526660bc",
             "id": "@perigee/progress-fixture",
             "variants": [
               "linear",
@@ -2532,7 +2532,7 @@
             ],
             "component": "@perigee/progress",
             "design": "@fixture/design",
-            "fingerprint": "4ca389fee405b4bd",
+            "fingerprint": "5a8b4d1e526660bc",
             "id": "@perigee/progress-fixture",
             "variants": [
               "linear",
@@ -2549,7 +2549,7 @@
             ],
             "component": "@perigee/progress",
             "design": "@fixture/design",
-            "fingerprint": "4ca389fee405b4bd",
+            "fingerprint": "5a8b4d1e526660bc",
             "id": "@perigee/progress-fixture",
             "variants": [
               "circular"
@@ -2565,7 +2565,7 @@
             ],
             "component": "@perigee/progress",
             "design": "@fixture/design",
-            "fingerprint": "4ca389fee405b4bd",
+            "fingerprint": "5a8b4d1e526660bc",
             "id": "@perigee/progress-fixture",
             "variants": [
               "linear"

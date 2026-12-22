@@ -1298,6 +1298,8 @@ public struct IconProps: Equatable, Hashable, Sendable {
     public var label: String?
     /// Optional inline SVG path data (24x24 viewBox) for pack-defined vector icons.
     public var path: String
+    /// Optional 0..1 translucent fill opacity painted beneath the icon stroke for two-tone line icons.
+    public var fillOpacity: Double
 
     public init(
         name: String = "",
@@ -1305,7 +1307,8 @@ public struct IconProps: Equatable, Hashable, Sendable {
         color: ColorValue? = nil,
         filled: Bool = false,
         label: String? = nil,
-        path: String = ""
+        path: String = "",
+        fillOpacity: Double = 0.0
     ) {
         self.name = name
         self.size = size
@@ -1313,6 +1316,7 @@ public struct IconProps: Equatable, Hashable, Sendable {
         self.filled = filled
         self.label = label
         self.path = path
+        self.fillOpacity = fillOpacity
     }
 }
 
@@ -1321,7 +1325,7 @@ public struct IconCodec: ComponentCodec {
 
     public let name: String = "@perigee/icon"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 394442623368692580
+    public let fingerprint: UInt64 = 4337873783545680576
     public let initial: IconProps = IconProps()
 
     public init() {}
@@ -1335,6 +1339,7 @@ public struct IconCodec: ComponentCodec {
         case 4: copy.filled = try value.boolValue()
         case 5: copy.label = try value.stringValue()
         case 6: copy.path = try value.stringValue()
+        case 7: copy.fillOpacity = try value.numberValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1349,6 +1354,7 @@ public struct IconCodec: ComponentCodec {
         case 4: copy.filled = initial.filled
         case 5: copy.label = initial.label
         case 6: copy.path = initial.path
+        case 7: copy.fillOpacity = initial.fillOpacity
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2383,6 +2389,27 @@ public enum ProgressVariant: UInt16, CaseIterable, Equatable, Hashable, Sendable
     case circular = 1
 }
 
+public enum ProgressShape: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case circle = 0
+    case pill = 1
+    case cookie12 = 2
+    case cookie9 = 3
+    case cookie7 = 4
+    case cookie6 = 5
+    case cookie4 = 6
+    case sunny = 7
+    case clover4 = 8
+    case clover8 = 9
+    case softBurst = 10
+    case oval = 11
+    case diamond = 12
+    case pentagon = 13
+    case gem = 14
+    case flower = 15
+    case burst = 16
+    case heart = 17
+}
+
 /// A native determinate or indeterminate linear or circular progress indicator.
 public struct ProgressProps: Equatable, Hashable, Sendable {
     /// Progress fraction in 0..1. Omit for indeterminate loading.
@@ -2403,6 +2430,8 @@ public struct ProgressProps: Equatable, Hashable, Sendable {
     public var strokeWidth: Double?
     /// Smoothly animate determinate progress changes with M3 Expressive motion.
     public var animate: Bool
+    /// Optional organic shape outline followed by circular progress rings.
+    public var shape: ProgressShape
 
     public init(
         value: Double? = nil,
@@ -2414,7 +2443,8 @@ public struct ProgressProps: Equatable, Hashable, Sendable {
         threshold: Double? = nil,
         trackColor: ColorValue? = nil,
         strokeWidth: Double? = nil,
-        animate: Bool = true
+        animate: Bool = true,
+        shape: ProgressShape = ProgressShape.circle
     ) {
         self.value = value
         self.variant = variant
@@ -2426,6 +2456,7 @@ public struct ProgressProps: Equatable, Hashable, Sendable {
         self.trackColor = trackColor
         self.strokeWidth = strokeWidth
         self.animate = animate
+        self.shape = shape
     }
 }
 
@@ -2434,7 +2465,7 @@ public struct ProgressCodec: ComponentCodec {
 
     public let name: String = "@perigee/progress"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 5522409295926637757
+    public let fingerprint: UInt64 = 6524393277803094204
     public let initial: ProgressProps = ProgressProps()
 
     public init() {}
@@ -2452,6 +2483,7 @@ public struct ProgressCodec: ComponentCodec {
         case 8: copy.trackColor = try value.colorValue()
         case 9: copy.strokeWidth = try value.numberValue()
         case 10: copy.animate = try value.boolValue()
+        case 11: copy.shape = try value.choiceValue(ProgressShape.allCases)
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -2470,6 +2502,7 @@ public struct ProgressCodec: ComponentCodec {
         case 8: copy.trackColor = initial.trackColor
         case 9: copy.strokeWidth = initial.strokeWidth
         case 10: copy.animate = initial.animate
+        case 11: copy.shape = initial.shape
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy

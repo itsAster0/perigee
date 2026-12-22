@@ -755,6 +755,22 @@ open class PerigeeTextInputView(context: Context) : EditText(context) {
         if (hint?.toString() != props.placeholder) {
             hint = props.placeholder
         }
+        val textEnv = node.textEnvironment
+        val targetTypeface = resolvedLabelTypeface(textEnv, 400)
+        if (typeface != targetTypeface) {
+            typeface = targetTypeface
+        }
+        val targetFeatures = textEnv?.styles?.body?.fontFeatureSettings
+            ?: textEnv?.styles?.label?.fontFeatureSettings
+        if (fontFeatureSettings != targetFeatures) {
+            fontFeatureSettings = targetFeatures
+        }
+        val fontScale = (textEnv?.fontScale ?: 1f).coerceAtLeast(0.5f)
+        val bodySp = textEnv?.styles?.body?.fontSizeSp ?: 16f
+        val targetTextSizePx = bodySp * fontScale * hostDensity
+        if (abs(textSize - targetTextSizePx) > 0.25f) {
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, targetTextSizePx)
+        }
         val inputChanged = prev.multiline != props.multiline ||
             prev.secure != props.secure ||
             prev.contentType != props.contentType ||

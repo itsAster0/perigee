@@ -2496,8 +2496,29 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
 
         isEnabled = !props.disabled
         let effectivePlaceholder = props.placeholder ?? (props.label.isEmpty ? nil : props.label)
-        if placeholder != effectivePlaceholder {
-            placeholder = effectivePlaceholder
+        let fontScale = Double(scope.surroundings?.environment.fontScale ?? 1.0)
+            * Double(scope.surroundings?.displayScale ?? 1.0)
+        let targetFont = scope.surroundings?.textPort?.resolvedControlFont(
+            role: .body,
+            size: 16,
+            weight: 400,
+            fontScale: fontScale
+        ) ?? UIFont.systemFont(ofSize: max(1, CGFloat(16.0 * max(0.1, fontScale))), weight: .regular)
+        if font?.fontName != targetFont.fontName || abs((font?.pointSize ?? 0) - targetFont.pointSize) > 0.25 {
+            font = targetFont
+        }
+        if let ph = effectivePlaceholder {
+            let phColor = theme.resolve(.surface, .ink).withAlphaComponent(0.55)
+            let desired = NSAttributedString(
+                string: ph,
+                attributes: [.font: targetFont, .foregroundColor: phColor]
+            )
+            if attributedPlaceholder != desired {
+                attributedPlaceholder = desired
+            }
+        } else if placeholder != nil || attributedPlaceholder != nil {
+            attributedPlaceholder = nil
+            placeholder = nil
         }
         if isSecureTextEntry != (props.secure || props.contentType == .password || props.contentType == .newPassword) {
             isSecureTextEntry = props.secure || props.contentType == .password || props.contentType == .newPassword
@@ -3480,6 +3501,29 @@ public final class PerigeeProgressView: UIView {
     /// The first time on screen, the fraction grows from nothing.
     private var wasShown = false
 
+    private static func progressShapeKind(_ shape: ProgressShape) -> ShapeKind? {
+        switch shape {
+        case .circle: return nil
+        case .pill: return .pill
+        case .cookie12: return .cookie12
+        case .cookie9: return .cookie9
+        case .cookie7: return .cookie7
+        case .cookie6: return .cookie6
+        case .cookie4: return .cookie4
+        case .sunny: return .sunny
+        case .clover4: return .clover4
+        case .clover8: return .clover8
+        case .softBurst: return .softBurst
+        case .oval: return .oval
+        case .diamond: return .diamond
+        case .pentagon: return .pentagon
+        case .gem: return .gem
+        case .flower: return .flower
+        case .burst: return .burst
+        case .heart: return .heart
+        }
+    }
+
     private func show(fraction: Double) {
         let clamped = min(1, max(0, fraction))
         linearProgressView.progress = Float(clamped)
@@ -3530,19 +3574,39 @@ public final class PerigeeProgressView: UIView {
         let minDim = min(w, h)
         let lineWidth = currentProps.strokeWidth.map { min(minDim * 0.5, max(1, CGFloat($0))) }
             ?? min(4, max(1.5, minDim / 8))
-        let radius = max(1, (minDim - lineWidth) / 2)
-        let center = CGPoint(x: w / 2, y: h / 2)
-        let circlePath = UIBezierPath(
-            arcCenter: center,
-            radius: radius,
-            startAngle: -.pi / 2,
-            endAngle: 1.5 * .pi,
-            clockwise: true
-        )
+        let ringCGPath: CGPath
+        if let shapeKind = Self.progressShapeKind(currentProps.shape) {
+            let box = max(1, minDim - lineWidth)
+            let insetRect = CGRect(
+                x: (w - box) * 0.5,
+                y: (h - box) * 0.5,
+                width: box,
+                height: box
+            )
+            ringCGPath = SharedViewStyle.organicShapePath(for: shapeKind, in: insetRect) ?? UIBezierPath(
+                arcCenter: CGPoint(x: w / 2, y: h / 2),
+                radius: max(1, (minDim - lineWidth) / 2),
+                startAngle: -.pi / 2,
+                endAngle: 1.5 * .pi,
+                clockwise: true
+            ).cgPath
+        } else {
+            let radius = max(1, (minDim - lineWidth) / 2)
+            let center = CGPoint(x: w / 2, y: h / 2)
+            ringCGPath = UIBezierPath(
+                arcCenter: center,
+                radius: radius,
+                startAngle: -.pi / 2,
+                endAngle: 1.5 * .pi,
+                clockwise: true
+            ).cgPath
+        }
         circularTrackLayer.lineWidth = lineWidth
-        circularTrackLayer.path = circlePath.cgPath
+        circularTrackLayer.lineJoin = .round
+        circularTrackLayer.path = ringCGPath
         circularProgressLayer.lineWidth = lineWidth
-        circularProgressLayer.path = circlePath.cgPath
+        circularProgressLayer.lineJoin = .round
+        circularProgressLayer.path = ringCGPath
 
         let isLinearDeterminate = currentProps.variant == .linear && currentProps.value != nil
         if isLinearDeterminate && currentProps.showStop && w > 8 {

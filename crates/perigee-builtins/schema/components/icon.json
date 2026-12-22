@@ -14,6 +14,7 @@
     { "id": 3, "name": "color", "type": "color", "effect": "paint" },
     { "id": 4, "name": "filled", "type": "bool", "default": false, "effect": "paint" },
     { "id": 5, "name": "label", "type": "string", "effect": "paint", "doc": "Accessible description when the icon conveys meaning." },
-    { "id": 6, "name": "path", "type": "string", "default": "", "effect": "paint", "doc": "Optional inline SVG path data (24x24 viewBox) for pack-defined vector icons." }
+    { "id": 6, "name": "path", "type": "string", "default": "", "effect": "paint", "doc": "Optional inline SVG path data (24x24 viewBox) for pack-defined vector icons." },
+    { "id": 7, "name": "fill_opacity", "type": { "number": { "min": 0, "max": 1 } }, "default": 0, "effect": "paint", "doc": "Optional 0..1 translucent fill opacity painted beneath the icon stroke for two-tone line icons." }
   ]
 }

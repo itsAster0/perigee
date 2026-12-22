@@ -1630,3 +1630,38 @@ fn phase3b_m3e_controls_reactive_nil_progress_swap_and_design_theme() {
     );
     assert!(screen.warnings().is_empty());
 }
+
+#[test]
+fn shaped_circular_progress_and_two_tone_icon_props_serialize() {
+    use perigee_builtins::components::{icon, progress};
+    use perigee_types::PropValue;
+
+    let components = ComponentTable::new(perigee_builtins::components::components()).unwrap();
+    let progress_id = components.find("@perigee/progress").unwrap().0;
+    let icon_id = components.find("@perigee/icon").unwrap().0;
+
+    let mut screen = Screen::of(
+        r##"
+        return ui.View({
+            ui.Progress({ variant = "circular", shape = "cookie9", value = 0.6 }),
+            ui.Icon({ name = "house", fill_opacity = 0.34 }),
+        })
+    "##,
+    );
+    let recs = screen.records();
+    let prog = recs.iter().find(|r| r.kind == progress_id).unwrap();
+    let ic = recs.iter().find(|r| r.kind == icon_id).unwrap();
+    assert_eq!(
+        prog.props.get(&progress::VALUE),
+        Some(&PropValue::Number(0.6))
+    );
+    assert_eq!(
+        prog.props.get(&progress::SHAPE),
+        Some(&PropValue::Choice(3))
+    );
+    assert_eq!(
+        ic.props.get(&icon::FILL_OPACITY),
+        Some(&PropValue::Number(0.34))
+    );
+    assert!(screen.warnings().is_empty());
+}
