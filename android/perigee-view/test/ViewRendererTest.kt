@@ -2809,5 +2809,37 @@ class ViewRendererTest {
             android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL,
             decType,
         )
+
+        // Password visibility toggle: `props.secure` alone controls masking while keeping password autofill.
+        val maskedPw = resolveTextInputType(
+            dev.perigee.builtins.generated.TextInputCodec.initial.copy(
+                contentType = dev.perigee.builtins.generated.TextInputContentType.Password,
+                secure = true,
+            ),
+        )
+        assertEquals(
+            android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD,
+            maskedPw,
+        )
+        val visiblePw = resolveTextInputType(
+            dev.perigee.builtins.generated.TextInputCodec.initial.copy(
+                contentType = dev.perigee.builtins.generated.TextInputContentType.Password,
+                secure = false,
+            ),
+        )
+        assertEquals(
+            android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+            visiblePw,
+        )
+        val visibleNewPw = resolveTextInputType(
+            dev.perigee.builtins.generated.TextInputCodec.initial.copy(
+                contentType = dev.perigee.builtins.generated.TextInputContentType.NewPassword,
+                secure = false,
+            ),
+        )
+        assertEquals(
+            android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
+            visibleNewPw,
+        )
     }
 }

@@ -2477,8 +2477,8 @@ public final class PerigeeTextInputView: UITextField, UITextFieldDelegate {
             attributedPlaceholder = nil
             placeholder = nil
         }
-        if isSecureTextEntry != (props.secure || props.contentType == .password || props.contentType == .newPassword) {
-            isSecureTextEntry = props.secure || props.contentType == .password || props.contentType == .newPassword
+        if isSecureTextEntry != props.secure {
+            isSecureTextEntry = props.secure
         }
         switch props.variant {
         case .borderless:

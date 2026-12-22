@@ -756,22 +756,6 @@ open class PerigeeTextInputView(context: Context) : EditText(context) {
         if (hint?.toString() != props.placeholder) {
             hint = props.placeholder
         }
-        val textEnv = node.textEnvironment
-        val targetTypeface = resolvedLabelTypeface(textEnv, 400)
-        if (typeface != targetTypeface) {
-            typeface = targetTypeface
-        }
-        val targetFeatures = textEnv?.styles?.body?.fontFeatureSettings
-            ?: textEnv?.styles?.label?.fontFeatureSettings
-        if (fontFeatureSettings != targetFeatures) {
-            fontFeatureSettings = targetFeatures
-        }
-        val fontScale = (textEnv?.fontScale ?: 1f).coerceAtLeast(0.5f)
-        val bodySp = textEnv?.styles?.body?.fontSizeSp ?: 16f
-        val targetTextSizePx = bodySp * fontScale * hostDensity
-        if (abs(textSize - targetTextSizePx) > 0.25f) {
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, targetTextSizePx)
-        }
         val inputChanged = !hasAppliedInputConfig ||
             prev.multiline != props.multiline ||
             prev.secure != props.secure ||
@@ -781,9 +765,24 @@ open class PerigeeTextInputView(context: Context) : EditText(context) {
             prev.autocorrect != props.autocorrect ||
             prev.imeAction != props.imeAction
         if (inputChanged) {
+            val savedSelStart = selectionStart
+            val savedSelEnd = selectionEnd
             hasAppliedInputConfig = true
             isSingleLine = !props.multiline
             inputType = resolveTextInputType(props)
+            val len = text?.length ?: 0
+            if (savedSelStart >= 0 && savedSelEnd >= 0) {
+                val restoredStart = savedSelStart.coerceIn(0, len)
+                val restoredEnd = savedSelEnd.coerceIn(0, len)
+                if (selectionStart != restoredStart || selectionEnd != restoredEnd) {
+                    syncing = true
+                    try {
+                        setSelection(restoredStart, restoredEnd)
+                    } finally {
+                        syncing = false
+                    }
+                }
+            }
             imeOptions = when (props.imeAction) {
                 dev.perigee.builtins.generated.TextInputImeAction.Done -> EditorInfo.IME_ACTION_DONE
                 dev.perigee.builtins.generated.TextInputImeAction.Next -> EditorInfo.IME_ACTION_NEXT
@@ -809,6 +808,24 @@ open class PerigeeTextInputView(context: Context) : EditText(context) {
                     importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_AUTO
                 }
             }
+        }
+        // Apply typeface / font features AFTER `inputType` because `TextView.setInputType()`
+        // resets password fields to monospace/default typeface internally.
+        val textEnv = node.textEnvironment
+        val targetTypeface = resolvedLabelTypeface(textEnv, 400)
+        if (inputChanged || typeface != targetTypeface) {
+            typeface = targetTypeface
+        }
+        val targetFeatures = textEnv?.styles?.body?.fontFeatureSettings
+            ?: textEnv?.styles?.label?.fontFeatureSettings
+        if (inputChanged || fontFeatureSettings != targetFeatures) {
+            fontFeatureSettings = targetFeatures
+        }
+        val fontScale = (textEnv?.fontScale ?: 1f).coerceAtLeast(0.5f)
+        val bodySp = textEnv?.styles?.body?.fontSizeSp ?: 16f
+        val targetTextSizePx = bodySp * fontScale * hostDensity
+        if (abs(textSize - targetTextSizePx) > 0.25f) {
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, targetTextSizePx)
         }
         if (editorState.applyProgrammatic(props.value, props.editSeq)) {
             syncTextFromEditorState()
@@ -869,7 +886,10 @@ open class PerigeeTextInputView(context: Context) : EditText(context) {
 }
 
 internal fun resolveTextInputType(props: TextInputProps): Int {
-    val secure = props.secure ||
+    // Visual masking is controlled strictly by `props.secure` (decoupled from autofill
+    // `content_type` so password fields can toggle visibility cleanly).
+    val secure = props.secure
+    val isPasswordContent =
         props.contentType == dev.perigee.builtins.generated.TextInputContentType.Password ||
         props.contentType == dev.perigee.builtins.generated.TextInputContentType.NewPassword
 
@@ -886,6 +906,12 @@ internal fun resolveTextInputType(props: TextInputProps): Int {
         return flags
     }
 
+    val passwordVariation = when {
+        secure -> InputType.TYPE_TEXT_VARIATION_PASSWORD
+        isPasswordContent -> InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+        else -> 0
+    }
+
     return when (props.keyboardType) {
         dev.perigee.builtins.generated.TextInputKeyboardType.Number ->
             InputType.TYPE_CLASS_NUMBER or if (secure) InputType.TYPE_NUMBER_VARIATION_PASSWORD else 0
@@ -898,15 +924,12 @@ internal fun resolveTextInputType(props: TextInputProps): Int {
         dev.perigee.builtins.generated.TextInputKeyboardType.Url ->
             InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         dev.perigee.builtins.generated.TextInputKeyboardType.Ascii ->
-            InputType.TYPE_CLASS_TEXT or
-                (if (secure) InputType.TYPE_TEXT_VARIATION_PASSWORD else 0) or
-                textFlags(noSuggestions = true)
+            InputType.TYPE_CLASS_TEXT or passwordVariation or textFlags(noSuggestions = true)
         dev.perigee.builtins.generated.TextInputKeyboardType.Text ->
-            InputType.TYPE_CLASS_TEXT or
-                (if (secure) InputType.TYPE_TEXT_VARIATION_PASSWORD else 0) or
-                textFlags(noSuggestions = false)
+            InputType.TYPE_CLASS_TEXT or passwordVariation or textFlags(noSuggestions = isPasswordContent)
         dev.perigee.builtins.generated.TextInputKeyboardType.Default -> when {
             secure -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isPasswordContent -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
             props.contentType == dev.perigee.builtins.generated.TextInputContentType.Email ->
                 InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
             // One-time codes may be alphanumeric / printable ASCII; keep text keyboard with
