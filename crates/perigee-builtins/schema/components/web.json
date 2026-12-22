@@ -21,7 +21,9 @@
     { "id": 10, "name": "eval_source", "type": "string", "default": "", "effect": "paint", "doc": "JavaScript source evaluated in the main frame when `eval_id` advances (driven by `ui.web_controller().eval`; requires `web.script` grant)." },
     { "id": 11, "name": "eval_id", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Monotonically increasing eval request ID paired with `eval_source` and `on_eval_result` (requires `web.script` grant)." },
     { "id": 12, "name": "refreshing", "type": "bool", "default": false, "effect": "paint", "doc": "Shows a native pull-to-refresh indicator while true." },
-    { "id": 13, "name": "pull_refresh_enabled", "type": "bool", "default": true, "effect": "paint", "doc": "Enables or disables pull-to-refresh while an inner page element is scrolled." }
+    { "id": 13, "name": "pull_refresh_enabled", "type": "bool", "default": true, "effect": "paint", "doc": "Enables or disables pull-to-refresh while an inner page element is scrolled." },
+    { "id": 14, "name": "asset_cache", "type": "string", "default": "", "effect": "paint", "doc": "JSON array of `{ prefix, recheck_ms, check_scripts_first }` rules. Android keeps matching same-origin static files on disk and fetches them without cookies. No effect on iOS." },
+    { "id": 15, "name": "load_timeout_ms", "type": { "int": { "min": 0 } }, "default": 15000, "effect": "paint", "doc": "Milliseconds without main-frame load progress before `on_error` fires with kind 'timeout'. 0 turns it off." }
   ],
   "events": [
     {

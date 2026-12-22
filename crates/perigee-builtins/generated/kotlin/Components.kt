@@ -2083,12 +2083,14 @@ public data class WebProps(
     val evalId: Int = 0,
     val refreshing: Boolean = false,
     val pullRefreshEnabled: Boolean = true,
+    val assetCache: String = "",
+    val loadTimeoutMs: Int = 15000,
 )
 
 public object WebCodec : ComponentCodec<WebProps> {
     override val name: String = "@perigee/web"
     override val version: String = "1.0"
-    override val fingerprint: Long = 2660789784861273005L
+    override val fingerprint: Long = 1079745027127415422L
     override val initial: WebProps = WebProps()
     public const val ON_NAVIGATE: Int = 1
     public const val ON_DOWNLOAD: Int = 2
@@ -2112,6 +2114,8 @@ public object WebCodec : ComponentCodec<WebProps> {
         11 -> props.copy(evalId = value.int())
         12 -> props.copy(refreshing = value.bool())
         13 -> props.copy(pullRefreshEnabled = value.bool())
+        14 -> props.copy(assetCache = value.string())
+        15 -> props.copy(loadTimeoutMs = value.int())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -2129,6 +2133,8 @@ public object WebCodec : ComponentCodec<WebProps> {
         11 -> props.copy(evalId = initial.evalId)
         12 -> props.copy(refreshing = initial.refreshing)
         13 -> props.copy(pullRefreshEnabled = initial.pullRefreshEnabled)
+        14 -> props.copy(assetCache = initial.assetCache)
+        15 -> props.copy(loadTimeoutMs = initial.loadTimeoutMs)
         else -> throw UnknownPropException(name, id)
     }
 

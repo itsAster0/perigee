@@ -3705,6 +3705,10 @@ export type WebProps = {
 	read refreshing: component.Value<boolean?>?,
 	-- Enables or disables pull-to-refresh while an inner page element is scrolled.
 	read pull_refresh_enabled: component.Value<boolean?>?,
+	-- JSON array of `{ prefix, recheck_ms, check_scripts_first }` rules. Android keeps matching same-origin static files on disk and fetches them without cookies. No effect on iOS.
+	read asset_cache: component.Value<string?>?,
+	-- Milliseconds without main-frame load progress before `on_error` fires with kind 'timeout'. 0 turns it off.
+	read load_timeout_ms: component.Value<number?>?,
 	read on_navigate: (({ read url: (string), read title: (string), read loading: (boolean), read can_go_back: (boolean), read can_go_forward: (boolean) }) -> ())?,
 	read on_download: (({ read url: (string), read mime: (string), read filename: (string) }) -> ())?,
 	read on_error: (({ read url: (string), read message: (string), read status: (number)?, read kind: ("http" | "network" | "timeout" | "process_lost")? }) -> ())?,
@@ -4688,7 +4692,7 @@ return table.freeze({
 	}) :: (ViewProps) -> component.Node,
 	Web = component.define({
 		name = "@perigee/web",
-		fingerprint = "24ed06363ca4ebad",
+		fingerprint = "0efc0661a5ec927e",
 		children = "none",
 		props = {
 			url = { 1 },
@@ -4704,6 +4708,8 @@ return table.freeze({
 			eval_id = { 11 },
 			refreshing = { 12 },
 			pull_refresh_enabled = { 13 },
+			asset_cache = { 14 },
+			load_timeout_ms = { 15 },
 		},
 		required = {  },
 		style = _style_0,

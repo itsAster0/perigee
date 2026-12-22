@@ -1759,6 +1759,97 @@ fn stack_transition_props_and_spec_serialization() {
 }
 
 #[test]
+fn web_asset_cache_rules_and_load_timeout_serialize() {
+    use perigee_builtins::components::web;
+    use perigee_types::PropValue;
+
+    let components = ComponentTable::new(perigee_builtins::components::components()).unwrap();
+    let web_id = components.find("@perigee/web").unwrap().0;
+    let prop = |screen: &Screen, id| {
+        let records = screen.records();
+        let node = records.into_iter().find(|r| r.kind == web_id);
+        node.expect("web node").props.get(&id).cloned()
+    };
+    let str_prop = |text: &str| Some(PropValue::Str(text.into()));
+
+    let mut screen = Screen::of(
+        r#"
+        local recheck, set_recheck = ui.signal(5000)
+        local timeout, set_timeout = ui.signal(0)
+        return ui.View({
+            ui.Web({
+                url = "https://example.com",
+                asset_cache = function()
+                    return {
+                        { prefix = "/assets/" },
+                        { prefix = "/a\"b", recheck_ms = recheck(), check_scripts_first = true },
+                    }
+                end,
+                load_timeout_ms = timeout,
+            }),
+            ui.Button({
+                label = "Change",
+                on_press = function()
+                    set_recheck(0)
+                    set_timeout(9000)
+                end,
+            }),
+        })
+    "#,
+    );
+    let rules = |recheck: u32| {
+        str_prop(&format!(
+            r#"[{{"prefix":"/assets/","recheck_ms":60000,"check_scripts_first":false}},{{"prefix":"/a\"b","recheck_ms":{recheck},"check_scripts_first":true}}]"#
+        ))
+    };
+    assert_eq!(prop(&screen, web::ASSET_CACHE), rules(5000));
+    assert_eq!(prop(&screen, web::LOAD_TIMEOUT_MS), Some(PropValue::Int(0)));
+    screen.press("Change");
+    assert_eq!(prop(&screen, web::ASSET_CACHE), rules(0));
+    assert_eq!(
+        prop(&screen, web::LOAD_TIMEOUT_MS),
+        Some(PropValue::Int(9000))
+    );
+    assert!(screen.warnings().is_empty());
+
+    // A static list, an empty list and a ready JSON string need no grant and no getter.
+    let of = |value: &str| {
+        Screen::try_of(&format!(
+            r#"return ui.Web({{ url = "https://example.com", asset_cache = {value} }})"#
+        ))
+    };
+    assert_eq!(
+        prop(
+            &of(r#"{ { prefix = "/s/", recheck_ms = 1 } }"#).unwrap(),
+            web::ASSET_CACHE
+        ),
+        str_prop(r#"[{"prefix":"/s/","recheck_ms":1,"check_scripts_first":false}]"#)
+    );
+    let empty = prop(&of("{}").unwrap(), web::ASSET_CACHE);
+    assert!(empty.is_none() || empty == str_prop(""), "{empty:?}");
+    assert_eq!(
+        prop(&of(r#"'[{"prefix":"/s/"}]'"#).unwrap(), web::ASSET_CACHE),
+        str_prop(r#"[{"prefix":"/s/"}]"#)
+    );
+
+    for bad in [
+        "1",
+        "{ 1 }",
+        "{ {} }",
+        r#"{ { prefix = "" } }"#,
+        r#"{ { prefix = "assets/" } }"#,
+        r#"{ { prefix = "/a", recheck_ms = -1 } }"#,
+        r#"{ { prefix = "/a", recheck_ms = 0 / 0 } }"#,
+        r#"{ { prefix = "/a", recheck_ms = math.huge } }"#,
+        r#"{ { prefix = "/a", recheck_ms = "5" } }"#,
+        r#"{ { prefix = "/a", check_scripts_first = 1 } }"#,
+        r#"function() return { { prefix = "a" } } end"#,
+    ] {
+        assert!(of(bad).is_err(), "{bad} must be rejected");
+    }
+}
+
+#[test]
 fn web_scripting_grant_gating_origins_eval_and_refresh() {
     use perigee_builtins::components::web;
     use perigee_types::PropValue;

@@ -1988,6 +1988,8 @@ pub mod web {
     pub const EVAL_ID: PropId = PropId(11);
     pub const REFRESHING: PropId = PropId(12);
     pub const PULL_REFRESH_ENABLED: PropId = PropId(13);
+    pub const ASSET_CACHE: PropId = PropId(14);
+    pub const LOAD_TIMEOUT_MS: PropId = PropId(15);
     pub const ON_NAVIGATE: EventId = EventId(1);
     pub const ON_DOWNLOAD: EventId = EventId(2);
     pub const ON_ERROR: EventId = EventId(3);
@@ -2000,7 +2002,7 @@ pub mod web {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x24ed06363ca4ebad,
+            fingerprint: 0x0efc0661a5ec927e,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "url", Kind::Str).paint().default(PropValue::Str("".into())),
@@ -2016,6 +2018,8 @@ pub mod web {
                 PropSpec::new(11, "eval_id", Kind::Int { min: 0, max: i32::MAX }).paint().default(PropValue::Int(0)),
                 PropSpec::new(12, "refreshing", Kind::Bool).paint().default(PropValue::Bool(false)),
                 PropSpec::new(13, "pull_refresh_enabled", Kind::Bool).paint().default(PropValue::Bool(true)),
+                PropSpec::new(14, "asset_cache", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(15, "load_timeout_ms", Kind::Int { min: 0, max: i32::MAX }).paint().default(PropValue::Int(15000)),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_navigate".into(), payload: vec![PropSpec::new(1, "url", Kind::Str).required(), PropSpec::new(2, "title", Kind::Str).required(), PropSpec::new(3, "loading", Kind::Bool).required(), PropSpec::new(4, "can_go_back", Kind::Bool).required(), PropSpec::new(5, "can_go_forward", Kind::Bool).required()], positional: false },

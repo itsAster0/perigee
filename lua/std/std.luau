@@ -472,6 +472,15 @@ export type WebScript = {
 	read at: ("start" | "end")?,
 }
 
+-- Android keeps static files under `prefix` on disk and fetches them without cookies.
+export type WebAssetCacheRule = {
+	read prefix: string,
+	-- How long a kept file is served before asking the server again. 60000 unless set.
+	read recheck_ms: number?,
+	-- Ask about an old `.js` file before serving it, not after.
+	read check_scripts_first: boolean?,
+}
+
 export type WebController = {
 	read back: () -> (),
 	read forward: () -> (),
@@ -563,6 +572,8 @@ export type WebProps = {
 	read script_origins: Value<string | { string }>?,
 	read refreshing: Value<boolean>?,
 	read pull_refresh_enabled: Value<boolean>?,
+	read asset_cache: Value<string | { WebAssetCacheRule }>?,
+	read load_timeout_ms: Value<number?>?,
 	read controller: WebController?,
 	read on_navigate: (({
 		read url: string,
@@ -1142,6 +1153,40 @@ local function serialize_web_scripts(raw: any): string
 	return `[{table.concat(items, ",")}]`
 end
 
+local function serialize_web_asset_cache(raw: any): string
+	if raw == nil then
+		return ""
+	end
+	if type(raw) == "string" then
+		return raw
+	end
+	if type(raw) ~= "table" then
+		owner.raise("invalid_argument", "Web · asset_cache must be a list of { prefix, recheck_ms?, check_scripts_first? } or a JSON string")
+	end
+	local items: { string } = {}
+	for _, entry in raw do
+		if type(entry) ~= "table" or type(entry.prefix) ~= "string" or string.sub(entry.prefix, 1, 1) ~= "/" then
+			owner.raise("invalid_argument", "Web · asset_cache entries require a prefix that starts with '/'")
+		end
+		local recheck_ms = if entry.recheck_ms == nil then 60000 else entry.recheck_ms
+		if type(recheck_ms) ~= "number" or not (recheck_ms >= 0 and recheck_ms < math.huge) then
+			owner.raise("invalid_argument", "Web · asset_cache entry.recheck_ms must be a finite number of at least 0")
+		end
+		local scripts_first = if entry.check_scripts_first == nil then false else entry.check_scripts_first
+		if type(scripts_first) ~= "boolean" then
+			owner.raise("invalid_argument", "Web · asset_cache entry.check_scripts_first must be a boolean")
+		end
+		table.insert(
+			items,
+			`\{"prefix":{json_quote(entry.prefix)},"recheck_ms":{recheck_ms},"check_scripts_first":{scripts_first}\}`
+		)
+	end
+	if #items == 0 then
+		return ""
+	end
+	return `[{table.concat(items, ",")}]`
+end
+
 type WebEvalEntry = {
 	id: number,
 	source: string,
@@ -1431,6 +1476,7 @@ local function Web(props: WebProps?): Node
 		or (p.cookies ~= nil and type(p.cookies) ~= "string")
 		or p.scripts ~= nil
 		or p.script_origins ~= nil
+		or (p.asset_cache ~= nil and type(p.asset_cache) ~= "string")
 	if not needs_clone then
 		return builtins.Web(p)
 	end
@@ -1467,6 +1513,17 @@ local function Web(props: WebProps?): Node
 			end
 		else
 			copy.cookies = serialize_web_cookies(raw_cookies)
+		end
+	end
+	if copy.asset_cache ~= nil and type(copy.asset_cache) ~= "string" then
+		local raw_rules = copy.asset_cache
+		if type(raw_rules) == "function" then
+			local fn = raw_rules :: () -> any
+			copy.asset_cache = function(): string
+				return serialize_web_asset_cache(fn())
+			end
+		else
+			copy.asset_cache = serialize_web_asset_cache(raw_rules)
 		end
 	end
 	if copy.script_origins ~= nil then

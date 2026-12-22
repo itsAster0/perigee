@@ -254,7 +254,7 @@ private fun buildParsedWebCookie(
 }
 
 /** Minimal zero-dependency JSON parser for flat cookie record arrays (works on both Android & JVM). */
-private fun parseJsonCookieObjects(src: String): List<Map<String, Any?>>? {
+internal fun parseJsonCookieObjects(src: String): List<Map<String, Any?>>? {
     var i = 0
     val n = src.length
     fun skipWs() { while (i < n && src[i].isWhitespace()) i++ }
@@ -1037,7 +1037,8 @@ internal object ViewPdfBinding : ViewComponentBinding<PdfProps> {
  * imperative navigation commands (`back` / `forward` / `reload` / `stop` / `load:<url>`),
  * origin-scoped user scripts, `window.perigee.postMessage` bridge, `eval` execution,
  * `on_progress`, main-frame `on_error` (`status`, `kind`) with render-process recovery,
- * and M3 Expressive pull-to-refresh (`on_refresh`, `refreshing`, `pull_refresh_enabled`).
+ * M3 Expressive pull-to-refresh (`on_refresh`, `refreshing`, `pull_refresh_enabled`),
+ * a disk cache for static files (`asset_cache`) and a timeout for stuck loads (`load_timeout_ms`).
  */
 class PerigeeWebView(context: Context) : FrameLayout(context) {
     private var webView: WebView = WebView(context)
@@ -1055,6 +1056,33 @@ class PerigeeWebView(context: Context) : FrameLayout(context) {
     private var lastJsEnabled: Boolean = true
     private var defaultUserAgent: String = ""
     private var lastProgress: Int = -1
+
+    // Read by shouldInterceptRequest, which runs outside the UI thread.
+    @Volatile
+    private var assetRules: List<WebAssetCacheRule> = emptyList()
+
+    @Volatile
+    private var mainFrameOrigin: String? = null
+    private var lastRawAssetCache: String = ""
+
+    private val loadTimeout = Runnable { loadWatchdog.fire() }
+    private val loadWatchdog: WebLoadWatchdog = WebLoadWatchdog(
+        arm = { delayMs ->
+            removeCallbacks(loadTimeout)
+            postDelayed(loadTimeout, delayMs)
+        },
+        disarm = { removeCallbacks(loadTimeout) },
+        onStall = { url ->
+            emitter?.emit(
+                WebCodec.onError(
+                    url = url.ifEmpty { currentActiveUrl() },
+                    message = "Web page load timed out",
+                    status = null,
+                    kind = WebOnErrorKind.Timeout,
+                ),
+            )
+        },
+    )
 
     // Scripting, origin allowlist, and eval state.
     private var lastRawScripts: String = ""
@@ -1142,11 +1170,40 @@ class PerigeeWebView(context: Context) : FrameLayout(context) {
             }
         }
         target.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                val rules = assetRules
+                if (rules.isEmpty()) return null
+                val url = request.url?.toString() ?: return null
+                val headers = request.requestHeaders.orEmpty()
+                val rule = findWebAssetRule(
+                    rules = rules,
+                    pageOrigin = mainFrameOrigin,
+                    url = url,
+                    method = request.method.orEmpty(),
+                    isMainFrame = request.isForMainFrame,
+                    headers = headers,
+                ) ?: return null
+                val asset = WebAssetCache.shared(context.cacheDir).load(url, headers, rule) ?: return null
+                return WebResourceResponse(asset.mimeType, asset.charset, 200, "OK", emptyMap(), asset.body)
+            }
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                if (view === webView && !destroyed && request.isForMainFrame && !request.isRedirect) {
+                    val nextUrl = request.url?.toString().orEmpty()
+                    if (isAllowedWebUrl(nextUrl) && !isSameDocumentFragment(currentMainFrameUrl, nextUrl)) {
+                        loadWatchdog.requested(nextUrl)
+                    }
+                }
+                return false
+            }
+
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 if (view !== webView || destroyed) return
                 val activeUrl = url ?: view.url.orEmpty()
                 currentMainFrameUrl = activeUrl
+                mainFrameOrigin = normalizeWebOrigin(activeUrl)
                 lastProgress = -1
+                loadWatchdog.pageStarted(activeUrl)
                 emitNavigate(view, activeUrl, loading = true)
                 if (!usingDocumentStartApi && lastJsEnabled) {
                     injectStartScriptsFallback(view, activeUrl)
@@ -1157,6 +1214,7 @@ class PerigeeWebView(context: Context) : FrameLayout(context) {
                 if (view !== webView || destroyed) return
                 val activeUrl = url ?: view.url.orEmpty()
                 currentMainFrameUrl = activeUrl
+                loadWatchdog.finished(activeUrl)
                 emitNavigate(view, activeUrl, loading = false)
                 if (lastJsEnabled) {
                     if (!usingDocumentStartApi) {
@@ -1173,6 +1231,7 @@ class PerigeeWebView(context: Context) : FrameLayout(context) {
             ) {
                 if (view !== webView || destroyed) return
                 if (request.isForMainFrame) {
+                    loadWatchdog.failed()
                     emitter?.emit(
                         WebCodec.onError(
                             url = request.url?.toString().orEmpty(),
@@ -1206,6 +1265,7 @@ class PerigeeWebView(context: Context) : FrameLayout(context) {
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 if (view !== webView || destroyed) return true
                 val lostUrl = currentActiveUrl()
+                loadWatchdog.failed()
                 val msg = if (detail.didCrash()) {
                     "Web render process crashed"
                 } else {
@@ -1233,6 +1293,7 @@ class PerigeeWebView(context: Context) : FrameLayout(context) {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
                 if (view !== webView || destroyed) return
                 val clamped = newProgress.coerceIn(0, 100)
+                loadWatchdog.progress(clamped)
                 if (clamped != lastProgress) {
                     lastProgress = clamped
                     emitter?.emit(WebCodec.onProgress(clamped))
@@ -1241,6 +1302,8 @@ class PerigeeWebView(context: Context) : FrameLayout(context) {
         }
         target.setDownloadListener { url, _, contentDisposition, mimeType, _ ->
             if (destroyed) return@setDownloadListener
+            // The load became a download, so no page will finish.
+            loadWatchdog.failed()
             val filename = runCatching { URLUtil.guessFileName(url, contentDisposition, mimeType) }.getOrDefault("")
             emitter?.emit(WebCodec.onDownload(url.orEmpty(), mimeType.orEmpty(), filename))
         }
@@ -1279,6 +1342,7 @@ class PerigeeWebView(context: Context) : FrameLayout(context) {
         }
         bridgeToken = UUID.randomUUID().toString()
         lastProgress = -1
+        mainFrameOrigin = null
         val replacement = WebView(context)
         webView = replacement
         addView(replacement, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -1464,6 +1528,12 @@ class PerigeeWebView(context: Context) : FrameLayout(context) {
             syncScriptBridge()
         }
 
+        if (props.assetCache != lastRawAssetCache) {
+            lastRawAssetCache = props.assetCache
+            assetRules = parseWebAssetCacheRules(props.assetCache)
+        }
+        loadWatchdog.timeoutMs = props.loadTimeoutMs
+
         // Inject cookies BEFORE the initial (or updated) load.
         if (props.cookies != lastCookies) {
             lastCookies = props.cookies
@@ -1473,6 +1543,9 @@ class PerigeeWebView(context: Context) : FrameLayout(context) {
         val targetUrl = props.url.trim()
         if (targetUrl.isNotEmpty() && targetUrl != lastLoadedUrl && isAllowedWebUrl(targetUrl)) {
             lastLoadedUrl = targetUrl
+            if (!isSameDocumentFragment(currentMainFrameUrl, targetUrl)) {
+                loadWatchdog.requested(targetUrl)
+            }
             webView.loadUrl(targetUrl)
         }
 
@@ -1647,6 +1720,7 @@ class PerigeeWebView(context: Context) : FrameLayout(context) {
     }
 
     override fun onDetachedFromWindow() {
+        loadWatchdog.stop()
         refreshTransitionAnimator?.cancel()
         refreshTransitionAnimator = null
         stopRefreshMorph()
@@ -1841,12 +1915,23 @@ class PerigeeWebView(context: Context) : FrameLayout(context) {
 
     private fun executeCommand(raw: String) {
         when (val cmd = parseWebCommand(raw)) {
+            // Back and forward can stay inside one document, which reports no end. onPageStarted covers the rest.
             WebCommand.Back -> if (webView.canGoBack()) webView.goBack()
             WebCommand.Forward -> if (webView.canGoForward()) webView.goForward()
-            WebCommand.Reload -> webView.reload()
-            WebCommand.Stop -> webView.stopLoading()
+            WebCommand.Reload -> {
+                // A web view without a page has nothing to reload.
+                webView.url?.let { loadWatchdog.requested(it) }
+                webView.reload()
+            }
+            WebCommand.Stop -> {
+                loadWatchdog.stop()
+                webView.stopLoading()
+            }
             is WebCommand.Load -> if (isAllowedWebUrl(cmd.url)) {
                 lastLoadedUrl = cmd.url
+                if (!isSameDocumentFragment(currentMainFrameUrl, cmd.url)) {
+                    loadWatchdog.requested(cmd.url)
+                }
                 webView.loadUrl(cmd.url)
             }
             null -> {}
@@ -1858,8 +1943,15 @@ class PerigeeWebView(context: Context) : FrameLayout(context) {
         return scheme == "http" || scheme == "https"
     }
 
+    private fun isSameDocumentFragment(currentUrl: String, nextUrl: String): Boolean =
+        nextUrl.contains('#') && currentUrl.isNotEmpty() &&
+            nextUrl.substringBefore('#') == currentUrl.substringBefore('#')
+
     internal fun destroyWebView() {
         destroyed = true
+        loadWatchdog.stop()
+        assetRules = emptyList()
+        mainFrameOrigin = null
         refreshTransitionAnimator?.cancel()
         refreshTransitionAnimator = null
         stopRefreshMorph()

@@ -4172,6 +4172,10 @@ public struct WebProps: Equatable, Hashable, Sendable {
     public var refreshing: Bool
     /// Enables or disables pull-to-refresh while an inner page element is scrolled.
     public var pullRefreshEnabled: Bool
+    /// JSON array of `{ prefix, recheck_ms, check_scripts_first }` rules. Android keeps matching same-origin static files on disk and fetches them without cookies. No effect on iOS.
+    public var assetCache: String
+    /// Milliseconds without main-frame load progress before `on_error` fires with kind 'timeout'. 0 turns it off.
+    public var loadTimeoutMs: Int32
 
     public init(
         url: String = "",
@@ -4186,7 +4190,9 @@ public struct WebProps: Equatable, Hashable, Sendable {
         evalSource: String = "",
         evalId: Int32 = 0,
         refreshing: Bool = false,
-        pullRefreshEnabled: Bool = true
+        pullRefreshEnabled: Bool = true,
+        assetCache: String = "",
+        loadTimeoutMs: Int32 = 15000
     ) {
         self.url = url
         self.cookies = cookies
@@ -4201,6 +4207,8 @@ public struct WebProps: Equatable, Hashable, Sendable {
         self.evalId = evalId
         self.refreshing = refreshing
         self.pullRefreshEnabled = pullRefreshEnabled
+        self.assetCache = assetCache
+        self.loadTimeoutMs = loadTimeoutMs
     }
 }
 
@@ -4209,7 +4217,7 @@ public struct WebCodec: ComponentCodec {
 
     public let name: String = "@perigee/web"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 2660789784861273005
+    public let fingerprint: UInt64 = 1079745027127415422
     public let initial: WebProps = WebProps()
 
     public init() {}
@@ -4230,6 +4238,8 @@ public struct WebCodec: ComponentCodec {
         case 11: copy.evalId = try value.intValue()
         case 12: copy.refreshing = try value.boolValue()
         case 13: copy.pullRefreshEnabled = try value.boolValue()
+        case 14: copy.assetCache = try value.stringValue()
+        case 15: copy.loadTimeoutMs = try value.intValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -4251,6 +4261,8 @@ public struct WebCodec: ComponentCodec {
         case 11: copy.evalId = initial.evalId
         case 12: copy.refreshing = initial.refreshing
         case 13: copy.pullRefreshEnabled = initial.pullRefreshEnabled
+        case 14: copy.assetCache = initial.assetCache
+        case 15: copy.loadTimeoutMs = initial.loadTimeoutMs
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy

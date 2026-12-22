@@ -189,6 +189,66 @@ public enum PerigeeWebScriptParser {
     }
 }
 
+/// Reports a main-frame load whose progress stands still for `timeoutMs`, once per load.
+/// Use it on the main thread.
+final class PerigeeWebLoadWatchdog {
+    typealias Schedule = (_ delayMs: Int32, _ item: DispatchWorkItem) -> Void
+
+    private let schedule: Schedule
+    private var timer: DispatchWorkItem?
+    private var progress: Int32 = -1
+    var onStall: (() -> Void)?
+
+    var timeoutMs: Int32 = 15_000 {
+        didSet {
+            if timeoutMs != oldValue, timer != nil { watch() }
+        }
+    }
+
+    init(schedule: @escaping Schedule = { delayMs, item in
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(Int(delayMs)), execute: item)
+    }) {
+        self.schedule = schedule
+    }
+
+    deinit {
+        timer?.cancel()
+    }
+
+    func start() {
+        progress = -1
+        watch()
+    }
+
+    /// Only progress that advances restarts the timer. At 100 there is nothing left to wait for.
+    func advance(to value: Int32) {
+        guard timer != nil else { return }
+        if value >= 100 {
+            stop()
+        } else if value > progress {
+            progress = value
+            watch()
+        }
+    }
+
+    func stop() {
+        timer?.cancel()
+        timer = nil
+    }
+
+    private func watch() {
+        stop()
+        guard timeoutMs > 0 else { return }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.timer = nil
+            self.onStall?()
+        }
+        timer = item
+        schedule(timeoutMs, item)
+    }
+}
+
 #if canImport(UIKit)
 import PDFKit
 import UIKit
@@ -514,6 +574,8 @@ public final class PerigeeWebView: UIView, WKNavigationDelegate {
     private var lastEvalId: Int32 = 0
     private var lastProgress: Int32 = -1
     private var progressObservation: NSKeyValueObservation?
+    private let loadWatchdog = PerigeeWebLoadWatchdog()
+    private var watchedNavigation: WKNavigation?
     private var refreshControl: UIRefreshControl?
     private var refreshEnabled: Bool = false
     private var isRefreshing: Bool = false
@@ -530,6 +592,17 @@ public final class PerigeeWebView: UIView, WKNavigationDelegate {
         self.webView = WKWebView(frame: .zero, configuration: config)
         super.init(frame: frame)
         attachWebView(webView)
+        loadWatchdog.onStall = { [weak self] in
+            guard let self else { return }
+            self.emitter?.emit(
+                WebCodec.onError(
+                    url: self.webView.url?.absoluteString ?? self.lastLoadedURL,
+                    message: "Web page load timed out",
+                    status: nil,
+                    kind: .timeout
+                )
+            )
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -537,6 +610,7 @@ public final class PerigeeWebView: UIView, WKNavigationDelegate {
     }
 
     deinit {
+        loadWatchdog.stop()
         detachWebView(webView)
     }
 
@@ -552,6 +626,7 @@ public final class PerigeeWebView: UIView, WKNavigationDelegate {
         progressObservation = target.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
             guard let self, view === self.webView else { return }
             let pct = Int32(max(0, min(100, Int((view.estimatedProgress * 100.0).rounded()))))
+            self.loadWatchdog.advance(to: pct)
             if pct != self.lastProgress {
                 self.lastProgress = pct
                 self.emitter?.emit(WebCodec.onProgress(progress: pct))
@@ -739,6 +814,9 @@ public final class PerigeeWebView: UIView, WKNavigationDelegate {
             syncScriptsAndBridge()
         }
 
+        // `asset_cache` has no effect here: WKWebView cannot intercept http and https requests.
+        loadWatchdog.timeoutMs = props.loadTimeoutMs
+
         let targetURLString = props.url.trimmingCharacters(in: .whitespacesAndNewlines)
         let targetURL = URL(string: targetURLString).flatMap { isAllowedURL($0) ? $0 : nil }
         let cookiesChanged = props.cookies != lastCookies
@@ -811,6 +889,7 @@ public final class PerigeeWebView: UIView, WKNavigationDelegate {
         case .reload:
             webView.reload()
         case .stop:
+            loadWatchdog.stop()
             webView.stopLoading()
         case let .load(urlString):
             if let url = URL(string: urlString), isAllowedURL(url) {
@@ -837,18 +916,29 @@ public final class PerigeeWebView: UIView, WKNavigationDelegate {
         )
     }
 
+    /// A new load also ends the one it replaces, which must not stop the new load's timer.
+    private func stopWatching(_ navigation: WKNavigation?) {
+        guard navigation === watchedNavigation else { return }
+        watchedNavigation = nil
+        loadWatchdog.stop()
+    }
+
     // MARK: - WKNavigationDelegate
 
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         lastProgress = -1
+        watchedNavigation = navigation
+        loadWatchdog.start()
         emitNavigate(loading: true)
     }
 
     public func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        stopWatching(navigation)
         emitNavigate(loading: false)
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        stopWatching(navigation)
         let ns = error as NSError
         if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
         emitter?.emit(
@@ -862,6 +952,7 @@ public final class PerigeeWebView: UIView, WKNavigationDelegate {
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        stopWatching(navigation)
         let ns = error as NSError
         if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
         emitter?.emit(
@@ -876,6 +967,7 @@ public final class PerigeeWebView: UIView, WKNavigationDelegate {
 
     public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard webView === self.webView else { return }
+        stopWatching(watchedNavigation)
         emitter?.emit(
             WebCodec.onError(
                 url: webView.url?.absoluteString ?? lastLoadedURL,
