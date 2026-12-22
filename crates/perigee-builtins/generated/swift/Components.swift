@@ -3293,6 +3293,12 @@ public struct SplitButtonCodec: ComponentCodec {
     }
 }
 
+public enum StackTransition: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case slide = 0
+    case slideFade = 1
+    case none = 2
+}
+
 public enum StackOnTransitionPhase: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case begin = 0
     case commit = 1
@@ -3310,15 +3316,27 @@ public struct StackProps: Equatable, Hashable, Sendable {
     public var canDismiss: Bool
     /// Pending native gesture token for reconnect cancellation, or zero when idle.
     public var pendingToken: Int32
+    /// Transition style for stack push/pop animations ('slide' is opaque without alpha layers, 'slide_fade' cross-fades, 'none' snaps immediately).
+    public var transition: StackTransition
+    /// Motion token name ('fast_spatial', 'default_spatial', 'slow_spatial', 'fast_effects', 'default_effects', 'slow_effects', 'none') or serialized spring ('spring:<damping>,<stiffness>') for push transitions.
+    public var pushSpec: String
+    /// Motion token name or serialized spring ('spring:<damping>,<stiffness>') for pop transitions.
+    public var popSpec: String
 
     public init(
         activeId: String? = nil,
         canDismiss: Bool = true,
-        pendingToken: Int32 = 0
+        pendingToken: Int32 = 0,
+        transition: StackTransition = StackTransition.slide,
+        pushSpec: String = "",
+        popSpec: String = ""
     ) {
         self.activeId = activeId
         self.canDismiss = canDismiss
         self.pendingToken = pendingToken
+        self.transition = transition
+        self.pushSpec = pushSpec
+        self.popSpec = popSpec
     }
 }
 
@@ -3327,7 +3345,7 @@ public struct StackCodec: ComponentCodec {
 
     public let name: String = "@perigee/stack"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 6632246875842776003
+    public let fingerprint: UInt64 = 7279047941919801432
     public let initial: StackProps = StackProps()
 
     public init() {}
@@ -3338,6 +3356,9 @@ public struct StackCodec: ComponentCodec {
         case 1: copy.activeId = try value.stringValue()
         case 2: copy.canDismiss = try value.boolValue()
         case 3: copy.pendingToken = try value.intValue()
+        case 4: copy.transition = try value.choiceValue(StackTransition.allCases)
+        case 5: copy.pushSpec = try value.stringValue()
+        case 6: copy.popSpec = try value.stringValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -3349,6 +3370,9 @@ public struct StackCodec: ComponentCodec {
         case 1: copy.activeId = initial.activeId
         case 2: copy.canDismiss = initial.canDismiss
         case 3: copy.pendingToken = initial.pendingToken
+        case 4: copy.transition = initial.transition
+        case 5: copy.pushSpec = initial.pushSpec
+        case 6: copy.popSpec = initial.popSpec
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -4103,10 +4127,21 @@ public struct ViewCodec: ComponentCodec {
     }
 }
 
+public enum WebOnErrorKind: UInt16, CaseIterable, Equatable, Hashable, Sendable {
+    case http = 0
+    case network = 1
+    case timeout = 2
+    case processLost = 3
+}
+
 public enum WebEvents {
     public static let onNavigate: UInt8 = 1
     public static let onDownload: UInt8 = 2
     public static let onError: UInt8 = 3
+    public static let onMessage: UInt8 = 4
+    public static let onEvalResult: UInt8 = 5
+    public static let onProgress: UInt8 = 6
+    public static let onRefresh: UInt8 = 7
 }
 
 /// A native embedded web view with pre-load cookie injection, navigation events, and download handoff.
@@ -4125,6 +4160,18 @@ public struct WebProps: Equatable, Hashable, Sendable {
     public var commandSeq: Int32
     /// Whether JavaScript execution is enabled.
     public var javascriptEnabled: Bool
+    /// JSON array of `{ source, at = 'start' | 'end' }` scripts injected into the main frame of allowed `script_origins` (requires `web.script` grant).
+    public var scripts: String
+    /// Newline-delimited or JSON array of exact http/https origins allowed to run scripts, eval, and post messages (no wildcards; requires `web.script` grant).
+    public var scriptOrigins: String
+    /// JavaScript source evaluated in the main frame when `eval_id` advances (driven by `ui.web_controller().eval`; requires `web.script` grant).
+    public var evalSource: String
+    /// Monotonically increasing eval request ID paired with `eval_source` and `on_eval_result` (requires `web.script` grant).
+    public var evalId: Int32
+    /// Shows a native pull-to-refresh indicator while true.
+    public var refreshing: Bool
+    /// Enables or disables pull-to-refresh while an inner page element is scrolled.
+    public var pullRefreshEnabled: Bool
 
     public init(
         url: String = "",
@@ -4133,7 +4180,13 @@ public struct WebProps: Equatable, Hashable, Sendable {
         desktopMode: Bool = false,
         command: String = "",
         commandSeq: Int32 = 0,
-        javascriptEnabled: Bool = true
+        javascriptEnabled: Bool = true,
+        scripts: String = "",
+        scriptOrigins: String = "",
+        evalSource: String = "",
+        evalId: Int32 = 0,
+        refreshing: Bool = false,
+        pullRefreshEnabled: Bool = true
     ) {
         self.url = url
         self.cookies = cookies
@@ -4142,6 +4195,12 @@ public struct WebProps: Equatable, Hashable, Sendable {
         self.command = command
         self.commandSeq = commandSeq
         self.javascriptEnabled = javascriptEnabled
+        self.scripts = scripts
+        self.scriptOrigins = scriptOrigins
+        self.evalSource = evalSource
+        self.evalId = evalId
+        self.refreshing = refreshing
+        self.pullRefreshEnabled = pullRefreshEnabled
     }
 }
 
@@ -4150,7 +4209,7 @@ public struct WebCodec: ComponentCodec {
 
     public let name: String = "@perigee/web"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 7334658108359142146
+    public let fingerprint: UInt64 = 2660789784861273005
     public let initial: WebProps = WebProps()
 
     public init() {}
@@ -4165,6 +4224,12 @@ public struct WebCodec: ComponentCodec {
         case 5: copy.command = try value.stringValue()
         case 6: copy.commandSeq = try value.intValue()
         case 7: copy.javascriptEnabled = try value.boolValue()
+        case 8: copy.scripts = try value.stringValue()
+        case 9: copy.scriptOrigins = try value.stringValue()
+        case 10: copy.evalSource = try value.stringValue()
+        case 11: copy.evalId = try value.intValue()
+        case 12: copy.refreshing = try value.boolValue()
+        case 13: copy.pullRefreshEnabled = try value.boolValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -4180,6 +4245,12 @@ public struct WebCodec: ComponentCodec {
         case 5: copy.command = initial.command
         case 6: copy.commandSeq = initial.commandSeq
         case 7: copy.javascriptEnabled = initial.javascriptEnabled
+        case 8: copy.scripts = initial.scripts
+        case 9: copy.scriptOrigins = initial.scriptOrigins
+        case 10: copy.evalSource = initial.evalSource
+        case 11: copy.evalId = initial.evalId
+        case 12: copy.refreshing = initial.refreshing
+        case 13: copy.pullRefreshEnabled = initial.pullRefreshEnabled
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -4203,11 +4274,39 @@ public struct WebCodec: ComponentCodec {
         ])
     }
 
-    public static func onError(url: String, message: String) -> EventPayload {
-        EventPayload.unchecked(event: WebEvents.onError, fields: [
+    public static func onError(url: String, message: String, status: Int32? = nil, kind: WebOnErrorKind? = nil) -> EventPayload {
+        var _fields: PropSet = [
             1: .string(url),
             2: .string(message),
+        ]
+        if let _value = status { _fields[3] = .whole(_value) }
+        if let _value = kind { _fields[4] = .choice(_value.rawValue) }
+        return EventPayload.unchecked(event: WebEvents.onError, fields: _fields)
+    }
+
+    public static func onMessage(name: String, body: String) -> EventPayload {
+        EventPayload.unchecked(event: WebEvents.onMessage, fields: [
+            1: .string(name),
+            2: .string(body),
         ])
+    }
+
+    public static func onEvalResult(id: Int32, ok: Bool, result: String) -> EventPayload {
+        EventPayload.unchecked(event: WebEvents.onEvalResult, fields: [
+            1: .whole(id),
+            2: .bool(ok),
+            3: .string(result),
+        ])
+    }
+
+    public static func onProgress(progress: Int32) -> EventPayload {
+        EventPayload.unchecked(event: WebEvents.onProgress, fields: [
+            1: .whole(progress),
+        ])
+    }
+
+    public static func onRefresh() -> EventPayload {
+        EventPayload.unchecked(event: WebEvents.onRefresh)
     }
 }
 

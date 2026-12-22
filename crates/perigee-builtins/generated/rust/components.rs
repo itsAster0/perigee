@@ -1629,6 +1629,9 @@ pub mod stack {
     pub const ACTIVE_ID: PropId = PropId(1);
     pub const CAN_DISMISS: PropId = PropId(2);
     pub const PENDING_TOKEN: PropId = PropId(3);
+    pub const TRANSITION: PropId = PropId(4);
+    pub const PUSH_SPEC: PropId = PropId(5);
+    pub const POP_SPEC: PropId = PropId(6);
     pub const ON_BACK_BLOCKED: EventId = EventId(1);
     pub const ON_TRANSITION: EventId = EventId(2);
 
@@ -1636,12 +1639,15 @@ pub mod stack {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x5c0a7964f94d8bc3,
+            fingerprint: 0x65045f89812b0058,
             groups: vec![Group::Container, Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "active_id", Kind::Str).paint(),
                 PropSpec::new(2, "can_dismiss", Kind::Bool).paint().default(PropValue::Bool(true)),
                 PropSpec::new(3, "pending_token", Kind::Int { min: 0, max: i32::MAX }).paint().default(PropValue::Int(0)),
+                PropSpec::new(4, "transition", Kind::Choice(vec!["slide".into(), "slide_fade".into(), "none".into()])).paint().default(PropValue::Choice(0)),
+                PropSpec::new(5, "push_spec", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(6, "pop_spec", Kind::Str).paint().default(PropValue::Str("".into())),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_back_blocked".into(), payload: vec![], positional: false },
@@ -1976,15 +1982,25 @@ pub mod web {
     pub const COMMAND: PropId = PropId(5);
     pub const COMMAND_SEQ: PropId = PropId(6);
     pub const JAVASCRIPT_ENABLED: PropId = PropId(7);
+    pub const SCRIPTS: PropId = PropId(8);
+    pub const SCRIPT_ORIGINS: PropId = PropId(9);
+    pub const EVAL_SOURCE: PropId = PropId(10);
+    pub const EVAL_ID: PropId = PropId(11);
+    pub const REFRESHING: PropId = PropId(12);
+    pub const PULL_REFRESH_ENABLED: PropId = PropId(13);
     pub const ON_NAVIGATE: EventId = EventId(1);
     pub const ON_DOWNLOAD: EventId = EventId(2);
     pub const ON_ERROR: EventId = EventId(3);
+    pub const ON_MESSAGE: EventId = EventId(4);
+    pub const ON_EVAL_RESULT: EventId = EventId(5);
+    pub const ON_PROGRESS: EventId = EventId(6);
+    pub const ON_REFRESH: EventId = EventId(7);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x65c9f0b059af6b02,
+            fingerprint: 0x24ed06363ca4ebad,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "url", Kind::Str).paint().default(PropValue::Str("".into())),
@@ -1994,11 +2010,21 @@ pub mod web {
                 PropSpec::new(5, "command", Kind::Str).paint().default(PropValue::Str("".into())),
                 PropSpec::new(6, "command_seq", Kind::Int { min: 0, max: i32::MAX }).paint().default(PropValue::Int(0)),
                 PropSpec::new(7, "javascript_enabled", Kind::Bool).paint().default(PropValue::Bool(true)),
+                PropSpec::new(8, "scripts", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(9, "script_origins", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(10, "eval_source", Kind::Str).paint().default(PropValue::Str("".into())),
+                PropSpec::new(11, "eval_id", Kind::Int { min: 0, max: i32::MAX }).paint().default(PropValue::Int(0)),
+                PropSpec::new(12, "refreshing", Kind::Bool).paint().default(PropValue::Bool(false)),
+                PropSpec::new(13, "pull_refresh_enabled", Kind::Bool).paint().default(PropValue::Bool(true)),
             ],
             events: vec![
                 EventSpec { id: EventId(1), name: "on_navigate".into(), payload: vec![PropSpec::new(1, "url", Kind::Str).required(), PropSpec::new(2, "title", Kind::Str).required(), PropSpec::new(3, "loading", Kind::Bool).required(), PropSpec::new(4, "can_go_back", Kind::Bool).required(), PropSpec::new(5, "can_go_forward", Kind::Bool).required()], positional: false },
                 EventSpec { id: EventId(2), name: "on_download".into(), payload: vec![PropSpec::new(1, "url", Kind::Str).required(), PropSpec::new(2, "mime", Kind::Str).required(), PropSpec::new(3, "filename", Kind::Str).required()], positional: false },
-                EventSpec { id: EventId(3), name: "on_error".into(), payload: vec![PropSpec::new(1, "url", Kind::Str).required(), PropSpec::new(2, "message", Kind::Str).required()], positional: false },
+                EventSpec { id: EventId(3), name: "on_error".into(), payload: vec![PropSpec::new(1, "url", Kind::Str).required(), PropSpec::new(2, "message", Kind::Str).required(), PropSpec::new(3, "status", Kind::Int { min: 0, max: i32::MAX }), PropSpec::new(4, "kind", Kind::Choice(vec!["http".into(), "network".into(), "timeout".into(), "process_lost".into()]))], positional: false },
+                EventSpec { id: EventId(4), name: "on_message".into(), payload: vec![PropSpec::new(1, "name", Kind::Str).required(), PropSpec::new(2, "body", Kind::Str).required()], positional: false },
+                EventSpec { id: EventId(5), name: "on_eval_result".into(), payload: vec![PropSpec::new(1, "id", Kind::Int { min: 0, max: i32::MAX }).required(), PropSpec::new(2, "ok", Kind::Bool).required(), PropSpec::new(3, "result", Kind::Str).required()], positional: false },
+                EventSpec { id: EventId(6), name: "on_progress".into(), payload: vec![PropSpec::new(1, "progress", Kind::Int { min: 0, max: 100 }).required()], positional: false },
+                EventSpec { id: EventId(7), name: "on_refresh".into(), payload: vec![], positional: false },
             ],
             children: ChildRule::None,
             measure: Measure::Container,

@@ -23,6 +23,7 @@ pub struct Screen {
     pub tree: Tree,
     mirror: Mirror,
     notes: Notes,
+    grants: Vec<String>,
 }
 
 #[derive(Default)]
@@ -35,6 +36,7 @@ pub struct Notes {
 struct Turn<'a, 'b> {
     txn: &'a mut Txn<'b>,
     notes: &'a mut Notes,
+    grants: &'a [String],
 }
 
 fn refused<T>(result: Result<T, UiFault>) -> Result<T, HostError> {
@@ -80,6 +82,9 @@ impl Host for Turn<'_, '_> {
     fn request_turn(&mut self) {
         self.notes.again = true;
     }
+    fn has_grant(&self, name: &str) -> bool {
+        self.grants.iter().any(|g| g == name)
+    }
 }
 
 impl Screen {
@@ -109,7 +114,13 @@ impl Screen {
             tree: Tree::new(components, limits),
             mirror: Mirror::default(),
             notes: Notes::default(),
+            grants: Vec::new(),
         }
+    }
+
+    pub fn with_grants(mut self, grants: &[&str]) -> Self {
+        self.grants = grants.iter().map(|g| (*g).to_owned()).collect();
+        self
     }
 
     /// Each file by its path. The entry is `main.luau`.
@@ -135,6 +146,17 @@ impl Screen {
         Self::mount(&[("main.luau", &setup(body))])
     }
 
+    pub fn try_of_with_grants(body: &str, grants: &[&str]) -> Result<Self, VmFault> {
+        let mut screen = Self::new(true).with_grants(grants);
+        screen.start(&[("main.luau", &setup(body))])?;
+        Ok(screen)
+    }
+
+    pub fn of_with_grants(body: &str, grants: &[&str]) -> Self {
+        Self::try_of_with_grants(body, grants)
+            .unwrap_or_else(|fault| panic!("{}", fault.diagnostic.message()))
+    }
+
     pub fn start(&mut self, files: &[(&str, &str)]) -> Result<Changes, VmFault> {
         let program = Program {
             pack: "test".into(),
@@ -155,6 +177,7 @@ impl Screen {
         let mut turn = Turn {
             txn: &mut txn,
             notes: &mut self.notes,
+            grants: &self.grants,
         };
         work(&mut *self.vm, &mut turn)?;
         let changes = txn.commit();

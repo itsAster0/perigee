@@ -82,7 +82,21 @@ export type SnackbarProps = builtins.SnackbarProps
 export type SplitButtonStyle = builtins.SplitButtonStyle
 export type SplitButtonProps = builtins.SplitButtonProps
 export type StackStyle = builtins.StackStyle
-export type StackProps = builtins.StackProps
+export type StackTransition = "slide" | "slide_fade" | "none"
+export type StackMotionSpec = "none" | MotionToken | Spring
+export type StackProps = {
+	read active_id: Value<string?>?,
+	read can_dismiss: Value<boolean?>?,
+	read pending_token: Value<number?>?,
+	read transition: Value<StackTransition?>?,
+	read push_spec: Value<StackMotionSpec?>?,
+	read pop_spec: Value<StackMotionSpec?>?,
+	read on_back_blocked: (() -> ())?,
+	read on_transition: (({ read token: number, read phase: "begin" | "commit" | "cancel" }) -> ())?,
+	read style: Value<StackStyle>?,
+	read a11y: Value<A11y>?,
+	read [number]: Node,
+}
 export type SwitchStyle = builtins.SwitchStyle
 export type SwitchProps = builtins.SwitchProps
 export type TabsStyle = builtins.TabsStyle
@@ -452,12 +466,18 @@ export type WebCookie = {
 	read http_only: boolean?,
 }
 
+export type WebScript = {
+	read source: string,
+	read at: ("start" | "end")?,
+}
+
 export type WebController = {
 	read back: () -> (),
 	read forward: () -> (),
 	read reload: () -> (),
 	read stop: () -> (),
 	read load: (url: string) -> (),
+	read eval: (source: string) -> Pending<string>,
 	read command: () -> string,
 	read command_seq: () -> number,
 }
@@ -538,6 +558,10 @@ export type WebProps = {
 	read command: Value<string>?,
 	read command_seq: Value<number>?,
 	read javascript_enabled: Value<boolean>?,
+	read scripts: Value<string | { WebScript }>?,
+	read script_origins: Value<string | { string }>?,
+	read refreshing: Value<boolean>?,
+	read pull_refresh_enabled: Value<boolean>?,
 	read controller: WebController?,
 	read on_navigate: (({
 		read url: string,
@@ -554,7 +578,17 @@ export type WebProps = {
 	read on_error: (({
 		read url: string,
 		read message: string,
+		read status: number?,
+		read kind: ("http" | "network" | "timeout" | "process_lost")?,
 	}) -> ())?,
+	read on_message: (({
+		read name: string,
+		read body: string,
+	}) -> ())?,
+	read on_progress: (({
+		read progress: number,
+	}) -> ())?,
+	read on_refresh: (() -> ())?,
 }
 
 -- A spring for one motion token. A missing half keeps the outer theme's.
@@ -987,16 +1021,176 @@ local function Swap<T>(props: SwapProps<T>): Node
 	return builtins.View({ style = style, flow.Swap(copy) })
 end
 
+local function json_quote(raw: string): string
+	local out = string.gsub(raw, '[\\"%c]', function(ch: string): string
+		if ch == "\\" then
+			return "\\\\"
+		elseif ch == '"' then
+			return '\\"'
+		elseif ch == "\n" then
+			return "\\n"
+		elseif ch == "\r" then
+			return "\\r"
+		elseif ch == "\t" then
+			return "\\t"
+		elseif ch == "\b" then
+			return "\\b"
+		elseif ch == "\f" then
+			return "\\f"
+		else
+			return string.format("\\u%04x", string.byte(ch))
+		end
+	end)
+	return `"{out}"`
+end
+
+local function validate_web_origin(raw: string): string
+	local trimmed = string.match(raw, "^%s*(.-)%s*$") or ""
+	if trimmed == "" then
+		owner.raise("invalid_argument", "Web · script_origins entry must not be empty")
+	end
+	if string.find(trimmed, "*", 1, true) ~= nil then
+		owner.raise("invalid_argument", "Web · script_origins does not allow wildcards")
+	end
+	local scheme, rest = string.match(trimmed, "^([Hh][Tt][Tt][Pp][Ss]?)://(.+)$")
+	if not scheme or not rest then
+		owner.raise("invalid_argument", "Web · script_origins must use exact http:// or https:// origins")
+		return ""
+	end
+	if string.find(rest, "[/?#@%s]") ~= nil then
+		owner.raise("invalid_argument", "Web · script_origins must contain only scheme://host[:port]")
+		return ""
+	end
+	local host, port_str = string.match(rest, "^(%[[^%]]+%]):?(%d*)$")
+	if not host then
+		host, port_str = string.match(rest, "^([^:]+):?(%d*)$")
+	end
+	if not host or host == "" then
+		owner.raise("invalid_argument", "Web · script_origins entry is missing a host")
+		return ""
+	end
+	local lower_scheme = string.lower(scheme)
+	local lower_host = string.lower(host)
+	if port_str and port_str ~= "" then
+		local port = tonumber(port_str)
+		if not port or port < 1 or port > 65535 then
+			owner.raise("invalid_argument", "Web · script_origins entry has an invalid port")
+			return ""
+		end
+		if (lower_scheme == "http" and port == 80) or (lower_scheme == "https" and port == 443) then
+			return `{lower_scheme}://{lower_host}`
+		end
+		return `{lower_scheme}://{lower_host}:{port}`
+	end
+	return `{lower_scheme}://{lower_host}`
+end
+
+local function serialize_web_script_origins(raw: any): string
+	if raw == nil then
+		return ""
+	end
+	local origins: { string } = {}
+	if type(raw) == "string" then
+		local trimmed = string.match(raw, "^%s*(.-)%s*$") or ""
+		if trimmed == "" then
+			return ""
+		end
+		for line in string.gmatch(trimmed, "[^\r\n]+") do
+			local cleaned = string.match(line, "^%s*(.-)%s*$") or ""
+			if cleaned ~= "" then
+				table.insert(origins, validate_web_origin(cleaned))
+			end
+		end
+	elseif type(raw) == "table" then
+		for _, entry in raw do
+			if type(entry) ~= "string" then
+				owner.raise("invalid_argument", "Web · script_origins entries must be strings")
+			end
+			table.insert(origins, validate_web_origin(entry))
+		end
+	else
+		owner.raise("invalid_argument", "Web · script_origins must be a list of origin strings or a string")
+	end
+	return table.concat(origins, "\n")
+end
+
+local function serialize_web_scripts(raw: any): string
+	if raw == nil then
+		return ""
+	end
+	if type(raw) == "string" then
+		return raw
+	end
+	if type(raw) ~= "table" then
+		owner.raise("invalid_argument", "Web · scripts must be a list of { source, at? } or a JSON string")
+	end
+	local items: { string } = {}
+	for _, entry in raw do
+		if type(entry) ~= "table" or type(entry.source) ~= "string" or entry.source == "" then
+			owner.raise("invalid_argument", "Web · scripts entries require a non-empty source string")
+		end
+		local at = if entry.at == nil then "end" else entry.at
+		if at ~= "start" and at ~= "end" then
+			owner.raise("invalid_argument", "Web · scripts entry.at must be 'start' or 'end'")
+		end
+		table.insert(items, `\{"source":{json_quote(entry.source)},"at":{json_quote(at)}\}`)
+	end
+	if #items == 0 then
+		return ""
+	end
+	return `[{table.concat(items, ",")}]`
+end
+
+type WebEvalEntry = {
+	id: number,
+	source: string,
+	settle: (boolean, any) -> (),
+}
+
+type WebControllerInternal = {
+	eval_source: () -> string,
+	eval_id: () -> number,
+	on_eval_result: (e: { read id: number, read ok: boolean, read result: string }) -> (),
+	on_unmount: () -> (),
+}
+
+local web_controller_internals: { [any]: WebControllerInternal } = setmetatable({}, { __mode = "k" }) :: any
+
 local function create_web_controller(): WebController
 	local command, set_command = signals.signal("")
 	local seq, set_seq = signals.signal(0)
+	local eval_source, set_eval_source = signals.signal("")
+	local eval_id, set_eval_id = signals.signal(0)
+	local next_eval_id = 0
+	local active_eval: WebEvalEntry? = nil
+	local queue: { WebEvalEntry } = {}
+	local pending_by_id: { [number]: WebEvalEntry } = {}
+
+	local function pump_eval()
+		if active_eval ~= nil then
+			return
+		end
+		while #queue > 0 do
+			local head = table.remove(queue, 1) :: WebEvalEntry
+			if pending_by_id[head.id] == head then
+				active_eval = head
+				signals.batch(function()
+					set_eval_source(head.source)
+					set_eval_id(head.id)
+				end)
+				return
+			end
+		end
+	end
+
 	local function send(cmd: string): ()
 		signals.batch(function()
 			set_command(cmd)
-			set_seq(seq() + 1)
+			set_seq(signals.untrack(seq) + 1)
 		end)
 	end
-	return table.freeze({
+
+	local ctrl: WebController = table.freeze({
 		back = function()
 			send("back")
 		end,
@@ -1012,9 +1206,72 @@ local function create_web_controller(): WebController
 		load = function(url: string)
 			send(`load:{url}`)
 		end,
+		eval = function(source: string): Pending<string>
+			if not has_grant("web.script") then
+				owner.raise("denied", "Web · eval requires the web.script grant")
+			end
+			if type(source) ~= "string" or source == "" then
+				owner.raise("invalid_argument", "Web · eval requires a non-empty JavaScript source string")
+			end
+			next_eval_id += 1
+			local id = next_eval_id
+			local pending, settle = load_tasks().deferred(function()
+				pending_by_id[id] = nil
+				if active_eval and active_eval.id == id then
+					active_eval = nil
+					pump_eval()
+				end
+			end)
+			local entry: WebEvalEntry = {
+				id = id,
+				source = source,
+				settle = settle,
+			}
+			pending_by_id[id] = entry
+			table.insert(queue, entry)
+			pump_eval()
+			return pending :: any
+		end,
 		command = command,
 		command_seq = seq,
 	})
+
+	web_controller_internals[ctrl] = {
+		eval_source = eval_source,
+		eval_id = eval_id,
+		on_eval_result = function(e)
+			local entry = pending_by_id[e.id]
+			pending_by_id[e.id] = nil
+			if active_eval and active_eval.id == e.id then
+				active_eval = nil
+			end
+			if entry then
+				if e.ok then
+					entry.settle(true, e.result)
+				else
+					local code = "script"
+					if string.sub(e.result, 1, 7) == "denied:" then
+						code = "denied"
+					elseif string.sub(e.result, 1, 6) == "limit:" then
+						code = "limit"
+					end
+					entry.settle(false, { code = code, message = e.result })
+				end
+			end
+			pump_eval()
+		end,
+		on_unmount = function()
+			local all = pending_by_id
+			pending_by_id = {}
+			active_eval = nil
+			queue = {}
+			for _, entry in all do
+				entry.settle(false, { code = "cancelled", message = "Web view unmounted" })
+			end
+		end,
+	}
+
+	return ctrl
 end
 
 local function create_scroller(): Scroller
@@ -1072,12 +1329,107 @@ local function List(props: ListProps?): Node
 	return builtins.List(with_scroller(props))
 end
 
+local VALID_STACK_SPECS: { [string]: boolean } = {
+	none = true,
+	fast_spatial = true,
+	default_spatial = true,
+	slow_spatial = true,
+	fast_effects = true,
+	default_effects = true,
+	slow_effects = true,
+}
+
+local function serialize_stack_spec(raw: any, prop_name: string): string
+	if raw == nil then
+		return ""
+	end
+	if type(raw) == "string" then
+		if raw == "" or VALID_STACK_SPECS[raw] then
+			return raw
+		end
+		owner.raise(
+			"invalid_argument",
+			`Stack · {prop_name} must be a motion token name, 'none', or \{ damping, stiffness \}`
+		)
+	end
+	if type(raw) ~= "table" then
+		owner.raise(
+			"invalid_argument",
+			`Stack · {prop_name} must be a motion token name, 'none', or \{ damping, stiffness \}`
+		)
+	end
+	local damping: number? = nil
+	local stiffness: number? = nil
+	for key, val in raw do
+		if key == "damping" then
+			if type(val) ~= "number" or val ~= val or val < 0.1 or val > 4 then
+				owner.raise("invalid_argument", `Stack · {prop_name}.damping must be a number between 0.1 and 4`)
+			end
+			damping = val
+		elseif key == "stiffness" then
+			if type(val) ~= "number" or val ~= val or val < 1 or val > 100000 then
+				owner.raise("invalid_argument", `Stack · {prop_name}.stiffness must be a number between 1 and 100000`)
+			end
+			stiffness = val
+		else
+			owner.raise("invalid_argument", `Stack · {prop_name} only accepts damping and stiffness`)
+		end
+	end
+	if damping == nil and stiffness == nil then
+		return ""
+	end
+	local d = if damping ~= nil then tostring(damping) else ""
+	local s = if stiffness ~= nil then tostring(stiffness) else ""
+	return `spring:{d},{s}`
+end
+
+local function Stack(props: StackProps?): Node
+	if props == nil then
+		return builtins.Stack({})
+	end
+	local p: any = props
+	if p.push_spec == nil and p.pop_spec == nil then
+		return builtins.Stack(p)
+	end
+	local copy: any = table.clone(p)
+	if copy.push_spec ~= nil then
+		local raw = copy.push_spec
+		if type(raw) == "function" then
+			local fn = raw :: () -> any
+			copy.push_spec = function(): string
+				return serialize_stack_spec(fn(), "push_spec")
+			end
+		else
+			copy.push_spec = serialize_stack_spec(raw, "push_spec")
+		end
+	end
+	if copy.pop_spec ~= nil then
+		local raw = copy.pop_spec
+		if type(raw) == "function" then
+			local fn = raw :: () -> any
+			copy.pop_spec = function(): string
+				return serialize_stack_spec(fn(), "pop_spec")
+			end
+		else
+			copy.pop_spec = serialize_stack_spec(raw, "pop_spec")
+		end
+	end
+	return builtins.Stack(copy)
+end
+
 local function Web(props: WebProps?): Node
 	if props == nil then
 		return builtins.Web({})
 	end
 	local p: any = props
-	local needs_clone = p.controller ~= nil or (p.cookies ~= nil and type(p.cookies) ~= "string")
+	local uses_script_features = p.scripts ~= nil or p.script_origins ~= nil or p.on_message ~= nil
+	if uses_script_features and not has_grant("web.script") then
+		owner.raise("denied", "Web scripting requires the web.script grant")
+	end
+	local needs_clone = p.controller ~= nil
+		or (p.cookies ~= nil and type(p.cookies) ~= "string")
+		or p.scripts ~= nil
+		or p.script_origins ~= nil
 	if not needs_clone then
 		return builtins.Web(p)
 	end
@@ -1091,6 +1443,19 @@ local function Web(props: WebProps?): Node
 		if copy.command_seq == nil then
 			copy.command_seq = ctrl.command_seq
 		end
+		local internal = web_controller_internals[ctrl]
+		if internal and has_grant("web.script") then
+			if copy.eval_source == nil then
+				copy.eval_source = internal.eval_source
+			end
+			if copy.eval_id == nil then
+				copy.eval_id = internal.eval_id
+			end
+			if copy.on_eval_result == nil then
+				copy.on_eval_result = internal.on_eval_result
+			end
+			owner.on_cleanup(internal.on_unmount)
+		end
 	end
 	if copy.cookies ~= nil and type(copy.cookies) ~= "string" then
 		local raw_cookies = copy.cookies
@@ -1101,6 +1466,50 @@ local function Web(props: WebProps?): Node
 			end
 		else
 			copy.cookies = serialize_web_cookies(raw_cookies)
+		end
+	end
+	if copy.script_origins ~= nil then
+		local raw_origins = copy.script_origins
+		if type(raw_origins) == "function" then
+			local fn = raw_origins :: () -> any
+			copy.script_origins = function(): string
+				return serialize_web_script_origins(fn())
+			end
+		else
+			copy.script_origins = serialize_web_script_origins(raw_origins)
+		end
+	end
+	if copy.scripts ~= nil then
+		local raw_scripts = copy.scripts
+		if type(raw_scripts) == "function" then
+			local fn = raw_scripts :: () -> any
+			local origins_val = copy.script_origins
+			copy.scripts = function(): string
+				local serialized = serialize_web_scripts(fn())
+				if serialized ~= "" then
+					local origins_str = if type(origins_val) == "function"
+						then (origins_val :: () -> string)()
+						elseif type(origins_val) == "string" then origins_val
+						else ""
+					if origins_str == "" then
+						owner.raise("invalid_argument", "Web · scripts requires non-empty script_origins")
+					end
+				end
+				return serialized
+			end
+		else
+			local serialized = serialize_web_scripts(raw_scripts)
+			if serialized ~= "" then
+				local origins_val = copy.script_origins
+				local origins_str = if type(origins_val) == "function"
+					then (origins_val :: () -> string)()
+					elseif type(origins_val) == "string" then origins_val
+					else ""
+				if origins_str == "" then
+					owner.raise("invalid_argument", "Web · scripts requires non-empty script_origins")
+				end
+			end
+			copy.scripts = serialized
 		end
 	end
 	return builtins.Web(copy)
@@ -1226,7 +1635,7 @@ return table.freeze({
 	Slider = builtins.Slider,
 	Snackbar = builtins.Snackbar,
 	SplitButton = builtins.SplitButton,
-	Stack = builtins.Stack,
+	Stack = Stack,
 	Switch = builtins.Switch,
 	Tabs = Tabs,
 	TextInput = builtins.TextInput,

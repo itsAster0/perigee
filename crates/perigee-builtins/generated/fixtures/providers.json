@@ -3529,7 +3529,7 @@
           ],
           "component": "@perigee/stack",
           "design": "@fixture/design",
-          "fingerprint": "5c0a7964f94d8bc3",
+          "fingerprint": "65045f89812b0058",
           "id": "@perigee/stack-fixture",
           "variants": []
         }
@@ -3544,7 +3544,7 @@
             ],
             "component": "@perigee/stack",
             "design": "@fixture/design",
-            "fingerprint": "5c0a7964f94d8bc2",
+            "fingerprint": "65045f89812b0059",
             "id": "@perigee/stack-fixture",
             "variants": []
           },
@@ -3557,7 +3557,7 @@
             ],
             "component": "@perigee/stack",
             "design": "@fixture/design",
-            "fingerprint": "5c0a7964f94d8bc3",
+            "fingerprint": "65045f89812b0058",
             "id": "@perigee/stack-fixture",
             "variants": []
           },
@@ -3570,7 +3570,7 @@
             ],
             "component": "@perigee/stack",
             "design": "@fixture/design",
-            "fingerprint": "5c0a7964f94d8bc3",
+            "fingerprint": "65045f89812b0058",
             "id": "@perigee/stack-fixture",
             "variants": []
           },
@@ -4145,7 +4145,7 @@
           ],
           "component": "@perigee/web",
           "design": "@fixture/design",
-          "fingerprint": "65c9f0b059af6b02",
+          "fingerprint": "24ed06363ca4ebad",
           "id": "@perigee/web-fixture",
           "variants": []
         }
@@ -4159,7 +4159,7 @@
             ],
             "component": "@perigee/web",
             "design": "@fixture/design",
-            "fingerprint": "65c9f0b059af6b03",
+            "fingerprint": "24ed06363ca4ebac",
             "id": "@perigee/web-fixture",
             "variants": []
           },
@@ -4170,7 +4170,7 @@
             "behaviors": [],
             "component": "@perigee/web",
             "design": "@fixture/design",
-            "fingerprint": "65c9f0b059af6b02",
+            "fingerprint": "24ed06363ca4ebad",
             "id": "@perigee/web-fixture",
             "variants": []
           },

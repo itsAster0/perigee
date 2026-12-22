@@ -35,6 +35,7 @@ type PendingRecord = {
 	token: number?,
 	ok: boolean?,
 	result: any,
+	on_cancel: (() -> ())?,
 }
 
 type TaskRecord = {
@@ -137,7 +138,11 @@ local function cancel_pending(rec: PendingRecord, from_scope_close: boolean?)
 		close_task(waiter)
 	end
 	if state == "pending" or state == "awaited" then
-		if pending_by_id[rec.task_id] == rec then
+		if rec.on_cancel then
+			local cb = rec.on_cancel
+			rec.on_cancel = nil
+			cb()
+		elseif pending_by_id[rec.task_id] == rec then
 			pending_by_id[rec.task_id] = nil
 			host.cancel_task(rec.task_id)
 		end
@@ -276,6 +281,9 @@ end
 
 local function fault_to_failure(fault: any): owner.Failure
 	if type(fault) == "table" and type(fault.code) == "string" then
+		if type(fault.message) == "string" and fault.message ~= "" then
+			return owner.new_failure(fault.code, "task", fault.message, true)
+		end
 		local incident = if type(fault.incident) == "string" then fault.incident else "0"
 		return owner.new_failure(fault.code, "task", `{fault.code} in task ({incident})`, true)
 	end
@@ -582,12 +590,83 @@ local function clock(interval_ms: number?): () -> number
 	return now
 end
 
+local function deferred<T>(on_cancel: (() -> ())?): (Pending<T>, (boolean, any) -> ())
+	local scope = owner.task_scope("deferred")
+	local owner_id = owner.host_owner(scope)
+	local rec: PendingRecord = {
+		task_id = 0,
+		owner_id = owner_id,
+		scope = scope,
+		state = "pending",
+		waiter = nil,
+		token = nil,
+		ok = nil,
+		result = nil,
+		on_cancel = on_cancel,
+	}
+	attach_pending(scope, rec)
+	local handle: Pending<T> = {
+		kind = "pending" :: "pending",
+		cancel = function()
+			if owner.now.pure then
+				owner.raise("invalid_argument", "cancel can't be called in a getter or computed")
+			end
+			cancel_pending(rec)
+		end,
+	}
+	table.freeze(handle)
+	pending_by_handle[handle] = rec
+	local function settle(ok: boolean, payload: any)
+		if rec.state == "cancelled" or rec.state == "consumed" then
+			return
+		end
+		rec.on_cancel = nil
+		if rec.scope.closed then
+			cancel_pending(rec)
+			return
+		end
+		if rec.state == "pending" then
+			rec.state = "resolved"
+			rec.ok = ok
+			rec.result = payload
+			return
+		end
+		if rec.state ~= "awaited" then
+			detach_pending(rec)
+			return
+		end
+		local waiter = rec.waiter
+		local token = rec.token
+		rec.state = "consumed"
+		rec.waiter = nil
+		rec.token = nil
+		detach_pending(rec)
+		if
+			not waiter
+			or waiter.done
+			or waiter.cancelled
+			or waiter.scope.closed
+			or waiter.active_token ~= token
+			or coroutine.status(waiter.thread) ~= "suspended"
+		then
+			return
+		end
+		waiter.active_token = nil
+		waiter.active_pending = nil
+		signals.batch(function()
+			step_task(waiter, ok, payload)
+		end)
+	end
+	return handle, settle
+end
+
 return {
 	has_module = has_module,
 	has_grant = has_grant,
 	has_component = has_component,
 	call_sync = call_sync,
 	call_async = call_async,
+	deferred = deferred,
 	spawn = spawn,
 	spawn_in = spawn_in,
 	current_scope = current_scope,

@@ -1,7 +1,196 @@
-#if canImport(UIKit)
 import Foundation
-import PDFKit
 import PerigeeAPI
+
+// --- Pure cross-platform testable Web script, origin, command, and cookie helpers ---
+
+public enum PerigeeWebScriptAt: Equatable, Sendable {
+    case start
+    case end
+}
+
+public struct PerigeeWebScript: Equatable, Sendable {
+    public let source: String
+    public let at: PerigeeWebScriptAt
+
+    public init(source: String, at: PerigeeWebScriptAt) {
+        self.source = source
+        self.at = at
+    }
+}
+
+public enum PerigeeWebScriptParser {
+    public static let maxMessageNameBytes = 256
+    public static let maxMessageBodyBytes = 65_536
+    public static let maxEvalResultBytes = 65_536
+
+    /// Normalizes any HTTP/HTTPS URL into an exact `scheme://host[:port]` origin (omitting default ports 80/443).
+    public static func normalizeOrigin(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("*") else { return nil }
+        guard let comps = URLComponents(string: trimmed) else { return nil }
+        guard let scheme = comps.scheme?.lowercased(), scheme == "http" || scheme == "https" else { return nil }
+        guard comps.user == nil, comps.password == nil else { return nil }
+        guard let host = comps.host?.lowercased(), !host.isEmpty else { return nil }
+        if let port = comps.port {
+            guard port >= 1 && port <= 65_535 else { return nil }
+            let isDefault = (scheme == "http" && port == 80) || (scheme == "https" && port == 443)
+            let formattedHost = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+            return isDefault ? "\(scheme)://\(formattedHost)" : "\(scheme)://\(formattedHost):\(port)"
+        }
+        let formattedHost = host.contains(":") && !host.hasPrefix("[") ? "[\(host)]" : host
+        return "\(scheme)://\(formattedHost)"
+    }
+
+    /// Validates an exact allowlist origin entry (no wildcards, path, query, fragment, or userinfo).
+    public static func parseExactOrigin(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("*"),
+              trimmed.rangeOfCharacter(from: .whitespacesAndNewlines) == nil
+        else { return nil }
+        guard let comps = URLComponents(string: trimmed) else { return nil }
+        guard comps.user == nil, comps.password == nil,
+              comps.percentEncodedPath.isEmpty,
+              comps.query == nil,
+              comps.fragment == nil
+        else { return nil }
+        return normalizeOrigin(trimmed)
+    }
+
+    /// Parses newline-delimited origins or a JSON string array into normalized exact origins.
+    public static func parseOrigins(_ raw: String) -> Set<String> {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        var result = Set<String>()
+        if trimmed.hasPrefix("["), let data = trimmed.data(using: .utf8),
+           let arr = (try? JSONSerialization.jsonObject(with: data)) as? [String]
+        {
+            for entry in arr {
+                if let origin = parseExactOrigin(entry) {
+                    result.insert(origin)
+                }
+            }
+            return result
+        }
+        for line in trimmed.split(whereSeparator: \.isNewline) {
+            if let origin = parseExactOrigin(String(line)) {
+                result.insert(origin)
+            }
+        }
+        return result
+    }
+
+    public static func isOriginAllowed(_ urlString: String?, allowedOrigins: Set<String>) -> Bool {
+        guard !allowedOrigins.isEmpty, let origin = normalizeOrigin(urlString) else { return false }
+        return allowedOrigins.contains(origin)
+    }
+
+    public static func parseScripts(_ raw: String) -> [PerigeeWebScript] {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8),
+              let arr = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
+        else { return [] }
+        var out: [PerigeeWebScript] = []
+        for item in arr {
+            guard let source = item["source"] as? String, !source.isEmpty else { continue }
+            let atStr = (item["at"] as? String)?.lowercased()
+            let at: PerigeeWebScriptAt = (atStr == "start") ? .start : .end
+            out.append(PerigeeWebScript(source: source, at: at))
+        }
+        return out
+    }
+
+    public static func validateMessagePayload(name: String, body: String) -> Bool {
+        name.utf8.count <= maxMessageNameBytes && body.utf8.count <= maxMessageBodyBytes
+    }
+
+    public static func classifyError(_ error: Error) -> WebOnErrorKind {
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorTimedOut {
+            return .timeout
+        }
+        return .network
+    }
+
+    public static func encodeEvalResult(_ value: Any?) -> String {
+        guard let value, !(value is NSNull) else { return "null" }
+        if let str = value as? String {
+            return jsonQuote(str)
+        }
+        if let num = value as? NSNumber {
+            if CFGetTypeID(num) == CFBooleanGetTypeID() {
+                return num.boolValue ? "true" : "false"
+            }
+            let d = num.doubleValue
+            if d.isNaN || d.isInfinite { return "null" }
+            return num.stringValue
+        }
+        if JSONSerialization.isValidJSONObject(value),
+           let data = try? JSONSerialization.data(withJSONObject: value, options: []),
+           let json = String(data: data, encoding: .utf8)
+        {
+            return json
+        }
+        return jsonQuote(String(describing: value))
+    }
+
+    public static func jsonQuote(_ raw: String) -> String {
+        if let data = try? JSONSerialization.data(withJSONObject: [raw], options: []),
+           let arr = String(data: data, encoding: .utf8),
+           arr.count >= 2
+        {
+            return String(arr.dropFirst().dropLast())
+        }
+        return "\"\""
+    }
+
+    public static func originsJsArray(_ allowedOrigins: Set<String>) -> String {
+        let items = allowedOrigins.sorted().map { jsonQuote($0) }
+        return "[\(items.joined(separator: ","))]"
+    }
+
+    public static func buildBridgeScript(allowedOrigins: Set<String>, handlerName: String = "perigee") -> String {
+        let originsJs = originsJsArray(allowedOrigins)
+        return """
+        (function(){
+          if (window.top !== window) return;
+          var __allowed = \(originsJs);
+          if (__allowed.indexOf(window.location.origin) === -1) return;
+          if (window.perigee && typeof window.perigee.postMessage === 'function') return;
+          Object.defineProperty(window, 'perigee', {
+            configurable: false,
+            enumerable: true,
+            value: Object.freeze({
+              postMessage: function(name, value) {
+                var n = String(name == null ? '' : name);
+                var b = JSON.stringify(value);
+                if (b === undefined) b = 'null';
+                if (b.length > \(maxMessageBodyBytes)) { throw new Error('perigee message body exceeds size limit'); }
+                if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.\(handlerName)) {
+                  window.webkit.messageHandlers.\(handlerName).postMessage({ name: n, body: b });
+                }
+              }
+            })
+          });
+        })();
+        """
+    }
+
+    public static func buildWrappedUserScript(allowedOrigins: Set<String>, source: String) -> String {
+        let originsJs = originsJsArray(allowedOrigins)
+        return """
+        (function(){
+          if (window.top !== window) return;
+          var __allowed = \(originsJs);
+          if (__allowed.indexOf(window.location.origin) === -1) return;
+          \(source)
+        })();
+        """
+    }
+}
+
+#if canImport(UIKit)
+import PDFKit
 import UIKit
 import WebKit
 
@@ -296,8 +485,20 @@ public final class PdfUIKitBinding: UIKitComponentBinding {
 
 // --- Native iOS WKWebView (`@perigee/web`) ---
 
+private final class WeakPerigeeWebMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var target: PerigeeWebView?
+
+    init(target: PerigeeWebView) {
+        self.target = target
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        target?.handleScriptMessage(message)
+    }
+}
+
 public final class PerigeeWebView: UIView, WKNavigationDelegate {
-    public let webView: WKWebView
+    public private(set) var webView: WKWebView
     private var emitter: UIKitEmitter?
     private var lastLoadedURL: String = ""
     private var lastCookies: String = ""
@@ -305,7 +506,21 @@ public final class PerigeeWebView: UIView, WKNavigationDelegate {
     private var lastUserAgent: String = ""
     private var lastDesktopMode: Bool = false
     private var lastJsEnabled: Bool = true
+    private var lastRawScripts: String = ""
+    private var lastRawScriptOrigins: String = ""
+    private var parsedScripts: [PerigeeWebScript] = []
+    private var allowedOrigins: Set<String> = []
+    private var messageHandlerInstalled: Bool = false
+    private var lastEvalId: Int32 = 0
+    private var lastProgress: Int32 = -1
+    private var progressObservation: NSKeyValueObservation?
+    private var refreshControl: UIRefreshControl?
+    private var refreshEnabled: Bool = false
+    private var isRefreshing: Bool = false
+    private var refreshTintColor: UIColor?
+    private var onRefreshHandler: (() -> Void)?
 
+    private static let messageHandlerName = "perigee"
     private static let desktopUserAgent =
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15"
 
@@ -314,12 +529,15 @@ public final class PerigeeWebView: UIView, WKNavigationDelegate {
         config.websiteDataStore = .default()
         self.webView = WKWebView(frame: .zero, configuration: config)
         super.init(frame: frame)
-        webView.navigationDelegate = self
-        addSubview(webView)
+        attachWebView(webView)
     }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        detachWebView(webView)
     }
 
     public override func layoutSubviews() {
@@ -327,8 +545,173 @@ public final class PerigeeWebView: UIView, WKNavigationDelegate {
         webView.frame = bounds
     }
 
-    func configure(props: WebProps, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
+    private func attachWebView(_ target: WKWebView) {
+        target.navigationDelegate = self
+        addSubview(target)
+        target.frame = bounds
+        progressObservation = target.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
+            guard let self, view === self.webView else { return }
+            let pct = Int32(max(0, min(100, Int((view.estimatedProgress * 100.0).rounded()))))
+            if pct != self.lastProgress {
+                self.lastProgress = pct
+                self.emitter?.emit(WebCodec.onProgress(progress: pct))
+            }
+        }
+    }
+
+    private func detachWebView(_ target: WKWebView) {
+        progressObservation?.invalidate()
+        progressObservation = nil
+        if messageHandlerInstalled {
+            target.configuration.userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName)
+            messageHandlerInstalled = false
+        }
+        target.configuration.userContentController.removeAllUserScripts()
+        target.scrollView.refreshControl = nil
+        target.navigationDelegate = nil
+        target.removeFromSuperview()
+    }
+
+    private func recreateWebView() {
+        let old = webView
+        detachWebView(old)
+        lastProgress = -1
+
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        config.defaultWebpagePreferences.allowsContentJavaScript = lastJsEnabled
+        config.defaultWebpagePreferences.preferredContentMode = lastDesktopMode ? .desktop : .recommended
+        let replacement = WKWebView(frame: bounds, configuration: config)
+        if !lastUserAgent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            replacement.customUserAgent = lastUserAgent
+        } else if lastDesktopMode {
+            replacement.customUserAgent = Self.desktopUserAgent
+        }
+        webView = replacement
+        attachWebView(replacement)
+        syncScriptsAndBridge()
+        syncRefreshControl()
+    }
+
+    private func syncScriptsAndBridge() {
+        let ucc = webView.configuration.userContentController
+        ucc.removeAllUserScripts()
+        if messageHandlerInstalled {
+            ucc.removeScriptMessageHandler(forName: Self.messageHandlerName)
+            messageHandlerInstalled = false
+        }
+        guard !allowedOrigins.isEmpty else { return }
+        ucc.add(WeakPerigeeWebMessageHandler(target: self), name: Self.messageHandlerName)
+        messageHandlerInstalled = true
+        let bridge = WKUserScript(
+            source: PerigeeWebScriptParser.buildBridgeScript(
+                allowedOrigins: allowedOrigins,
+                handlerName: Self.messageHandlerName
+            ),
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+        ucc.addUserScript(bridge)
+        for script in parsedScripts {
+            let wrapped = PerigeeWebScriptParser.buildWrappedUserScript(
+                allowedOrigins: allowedOrigins,
+                source: script.source
+            )
+            let userScript = WKUserScript(
+                source: wrapped,
+                injectionTime: script.at == .start ? .atDocumentStart : .atDocumentEnd,
+                forMainFrameOnly: true
+            )
+            ucc.addUserScript(userScript)
+        }
+    }
+
+    fileprivate func handleScriptMessage(_ message: WKScriptMessage) {
+        guard message.name == Self.messageHandlerName else { return }
+        guard message.frameInfo.isMainFrame else { return }
+        let frameURL = message.frameInfo.request.url?.absoluteString
+        let securityOrigin: String? = {
+            let so = message.frameInfo.securityOrigin
+            guard !so.protocol.isEmpty, !so.host.isEmpty else { return nil }
+            return so.port > 0 ? "\(so.protocol)://\(so.host):\(so.port)" : "\(so.protocol)://\(so.host)"
+        }()
+        let originCandidate = securityOrigin ?? frameURL ?? webView.url?.absoluteString
+        guard PerigeeWebScriptParser.isOriginAllowed(originCandidate, allowedOrigins: allowedOrigins) else { return }
+        guard let dict = message.body as? [String: Any],
+              let name = dict["name"] as? String
+        else { return }
+        let body = (dict["body"] as? String) ?? "null"
+        guard PerigeeWebScriptParser.validateMessagePayload(name: name, body: body) else { return }
+        emitter?.emit(WebCodec.onMessage(name: name, body: body))
+    }
+
+    private func executeEval(id: Int32, source: String) {
+        guard lastJsEnabled else {
+            emitter?.emit(WebCodec.onEvalResult(id: id, ok: false, result: "denied: javascript disabled"))
+            return
+        }
+        let activeURL = webView.url?.absoluteString ?? lastLoadedURL
+        guard PerigeeWebScriptParser.isOriginAllowed(activeURL, allowedOrigins: allowedOrigins) else {
+            emitter?.emit(WebCodec.onEvalResult(id: id, ok: false, result: "denied: origin not allowed"))
+            return
+        }
+        webView.evaluateJavaScript(source) { [weak self] value, error in
+            guard let self else { return }
+            if let error {
+                self.emitter?.emit(WebCodec.onEvalResult(id: id, ok: false, result: error.localizedDescription))
+                return
+            }
+            let encoded = PerigeeWebScriptParser.encodeEvalResult(value)
+            if encoded.utf8.count > PerigeeWebScriptParser.maxEvalResultBytes {
+                self.emitter?.emit(
+                    WebCodec.onEvalResult(
+                        id: id,
+                        ok: false,
+                        result: "limit: eval result exceeds \(PerigeeWebScriptParser.maxEvalResultBytes) bytes"
+                    )
+                )
+            } else {
+                self.emitter?.emit(WebCodec.onEvalResult(id: id, ok: true, result: encoded))
+            }
+        }
+    }
+
+    private func syncRefreshControl() {
+        let shouldAttach = (refreshEnabled && onRefreshHandler != nil) || isRefreshing
+        if shouldAttach {
+            let control: UIRefreshControl
+            if let existing = refreshControl {
+                control = existing
+            } else {
+                let created = UIRefreshControl()
+                created.addAction(UIAction { [weak self] _ in
+                    self?.onRefreshHandler?()
+                }, for: .valueChanged)
+                refreshControl = created
+                control = created
+            }
+            if let refreshTintColor {
+                control.tintColor = refreshTintColor
+            }
+            if webView.scrollView.refreshControl !== control {
+                webView.scrollView.refreshControl = control
+            }
+            if isRefreshing {
+                if !control.isRefreshing { control.beginRefreshing() }
+            } else if control.isRefreshing {
+                control.endRefreshing()
+            }
+        } else if let control = refreshControl {
+            if control.isRefreshing { control.endRefreshing() }
+            if webView.scrollView.refreshControl === control {
+                webView.scrollView.refreshControl = nil
+            }
+        }
+    }
+
+    func configure(props: WebProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
         self.emitter = emitter
+        self.refreshTintColor = theme.resolve(.accent, .fill)
         SharedViewStyle.applyAccessibility(to: self, shared: shared, node: node)
 
         if props.javascriptEnabled != lastJsEnabled {
@@ -346,6 +729,14 @@ public final class PerigeeWebView: UIView, WKNavigationDelegate {
                 webView.customUserAgent = nil
             }
             webView.configuration.defaultWebpagePreferences.preferredContentMode = props.desktopMode ? .desktop : .recommended
+        }
+
+        if props.scripts != lastRawScripts || props.scriptOrigins != lastRawScriptOrigins {
+            lastRawScripts = props.scripts
+            lastRawScriptOrigins = props.scriptOrigins
+            allowedOrigins = PerigeeWebScriptParser.parseOrigins(props.scriptOrigins)
+            parsedScripts = allowedOrigins.isEmpty ? [] : PerigeeWebScriptParser.parseScripts(props.scripts)
+            syncScriptsAndBridge()
         }
 
         let targetURLString = props.url.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -373,6 +764,23 @@ public final class PerigeeWebView: UIView, WKNavigationDelegate {
             lastCommandSeq = props.commandSeq
             executeCommand(props.command)
         }
+
+        if props.evalId > lastEvalId {
+            lastEvalId = props.evalId
+            executeEval(id: props.evalId, source: props.evalSource)
+        }
+
+        isRefreshing = props.refreshing
+        refreshEnabled = props.pullRefreshEnabled
+        onRefreshHandler = emitter.handles(WebEvents.onRefresh) ? { [weak emitter] in
+            emitter?.emit(WebCodec.onRefresh())
+        } : nil
+        syncRefreshControl()
+    }
+
+    func updateAppearance(theme: UIKitTheme) {
+        refreshTintColor = theme.resolve(.accent, .fill)
+        refreshControl?.tintColor = refreshTintColor
     }
 
     private func injectCookies(_ cookies: [HTTPCookie], completion: @escaping () -> Void) {
@@ -432,6 +840,7 @@ public final class PerigeeWebView: UIView, WKNavigationDelegate {
     // MARK: - WKNavigationDelegate
 
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        lastProgress = -1
         emitNavigate(loading: true)
     }
 
@@ -440,11 +849,42 @@ public final class PerigeeWebView: UIView, WKNavigationDelegate {
     }
 
     public func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        emitter?.emit(WebCodec.onError(url: webView.url?.absoluteString ?? lastLoadedURL, message: error.localizedDescription))
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
+        emitter?.emit(
+            WebCodec.onError(
+                url: webView.url?.absoluteString ?? lastLoadedURL,
+                message: error.localizedDescription,
+                status: nil,
+                kind: PerigeeWebScriptParser.classifyError(error)
+            )
+        )
     }
 
     public func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-        emitter?.emit(WebCodec.onError(url: webView.url?.absoluteString ?? lastLoadedURL, message: error.localizedDescription))
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
+        emitter?.emit(
+            WebCodec.onError(
+                url: webView.url?.absoluteString ?? lastLoadedURL,
+                message: error.localizedDescription,
+                status: nil,
+                kind: PerigeeWebScriptParser.classifyError(error)
+            )
+        )
+    }
+
+    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === self.webView else { return }
+        emitter?.emit(
+            WebCodec.onError(
+                url: webView.url?.absoluteString ?? lastLoadedURL,
+                message: "Web content process terminated",
+                status: nil,
+                kind: .processLost
+            )
+        )
+        recreateWebView()
     }
 
     public func webView(
@@ -453,6 +893,18 @@ public final class PerigeeWebView: UIView, WKNavigationDelegate {
         decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
     ) {
         let http = navigationResponse.response as? HTTPURLResponse
+        if navigationResponse.isForMainFrame, let http, http.statusCode >= 400 {
+            let url = http.url?.absoluteString ?? webView.url?.absoluteString ?? lastLoadedURL
+            let msg = HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
+            emitter?.emit(
+                WebCodec.onError(
+                    url: url,
+                    message: msg.isEmpty ? "HTTP \(http.statusCode)" : msg,
+                    status: Int32(http.statusCode),
+                    kind: .http
+                )
+            )
+        }
         let disposition = (http?.value(forHTTPHeaderField: "Content-Disposition") ?? "").lowercased()
         let isAttachment = disposition.contains("attachment")
         if isAttachment || !navigationResponse.canShowMIMEType {
@@ -481,7 +933,11 @@ public final class WebUIKitBinding: UIKitComponentBinding {
 
     public func updateView(_ view: UIView, scope: UIKitNodeScope<WebProps>) {
         guard let web = view as? PerigeeWebView else { return }
-        web.configure(props: scope.props, emitter: scope.emitter, shared: scope.shared, node: scope.node)
+        web.configure(props: scope.props, theme: scope.theme, emitter: scope.emitter, shared: scope.shared, node: scope.node)
+    }
+
+    public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<WebProps>) {
+        (view as? PerigeeWebView)?.updateAppearance(theme: scope.theme)
     }
 }
 #endif

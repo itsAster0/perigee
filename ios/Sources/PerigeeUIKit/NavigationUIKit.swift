@@ -1,6 +1,35 @@
-#if canImport(UIKit)
 import Foundation
 import PerigeeAPI
+
+/// Resolves a stack transition motion spec (`""`, token name, `"none"`, or `"spring:<d>,<s?>"`)
+/// against `motion`. Returns `nil` when transitions should snap without animation.
+public enum PerigeeStackTransitionSpec {
+    public static func resolve(_ raw: String, motion: MotionScheme) -> MotionSpring? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return motion.defaultSpatial }
+        switch trimmed {
+        case "none": return nil
+        case "fast_spatial": return motion.fastSpatial
+        case "default_spatial": return motion.defaultSpatial
+        case "slow_spatial": return motion.slowSpatial
+        case "fast_effects": return motion.fastEffects
+        case "default_effects": return motion.defaultEffects
+        case "slow_effects": return motion.slowEffects
+        default:
+            guard trimmed.hasPrefix("spring:") else { return motion.defaultSpatial }
+            let body = String(trimmed.dropFirst(7))
+            guard let comma = body.firstIndex(of: ",") else { return motion.defaultSpatial }
+            let dStr = body[..<comma].trimmingCharacters(in: .whitespacesAndNewlines)
+            let sStr = body[body.index(after: comma)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            let base = motion.defaultSpatial
+            let d = Double(dStr).map { min(4.0, max(0.1, $0)) } ?? base.damping
+            let s = Double(sStr).map { min(100_000.0, max(1.0, $0)) } ?? base.stiffness
+            return MotionSpring(d, s)
+        }
+    }
+}
+
+#if canImport(UIKit)
 import UIKit
 
 // MARK: - 10. Stack (Navigation stack with active selection, swipe-back tokens, UI back controls & lifecycle)
@@ -157,12 +186,14 @@ public final class PerigeeStackView: UIView, UIGestureRecognizerDelegate, Perige
     public var activeChildView: UIView? { activeChildNode?.view }
 
     private var emitter: UIKitEmitter?
+    private var motion: MotionScheme = MotionScheme()
     private var isRTL: Bool = false
     private var gestureToken: Int32?
     private var gestureActiveView: UIView?
     private var gestureUnderlayView: UIView?
     private weak var lastAnimatedActiveView: UIView?
     private var lastAnimatedActiveIndex: Int = -1
+    private var transitionEpoch: Int = 0
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -197,8 +228,9 @@ public final class PerigeeStackView: UIView, UIGestureRecognizerDelegate, Perige
         return stackProps.canDismiss && screenCanDismiss
     }
 
-    func configure(props: StackProps, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
+    func configure(props: StackProps, theme: UIKitTheme, emitter: UIKitEmitter, shared: SharedProps, node: UIKitNode) {
         self.currentProps = props
+        self.motion = theme.motion
         self.emitter = emitter
         self.isRTL = node.surroundings?.environment.rtl ?? false
         if props.pendingToken > 0 {
@@ -296,71 +328,87 @@ public final class PerigeeStackView: UIView, UIGestureRecognizerDelegate, Perige
             let forward = lastAnimatedActiveIndex < 0 || activeIndex >= lastAnimatedActiveIndex
             lastAnimatedActiveView = activeView
             lastAnimatedActiveIndex = activeIndex
-            if hadPrevious && gestureToken == nil && window != nil && !UIAccessibility.isReduceMotionEnabled {
-                let dir: CGFloat = isRTL ? -1 : 1
-                let fullW = max(bounds.width, 320)
-                let backShift = fullW * 0.25
-                let existingOutgoing: UIView? = (previousView?.superview === contentContainer && previousView !== activeView) ? previousView : nil
-                var ephemeralSnapshot: UIView? = nil
-                let outgoing: UIView?
-                if let existingOutgoing {
-                    outgoing = existingOutgoing
-                } else if !forward, let previousView, previousView.bounds.width > 0, previousView.bounds.height > 0,
-                          let snap = previousView.snapshotView(afterScreenUpdates: false)
-                {
-                    snap.frame = previousView.frame
-                    snap.isUserInteractionEnabled = false
-                    contentContainer.addSubview(snap)
-                    ephemeralSnapshot = snap
-                    outgoing = snap
-                } else {
-                    outgoing = nil
-                }
-                if let outgoing {
-                    outgoing.isHidden = false
-                    if forward {
-                        contentContainer.bringSubviewToFront(activeView)
+            if hadPrevious && gestureToken == nil && window != nil && !UIAccessibility.isReduceMotionEnabled && !motion.reduced && currentProps.transition != .none {
+                let rawSpec = forward ? currentProps.pushSpec : currentProps.popSpec
+                if let spring = PerigeeStackTransitionSpec.resolve(rawSpec, motion: motion) {
+                    let dir: CGFloat = isRTL ? -1 : 1
+                    let fullW = max(bounds.width, 320)
+                    let backShift = fullW * 0.25
+                    let fade = currentProps.transition == .slideFade
+                    let existingOutgoing: UIView? = (previousView?.superview === contentContainer && previousView !== activeView) ? previousView : nil
+                    var ephemeralSnapshot: UIView? = nil
+                    let outgoing: UIView?
+                    if let existingOutgoing {
+                        outgoing = existingOutgoing
+                    } else if !forward, let previousView, previousView.bounds.width > 0, previousView.bounds.height > 0,
+                              let snap = previousView.snapshotView(afterScreenUpdates: false)
+                    {
+                        snap.frame = previousView.frame
+                        snap.isUserInteractionEnabled = false
+                        contentContainer.addSubview(snap)
+                        ephemeralSnapshot = snap
+                        outgoing = snap
                     } else {
-                        contentContainer.bringSubviewToFront(outgoing)
+                        outgoing = nil
                     }
-                }
-                if forward {
-                    activeView.alpha = 0.35
-                    activeView.transform = CGAffineTransform(translationX: fullW * dir, y: 0)
-                    outgoing?.alpha = 1
-                    outgoing?.transform = .identity
-                } else {
-                    activeView.alpha = 0.85
-                    activeView.transform = CGAffineTransform(translationX: -backShift * dir, y: 0).scaledBy(x: 0.95, y: 0.95)
-                    outgoing?.alpha = 1
-                    outgoing?.transform = .identity
-                }
-                UIView.animate(
-                    withDuration: 0.34,
-                    delay: 0,
-                    usingSpringWithDamping: 0.86,
-                    initialSpringVelocity: 0,
-                    options: [.allowUserInteraction, .beginFromCurrentState]
-                ) {
-                    activeView.alpha = 1
-                    activeView.transform = .identity
                     if let outgoing {
+                        outgoing.isHidden = false
                         if forward {
-                            outgoing.transform = CGAffineTransform(translationX: -backShift * dir, y: 0).scaledBy(x: 0.95, y: 0.95)
-                            outgoing.alpha = 0.85
+                            contentContainer.bringSubviewToFront(activeView)
                         } else {
-                            outgoing.transform = CGAffineTransform(translationX: fullW * dir, y: 0)
-                            outgoing.alpha = 0.35
+                            contentContainer.bringSubviewToFront(outgoing)
                         }
                     }
-                } completion: { _ in
-                    if let snap = ephemeralSnapshot {
-                        snap.removeFromSuperview()
-                    } else if let outgoing {
-                        outgoing.alpha = 1
-                        outgoing.transform = .identity
-                        if outgoing !== self.activeChildView {
-                            outgoing.isHidden = true
+                    if forward {
+                        if fade { activeView.alpha = 0.35 }
+                        activeView.transform = CGAffineTransform(translationX: fullW * dir, y: 0)
+                        if fade { outgoing?.alpha = 1 }
+                        outgoing?.transform = .identity
+                    } else {
+                        if fade { activeView.alpha = 0.85 }
+                        activeView.transform = CGAffineTransform(translationX: -backShift * dir, y: 0).scaledBy(x: 0.95, y: 0.95)
+                        if fade { outgoing?.alpha = 1 }
+                        outgoing?.transform = .identity
+                    }
+                    activeView.layoutIfNeeded()
+                    transitionEpoch += 1
+                    let epoch = transitionEpoch
+                    let omega = max(1.0, spring.stiffness).squareRoot()
+                    let damping = max(0.1, min(1.0, spring.damping))
+                    let duration = max(0.18, min(0.60, 4.6 / max(1.0, damping * omega)))
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.transitionEpoch == epoch else {
+                            ephemeralSnapshot?.removeFromSuperview()
+                            return
+                        }
+                        UIView.animate(
+                            withDuration: duration,
+                            delay: 0,
+                            usingSpringWithDamping: CGFloat(damping),
+                            initialSpringVelocity: 0,
+                            options: [.allowUserInteraction, .beginFromCurrentState]
+                        ) {
+                            if fade { activeView.alpha = 1 }
+                            activeView.transform = .identity
+                            if let outgoing {
+                                if forward {
+                                    outgoing.transform = CGAffineTransform(translationX: -backShift * dir, y: 0).scaledBy(x: 0.95, y: 0.95)
+                                    if fade { outgoing.alpha = 0.85 }
+                                } else {
+                                    outgoing.transform = CGAffineTransform(translationX: fullW * dir, y: 0)
+                                    if fade { outgoing.alpha = 0.35 }
+                                }
+                            }
+                        } completion: { _ in
+                            if let snap = ephemeralSnapshot {
+                                snap.removeFromSuperview()
+                            } else if let outgoing {
+                                if fade { outgoing.alpha = 1 }
+                                outgoing.transform = .identity
+                                if outgoing !== self.activeChildView {
+                                    outgoing.isHidden = true
+                                }
+                            }
                         }
                     }
                 }
@@ -535,7 +583,7 @@ public final class StackUIKitBinding: UIKitComponentBinding {
 
     public func updateView(_ view: UIView, scope: UIKitNodeScope<StackProps>) {
         guard let stack = view as? PerigeeStackView else { return }
-        stack.configure(props: scope.props, emitter: scope.emitter, shared: scope.shared, node: scope.node)
+        stack.configure(props: scope.props, theme: scope.theme, emitter: scope.emitter, shared: scope.shared, node: scope.node)
     }
 
     public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<StackProps>) {

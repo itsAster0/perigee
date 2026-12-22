@@ -15,7 +15,13 @@
     { "id": 4, "name": "desktop_mode", "type": "bool", "default": false, "effect": "paint", "doc": "Request desktop viewport and User-Agent when true." },
     { "id": 5, "name": "command", "type": "string", "default": "", "effect": "paint", "doc": "Imperative command ('back', 'forward', 'reload', 'stop', or 'load:<url>') triggered when command_seq advances." },
     { "id": 6, "name": "command_seq", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Monotonically increasing sequence counter that triggers command once per increment." },
-    { "id": 7, "name": "javascript_enabled", "type": "bool", "default": true, "effect": "paint", "doc": "Whether JavaScript execution is enabled." }
+    { "id": 7, "name": "javascript_enabled", "type": "bool", "default": true, "effect": "paint", "doc": "Whether JavaScript execution is enabled." },
+    { "id": 8, "name": "scripts", "type": "string", "default": "", "effect": "paint", "doc": "JSON array of `{ source, at = 'start' | 'end' }` scripts injected into the main frame of allowed `script_origins` (requires `web.script` grant)." },
+    { "id": 9, "name": "script_origins", "type": "string", "default": "", "effect": "paint", "doc": "Newline-delimited or JSON array of exact http/https origins allowed to run scripts, eval, and post messages (no wildcards; requires `web.script` grant)." },
+    { "id": 10, "name": "eval_source", "type": "string", "default": "", "effect": "paint", "doc": "JavaScript source evaluated in the main frame when `eval_id` advances (driven by `ui.web_controller().eval`; requires `web.script` grant)." },
+    { "id": 11, "name": "eval_id", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Monotonically increasing eval request ID paired with `eval_source` and `on_eval_result` (requires `web.script` grant)." },
+    { "id": 12, "name": "refreshing", "type": "bool", "default": false, "effect": "paint", "doc": "Shows a native pull-to-refresh indicator while true." },
+    { "id": 13, "name": "pull_refresh_enabled", "type": "bool", "default": true, "effect": "paint", "doc": "Enables or disables pull-to-refresh while an inner page element is scrolled." }
   ],
   "events": [
     {
@@ -43,8 +49,38 @@
       "name": "on_error",
       "payload": [
         { "id": 1, "name": "url", "type": "string", "required": true },
-        { "id": 2, "name": "message", "type": "string", "required": true }
+        { "id": 2, "name": "message", "type": "string", "required": true },
+        { "id": 3, "name": "status", "type": { "int": { "min": 0 } }, "required": false },
+        { "id": 4, "name": "kind", "type": { "choice": ["http", "network", "timeout", "process_lost"] }, "required": false }
       ]
+    },
+    {
+      "id": 4,
+      "name": "on_message",
+      "payload": [
+        { "id": 1, "name": "name", "type": "string", "required": true },
+        { "id": 2, "name": "body", "type": "string", "required": true }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "on_eval_result",
+      "payload": [
+        { "id": 1, "name": "id", "type": { "int": { "min": 0 } }, "required": true },
+        { "id": 2, "name": "ok", "type": "bool", "required": true },
+        { "id": 3, "name": "result", "type": "string", "required": true }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "on_progress",
+      "payload": [
+        { "id": 1, "name": "progress", "type": { "int": { "min": 0, "max": 100 } }, "required": true }
+      ]
+    },
+    {
+      "id": 7,
+      "name": "on_refresh"
     }
   ]
 }

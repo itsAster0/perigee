@@ -1537,12 +1537,13 @@ class ViewRendererTest {
         }
         assertFalse(resolveEffectiveRootDark(listOf(lightWrappedRoot), fallbackDark = true))
         assertTrue(resolveEffectiveRootDark(emptyList(), fallbackDark = true))
-        // Material3SurfaceView skips tonal overlay completely when elevation <= 0 and scales when > 0.
+        // Material3SurfaceView elevation is shadow-only (zero accent overlay tint at any elevation).
         assertEquals(0f, material3ElevationTintAlpha(0.0, dark = false))
         assertEquals(0f, material3ElevationTintAlpha(0.0, dark = true))
         assertEquals(0f, material3ElevationTintAlpha(-1.0, dark = true))
-        assertTrue(material3ElevationTintAlpha(1.0, dark = false) > 0f)
-        assertTrue(material3ElevationTintAlpha(6.0, dark = true) > material3ElevationTintAlpha(1.0, dark = true))
+        assertEquals(0f, material3ElevationTintAlpha(1.0, dark = false))
+        assertEquals(0f, material3ElevationTintAlpha(3.0, dark = false))
+        assertEquals(0f, material3ElevationTintAlpha(6.0, dark = true))
 
         // Full 5-role M3 typography scale (display, headline, title, body, label) resolves through ViewTextRecipe.
         assertEquals(36f, resolveTextStyle(TextRecipe(TypeRole.Display), ViewTextStyles.Default).fontSizeSp)
@@ -3236,5 +3237,96 @@ class ViewRendererTest {
         assertEquals(3f, M3_MENU_ELEVATION_DP)
         assertEquals(4f, M3_MENU_CORNER_DP)
         assertEquals(setOf("Delete", "Remove"), parseMenuDestructiveSet("Delete|Remove"))
+    }
+
+    @Test
+    fun webScriptingOriginsScriptsErrorClassificationAndMessageLimits() {
+        // Exact origin normalization and allowlist parsing (wildcards, paths, and userinfo rejected).
+        assertEquals("https://example.com", normalizeWebOrigin("HTTPS://Example.COM:443/path?x=1#h"))
+        assertEquals("http://localhost:8080", normalizeWebOrigin("http://localhost:8080/app"))
+        assertEquals("http://example.com", normalizeWebOrigin("http://example.com:80"))
+        assertNull(normalizeWebOrigin("javascript:alert(1)"))
+        assertNull(normalizeWebOrigin("https://*.example.com"))
+        assertNull(normalizeWebOrigin("https://user:pass@example.com"))
+
+        val origins = parseWebScriptOrigins(
+            "HTTPS://Example.COM:443\nhttps://*.evil.com\nhttps://example.com/with-path\nhttp://localhost:8080",
+        )
+        assertEquals(setOf("https://example.com", "http://localhost:8080"), origins)
+        assertEquals(
+            setOf("https://a.test", "http://b.test:3000"),
+            parseWebScriptOrigins("""["https://a.test:443","http://b.test:3000","https://*.bad.test"]"""),
+        )
+        assertTrue(isWebOriginAllowed("https://example.com/login?next=/home", origins))
+        assertTrue(isWebOriginAllowed("http://localhost:8080/dashboard", origins))
+        assertFalse(isWebOriginAllowed("https://sub.example.com/", origins))
+        assertFalse(isWebOriginAllowed("http://example.com/", origins))
+        assertFalse(isWebOriginAllowed("https://example.com/", emptySet()))
+
+        // Script list parsing.
+        val scripts = parseWebScripts(
+            """[{"source":"window.__a=1","at":"start"},{"source":"window.perigee.postMessage('t',document.title)","at":"end"},{"source":"console.log(1)"}]""",
+        )
+        assertEquals(3, scripts.size)
+        assertEquals(WebScriptAt.Start, scripts[0].at)
+        assertEquals("window.__a=1", scripts[0].source)
+        assertEquals(WebScriptAt.End, scripts[1].at)
+        assertEquals(WebScriptAt.End, scripts[2].at)
+
+        // Bridge and wrapped scripts include main-frame and exact-origin guards.
+        val bridgeJs = buildAndroidBridgeBootstrapJs(origins, "tok-123", useWebMessageListener = false)
+        assertTrue(bridgeJs.contains("window.top!==window"))
+        assertTrue(bridgeJs.contains("\"https://example.com\""))
+        assertTrue(bridgeJs.contains("window.__perigeeNative.postMessage(__tok, n, b)"))
+
+        val wrappedJs = buildWrappedWebScriptJs(origins, "window.__boot=true", idempotentKey = "s0")
+        assertTrue(wrappedJs.contains("window.__perigeeRan"))
+        assertTrue(wrappedJs.contains("window.__boot=true"))
+
+        // Error kind classification and payload size caps.
+        assertEquals(
+            dev.perigee.builtins.generated.WebOnErrorKind.Timeout,
+            classifyAndroidWebError(android.webkit.WebViewClient.ERROR_TIMEOUT),
+        )
+        assertEquals(
+            dev.perigee.builtins.generated.WebOnErrorKind.Network,
+            classifyAndroidWebError(android.webkit.WebViewClient.ERROR_HOST_LOOKUP),
+        )
+        assertTrue(validateWebMessagePayload("title", "\"Example\""))
+        assertFalse(validateWebMessagePayload("a".repeat(MAX_WEB_MESSAGE_NAME_BYTES + 1), "\"ok\""))
+        assertFalse(validateWebMessagePayload("big", "x".repeat(MAX_WEB_MESSAGE_BODY_BYTES + 1)))
+    }
+
+    @Test
+    fun stackTransitionSpringSpecResolution() {
+        val customMotion = ViewMotionScheme.Default.with(
+            mapOf(
+                dev.perigee.api.TransitionPreset.DefaultSpatial to dev.perigee.api.SpringOverride(
+                    damping = 0.72,
+                    stiffness = 410.0,
+                ),
+                dev.perigee.api.TransitionPreset.FastSpatial to dev.perigee.api.SpringOverride(
+                    damping = 0.65,
+                    stiffness = 950.0,
+                ),
+            ),
+        )
+        assertEquals(customMotion.defaultSpatial, resolveStackTransitionSpring("", customMotion))
+        assertEquals(customMotion.fastSpatial, resolveStackTransitionSpring("fast_spatial", customMotion))
+        assertEquals(customMotion.slowEffects, resolveStackTransitionSpring("slow_effects", customMotion))
+        assertNull(resolveStackTransitionSpring("none", customMotion))
+        assertEquals(
+            Material3SpringSpec(dampingRatio = 0.9f, stiffness = 500f),
+            resolveStackTransitionSpring("spring:0.9,500", customMotion),
+        )
+        // Missing half inherits from the theme's defaultSpatial.
+        assertEquals(
+            Material3SpringSpec(dampingRatio = 1.0f, stiffness = 410f),
+            resolveStackTransitionSpring("spring:1.0,", customMotion),
+        )
+        assertEquals(
+            Material3SpringSpec(dampingRatio = 0.72f, stiffness = 620f),
+            resolveStackTransitionSpring("spring:,620", customMotion),
+        )
     }
 }

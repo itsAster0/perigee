@@ -11,7 +11,10 @@
   "props": [
     { "id": 1, "name": "active_id", "type": "string", "effect": "paint" },
     { "id": 2, "name": "can_dismiss", "type": "bool", "default": true, "effect": "paint" },
-    { "id": 3, "name": "pending_token", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Pending native gesture token for reconnect cancellation, or zero when idle." }
+    { "id": 3, "name": "pending_token", "type": { "int": { "min": 0 } }, "default": 0, "effect": "paint", "doc": "Pending native gesture token for reconnect cancellation, or zero when idle." },
+    { "id": 4, "name": "transition", "type": { "choice": ["slide", "slide_fade", "none"] }, "default": "slide", "effect": "paint", "doc": "Transition style for stack push/pop animations ('slide' is opaque without alpha layers, 'slide_fade' cross-fades, 'none' snaps immediately)." },
+    { "id": 5, "name": "push_spec", "type": "string", "default": "", "effect": "paint", "doc": "Motion token name ('fast_spatial', 'default_spatial', 'slow_spatial', 'fast_effects', 'default_effects', 'slow_effects', 'none') or serialized spring ('spring:<damping>,<stiffness>') for push transitions." },
+    { "id": 6, "name": "pop_spec", "type": "string", "default": "", "effect": "paint", "doc": "Motion token name or serialized spring ('spring:<damping>,<stiffness>') for pop transitions." }
   ],
   "events": [
     { "id": 1, "name": "on_back_blocked" },

@@ -108,6 +108,62 @@ final class MotionTests: XCTestCase {
         XCTAssertTrue(swipeDismisses(offset: -40, speed: -900, width: 400))
         XCTAssertFalse(swipeDismisses(offset: 180, speed: -900, width: 400))
     }
+
+    func testStackTransitionSpecResolvesTokensAndCustomSprings() {
+        let motion = MotionScheme().with([
+            .defaultSpatial: SpringOverride(damping: 0.75, stiffness: 420),
+            .fastSpatial: SpringOverride(damping: 0.62, stiffness: 920),
+        ])
+        XCTAssertEqual(PerigeeStackTransitionSpec.resolve("", motion: motion), MotionSpring(0.75, 420))
+        XCTAssertEqual(PerigeeStackTransitionSpec.resolve("fast_spatial", motion: motion), MotionSpring(0.62, 920))
+        XCTAssertEqual(PerigeeStackTransitionSpec.resolve("slow_effects", motion: motion), motion.slowEffects)
+        XCTAssertNil(PerigeeStackTransitionSpec.resolve("none", motion: motion))
+        XCTAssertEqual(PerigeeStackTransitionSpec.resolve("spring:0.9,500", motion: motion), MotionSpring(0.9, 500))
+        XCTAssertEqual(PerigeeStackTransitionSpec.resolve("spring:1.0,", motion: motion), MotionSpring(1.0, 420))
+        XCTAssertEqual(PerigeeStackTransitionSpec.resolve("spring:,640", motion: motion), MotionSpring(0.75, 640))
+    }
+
+    func testWebScriptParserOriginsScriptsEvalEncodingAndErrorKind() {
+        XCTAssertEqual(PerigeeWebScriptParser.normalizeOrigin("HTTPS://Example.COM:443/path?a=1#b"), "https://example.com")
+        XCTAssertEqual(PerigeeWebScriptParser.normalizeOrigin("http://localhost:8080/home"), "http://localhost:8080")
+        XCTAssertNil(PerigeeWebScriptParser.normalizeOrigin("https://*.example.com"))
+        XCTAssertNil(PerigeeWebScriptParser.normalizeOrigin("javascript:alert(1)"))
+
+        let origins = PerigeeWebScriptParser.parseOrigins(
+            "HTTPS://Example.COM:443\nhttps://*.bad.test\nhttps://example.com/with-path\nhttp://localhost:8080"
+        )
+        XCTAssertEqual(origins, Set(["https://example.com", "http://localhost:8080"]))
+        XCTAssertTrue(PerigeeWebScriptParser.isOriginAllowed("https://example.com/app", allowedOrigins: origins))
+        XCTAssertFalse(PerigeeWebScriptParser.isOriginAllowed("https://other.example.com/app", allowedOrigins: origins))
+        XCTAssertFalse(PerigeeWebScriptParser.isOriginAllowed("https://example.com/app", allowedOrigins: []))
+
+        let scripts = PerigeeWebScriptParser.parseScripts(
+            #"[{"source":"window.__s=1","at":"start"},{"source":"window.perigee.postMessage('t',document.title)","at":"end"}]"#
+        )
+        XCTAssertEqual(scripts.count, 2)
+        XCTAssertEqual(scripts[0], PerigeeWebScript(source: "window.__s=1", at: .start))
+        XCTAssertEqual(scripts[1].at, .end)
+
+        XCTAssertEqual(PerigeeWebScriptParser.encodeEvalResult(nil), "null")
+        XCTAssertEqual(PerigeeWebScriptParser.encodeEvalResult(NSNull()), "null")
+        XCTAssertEqual(PerigeeWebScriptParser.encodeEvalResult("hello"), "\"hello\"")
+        XCTAssertEqual(PerigeeWebScriptParser.encodeEvalResult(NSNumber(value: true)), "true")
+        XCTAssertEqual(PerigeeWebScriptParser.encodeEvalResult(NSNumber(value: 42)), "42")
+        XCTAssertEqual(PerigeeWebScriptParser.encodeEvalResult(["ok": 1]), "{\"ok\":1}")
+
+        let timeoutErr = NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)
+        let netErr = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
+        XCTAssertEqual(PerigeeWebScriptParser.classifyError(timeoutErr), .timeout)
+        XCTAssertEqual(PerigeeWebScriptParser.classifyError(netErr), .network)
+
+        XCTAssertTrue(PerigeeWebScriptParser.validateMessagePayload(name: "ping", body: "{\"ok\":true}"))
+        XCTAssertFalse(
+            PerigeeWebScriptParser.validateMessagePayload(
+                name: "big",
+                body: String(repeating: "a", count: PerigeeWebScriptParser.maxMessageBodyBytes + 1)
+            )
+        )
+    }
 }
 
 #if canImport(UIKit)

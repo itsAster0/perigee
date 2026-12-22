@@ -16,6 +16,7 @@ import android.view.VelocityTracker
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.accessibility.AccessibilityNodeInfo
 import android.window.BackEvent
 import android.window.OnBackAnimationCallback
@@ -34,6 +35,7 @@ import dev.perigee.builtins.generated.SheetProps
 import dev.perigee.builtins.generated.StackCodec
 import dev.perigee.builtins.generated.StackOnTransitionPhase
 import dev.perigee.builtins.generated.StackProps
+import dev.perigee.builtins.generated.StackTransition
 import dev.perigee.builtins.generated.TabsCodec
 import dev.perigee.builtins.generated.TabsBarScroll
 import dev.perigee.builtins.generated.TabsProps
@@ -475,6 +477,36 @@ internal class ViewStackBackHandler(
     }
 }
 
+/**
+ * Resolves a stack transition motion spec (`""`, token name, `"none"`, or `"spring:<d>,<s?>"`)
+ * against [motion]. Returns `null` when transitions should snap without animation.
+ */
+internal fun resolveStackTransitionSpring(spec: String, motion: ViewMotionScheme): Material3SpringSpec? {
+    val trimmed = spec.trim()
+    if (trimmed.isEmpty()) return motion.defaultSpatial
+    return when (trimmed) {
+        "none" -> null
+        "fast_spatial" -> motion.fastSpatial
+        "default_spatial" -> motion.defaultSpatial
+        "slow_spatial" -> motion.slowSpatial
+        "fast_effects" -> motion.fastEffects
+        "default_effects" -> motion.defaultEffects
+        "slow_effects" -> motion.slowEffects
+        else -> {
+            if (!trimmed.startsWith("spring:")) return motion.defaultSpatial
+            val body = trimmed.substring(7)
+            val comma = body.indexOf(',')
+            if (comma < 0) return motion.defaultSpatial
+            val dStr = body.substring(0, comma).trim()
+            val sStr = body.substring(comma + 1).trim()
+            val base = motion.defaultSpatial
+            val d = dStr.toFloatOrNull()?.coerceIn(0.1f, 4f) ?: base.dampingRatio
+            val s = sStr.toFloatOrNull()?.coerceIn(1f, 100_000f) ?: base.stiffness
+            Material3SpringSpec(dampingRatio = d, stiffness = s)
+        }
+    }
+}
+
 /** Retained View for `@perigee/stack`, displaying the active child screen and coordinating predictive back. */
 class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
     private var boundNode: ViewNodeScope<StackProps>? = null
@@ -491,7 +523,25 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
     private var transitionAnimator: android.animation.ValueAnimator? = null
     private var animatingView: View? = null
     private var outgoingView: View? = null
+    private var topTransitionView: View? = null
     private var pendingTransitionForward: Boolean? = null
+    private var pendingDrawListener: ViewTreeObserver.OnDrawListener? = null
+    private var pendingStartRunnable: Runnable? = null
+
+    init {
+        isChildrenDrawingOrderEnabled = true
+    }
+
+    override fun getChildDrawingOrder(childCount: Int, drawingPosition: Int): Int {
+        val top = topTransitionView ?: return drawingPosition
+        val topIdx = indexOfChild(top)
+        if (topIdx !in 0 until childCount) return drawingPosition
+        return when {
+            drawingPosition == childCount - 1 -> topIdx
+            drawingPosition >= topIdx -> drawingPosition + 1
+            else -> drawingPosition
+        }
+    }
 
     fun bindStack(node: ViewNodeScope<StackProps>, controller: ViewStackBackController) {
         boundNode = node
@@ -513,26 +563,36 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
         if (activeChanged) {
             previousChildIndex = prevIndex
             val forward = children.size > prevCount || (children.size == prevCount && activeChildIndex > prevIndex)
-            pendingTransitionForward = forward
-            // When a popped screen is about to be unmounted from children, capture a bitmap snapshot
-            // right now (before syncChildNodes removes it) so the exit transition still slides out.
-            val prevStillPresent = children.any { it.nodeId == prevActiveId }
-            val prevView = lastActiveView
-            if (!forward && !prevStillPresent && prevView != null && isAttachedToWindow && canRunViewAnimators() && prevView.width > 0 && prevView.height > 0) {
-                clearPopOverlay()
-                runCatching {
-                    val bmp = android.graphics.Bitmap.createBitmap(
-                        prevView.width,
-                        prevView.height,
-                        android.graphics.Bitmap.Config.ARGB_8888,
-                    )
-                    val c = Canvas(bmp)
-                    prevView.draw(c)
-                    val drawable = android.graphics.drawable.BitmapDrawable(resources, bmp)
-                    drawable.setBounds(prevView.left, prevView.top, prevView.right, prevView.bottom)
-                    pendingPopOverlayBitmap = bmp
-                    pendingPopOverlayDrawable = drawable
+            val willAnimate = props.transition != StackTransition.None &&
+                resolveStackTransitionSpring(
+                    if (forward) props.pushSpec else props.popSpec,
+                    node.theme.motion,
+                ) != null
+            if (willAnimate) {
+                pendingTransitionForward = forward
+                // When a popped screen is about to be unmounted from children, capture a bitmap snapshot
+                // right now (before syncChildNodes removes it) so the exit transition still slides out.
+                val prevStillPresent = children.any { it.nodeId == prevActiveId }
+                val prevView = lastActiveView
+                if (!forward && !prevStillPresent && prevView != null && isAttachedToWindow && canRunViewAnimators() && prevView.width > 0 && prevView.height > 0) {
+                    clearPopOverlay()
+                    runCatching {
+                        val bmp = android.graphics.Bitmap.createBitmap(
+                            prevView.width,
+                            prevView.height,
+                            android.graphics.Bitmap.Config.ARGB_8888,
+                        )
+                        val c = Canvas(bmp)
+                        prevView.draw(c)
+                        val drawable = android.graphics.drawable.BitmapDrawable(resources, bmp)
+                        drawable.setBounds(prevView.left, prevView.top, prevView.right, prevView.bottom)
+                        pendingPopOverlayBitmap = bmp
+                        pendingPopOverlayDrawable = drawable
+                    }
                 }
+            } else {
+                pendingTransitionForward = null
+                cancelActiveTransition()
             }
         }
         lastActiveNodeId = nextActiveId
@@ -567,6 +627,17 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
         pendingPopOverlayBitmap = null
     }
 
+    private fun clearPendingStart() {
+        pendingStartRunnable?.let { removeCallbacks(it) }
+        pendingStartRunnable = null
+        pendingDrawListener?.let { listener ->
+            if (viewTreeObserver.isAlive) {
+                runCatching { viewTreeObserver.removeOnDrawListener(listener) }
+            }
+        }
+        pendingDrawListener = null
+    }
+
     private fun resetTransitionView(view: View?) {
         if (view == null) return
         if (view.alpha != 1f) view.alpha = 1f
@@ -576,12 +647,14 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
     }
 
     private fun cancelActiveTransition() {
+        clearPendingStart()
         transitionAnimator?.cancel()
         transitionAnimator = null
         resetTransitionView(animatingView)
         resetTransitionView(outgoingView)
         animatingView = null
         outgoingView = null
+        topTransitionView = null
         previousChildIndex = -1
         clearPopOverlay()
     }
@@ -595,22 +668,36 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
     }
 
     private fun animateActiveTransition(forward: Boolean) {
+        val node = boundNode
+        val props = node?.props ?: StackCodec.initial
+        val motion = node?.theme?.motion ?: ViewMotionScheme.Default
+        val transitionMode = props.transition
+        val spring = if (transitionMode == StackTransition.None) {
+            null
+        } else {
+            resolveStackTransitionSpring(if (forward) props.pushSpec else props.popSpec, motion)
+        }
+
         val prevIdx = previousChildIndex
         val popDrawable = pendingPopOverlayDrawable
         val popBmp = pendingPopOverlayBitmap
         pendingPopOverlayDrawable = null
         pendingPopOverlayBitmap = null
         cancelActiveTransition()
-        pendingPopOverlayDrawable = popDrawable
-        pendingPopOverlayBitmap = popBmp
-        if (!isAttachedToWindow || !canRunViewAnimators() || activeChildIndex !in 0 until childCount) {
+        if (spring == null || !isAttachedToWindow || !canRunViewAnimators() || activeChildIndex !in 0 until childCount) {
+            pendingPopOverlayDrawable = popDrawable
+            pendingPopOverlayBitmap = popBmp
             clearPopOverlay()
             return
         }
+        pendingPopOverlayDrawable = popDrawable
+        pendingPopOverlayBitmap = popBmp
+
         val incoming = getChildAt(activeChildIndex)
         val outgoing = if (prevIdx in 0 until childCount && prevIdx != activeChildIndex) getChildAt(prevIdx) else null
         animatingView = incoming
         outgoingView = outgoing
+        topTransitionView = if (forward) incoming else outgoing
         if (incoming.visibility != View.VISIBLE) incoming.visibility = View.VISIBLE
         if (outgoing != null && outgoing.visibility != View.VISIBLE) outgoing.visibility = View.VISIBLE
         val basePopBounds = popDrawable?.copyBounds()
@@ -618,46 +705,63 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
             runCatching { overlay.add(popDrawable) }
         }
         val dir = if (rtlMirror) -1f else 1f
-        val fullW = (if (width > 0) width.toFloat() else 360f * hostDensity)
-        val backShift = fullW * 0.25f
-        val spring = Material3MotionScheme.ExpressiveDefaultSpatial
-        transitionAnimator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = spring.settledDurationMs().coerceIn(220L, 420L)
-            interpolator = spring.toInterpolator()
-            addUpdateListener { anim ->
-                val raw = anim.animatedValue as Float
-                val t = raw.coerceIn(0f, 1f)
-                if (forward) {
-                    incoming.translationX = fullW * (1f - raw) * dir
+        val fade = transitionMode == StackTransition.SlideFade
+
+        fun applyFrame(raw: Float) {
+            val fullW = if (width > 0) width.toFloat() else 360f * hostDensity
+            val backShift = fullW * 0.25f
+            val t = raw.coerceIn(0f, 1f)
+            if (forward) {
+                incoming.translationX = fullW * (1f - raw) * dir
+                if (fade) {
                     incoming.alpha = (0.35f + 0.65f * t).coerceIn(0f, 1f)
-                    outgoing?.let { out ->
-                        out.translationX = -backShift * t * dir
-                        val s = 1f - 0.05f * t
-                        out.scaleX = s
-                        out.scaleY = s
+                }
+                outgoing?.let { out ->
+                    out.translationX = -backShift * t * dir
+                    val s = 1f - 0.05f * t
+                    out.scaleX = s
+                    out.scaleY = s
+                    if (fade) {
                         out.alpha = (1f - 0.15f * t).coerceIn(0f, 1f)
                     }
-                } else {
-                    incoming.translationX = -backShift * (1f - t) * dir
-                    val s = 0.95f + 0.05f * t
-                    incoming.scaleX = s
-                    incoming.scaleY = s
+                }
+            } else {
+                incoming.translationX = -backShift * (1f - t) * dir
+                val s = 0.95f + 0.05f * t
+                incoming.scaleX = s
+                incoming.scaleY = s
+                if (fade) {
                     incoming.alpha = (0.85f + 0.15f * t).coerceIn(0f, 1f)
-                    outgoing?.let { out ->
-                        out.translationX = fullW * raw * dir
+                }
+                outgoing?.let { out ->
+                    out.translationX = fullW * raw * dir
+                    if (fade) {
                         out.alpha = (1f - 0.65f * t).coerceIn(0f, 1f)
                     }
-                    if (popDrawable != null && basePopBounds != null) {
-                        val dx = (fullW * raw * dir).roundToInt()
-                        popDrawable.setBounds(
-                            basePopBounds.left + dx,
-                            basePopBounds.top,
-                            basePopBounds.right + dx,
-                            basePopBounds.bottom,
-                        )
+                }
+                if (popDrawable != null && basePopBounds != null) {
+                    val dx = (fullW * raw * dir).roundToInt()
+                    popDrawable.setBounds(
+                        basePopBounds.left + dx,
+                        basePopBounds.top,
+                        basePopBounds.right + dx,
+                        basePopBounds.bottom,
+                    )
+                    if (fade) {
                         popDrawable.alpha = ((1f - 0.65f * t).coerceIn(0f, 1f) * 255f).roundToInt()
                     }
                 }
+            }
+        }
+
+        // Place views at their t = 0 frame immediately so the incoming page's first draw is already positioned.
+        applyFrame(0f)
+
+        val animator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = spring.settledDurationMs().coerceIn(180L, 600L)
+            interpolator = spring.toInterpolator()
+            addUpdateListener { anim ->
+                applyFrame(anim.animatedValue as Float)
             }
             addListener(
                 object : android.animation.AnimatorListenerAdapter() {
@@ -666,6 +770,7 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
                         resetTransitionView(outgoing)
                         if (animatingView === incoming) animatingView = null
                         if (outgoingView === outgoing) outgoingView = null
+                        if (topTransitionView === incoming || topTransitionView === outgoing) topTransitionView = null
                         if (transitionAnimator === animation) transitionAnimator = null
                         clearPopOverlay()
                         syncActiveVisibility()
@@ -675,7 +780,40 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
                     override fun onAnimationCancel(animation: android.animation.Animator) = finish(animation)
                 },
             )
-            start()
+        }
+        transitionAnimator = animator
+
+        // Defer starting the animator until after the incoming page completes its first layout & draw,
+        // so multi-frame first draws never cause the transition to jump.
+        if (viewTreeObserver.isAlive) {
+            var drew = false
+            val drawListener = object : ViewTreeObserver.OnDrawListener {
+                override fun onDraw() {
+                    if (drew) return
+                    drew = true
+                    val listenerRef = this
+                    val startRunnable = Runnable {
+                        if (pendingDrawListener === listenerRef) {
+                            pendingDrawListener = null
+                        }
+                        if (viewTreeObserver.isAlive) {
+                            runCatching { viewTreeObserver.removeOnDrawListener(listenerRef) }
+                        }
+                        pendingStartRunnable = null
+                        if (transitionAnimator === animator && isAttachedToWindow) {
+                            applyFrame(0f)
+                            animator.start()
+                        }
+                    }
+                    pendingStartRunnable = startRunnable
+                    post(startRunnable)
+                }
+            }
+            pendingDrawListener = drawListener
+            viewTreeObserver.addOnDrawListener(drawListener)
+            invalidate()
+        } else {
+            animator.start()
         }
     }
 
@@ -716,13 +854,16 @@ class PerigeeStackView(context: Context) : PerigeeCanvasGroup(context) {
         val underView = if (underIdx in 0 until childCount) getChildAt(underIdx) else null
         val dir = if (rtlMirror) -1f else 1f
         val w = width.toFloat()
+        val fade = boundNode?.props?.transition == StackTransition.SlideFade
         if (progress > 0f && underView != null) {
             if (underView.visibility != View.VISIBLE) underView.visibility = View.VISIBLE
             underView.translationX = -w * 0.12f * (1f - progress) * dir
             val s = 0.95f + 0.05f * progress
             underView.scaleX = s
             underView.scaleY = s
-            underView.alpha = (0.85f + 0.15f * progress).coerceIn(0f, 1f)
+            if (fade) {
+                underView.alpha = (0.85f + 0.15f * progress).coerceIn(0f, 1f)
+            }
         } else if (underView != null && underView !== outgoingView) {
             resetTransitionView(underView)
             if (activeIdx != underIdx && underView.visibility != View.GONE) underView.visibility = View.GONE

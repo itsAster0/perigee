@@ -655,7 +655,7 @@ public final class PerigeeMenuView: UIView {
     private var dividerViews: [UIView] = []
     public private(set) var rowButtons: [UIButton] = []
     private var currentProps: MenuProps = MenuCodec.shared.initial
-    private var currentTheme: UIKitTheme = .root { .defaultLight }
+    private var currentTheme: UIKitTheme = UIKitTheme(palette: .defaultLight)
     private var currentShared: SharedProps = SharedProps()
     private var currentFont: UIFont = UIFont.systemFont(ofSize: 14, weight: .medium)
     private var items: [String] = []

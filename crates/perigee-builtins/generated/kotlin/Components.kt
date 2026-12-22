@@ -1667,6 +1667,8 @@ public object SplitButtonCodec : ComponentCodec<SplitButtonProps> {
     public fun onToggle(expanded: Boolean): EventPayload = EventPayload.of(ON_TOGGLE, 1 to expanded)
 }
 
+public enum class StackTransition { Slide, SlideFade, None }
+
 public enum class StackOnTransitionPhase { Begin, Commit, Cancel }
 
 /** A native navigation stack with predictive back support. */
@@ -1674,12 +1676,15 @@ public data class StackProps(
     val activeId: String? = null,
     val canDismiss: Boolean = true,
     val pendingToken: Int = 0,
+    val transition: StackTransition = StackTransition.Slide,
+    val pushSpec: String = "",
+    val popSpec: String = "",
 )
 
 public object StackCodec : ComponentCodec<StackProps> {
     override val name: String = "@perigee/stack"
     override val version: String = "1.0"
-    override val fingerprint: Long = 6632246875842776003L
+    override val fingerprint: Long = 7279047941919801432L
     override val initial: StackProps = StackProps()
     public const val ON_BACK_BLOCKED: Int = 1
     public const val ON_TRANSITION: Int = 2
@@ -1688,6 +1693,9 @@ public object StackCodec : ComponentCodec<StackProps> {
         1 -> props.copy(activeId = value.string())
         2 -> props.copy(canDismiss = value.bool())
         3 -> props.copy(pendingToken = value.int())
+        4 -> props.copy(transition = value.choice(StackTransition.entries))
+        5 -> props.copy(pushSpec = value.string())
+        6 -> props.copy(popSpec = value.string())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -1695,6 +1703,9 @@ public object StackCodec : ComponentCodec<StackProps> {
         1 -> props.copy(activeId = initial.activeId)
         2 -> props.copy(canDismiss = initial.canDismiss)
         3 -> props.copy(pendingToken = initial.pendingToken)
+        4 -> props.copy(transition = initial.transition)
+        5 -> props.copy(pushSpec = initial.pushSpec)
+        6 -> props.copy(popSpec = initial.popSpec)
         else -> throw UnknownPropException(name, id)
     }
 
@@ -2055,6 +2066,8 @@ public object ViewCodec : ComponentCodec<ViewProps> {
     public fun onLayout(x: Double, y: Double, width: Double, height: Double): EventPayload = EventPayload.of(ON_LAYOUT, 1 to x, 2 to y, 3 to width, 4 to height)
 }
 
+public enum class WebOnErrorKind { Http, Network, Timeout, ProcessLost }
+
 /** A native embedded web view with pre-load cookie injection, navigation events, and download handoff. */
 public data class WebProps(
     val url: String = "",
@@ -2064,16 +2077,26 @@ public data class WebProps(
     val command: String = "",
     val commandSeq: Int = 0,
     val javascriptEnabled: Boolean = true,
+    val scripts: String = "",
+    val scriptOrigins: String = "",
+    val evalSource: String = "",
+    val evalId: Int = 0,
+    val refreshing: Boolean = false,
+    val pullRefreshEnabled: Boolean = true,
 )
 
 public object WebCodec : ComponentCodec<WebProps> {
     override val name: String = "@perigee/web"
     override val version: String = "1.0"
-    override val fingerprint: Long = 7334658108359142146L
+    override val fingerprint: Long = 2660789784861273005L
     override val initial: WebProps = WebProps()
     public const val ON_NAVIGATE: Int = 1
     public const val ON_DOWNLOAD: Int = 2
     public const val ON_ERROR: Int = 3
+    public const val ON_MESSAGE: Int = 4
+    public const val ON_EVAL_RESULT: Int = 5
+    public const val ON_PROGRESS: Int = 6
+    public const val ON_REFRESH: Int = 7
 
     override fun set(props: WebProps, id: Int, value: PropValue): WebProps = when (id) {
         1 -> props.copy(url = value.string())
@@ -2083,6 +2106,12 @@ public object WebCodec : ComponentCodec<WebProps> {
         5 -> props.copy(command = value.string())
         6 -> props.copy(commandSeq = value.int())
         7 -> props.copy(javascriptEnabled = value.bool())
+        8 -> props.copy(scripts = value.string())
+        9 -> props.copy(scriptOrigins = value.string())
+        10 -> props.copy(evalSource = value.string())
+        11 -> props.copy(evalId = value.int())
+        12 -> props.copy(refreshing = value.bool())
+        13 -> props.copy(pullRefreshEnabled = value.bool())
         else -> throw UnknownPropException(name, id)
     }
 
@@ -2094,6 +2123,12 @@ public object WebCodec : ComponentCodec<WebProps> {
         5 -> props.copy(command = initial.command)
         6 -> props.copy(commandSeq = initial.commandSeq)
         7 -> props.copy(javascriptEnabled = initial.javascriptEnabled)
+        8 -> props.copy(scripts = initial.scripts)
+        9 -> props.copy(scriptOrigins = initial.scriptOrigins)
+        10 -> props.copy(evalSource = initial.evalSource)
+        11 -> props.copy(evalId = initial.evalId)
+        12 -> props.copy(refreshing = initial.refreshing)
+        13 -> props.copy(pullRefreshEnabled = initial.pullRefreshEnabled)
         else -> throw UnknownPropException(name, id)
     }
 
@@ -2101,5 +2136,13 @@ public object WebCodec : ComponentCodec<WebProps> {
 
     public fun onDownload(url: String, mime: String, filename: String): EventPayload = EventPayload.of(ON_DOWNLOAD, 1 to url, 2 to mime, 3 to filename)
 
-    public fun onError(url: String, message: String): EventPayload = EventPayload.of(ON_ERROR, 1 to url, 2 to message)
+    public fun onError(url: String, message: String, status: Int? = null, kind: WebOnErrorKind? = null): EventPayload = EventPayload.of(ON_ERROR, 1 to url, 2 to message, 3 to status, 4 to kind)
+
+    public fun onMessage(name: String, body: String): EventPayload = EventPayload.of(ON_MESSAGE, 1 to name, 2 to body)
+
+    public fun onEvalResult(id: Int, ok: Boolean, result: String): EventPayload = EventPayload.of(ON_EVAL_RESULT, 1 to id, 2 to ok, 3 to result)
+
+    public fun onProgress(progress: Int): EventPayload = EventPayload.of(ON_PROGRESS, 1 to progress)
+
+    public fun onRefresh(): EventPayload = EventPayload.of(ON_REFRESH)
 }

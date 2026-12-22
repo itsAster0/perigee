@@ -3098,6 +3098,12 @@ export type StackProps = {
 	read can_dismiss: component.Value<boolean?>?,
 	-- Pending native gesture token for reconnect cancellation, or zero when idle.
 	read pending_token: component.Value<number?>?,
+	-- Transition style for stack push/pop animations ('slide' is opaque without alpha layers, 'slide_fade' cross-fades, 'none' snaps immediately).
+	read transition: component.Value<("slide" | "slide_fade" | "none")?>?,
+	-- Motion token name ('fast_spatial', 'default_spatial', 'slow_spatial', 'fast_effects', 'default_effects', 'slow_effects', 'none') or serialized spring ('spring:<damping>,<stiffness>') for push transitions.
+	read push_spec: component.Value<string?>?,
+	-- Motion token name or serialized spring ('spring:<damping>,<stiffness>') for pop transitions.
+	read pop_spec: component.Value<string?>?,
 	read on_back_blocked: (() -> ())?,
 	read on_transition: (({ read token: (number), read phase: ("begin" | "commit" | "cancel") }) -> ())?,
 	read style: component.Value<StackStyle>?,
@@ -3687,9 +3693,25 @@ export type WebProps = {
 	read command_seq: component.Value<number?>?,
 	-- Whether JavaScript execution is enabled.
 	read javascript_enabled: component.Value<boolean?>?,
+	-- JSON array of `{ source, at = 'start' | 'end' }` scripts injected into the main frame of allowed `script_origins` (requires `web.script` grant).
+	read scripts: component.Value<string?>?,
+	-- Newline-delimited or JSON array of exact http/https origins allowed to run scripts, eval, and post messages (no wildcards; requires `web.script` grant).
+	read script_origins: component.Value<string?>?,
+	-- JavaScript source evaluated in the main frame when `eval_id` advances (driven by `ui.web_controller().eval`; requires `web.script` grant).
+	read eval_source: component.Value<string?>?,
+	-- Monotonically increasing eval request ID paired with `eval_source` and `on_eval_result` (requires `web.script` grant).
+	read eval_id: component.Value<number?>?,
+	-- Shows a native pull-to-refresh indicator while true.
+	read refreshing: component.Value<boolean?>?,
+	-- Enables or disables pull-to-refresh while an inner page element is scrolled.
+	read pull_refresh_enabled: component.Value<boolean?>?,
 	read on_navigate: (({ read url: (string), read title: (string), read loading: (boolean), read can_go_back: (boolean), read can_go_forward: (boolean) }) -> ())?,
 	read on_download: (({ read url: (string), read mime: (string), read filename: (string) }) -> ())?,
-	read on_error: (({ read url: (string), read message: (string) }) -> ())?,
+	read on_error: (({ read url: (string), read message: (string), read status: (number)?, read kind: ("http" | "network" | "timeout" | "process_lost")? }) -> ())?,
+	read on_message: (({ read name: (string), read body: (string) }) -> ())?,
+	read on_eval_result: (({ read id: (number), read ok: (boolean), read result: (string) }) -> ())?,
+	read on_progress: (({ read progress: (number) }) -> ())?,
+	read on_refresh: (() -> ())?,
 	read style: component.Value<WebStyle>?,
 	read a11y: component.Value<A11y>?,
 }
@@ -4525,12 +4547,15 @@ return table.freeze({
 	}) :: (SplitButtonProps) -> component.Node,
 	Stack = component.define({
 		name = "@perigee/stack",
-		fingerprint = "5c0a7964f94d8bc3",
+		fingerprint = "65045f89812b0058",
 		children = "many",
 		props = {
 			active_id = { 1 },
 			can_dismiss = { 2 },
 			pending_token = { 3 },
+			transition = { 4 },
+			push_spec = { 5 },
+			pop_spec = { 6 },
 		},
 		required = {  },
 		style = _style_2,
@@ -4663,7 +4688,7 @@ return table.freeze({
 	}) :: (ViewProps) -> component.Node,
 	Web = component.define({
 		name = "@perigee/web",
-		fingerprint = "65c9f0b059af6b02",
+		fingerprint = "24ed06363ca4ebad",
 		children = "none",
 		props = {
 			url = { 1 },
@@ -4673,10 +4698,16 @@ return table.freeze({
 			command = { 5 },
 			command_seq = { 6 },
 			javascript_enabled = { 7 },
+			scripts = { 8 },
+			script_origins = { 9 },
+			eval_source = { 10 },
+			eval_id = { 11 },
+			refreshing = { 12 },
+			pull_refresh_enabled = { 13 },
 		},
 		required = {  },
 		style = _style_0,
 		a11y = _a11y,
-		events = { on_navigate = 1, on_download = 2, on_error = 3 },
+		events = { on_navigate = 1, on_download = 2, on_error = 3, on_message = 4, on_eval_result = 5, on_progress = 6, on_refresh = 7 },
 	}) :: (WebProps) -> component.Node,
 })

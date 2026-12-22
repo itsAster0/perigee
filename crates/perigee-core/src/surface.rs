@@ -20,9 +20,9 @@ use perigee_types::wire::{
     Batch, Changes, EnvUpdate, Event, Op, Snapshot, SnapshotEncoder, Target, ToRenderer,
 };
 use perigee_types::{
-    AttachmentId, BindingGen, Clock, ComponentId, ContextGen, Env, EnvRev, EventSet, Fault,
-    GrantEpoch, HandleLease, HandleRef, LeaseId, MemoryPressure, NodeId, OpId, OwnerId, PropId,
-    PropValue, PxRect, Rev, SessionGen, StreamId, TaskId, Value,
+    AttachmentId, BindingGen, Clock, ComponentId, ContextGen, Env, EnvRev, EventId, EventSet,
+    Fault, GrantEpoch, HandleLease, HandleRef, LeaseId, MemoryPressure, NodeId, OpId, OwnerId,
+    PropId, PropValue, PxRect, Rev, SessionGen, StreamId, TaskId, Value,
 };
 use perigee_ui::{Tree, Txn, UiFault, UiLimits};
 use perigee_vm::{Host, HostError, ModuleCallOutcome, ScriptInput, ScriptVm, VmConfig, VmFault};
@@ -1185,6 +1185,12 @@ impl Surface {
             return Err("a repeat");
         }
         let spec = (self.tree.components().get(binding.kind)).ok_or("no such component")?;
+        if spec.name.as_ref() == "@perigee/web"
+            && matches!(event.name.0, 4 | 5)
+            && !self.modules.has_grant("web.script")
+        {
+            return Err("grant denied");
+        }
         let known = spec.event(event.name).ok_or("no such event")?;
         if known.positional && (self.moved || event.observed_rev < self.geometry_rev) {
             return Err("an old layout");
@@ -1694,6 +1700,29 @@ fn has_grants(modules: &ModuleHost, spec: &ComponentSpec) -> bool {
     spec.grants.iter().all(|grant| modules.has_grant(grant))
 }
 
+fn check_web_script_prop(
+    components: &ComponentTable,
+    modules: &ModuleHost,
+    kind: ComponentId,
+    prop: PropId,
+    active: bool,
+) -> Result<(), HostError> {
+    if !active {
+        return Ok(());
+    }
+    if let Some(spec) = components.get(kind)
+        && spec.name.as_ref() == "@perigee/web"
+        && matches!(prop.0, 8..=11)
+        && !modules.has_grant("web.script")
+    {
+        return Err(HostError::new(
+            FaultCode::Denied,
+            "web scripting requires the web.script grant",
+        ));
+    }
+    Ok(())
+}
+
 fn is_required(tree: &Tree, node: NodeId, prop: PropId) -> bool {
     tree.component_of(node)
         .and_then(|kind| tree.components().get(kind)?.prop(prop))
@@ -1813,6 +1842,12 @@ impl Host for Turn<'_, '_> {
         let Some(kind) = self.txn.component_of(id) else {
             return refused(self.txn.set(id, prop, value));
         };
+        let active = match value {
+            Value::Str(s) => !s.is_empty(),
+            Value::Number(n) => *n > 0.0,
+            _ => false,
+        };
+        check_web_script_prop(self.components, self.modules, kind, prop, active)?;
         let prop_kind = self
             .components
             .get(kind)
@@ -1920,6 +1955,15 @@ impl Host for Turn<'_, '_> {
 
     fn set_prop(&mut self, id: NodeId, prop: PropId, value: PropValue) -> Result<(), HostError> {
         debug_assert!(!matches!(value, PropValue::Handle(_)));
+        if let Some(kind) = self.txn.component_of(id) {
+            let active = match &value {
+                PropValue::Str(s) => !s.is_empty(),
+                PropValue::Int(n) => *n > 0,
+                PropValue::Number(n) => *n > 0.0,
+                _ => false,
+            };
+            check_web_script_prop(self.components, self.modules, kind, prop, active)?;
+        }
         refused(self.txn.set_validated(id, prop, value))
     }
 
@@ -1933,6 +1977,17 @@ impl Host for Turn<'_, '_> {
     }
 
     fn bind(&mut self, id: NodeId, events: EventSet) -> Result<(), HostError> {
+        if let Some(kind) = self.txn.component_of(id)
+            && let Some(spec) = self.components.get(kind)
+            && spec.name.as_ref() == "@perigee/web"
+            && (events.contains(EventId(4)) || events.contains(EventId(5)))
+            && !self.modules.has_grant("web.script")
+        {
+            return Err(HostError::new(
+                FaultCode::Denied,
+                "web scripting requires the web.script grant",
+            ));
+        }
         refused(self.txn.bind(id, events))
     }
 

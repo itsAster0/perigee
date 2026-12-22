@@ -1686,3 +1686,287 @@ fn shaped_circular_progress_and_two_tone_icon_props_serialize() {
     );
     assert!(screen.warnings().is_empty());
 }
+
+#[test]
+fn stack_transition_props_and_spec_serialization() {
+    use perigee_builtins::components::stack;
+    use perigee_types::PropValue;
+
+    let components = ComponentTable::new(perigee_builtins::components::components()).unwrap();
+    let stack_id = components.find("@perigee/stack").unwrap().0;
+
+    let mut screen = Screen::of(
+        r#"
+        return ui.View({
+            ui.Stack({
+                active_id = "home",
+                transition = "slide",
+                push_spec = "fast_spatial",
+                pop_spec = { damping = 0.9, stiffness = 500 },
+                ui.Screen({ route_id = "home", ui.Text({ text = "Home" }) }),
+            }),
+            ui.Stack({
+                active_id = "second",
+                transition = "none",
+                push_spec = { damping = 1.0 },
+                pop_spec = "none",
+                ui.Screen({ route_id = "second", ui.Text({ text = "Second" }) }),
+            }),
+        })
+    "#,
+    );
+    let stacks: Vec<_> = screen
+        .records()
+        .into_iter()
+        .filter(|r| r.kind == stack_id)
+        .collect();
+    assert_eq!(stacks.len(), 2);
+    assert_eq!(
+        stacks[0].props.get(&stack::TRANSITION),
+        Some(&PropValue::Choice(0))
+    );
+    assert_eq!(
+        stacks[0].props.get(&stack::PUSH_SPEC),
+        Some(&PropValue::Str("fast_spatial".into()))
+    );
+    assert_eq!(
+        stacks[0].props.get(&stack::POP_SPEC),
+        Some(&PropValue::Str("spring:0.9,500".into()))
+    );
+    assert_eq!(
+        stacks[1].props.get(&stack::TRANSITION),
+        Some(&PropValue::Choice(2))
+    );
+    assert_eq!(
+        stacks[1].props.get(&stack::PUSH_SPEC),
+        Some(&PropValue::Str("spring:1,".into()))
+    );
+    assert_eq!(
+        stacks[1].props.get(&stack::POP_SPEC),
+        Some(&PropValue::Str("none".into()))
+    );
+    assert!(screen.warnings().is_empty());
+
+    let bad = Screen::try_of(
+        r#"
+        return ui.Stack({
+            push_spec = "bogus_token",
+            ui.Screen({ route_id = "home", ui.Text({ text = "Home" }) }),
+        })
+    "#,
+    );
+    assert!(bad.is_err(), "unknown motion token must be rejected");
+}
+
+#[test]
+fn web_scripting_grant_gating_origins_eval_and_refresh() {
+    use perigee_builtins::components::web;
+    use perigee_types::PropValue;
+
+    let components = ComponentTable::new(perigee_builtins::components::components()).unwrap();
+    let web_id = components.find("@perigee/web").unwrap().0;
+
+    // 1. Without `web.script` grant, scripts / script_origins / on_message / eval are denied.
+    let denied_scripts = Screen::try_of(
+        r#"
+        return ui.Web({
+            url = "https://example.com",
+            script_origins = { "https://example.com" },
+            scripts = { { source = "window.perigee.postMessage('ping', 1)", at = "end" } },
+        })
+    "#,
+    );
+    assert!(denied_scripts.is_err());
+
+    let denied_eval = Screen::try_of(
+        r#"
+        local ctrl = ui.web_controller()
+        ctrl.eval("document.title")
+        return ui.Web({ url = "https://example.com", controller = ctrl })
+    "#,
+    );
+    assert!(denied_eval.is_err());
+
+    // 2. Wildcards and missing script_origins when scripts is non-empty are rejected even with the grant.
+    let wildcard = Screen::try_of_with_grants(
+        r#"
+        return ui.Web({
+            url = "https://example.com",
+            script_origins = { "https://*.example.com" },
+        })
+    "#,
+        &["web.script"],
+    );
+    assert!(wildcard.is_err(), "wildcard script_origins must fail");
+
+    let missing_origins = Screen::try_of_with_grants(
+        r#"
+        return ui.Web({
+            url = "https://example.com",
+            scripts = { { source = "1 + 1", at = "start" } },
+        })
+    "#,
+        &["web.script"],
+    );
+    assert!(
+        missing_origins.is_err(),
+        "scripts without script_origins must fail"
+    );
+
+    // 3. With `web.script` grant: origins normalize, scripts serialize, refresh props wire up,
+    //    and web_controller().eval() resolves and rejects via on_eval_result.
+    let mut screen = Screen::of_with_grants(
+        r#"
+        local ctrl = ui.web_controller()
+        local status, set_status = ui.signal("idle")
+        local progress, set_progress = ui.signal(0)
+        local refreshing, set_refreshing = ui.signal(false)
+        return ui.View({
+            ui.Web({
+                url = "https://example.com/page",
+                controller = ctrl,
+                script_origins = { "HTTPS://Example.COM:443", "http://localhost:8080" },
+                scripts = {
+                    { source = "window.__boot = 1", at = "start" },
+                    { source = "window.perigee.postMessage('title', document.title)", at = "end" },
+                },
+                refreshing = refreshing,
+                pull_refresh_enabled = false,
+                on_message = function(e)
+                    set_status(`msg:{e.name}:{e.body}`)
+                end,
+                on_progress = function(e)
+                    set_progress(e.progress)
+                end,
+                on_refresh = function()
+                    set_refreshing(true)
+                end,
+            }),
+            ui.Button({
+                label = "RunEval",
+                on_press = function()
+                    ui.spawn(function()
+                        local ok, res = pcall(ui.await, ctrl.eval("document.title"))
+                        if ok then
+                            set_status(`ok:{res}`)
+                        else
+                            set_status(`err:{res.code}:{res.message}`)
+                        end
+                    end)
+                end,
+            }),
+            ui.Text({ text = function() return `{status()}|{progress()}|{tostring(refreshing())}` end }),
+        })
+    "#,
+        &["web.script"],
+    );
+
+    let web_rec = screen
+        .records()
+        .into_iter()
+        .find(|r| r.kind == web_id)
+        .expect("web node");
+    let web_node_id = web_rec.id;
+    assert_eq!(
+        web_rec.props.get(&web::SCRIPT_ORIGINS),
+        Some(&PropValue::Str(
+            "https://example.com\nhttp://localhost:8080".into()
+        ))
+    );
+    assert_eq!(
+        web_rec.props.get(&web::SCRIPTS),
+        Some(&PropValue::Str(
+            r#"[{"source":"window.__boot = 1","at":"start"},{"source":"window.perigee.postMessage('title', document.title)","at":"end"}]"#.into()
+        ))
+    );
+    assert_eq!(
+        web_rec.props.get(&web::PULL_REFRESH_ENABLED),
+        Some(&PropValue::Bool(false))
+    );
+
+    // Deliver on_progress and on_refresh.
+    screen
+        .dispatch(&ScriptInput::Event {
+            node: web_node_id,
+            event: web::ON_PROGRESS,
+            payload: Value::record([("progress", Value::Number(75.0))]),
+        })
+        .unwrap();
+    screen
+        .dispatch(&ScriptInput::Event {
+            node: web_node_id,
+            event: web::ON_REFRESH,
+            payload: Value::Null,
+        })
+        .unwrap();
+    assert!(screen.texts().contains(&"idle|75|true".to_owned()));
+
+    // Trigger eval via button, verify eval_id/eval_source props advance, then complete via on_eval_result.
+    screen.press("RunEval");
+    let after_eval = screen
+        .records()
+        .into_iter()
+        .find(|r| r.id == web_node_id)
+        .unwrap();
+    assert_eq!(
+        after_eval.props.get(&web::EVAL_ID),
+        Some(&PropValue::Int(1))
+    );
+    assert_eq!(
+        after_eval.props.get(&web::EVAL_SOURCE),
+        Some(&PropValue::Str("document.title".into()))
+    );
+    screen
+        .dispatch(&ScriptInput::Event {
+            node: web_node_id,
+            event: web::ON_EVAL_RESULT,
+            payload: Value::record([
+                ("id", Value::Number(1.0)),
+                ("ok", Value::Bool(true)),
+                ("result", Value::Str("\"Example\"".into())),
+            ]),
+        })
+        .unwrap();
+    assert!(
+        screen
+            .texts()
+            .contains(&"ok:\"Example\"|75|true".to_owned())
+    );
+
+    // Trigger a second eval and reject with denied origin.
+    screen.press("RunEval");
+    screen
+        .dispatch(&ScriptInput::Event {
+            node: web_node_id,
+            event: web::ON_EVAL_RESULT,
+            payload: Value::record([
+                ("id", Value::Number(2.0)),
+                ("ok", Value::Bool(false)),
+                ("result", Value::Str("denied: origin not allowed".into())),
+            ]),
+        })
+        .unwrap();
+    assert!(
+        screen
+            .texts()
+            .contains(&"err:denied:denied: origin not allowed|75|true".to_owned())
+    );
+
+    // Deliver on_message.
+    screen
+        .dispatch(&ScriptInput::Event {
+            node: web_node_id,
+            event: web::ON_MESSAGE,
+            payload: Value::record([
+                ("name", Value::Str("title".into())),
+                ("body", Value::Str("\"Example\"".into())),
+            ]),
+        })
+        .unwrap();
+    assert!(
+        screen
+            .texts()
+            .contains(&"msg:title:\"Example\"|75|true".to_owned())
+    );
+    assert!(screen.warnings().is_empty());
+}

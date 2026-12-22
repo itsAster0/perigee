@@ -166,24 +166,16 @@ private fun makeRipple(rippleColor: Int, cornerRadiusPx: Float): RippleDrawable 
 
 // --- Material 3 Surface (`@perigee/view`) ---
 
-/** M3 tonal surface tint alpha for elevation levels; strictly 0 for flat `elevation <= 0`. */
-internal fun material3ElevationTintAlpha(elevationDp: Double, dark: Boolean): Float {
-    if (elevationDp <= 0.0) return 0f
-    val base = when {
-        elevationDp < 2.0 -> 0.05f
-        elevationDp < 5.0 -> 0.08f
-        elevationDp < 7.0 -> 0.11f
-        elevationDp < 10.0 -> 0.12f
-        else -> 0.14f
-    }
-    return if (dark) base else base * 0.7f
-}
+/**
+ * `elevation` controls shadow only (matching modern Material 3 where surface hierarchy comes from
+ * `surfaceContainer*` color roles with `tonalElevation = 0`). Returns `0f` so elevated views keep
+ * their exact background fill without an accent overlay tint.
+ */
+@Suppress("UNUSED_PARAMETER")
+internal fun material3ElevationTintAlpha(elevationDp: Double, dark: Boolean): Float = 0f
 
-/** Material 3 tonal surface container with platform `RippleDrawable` state layer when clickable. */
+/** Material 3 surface container with platform `RippleDrawable` state layer when clickable. */
 class Material3SurfaceView(context: Context) : PerigeeBoxView(context) {
-    private val tintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val tintRect = RectF()
-    private val tintPath = Path()
     private val rippleMaskPath = Path()
     private var rippleInteractive: Boolean = false
     private var rippleRadiusPx: Float = -1f
@@ -259,36 +251,6 @@ class Material3SurfaceView(context: Context) : PerigeeBoxView(context) {
             return RippleDrawable(ColorStateList.valueOf(ink), null, mask)
         }
         return makeRipple(ink, radiusPx)
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val theme = themeScope ?: return
-        if (sharedProps.background == null || width <= 0 || height <= 0) return
-        val tintAlpha = material3ElevationTintAlpha(sharedProps.elevation, theme.isEffectiveDark())
-        if (tintAlpha <= 0f) return
-        val w = width.toFloat()
-        val h = height.toFloat()
-        tintPaint.color = argbWithAlpha(theme.resolve(ColorRole.Accent, ColorPart.Fill), tintAlpha)
-        if (Material3ExpressiveShapes.buildOrganicShapePath(sharedProps.shape, 0f, 0f, w, h, tintPath)) {
-            canvas.drawPath(tintPath, tintPaint)
-            return
-        }
-        tintRect.set(0f, 0f, w, h)
-        if (sharedProps.shape == ShapeKind.Rect && hasPerCornerRadius(sharedProps)) {
-            val radii = resolveCornerRadiiPx(w, h, sharedProps, hostDensity, rtlMirror)
-            tintPath.reset()
-            tintPath.addRoundRect(tintRect, radii, Path.Direction.CW)
-            canvas.drawPath(tintPath, tintPaint)
-            return
-        }
-        val radiusPx = if (sharedProps.shape == ShapeKind.Pill) {
-            min(w, h) * 0.5f
-        } else {
-            (sharedProps.radius.toFloat() * hostDensity).coerceAtMost(min(w, h) * 0.5f).coerceAtLeast(0f)
-        }
-        if (radiusPx > 0f) canvas.drawRoundRect(tintRect, radiusPx, radiusPx, tintPaint)
-        else canvas.drawRect(tintRect, tintPaint)
     }
 }
 
