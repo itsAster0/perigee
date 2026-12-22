@@ -543,6 +543,7 @@ private class Reader(val input: ByteBuffer) {
         val direction = entry(Flow.entries, "direction", first = 0)
         val ellipsis = bool()
         val tabularNums = bool()
+        val emphasized = bool()
         val maxLines = optional { i32() }
         val density = f64()
         val fontScale = f64()
@@ -558,7 +559,7 @@ private class Reader(val input: ByteBuffer) {
             else -> tag("width")
         }
         return TextRequest(
-            spans, TextRecipe(role, control, size, weight, tracking, leading, direction, tabularNums), ellipsis, maxLines,
+            spans, TextRecipe(role, control, size, weight, tracking, leading, direction, tabularNums, emphasized), ellipsis, maxLines,
             density = density, fontScale = fontScale, fontRevision = fontRevision, generation = generation,
             locale = locale, rtl = rtl, width = width, selection = selection,
         )

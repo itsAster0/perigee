@@ -44,7 +44,11 @@ fun textStyleFor(recipe: TextRecipe, text: TextEnvironment): TextStyle {
         // A fixed line height or role tracking from the role would distort a custom size.
         lineHeight = recipe.leading.sp(if (recipe.size == null) role.lineHeight else TextUnit.Unspecified),
         letterSpacing = recipe.tracking.sp(if (recipe.size == null) role.letterSpacing else TextUnit.Unspecified),
-        fontWeight = recipe.weight?.let(::FontWeight) ?: role.fontWeight,
+        fontWeight = recipe.weight?.let(::FontWeight) ?: if (recipe.emphasized) {
+            FontWeight(((role.fontWeight?.weight ?: 400) + 150).coerceIn(500, 800))
+        } else {
+            role.fontWeight
+        },
         fontFeatureSettings = if (recipe.tabularNums) "tnum" else role.fontFeatureSettings,
         textDirection = when (recipe.direction) {
             Flow.Content -> TextDirection.Content

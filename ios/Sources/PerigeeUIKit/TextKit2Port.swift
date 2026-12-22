@@ -631,10 +631,11 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
             let effectiveFontScale = max(0.1, req.fontScale) * Double(displayScale)
             scales.append(scale)
             displayScales.append(displayScale)
+            let baseWeight = req.style.weight ?? (req.style.emphasized ? 600 : nil)
             let baseFont = cachedFont(
                 role: req.style.role,
                 size: req.style.size,
-                weight: req.style.weight,
+                weight: baseWeight,
                 italic: false,
                 fontScale: effectiveFontScale,
                 traits: traits,
@@ -659,7 +660,7 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
             let fk = FontCacheKey(
                 role: req.style.role,
                 sizeBits: req.style.size?.bitPattern,
-                weight: req.style.weight,
+                weight: baseWeight,
                 italic: false,
                 fontScaleBits: effectiveFontScale.bitPattern,
                 category: cat,
@@ -687,7 +688,7 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
                         overrides.append(cachedFont(
                             role: req.style.role,
                             size: span.size ?? req.style.size,
-                            weight: span.weight ?? req.style.weight,
+                            weight: span.weight ?? baseWeight,
                             italic: span.italic,
                             fontScale: effectiveFontScale,
                             traits: traits,
@@ -877,10 +878,11 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         let displayScale = max(0.5, min(3.0, CGFloat(request.density) / scale))
         let effectiveFontScale = max(0.1, request.fontScale) * Double(displayScale)
         let cat = key.contentSizeCategory
+        let baseWeight = request.style.weight ?? (request.style.emphasized ? 600 : nil)
         let baseFont = cachedFont(
             role: request.style.role,
             size: request.style.size,
-            weight: request.style.weight,
+            weight: baseWeight,
             italic: false,
             fontScale: effectiveFontScale,
             traits: traits,
@@ -914,7 +916,7 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
                     spanFonts.append(cachedFont(
                         role: request.style.role,
                         size: span.size ?? request.style.size,
-                        weight: span.weight ?? request.style.weight,
+                        weight: span.weight ?? baseWeight,
                         italic: span.italic,
                         fontScale: effectiveFontScale,
                         traits: traits,
@@ -929,7 +931,7 @@ public final class TextKit2Port: TextPort, @unchecked Sendable {
         let fk = FontCacheKey(
             role: request.style.role,
             sizeBits: request.style.size?.bitPattern,
-            weight: request.style.weight,
+            weight: baseWeight,
             italic: false,
             fontScaleBits: request.fontScale.bitPattern,
             category: cat,

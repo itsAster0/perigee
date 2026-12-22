@@ -26,6 +26,7 @@ public data class TextRecipe(
     val leading: Double? = null,
     val direction: Flow = Flow.Content,
     val tabularNums: Boolean = false,
+    val emphasized: Boolean = false,
 )
 
 public sealed interface TextWidth {

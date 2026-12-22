@@ -163,7 +163,12 @@ fun resolveTextStyle(
     val lineHeightSp = recipe.leading?.toFloat() ?: if (recipe.size == null) role.lineHeightSp else null
     val letterSpacingSp = recipe.tracking?.toFloat()
         ?: if (recipe.size == null) role.letterSpacingSp else styles.trackingForSizeSp?.invoke(fontSizeSp) ?: 0f
-    val fontWeight = (recipe.weight ?: role.fontWeight).coerceIn(1, 1000)
+    val baseWeight = recipe.weight ?: if (recipe.emphasized) {
+        (role.fontWeight + 150).coerceIn(500, 800)
+    } else {
+        role.fontWeight
+    }
+    val fontWeight = baseWeight.coerceIn(1, 1000)
     val fontFeatureSettings = if (recipe.tabularNums) {
         ViewTextStyles.appendFeature(role.fontFeatureSettings, "tnum")
     } else {
@@ -561,4 +566,5 @@ internal fun TextProps.toTextRecipe(): TextRecipe = TextRecipe(
         TextDirection.Rtl -> Flow.Rtl
     },
     tabularNums = tabularNums,
+    emphasized = emphasized,
 )

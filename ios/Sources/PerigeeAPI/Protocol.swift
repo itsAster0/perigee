@@ -746,6 +746,7 @@ private struct Reader {
         }
         let ellipsis = try bool()
         let tabularNums = try bool()
+        let emphasized = try bool()
         let maxLines = try optional { try $0.i32() }
         let density = try f64()
         let fontScale = try f64()
@@ -771,7 +772,8 @@ private struct Reader {
                 tracking: tracking,
                 leading: leading,
                 direction: direction,
-                tabularNums: tabularNums
+                tabularNums: tabularNums,
+                emphasized: emphasized
             ),
             ellipsis: ellipsis,
             maxLines: maxLines,

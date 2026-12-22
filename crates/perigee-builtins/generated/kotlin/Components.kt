@@ -1811,7 +1811,7 @@ public data class TextProps(
 public object TextCodec : ComponentCodec<TextProps> {
     override val name: String = "@perigee/text"
     override val version: String = "1.0"
-    override val fingerprint: Long = 2230835754451703563L
+    override val fingerprint: Long = 3723525944471581147L
     override val initial: TextProps = TextProps()
 
     override fun set(props: TextProps, id: Int, value: PropValue): TextProps = when (id) {

@@ -485,14 +485,7 @@ public extension TextProps {
         case .display: mappedRole = .display
         case .headline: mappedRole = .headline
         }
-        let resolvedWeight: UInt16?
-        if let weight {
-            resolvedWeight = UInt16(clamping: weight)
-        } else if emphasized {
-            resolvedWeight = 600
-        } else {
-            resolvedWeight = nil
-        }
+        let resolvedWeight: UInt16? = weight.map { UInt16(clamping: $0) }
         return PerigeeAPI.TextStyle(
             role: mappedRole,
             size: size,
@@ -506,7 +499,8 @@ public extension TextProps {
                 case .rtl: return .rtl
                 }
             }(),
-            tabularNums: tabularNums
+            tabularNums: tabularNums,
+            emphasized: emphasized
         )
     }
 }
@@ -1927,11 +1921,19 @@ internal func loadLocalUIImage(source: String, sandboxRoots: [URL] = ImageSource
     }
 }
 
+internal func isHeavyImageSource(_ source: String) -> Bool {
+    let lower = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    return lower.hasPrefix("data:") || lower.hasPrefix("file:")
+}
+
 public final class PerigeeImageView: UIImageView {
     private var loadedSource: String?
     private var loadedFile: String?
     private var loadedBaseImage: UIImage?
     private var currentTint: ColorValue?
+    private var currentTheme: UIKitTheme?
+    private var decodeGeneration: UInt64 = 0
+    private var decodeInFlight: Bool = false
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1943,7 +1945,24 @@ public final class PerigeeImageView: UIImageView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    internal func cancelPendingDecode() {
+        decodeGeneration &+= 1
+        decodeInFlight = false
+    }
+
+    private func applyCurrentImage() {
+        if let tint = currentTint, let theme = currentTheme {
+            image = loadedBaseImage?.withRenderingMode(.alwaysTemplate)
+            tintColor = theme.resolve(tint)
+        } else {
+            image = loadedBaseImage
+            tintColor = nil
+        }
+    }
+
     func bindImage(scope: UIKitNodeScope<ImageProps>) {
+        currentTheme = scope.theme
+        currentTint = scope.props.tint
         switch scope.props.fit {
         case .contain: contentMode = .scaleAspectFit
         case .cover: contentMode = .scaleAspectFill
@@ -1951,24 +1970,55 @@ public final class PerigeeImageView: UIImageView {
         case .none: contentMode = .center
         }
         let file = PerigeeImageSources.storedId(source: scope.props.source, file: scope.props.file)
+        let targetChanged = loadedSource != scope.props.source || loadedFile != file
         // A stored file may be written after its ID is first shown, so a miss is tried again.
-        if loadedSource != scope.props.source || loadedFile != file || (file != nil && loadedBaseImage == nil) {
+        if targetChanged || (file != nil && loadedBaseImage == nil && !decodeInFlight) {
             loadedSource = scope.props.source
             loadedFile = file
+            decodeGeneration &+= 1
+            let gen = decodeGeneration
+            if targetChanged {
+                loadedBaseImage = nil
+                image = nil
+            }
             if let file {
-                loadedBaseImage = PerigeeImageSources.decode(file).map { UIImage(cgImage: $0) }
+                decodeInFlight = true
+                PerigeeImageSources.decodeAsync(file) { [weak self] decoded in
+                    guard let self, self.decodeGeneration == gen else { return }
+                    self.decodeInFlight = false
+                    self.loadedBaseImage = decoded
+                    self.applyCurrentImage()
+                    self.setNeedsDisplay()
+                }
+            } else if isHeavyImageSource(scope.props.source) {
+                let src = scope.props.source
+                let cacheKey = "src:\(src)"
+                if let cached = PerigeeImageSources.cachedImage(forKey: cacheKey) {
+                    decodeInFlight = false
+                    loadedBaseImage = cached
+                } else {
+                    decodeInFlight = true
+                    let roots = ImageSources.defaultSandboxRoots()
+                    PerigeeImageSources.decodeQueue.async { [weak self] in
+                        let decoded = loadLocalUIImage(source: src, sandboxRoots: roots)
+                        if let decoded {
+                            PerigeeImageSources.cacheImage(decoded, forKey: cacheKey)
+                        }
+                        DispatchQueue.main.async {
+                            guard let self, self.decodeGeneration == gen else { return }
+                            self.decodeInFlight = false
+                            self.loadedBaseImage = decoded
+                            self.applyCurrentImage()
+                            self.setNeedsDisplay()
+                        }
+                    }
+                }
             } else {
+                decodeInFlight = false
                 loadedBaseImage = loadLocalUIImage(source: scope.props.source)
             }
         }
-        currentTint = scope.props.tint
-        if let tint = scope.props.tint {
-            image = loadedBaseImage?.withRenderingMode(.alwaysTemplate)
-            tintColor = scope.theme.resolve(tint)
-        } else {
-            image = loadedBaseImage
-            tintColor = nil
-        }
+        applyCurrentImage()
         SharedViewStyle.applyAccessibility(
             to: self,
             shared: scope.shared,
@@ -1979,6 +2029,7 @@ public final class PerigeeImageView: UIImageView {
     }
 
     func updateAppearanceOnly(scope: UIKitNodeScope<ImageProps>) {
+        currentTheme = scope.theme
         tintColor = currentTint.map { scope.theme.resolve($0) }
         setNeedsDisplay()
     }

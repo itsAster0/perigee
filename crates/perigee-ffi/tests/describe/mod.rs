@@ -349,6 +349,7 @@ pub fn text(request: &TextRequest) -> Json {
         },
         "ellipsis": style.ellipsis,
         "tabular_nums": style.tabular_nums,
+        "emphasized": style.emphasized,
         "max_lines": content.max_lines,
         "density": key.density.get(),
         "font_scale": key.font_scale.get(),

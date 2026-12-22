@@ -72,11 +72,16 @@ private fun decodeBoundedBitmap(bytes: ByteArray): Bitmap? {
 }
 
 @Suppress("DiscouragedApi")
-private fun loadLocalDrawable(context: Context, source: String): Drawable? =
-    when (val resolved = ImageSources.resolve(source, imageSandboxRoots(context))) {
+private fun loadLocalDrawable(context: Context, source: String): Drawable? {
+    val cacheKey = "src:$source"
+    PerigeeImageSources.peekCachedBitmap(cacheKey)?.let {
+        return BitmapDrawable(context.resources, it)
+    }
+    return when (val resolved = ImageSources.resolve(source, imageSandboxRoots(context))) {
         null -> null
         is ImageSources.Resolved.Bytes -> {
             val bitmap = runCatching { decodeBoundedBitmap(resolved.data) }.getOrNull() ?: return null
+            PerigeeImageSources.putCachedBitmap(cacheKey, bitmap)
             BitmapDrawable(context.resources, bitmap)
         }
         is ImageSources.Resolved.Resource -> {
@@ -86,6 +91,12 @@ private fun loadLocalDrawable(context: Context, source: String): Drawable? =
             if (resId == 0) null else runCatching { context.getDrawable(resId) }.getOrNull()
         }
     }
+}
+
+private fun isHeavyImageSource(source: String): Boolean {
+    val trimmed = source.trim()
+    return trimmed.startsWith("data:", ignoreCase = true) || trimmed.startsWith("file:", ignoreCase = true)
+}
 
 class PerigeeImageView(context: Context) : ImageView(context) {
     private var props: ImageProps = ImageCodec.initial
@@ -93,24 +104,74 @@ class PerigeeImageView(context: Context) : ImageView(context) {
     private var loadedSource: String? = null
     private var loadedFile: String? = null
     private var hasDrawable: Boolean = false
+    private var decodeInFlight: Boolean = false
+    private var decodeGeneration: Long = 0L
     private val placeholderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
+    fun cancelPendingDecode() {
+        decodeGeneration += 1L
+        decodeInFlight = false
+    }
+
+    internal fun resetImageForRecycle() {
+        cancelPendingDecode()
+        loadedSource = null
+        loadedFile = null
+        hasDrawable = false
+        setImageDrawable(null)
+    }
+
+    private fun applyDecodedDrawable(drawable: Drawable?) {
+        decodeInFlight = false
+        hasDrawable = drawable != null
+        setImageDrawable(drawable)
+        applyTint()
+        invalidate()
+    }
 
     fun bindImage(node: ViewNodeScope<ImageProps>) {
         props = node.props
         themeScope = node.theme
         scaleType = imageScaleTypeFor(props.fit)
         val file = PerigeeImageSources.storedId(props.source, props.file)
+        val targetChanged = loadedSource != props.source || loadedFile != file
         // A stored file may be written after its ID is first shown, so a miss is tried again.
-        if (loadedSource != props.source || loadedFile != file || (file != null && !hasDrawable)) {
+        if (targetChanged || (file != null && !hasDrawable && !decodeInFlight)) {
             loadedSource = props.source
             loadedFile = file
-            val drawable = if (file != null) {
-                PerigeeImageSources.decode(file, context.resources)
-            } else {
-                loadLocalDrawable(context, props.source)
+            val gen = ++decodeGeneration
+            if (targetChanged) {
+                hasDrawable = false
+                setImageDrawable(null)
             }
-            hasDrawable = drawable != null
-            setImageDrawable(drawable)
+            if (file != null) {
+                decodeInFlight = true
+                val appResources = context.resources
+                PerigeeImageSources.decodeAsync(file, appResources) { drawable ->
+                    if (gen != decodeGeneration) return@decodeAsync
+                    applyDecodedDrawable(drawable)
+                }
+            } else if (isHeavyImageSource(props.source)) {
+                val src = props.source
+                val cacheKey = "src:$src"
+                val cached = PerigeeImageSources.peekCachedBitmap(cacheKey)
+                if (cached != null) {
+                    applyDecodedDrawable(BitmapDrawable(context.resources, cached))
+                } else {
+                    decodeInFlight = true
+                    val appContext = context.applicationContext ?: context
+                    PerigeeImageSources.submitOffThread(
+                        work = { loadLocalDrawable(appContext, src) },
+                        onResult = { drawable ->
+                            if (gen != decodeGeneration) return@submitOffThread
+                            applyDecodedDrawable(drawable)
+                        },
+                    )
+                }
+            } else {
+                val drawable = loadLocalDrawable(context, props.source)
+                applyDecodedDrawable(drawable)
+            }
         }
         applyTint()
         val targetAlpha = node.shared.opacity.toFloat().coerceIn(0f, 1f)
@@ -166,6 +227,16 @@ internal object ViewImageBinding : ViewComponentBinding<ImageProps> {
 
     override fun updatePalette(view: View, node: ViewNodeScope<ImageProps>) {
         (view as PerigeeImageView).refreshPalette(node.theme)
+    }
+
+    override fun destroyView(view: View, node: ViewNodeScope<ImageProps>) {
+        (view as PerigeeImageView).cancelPendingDecode()
+    }
+
+    override fun recycleView(view: View): Boolean {
+        val img = view as? PerigeeImageView ?: return false
+        img.resetImageForRecycle()
+        return true
     }
 }
 

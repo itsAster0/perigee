@@ -866,7 +866,7 @@ fn icon_size_drives_layout_and_text_tabular_nums_reaches_text_port() {
 
     struct RecordingMeasurer {
         inner: FakeMeasurer,
-        seen: Mutex<Vec<(String, bool)>>,
+        seen: Mutex<Vec<(String, bool, bool)>>,
     }
     impl TextPort for RecordingMeasurer {
         fn measure(&self, request: &TextRequest) -> Result<TextMetrics, MeasureError> {
@@ -876,7 +876,11 @@ fn icon_size_drives_layout_and_text_tabular_nums_reaches_text_port() {
                 .iter()
                 .map(|s| s.text.as_str())
                 .collect();
-            lock(&self.seen).push((plain, request.content.style.tabular_nums));
+            lock(&self.seen).push((
+                plain,
+                request.content.style.tabular_nums,
+                request.content.style.emphasized,
+            ));
             self.inner.measure(request)
         }
     }
@@ -895,7 +899,7 @@ return function()
         ui.View({
             style = { direction = "row" },
             ui.Icon({ name = "clock", size = 44 }),
-            ui.Text({ text = "34/39", size = 14, tabular_nums = true }),
+            ui.Text({ text = "34/39", size = 14, tabular_nums = true, emphasized = true }),
         }),
         ui.View({
             style = { direction = "row", align = "center" },
@@ -983,12 +987,14 @@ end
 
     let seen = lock(&measurer.seen);
     assert!(
-        seen.iter().any(|(text, tnum)| text == "34/39" && *tnum),
-        "expected tabular_nums=true in TextPort request for 34/39, got {seen:?}"
+        seen.iter()
+            .any(|(text, tnum, emph)| text == "34/39" && *tnum && *emph),
+        "expected tabular_nums=true and emphasized=true in TextPort request for 34/39, got {seen:?}"
     );
     assert!(
-        seen.iter().any(|(text, tnum)| text == "plain" && !*tnum),
-        "expected tabular_nums=false in TextPort request for plain, got {seen:?}"
+        seen.iter()
+            .any(|(text, tnum, emph)| text == "plain" && !*tnum && !*emph),
+        "expected tabular_nums=false and emphasized=false in TextPort request for plain, got {seen:?}"
     );
 }
 

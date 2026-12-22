@@ -1176,6 +1176,12 @@ final class ControlsIntegrationTests: XCTestCase {
             ]
         )))
 
+        let decodeSettled = expectation(description: "data and file URIs decode off-thread")
+        PerigeeImageSources.decodeQueue.async {
+            DispatchQueue.main.async { decodeSettled.fulfill() }
+        }
+        wait(for: [decodeSettled], timeout: 2.0)
+
         let dataImageView = try XCTUnwrap(replay.node(2)?.view as? UIImageView)
         let dataImg = try XCTUnwrap(dataImageView.image)
         XCTAssertEqual(Int(dataImg.size.width * dataImg.scale), 1)
@@ -2152,6 +2158,53 @@ final class ControlsIntegrationTests: XCTestCase {
         )
         XCTAssertEqual(tnumPort.measureCalls, measuresBeforeDraw, "tabularNums draw must reuse measured TextKit2 layout")
 
+        // TextStyle.emphasized is carried through measurement and reused at draw time with identical weight.
+        let emphStyle = TextStyle(role: .body, size: 16, emphasized: true)
+        let emphSpans = [MetricSpan(text: "Emphasized Heading")]
+        let emphMetrics = try tnumPort.measure(TextRequest(
+            spans: emphSpans,
+            style: emphStyle,
+            ellipsis: true,
+            maxLines: nil,
+            density: 2.0,
+            fontScale: 1.0,
+            fontRevision: 1,
+            generation: 1,
+            locale: "en-US",
+            rtl: false,
+            width: .max
+        ))
+        let plainEmphMetrics = try tnumPort.measure(TextRequest(
+            spans: emphSpans,
+            style: TextStyle(role: .body, size: 16, emphasized: false),
+            ellipsis: true,
+            maxLines: nil,
+            density: 2.0,
+            fontScale: 1.0,
+            fontRevision: 1,
+            generation: 1,
+            locale: "en-US",
+            rtl: false,
+            width: .max
+        ))
+        XCTAssertGreaterThanOrEqual(emphMetrics.width, plainEmphMetrics.width)
+        let emphBeforeDraw = tnumPort.measureCalls
+        _ = tnumPort.layoutForDrawing(
+            spans: emphSpans,
+            style: emphStyle,
+            ellipsis: true,
+            maxLines: nil,
+            density: 2.0,
+            fontScale: 1.0,
+            fontRevision: 1,
+            locale: "en-US",
+            rtl: false,
+            widthPx: emphMetrics.width,
+            align: .start,
+            generation: 1
+        )
+        XCTAssertEqual(tnumPort.measureCalls, emphBeforeDraw, "emphasized draw must reuse measured TextKit2 layout")
+
         // Reactive Tabs.bar_visible hides UITabBar (visual, hit-testing, a11y) while keeping content mounted & scroll offset unchanged.
         let tabsEngine = FakeEngine(components: [
             ComponentChoice(name: "@perigee/tabs", control: "@perigee/uikit-tabs"),
@@ -2522,7 +2575,11 @@ final class ControlsIntegrationTests: XCTestCase {
         replay.attach(environment: makeEnvironment(density: 2.0), palette: .defaultLight)
         let target = Target(surface: 1, mountGeneration: 1, attachment: 1)
         var stored = false
-        PerigeeImageSources.registerResolver { id in stored && id == "f_01" ? url : nil }
+        var resolverRanOffMain = false
+        PerigeeImageSources.registerResolver { id in
+            if !Thread.isMainThread { resolverRanOffMain = true }
+            return stored && id == "f_01" ? url : nil
+        }
         replay.deliver(.snapshot(Snapshot(
             target: target,
             revision: 1,
@@ -2538,12 +2595,23 @@ final class ControlsIntegrationTests: XCTestCase {
             ]
         )))
         let view = try XCTUnwrap(replay.node(1)?.view as? PerigeeImageView)
+        let missDone = expectation(description: "initial miss settles off-thread")
+        PerigeeImageSources.decodeQueue.async {
+            DispatchQueue.main.async { missDone.fulfill() }
+        }
+        wait(for: [missDone], timeout: 2.0)
         XCTAssertNil(view.image)
+        XCTAssertTrue(resolverRanOffMain, "stored image decode must run off the main thread")
         // The file is written after its ID was first shown.
         stored = true
         replay.deliver(.batch(Batch(target: target, base: 1, revision: 2, environment: 1, ops: [
             .set(id: 1, props: [4: .string("Photo")]),
         ])))
+        let hitDone = expectation(description: "stored image decodes off-thread")
+        PerigeeImageSources.decodeQueue.async {
+            DispatchQueue.main.async { hitDone.fulfill() }
+        }
+        wait(for: [hitDone], timeout: 2.0)
         XCTAssertEqual(view.image?.size, CGSize(width: 4, height: 2))
     }
 }

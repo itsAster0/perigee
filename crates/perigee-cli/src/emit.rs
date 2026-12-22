@@ -347,6 +347,7 @@ fn rust_recipe(recipe: &TextRecipe) -> String {
         ("max_lines", recipe.max_lines),
         ("ellipsis", recipe.ellipsis),
         ("tabular_nums", recipe.tabular_nums),
+        ("emphasized", recipe.emphasized),
     ] {
         write!(out, "{name}: {}, ", rust_id(id)).expect("write to a string");
     }

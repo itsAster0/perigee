@@ -384,7 +384,7 @@ internal fun measureAnnotated(spans: List<TextSpan>): AnnotatedString {
 
 internal fun measureStyleFor(recipe: TextRecipe, text: TextEnvironment): TextStyle {
     if (recipe.size == null && recipe.weight == null && recipe.tracking == null &&
-        recipe.leading == null && recipe.direction == Flow.Content && !recipe.tabularNums
+        recipe.leading == null && recipe.direction == Flow.Content && !recipe.tabularNums && !recipe.emphasized
     ) {
         return when (recipe.role) {
             TypeRole.Body -> text.defaultBodyStyle

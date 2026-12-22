@@ -3597,7 +3597,7 @@ public struct TextCodec: ComponentCodec {
 
     public let name: String = "@perigee/text"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 2230835754451703563
+    public let fingerprint: UInt64 = 3723525944471581147
     public let initial: TextProps = TextProps()
 
     public init() {}

@@ -4382,7 +4382,7 @@ return table.freeze({
 	}) :: (TabsProps) -> component.Node,
 	Text = component.define({
 		name = "@perigee/text",
-		fingerprint = "1ef5854c9855970b",
+		fingerprint = "33ac9f1e502df1db",
 		children = "none",
 		props = {
 			text = { 1 },

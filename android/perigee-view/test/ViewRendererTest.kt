@@ -1653,6 +1653,53 @@ class ViewRendererTest {
         assertEquals(callsAfterMeasure, tnumPort.measureCalls, "tabular_nums draw must reuse exact measured cache entry")
         assertEquals(measuredTnum.width, drawReused.metrics.width)
 
+        // Text.emphasized flows into TextRecipe, bumps weight in resolveTextStyle (matching draw),
+        // and reuses the exact engine-measured layout cache entry without re-measuring.
+        val emphProps = dev.perigee.builtins.generated.TextProps(
+            text = dev.perigee.api.RichText(listOf(TextSpan("Emphasized Title"))),
+            size = 16.0,
+            emphasized = true,
+        )
+        val emphRecipe = emphProps.toTextRecipe()
+        assertTrue(emphRecipe.emphasized)
+        val plainStyle = resolveTextStyle(emphRecipe.copy(emphasized = false), ViewTextStyles.Default)
+        val emphStyle = resolveTextStyle(emphRecipe, ViewTextStyles.Default)
+        assertEquals((plainStyle.fontWeight + 150).coerceIn(500, 800), emphStyle.fontWeight)
+        // Explicit weight takes precedence over emphasized.
+        assertEquals(700, resolveTextStyle(emphRecipe.copy(weight = 700), ViewTextStyles.Default).fontWeight)
+        val measuredEmph = tnumPort.measure(
+            TextRequest(listOf(TextSpan("Emphasized Title")), emphRecipe, true, null, 2.0, 1.0, tnumEnv.fontRevision, tnumEnv.metrics.generation, "en", false, TextWidth.Max),
+        )
+        val emphCallsAfterMeasure = tnumPort.measureCalls
+        val emphReused = tnumPort.resolveForDraw(
+            environment = tnumEnv,
+            spans = listOf(TextSpan("Emphasized Title")),
+            recipe = emphRecipe,
+            ellipsis = true,
+            maxLines = null,
+            rtl = false,
+            widthPx = measuredEmph.width,
+        )
+        assertEquals(emphCallsAfterMeasure, tnumPort.measureCalls, "emphasized draw must reuse exact measured cache entry")
+        assertEquals(measuredEmph.width, emphReused.metrics.width)
+
+        // PerigeeImageSources.submitOffThread executes decoding off the calling thread.
+        val callerThread = Thread.currentThread()
+        val decodeLatch = java.util.concurrent.CountDownLatch(1)
+        var workerThreadName = ""
+        PerigeeImageSources.submitOffThread(
+            work = {
+                workerThreadName = Thread.currentThread().name
+                Thread.currentThread() !== callerThread
+            },
+            onResult = { ranOffCaller ->
+                assertTrue(ranOffCaller, "image decode must run off the caller/UI thread")
+                decodeLatch.countDown()
+            },
+        )
+        assertTrue(decodeLatch.await(2, java.util.concurrent.TimeUnit.SECONDS), "off-thread image decode timed out")
+        assertTrue(workerThreadName.startsWith("perigee-image-decode-"), "unexpected worker thread $workerThreadName")
+
         // Reactive Tabs.bar_visible (default true) gates tab bar hit-testing, clipping, and codec prop 5.
         assertTrue(dev.perigee.builtins.generated.TabsCodec.initial.barVisible)
         val hiddenTabs = dev.perigee.builtins.generated.TabsCodec.set(

@@ -227,6 +227,7 @@ pub struct TextRecipe {
     pub max_lines: Option<PropId>,
     pub ellipsis: Option<PropId>,
     pub tabular_nums: Option<PropId>,
+    pub emphasized: Option<PropId>,
     pub frame: Option<Frame>,
 }
 

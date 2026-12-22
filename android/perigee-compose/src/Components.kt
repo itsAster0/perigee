@@ -174,6 +174,7 @@ internal fun TextProps.recipe() = TextRecipe(
         TextDirection.Rtl -> Flow.Rtl
     },
     tabularNums = tabularNums,
+    emphasized = emphasized,
 )
 
 private val INK = ColorValue.Role(ColorRole.Surface, ColorPart.Ink)
@@ -285,11 +286,11 @@ internal object TextBinding : ComponentBinding<TextProps> {
             remember(spans) { measureAnnotated(spans) }
         }
         val port = environment.port
-        if (canUseCachedText(hasSpanColors, props.align, port) && !props.emphasized) {
+        if (canUseCachedText(hasSpanColors, props.align, port)) {
             val activePort = port!!
             val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
             val recipe = remember(
-                props.role, props.size, props.weight, props.tracking, props.leading, props.direction, props.tabularNums,
+                props.role, props.size, props.weight, props.tracking, props.leading, props.direction, props.tabularNums, props.emphasized,
             ) { props.recipe() }
             val style = remember(recipe, environment) { measureStyleFor(recipe, environment) }
             val holder = remember { TextLayoutHolder() }

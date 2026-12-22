@@ -1,10 +1,16 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Host registry allowing iOS apps to resolve opaque `@perigee/files` IDs passed to `ui.Image`
 /// (`file = file_id`, or `source = "perigee-file://<file_id>"`) into local read-only file URLs. Luau
 /// only ever sees the ID, and the resolver only ever sees a valid one, never a path.
+///
+/// Decoding runs on a bounded background queue with an in-memory cache so large photos never block
+/// the main thread.
 public enum PerigeeImageSources {
     /// Largest stored file that is decoded.
     public static let maxFileBytes = 32 * 1024 * 1024
@@ -15,21 +21,75 @@ public enum PerigeeImageSources {
 
     private static let scheme = "perigee-file://"
     private static let maxIdLength = 96
+    private static let maxCacheBytes = 24 * 1024 * 1024
 
     private static let lock = NSLock()
     private nonisolated(unsafe) static var resolver: ((String) -> URL?)?
+    internal static let decodeQueue = DispatchQueue(label: "dev.perigee.image-decode", qos: .userInitiated)
+
+    #if canImport(UIKit)
+    private nonisolated(unsafe) static let imageCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.totalCostLimit = maxCacheBytes
+        return cache
+    }()
+    #endif
 
     public static func registerResolver(_ resolve: @escaping (String) -> URL?) {
         lock.lock()
         resolver = resolve
         lock.unlock()
+        clearCache()
     }
 
     public static func clearResolver() {
         lock.lock()
         resolver = nil
         lock.unlock()
+        clearCache()
     }
+
+    public static func clearCache() {
+        #if canImport(UIKit)
+        imageCache.removeAllObjects()
+        #endif
+    }
+
+    #if canImport(UIKit)
+    internal static func cachedImage(forKey key: String) -> UIImage? {
+        imageCache.object(forKey: key as NSString)
+    }
+
+    internal static func cacheImage(_ image: UIImage, forKey key: String) {
+        let cost: Int
+        if let cg = image.cgImage {
+            cost = max(1, cg.bytesPerRow * cg.height)
+        } else {
+            cost = max(1, Int(image.size.width * image.size.height * 4))
+        }
+        imageCache.setObject(image, forKey: key as NSString, cost: cost)
+    }
+
+    /// Resolves a stored image `id`: invokes `completion` synchronously on cache hit, or decodes on
+    /// `decodeQueue` and delivers on the main queue on cache miss.
+    @MainActor
+    internal static func decodeAsync(_ id: String, completion: @escaping @MainActor (UIImage?) -> Void) {
+        let key = "file:\(id)"
+        if let cached = cachedImage(forKey: key) {
+            completion(cached)
+            return
+        }
+        decodeQueue.async {
+            let decoded = decode(id).map { UIImage(cgImage: $0) }
+            if let decoded {
+                cacheImage(decoded, forKey: key)
+            }
+            DispatchQueue.main.async {
+                completion(decoded)
+            }
+        }
+    }
+    #endif
 
     /// What names the stored file: `file` when set, or the rest of a `perigee-file://` `source`.
     internal static func storedId(source: String, file: String?) -> String? {

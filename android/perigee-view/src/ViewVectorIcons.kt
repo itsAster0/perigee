@@ -535,6 +535,9 @@ internal object ViewVectorIcons {
         return customIcons.containsKey(key) || key in LucideIcons.paths
     }
 
+    internal val builtinLucideSvgPathsForTest: Map<String, String>
+        get() = LucideIcons.paths.mapValues { (_, list) -> list.joinToString(" ") }
+
     /**
      * Returns `true` only when [name] has a filled variant: a custom icon registered with
      * `filledSvgPathData`, or a built-in listed in [LucideIcons.fills]. Other icons keep their

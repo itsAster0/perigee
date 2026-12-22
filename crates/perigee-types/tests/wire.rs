@@ -455,6 +455,7 @@ fn host_messages_roundtrip() {
                 direction: TextDirection::Rtl,
                 ellipsis: true,
                 tabular_nums: false,
+                emphasized: false,
             },
             max_lines: Some(2),
             key: Arc::new(MetricsKey {
@@ -700,6 +701,7 @@ fn text_batches_roundtrip_and_refuse_malformed() {
                 direction: TextDirection::Content,
                 ellipsis: true,
                 tabular_nums: false,
+                emphasized: false,
             },
             max_lines: None,
             key: key.clone(),
@@ -724,6 +726,7 @@ fn text_batches_roundtrip_and_refuse_malformed() {
                 direction: TextDirection::Rtl,
                 ellipsis: false,
                 tabular_nums: true,
+                emphasized: true,
             },
             max_lines: Some(3),
             key,

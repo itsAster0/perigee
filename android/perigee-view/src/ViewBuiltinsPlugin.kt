@@ -710,7 +710,7 @@ internal fun resolveTextDrawLayout(
     val recipe = props.toTextRecipe()
     val spans = props.text.spans
 
-    if (!hasColoredSpans && !props.emphasized) {
+    if (!hasColoredSpans) {
         val shaped = env.port?.resolveForDraw(
             environment = env,
             spans = spans,
@@ -727,20 +727,9 @@ internal fun resolveTextDrawLayout(
         }
     }
 
-    // Colored spans or emphasized weight build a dedicated StaticLayout.
-    val baseResolved = resolveTextStyle(recipe, env.styles)
-    val resolved = baseResolved.copy(
-        fontWeight = if (props.emphasized && props.weight == null) {
-            (baseResolved.fontWeight + 150).coerceIn(500, 800)
-        } else {
-            baseResolved.fontWeight
-        },
-        fontFeatureSettings = if (props.tabularNums) {
-            ViewTextStyles.appendFeature(baseResolved.fontFeatureSettings, "tnum")
-        } else {
-            baseResolved.fontFeatureSettings
-        },
-    )
+    // Colored spans (or fallback when no TextPort is attached) build a dedicated StaticLayout
+    // using the exact same resolveTextStyle(recipe, ...) weights and features as measurement.
+    val resolved = resolveTextStyle(recipe, env.styles)
     val paint = buildTextPaint(
         resolved = resolved,
         density = env.density,

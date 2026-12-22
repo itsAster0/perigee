@@ -48,6 +48,7 @@ public struct TextStyle: Equatable, Hashable, Sendable {
     public let leading: Double?
     public let direction: TextDirection
     public let tabularNums: Bool
+    public let emphasized: Bool
 
     public init(
         role: TextRole,
@@ -57,7 +58,8 @@ public struct TextStyle: Equatable, Hashable, Sendable {
         tracking: Double? = nil,
         leading: Double? = nil,
         direction: TextDirection = .content,
-        tabularNums: Bool = false
+        tabularNums: Bool = false,
+        emphasized: Bool = false
     ) {
         self.role = role
         self.control = control
@@ -67,6 +69,7 @@ public struct TextStyle: Equatable, Hashable, Sendable {
         self.leading = leading
         self.direction = direction
         self.tabularNums = tabularNums
+        self.emphasized = emphasized
     }
 }
 

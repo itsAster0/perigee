@@ -409,6 +409,7 @@ struct TextJson {
     max_lines: Option<String>,
     ellipsis: Option<String>,
     tabular_nums: Option<String>,
+    emphasized: Option<String>,
     frame: Option<FrameJson>,
 }
 
@@ -1172,6 +1173,9 @@ impl Find<'_> {
                     matches!(kind, Kind::Bool)
                 })?,
                 tabular_nums: self.optional(text.tabular_nums.as_ref(), "boolean", |kind| {
+                    matches!(kind, Kind::Bool)
+                })?,
+                emphasized: self.optional(text.emphasized.as_ref(), "boolean", |kind| {
                     matches!(kind, Kind::Bool)
                 })?,
                 frame: match &text.frame {

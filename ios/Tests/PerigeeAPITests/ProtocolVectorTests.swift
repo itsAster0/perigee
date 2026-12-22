@@ -715,6 +715,7 @@ final class ProtocolVectorTests: XCTestCase {
             "direction": dirName,
             "ellipsis": r.ellipsis,
             "tabular_nums": r.style.tabularNums,
+            "emphasized": r.style.emphasized,
             "max_lines": r.maxLines.map { Int($0) } as Any? ?? NSNull(),
             "density": r.density,
             "font_scale": r.fontScale,

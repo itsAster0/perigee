@@ -280,8 +280,6 @@ internal fun tabsBarInteractive(barVisible: Boolean, tabCount: Int): Boolean = b
  * - Clips child content cleanly above the bottom system navigation inset while allowing content
  *   to scroll underneath the floating pill.
  */
-internal fun tabsBarInteractive(barVisible: Boolean, tabCount: Int): Boolean = barVisible && tabCount > 0
-
 /** Computes settled slot after scrubbing along the tab bar (`current + velocity * 0.14` slots). */
 internal fun computeScrubSettledSlot(currentSlot: Float, velocitySlotsPerSec: Float, count: Int): Int {
     if (count <= 1) return 0

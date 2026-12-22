@@ -1831,6 +1831,7 @@ impl Controls<'_> {
                 },
                 ellipsis: recipe.ellipsis.is_none_or(|id| props.flag(id)),
                 tabular_nums: recipe.tabular_nums.is_some_and(|id| props.flag(id)),
+                emphasized: recipe.emphasized.is_some_and(|id| props.flag(id)),
             },
             max_lines: int(recipe.max_lines),
             key: self.now.key.clone(),
