@@ -126,6 +126,14 @@ pub struct Sandbox {
     lua: Lua,
     globals: Table,
     watch: Rc<Watch>,
+    pressure: Cell<HeapPressure>,
+}
+
+#[derive(Clone, Copy)]
+enum HeapPressure {
+    Normal,
+    Growing,
+    Busy(u8),
 }
 
 /// Maximum number of pack/plugin source modules held in the VM bytecode cache.
@@ -385,6 +393,7 @@ impl Sandbox {
             lua,
             globals,
             watch,
+            pressure: Cell::new(HeapPressure::Normal),
         })
     }
 
@@ -450,6 +459,30 @@ impl Sandbox {
         Ok(env)
     }
 
+    // Ignore isolated growth during setup. Net growth can disappear on a sweep,
+    // so wait several quiet turns before restoring Luau's default pacing.
+    fn pace_gc(&self, before: usize) {
+        use HeapPressure::{Busy, Growing, Normal};
+        let growing = self.lua.used_memory().saturating_sub(before) >= 64 * 1024;
+        let next = match (self.pressure.get(), growing) {
+            (Normal, true) => Growing,
+            (Growing, true) => {
+                self.lua.gc_set_pause(130);
+                self.lua.gc_set_step_multiplier(400);
+                Busy(8)
+            }
+            (Busy(_), true) => Busy(8),
+            (Busy(1), false) => {
+                self.lua.gc_set_pause(200);
+                self.lua.gc_set_step_multiplier(200);
+                Normal
+            }
+            (Busy(left), false) => Busy(left - 1),
+            (_, false) => Normal,
+        };
+        self.pressure.set(next);
+    }
+
     /// The only way in. A breach is reported even if the script claims success.
     pub fn enter<T>(&self, work: impl FnOnce(&Lua) -> mlua::Result<T>) -> Result<T, Stop> {
         let (turn_ms, turn_elapsed_ms) = (&self.watch.turn_ms, &self.watch.turn_elapsed_ms);
@@ -473,6 +506,7 @@ impl Sandbox {
             return Err(Stop::Breach(breach));
         }
         self.watch.maybe_collect(&self.lua);
+        let before = self.lua.used_memory();
         self.watch.start_turn(turn_ms, turn_elapsed_ms);
         self.watch.mark_turn(Sampler::start);
         let result = self.watch.inspect(work(&self.lua));
@@ -481,6 +515,9 @@ impl Sandbox {
         match self.watch.breach() {
             Some(breach) => Err(Stop::Breach(breach)),
             None => {
+                if result.is_ok() {
+                    self.pace_gc(before);
+                }
                 self.watch.maybe_collect(&self.lua);
                 result.map_err(Stop::Script)
             }
@@ -649,6 +686,28 @@ mod tests {
     use super::*;
 
     const HEAP: usize = 8 << 20;
+
+    #[test]
+    fn adaptive_gc_responds_to_sustained_growth_then_backs_off() {
+        let sandbox = Probe::new().sandbox;
+        let grow = || {
+            sandbox
+                .enter(|lua| lua.create_buffer(vec![0; 96 * 1024]))
+                .unwrap()
+        };
+        let _first = grow();
+        assert_eq!(sandbox.lua.gc_set_pause(200), 200);
+        let _second = grow();
+        assert_eq!(sandbox.lua.gc_set_pause(130), 130);
+        assert_eq!(sandbox.lua.gc_set_step_multiplier(400), 400);
+        for _ in 0..7 {
+            sandbox.enter(|_| Ok(())).unwrap();
+        }
+        assert_eq!(sandbox.lua.gc_set_pause(130), 130);
+        sandbox.enter(|_| Ok(())).unwrap();
+        assert_eq!(sandbox.lua.gc_set_pause(200), 200);
+        assert_eq!(sandbox.lua.gc_set_step_multiplier(200), 200);
+    }
 
     /// A sandbox whose scripts can call `command`, which notes its argument.
     struct Probe {
