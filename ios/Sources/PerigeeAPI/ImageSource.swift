@@ -12,6 +12,8 @@ public enum ResolvedImageSource: Equatable, Hashable, Sendable {
 /// - `data:image/<png|jpeg|webp>;base64,<payload>`
 /// - sandbox-contained `file://` URIs
 /// - local SF Symbol / asset catalog names
+///
+/// `RemoteImages` loads `https` sources.
 public enum ImageSources {
     public static let maxImageBytes: Int = 2 * 1024 * 1024
     public static let maxImageDimension: Int = 4096

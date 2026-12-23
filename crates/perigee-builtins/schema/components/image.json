@@ -2,17 +2,18 @@
   "component": "@perigee/image",
   "luau": "Image",
   "version": "1.0",
-  "doc": "A native image from an app asset, a URI or a stored file.",
+  "doc": "A native image from an app asset, a URI, a stored file or an allowed web server.",
   "style": ["item", "decoration"],
   "children": "none",
   "measure": { "fixed": { "metric": "image" } },
   "a11y": { "role": "image", "name_from": "alt" },
   "behaviors": ["accessible_name"],
   "props": [
-    { "id": 1, "name": "source", "type": "string", "default": "", "doc": "App asset name, `data:` image, sandbox `file://` URI or `perigee-file://<id>`." },
+    { "id": 1, "name": "source", "type": "string", "default": "", "doc": "App asset name, `data:` image, sandbox `file://` URI, `perigee-file://<id>` or an `https://` URL of a host that the app allows." },
     { "id": 2, "name": "fit", "type": { "choice": ["contain", "cover", "fill", "none"] }, "default": "contain", "effect": "paint" },
     { "id": 3, "name": "tint", "type": "color", "effect": "paint" },
     { "id": 4, "name": "alt", "type": "string", "effect": "paint", "doc": "Accessible description of the image." },
-    { "id": 5, "name": "file", "type": "string", "effect": "paint", "doc": "Opaque `@perigee/files` ID of a stored image. Used in place of `source`." }
+    { "id": 5, "name": "file", "type": "string", "effect": "paint", "doc": "Opaque `@perigee/files` ID of a stored image. Used in place of `source`." },
+    { "id": 6, "name": "placeholder", "type": "string", "effect": "paint", "doc": "App asset name, `data:` image or sandbox `file://` URI to show while the image loads and if it can't." }
   ]
 }

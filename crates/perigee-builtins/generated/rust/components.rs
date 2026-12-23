@@ -753,7 +753,7 @@ pub mod icon_button {
     }
 }
 
-/// A native image from an app asset, a URI or a stored file.
+/// A native image from an app asset, a URI, a stored file or an allowed web server.
 pub mod image {
     use super::*;
 
@@ -763,12 +763,13 @@ pub mod image {
     pub const TINT: PropId = PropId(3);
     pub const ALT: PropId = PropId(4);
     pub const FILE: PropId = PropId(5);
+    pub const PLACEHOLDER: PropId = PropId(6);
 
     pub fn spec() -> ComponentSpec {
         ComponentSpec {
             name: NAME.into(),
             version: Version::new(1, 0),
-            fingerprint: 0x361f4bd4298d216d,
+            fingerprint: 0x1da8ce447f0adf72,
             groups: vec![Group::Item, Group::Decoration],
             props: vec![
                 PropSpec::new(1, "source", Kind::Str).default(PropValue::Str("".into())),
@@ -776,6 +777,7 @@ pub mod image {
                 PropSpec::new(3, "tint", Kind::Color).paint(),
                 PropSpec::new(4, "alt", Kind::Str).paint(),
                 PropSpec::new(5, "file", Kind::Str).paint(),
+                PropSpec::new(6, "placeholder", Kind::Str).paint(),
             ],
             events: vec![
             ],

@@ -7,6 +7,7 @@ import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
+import dev.perigee.api.RemoteImages
 import java.io.File
 import java.util.LinkedHashMap
 import java.util.concurrent.ExecutorService
@@ -40,6 +41,17 @@ object PerigeeImageSources {
     private val lock = Any()
     private var resolver: ((String) -> File?)? = null
 
+    /**
+     * Lets `ui.Image` load `https` sources from the hosts that [RemoteImages] allows. Without one,
+     * such an image shows its placeholder. Set it once, before the first surface.
+     */
+    @JvmStatic
+    var remote: RemoteImages?
+        get() = webImages.source
+        set(value) {
+            webImages.source = value
+        }
+
     private val threadCounter = AtomicInteger(1)
     private val decodeExecutor: ExecutorService = Executors.newFixedThreadPool(2) { task ->
         Thread(task, "perigee-image-decode-${threadCounter.getAndIncrement()}").apply {
@@ -67,12 +79,21 @@ object PerigeeImageSources {
         clearCache()
     }
 
+    /** Drops the decoded images. For downloaded ones on disk use [clearRemote] too. */
     @JvmStatic
     fun clearCache() {
+        forgetWebImages()
         synchronized(cacheLock) {
             bitmapCache.clear()
             cachedKb = 0
         }
+    }
+
+    /** Deletes all downloaded images from memory and disk, for example at logout. */
+    @JvmStatic
+    fun clearRemote() {
+        clearCache()
+        webImages.clearDisk()
     }
 
     internal fun peekCachedBitmap(cacheKey: String): Bitmap? =
@@ -119,17 +140,21 @@ object PerigeeImageSources {
         return (maxOf(width, height) + MAX_DECODED_SIDE - 1) / MAX_DECODED_SIDE
     }
 
+    /** Turned upright and sampled to [MAX_DECODED_SIDE]. Throws if the image is broken or too large. */
+    internal fun decodeSampled(source: ImageDecoder.Source): Bitmap =
+        ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            val sample = requireNotNull(sampleSize(info.size.width, info.size.height)) { "image too large" }
+            decoder.setTargetSampleSize(sample)
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+
     /** Decodes the stored image [id], turned upright and sampled to [MAX_DECODED_SIDE]. */
     internal fun decode(id: String, resources: Resources): Drawable? {
         val cacheKey = "file:$id"
         peekCachedBitmap(cacheKey)?.let { return BitmapDrawable(resources, it) }
         val file = resolve(id) ?: return null
         return runCatching {
-            val bitmap = ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
-                val sample = requireNotNull(sampleSize(info.size.width, info.size.height)) { "image too large" }
-                decoder.setTargetSampleSize(sample)
-                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-            }
+            val bitmap = decodeSampled(ImageDecoder.createSource(file))
             putCachedBitmap(cacheKey, bitmap)
             BitmapDrawable(resources, bitmap)
         }.getOrNull()

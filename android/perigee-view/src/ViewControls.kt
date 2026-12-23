@@ -106,11 +106,21 @@ class PerigeeImageView(context: Context) : ImageView(context) {
     private var hasDrawable: Boolean = false
     private var decodeInFlight: Boolean = false
     private var decodeGeneration: Long = 0L
+    private var remote: WebImages<Bitmap>.Request? = null
+    private var placeholderSource: String? = null
+    private var placeholder: Drawable? = null
     private val placeholderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+
+    init {
+        // Parents here don't clip their children, so a `cover` image would spill over its neighbours.
+        cropToPadding = true
+    }
 
     fun cancelPendingDecode() {
         decodeGeneration += 1L
         decodeInFlight = false
+        remote?.cancel()
+        remote = null
     }
 
     internal fun resetImageForRecycle() {
@@ -118,13 +128,15 @@ class PerigeeImageView(context: Context) : ImageView(context) {
         loadedSource = null
         loadedFile = null
         hasDrawable = false
+        placeholderSource = null
+        placeholder = null
         setImageDrawable(null)
     }
 
     private fun applyDecodedDrawable(drawable: Drawable?) {
         decodeInFlight = false
         hasDrawable = drawable != null
-        setImageDrawable(drawable)
+        setImageDrawable(drawable ?: placeholder)
         applyTint()
         invalidate()
     }
@@ -133,44 +145,36 @@ class PerigeeImageView(context: Context) : ImageView(context) {
         props = node.props
         themeScope = node.theme
         scaleType = imageScaleTypeFor(props.fit)
+        bindPlaceholder(props.placeholder)
         val file = PerigeeImageSources.storedId(props.source, props.file)
+        val web = file == null && isWebImageSource(props.source)
         val targetChanged = loadedSource != props.source || loadedFile != file
-        // A stored file may be written after its ID is first shown, so a miss is tried again.
-        if (targetChanged || (file != null && !hasDrawable && !decodeInFlight)) {
+        // A stored file may be written after its ID is first shown, and a server may be back, so a
+        // miss is tried again.
+        if (targetChanged || ((file != null || web) && !hasDrawable && !decodeInFlight)) {
             loadedSource = props.source
             loadedFile = file
-            val gen = ++decodeGeneration
+            cancelPendingDecode()
+            val gen = decodeGeneration
             if (targetChanged) {
                 hasDrawable = false
-                setImageDrawable(null)
+                setImageDrawable(placeholder)
             }
             if (file != null) {
                 decodeInFlight = true
-                val appResources = context.resources
-                PerigeeImageSources.decodeAsync(file, appResources) { drawable ->
-                    if (gen != decodeGeneration) return@decodeAsync
-                    applyDecodedDrawable(drawable)
+                PerigeeImageSources.decodeAsync(file, context.resources) { drawable ->
+                    if (gen == decodeGeneration) applyDecodedDrawable(drawable)
                 }
-            } else if (isHeavyImageSource(props.source)) {
-                val src = props.source
-                val cacheKey = "src:$src"
-                val cached = PerigeeImageSources.peekCachedBitmap(cacheKey)
-                if (cached != null) {
-                    applyDecodedDrawable(BitmapDrawable(context.resources, cached))
-                } else {
-                    decodeInFlight = true
-                    val appContext = context.applicationContext ?: context
-                    PerigeeImageSources.submitOffThread(
-                        work = { loadLocalDrawable(appContext, src) },
-                        onResult = { drawable ->
-                            if (gen != decodeGeneration) return@submitOffThread
-                            applyDecodedDrawable(drawable)
-                        },
-                    )
+            } else if (web) {
+                decodeInFlight = true
+                remote = webImages.request(props.source.trim()) { bitmap ->
+                    // A failed check keeps the image that is on screen.
+                    if (gen == decodeGeneration && (bitmap != null || !hasDrawable)) {
+                        applyDecodedDrawable(bitmap?.let { BitmapDrawable(context.resources, it) })
+                    }
                 }
             } else {
-                val drawable = loadLocalDrawable(context, props.source)
-                applyDecodedDrawable(drawable)
+                loadLocal(props.source) { if (gen == decodeGeneration) applyDecodedDrawable(it) }
             }
         }
         applyTint()
@@ -184,6 +188,29 @@ class PerigeeImageView(context: Context) : ImageView(context) {
         )
         applyViewAccessibility(this, a11y)
         invalidate()
+    }
+
+    private fun bindPlaceholder(source: String?) {
+        if (source == placeholderSource) return
+        placeholderSource = source
+        placeholder = null
+        if (!hasDrawable) setImageDrawable(null)
+        if (source.isNullOrBlank()) return
+        loadLocal(source) { drawable ->
+            if (source != placeholderSource) return@loadLocal
+            placeholder = drawable
+            if (!hasDrawable) setImageDrawable(drawable)
+        }
+    }
+
+    /** Decodes off the main thread unless the image is cached or a resource. */
+    private fun loadLocal(source: String, onResult: (Drawable?) -> Unit) {
+        if (!isHeavyImageSource(source) || PerigeeImageSources.peekCachedBitmap("src:$source") != null) {
+            onResult(loadLocalDrawable(context, source))
+            return
+        }
+        val appContext = context.applicationContext ?: context
+        PerigeeImageSources.submitOffThread(work = { loadLocalDrawable(appContext, source) }, onResult = onResult)
     }
 
     fun refreshPalette(theme: ViewTheme) {
@@ -203,7 +230,7 @@ class PerigeeImageView(context: Context) : ImageView(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        if (!hasDrawable) {
+        if (drawable == null) {
             val base = props.tint?.let(themeScope::resolve) ?: themeScope.palette.tonal
             placeholderPaint.color = argbWithAlpha(base, 0.25f)
             canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), placeholderPaint)

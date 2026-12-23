@@ -82,6 +82,53 @@ the server offers it. The default is `"platform"`. It needs Android 14. Elsewher
 `with_extra_ca_pems`, and together with `inspect` the call raises `invalid_argument`. With
 `follow_redirects = false`, a redirect arrives without its body.
 
+## Web images
+
+`ui.Image` loads `https://` sources once the app says from which hosts. It needs
+no plugin. Without this, such an image only shows its placeholder.
+
+```kotlin
+// In Application.onCreate.
+PerigeeImageSources.remote = RemoteImages(
+    hosts = listOf("img.example.org", "*.cdn.example.org"),
+    folder = File(cacheDir, "perigee-images"),
+)
+```
+
+```swift
+// Before the first surface.
+PerigeeImageSources.remote = RemoteImages(hosts: ["img.example.org", "*.cdn.example.org"])
+```
+
+```lua
+ui.Image({ source = user.photo_url, placeholder = "avatar", fit = "cover", alt = user.name })
+```
+
+- `placeholder` shows while the image loads and if it can't. It takes an app
+  asset, a small `data:` image or a sandbox `file://` URI. It also works for
+  `file` and the other sources.
+- A `*.` entry covers the name itself and everything below it. Redirects, five at
+  most, must stay on `https` and on the listed hosts.
+- `maxDownloadBytes` is 8 MiB. Larger files are refused. Decoded images are
+  sampled down to 2048 pixels on the longer side.
+- The disk cache keeps the images used last, up to `maxDiskBytes`, 100 MiB on
+  Android and 160 MiB on iOS. iOS doesn't store a single image above about a
+  twentieth of that. Decoded images share 24 MiB of memory with stored files.
+- `Cache-Control`, `Expires`, `ETag` and `Last-Modified` decide when the server is
+  asked again. An old copy shows at once and changes if the server has a new one.
+  With `no-cache` or `must-revalidate` the server answers first. `no-store` keeps
+  nothing. An image that is already decoded serves up to a minute without a check.
+- Without a network, stored images still show, except those that must be checked.
+- A failed image rests for 10 seconds. It then loads again the next time its node
+  updates or shows. The log names the host and the reason, not the address.
+- Rows with the same source share one download. It stops when no view needs it.
+- Requests carry no cookies and no headers of the app. For a private image use a
+  signed URL, or download it with `@perigee/http` and show it by `file`.
+- At logout call `PerigeeImageSources.clearRemote()`.
+- For a development server pass the app's debug flag as `allowHttpLocalhost`. The
+  platform must allow it too, with a network security config on Android and
+  `NSAllowsLocalNetworking` on iOS.
+
 ## WebSocket
 
 Select `crates/perigee-plugin-websocket`, invoke `perigee_ffi::platform_websocket!()` and accept

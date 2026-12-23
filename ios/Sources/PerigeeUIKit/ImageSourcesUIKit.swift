@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import PerigeeAPI
 #if canImport(UIKit)
 import UIKit
 #endif
@@ -49,13 +50,41 @@ public enum PerigeeImageSources {
         clearCache()
     }
 
+    /// Drops the decoded images. For downloaded ones on disk use `clearRemote` too.
     public static func clearCache() {
         #if canImport(UIKit)
         imageCache.removeAllObjects()
+        DispatchQueue.main.async { web.forget() }
         #endif
     }
 
     #if canImport(UIKit)
+    /// Lets `ui.Image` load `https` sources from the hosts that `RemoteImages` allows. Without one,
+    /// such an image shows its placeholder. Set it once, before the first surface.
+    @MainActor
+    public static var remote: RemoteImages? {
+        get { web.source }
+        set { web.source = newValue }
+    }
+
+    /// Deletes all downloaded images from memory and disk, for example at logout.
+    @MainActor
+    public static func clearRemote() {
+        clearCache()
+        guard let remote = web.source else { return }
+        decodeQueue.async { remote.clear() }
+    }
+
+    @MainActor
+    internal static let web = WebImages<UIImage>(
+        decode: { data in
+            CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+                .flatMap(decodeSampled).map { UIImage(cgImage: $0) }
+        },
+        cached: { cachedImage(forKey: "web:\($0)") },
+        cache: { cacheImage($1, forKey: "web:\($0)") }
+    )
+
     internal static func cachedImage(forKey key: String) -> UIImage? {
         imageCache.object(forKey: key as NSString)
     }
@@ -134,11 +163,16 @@ public enum PerigeeImageSources {
         return !overflow && pixels <= maxSourcePixels
     }
 
-    /// Decodes the stored image `id`, turned upright and sampled to `maxDecodedSide`.
+    /// Decodes the stored image `id`.
     internal static func decode(_ id: String) -> CGImage? {
-        guard let url = resolve(id),
-              let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+        resolve(id)
+            .flatMap { CGImageSourceCreateWithURL($0 as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) }
+            .flatMap(decodeSampled)
+    }
+
+    /// Turned upright and sampled to `maxDecodedSide`. Nil if the image is broken or too large.
+    internal static func decodeSampled(_ source: CGImageSource) -> CGImage? {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
               validSourceSize(width: width, height: height)

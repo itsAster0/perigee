@@ -1458,9 +1458,9 @@ export type ImageStyle = {
 	read pulse: ("pop" | "flash")?,
 }
 
--- A native image from an app asset, a URI or a stored file.
+-- A native image from an app asset, a URI, a stored file or an allowed web server.
 export type ImageProps = {
-	-- App asset name, `data:` image, sandbox `file://` URI or `perigee-file://<id>`.
+	-- App asset name, `data:` image, sandbox `file://` URI, `perigee-file://<id>` or an `https://` URL of a host that the app allows.
 	read source: component.Value<string?>?,
 	read fit: component.Value<("contain" | "cover" | "fill" | "none")?>?,
 	read tint: component.Value<component.Color?>?,
@@ -1468,6 +1468,8 @@ export type ImageProps = {
 	read alt: component.Value<string?>?,
 	-- Opaque `@perigee/files` ID of a stored image. Used in place of `source`.
 	read file: component.Value<string?>?,
+	-- App asset name, `data:` image or sandbox `file://` URI to show while the image loads and if it can't.
+	read placeholder: component.Value<string?>?,
 	read style: component.Value<ImageStyle>?,
 	read a11y: component.Value<A11y>?,
 }
@@ -4284,7 +4286,7 @@ return table.freeze({
 	}) :: (IconButtonProps) -> component.Node,
 	Image = component.define({
 		name = "@perigee/image",
-		fingerprint = "361f4bd4298d216d",
+		fingerprint = "1da8ce447f0adf72",
 		children = "none",
 		props = {
 			source = { 1 },
@@ -4292,6 +4294,7 @@ return table.freeze({
 			tint = { 3 },
 			alt = { 4 },
 			file = { 5 },
+			placeholder = { 6 },
 		},
 		required = {  },
 		style = _style_0,

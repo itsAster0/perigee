@@ -1496,9 +1496,9 @@ public enum ImageFit: UInt16, CaseIterable, Equatable, Hashable, Sendable {
     case none = 3
 }
 
-/// A native image from an app asset, a URI or a stored file.
+/// A native image from an app asset, a URI, a stored file or an allowed web server.
 public struct ImageProps: Equatable, Hashable, Sendable {
-    /// App asset name, `data:` image, sandbox `file://` URI or `perigee-file://<id>`.
+    /// App asset name, `data:` image, sandbox `file://` URI, `perigee-file://<id>` or an `https://` URL of a host that the app allows.
     public var source: String
     public var fit: ImageFit
     public var tint: ColorValue?
@@ -1506,19 +1506,23 @@ public struct ImageProps: Equatable, Hashable, Sendable {
     public var alt: String?
     /// Opaque `@perigee/files` ID of a stored image. Used in place of `source`.
     public var file: String?
+    /// App asset name, `data:` image or sandbox `file://` URI to show while the image loads and if it can't.
+    public var placeholder: String?
 
     public init(
         source: String = "",
         fit: ImageFit = ImageFit.contain,
         tint: ColorValue? = nil,
         alt: String? = nil,
-        file: String? = nil
+        file: String? = nil,
+        placeholder: String? = nil
     ) {
         self.source = source
         self.fit = fit
         self.tint = tint
         self.alt = alt
         self.file = file
+        self.placeholder = placeholder
     }
 }
 
@@ -1527,7 +1531,7 @@ public struct ImageCodec: ComponentCodec {
 
     public let name: String = "@perigee/image"
     public let version: String = "1.0"
-    public let fingerprint: UInt64 = 3899919176928403821
+    public let fingerprint: UInt64 = 2137184816771817330
     public let initial: ImageProps = ImageProps()
 
     public init() {}
@@ -1540,6 +1544,7 @@ public struct ImageCodec: ComponentCodec {
         case 3: copy.tint = try value.colorValue()
         case 4: copy.alt = try value.stringValue()
         case 5: copy.file = try value.stringValue()
+        case 6: copy.placeholder = try value.stringValue()
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy
@@ -1553,6 +1558,7 @@ public struct ImageCodec: ComponentCodec {
         case 3: copy.tint = initial.tint
         case 4: copy.alt = initial.alt
         case 5: copy.file = initial.file
+        case 6: copy.placeholder = initial.placeholder
         default: throw SchemaError.unknownProp(component: name, id: id)
         }
         return copy

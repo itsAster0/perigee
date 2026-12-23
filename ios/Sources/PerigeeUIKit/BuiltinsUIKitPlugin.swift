@@ -2105,6 +2105,9 @@ public final class PerigeeImageView: UIImageView {
     private var currentTheme: UIKitTheme?
     private var decodeGeneration: UInt64 = 0
     private var decodeInFlight: Bool = false
+    private var remote: WebImages<UIImage>.Request?
+    private var placeholderSource: String?
+    private var placeholder: UIImage?
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
@@ -2119,14 +2122,17 @@ public final class PerigeeImageView: UIImageView {
     internal func cancelPendingDecode() {
         decodeGeneration &+= 1
         decodeInFlight = false
+        remote?.cancel()
+        remote = nil
     }
 
     private func applyCurrentImage() {
+        let current = loadedBaseImage ?? placeholder
         if let tint = currentTint, let theme = currentTheme {
-            image = loadedBaseImage?.withRenderingMode(.alwaysTemplate)
+            image = current?.withRenderingMode(.alwaysTemplate)
             tintColor = theme.resolve(tint)
         } else {
-            image = loadedBaseImage
+            image = current
             tintColor = nil
         }
     }
@@ -2140,53 +2146,35 @@ public final class PerigeeImageView: UIImageView {
         case .fill: contentMode = .scaleToFill
         case .none: contentMode = .center
         }
+        bindPlaceholder(scope.props.placeholder)
         let file = PerigeeImageSources.storedId(source: scope.props.source, file: scope.props.file)
+        let web = file == nil && isWebImageSource(scope.props.source)
         let targetChanged = loadedSource != scope.props.source || loadedFile != file
-        // A stored file may be written after its ID is first shown, so a miss is tried again.
-        if targetChanged || (file != nil && loadedBaseImage == nil && !decodeInFlight) {
+        // A stored file may be written after its ID is first shown, and a server may be back, so a
+        // miss is tried again.
+        if targetChanged || ((file != nil || web) && loadedBaseImage == nil && !decodeInFlight) {
             loadedSource = scope.props.source
             loadedFile = file
-            decodeGeneration &+= 1
+            cancelPendingDecode()
             let gen = decodeGeneration
-            if targetChanged {
-                loadedBaseImage = nil
-                image = nil
+            if targetChanged { loadedBaseImage = nil }
+            decodeInFlight = true
+            let apply: (UIImage?) -> Void = { [weak self] decoded in
+                guard let self, self.decodeGeneration == gen else { return }
+                self.decodeInFlight = false
+                self.loadedBaseImage = decoded
+                self.applyCurrentImage()
             }
             if let file {
-                decodeInFlight = true
-                PerigeeImageSources.decodeAsync(file) { [weak self] decoded in
-                    guard let self, self.decodeGeneration == gen else { return }
-                    self.decodeInFlight = false
-                    self.loadedBaseImage = decoded
-                    self.applyCurrentImage()
-                    self.setNeedsDisplay()
-                }
-            } else if isHeavyImageSource(scope.props.source) {
-                let src = scope.props.source
-                let cacheKey = "src:\(src)"
-                if let cached = PerigeeImageSources.cachedImage(forKey: cacheKey) {
-                    decodeInFlight = false
-                    loadedBaseImage = cached
-                } else {
-                    decodeInFlight = true
-                    let roots = ImageSources.defaultSandboxRoots()
-                    PerigeeImageSources.decodeQueue.async { [weak self] in
-                        let decoded = loadLocalUIImage(source: src, sandboxRoots: roots)
-                        if let decoded {
-                            PerigeeImageSources.cacheImage(decoded, forKey: cacheKey)
-                        }
-                        DispatchQueue.main.async {
-                            guard let self, self.decodeGeneration == gen else { return }
-                            self.decodeInFlight = false
-                            self.loadedBaseImage = decoded
-                            self.applyCurrentImage()
-                            self.setNeedsDisplay()
-                        }
-                    }
+                PerigeeImageSources.decodeAsync(file, completion: apply)
+            } else if web {
+                let url = scope.props.source.trimmingCharacters(in: .whitespacesAndNewlines)
+                remote = PerigeeImageSources.web.request(url) { [weak self] decoded in
+                    // A failed check keeps the image that is on screen.
+                    if decoded != nil || self?.loadedBaseImage == nil { apply(decoded) }
                 }
             } else {
-                decodeInFlight = false
-                loadedBaseImage = loadLocalUIImage(source: scope.props.source)
+                loadLocal(scope.props.source, apply)
             }
         }
         applyCurrentImage()
@@ -2197,6 +2185,31 @@ public final class PerigeeImageView: UIImageView {
             defaultLabel: scope.props.alt,
             defaultTraits: [.image]
         )
+    }
+
+    private func bindPlaceholder(_ source: String?) {
+        guard source != placeholderSource else { return }
+        placeholderSource = source
+        placeholder = nil
+        guard let source, !source.isEmpty else { return }
+        loadLocal(source) { [weak self] image in
+            guard let self, self.placeholderSource == source else { return }
+            self.placeholder = image
+            self.applyCurrentImage()
+        }
+    }
+
+    /// Decodes off the main thread unless the image is cached or an asset.
+    private func loadLocal(_ source: String, _ completion: @escaping @MainActor (UIImage?) -> Void) {
+        let key = "src:\(source)"
+        if !isHeavyImageSource(source) { return completion(loadLocalUIImage(source: source)) }
+        if let cached = PerigeeImageSources.cachedImage(forKey: key) { return completion(cached) }
+        let roots = ImageSources.defaultSandboxRoots()
+        PerigeeImageSources.decodeQueue.async {
+            let decoded = loadLocalUIImage(source: source, sandboxRoots: roots)
+            if let decoded { PerigeeImageSources.cacheImage(decoded, forKey: key) }
+            DispatchQueue.main.async { completion(decoded) }
+        }
     }
 
     func updateAppearanceOnly(scope: UIKitNodeScope<ImageProps>) {
@@ -2232,6 +2245,10 @@ public final class ImageUIKitBinding: UIKitComponentBinding {
     public func updateAppearance(_ view: UIView, scope: UIKitNodeScope<ImageProps>) {
         guard let imageView = view as? PerigeeImageView else { return }
         imageView.updateAppearanceOnly(scope: scope)
+    }
+
+    public func disconnect(scope: UIKitNodeScope<ImageProps>) {
+        (scope.node.view as? PerigeeImageView)?.cancelPendingDecode()
     }
 }
 

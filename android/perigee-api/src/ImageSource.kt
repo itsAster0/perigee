@@ -11,6 +11,8 @@ import java.util.Base64
  * - `data:image/<png|jpeg|webp>;base64,<payload>`
  * - sandbox-contained `file://` URIs
  * - local bundled resource identifiers (e.g. `drawable:name` or `name`)
+ *
+ * [RemoteImages] loads `https` sources.
  */
 object ImageSources {
     const val MAX_IMAGE_BYTES: Int = 2 * 1024 * 1024
