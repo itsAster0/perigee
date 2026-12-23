@@ -786,9 +786,9 @@ internal interface ViewScrollObserver {
 
     /**
      * The finger or a fling went on by [dy] pixels, where positive scrolls towards the end. It counts
-     * even if the content can't move. Scrolls by the pack don't.
+     * even if the content can't move. Scrolls by the pack don't. Returns whether this moved.
      */
-    fun onUserScrolled(dy: Int)
+    fun onUserScrolled(dy: Int): Boolean
 
     /** The drag and the fling after it are over. */
     fun onUserScrollEnded()
@@ -876,8 +876,12 @@ internal class ViewTabsMotion<T>(private val host: T) where T : View, T : ViewPa
 
     fun pagerMoved(position: Float) = indicator.snapTo(position)
 
-    fun scrolled(dy: Int, barHeight: Float) {
-        if (barHeight > 0f) covered.snapTo(barCoverage(covered.value, dy / barHeight))
+    /** Returns whether the bar moved. */
+    fun scrolled(dy: Int, barHeight: Float): Boolean {
+        if (barHeight <= 0f) return false
+        val before = covered.value
+        covered.snapTo(barCoverage(before, dy / barHeight))
+        return covered.value != before
     }
 
     fun settled(motion: ViewMotionScheme) {

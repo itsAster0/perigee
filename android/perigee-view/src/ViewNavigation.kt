@@ -1196,9 +1196,8 @@ abstract class BaseTabsView internal constructor(context: Context) :
     override val followsDrags: Boolean
         get() = props.barVisible && props.barScroll == TabsBarScroll.ExitAlways
 
-    override fun onUserScrolled(dy: Int) {
-        if (followsDrags) tabsMotion.scrolled(dy, height - floatingCapsule().top)
-    }
+    override fun onUserScrolled(dy: Int): Boolean =
+        followsDrags && tabsMotion.scrolled(dy, height - floatingCapsule().top)
 
     override fun onUserScrollEnded() {
         if (followsDrags) tabsMotion.settled(springs)

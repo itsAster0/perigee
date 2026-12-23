@@ -1887,7 +1887,7 @@ open class PerigeeScrollView(
                 } else {
                     val pulled = sy - dragTracker.lastScreenY
                     dy > touchSlop && dy > dx && (
-                        canDragContent(pulled) || canDragBars(pulled) &&
+                        (canDragContent(pulled) || canDragBars(pulled)) &&
                             !hasScrollableChildAt(this, ev.getX(pointerIndex), ev.getY(pointerIndex), if (pulled > 0f) -1 else 1)
                         )
                 }
@@ -2097,9 +2097,9 @@ open class PerigeeScrollView(
             } else {
                 val dy = scroller.currY - from
                 sharedFlingAt = scroller.currY
-                moveBars(dy)
-                // Neither the header nor the content can go on.
-                if (dy != 0 && userScrollBy(dy) == 0) scroller.abortAnimation()
+                val barMoved = moveBars(dy)
+                // Neither the header, the content nor a bar can go on.
+                if (dy != 0 && userScrollBy(dy) == 0 && !barMoved) scroller.abortAnimation()
             }
             if (scroller.isFinished) endUserScroll() else onScrollPositionChanged(moving = true)
             postInvalidateOnAnimation()
@@ -2120,9 +2120,14 @@ open class PerigeeScrollView(
         return false
     }
 
-    /** Before the content takes its part, so a bar can come back where the content can't move. */
-    private fun moveBars(dy: Int) {
-        if (dy != 0) forEachScrollObserver(this) { it.onUserScrolled(dy) }
+    /**
+     * Before the content takes its part, so a bar can come back where the content can't move.
+     * Returns whether one moved.
+     */
+    private fun moveBars(dy: Int): Boolean {
+        var moved = false
+        if (dy != 0) forEachScrollObserver(this) { if (it.onUserScrolled(dy)) moved = true }
+        return moved
     }
 
     private fun endUserScroll() {
@@ -2382,7 +2387,7 @@ class PerigeeFoldingHeaderView(context: Context) : PerigeeCanvasGroup(context), 
     /** The scroll asks [canFoldBy] and [foldBy] instead. */
     override val followsDrags: Boolean get() = false
 
-    override fun onUserScrolled(dy: Int) = Unit
+    override fun onUserScrolled(dy: Int): Boolean = false
 
     override fun onUserScrollEnded() {
         val range = rangePx()
