@@ -24,6 +24,7 @@ use perigee_types::{
 };
 use perigee_vm::{VmFactory, VmFault};
 
+use crate::background::Jobs;
 use crate::handles::{HandleHub, HandleStats};
 use crate::headless::{
     HeadlessArrival, HeadlessContext, HeadlessEnd, HeadlessId, HeadlessMailbox, HeadlessRequest,
@@ -404,6 +405,8 @@ impl EngineBuilder {
             handles: handles.clone(),
             host_events,
             observers: observers.clone(),
+            factory: factory.clone(),
+            background: Jobs::default(),
             stop: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             wakeup,
@@ -527,6 +530,8 @@ pub(crate) struct Shared {
     handles: Arc<HandleHub>,
     host_events: Arc<HostEventQueue>,
     observers: Arc<Observers>,
+    factory: Arc<dyn VmFactory>,
+    pub background: Jobs,
     stop: AtomicBool,
     stopped: AtomicBool,
     pub wakeup: Arc<Wakeup>,
@@ -792,7 +797,21 @@ impl EngineHandle {
         let candidate = self.shared.registry.bundles().resolve(&request);
         let candidate = candidate.map_err(LoadError::Provider)?;
         let shared = &*self.shared;
-        (shared.bundles.activate(candidate, &shared.installed)).map_err(LoadError::Pack)
+        let bundle =
+            (shared.bundles.activate(candidate, &shared.installed)).map_err(LoadError::Pack)?;
+        let program = bundle.program(&shared.installed);
+        if let Some(work) = shared.factory.prepare_program(&program) {
+            shared.background.start(work);
+        }
+        Ok(bundle)
+    }
+
+    /// Before the first mount asks for it.
+    pub(crate) fn prepare(&self) {
+        let shared = &*self.shared;
+        if let Some(work) = shared.factory.prepare(shared.registry.scripts()) {
+            shared.background.start(work);
+        }
     }
 
     /// Starts a mount with no user grants bound to the engine's current session. If the surface
@@ -1733,6 +1752,9 @@ impl Core {
         for level in levels.into_iter().flatten() {
             for surface in &mut self.surfaces {
                 surface.trim_memory(level);
+            }
+            if level == MemoryPressure::Critical {
+                self.ports.factory.trim();
             }
             self.ports
                 .observers

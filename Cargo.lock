@@ -769,6 +769,7 @@ dependencies = [
 name = "perigee-luau"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "mlua",
  "perigee-builtins",
  "perigee-sdk",

@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod code;
 mod convert;
 mod loader;
 mod methods;
@@ -11,15 +12,17 @@ mod ui;
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use mlua::{Function, IntoLuaMulti, Lua, Table, Value as LuaValue};
 use perigee_sdk::limits::Reservation;
-use perigee_sdk::{Interests, Samples};
+use perigee_sdk::{Interests, Samples, Scripts};
 use perigee_types::error::{FaultCode, Phase};
 use perigee_types::pack::Program;
 use perigee_types::{Value, ValueLimits, Version};
-use perigee_vm::{Host, ScriptInput, ScriptVm, VmConfig, VmFactory, VmFault};
+use perigee_vm::{Background, Host, ScriptInput, ScriptVm, VmConfig, VmFactory, VmFault};
 
 pub use convert::SealedHandle;
 pub use loader::{RUNTIME, RuntimeModule, cross_pack_path, pack_import};
@@ -58,6 +61,7 @@ pub fn prepare_program_bytecode(program: &mut Program) -> usize {
     compiled
 }
 
+use code::CodeStore;
 use loader::Loader;
 use methods::Methods;
 use sandbox::{Sandbox, Stop};
@@ -66,8 +70,9 @@ use sandbox::{Sandbox, Stop};
 pub const STD_VERSION: Version = Version::new(0, 1);
 
 /// Makes contexts that interpret Luau.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct LuauFactory {
+    code: Arc<CodeStore>,
     #[cfg(feature = "codegen")]
     native: bool,
 }
@@ -75,6 +80,15 @@ pub struct LuauFactory {
 impl LuauFactory {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Keeps compiled scripts here between launches, so that only the first one after an update
+    /// compiles. The folder must be private to the app, because Luau runs what it finds without
+    /// checking it. A host passes `PerigeeHostConfig::cache_dir`. Without a folder nothing is kept.
+    pub fn cache_dir(mut self, dir: Option<impl Into<PathBuf>>) -> Self {
+        let store = dir.map(|dir| CodeStore::in_dir(dir.into()));
+        self.code = Arc::new(store.unwrap_or_default());
+        self
     }
 
     /// Compiles scripts to machine code. It helps long calculations and slows every load.
@@ -120,6 +134,7 @@ impl LuauFactory {
                     debug,
                     factory_native,
                     declared.clone(),
+                    self.code.clone(),
                 )?;
                 let init = loader.init(lua)?;
                 Ok((loader, init, functions))
@@ -150,6 +165,18 @@ impl VmFactory for LuauFactory {
 
     fn create(&self, config: VmConfig) -> Result<Box<dyn ScriptVm>, VmFault> {
         Ok(Box::new(self.create_luau(config)?))
+    }
+
+    fn prepare(&self, scripts: &Arc<Scripts>) -> Option<Background> {
+        Some(self.code.prepare_runtime(scripts.clone()))
+    }
+
+    fn prepare_program(&self, program: &Program) -> Option<Background> {
+        self.code.prepare_bundle(program)
+    }
+
+    fn trim(&self) {
+        self.code.trim();
     }
 }
 

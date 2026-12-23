@@ -48,7 +48,11 @@ fn components() -> Arc<ComponentTable> {
 
 impl Setup {
     fn create(&self) -> Result<Box<dyn ScriptVm>, VmFault> {
-        LuauFactory::new().create(VmConfig {
+        self.create_with(&LuauFactory::new())
+    }
+
+    fn create_with(&self, factory: &LuauFactory) -> Result<Box<dyn ScriptVm>, VmFault> {
+        factory.create(VmConfig {
             heap: self.pool.reserve(self.heap).expect("room for the heap"),
             turn_ms: 10_000,
             turn_elapsed_ms: 10_000,
@@ -709,5 +713,48 @@ fn dependencies_cannot_escape_or_resolve_missing_sources() {
             err.diagnostic.message().contains("import"),
             "{name}: {err:?}"
         );
+    }
+}
+
+/// Whether a module was compiled ahead, on demand or by the context alone, scripts can't tell.
+#[test]
+fn shared_code_behaves_like_the_source() {
+    let good = "return function() assert(require('./late') == 7) return require('@perigee/std').View({}) end";
+    let missing = "local a = nil\n\nreturn a.missing";
+    let cases = [
+        (good, "return 7", None),
+        (missing, "", Some("main.luau:3")),
+        ("return 1 +", "", Some("main.luau:1")),
+        (
+            "return require('./late')",
+            "\nreturn return",
+            Some("late.luau:2"),
+        ),
+    ];
+    for (main, late, error) in cases {
+        let loose = program(&[("main.luau", main), ("late.luau", late)]);
+        let bundled = Program {
+            bundle: Some(perigee_types::pack::Hash([1; 32])),
+            ..loose.clone()
+        };
+        let mut messages = Vec::new();
+        for (program, ahead) in [(&loose, false), (&bundled, false), (&bundled, true)] {
+            let factory = LuauFactory::new();
+            let work = factory.prepare_program(program);
+            assert_eq!(work.is_some(), program.bundle.is_some());
+            if let (Some(work), true) = (work, ahead) {
+                work(&Default::default());
+            }
+            for _ in 0..2 {
+                let mut vm = Setup::default().create_with(&factory).unwrap();
+                let result = vm.mount(program, &mut RecordingHost::default());
+                messages.push(result.err().map(|it| it.diagnostic.message().to_owned()));
+            }
+        }
+        assert!(messages.iter().all(|it| *it == messages[0]), "{messages:?}");
+        match error {
+            None => assert_eq!(messages[0], None),
+            Some(part) => assert!(messages[0].as_ref().unwrap().contains(part), "{messages:?}"),
+        }
     }
 }

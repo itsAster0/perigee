@@ -2,18 +2,17 @@
 //! already holds, or nowhere.
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use mlua::{Error, Function, Lua, Table, Value};
 use perigee_sdk::Scripts;
 use perigee_types::error::FaultCode;
 use perigee_types::pack::{PackPolicy, Program, dependency_bytecode_key};
 
-use crate::sandbox::{
-    FaultError, Sandbox, compile_trusted, evaluate, evaluate_bytecode, should_enable_native,
-};
+use crate::code::{BundleCode, CodeStore, Slot, compiled};
+use crate::sandbox::{FaultError, Sandbox, evaluate, evaluate_bytecode, should_enable_native};
 
 /// A script that ships with the engine.
 #[derive(Clone, Copy, Debug)]
@@ -68,34 +67,37 @@ fn runtime(name: &str) -> Option<&'static RuntimeModule> {
     runtime_index(name).map(|index| &RUNTIME[index])
 }
 
+static RUNTIME_CODE: [Slot; RUNTIME.len()] = [const { Slot::new() }; RUNTIME.len()];
+
 fn runtime_bytecode(index: usize) -> &'static [u8] {
-    static CACHE: [OnceLock<Vec<u8>>; RUNTIME.len()] = [const { OnceLock::new() }; RUNTIME.len()];
-    CACHE[index].get_or_init(|| {
-        compile_trusted(RUNTIME[index].source).unwrap_or_else(|err| {
-            panic!("embedded {} failed to compile: {err}", RUNTIME[index].name)
-        })
-    })
+    let RuntimeModule { name, source, .. } = RUNTIME[index];
+    let code = compiled(&RUNTIME_CODE[index], source);
+    code.unwrap_or_else(|| panic!("embedded {name} failed to compile"))
+        .as_slice()
+}
+
+/// What a release build can load: name, source and code.
+pub fn runtime_slots() -> impl Iterator<Item = (&'static str, &'static str, &'static Slot)> {
+    (RUNTIME.iter().zip(&RUNTIME_CODE))
+        .filter(|(module, _)| module.name != INSPECT)
+        .map(|(module, slot)| (module.name, module.source, slot))
 }
 
 /// Process-wide bounded bytecode cache for host-registered plugin scripts (such as
-/// `@perigee/builtins`). Untrusted pack scripts never use this cache; they stay in the
-/// per-context [`SourceCache`].
-fn plugin_bytecode(source: &str) -> Option<Arc<[u8]>> {
+/// `@perigee/builtins`). Pack scripts never use this cache: a verified bundle has its own in the
+/// [`CodeStore`](crate::code::CodeStore), and others stay in the per-context `SourceCache`.
+pub fn plugin_slot(source: &str) -> Arc<Slot> {
     const MAX_PLUGINS: usize = 64;
-    static CACHE: OnceLock<Mutex<HashMap<String, Arc<[u8]>>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock()
-        && let Some(bytes) = guard.get(source)
-    {
-        return Some(bytes.clone());
+    static CACHE: Mutex<BTreeMap<String, Arc<Slot>>> = Mutex::new(BTreeMap::new());
+    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(slot) = cache.get(source) {
+        return slot.clone();
     }
-    let compiled: Arc<[u8]> = compile_trusted(source).ok()?.into();
-    if let Ok(mut guard) = cache.lock()
-        && guard.len() < MAX_PLUGINS
-    {
-        guard.insert(source.to_owned(), compiled.clone());
+    let slot = Arc::<Slot>::default();
+    if cache.len() < MAX_PLUGINS {
+        cache.insert(source.to_owned(), slot.clone());
     }
-    Some(compiled)
+    slot
 }
 
 /// Whose code is asking. It decides what there is to find.
@@ -144,6 +146,9 @@ pub struct Loader {
     factory_native: bool,
     declared: Rc<RefCell<BTreeSet<String>>>,
     program: OnceCell<Program>,
+    store: Arc<CodeStore>,
+    /// Weak, so that the store can free it while this context goes on.
+    code: OnceCell<Weak<BundleCode>>,
     modules: RefCell<BTreeMap<Module, State>>,
     release_inspect_stub: RefCell<Option<Value>>,
 }
@@ -157,6 +162,7 @@ impl Loader {
         debug: bool,
         factory_native: bool,
         declared: Rc<RefCell<BTreeSet<String>>>,
+        store: Arc<CodeStore>,
     ) -> Result<Rc<Self>, Error> {
         for name in scripts.keys() {
             if runtime(name).is_some() {
@@ -171,6 +177,8 @@ impl Loader {
             factory_native,
             declared,
             program: OnceCell::new(),
+            store,
+            code: OnceCell::new(),
             modules: RefCell::default(),
             release_inspect_stub: RefCell::default(),
         }))
@@ -208,6 +216,9 @@ impl Loader {
         self.program
             .set(program.clone())
             .map_err(|_| Error::runtime("a context mounts one program"))?;
+        if let Some(code) = self.store.bundle(program) {
+            let _ = self.code.set(Arc::downgrade(&code));
+        }
         self.declared
             .replace(program.modules.iter().cloned().collect());
         let value = self.load(lua, Module::Pack(program.entry.clone()))?;
@@ -437,8 +448,8 @@ impl Loader {
                 let source = self
                     .source(module)
                     .ok_or_else(|| Error::runtime(format!("there is no file {name}")))?;
-                if let Some(bytecode) = plugin_bytecode(&source) {
-                    evaluate_bytecode(lua, &name, &bytecode, env, host)?
+                if let Some(code) = compiled(&plugin_slot(&source), &source) {
+                    evaluate_bytecode(lua, &name, code.as_slice(), env, host)?
                 } else {
                     evaluate(lua, &name, &source, env, host)?
                 }
@@ -459,10 +470,12 @@ impl Loader {
                 #[cfg(not(feature = "codegen"))]
                 let _ = enable_native;
 
-                let eval_result = if let Some(key) = module.cache_key()
-                    && let Some(bytecode) = program.compiled_bytecode.get(&key)
-                {
+                let key = module.cache_key().unwrap_or_default();
+                let shared = self.code.get().and_then(Weak::upgrade);
+                let eval_result = if let Some(bytecode) = program.compiled_bytecode.get(&key) {
                     evaluate_bytecode(lua, &name, bytecode, env, host)
+                } else if let Some(code) = shared.as_ref().and_then(|it| it.get(&key, &source)) {
+                    evaluate_bytecode(lua, &name, code.as_slice(), env, host)
                 } else {
                     evaluate(lua, &name, &source, env, host)
                 };

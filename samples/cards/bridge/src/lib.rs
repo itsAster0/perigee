@@ -37,7 +37,7 @@ pub fn perigee_engine(
             renderer: Some(renderer.into()),
             debug,
         })
-        .vm_factory(LuauFactory::new())
+        .vm_factory(LuauFactory::new().cache_dir(_host_config.cache_dir.clone()))
         .plugin(Components)
         .plugin(BundledAssets::new(bundle))
         .provider(BundledAssets::PROVIDER);

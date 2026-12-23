@@ -157,6 +157,8 @@ pub fn dependency_bytecode_key(pack: &str, path: &str) -> String {
 /// The sources of one verified bundle, ready to run.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Program {
+    /// Identifies the verified bundle, and so every source in it. `None` for loose sources.
+    pub bundle: Option<Hash>,
     /// The pack that mounts.
     pub pack: String,
     pub entry: String,

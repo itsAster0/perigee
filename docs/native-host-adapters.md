@@ -49,6 +49,33 @@ presenter. Forward Android activity results to the document picker. Configure
 a file provider for disk-backed exports. Keep platform permissions and grants
 in the app.
 
+## Compiled scripts
+
+Luau compiles before it runs. Perigee does that in the background as soon as the engine starts and
+`loadBundle()` accepts the bundle, so an app needs nothing for it. To keep the result between
+launches, give the engine a folder:
+
+```rust
+.vm_factory(LuauFactory::new().cache_dir(host_config.cache_dir.clone()))
+```
+
+```kotlin
+hostConfig = HostConfig(cacheDir = cacheDir.absolutePath)
+```
+
+New apps from `perigee new` do this already. The first launch after an update compiles and writes
+two files in `perigee-code`, one for Perigee and one for the app's bundle. Later launches read them.
+The system may delete them at any time.
+
+- **The folder must be private to the app**, such as Android's `cacheDir` or iOS's `Caches`. Luau
+  runs compiled code without checking it, so whoever can write there controls the app. A checksum
+  finds damage, not an attack.
+- A file only counts for the same bundle, the same scripts and the same Luau build. Otherwise it is
+  written again.
+- Call `loadBundle()` as early as possible. All time between it and the first mount goes to
+  compiling. It also reads the file, so keep it on a worker thread.
+- Files that load only when a screen opens are compiled ahead too.
+
 ## HTTP
 
 Calls run on workers. The transport follows same-origin redirects, checks

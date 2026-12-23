@@ -73,7 +73,7 @@ pub struct Running {
 
 impl Engine {
     /// A layout may recurse through the deepest tree, and scripts need their own room.
-    const STACK: usize = 4 * 1024 * 1024;
+    pub(crate) const STACK: usize = 4 * 1024 * 1024;
 
     pub(crate) fn new(ports: Ports, shared: Arc<Shared>) -> Self {
         let handle = EngineHandle { shared };
@@ -86,6 +86,7 @@ impl Engine {
 
     pub fn spawn(self) -> io::Result<Running> {
         let handle = self.handle.clone();
+        handle.shared.background.open();
         let builder = thread::Builder::new().name("perigee-engine".to_owned());
         let thread = builder.stack_size(Self::STACK).spawn(move || {
             let clock = self.ports.clock.clone();
@@ -95,7 +96,7 @@ impl Engine {
                 // Clear first, look second. The other order loses a message in between.
                 shared.wakeup.clear();
                 let limit = match engine.turn() {
-                    Next::Stopped => return,
+                    Next::Stopped => return shared.background.close(),
                     Next::Ready => continue,
                     Next::Until(deadline) => {
                         let left = deadline.saturating_sub(clock.monotonic_ms());
@@ -106,6 +107,7 @@ impl Engine {
                 shared.wakeup.wait(limit);
             }
         })?;
+        handle.prepare();
         Ok(Running { handle, thread })
     }
 

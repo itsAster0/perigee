@@ -645,3 +645,81 @@ fn a_locale_has_a_longest_length() {
     rig.settle();
     assert_eq!(rig.engine.handle.usage().queued_bytes.used, 0);
 }
+
+/// Notes what the engine asks it to prepare. Its work only ends when it is told to.
+struct Ahead(Journal);
+
+impl Ahead {
+    fn work(&self, what: String) -> Option<perigee_vm::Background> {
+        let journal = self.0.clone();
+        journal.add(format!("ask {what}"));
+        Some(Box::new(move |stop| {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::yield_now();
+            }
+            journal.add(format!("end {what}"));
+        }))
+    }
+}
+
+impl perigee_vm::VmFactory for Ahead {
+    fn std_version(&self) -> perigee_types::Version {
+        perigee_types::Version::new(0, 1)
+    }
+
+    fn create(
+        &self,
+        _: perigee_vm::VmConfig,
+    ) -> Result<Box<dyn perigee_vm::ScriptVm>, perigee_vm::VmFault> {
+        unreachable!("nothing mounts")
+    }
+
+    fn prepare(&self, _: &std::sync::Arc<perigee_sdk::Scripts>) -> Option<perigee_vm::Background> {
+        self.work("runtime".into())
+    }
+
+    fn prepare_program(
+        &self,
+        program: &perigee_types::pack::Program,
+    ) -> Option<perigee_vm::Background> {
+        self.work(program.bundle.expect("verified").to_string())
+    }
+
+    fn trim(&self) {
+        self.0.add("trim");
+    }
+}
+
+#[test]
+fn work_ahead_of_time_ends_with_the_engine() {
+    let world = World::new(Limits::default());
+    let journal = Journal::default();
+    let engine = || {
+        let builder = world.builder(Some(controls()));
+        builder.vm_factory(Ahead(journal.clone())).build().unwrap()
+    };
+
+    let running = engine().spawn().expect("a thread");
+    let bundle = running.handle.load_bundle(&BTreeMap::new()).expect("good");
+    let hash = bundle.hash();
+    let asked = ["ask runtime".to_owned(), format!("ask {hash}")];
+    assert_eq!(journal.take(), asked, "nobody waits for the work");
+    running.handle.stop();
+    running.thread.join().expect("no panic");
+    let mut ended = journal.take();
+    ended.sort();
+    let mut expected = [format!("end {hash}"), "end runtime".to_owned()];
+    expected.sort();
+    assert_eq!(ended, expected);
+
+    // It stopped, or it never had a thread. So nothing starts one.
+    running.handle.load_bundle(&BTreeMap::new()).expect("good");
+    let mut manual = engine().manual();
+    manual.handle.load_bundle(&BTreeMap::new()).expect("good");
+    for level in [MemoryPressure::Moderate, MemoryPressure::Critical] {
+        manual.handle.memory_pressure(level).expect("running");
+        manual.settle();
+    }
+    let ask = format!("ask {hash}");
+    assert_eq!(journal.take(), [ask.clone(), ask, "trim".to_owned()]);
+}

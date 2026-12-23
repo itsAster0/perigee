@@ -39,9 +39,12 @@ fallbacks. Selection determines availability. Runtime grants still authorize eac
   C++ flags independently. Preserve unwinding where recovery requires it and checked
   arithmetic at every size boundary. Archive matching symbols privately before stripping.
 - Default to interpreted Luau, optimization 1 and debug 1. Ship source-only packs. Keep the
-  compiler with the VM, compile on demand and reuse compiled modules in memory within their
-  authorized context. Never accept pack bytecode. Gate persistent caches on verified origin,
-  integrity, source identity, compiler version and flags. Native codegen stays opt-in.
+  compiler with the VM. Compile ahead on a background thread once the engine starts and once a
+  bundle is accepted, and on demand what isn't ready. All contexts of an engine share the code of
+  the verified bundle in use. Never accept pack bytecode. Gate persistent caches on verified origin,
+  integrity, source identity, compiler version and flags, and keep them in a folder that only the
+  app can write. Read them where the bundle loads, never on the engine thread. Native codegen
+  stays opt-in.
 - Share validation and decoding code. Keep generic registration small and use concrete hot
   loops with coarse dispatch. Measure shared extension machinery against direct code. Charge
   linked bytes to selected integrations even when idle. Defer work until use and document

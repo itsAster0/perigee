@@ -21,6 +21,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import dev.perigee.api.HostConfig
 import dev.perigee.api.PerigeeEngine
 import dev.perigee.boltffi.BoltFfiEngine
 import dev.perigee.builtins.generated.ButtonProps
@@ -264,7 +265,8 @@ class MainActivity : Activity() {
                     textPort,
                     registry.controls,
                     registry.design,
-                    registry.overrides, bundle = bundle, debug = isDebuggable)
+                    registry.overrides, bundle = bundle, debug = isDebuggable,
+                    hostConfig = HostConfig(cacheDir = appContext.cacheDir.absolutePath))
                 runCatching { engine.loadBundle() }.onFailure { engine.close() }.getOrThrow()
                 feedThread.join()
                 val (feed, initialInput) = runCatching { checkNotNull(feedRef.get()).getOrThrow() }

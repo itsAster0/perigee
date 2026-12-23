@@ -11,6 +11,7 @@ publish = false
 codegen = ["mlua/luau-jit"]
 
 [dependencies]
+blake3.workspace = true
 mlua.workspace = true
 perigee-sdk.workspace = true
 perigee-types.workspace = true

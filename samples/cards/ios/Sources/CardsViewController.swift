@@ -847,7 +847,9 @@ final class CardsViewController: UIViewController {
             debug: false,
             text: port,
             controls: registry.controls,
-            design: registry.design
+            design: registry.design,
+            hostConfig: HostConfig(
+                cacheDir: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.path)
         )
         do {
             _ = try engine.loadBundle()

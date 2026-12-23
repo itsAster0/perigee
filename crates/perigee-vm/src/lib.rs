@@ -6,6 +6,7 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use perigee_sdk::limits::Reservation;
 use perigee_sdk::{Interests, Samples, Scripts, SpanKind};
@@ -23,7 +24,25 @@ pub trait VmFactory: Send + Sync {
     fn std_version(&self) -> perigee_types::Version;
 
     fn create(&self, config: VmConfig) -> Result<Box<dyn ScriptVm>, VmFault>;
+
+    /// What can be done before the first context needs it, whatever the bundle.
+    fn prepare(&self, _scripts: &Arc<Scripts>) -> Option<Background> {
+        None
+    }
+
+    /// Called once a bundle was accepted, before anything mounts it. It may read files, because
+    /// hosts load bundles on a worker thread. The rest goes to the background.
+    fn prepare_program(&self, _program: &Program) -> Option<Background> {
+        None
+    }
+
+    /// Frees what it can make again.
+    fn trim(&self) {}
 }
+
+/// Work that goes on while contexts run, on a thread of its own. Nothing depends on it: a context
+/// does for itself what isn't ready. It ends soon after the flag is set.
+pub type Background = Box<dyn FnOnce(&AtomicBool) + Send>;
 
 pub struct VmConfig {
     /// A hard ceiling, in force before any pack code runs. The context gives it back after its

@@ -535,8 +535,10 @@ impl Sandbox {
     }
 }
 
-/// Stable fingerprint for [`compile_trusted`] output (compiler optimization/debug level + VM build).
-pub const BYTECODE_COMPILER_FINGERPRINT: &str = "luau-o1-d1-perigee-vm1";
+/// Stands for everything that decides the output of [`compile_trusted`] besides the source: the
+/// Luau release with our patches, and the settings of [`compiler`]. Bytecode on disk is only used
+/// while this stays the same.
+pub const BYTECODE_COMPILER_FINGERPRINT: &str = "luau-0.709+perigee-vm1-o1-d1";
 
 /// Returns true when Luau source explicitly opts into native codegen via a leading `--!native`
 /// pragma or an `@native` function attribute.

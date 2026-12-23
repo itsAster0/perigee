@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use mlua::{
     ChunkMode, Error, FromLua, Function, IntoLuaMulti, Lua, MultiValue, Table, Value as LuaValue,
@@ -16,8 +16,9 @@ use perigee_types::{
 };
 use perigee_vm::{Host, HostError, ModuleCallOutcome, ScriptSpan, StreamEvent};
 
+use crate::code::{Slot, compiled};
 use crate::convert;
-use crate::sandbox::{Gate, Sandbox, compile_trusted, fault_code};
+use crate::sandbox::{Gate, Sandbox, fault_code};
 
 const OP_OPEN_OWNER: i64 = 1;
 const OP_RELEASE_OWNER: i64 = 2;
@@ -48,7 +49,7 @@ const OP_START_SPAN: i64 = 25;
 /// Persistent wrappers installed once per VM on `@perigee/ui`. Hot UI tree operations forward
 /// to dedicated typed scoped closures in `slot[2..=8]` (no `MultiValue` boxing); infrequent
 /// control/module operations share `slot[1]`.
-const BRIDGE_LUA: &str = r#"
+pub(crate) const BRIDGE_LUA: &str = r#"
 local t, slot = ...
 t.open_owner = function(parent) return slot[5](parent) end
 t.release_owner = function(owner) return slot[6](owner) end
@@ -82,9 +83,16 @@ t.span = function(kind, site, started_us, wait_us, code, cpu_us) return slot[1](
 
 const SLOT_COUNT: usize = 9;
 
+pub(crate) const BRIDGE: &str = "@perigee/ui-bridge";
+
+pub(crate) fn bridge_slot() -> &'static Slot {
+    static CODE: Slot = Slot::new();
+    &CODE
+}
+
 fn bridge_bytecode() -> &'static [u8] {
-    static BYTECODE: OnceLock<Vec<u8>> = OnceLock::new();
-    BYTECODE.get_or_init(|| compile_trusted(BRIDGE_LUA).expect("ui bridge chunk must compile"))
+    let code = compiled(bridge_slot(), BRIDGE_LUA);
+    code.expect("ui bridge chunk must compile").as_slice()
 }
 
 /// The frozen `@perigee/ui` table plus its private dispatcher cell table and component metadata.
@@ -215,7 +223,7 @@ pub fn table(
     )?;
     let slot = lua.create_table_with_capacity(SLOT_COUNT, 0)?;
     lua.load(bridge_bytecode())
-        .set_name("=@perigee/ui-bridge")
+        .set_name(format!("={BRIDGE}"))
         .set_mode(ChunkMode::Binary)
         .call::<()>((table.clone(), slot.clone()))?;
     table.set_readonly(true);

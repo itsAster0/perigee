@@ -474,6 +474,7 @@ impl BundleSnapshot {
             extra_packs.insert(id.clone(), files);
         }
         Program {
+            bundle: Some(self.hash),
             pack: self.entry.clone(),
             entry: pack.manifest.entry.clone().unwrap_or_default(),
             sources: (pack.files.iter())
