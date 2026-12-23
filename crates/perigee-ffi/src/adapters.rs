@@ -540,6 +540,78 @@ macro_rules! platform_http {
     };
 }
 
+/// Export the host's byte streams for `@perigee/websocket`.
+#[macro_export]
+macro_rules! platform_websocket {
+    () => {
+        pub mod platform_websocket {
+            use perigee_ffi::{PerigeeHostError, export};
+            use perigee_plugin_websocket::{SocketTarget, StreamError};
+            use std::sync::Arc;
+
+            /// Bytes, or why there are none. Neither means the end of the stream.
+            #[boltffi::data]
+            #[derive(Clone)]
+            pub struct PlatformSocketBytes {
+                pub bytes: Vec<u8>,
+                pub error_kind: String,
+            }
+
+            /// `connect` and `write` return an error kind: `network`, `timeout`, or empty if it worked.
+            #[export]
+            pub trait PlatformSockets: Send + Sync {
+                fn prepare(
+                    &self,
+                    id: i64,
+                    host: String,
+                    port: i32,
+                    tls: bool,
+                    write_timeout_ms: i32,
+                ) -> Result<(), PerigeeHostError>;
+                fn connect(&self, id: i64) -> Result<String, PerigeeHostError>;
+                fn read(&self, id: i64) -> Result<PlatformSocketBytes, PerigeeHostError>;
+                fn write(&self, id: i64, bytes: Vec<u8>) -> Result<String, PerigeeHostError>;
+                fn close(&self, id: i64) -> Result<(), PerigeeHostError>;
+            }
+
+            pub struct HostSockets(pub Arc<dyn PlatformSockets>);
+
+            fn failed(_: PerigeeHostError) -> StreamError {
+                StreamError::Network
+            }
+
+            fn check(error_kind: &str) -> Result<(), StreamError> {
+                match error_kind {
+                    "" => Ok(()),
+                    "timeout" => Err(StreamError::Timeout),
+                    _ => Err(StreamError::Network),
+                }
+            }
+
+            impl perigee_plugin_websocket::PlatformSockets for HostSockets {
+                fn prepare(&self, id: i64, target: &SocketTarget) -> Result<(), StreamError> {
+                    let timeout = target.write_timeout_ms.clamp(1, i32::MAX as u64) as i32;
+                    let (host, port) = (target.host.clone(), i32::from(target.port));
+                    (self.0.prepare(id, host, port, target.tls, timeout)).map_err(failed)
+                }
+                fn open(&self, id: i64) -> Result<(), StreamError> {
+                    check(&self.0.connect(id).map_err(failed)?)
+                }
+                fn read(&self, id: i64) -> Result<Vec<u8>, StreamError> {
+                    let answer = self.0.read(id).map_err(failed)?;
+                    check(&answer.error_kind).map(|()| answer.bytes)
+                }
+                fn write(&self, id: i64, bytes: &[u8]) -> Result<(), StreamError> {
+                    check(&self.0.write(id, bytes.to_vec()).map_err(failed)?)
+                }
+                fn close(&self, id: i64) {
+                    let _ = self.0.close(id);
+                }
+            }
+        }
+    };
+}
+
 /// Local notifications selected by the app bridge.
 #[macro_export]
 macro_rules! platform_notifications {

@@ -1,0 +1,5 @@
+{
+  "id": "@perigee/websocket",
+  "version": "1.0",
+  "rust": "perigee_plugin_websocket::WebSocketPlugin"
+}

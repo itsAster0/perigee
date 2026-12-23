@@ -652,6 +652,106 @@ fn ordered_stream_delivers_100_identical_items_and_fails_visibly_on_overflow() {
     assert_eq!(stats.buffered_bytes.used, 0);
 }
 
+/// A producer with its own thread slows down instead of losing the stream.
+#[test]
+fn a_blocking_producer_waits_for_the_script_and_ends_with_its_stream() {
+    let offer = Offer::default();
+    offer.set(bundle_with("app", &["@test/ordered"]));
+    let limits = ModuleLimits {
+        max_queue_items: 4,
+        max_queue_bytes: 2_048,
+        ..ModuleLimits::default()
+    };
+    let factory = Arc::new(StreamModuleFactory::ordered(
+        "@test/ordered",
+        limits,
+        vec![],
+    ));
+    let plugin = StreamPlugin {
+        id: "@test/stream-plugin",
+        factories: vec![factory.clone()],
+        observers: vec![],
+    };
+    let harness = Harness::default();
+    let clock = Arc::new(ManualClock::new());
+    let mut engine = build_stream_engine(Limits::default(), plugin, harness.clone(), clock, offer);
+    let bundle = engine.handle.load_bundle(&BTreeMap::new()).expect("bundle");
+    let request = MountRequest {
+        surface: SurfaceId(1),
+        kind: MountKind::Ui,
+        bundle,
+        env: env(),
+        input: None,
+    };
+    let mount = engine.handle.mount(request).expect("mount");
+    harness.push(StreamCmd::Call {
+        owner: OwnerId(0),
+        module: "@test/ordered",
+        op: OpId(1),
+    });
+    engine.handle.update_input(mount, Value::Null).expect("run");
+    engine.settle();
+    let sender = factory.streams.lock().expect("s")[0].sender.clone();
+
+    let huge = StreamUpdate::Item(Value::Str("x".repeat(3_000)));
+    assert_eq!(sender.send_blocking(huge), Err(StreamSendError::TooLarge));
+    assert!(!sender.is_closed(), "one refused item keeps the stream");
+
+    let producer = {
+        let sender = sender.clone();
+        std::thread::spawn(move || {
+            for n in 0..200 {
+                // Either limit is reached long before the end.
+                let text = format!("{n:0width$}", width = if n % 2 == 0 { 8 } else { 600 });
+                sender.send_blocking(StreamUpdate::Item(Value::Str(text)))?;
+            }
+            Ok::<_, StreamSendError>(())
+        })
+    };
+    let mut seen = Vec::new();
+    while seen.len() < 200 {
+        let finished = producer.is_finished();
+        engine.settle();
+        for (_, _, event) in harness.take_events() {
+            let StreamEvent::Items(items) = event else {
+                panic!("the stream ended early: {event:?}");
+            };
+            seen.extend(items.iter().map(|item| match item {
+                Value::Str(text) => text.parse::<usize>().expect("a number"),
+                other => panic!("unexpected {other:?}"),
+            }));
+        }
+        assert!(
+            !finished || seen.len() == 200,
+            "only {} arrived",
+            seen.len()
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(seen, (0..200).collect::<Vec<_>>());
+    assert_eq!(producer.join().expect("producer"), Ok(()));
+    let stats = engine.handle.stream_stats();
+    assert_eq!(stats.overflowed_streams, 0);
+    assert!(stats.buffered_bytes.peak <= limits.max_queue_bytes);
+
+    // Nobody reads any more, so the producer fills the queue and waits.
+    let producer = std::thread::spawn(move || {
+        while sender
+            .send_blocking(StreamUpdate::Item(Value::Null))
+            .is_ok()
+        {}
+    });
+    while engine.handle.stream_stats().buffered_bytes.used == 0 {
+        std::thread::yield_now();
+    }
+    engine.handle.dispose(mount).expect("dispose");
+    engine.settle();
+    producer
+        .join()
+        .expect("the end of the stream ends the wait");
+    assert_eq!(engine.handle.stream_stats().buffered_bytes.used, 0);
+}
+
 #[test]
 fn shared_producer_two_consumers_close_one_and_retire_session_zero_leaks() {
     let clock = Arc::new(ManualClock::new());

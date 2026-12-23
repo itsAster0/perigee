@@ -19,6 +19,7 @@ perigee-types = { path = "../../../crates/perigee-types" }
 perigee-sdk = { path = "../../../crates/perigee-sdk" }
 perigee-plugin-background = { path = "../../../crates/perigee-plugin-background" }
 perigee-plugin-notifications = { path = "../../../crates/perigee-plugin-notifications" }
+perigee-plugin-websocket = { path = "../../../crates/perigee-plugin-websocket" }
 [profile.release]
 opt-level = 3
 lto = "thin"

@@ -6,6 +6,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use perigee_types::env::AppState;
 use perigee_types::{
     AttachmentId, Clock, ContextGen, GrantEpoch, HandleRef, LeaseId, ModuleFault, ModuleLimits,
     ModuleSpec, MountGen, NodeId, OpId, OpMode, OwnerId, SessionGen, StreamMode, SurfaceId, Value,
@@ -503,6 +504,10 @@ impl std::error::Error for StreamSendError {}
 /// Engine-side sink backing a [`StreamSender`].
 pub trait StreamSink: Send + Sync {
     fn try_send(&self, update: StreamUpdate) -> Result<(), StreamSendError>;
+    /// See [`StreamSender::send_blocking`]. A sink that never fills up need not wait.
+    fn send_blocking(&self, update: StreamUpdate) -> Result<(), StreamSendError> {
+        self.try_send(update)
+    }
     fn is_closed(&self) -> bool;
     fn snapshot_requested(&self) -> bool;
     fn take_snapshot_request(&self) -> bool;
@@ -521,6 +526,17 @@ impl StreamSender {
 
     pub fn try_send(&self, update: StreamUpdate) -> Result<(), StreamSendError> {
         self.sink.try_send(update)
+    }
+
+    /// Sends an ordered [`StreamUpdate::Item`] and waits while the queue is full, so that a
+    /// producer with a thread of its own can slow its source down instead of losing the stream.
+    /// Returns `Closed` once nobody listens, also while it waits. Other updates go out as with
+    /// [`Self::try_send`].
+    ///
+    /// Never call it on the engine thread or in a [`WorkerJob`]: only a turn of the engine makes
+    /// room.
+    pub fn send_blocking(&self, update: StreamUpdate) -> Result<(), StreamSendError> {
+        self.sink.send_blocking(update)
     }
 
     pub fn is_closed(&self) -> bool {
@@ -664,6 +680,10 @@ pub trait Module {
 
     /// Called when the context's active effective grants change (e.g. grant revocation).
     fn on_grants_changed(&mut self, _epoch: GrantEpoch, _grants: &BTreeSet<String>) {}
+
+    /// Called when the app that shows this context comes to the front or leaves it. A new
+    /// instance counts as active until told otherwise. Headless contexts are never told.
+    fn on_app_state_change(&mut self, _state: AppState) {}
 }
 
 /// Plugin-registered factory creating one [`Module`] instance per pack and execution context.

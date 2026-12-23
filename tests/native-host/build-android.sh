@@ -6,11 +6,15 @@ export CXX_aarch64_linux_android="$(echo "$ANDROID_HOME"/ndk/28.2.13676358/toolc
 export CXXSTDLIB_aarch64_linux_android=c++_static
 (cd tests/native-host/bridge && boltffi pack android --release --deny-skipped)
 dir=build/jobs-fixture
+# An incremental build keeps the old native library.
+rm -rf "$dir/build"
 mkdir -p "$dir/android"
 cp -RL android/perigee-api android/perigee-view android/perigee-background android/perigee-notifications "$dir/android/"
 mkdir -p "$dir/jobs"
 cp -R tests/native-host/android/. "$dir/jobs/"
-cp android/perigee-boltffi/optional/HostBackground.kt android/perigee-boltffi/optional/HostNotifications.kt "$dir/jobs/src/"
+for host in HostBackground HostNotifications HostSockets; do
+    cp "android/perigee-boltffi/optional/$host.kt" "$dir/jobs/src/"
+done
 cat > "$dir/project.yaml" <<'YAML'
 modules:
   - android/perigee-api

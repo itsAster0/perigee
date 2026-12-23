@@ -34,3 +34,4 @@ perigee-plugin-dnd = { path = "../perigee-plugin-dnd" }
 perigee-plugin-logs = { path = "../perigee-plugin-logs" }
 perigee-plugin-insights = { path = "../perigee-plugin-insights" }
 perigee-plugin-calendar = { path = "../perigee-plugin-calendar" }
+perigee-plugin-websocket = { path = "../perigee-plugin-websocket" }

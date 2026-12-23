@@ -82,6 +82,64 @@ the server offers it. The default is `"platform"`. It needs Android 14. Elsewher
 `with_extra_ca_pems`, and together with `inspect` the call raises `invalid_argument`. With
 `follow_redirects = false`, a redirect arrives without its body.
 
+## WebSocket
+
+Select `crates/perigee-plugin-websocket`, invoke `perigee_ffi::platform_websocket!()` and accept
+`Arc<dyn platform_websocket::PlatformSockets>` as `sockets`:
+
+```rust
+let transport = PlatformTransport::new(Arc::new(platform_websocket::HostSockets(sockets)));
+let websocket = WebSocketPlugin::builder(Arc::new(transport), Arc::new(SystemClock::new()))
+    .allow_host("*.example.org")
+    .allow_ws_localhost(debug)
+    .build();
+```
+
+Include `HostSockets.kt` or `HostSockets.swift` and pass `HostSockets()` to the factory. Android
+needs `android.permission.INTERNET`. Declare `@perigee/websocket` 1.0 and grant
+`websocket.connect` to the intended pack only.
+
+```lua
+local socket = websocket.connect({
+    url = "wss://chat.example.org/room",
+    reconnect = {},
+    pause_in_background = true,
+})
+socket:events(function(event)
+    if event.type == "open" then
+        socket:send({ text = "hello" })
+    elseif event.type == "message" then
+        show(event.text or event.data)
+    elseif event.type == "closed" and not event.will_reconnect then
+        leave()
+    end
+end)
+```
+
+- Only `wss` to an allowed host works. `allow_ws_localhost` adds `ws` to the device itself. Pass
+  it the same flag as `EngineConfig::debug`.
+- Events arrive in order and none is dropped. A slow listener slows the server down.
+- An `error` always comes before its `closed`. Code 1006 means that neither side gave a reason.
+- `reconnect` waits 1 s after the first failure, then twice as long each time up to 60 s, always
+  shortened by up to half at random. A connection that lasted 10 s starts over. The socket gives
+  up when the server breaks the protocol, sends too large a message or answers with a 4xx status
+  other than 408 and 429.
+- `send` returns false while no connection is open. Nothing is kept for the next connection, so
+  send again after `open` what the server still needs.
+- `pause_in_background` closes the connection while the app is away, without an `error`.
+- A quiet connection is checked with a ping after 30 s. It ends if nothing comes back in 10 s.
+- The socket ends with the scope that called `connect`, or with its `events` subscription.
+
+A message may hold 4 MiB unless `max_message_bytes` says otherwise, up to the 8 MiB that the host
+allows. A pack also needs room for it in its VM. `max_message_bytes`, `max_send_bytes` and
+`max_sockets` on the builder change the limits for everyone. Compression isn't supported.
+
+Another Rust plugin takes `Arc<dyn perigee_sdk::WebSockets>`. The host passes it
+`Arc::new(websocket.client())`. The same hosts and limits apply, and the pack needs no grant.
+
+In tests, `testing::FakeServer` is a transport that answers in memory. Use `next` to look at a
+request and `accept` it or `refuse` it. After moving a `ManualClock`, call `client().time_changed()`.
+
 ## App state and clock
 
 `ui.env.app_state()` and `ui.env.is_24_hour()` need no host code. `PerigeeViewSurface` follows

@@ -13,6 +13,7 @@ pub mod limits;
 pub mod module;
 pub mod observer;
 mod registry;
+pub mod sockets;
 
 pub use bundle::{BundleProvider, BundleRequest, ProviderError};
 pub use call::{CallScope, WithCall, current_call, enter_call, with_call};
@@ -34,6 +35,10 @@ pub use observer::{
 pub use registry::{
     DesignSelection, Plugin, PluginError, Registrar, Registry, RegistryBuilder, RegistryError,
     Renderer, Scripts,
+};
+pub use sockets::{
+    AfterClose, SocketError, SocketErrorKind, SocketEvent, SocketEvents, SocketMessage,
+    SocketReconnect, SocketRequest, WebSocket, WebSockets,
 };
 
 use perigee_types::Version;

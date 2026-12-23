@@ -277,6 +277,19 @@ impl<T: ModuleValue> Sender<T> {
     }
 
     pub fn try_send(&self, update: Update<T>) -> Result<(), StreamSendError> {
+        self.send(update, StreamSender::try_send)
+    }
+
+    /// Waits for room for an ordered item. See `StreamSender::send_blocking`.
+    pub fn send_blocking(&self, update: Update<T>) -> Result<(), StreamSendError> {
+        self.send(update, StreamSender::send_blocking)
+    }
+
+    fn send(
+        &self,
+        update: Update<T>,
+        send: fn(&StreamSender, StreamUpdate) -> Result<(), StreamSendError>,
+    ) -> Result<(), StreamSendError> {
         let encoded = match update {
             Update::Snapshot { version, value } => value
                 .into_module_value()
@@ -300,7 +313,7 @@ impl<T: ModuleValue> Sender<T> {
             Update::Closed(fault) => Ok(StreamUpdate::Closed(fault)),
         };
         match encoded {
-            Ok(update) => self.0.try_send(update),
+            Ok(update) => send(&self.0, update),
             Err(fault) => {
                 self.0.try_send(StreamUpdate::Closed(Some(fault)))?;
                 Err(StreamSendError::Closed)

@@ -5,6 +5,10 @@ crate = "perigee-bridge"
 [targets.apple]
 enabled = true
 output = "../../../build/jobs-apple"
+deployment_target = "17.0"
+include_macos = false
+ios_architectures = []
+simulator_architectures = ["arm64"]
 
 [targets.apple.swift]
 module_name = "PerigeeBridge"
@@ -12,6 +16,14 @@ ffi_module_name = "PerigeeBridgeFFI"
 output = "../../../build/jobs-swift"
 tools_version = "5.10"
 error_style = "throwing"
+
+[targets.apple.xcframework]
+output = "../../../build/jobs-apple"
+name = "PerigeeBridge"
+
+[targets.apple.spm]
+layout = "split"
+skip_package_swift = true
 
 [targets.android]
 output = "../../../build/jobs/android"

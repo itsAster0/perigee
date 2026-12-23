@@ -31,6 +31,7 @@ perigee generate --plugin crates/perigee-builtins --check
 perigee generate --plugin crates/perigee-plugin-ota --check
 perigee generate --plugin crates/perigee-plugin-storage --check
 perigee generate --plugin crates/perigee-plugin-http --check
+perigee generate --plugin crates/perigee-plugin-websocket --check
 perigee generate --plugin crates/perigee-plugin-util --check
 perigee generate --plugin crates/perigee-plugin-html --check
 perigee generate --plugin crates/perigee-plugin-documents --check
@@ -84,6 +85,7 @@ perigee generate --plugin crates/perigee-builtins
 perigee generate --plugin crates/perigee-plugin-ota
 perigee generate --plugin crates/perigee-plugin-storage
 perigee generate --plugin crates/perigee-plugin-http
+perigee generate --plugin crates/perigee-plugin-websocket
 perigee generate --plugin crates/perigee-plugin-util
 perigee generate --plugin crates/perigee-plugin-html
 perigee generate --plugin crates/perigee-plugin-documents

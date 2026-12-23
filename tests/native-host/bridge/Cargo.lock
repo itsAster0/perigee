@@ -506,6 +506,7 @@ dependencies = [
  "perigee-pack",
  "perigee-plugin-background",
  "perigee-plugin-notifications",
+ "perigee-plugin-websocket",
  "perigee-sdk",
  "perigee-types",
 ]
@@ -578,6 +579,14 @@ dependencies = [
 
 [[package]]
 name = "perigee-plugin-notifications"
+version = "0.0.0"
+dependencies = [
+ "perigee-sdk",
+ "perigee-types",
+]
+
+[[package]]
+name = "perigee-plugin-websocket"
 version = "0.0.0"
 dependencies = [
  "perigee-sdk",

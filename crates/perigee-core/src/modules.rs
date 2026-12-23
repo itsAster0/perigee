@@ -6,6 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use perigee_sdk::{Call, CancelFlag, ContextScope, Module, Origin, Registry, Reply};
+use perigee_types::env::AppState;
 use perigee_types::error::{FaultCode, Phase, safe_panic_message};
 use perigee_types::{
     AttachmentId, GrantEpoch, HandleRef, LeaseId, ModuleLimits, NodeId, OpId, OpMode, OwnerId,
@@ -194,6 +195,7 @@ pub(crate) struct ModuleHost {
     /// Knows the plugins that a worker panic retired for the whole engine.
     budgets: Arc<PluginBudgets>,
     instances: BTreeMap<String, Instance>,
+    app_state: AppState,
 }
 
 impl ModuleHost {
@@ -214,6 +216,7 @@ impl ModuleHost {
             registry,
             budgets,
             instances: BTreeMap::new(),
+            app_state: AppState::Active,
         }
     }
 
@@ -351,6 +354,20 @@ impl ModuleHost {
         }
     }
 
+    /// Tells all opened module instances. One that opens later hears it then.
+    pub fn on_app_state_change(&mut self, state: AppState) {
+        if self.app_state == state {
+            return;
+        }
+        self.app_state = state;
+        self.drop_banned();
+        for instance in self.instances.values_mut() {
+            instance.notify("on_app_state_change", |module| {
+                module.on_app_state_change(state);
+            });
+        }
+    }
+
     /// Updates the context's effective grants and epoch, notifying all opened module instances.
     pub fn on_grants_changed(&mut self, epoch: GrantEpoch, grants: BTreeSet<String>) {
         self.scope.grant_epoch = epoch;
@@ -473,8 +490,14 @@ impl ModuleHost {
                     return Err(Stopped::Panicked.into_error(phase_for_mode(op_spec.mode)));
                 }
             };
-            self.instances
-                .insert(module_name.to_owned(), Instance::Open(instance));
+            let mut instance = Instance::Open(instance);
+            if self.app_state != AppState::Active {
+                let state = self.app_state;
+                instance.notify("on_app_state_change", |module| {
+                    module.on_app_state_change(state);
+                });
+            }
+            self.instances.insert(module_name.to_owned(), instance);
         }
 
         let mut call_scope = self.scope.clone();

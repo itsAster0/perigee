@@ -1,0 +1,109 @@
+{
+  "module": "@perigee/websocket",
+  "version": "1.0",
+  "doc": "WebSocket connections with a host allow list, keep-alive and optional reconnects.",
+  "grants": ["websocket.connect"],
+  "limits": {
+    "max_arg_bytes": 1114112,
+    "max_result_bytes": 8454144,
+    "max_queue_items": 64,
+    "max_queue_bytes": 8454144
+  },
+  "ops": [
+    {
+      "id": 1,
+      "name": "connect",
+      "mode": "sync",
+      "doc": "Starts to connect and returns at once. Listen with `events` in the same turn. The socket closes with the scope that opened it. `reconnect` opens a new connection after each lost one, with a delay that doubles from `min_delay_ms` (1000) to `max_delay_ms` (60000), until `max_attempts` failures in a row. `pause_in_background` closes the connection while the app is in the background and opens a new one when it returns.",
+      "args": {
+        "url": "string",
+        "protocols": { "optional": { "list": "string" } },
+        "headers": { "optional": { "map": "string" } },
+        "connect_timeout_ms": { "optional": "int" },
+        "ping_interval_ms": { "optional": "int" },
+        "max_message_bytes": { "optional": "int" },
+        "reconnect": {
+          "optional": {
+            "record": {
+              "min_delay_ms": { "optional": "int" },
+              "max_delay_ms": { "optional": "int" },
+              "max_attempts": { "optional": "int" }
+            }
+          }
+        },
+        "pause_in_background": { "optional": "bool" }
+      },
+      "result": {
+        "type": "handle",
+        "provider": "@perigee/websocket",
+        "resource": "socket"
+      }
+    },
+    {
+      "id": 2,
+      "name": "events",
+      "mode": "ordered",
+      "receiver": "socket",
+      "doc": "Everything that happens to a socket, in order. Listen once per socket. Closing this subscription closes the socket. `open` may name the `protocol`. `message` has either `text` or `data`. `error` has an `error`, and an HTTP `status` if it is `refused`; a `closed` follows. `closed` has a `code` and a `reason`. If `will_reconnect` is true, another connection comes after `retry_in_ms`, or without it when the app returns from the background. Otherwise it is the last event.",
+      "args": {
+        "socket": {
+          "type": "handle",
+          "provider": "@perigee/websocket",
+          "resource": "socket"
+        }
+      },
+      "result": {
+        "record": {
+          "type": { "choice": ["open", "message", "error", "closed"] },
+          "protocol": { "optional": "string" },
+          "text": { "optional": "string" },
+          "data": { "optional": "bytes" },
+          "error": {
+            "optional": {
+              "choice": ["timeout", "network", "refused", "protocol", "too_large"]
+            }
+          },
+          "status": { "optional": "int" },
+          "code": { "optional": "int" },
+          "reason": { "optional": "string" },
+          "will_reconnect": { "optional": "bool" },
+          "retry_in_ms": { "optional": "int" }
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "send",
+      "mode": "sync",
+      "receiver": "socket",
+      "doc": "Queues one message, either `text` or `data`. Returns false when no connection is open. A message is never kept for a later connection. Raises `limit` when too much already waits.",
+      "args": {
+        "socket": {
+          "type": "handle",
+          "provider": "@perigee/websocket",
+          "resource": "socket"
+        },
+        "text": { "optional": "string" },
+        "data": { "optional": "bytes" }
+      },
+      "result": "bool"
+    },
+    {
+      "id": 4,
+      "name": "close",
+      "mode": "sync",
+      "receiver": "socket",
+      "doc": "Ends the socket after the queued messages, without a reconnect. `code` is 1000, the default, or 3000 to 4999. `reason` holds up to 123 bytes. A last `closed` event follows.",
+      "args": {
+        "socket": {
+          "type": "handle",
+          "provider": "@perigee/websocket",
+          "resource": "socket"
+        },
+        "code": { "optional": "int" },
+        "reason": { "optional": "string" }
+      },
+      "result": "bool"
+    }
+  ]
+}

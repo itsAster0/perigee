@@ -6,6 +6,7 @@ perigee_ffi::platform_http!();
 perigee_ffi::platform_system!();
 perigee_ffi::platform_picker!();
 perigee_ffi::platform_device_key!();
+perigee_ffi::platform_websocket!();
 
 #[test]
 fn rejects_malformed_keys() {
@@ -473,4 +474,69 @@ fn the_host_adds_its_frames_and_saves_them() {
     );
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_socket_passes_bytes_and_errors_on() {
+    use perigee_plugin_websocket::{PlatformTransport, SocketTarget, SocketTransport, StreamError};
+    use platform_websocket::{HostSockets, PlatformSocketBytes, PlatformSockets};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Host(Mutex<Vec<String>>);
+    impl Host {
+        fn note(&self, line: String) {
+            self.0.lock().unwrap().push(line);
+        }
+    }
+    impl PlatformSockets for Host {
+        fn prepare(
+            &self,
+            _: i64,
+            host: String,
+            port: i32,
+            tls: bool,
+            write_timeout_ms: i32,
+        ) -> Result<(), perigee_ffi::PerigeeHostError> {
+            self.note(format!("{host} {port} {tls} {write_timeout_ms}"));
+            Ok(())
+        }
+        fn connect(&self, _: i64) -> Result<String, perigee_ffi::PerigeeHostError> {
+            Ok(String::new())
+        }
+        fn read(&self, _: i64) -> Result<PlatformSocketBytes, perigee_ffi::PerigeeHostError> {
+            Ok(PlatformSocketBytes {
+                bytes: vec![1],
+                error_kind: String::new(),
+            })
+        }
+        fn write(&self, _: i64, bytes: Vec<u8>) -> Result<String, perigee_ffi::PerigeeHostError> {
+            Ok(if bytes.is_empty() {
+                "network"
+            } else {
+                "timeout"
+            }
+            .into())
+        }
+        fn close(&self, _: i64) -> Result<(), perigee_ffi::PerigeeHostError> {
+            self.note("close".into());
+            Ok(())
+        }
+    }
+    let host = Arc::new(Host::default());
+    let transport = PlatformTransport::new(Arc::new(HostSockets(host.clone())));
+    let target = SocketTarget {
+        host: "example.org".into(),
+        port: 443,
+        tls: true,
+        write_timeout_ms: u64::MAX,
+    };
+    let stream = transport.stream(&target).unwrap();
+    assert_eq!(stream.open(), Ok(()));
+    assert_eq!(stream.read(), Ok(vec![1]));
+    assert_eq!(stream.write(&[1]), Err(StreamError::Timeout));
+    assert_eq!(stream.write(&[]), Err(StreamError::Network));
+    drop(stream);
+    let expected = ["example.org 443 true 2147483647", "close"];
+    assert_eq!(*host.0.lock().unwrap(), expected);
 }

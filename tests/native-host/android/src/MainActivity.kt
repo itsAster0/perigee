@@ -10,6 +10,7 @@ import dev.perigee.api.NativeIntegrationHost
 import dev.perigee.api.Value
 import dev.perigee.background.*
 import dev.perigee.boltffi.*
+import dev.perigee.boltffi.generated.echo
 import dev.perigee.boltffi.generated.jobHash
 import dev.perigee.boltffi.generated.runJob
 import dev.perigee.notifications.AndroidNotifications
@@ -52,6 +53,15 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(label)
+        // adb shell am start -n dev.perigee.jobs/.MainActivity --es echo ws://localhost:8765
+        intent.getStringExtra("echo")?.let { url ->
+            Thread {
+                val report = runCatching { echo(url, HostSockets()) }.getOrElse { it.toString() }
+                Log.i("Jobs", "echo $url\n$report")
+                runOnUiThread { label.text = report }
+            }.start()
+            return
+        }
         val tap = app.notices.tap(intent, app.host)
         app.host.setEventConsumer { event ->
             val fields = (event.payload as Value.Record).fields

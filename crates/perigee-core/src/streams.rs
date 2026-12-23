@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Bound;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use perigee_sdk::limits::{Full, Pool, Reservation};
 use perigee_sdk::{
@@ -40,6 +41,7 @@ pub(crate) struct StreamHub {
     active_streams: Arc<AtomicUsize>,
     cancelled_streams: Arc<AtomicUsize>,
     overflowed_streams: Arc<AtomicUsize>,
+    freed: Arc<Freed>,
     wakeup: Arc<Wakeup>,
 }
 
@@ -52,6 +54,7 @@ impl StreamHub {
             active_streams: Arc::new(AtomicUsize::new(0)),
             cancelled_streams: Arc::new(AtomicUsize::new(0)),
             overflowed_streams: Arc::new(AtomicUsize::new(0)),
+            freed: Arc::default(),
             wakeup,
         }
     }
@@ -66,6 +69,46 @@ impl StreamHub {
     }
 }
 
+/// Wakes producers that wait for room. All streams of an engine share it, because they share the
+/// budgets of their plugins too.
+#[derive(Default)]
+struct Freed {
+    times: Mutex<u64>,
+    changed: Condvar,
+}
+
+impl Freed {
+    /// Other work of the plugin or the host may give back bytes without a call to `notify`.
+    const RECHECK: Duration = Duration::from_millis(250);
+
+    fn notify(&self) {
+        let mut times = lock(&self.times);
+        *times = times.wrapping_add(1);
+        drop(times);
+        self.changed.notify_all();
+    }
+
+    /// Look at this before trying, so that room which comes back in between ends the wait.
+    fn times(&self) -> u64 {
+        *lock(&self.times)
+    }
+
+    fn wait(&self, seen: u64) {
+        let wait =
+            (self.changed).wait_timeout_while(lock(&self.times), Self::RECHECK, |now| *now == seen);
+        drop(wait);
+    }
+}
+
+/// Goes last in a [`StreamRoom`], so that the bytes are back before anybody looks.
+struct NotifyFreed(Arc<Freed>);
+
+impl Drop for NotifyFreed {
+    fn drop(&mut self) {
+        self.0.notify();
+    }
+}
+
 /// Reserves bytes against the stream/plugin/host `pending_bytes` hierarchy and mirrors the
 /// stream-only charge into [`StreamHub::buffered_bytes`].
 ///
@@ -73,13 +116,19 @@ impl StreamHub {
 struct StreamRoom {
     hub: Reservation,
     plugin: Reservation,
+    _freed: NotifyFreed,
 }
 
 impl StreamRoom {
-    fn reserve(plugin_pool: &Pool, hub_pool: &Pool, size: usize) -> Result<Self, Full> {
-        let plugin = plugin_pool.reserve(size)?;
-        let hub = hub_pool.reserve(size)?;
-        Ok(Self { hub, plugin })
+    fn reserve(channel: &StreamChannel, size: usize) -> Result<Self, Full> {
+        let plugin = channel.bytes.reserve(size)?;
+        let hub = channel.hub_bytes.reserve(size)?;
+        let _freed = NotifyFreed(channel.freed.clone());
+        Ok(Self {
+            hub,
+            plugin,
+            _freed,
+        })
     }
 
     fn resize(&mut self, size: usize) -> Result<(), Full> {
@@ -189,6 +238,9 @@ pub(crate) struct StreamChannel {
     limits: ModuleLimits,
     bytes: Pool,
     hub_bytes: Pool,
+    /// More than this never fits, however long a producer waits.
+    largest: usize,
+    freed: Arc<Freed>,
     closed: AtomicBool,
     snapshot_requested: AtomicBool,
     wakeup: Arc<Wakeup>,
@@ -201,8 +253,7 @@ impl StreamChannel {
         initial_version: Option<u64>,
         limits: ModuleLimits,
         pending_bytes: &Pool,
-        hub_bytes: Pool,
-        wakeup: Arc<Wakeup>,
+        hub: &StreamHub,
     ) -> Arc<Self> {
         let buffer = match mode {
             StreamMode::State => StreamBuffer::State(StateBuffer::new(initial_version)),
@@ -211,10 +262,12 @@ impl StreamChannel {
         Arc::new(Self {
             limits,
             bytes: pending_bytes.split(limits.max_queue_bytes),
-            hub_bytes,
+            hub_bytes: hub.buffered_bytes.clone(),
+            largest: limits.max_queue_bytes.min(pending_bytes.limit()),
+            freed: hub.freed.clone(),
             closed: AtomicBool::new(false),
             snapshot_requested: AtomicBool::new(false),
-            wakeup,
+            wakeup: hub.wakeup.clone(),
             buffer: Mutex::new(buffer),
         })
     }
@@ -227,6 +280,8 @@ impl StreamChannel {
             StreamBuffer::State(state) => state.clear(),
             StreamBuffer::Ordered(ordered) => ordered.clear(),
         }
+        drop(buffer);
+        self.freed.notify();
     }
 
     fn mark_snapshot_requested(&self) {
@@ -325,7 +380,7 @@ impl StreamSink for StreamChannel {
                 let delivering = self.bytes.used() > waiting;
                 let reserved = match state.snapshot_room.as_mut() {
                     Some(room) => room.resize(size),
-                    None => StreamRoom::reserve(&self.bytes, &self.hub_bytes, size).map(|room| {
+                    None => StreamRoom::reserve(self, size).map(|room| {
                         state.snapshot_room = Some(room);
                     }),
                 };
@@ -359,7 +414,7 @@ impl StreamSink for StreamChannel {
                 if !state.needs_snapshot_resync
                     && state.tail_version() == Some(base)
                     && state.pending_patches.len() < self.limits.max_queue_items
-                    && let Ok(room) = StreamRoom::reserve(&self.bytes, &self.hub_bytes, size)
+                    && let Ok(room) = StreamRoom::reserve(self, size)
                 {
                     state
                         .pending_patches
@@ -402,7 +457,7 @@ impl StreamSink for StreamChannel {
                     self.wakeup.notify();
                     return Err(StreamSendError::Full);
                 }
-                let Ok(room) = StreamRoom::reserve(&self.bytes, &self.hub_bytes, size) else {
+                let Ok(room) = StreamRoom::reserve(self, size) else {
                     ordered.overflowed = true;
                     self.closed.store(true, Ordering::Release);
                     drop(buffer);
@@ -431,7 +486,7 @@ impl StreamSink for StreamChannel {
                 }
                 let mut rooms = Vec::with_capacity(values.len());
                 for size in sizes {
-                    match StreamRoom::reserve(&self.bytes, &self.hub_bytes, size) {
+                    match StreamRoom::reserve(self, size) {
                         Ok(room) => rooms.push(room),
                         Err(_) => {
                             drop(rooms);
@@ -463,6 +518,37 @@ impl StreamSink for StreamChannel {
                 | StreamUpdate::Patch { .. }
                 | StreamUpdate::RefreshError(_),
             ) => Err(StreamSendError::TooLarge),
+        }
+    }
+
+    fn send_blocking(&self, update: StreamUpdate) -> Result<(), StreamSendError> {
+        let StreamUpdate::Item(value) = update else {
+            return self.try_send(update);
+        };
+        let size = self.validate_value(&value)?;
+        if size > self.largest {
+            return Err(StreamSendError::TooLarge);
+        }
+        loop {
+            let seen = self.freed.times();
+            {
+                let mut buffer = lock(&self.buffer);
+                if self.closed.load(Ordering::Acquire) {
+                    return Err(StreamSendError::Closed);
+                }
+                let StreamBuffer::Ordered(ordered) = &mut *buffer else {
+                    return Err(StreamSendError::TooLarge);
+                };
+                if ordered.items.len() < self.limits.max_queue_items
+                    && let Ok(room) = StreamRoom::reserve(self, size)
+                {
+                    ordered.items.push_back((value, room));
+                    drop(buffer);
+                    self.wakeup.notify();
+                    return Ok(());
+                }
+            }
+            self.freed.wait(seen);
         }
     }
 
@@ -633,14 +719,8 @@ impl StreamTable {
         let mode = subscription.mode;
         let initial = subscription.initial;
         let initial_version = initial.as_ref().map(|(version, _)| *version);
-        let channel = StreamChannel::new(
-            mode,
-            initial_version,
-            limits,
-            &accounts.pending_bytes,
-            hub.buffered_bytes.clone(),
-            hub.wakeup.clone(),
-        );
+        let channel =
+            StreamChannel::new(mode, initial_version, limits, &accounts.pending_bytes, hub);
         let sender = StreamSender::new(channel.clone());
 
         let connect = subscription.connect;

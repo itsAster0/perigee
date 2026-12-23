@@ -652,6 +652,7 @@ dependencies = [
  "perigee-plugin-notifications",
  "perigee-plugin-storage",
  "perigee-plugin-system",
+ "perigee-plugin-websocket",
  "perigee-sdk",
  "perigee-test",
  "perigee-types",
@@ -908,6 +909,20 @@ dependencies = [
  "perigee-test",
  "perigee-types",
  "serde_json",
+]
+
+[[package]]
+name = "perigee-plugin-websocket"
+version = "0.0.0"
+dependencies = [
+ "perigee-builtins",
+ "perigee-core",
+ "perigee-luau",
+ "perigee-pack",
+ "perigee-sdk",
+ "perigee-test",
+ "perigee-types",
+ "proptest",
 ]
 
 [[package]]

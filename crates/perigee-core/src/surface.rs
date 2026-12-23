@@ -280,12 +280,15 @@ impl Surface {
             clock: ports.clock.clone(),
             limits: Default::default(),
         };
-        let modules = ModuleHost::new(
+        let mut modules = ModuleHost::new(
             scope,
             program.modules.clone(),
             ports.registry.clone(),
             ports.workers.budgets().clone(),
         );
+        if arrival.kind == MountKind::Ui {
+            modules.on_app_state_change(arrival.env.app_state);
+        }
         let handles = HandleTable::new(limits.handles_per_context, ports.handles.clone());
         let host_env = Arc::new(arrival.env);
         let mut surface = Self {
@@ -461,12 +464,15 @@ impl Surface {
             clock: ports.clock.clone(),
             limits: Default::default(),
         };
-        let modules = ModuleHost::new(
+        let mut modules = ModuleHost::new(
             scope,
             program.modules.clone(),
             ports.registry.clone(),
             ports.workers.budgets().clone(),
         );
+        if self.layout.is_some() {
+            modules.on_app_state_change(self.host_env.app_state);
+        }
         let handles = HandleTable::new(limits.handles_per_context, ports.handles.clone());
         let mut replacement = Self {
             vm,
@@ -1014,6 +1020,7 @@ impl Surface {
             self.layout_due |= layout_env_changed;
             self.host_env = next_host_env;
             self.env = next_effective;
+            self.modules.on_app_state_change(self.env.app_state);
             let input = ScriptInput::Env(self.env.clone());
             self.enter(ports, |vm, host| vm.dispatch(&input, host))?;
         }
