@@ -527,17 +527,57 @@ impl FileStore for MemoryFileStore {
 
 // --- Persistent disk-backed LocalFileStore ---
 
+#[derive(Default)]
 struct LocalIndex {
-    root: PathBuf,
     entries: BTreeMap<String, FileInfo>,
+}
+
+impl LocalIndex {
+    /// Saves the index with `info` in it, or without `id`. If that fails, nothing changes.
+    fn put(&mut self, root: &Path, id: &str, info: Option<FileInfo>) -> Result<(), FileStoreError> {
+        let before = match info {
+            Some(info) => self.entries.insert(id.to_owned(), info),
+            None => self.entries.remove(id),
+        };
+        save_index(root, &self.entries).inspect_err(|_| {
+            match before {
+                Some(before) => self.entries.insert(id.to_owned(), before),
+                None => self.entries.remove(id),
+            };
+        })
+    }
+}
+
+type SharedIndex = std::sync::Arc<Mutex<LocalIndex>>;
+
+/// The index of each open directory. Two stores with an index of their own would overwrite each
+/// other's.
+static OPEN_INDEXES: Mutex<BTreeMap<PathBuf, std::sync::Weak<Mutex<LocalIndex>>>> =
+    Mutex::new(BTreeMap::new());
+
+fn open_index(root: &Path) -> Result<SharedIndex, FileStoreError> {
+    let key = fs::canonicalize(root)
+        .map_err(|e| FileStoreError::Io(format!("resolve store dir: {e}")))?;
+    let mut open = lock(&OPEN_INDEXES);
+    open.retain(|_, index| index.strong_count() > 0);
+    if let Some(index) = open.get(&key).and_then(std::sync::Weak::upgrade) {
+        return Ok(index);
+    }
+    let entries = load_index(root)?;
+    let index = std::sync::Arc::new(Mutex::new(LocalIndex { entries }));
+    open.insert(key, std::sync::Arc::downgrade(&index));
+    Ok(index)
 }
 
 /// Persistent app-private [`FileStore`] backed by a local directory with atomic temp-file writes
 /// and an atomic metadata index that survives app restarts.
+///
+/// Stores of the same directory share their files within a process. Two processes must not open
+/// the same directory.
 pub struct LocalFileStore {
     root: PathBuf,
     limits: FileStoreLimits,
-    state: std::sync::Arc<Mutex<LocalIndex>>,
+    state: SharedIndex,
 }
 
 impl LocalFileStore {
@@ -547,11 +587,11 @@ impl LocalFileStore {
         let blobs_dir = root.join("blobs");
         fs::create_dir_all(&blobs_dir)
             .map_err(|e| FileStoreError::Io(format!("create store dir: {e}")))?;
-        let entries = load_index(&root)?;
+        let state = open_index(&root)?;
         Ok(Self {
-            root: root.clone(),
+            root,
             limits,
-            state: std::sync::Arc::new(Mutex::new(LocalIndex { root, entries })),
+            state,
         })
     }
 
@@ -577,7 +617,7 @@ impl LocalFileStore {
 struct LocalWriteSink {
     root: PathBuf,
     limits: FileStoreLimits,
-    state: std::sync::Arc<Mutex<LocalIndex>>,
+    state: SharedIndex,
     id: String,
     folder: String,
     name: String,
@@ -667,8 +707,9 @@ impl FileWriteSink for LocalWriteSink {
             mime_type: self.mime_type.clone(),
             modified_ms: now_unix_ms(),
         };
-        guard.entries.insert(self.id.clone(), info.clone());
-        save_index(&guard.root, &guard.entries)?;
+        (guard.put(&self.root, &self.id, Some(info.clone()))).inspect_err(|_| {
+            let _ = fs::remove_file(&final_path);
+        })?;
         Ok(info)
     }
 
@@ -752,7 +793,7 @@ impl FileStore for LocalFileStore {
                     "file exceeds max_bytes read limit".to_owned(),
                 ));
             }
-            Self::blob_path(&guard.root, &info.id, &info.name)
+            Self::blob_path(&self.root, &info.id, &info.name)
         };
         let f =
             File::open(&path).map_err(|e| FileStoreError::Io(format!("open stored file: {e}")))?;
@@ -778,7 +819,7 @@ impl FileStore for LocalFileStore {
                 .get(id)
                 .ok_or_else(|| FileStoreError::NotFound("file id not found".to_owned()))?;
             (
-                Self::blob_path(&guard.root, &info.id, &info.name),
+                Self::blob_path(&self.root, &info.id, &info.name),
                 info.size_bytes,
             )
         };
@@ -803,31 +844,35 @@ impl FileStore for LocalFileStore {
         let Some(existing) = guard.entries.get(id).cloned() else {
             return Ok(false);
         };
-        let old_path = Self::blob_path(&guard.root, &existing.id, &existing.name);
-        let new_path = Self::blob_path(&guard.root, &existing.id, &clean);
-        if old_path != new_path && old_path.exists() {
+        let old_path = Self::blob_path(&self.root, &existing.id, &existing.name);
+        let new_path = Self::blob_path(&self.root, &existing.id, &clean);
+        let moves = old_path != new_path && old_path.exists();
+        if moves {
             fs::rename(&old_path, &new_path)
                 .map_err(|e| FileStoreError::Io(format!("rename stored file: {e}")))?;
         }
-        if let Some(entry) = guard.entries.get_mut(id) {
-            entry.name = clean;
-            entry.modified_ms = now_unix_ms();
-        }
-        save_index(&guard.root, &guard.entries)?;
+        let renamed = FileInfo {
+            name: clean,
+            modified_ms: now_unix_ms(),
+            ..existing
+        };
+        guard.put(&self.root, id, Some(renamed)).inspect_err(|_| {
+            if moves {
+                let _ = fs::rename(&new_path, &old_path);
+            }
+        })?;
         Ok(true)
     }
 
     fn delete(&self, id: &str) -> Result<bool, FileStoreError> {
         let id = validate_file_id(id)?;
         let mut guard = lock(&self.state);
-        let Some(removed) = guard.entries.remove(id) else {
+        let Some(info) = guard.entries.get(id) else {
             return Ok(false);
         };
-        let path = Self::blob_path(&guard.root, &removed.id, &removed.name);
-        if path.exists() {
-            let _ = fs::remove_file(&path);
-        }
-        save_index(&guard.root, &guard.entries)?;
+        let path = Self::blob_path(&self.root, &info.id, &info.name);
+        guard.put(&self.root, id, None)?;
+        let _ = fs::remove_file(&path);
         Ok(true)
     }
 
@@ -835,23 +880,24 @@ impl FileStore for LocalFileStore {
         let id = validate_file_id(id)?;
         let guard = lock(&self.state);
         Ok(guard.entries.get(id).map(|info| ResolvedFile {
-            path: Some(Self::blob_path(&guard.root, &info.id, &info.name)),
+            path: Some(Self::blob_path(&self.root, &info.id, &info.name)),
             info: info.clone(),
         }))
     }
 }
 
 const INDEX_FILE: &str = "index.v1";
+const INDEX_TMP_FILE: &str = ".index.v1.tmp";
 
 fn escape_index_field(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        match b {
-            b'%' => out.push_str("%25"),
-            b'\t' => out.push_str("%09"),
-            b'\n' => out.push_str("%0A"),
-            b'\r' => out.push_str("%0D"),
-            _ => out.push(b as char),
+    for c in s.chars() {
+        match c {
+            '%' => out.push_str("%25"),
+            '\t' => out.push_str("%09"),
+            '\n' => out.push_str("%0A"),
+            '\r' => out.push_str("%0D"),
+            _ => out.push(c),
         }
     }
     out
@@ -894,7 +940,7 @@ fn save_index(root: &Path, entries: &BTreeMap<String, FileInfo>) -> Result<(), F
         text.push_str(&info.modified_ms.to_string());
         text.push('\n');
     }
-    let tmp = root.join(".index.v1.tmp");
+    let tmp = root.join(INDEX_TMP_FILE);
     let final_path = root.join(INDEX_FILE);
     fs::write(&tmp, text.as_bytes())
         .map_err(|e| FileStoreError::Io(format!("write index temp: {e}")))?;
@@ -1034,6 +1080,89 @@ mod tests {
 
         assert!(reopened.delete(&saved.id).unwrap());
         assert!(reopened.list(None).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn test_dir() -> PathBuf {
+        std::env::temp_dir().join(format!("perigee_files_test_{}", next_file_id()))
+    }
+
+    fn blobs(dir: &Path) -> usize {
+        fs::read_dir(dir.join("blobs")).unwrap().count()
+    }
+
+    #[test]
+    fn local_file_store_keeps_names_and_folders_across_reopen() {
+        let dir = test_dir();
+        let names = ["café.pdf", "रिपोर्ट 100%.pdf", "%25 %.txt", "🎓"];
+        let store = LocalFileStore::new(&dir).unwrap();
+        for name in names {
+            store.write_bytes("docs", name, "", b"x").unwrap();
+        }
+        drop(store);
+        let reopened = LocalFileStore::new(&dir).unwrap();
+        let mut found: Vec<_> = (reopened.list(None).unwrap().into_iter())
+            .map(|info| info.name)
+            .collect();
+        found.sort();
+        let mut expected = names.map(str::to_owned);
+        expected.sort();
+        assert_eq!(found, expected);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_index_write_changes_nothing() {
+        let dir = test_dir();
+        let store = LocalFileStore::new(&dir).unwrap();
+        let kept = store.write_bytes("docs", "kept.txt", "", b"kept").unwrap();
+
+        // A folder in the place of the temporary index makes every index write fail.
+        let blocker = dir.join(INDEX_TMP_FILE);
+        fs::create_dir(&blocker).unwrap();
+        assert!(store.write_bytes("docs", "new.txt", "", b"new").is_err());
+        assert!(store.rename(&kept.id, "renamed.md").is_err());
+        assert!(store.delete(&kept.id).is_err());
+
+        let check = |store: &LocalFileStore| {
+            assert_eq!(store.list(None).unwrap(), std::slice::from_ref(&kept));
+            assert_eq!(store.read_bytes(&kept.id, 64).unwrap(), b"kept");
+            assert_eq!(blobs(&dir), 1);
+        };
+        check(&store);
+        drop(store);
+        fs::remove_dir(&blocker).unwrap();
+        let store = LocalFileStore::new(&dir).unwrap();
+        check(&store);
+
+        // It works again.
+        assert!(store.rename(&kept.id, "renamed.md").unwrap());
+        assert!(store.delete(&kept.id).unwrap());
+        assert_eq!(blobs(&dir), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stores_of_one_folder_share_their_files_and_limits() {
+        let dir = test_dir();
+        let limits = FileStoreLimits {
+            max_files: 2,
+            ..FileStoreLimits::default()
+        };
+        let one = LocalFileStore::open(&dir, limits).unwrap();
+        // The same folder under another path.
+        let two = LocalFileStore::open(dir.join("blobs").join(".."), limits).unwrap();
+        let a = one.write_bytes("docs", "a.txt", "", b"a").unwrap();
+        let b = two.write_bytes("docs", "b.txt", "", b"b").unwrap();
+        assert_eq!(one.read_bytes(&b.id, 8).unwrap(), b"b");
+        assert_eq!(two.read_bytes(&a.id, 8).unwrap(), b"a");
+        assert!(matches!(
+            one.write_bytes("docs", "c.txt", "", b"c"),
+            Err(FileStoreError::LimitExceeded(_))
+        ));
+        drop((one, two));
+        let reopened = LocalFileStore::open(&dir, limits).unwrap();
+        assert_eq!(reopened.list(None).unwrap().len(), 2);
         let _ = fs::remove_dir_all(&dir);
     }
 
