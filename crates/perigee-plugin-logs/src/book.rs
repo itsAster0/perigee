@@ -123,7 +123,8 @@ struct Busy;
 
 impl Busy {
     fn enter() -> Option<Self> {
-        (!BUSY.replace(true)).then_some(Self)
+        // `then_some` would make the guard either way, and dropping it would clear the flag.
+        (!BUSY.replace(true)).then(|| Self)
     }
 }
 
@@ -210,7 +211,11 @@ impl LogBook {
                 Level::TRACE => ReadResultLinesLevel::Trace,
             },
             message,
-            target: cut(target.to_owned(), MAX_TARGET),
+            // Long enough for `cut` to see that something is missing.
+            target: cut(
+                target[..target.floor_char_boundary(MAX_TARGET + 4)].to_owned(),
+                MAX_TARGET,
+            ),
         };
         self.push(line);
     }
@@ -353,4 +358,18 @@ fn size(line: &ReadResultLines) -> usize {
     let fields = line.fields.iter();
     let fields: usize = fields.map(|(name, value)| name.len() + value.len()).sum();
     size_of::<ReadResultLines>() + line.target.len() + line.message.len() + fields
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Busy;
+
+    #[test]
+    fn a_refused_guard_leaves_the_active_one_in_place() {
+        let active = Busy::enter().expect("nothing is active");
+        assert!(Busy::enter().is_none());
+        assert!(Busy::enter().is_none(), "the refusal freed the guard");
+        drop(active);
+        assert!(Busy::enter().is_some());
+    }
 }

@@ -94,8 +94,10 @@ fn words(text: &str) -> String {
         rest = after;
         let gap = if is_secret_name(word) {
             separator(after)
-        } else if word.eq_ignore_ascii_case("bearer") || word.eq_ignore_ascii_case("basic") {
-            credentials(after)
+        } else if word.eq_ignore_ascii_case("bearer") {
+            credentials(after, 6)
+        } else if word.eq_ignore_ascii_case("basic") {
+            credentials(after, 16)
         } else {
             None
         };
@@ -122,12 +124,14 @@ fn separator(after: &str) -> Option<usize> {
     (!value.is_empty()).then(|| after.len() - value.len())
 }
 
-/// Tells `Bearer 8f3…` from "a bearer of news".
-fn credentials(after: &str) -> Option<usize> {
+/// Tells `Bearer 8f3…` from "a bearer of news". A word of only small letters counts from `plain`
+/// letters on.
+fn credentials(after: &str, plain: usize) -> Option<usize> {
     let value = after.trim_start_matches([' ', '\t']);
     let token = value.split_whitespace().next()?;
     let mixed = token.chars().any(|c| !c.is_ascii_lowercase());
-    (value.len() < after.len() && token.len() >= 6 && mixed).then(|| after.len() - value.len())
+    let least = if mixed { 6 } else { plain };
+    (value.len() < after.len() && token.len() >= least).then(|| after.len() - value.len())
 }
 
 fn end_of(value: &str) -> usize {
@@ -156,6 +160,8 @@ pub(crate) fn cut(mut text: String, most: usize) -> String {
         text.truncate(text.floor_char_boundary(most - '…'.len_utf8()));
         text.push('…');
     }
+    // What is stored is counted by its length.
+    text.shrink_to_fit();
     text
 }
 
@@ -191,7 +197,14 @@ mod tests {
             ),
             ("Cookie: a=1; b=2", "Cookie: [hidden]"),
             ("sent Bearer 8f3kd0 then", "sent Bearer [hidden]"),
+            ("sent Bearer abcdefghijklmnop", "sent Bearer [hidden]"),
+            (
+                "authorized with bearer abcdef",
+                "authorized with bearer [hidden]",
+            ),
+            ("Basic abcdefghijklmnop", "Basic [hidden]"),
             ("a bearer of news", "a bearer of news"),
+            ("basic checks passed", "basic checks passed"),
             (
                 "got eyJhbGciOiJIUzI1NiJ9.eyJzdWIi.c2ln-_x ok",
                 "got [hidden] ok",
@@ -234,5 +247,14 @@ mod tests {
         }
         assert_eq!(cut("ééé".into(), 6), "ééé");
         assert_eq!(cut("éééé".into(), 6), "é…");
+    }
+
+    /// The book counts the bytes of a text, not what was allocated for it.
+    #[test]
+    fn a_cut_text_keeps_no_spare_memory() {
+        assert!(cut("a".repeat(1024 * 1024), 128).capacity() <= 128);
+        let mut short = String::with_capacity(1024 * 1024);
+        short.push('a');
+        assert!(cut(short, 128).capacity() <= 128);
     }
 }
