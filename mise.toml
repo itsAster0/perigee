@@ -123,6 +123,8 @@ export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 # apply to this computer, where BoltFFI reads the exports.
 export CXX_aarch64_linux_android="$(echo "$ANDROID_HOME"/ndk/28.2.13676358/toolchains/llvm/prebuilt/*/bin)/aarch64-linux-android28-clang++"
 export CXXSTDLIB_aarch64_linux_android=c++_static
+export CXX_x86_64_linux_android="$(echo "$ANDROID_HOME"/ndk/28.2.13676358/toolchains/llvm/prebuilt/*/bin)/x86_64-linux-android28-clang++"
+export CXXSTDLIB_x86_64_linux_android=c++_static
 boltffi pack android --release --deny-skipped
 mkdir -p ../checks/jniLibs
 cp -R ../android/jniLibs/ ../checks/jniLibs/
@@ -179,6 +181,8 @@ set -eu
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 export CXX_aarch64_linux_android="$(echo "$ANDROID_HOME"/ndk/28.2.13676358/toolchains/llvm/prebuilt/*/bin)/aarch64-linux-android28-clang++"
 export CXXSTDLIB_aarch64_linux_android=c++_static
+export CXX_x86_64_linux_android="$(echo "$ANDROID_HOME"/ndk/28.2.13676358/toolchains/llvm/prebuilt/*/bin)/x86_64-linux-android28-clang++"
+export CXXSTDLIB_x86_64_linux_android=c++_static
 boltffi pack android --release --deny-skipped
 """
 
@@ -216,6 +220,8 @@ set -eu
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 export CXX_aarch64_linux_android="$(echo "$ANDROID_HOME"/ndk/28.2.13676358/toolchains/llvm/prebuilt/*/bin)/aarch64-linux-android28-clang++"
 export CXXSTDLIB_aarch64_linux_android=c++_static
+export CXX_x86_64_linux_android="$(echo "$ANDROID_HOME"/ndk/28.2.13676358/toolchains/llvm/prebuilt/*/bin)/x86_64-linux-android28-clang++"
+export CXXSTDLIB_x86_64_linux_android=c++_static
 boltffi pack android --release --deny-skipped
 """
 
